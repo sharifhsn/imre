@@ -117,8 +117,7 @@ impl<'a> DecimalRow<'a> {
     }
 
     pub(in crate::objects) fn materialize(&self) -> Result<StrOwner> {
-        let mut text =
-            Str::try_with_capacity(self.len).map_err(|_| crate::Error::memory_error())?;
+        let mut text = crate::try_str_buffer(self.len).ok_or_else(crate::Error::memory_error)?;
         self.append_to(&mut text);
         crate::objects::stdlib::own_joined(text)
     }

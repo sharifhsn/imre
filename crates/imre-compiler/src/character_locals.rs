@@ -32,6 +32,11 @@ fn character_get(value: &Expr) -> bool {
         if args[0].ty == Type::Str)
 }
 
+fn take_ordinal(value: &mut Expr) {
+    let get = std::mem::replace(value, Expr::integer(0));
+    value.kind = ExprKind::Builtin(Builtin::Ord, vec![get]);
+}
+
 /// The scalar result of an eager scope is its value after its body has run.
 fn result_slot(expr: &Expr) -> Option<usize> {
     if expr.ty != Type::Str {
@@ -166,8 +171,7 @@ fn specialize_function(function: &mut Function) {
             && scalars[*slot]
             && character_get(value)
         {
-            let get = std::mem::replace(value, Expr::integer(0));
-            value.kind = ExprKind::Builtin(Builtin::Ord, vec![get]);
+            take_ordinal(value);
         }
     });
     ir::walk_expressions_mut(&mut function.body, &mut |expr| match &mut expr.kind {

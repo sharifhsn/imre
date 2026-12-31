@@ -81,7 +81,7 @@ fn percent_fragments(expr: &Expr) -> Option<Vec<Expr>> {
             ('s', Type::Str) => item.clone(),
             ('d' | 'i' | 'u', Type::Int) if inputs.len() == 0 => Expr {
                 ty: Type::Str,
-                kind: ExprKind::Builtin(Builtin::Str, vec![item.clone()]),
+                kind: ExprKind::Builtin(Builtin::Str(None), vec![item.clone()]),
             },
             _ => return None,
         });

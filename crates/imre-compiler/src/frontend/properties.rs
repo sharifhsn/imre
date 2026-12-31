@@ -3,6 +3,59 @@
 use super::*;
 
 impl<'a> Checker<'a> {
+    /// Select the field offset or getter on the concrete layout. A
+    /// matching attribute name does not imply that offsets coincide.
+    pub(super) fn read_union_attribute(
+        &mut self,
+        layouts: Vec<usize>,
+        receiver: Expr,
+        attr: &ast::ExprAttribute,
+    ) -> Result<Expr, String> {
+        self.dispatch_record_union(layouts, receiver, attr, |me, class, view| {
+            let name = attr.attr.as_str();
+            if let Some(field) = me.setup_field(view.ty, name) {
+                return me.read_setup_field(view, attr, field);
+            }
+            if me.has_property(class, name) {
+                return me.class_attribute(attr, class, Some(view), None);
+            }
+            let (owner, index, ty) = me.field_value(attr, view)?;
+            Ok(me.loaded_field(attr, owner, index, ty))
+        })
+    }
+
+    /// Hold the RHS before evaluating the target. Every alternative must
+    /// accept the same value without changing any other layout's fields.
+    pub(super) fn write_union_attribute(
+        &mut self,
+        layouts: Vec<usize>,
+        receiver: Expr,
+        attr: &ast::ExprAttribute,
+        value: Expr,
+    ) -> Result<Statement, String> {
+        let rhs = self.hidden(value.ty);
+        let branch = self.dispatch_record_union(layouts, receiver, attr, |me, class, view| {
+            let name = attr.attr.as_str();
+            let value = me.local(rhs);
+            let store = if let Some(field) = me.setup_field(view.ty, name) {
+                me.store_setup_field(view, value, attr, field)?
+            } else if me.has_property(class, name) {
+                let setter = me.classes.setters[class].get(name);
+                me.direct_setter(class, setter, attr, view, value)?
+            } else {
+                let (owner, index, _) = me.writable_field_value(attr, view)?;
+                let ty = me.field_store_type(class, index, attr, value.ty)?;
+                Statement::set_field(owner, index, me.coerce(value, ty, attr)?)
+            };
+            Ok(Expr::scope(vec![store], Expr::none(), Vec::new()))
+        })?;
+        Ok(Statement::Expr(Expr::scope(
+            vec![Statement::Assign(rhs, value)],
+            branch,
+            vec![rhs],
+        )))
+    }
+
     /// Frozen instances retain their existing assignment diagnostic.
     pub(super) fn writable_property(
         &self,
@@ -79,17 +132,15 @@ impl<'a> Checker<'a> {
         };
         let value = self.coerce(value, expected, attr)?;
         self.calls.insert(setter.id);
-        Ok(Statement::Expr(Expr {
-            ty: setter.returns,
-            kind: ExprKind::Call(
-                setter.id,
-                ir::CallArgs {
-                    values: vec![value, receiver],
-                    order: vec![1, 0],
-                    site: ir::CallSite::None,
-                    exhaustive_enum_match: false,
-                },
-            ),
-        }))
+        Ok(Statement::Expr(self.accessor_call(
+            setter,
+            attr,
+            ir::CallArgs {
+                values: vec![value, receiver],
+                order: vec![1, 0],
+                site: ir::CallSite::None,
+                exhaustive_enum_match: false,
+            },
+        )))
     }
 }

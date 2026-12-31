@@ -236,7 +236,11 @@ impl Emitter<'_, '_> {
     /// After the last resize or call, root each stable list once for a
     /// scalar loop and its surrounding reads and writes. Parameters may alias:
     /// the view caches addresses and bounds, never element values.
-    pub(super) fn int_buffer_region(&self, f: &Function) -> Option<(usize, BTreeSet<usize>)> {
+    pub(super) fn int_buffer_region(
+        &self,
+        f: &Function,
+        body: &[Statement],
+    ) -> Option<(usize, BTreeSet<usize>)> {
         fn fixed_region(s: &Statement, types: &[Type]) -> bool {
             match s {
                 Statement::Assign(slot, value) => {
@@ -259,12 +263,11 @@ impl Emitter<'_, '_> {
                 _ => false,
             }
         }
-        let start = f
-            .body
+        let start = body
             .iter()
             .rposition(|s| !fixed_region(s, &f.locals))
             .map_or(0, |i| i + 1);
-        let tail = &f.body[start..];
+        let tail = &body[start..];
         let mut has_loop = false;
         ir::walk_statements(tail, &mut |s| has_loop |= matches!(s, Statement::While(..)));
         if !has_loop {
@@ -287,7 +290,7 @@ impl Emitter<'_, '_> {
             && !self.has_extensions
             && self.module.source_frames.is_empty()
             && slots.len() == 1
-            && matches!(f.body[..start].last(), Some(Statement::Assign(slot, value))
+            && matches!(body[..start].last(), Some(Statement::Assign(slot, value))
                 if slots.contains(slot) && integer_field(value).is_some());
         if !captured {
             slots.retain(|slot| self.borrowed_params[*slot]);

@@ -10,7 +10,6 @@ license.workspace = true
 crate-type = ["rlib", "staticlib"]
 
 [dependencies]
-allocator-api2 = "=0.2.21"
 blake2b_simd = "=1.0.5"
 blake2s_simd = "=1.0.5"
 imre-ast = { path = "../imre-ast" }
@@ -30,7 +29,7 @@ regex-automata.workspace = true
 regex-syntax.workspace = true
 libc = { package = "imre-libc-compat", path = "../imre-libc-compat" }
 getrandom = { version = "=0.3.4", features = ["std"] }
-rustix = { version = "=1.1.5", features = ["fs"] }
+rustix = { version = "=1.1.5", features = ["fs", "system"] }
 rusqlite = { version = "=0.43.0", default-features = false, features = ["bundled", "cache"] }
 memchr = "=2.8.3"
 lz4_flex = { version = "=0.14.0", default-features = false, features = ["safe-encode", "safe-decode", "checked-decode"] }

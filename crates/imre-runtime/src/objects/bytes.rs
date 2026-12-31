@@ -3,6 +3,7 @@ use crate::{Word, usize_of};
 
 mod decimal;
 mod output_window;
+mod prepend;
 
 pub(super) use decimal::DecimalRow;
 
@@ -17,11 +18,11 @@ use super::words::{OwnedWord, WordKind, Words};
 use super::{Bytes, Int, List, Object, Storage, StorageCell, Str, fail};
 
 /// Reserves an entire immutable result before copying any bytes into it.
-pub(super) fn allocate(length: usize) -> Result<Bytes> {
+pub(super) fn allocate(length: usize) -> Result<Vec<u8>> {
     let mut value = Vec::new();
     value
         .try_reserve_exact(length)
-        .map_err(|_| Error::new(Kind::MemoryError, "bytes allocation failed"))?;
+        .map_err(|_| Error::memory_error())?;
     Ok(value)
 }
 
@@ -103,6 +104,28 @@ pub unsafe extern "C" fn imre_bytearray_extend_bytes(
             .with_mut(|s| extend_bytearray(s.bytearray_mut(), &*source))
     };
     finish(result, 0)
+}
+
+/// # Safety
+/// Both arguments are rooted bytearrays, including when they alias.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_bytearray_iadd(output: *const Object, source: *const Object) -> i32 {
+    // In-place concatenation exports the RHS as a buffer before resizing.
+    // With a nonempty aliased RHS that export prevents the resize. Ordinary
+    // .extend() handles self-extension separately and remains valid.
+    if output == source {
+        // SAFETY: the rooted receiver is only borrowed for the length test.
+        if unsafe { super::object(output).0.with(|s| s.bytearray().is_empty()) } {
+            return 1;
+        }
+        return Error::return_static_message(
+            Kind::BufferError,
+            "Existing exports of data: object cannot be re-sized",
+            0,
+        );
+    }
+    // SAFETY: distinct rooted bytearrays can use the normal extension path.
+    unsafe { imre_bytearray_extend(output, source) }
 }
 
 /// # Safety
@@ -359,10 +382,10 @@ pub unsafe extern "C" fn imre_byte_output_finish(output: *const Object) -> *cons
                 unreachable!()
             };
             if output.invalid {
-                return Err(Error::new(
-                    Kind::ValueError,
-                    "bytes must be in range(0, 256)",
-                ));
+                return Err(byte_range_error());
+            }
+            if output.bytes.len() <= 1 {
+                return try_copied_bytes(&output.bytes).map(crate::BytesOwner::into_raw);
             }
             Ok(crate::BytesOwner::into_raw(crate::BytesOwner::new(
                 std::mem::take(&mut output.bytes),
@@ -393,7 +416,12 @@ pub unsafe extern "C" fn imre_int_from_bytes_order(bytes: *const Bytes, little: 
 }
 
 /// Encode an integer at a fixed width after Python argument conversion.
-pub(crate) fn integer_bytes(value: &Int, size: isize, little: bool, signed: bool) -> Result<Bytes> {
+pub(crate) fn integer_bytes(
+    value: &Int,
+    size: isize,
+    little: bool,
+    signed: bool,
+) -> Result<Vec<u8>> {
     if size < 0 {
         return Err(Error::new(
             Kind::ValueError,
@@ -531,7 +559,7 @@ pub(super) fn write_quoted_repr(
 
 /// CPython shares the empty byte string and each possible one-byte field.
 /// Publish each entry only after both its buffer and owner are allocated.
-fn try_copied_bytes(data: &[u8]) -> Result<crate::BytesOwner> {
+pub(super) fn try_copied_bytes(data: &[u8]) -> Result<crate::BytesOwner> {
     use std::sync::OnceLock;
     #[cfg(target_pointer_width = "64")]
     static ALPHABET: [OnceLock<crate::BytesOwner>; 257] = [const { OnceLock::new() }; 257];
@@ -683,6 +711,20 @@ pub unsafe extern "C" fn imre_print_bytes(value: *const Bytes) {
 pub unsafe extern "C" fn imre_bytes_len(value: *const Bytes) -> Word {
     // SAFETY: the input's allocation cannot change while rooted.
     Int::from_usize(unsafe { &*value }.len()).into_raw()
+}
+
+/// Borrow the contiguous buffer for a native loop over immutable bytes.
+///
+/// # Safety
+/// The caller roots `value` until the last byte read and provides a writable length.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_bytes_span(value: *const Bytes, length: *mut usize) -> *const u8 {
+    // SAFETY: the caller keeps the immutable allocation alive and owns the output.
+    unsafe {
+        let bytes = &*value;
+        length.write(bytes.len());
+        bytes.c_span()
+    }
 }
 
 /// Tests emptiness without constructing a tagged length.
@@ -848,8 +890,11 @@ pub unsafe extern "C" fn imre_bytes_slice(
     let result = unsafe {
         let bytes = &*value;
         SliceIndices::new(bytes.len(), start, stop, step).and_then(|slice| {
-            if slice.is_full_forward(bytes.len()) {
-                return Ok(retained(value));
+            if let Some(range) = slice.contiguous_range() {
+                if range.len() == bytes.len() {
+                    return Ok(retained(value));
+                }
+                return try_copied_bytes(&bytes[range]).map(crate::BytesOwner::into_raw);
             }
             let mut result = allocate(slice.len())?;
             result.extend(slice.map(|at| bytes[at]));
@@ -877,6 +922,18 @@ pub unsafe extern "C" fn imre_bytes_count(count: Word) -> *const Bytes {
     finish(result, std::ptr::null())
 }
 
+fn byte_range_error() -> Error {
+    Error::new(Kind::ValueError, "bytes must be in range(0, 256)")
+}
+
+fn checked_byte(word: usize) -> Result<u8> {
+    // Exactly the tagged integers in range(256), including NUL.
+    if (word ^ 1) & !0x1fe != 0 {
+        return Err(byte_range_error());
+    }
+    Ok((word >> 1) as u8)
+}
+
 /// # Safety
 /// Root an exact list[int]; no mutation or callback can occur during conversion.
 #[unsafe(no_mangle)]
@@ -884,6 +941,11 @@ pub unsafe extern "C" fn imre_bytes_list(value: *const List) -> *const Bytes {
     // SAFETY: the rooted list is borrowed only until the immutable result is owned.
     let result = unsafe {
         (&*value).0.with(|values| {
+            match values.as_slice() {
+                [] => return try_copied_bytes(&[]),
+                [n] => return try_copied_bytes(&[checked_byte(n.0)?]),
+                _ => {}
+            }
             let mut result = allocate(values.len())?;
             for (output, input) in result.spare_capacity_mut()[..values.len()]
                 .chunks_mut(64)
@@ -900,27 +962,24 @@ pub unsafe extern "C" fn imre_bytes_list(value: *const List) -> *const Bytes {
                 if invalid & !0x1fe != 0 {
                     // Every invalid exact Int has this same error; no value
                     // conversion can call user code or dereference a heap word.
-                    return Err(Error::new(
-                        Kind::ValueError,
-                        "bytes must be in range(0, 256)",
-                    ));
+                    return Err(byte_range_error());
                 }
             }
             // SAFETY: equal-length chunk pairs initialized every output byte.
             // An error leaves only unpublished u8 values, which need no cleanup.
             result.set_len(values.len());
-            Ok(crate::BytesOwner::into_raw(crate::BytesOwner::new(result)))
+            Ok(crate::BytesOwner::new(result))
         })
     };
-    finish(result, std::ptr::null())
+    finish(result.map(crate::BytesOwner::into_raw), std::ptr::null())
 }
 
 /// Copy two byte slices into one owned result after checking the total allocation.
-pub(crate) fn concat_bytes(left: &[u8], right: &[u8]) -> Result<Bytes> {
+pub(crate) fn concat_bytes(left: &[u8], right: &[u8]) -> Result<Vec<u8>> {
     join_bytes(&[left, right])
 }
 
-fn join_bytes(parts: &[&[u8]]) -> Result<Bytes> {
+fn join_bytes(parts: &[&[u8]]) -> Result<Vec<u8>> {
     let length = parts
         .iter()
         .try_fold(0usize, |len, part| len.checked_add(part.len()))
@@ -947,7 +1006,7 @@ pub unsafe extern "C" fn imre_bytes_interpolate(
 }
 
 /// An unchanged immutable sequence keeps its original owner.
-pub(crate) fn repeat_bytes(bytes: &[u8], count: &Int) -> Result<Option<Bytes>> {
+pub(crate) fn repeat_bytes(bytes: &[u8], count: &Int) -> Result<Option<Vec<u8>>> {
     let count = native_size(count)?.max(0) as usize;
     if count == 1 || bytes.is_empty() {
         return Ok(None);
@@ -1010,9 +1069,23 @@ pub unsafe extern "C" fn imre_str_encode(value: *const Str) -> *const Bytes {
 
 /// Retain an immutable copy of a borrowed input buffer.
 pub(crate) fn owned_input(value: &[u8]) -> Result<crate::BytesOwner> {
-    let mut bytes = allocate(value.len())?;
+    // Use room in the final machine word for a C terminator. If rounding
+    // exceeds an allocation limit, an exact copy is still sufficient.
+    let mut bytes = Vec::new();
+    let rounded = value.len().next_multiple_of(size_of::<usize>());
+    if bytes.try_reserve_exact(rounded).is_err() {
+        bytes = allocate(value.len())?;
+    }
     bytes.extend_from_slice(value);
     crate::BytesOwner::try_new(bytes).map_err(|_| Error::memory_error())
+}
+
+pub(super) fn split_field(source: &crate::BytesOwner, field: &[u8]) -> Result<crate::BytesOwner> {
+    if field.len() == source.len() {
+        Ok(source.clone())
+    } else {
+        try_copied_bytes(field)
+    }
 }
 
 fn split_bytes(source: &crate::BytesOwner, sep: Option<&[u8]>, limit: usize) -> Result<Words> {
@@ -1022,11 +1095,7 @@ fn split_bytes(source: &crate::BytesOwner, sep: Option<&[u8]>, limit: usize) -> 
             .values
             .try_reserve(1)
             .map_err(|_| Error::memory_error())?;
-        let part = if field.len() == source.len() {
-            source.clone()
-        } else {
-            try_copied_bytes(field)?
-        };
+        let part = split_field(source, field)?;
         parts.values.push(crate::BytesOwner::into_raw(part) as Word);
         Ok(())
     };
@@ -1062,6 +1131,41 @@ fn split_bytes(source: &crate::BytesOwner, sep: Option<&[u8]>, limit: usize) -> 
 }
 
 /// # Safety
+/// Both inputs stay rooted. Null chars selects Python's bytes whitespace.
+/// Mode is 0 for both ends, 1 for leading, or 2 for trailing.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_bytes_strip(
+    value: *const Bytes,
+    chars: *const Bytes,
+    mode: u32,
+) -> *const Bytes {
+    // SAFETY: the caller holds both immutable inputs through the copy.
+    let (source, chars) = unsafe { (&*value, chars.as_ref()) };
+    let mut members = [false; 256];
+    for &byte in chars.map_or(&b" \t\n\x0b\x0c\r"[..], Bytes::as_slice) {
+        members[usize::from(byte)] = true;
+    }
+    let keep = |&byte: &u8| !members[usize::from(byte)];
+    let mut field = source.as_slice();
+    if mode != 2 {
+        let start = field.iter().position(keep).unwrap_or(field.len());
+        field = &field[start..];
+    }
+    if mode != 1 {
+        let end = field.iter().rposition(keep).map_or(0, |at| at + 1);
+        field = &field[..end];
+    }
+    if field.len() == source.len() {
+        // SAFETY: an unchanged result can share its caller's immutable input.
+        return unsafe { retained(value) };
+    }
+    finish(
+        try_copied_bytes(field).map(crate::BytesOwner::into_raw),
+        std::ptr::null(),
+    )
+}
+
+/// # Safety
 /// Both byte handles and the integer stay rooted. A null separator means None.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_bytes_split(
@@ -1077,11 +1181,10 @@ pub unsafe extern "C" fn imre_bytes_split(
             Int::borrow(maxsplit),
         )
     };
-    finish(
+    super::finish_object(
         super::text::split_limit(&maxsplit)
-            .and_then(|limit| split_bytes(&source, sep.map(Vec::as_slice), limit))
-            .map(|parts| crate::ObjectOwner::into_raw(parts.into_object())),
-        std::ptr::null(),
+            .and_then(|limit| split_bytes(&source, sep.map(Bytes::as_slice), limit))
+            .map(Words::into_storage),
     )
 }
 
@@ -1333,7 +1436,7 @@ mod tests {
 
     #[test]
     fn indexed_bytes_preserve_tagged_zero_signed_bounds_and_bigint_errors() {
-        let bytes: Bytes = (0..=u8::MAX).collect();
+        let bytes = Bytes::from((0..=u8::MAX).collect::<Vec<_>>());
         assert_eq!(imre_error_pending(), 0);
         // SAFETY: bytes and each canonical integer index remain rooted, and
         // every error below is consumed before entering another indexed read.
@@ -1382,9 +1485,10 @@ mod tests {
                 assert_index_error(expected);
                 assert_eq!(imre_bytes_get_index(&bytes, 0), 1);
             }
-            assert_eq!(imre_bytes_get(&Bytes::new(), 1), 0);
+            let empty = Bytes::default();
+            assert_eq!(imre_bytes_get(&empty, 1), 0);
             assert_index_error("index out of range");
-            assert_eq!(imre_bytes_get_index(&Bytes::new(), 0), 0);
+            assert_eq!(imre_bytes_get_index(&empty, 0), 0);
             assert_index_error("index out of range");
         }
     }
@@ -1523,7 +1627,7 @@ mod tests {
             unsafe {
                 let converted =
                     crate::BytesOwner::from_raw(imre_bytes_list(crate::ListOwner::as_ptr(&source)));
-                assert_eq!(*converted, expected);
+                assert_eq!(converted.as_slice(), expected);
                 assert_eq!(crate::ListOwner::strong_count(&source), 2);
                 alias.0.with_mut(|values| {
                     assert_eq!(values.len(), expected.len());
@@ -1534,7 +1638,7 @@ mod tests {
                         *first = Int::from_usize(255);
                     }
                 });
-                assert_eq!(*converted, expected);
+                assert_eq!(converted.as_slice(), expected);
             }
         }
         assert_eq!(imre_error_pending(), 0);

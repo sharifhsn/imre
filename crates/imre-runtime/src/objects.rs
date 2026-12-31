@@ -22,6 +22,7 @@ mod builtins;
 mod bytes;
 mod rows;
 mod source_calls;
+mod weak_dict;
 pub(crate) use bytes::write_repr as write_bytes_repr;
 pub(crate) mod cache_paths;
 mod calendar;
@@ -39,10 +40,12 @@ mod difflib;
 mod digit_sums;
 mod errno;
 pub(crate) mod exceptions;
+mod exit_stack;
 mod files;
 pub(crate) mod fnmatch;
 mod format_cursors;
 mod functools;
+mod gettext;
 mod hashlib;
 pub(crate) mod scalar_format;
 mod tensor;
@@ -64,6 +67,7 @@ mod mappings;
 mod matching_fields;
 mod module_specs;
 mod namespaces;
+pub(crate) mod numeric;
 pub(crate) mod os;
 mod pair_tables;
 mod patchset;
@@ -79,8 +83,10 @@ mod shutil;
 pub(crate) mod socket;
 mod sorted_split_fields;
 mod source_modules;
+mod split_cursor;
 pub(crate) mod stdio;
 use sorted_split_fields::SortedSplitFields;
+use split_cursor::SplitFields;
 mod stdlib;
 pub(crate) use stdlib::format_fixed_float;
 mod math_reductions;
@@ -105,7 +111,7 @@ pub(crate) use warnings::runtime_warning;
 mod words;
 mod zipfile;
 
-pub(crate) use files::{FileState, errno_error};
+pub(crate) use files::{FileState, errno_error, text_prefix};
 
 use super::{
     Bytes, Error, Int, Kind, List, MAX_LIST_LEN, StorageCell, Str, decode_index, fail, finish,
@@ -156,6 +162,16 @@ fn c_int(word: Word) -> exceptions::Result<libc::c_int> {
 #[repr(transparent)]
 pub struct Object(StorageCell<Storage>);
 
+/// Transfer freshly built storage to the caller or raise a catchable error.
+#[inline]
+fn finish_object(result: Result<Storage, Error>) -> *const Object {
+    let owner = result.and_then(|storage| {
+        crate::ObjectOwner::try_new(Object(StorageCell::new(storage)))
+            .map_err(|_| Error::memory_error())
+    });
+    exceptions::finish(owner.map(crate::ObjectOwner::into_raw), std::ptr::null())
+}
+
 enum Storage {
     Tensor(Box<tensor::Tensor>),
     Thread(Box<threads::Thread>),
@@ -164,6 +180,8 @@ enum Storage {
     ThreadPool(Box<threads::Pool>),
     Future(Box<threads::FutureHandle>),
     Plain,
+    WeakProbe(Rc<weak_dict::Probe>),
+    WeakKeyDict(Rc<weak_dict::Table>),
     WeakProxy(records::weak::WeakRecord, bool),
     FunctoolsPlaceholder {
         class: bool,
@@ -174,10 +192,10 @@ enum Storage {
     TokenMissing,
     // Erase the destructor so programs without a connection do not link SQLite.
     Sqlite(Option<Box<dyn std::any::Any>>),
-    Socket(allocator_api2::boxed::Box<socket::Socket>),
+    Socket(Box<socket::Socket>),
     StrDescriptor(u32),
     Sequence(Words),
-    JoinBuffer(allocator_api2::boxed::Box<join_buffer::JoinBuffer>),
+    JoinBuffer(Box<join_buffer::JoinBuffer>),
     FloatSum(math_reductions::Sum),
     Deque(Box<deque::Deque>),
     DequeIterator(deque::DequeIterator),
@@ -194,17 +212,21 @@ enum Storage {
     IteratorAdapter(Rc<itertools::Adapter>),
     LineIterator(LineIterator),
     SplitFields(SplitFields),
+    BinaryFields(SplitFields<split_cursor::Binary>),
     MatchingFields(matching_fields::MatchingFields),
     BytesIterator(bytes::BytesIterator),
     ByteArray(Vec<u8>),
+    FloatArray(crate::Shared<numeric::View>),
+    MemoryView(crate::Shared<numeric::View>),
     ByteOutput(bytes::ByteOutput),
     TupleBuffer(Vec<OwnedWord>),
     SimpleNamespace(crate::ObjectOwner),
     SourceModule {
         name: crate::StrOwner,
         filename: crate::StrOwner,
+        package: Option<crate::StrOwner>,
     },
-    Hash(allocator_api2::boxed::Box<hashlib::DigestState>),
+    Hash(Box<hashlib::DigestState>),
     Poll(Rc<std::cell::RefCell<readiness::Poll>>),
     NativeModule(errno::Module),
     ModuleNamespace(Rc<errno::Registry>),
@@ -214,11 +236,11 @@ enum Storage {
     CsvWriter(Box<csv::Writer>),
     CodecInfo(codecs::Codec),
     CodecWriterClass(codecs::writer::WriterClass),
-    CodecWriter(allocator_api2::boxed::Box<codecs::writer::Writer>),
+    CodecWriter(Box<codecs::writer::Writer>),
     Exception(exceptions::Exception),
     ObjectValue(OwnedWord),
     File(files::BoxedFile),
-    ZipFile(allocator_api2::boxed::Box<zipfile::Archive>),
+    ZipFile(Box<zipfile::Archive>),
     ZipInfo(crate::Shared<zipfile::Info>),
     Popen(Box<processes::Popen>),
     ProcessSelectorClass(bool),
@@ -226,6 +248,7 @@ enum Storage {
     AsyncCoroutine(Rc<asyncio::Task>),
     AsyncTask(Rc<asyncio::Task>),
     GeneratorContext(Rc<contexts::Manager>),
+    ExitStack(Vec<exit_stack::Callback>),
     DirectoryContext(tempdirs::DirectoryContext),
     Document(json::readonly::document::Value),
     EventLoop(Rc<asyncio::EventLoop>),
@@ -236,7 +259,7 @@ enum Storage {
         name: std::cell::OnceCell<StrOwner>,
     },
     PathInfo(Box<paths::Info>),
-    PurePath(allocator_api2::boxed::Box<paths::PurePath>),
+    PurePath(Box<paths::PurePath>),
     PathIterator(Box<paths::PathIterator>),
     PatchSet(patchset::PatchSet),
     PatchedFile(patchset::PatchedFile),
@@ -259,7 +282,7 @@ enum Storage {
         sort_keys: bool,
     },
     JsonDecoder(crate::ObjectOwner),
-    PairTable(allocator_api2::boxed::Box<pair_tables::Table>),
+    PairTable(Box<pair_tables::Table>),
     SortedSplitFields(Box<SortedSplitFields>),
     RegexPositionIterator(regexes::FindIter, usize),
 }
@@ -602,7 +625,7 @@ unsafe fn replacement(value: *const Object, word: Word, kind: u32) -> Result<Own
 
 /// # Safety
 /// All handles are rooted; the replacement has the sequence's declared kind and
-/// preserves heap acyclicity. Failed indexing leaves the sequence unchanged.
+/// preserves the checked ownership graph. Failed indexing leaves the sequence unchanged.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_seq_set(value: *const Object, at: Word, word: Word, kind: u32) {
     // SAFETY: the caller roots the exact canonical integer index.
@@ -672,7 +695,7 @@ pub unsafe extern "C" fn imre_seq_set_index(value: *const Object, at: Word, word
 ///
 /// # Safety
 /// The receiver must use ordinary word storage. The rooted element must match
-/// its kind and preserve acyclicity. Neither operation can reenter Python.
+/// its kind and preserve the checked ownership graph. Neither operation can reenter Python.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_seq_append_owned(value: *const Object, word: Word, kind: u32) -> i32 {
     // SAFETY: these element types have ordinary word storage; value-struct rows
@@ -707,7 +730,7 @@ unsafe fn append_sequence_word<const OWNED: bool>(
 }
 
 /// # Safety
-/// The rooted word matches this sequence's element kind and preserves acyclicity.
+/// The rooted word matches the element kind and can only close a traced record cycle.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_seq_append(value: *const Object, word: Word, kind: u32) -> i32 {
     // SAFETY: the borrowed word stays rooted while the backing buffer moves.
@@ -735,7 +758,7 @@ pub unsafe extern "C" fn imre_seq_append(value: *const Object, word: Word, kind:
 
 /// # Safety
 /// The caller roots the receiver, integer index and element of the checked kind.
-/// The element preserves acyclicity, as for imre_seq_append.
+/// The element preserves the checked ownership graph, as for imre_seq_append.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_seq_insert(value: *const Object, index: Word, word: Word, kind: u32) {
     // SAFETY: materializing private storage and moving rooted slots cannot invoke user code.
@@ -1157,7 +1180,7 @@ pub unsafe extern "C" fn imre_str_concat_parts(
             // SAFETY: the sum excludes the handle sentinel and overflow.
             return match unsafe { copy_parts(pair, usize_of(length)) } {
                 Some(owner) => StrOwner::into_raw(owner),
-                None => Error::allocation().returning(std::ptr::null()),
+                None => Error::memory_error().returning(std::ptr::null()),
             };
         }
     }
@@ -1441,7 +1464,7 @@ unsafe fn append_utf8_slow(mut owner: StrOwner, data: *const u8, length: usize) 
 
 fn finish_shared_append(
     owner: StrOwner,
-    result: Result<StrOwner, allocator_api2::alloc::AllocError>,
+    result: Result<StrOwner, std::alloc::AllocError>,
 ) -> *const Str {
     match result {
         Ok(result) => StrOwner::into_raw(result),
@@ -1500,7 +1523,7 @@ unsafe fn concat_parts(parts: *const StringPart, count: usize) -> Result<StrOwne
         unsafe { std::slice::from_raw_parts(parts, count) }
     };
     // SAFETY: all descriptor sources remain rooted through this call.
-    let (length, shared) = unsafe { concat_size(0, parts) }.ok_or_else(Error::allocation)?;
+    let (length, shared) = unsafe { concat_size(0, parts) }.ok_or_else(Error::memory_error)?;
     if let Some(shared) = shared {
         return Ok(shared);
     }
@@ -1508,7 +1531,7 @@ unsafe fn concat_parts(parts: *const StringPart, count: usize) -> Result<StrOwne
         return text::try_owned_string("");
     }
     // SAFETY: concat_size checked the total length of these rooted parts.
-    unsafe { copy_parts(parts, length) }.ok_or_else(Error::allocation)
+    unsafe { copy_parts(parts, length) }.ok_or_else(Error::memory_error)
 }
 
 /// # Safety
@@ -1516,7 +1539,7 @@ unsafe fn concat_parts(parts: *const StringPart, count: usize) -> Result<StrOwne
 /// byte lengths must sum to `length`.
 #[inline(always)]
 unsafe fn copy_parts(parts: &[StringPart], length: usize) -> Option<StrOwner> {
-    let mut result = Str::try_with_capacity(length).ok()?;
+    let mut result = crate::try_str_buffer(length)?;
     {
         // SAFETY: the fresh result has capacity for the checked total. We fill
         // its spare bytes without reading or moving it, then publish length once.
@@ -1640,14 +1663,49 @@ pub unsafe extern "C" fn imre_str_field_spans(
     separator: i32,
     count_all: bool,
 ) {
+    // SAFETY: the caller supplies the whole rooted string and span table.
+    unsafe { scan_spans(&*value, |i| i, output, fields, separator, count_all) }
+}
+
+/// Split after trimming a literal ASCII character. Offsets still refer to value.
+///
+/// # Safety
+/// The source and output must satisfy the same contract as imre_str_field_spans.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_str_split_spans(
+    value: *const Str,
+    output: *mut usize,
+    fields: u32,
+    separator: i32,
+    count_all: bool,
+    strip: i32,
+) {
     // SAFETY: the source is rooted for this scan.
-    let source = unsafe { &*value };
+    let owner = unsafe { &*value };
+    let source = crate::strip_split_source(owner, strip);
+    let base = source.as_ptr() as usize - owner.as_ptr() as usize;
+    // SAFETY: source is a substring of owner and output is the caller's span table.
+    unsafe { scan_spans(source, |i| base + i, output, fields, separator, count_all) }
+}
+
+/// # Safety
+/// Output has room for a count and fields pairs. offset maps into the rooted owner.
+// A generic offset keeps base out of the field_boundaries closure for ordinary splits.
+#[inline(always)]
+unsafe fn scan_spans(
+    source: &str,
+    offset: impl Fn(usize) -> usize,
+    output: *mut usize,
+    fields: u32,
+    separator: i32,
+    count_all: bool,
+) {
     let mut count = 0;
     let mut visit = |start: usize, len: usize| {
         if count < fields as usize {
             // SAFETY: the caller provides two words for each requested span.
             unsafe {
-                output.add(1 + 2 * count).write(start as Word);
+                output.add(1 + 2 * count).write(offset(start) as Word);
                 output.add(2 + 2 * count).write(len as Word);
             }
         }
@@ -1713,8 +1771,16 @@ pub unsafe extern "C" fn imre_str_field_eq(
     i32::from(&source.as_bytes()[range] == literal.as_bytes())
 }
 
+unsafe fn field_text(source: &str, fields: *const usize, index: u32) -> crate::Result<&str> {
+    // SAFETY: the caller passes this source's initialized table and an
+    // index below the number of requested spans.
+    let range = unsafe { field_range(fields, index) }.ok_or_else(Error::index)?;
+    Ok(&source[range])
+}
+
 /// # Safety
-/// The input owns the requested field in the initialized span table.
+/// Root the source and pass its initialized field table. The index must
+/// be below the number of spans requested at the split.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_str_field_int(
     value: *const Str,
@@ -1722,11 +1788,29 @@ pub unsafe extern "C" fn imre_str_field_int(
     index: u32,
 ) -> Word {
     // SAFETY: index is below the table capacity and value is rooted.
-    let (source, range) = unsafe { (&*value, field_range(fields, index)) };
-    let Some(range) = range else {
-        return Error::index().returning(1);
-    };
-    crate::finish(crate::decimal_word(&source[range]), 1)
+    let field = unsafe { field_text(&*value, fields, index) };
+    crate::finish(field.and_then(crate::decimal_word), 1)
+}
+
+/// Parse a delimited list inside an existing column, without copying it.
+///
+/// # Safety
+/// Root the source and pass its initialized field table. The index must
+/// be below the number of spans requested at the split.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_str_field_int_list(
+    value: *const Str,
+    fields: *const usize,
+    index: u32,
+    sep: u32,
+    strip: i32,
+) -> *const crate::List {
+    // SAFETY: the caller supplies the initialized spans and live source.
+    let field = unsafe { field_text(&*value, fields, index) };
+    crate::finish(
+        field.and_then(|text| crate::split_int_list(text, sep as u8, strip)),
+        std::ptr::null(),
+    )
 }
 
 /// Materialize a split field at the original subscription, preserving its bounds error.
@@ -1906,54 +1990,8 @@ fn owned_split_field(source: &StrOwner, range: std::ops::Range<usize>) -> Result
     )
 }
 
-struct SplitFields {
-    source: StrOwner,
-    separator: u8,
-    start: usize,
-}
-
-impl SplitFields {
-    fn next(&mut self) -> Result<Option<(OwnedWord, Option<OwnedWord>)>, Error> {
-        let start = self.start;
-        let Some(remaining) = self.source.as_bytes().get(start..) else {
-            return Ok(None);
-        };
-        let end = memchr::memchr(self.separator, remaining)
-            .map_or(self.source.len(), |offset| start + offset);
-        let word = owned_split_field(&self.source, start..end)?;
-        // A separator at the end leaves one final empty field to yield.
-        self.start = end + 1;
-        Ok(Some((word, None)))
-    }
-}
-
-/// Creates a cursor for an immediately consumed `text.split(sep)`.
-///
-/// # Safety
-/// The caller roots the string for this call and passes an ASCII separator.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_str_split_byte_iter(
-    value: *const Str,
-    separator: u8,
-) -> *const Object {
-    // SAFETY: the caller roots the immutable source while the cursor acquires it.
-    let source = unsafe { StrOwner::acquire_word(value as Word) };
-    let fields = SplitFields {
-        source,
-        separator,
-        start: 0,
-    };
-    crate::ObjectOwner::into_raw(crate::ObjectOwner::new(Object(StorageCell::new(
-        Storage::SplitFields(fields),
-    ))))
-}
-
 fn owned_line(source: &StrOwner, range: std::ops::Range<usize>) -> Result<StrOwner, Error> {
-    if range == (0..source.len()) {
-        Ok(StrOwner::clone(source))
-    } else {
-        text::try_owned_string(&source[range])
-    }
+    text::split_part(source, &source[range]).map_err(|_| Error::memory_error())
 }
 
 impl LineIterator {
@@ -2091,6 +2129,24 @@ mod tests {
                 unsafe { imre_str_field_spans(&text, spans.as_mut_ptr(), 3, 124, full) };
                 assert_eq!(spans[0] >> 1, if full { 6 } else { 4 });
                 assert_eq!(spans[1..], [0, padding, padding + 1, 0, padding + 2, 2]);
+            }
+        }
+    }
+
+    #[test]
+    fn trimmed_split_offsets_refer_to_the_original_owner() {
+        for (mode, expected) in [
+            (0, [5, 2, 2, 5, 1]),
+            (1, [5, 2, 2, 5, 3]),
+            (2, [5, 0, 4, 5, 1]),
+        ] {
+            for (text, sep) in [("::é|a::", 124), ("::é a::", -1)] {
+                let owner = Str::new(text);
+                let mut spans = [0; 5];
+                let strip = (mode << 8) | i32::from(b':');
+                // SAFETY: owner is live and spans holds the count and two pairs.
+                unsafe { imre_str_split_spans(&owner, spans.as_mut_ptr(), 2, sep, true, strip) };
+                assert_eq!(spans, expected);
             }
         }
     }
@@ -2590,7 +2646,7 @@ mod tests {
         // SAFETY: the call consumes the slot's owner and restores it on failure.
         let result = finish_shared_append(
             unsafe { StrOwner::from_raw(original) },
-            Err(allocator_api2::alloc::AllocError),
+            Err(std::alloc::AllocError),
         );
         assert!(result.is_null());
         assert_eq!(exceptions::imre_error_pending(), 1);

@@ -55,10 +55,7 @@ pub(super) fn lists<'a>(
     };
     if !clause.ifs.is_empty()
         || a.id == b.id
-        || !matches!(&*zip.func, ast::Expr::Name(name) if name.id == "zip")
-        || checker.resolve(&zip.func).is_some()
-        || checker.names.contains_key("zip")
-        || checker.local_functions.contains_key("zip")
+        || !checker.unshadowed_builtin(&zip.func, "zip")
         || strict.arg.as_deref() != Some("strict")
         || !matches!(&strict.value, ast::Expr::BooleanLiteral(value) if value.value)
     {

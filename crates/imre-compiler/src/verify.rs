@@ -45,6 +45,7 @@ pub(crate) fn module(module: &Module) -> Result<(), String> {
         }
         verifier.distinct_slots(&function.params)?;
     }
+    let mut global_mutability = vec![None; module.globals.len()];
     for (index, function) in module.functions.iter().chain([&module.entry]).enumerate() {
         let verifier = Verifier { module, function };
         let result = (|| {
@@ -60,7 +61,22 @@ pub(crate) fn module(module: &Module) -> Result<(), String> {
                 verifier.expression_types(value)
             })?;
             verifier.block(&function.body)?;
-            expressions(&function.body, |value, _| verifier.expression(value))
+            expressions(&function.body, |value, _| {
+                verifier.expression(value)?;
+                // GlobalSet initializes both kinds. Only fixed reads may borrow across calls.
+                let (slot, mutable) = match value.kind {
+                    ExprKind::Builtin(Builtin::GlobalGet(slot), _) => (slot, false),
+                    ExprKind::Builtin(
+                        Builtin::MutableGlobalGet(slot) | Builtin::MutableGlobalSet(slot),
+                        _,
+                    ) => (slot, true),
+                    _ => return Ok(()),
+                };
+                require(
+                    *global_mutability[slot].get_or_insert(mutable) == mutable,
+                    "fixed read of a mutable global",
+                )
+            })
         })();
         result.map_err(|error| {
             let name = if index == module.functions.len() {
@@ -221,11 +237,13 @@ impl Verifier<'_> {
                 input,
                 length,
                 items,
+                mapped_origin,
             } => {
                 require(
                     matches!(
-                        input.kind,
-                        ExprKind::Builtin(Builtin::SplitIntList { .. } | Builtin::Split, _)
+                        (&input.kind, mapped_origin),
+                        (ExprKind::Builtin(Builtin::SplitIntList { .. }, _), None)
+                            | (ExprKind::Builtin(Builtin::Split, _), Some(_))
                     ),
                     "integer unpack requires an eager or mapped split conversion",
                 )?;
@@ -293,9 +311,16 @@ impl Verifier<'_> {
                 ready,
                 kind,
             } => {
+                let ty = self.local(*iterator)?;
+                let element = self.module.types.cursor_element(ty);
                 let item_type = match kind {
-                    crate::ir::IterNextKind::String | crate::ir::IterNextKind::SplitField => {
-                        Some(Type::Str)
+                    crate::ir::IterNextKind::String => Some(Type::Str),
+                    crate::ir::IterNextKind::SplitField => {
+                        require(
+                            matches!(element, Some(Type::Str | Type::Bytes)),
+                            "expected a split field cursor",
+                        )?;
+                        None
                     }
                     crate::ir::IterNextKind::CodePoint | crate::ir::IterNextKind::Utf8Byte => {
                         Some(Type::Int)
@@ -306,8 +331,7 @@ impl Verifier<'_> {
                     same(self.local(*key)?, ty)?;
                     require(value.is_none(), "a string cursor yields one item")?;
                 }
-                let ty = self.local(*iterator)?;
-                if let Some(element) = self.module.types.cursor_element(ty) {
+                if let Some(element) = element {
                     same(self.local(*key)?, element)?;
                     require(value.is_none(), "a typed cursor yields one item")?;
                 } else {
@@ -606,6 +630,50 @@ impl Verifier<'_> {
             ExprKind::Field(receiver, field) => self.field(receiver.ty, *field, value.ty),
             ExprKind::Builtin(operation, args) => {
                 match operation {
+                    Builtin::BoxedResultCallable(adapter) => {
+                        let [entry] = args.as_slice() else {
+                            return Err("a callable result view needs one source".into());
+                        };
+                        let body = self.callee(*adapter)?;
+                        let (params, result) = types
+                            .signature(entry.ty)
+                            .ok_or("the boxed provider must be callable")?;
+                        require(
+                            matches!(entry.kind, ExprKind::Builtin(Builtin::StaticFunction(_), _))
+                                && params.is_empty()
+                                && result != Type::ObjectValue
+                                && types.nullary_object_callback(value.ty)
+                                && body.params.is_empty()
+                                && body.returns == Type::ObjectValue,
+                            "the boxed provider requires an unbound nullary function and a checked adapter",
+                        )?;
+                    }
+                    Builtin::DefaultCallable(adapter) => {
+                        let [entry] = args.as_slice() else {
+                            return Err("a defaulted callback needs one source function".into());
+                        };
+                        require(
+                            matches!(entry.kind, ExprKind::Builtin(Builtin::StaticFunction(_), _)),
+                            "a defaulted callback must preserve a static function",
+                        )?;
+                        let (full, result) = types
+                            .signature(entry.ty)
+                            .ok_or("defaulted source is not callable")?;
+                        let (prefix, returns) = types
+                            .signature(value.ty)
+                            .ok_or("shortened view is not callable")?;
+                        let body = self.callee(*adapter)?;
+                        same(result, returns)?;
+                        same(body.returns, returns)?;
+                        require(
+                            full.len() > prefix.len()
+                                && full.starts_with(&prefix)
+                                && prefix
+                                    .into_iter()
+                                    .eq(body.params.iter().map(|&slot| body.locals[slot])),
+                            "defaulted callback does not match its positional prefix",
+                        )?;
+                    }
                     Builtin::StaticFunction(function) => {
                         let [entry] = args.as_slice() else {
                             return Err("static function needs one callable".into());
@@ -627,8 +695,8 @@ impl Verifier<'_> {
                             labels.len() == fields.len()
                                 && fields
                                     .iter()
-                                    .all(|field| matches!(field.ty, Type::Str | Type::Int)),
-                            "str.format needs one str or int per field label",
+                                    .all(|field| self.module.types.named_format_field(field.ty)),
+                            "str.format needs one supported value per field label",
                         )?;
                     }
                     Builtin::RecordFromFields => {
@@ -649,7 +717,7 @@ impl Verifier<'_> {
                             same(field.ty, *expected)?;
                         }
                     }
-                    Builtin::GlobalGet(slot) => {
+                    Builtin::GlobalGet(slot) | Builtin::MutableGlobalGet(slot) => {
                         let ty = *self
                             .module
                             .globals
@@ -658,7 +726,7 @@ impl Verifier<'_> {
                         require(args.is_empty(), "global read takes no arguments")?;
                         same(value.ty, ty)?;
                     }
-                    Builtin::GlobalSet(slot) => {
+                    Builtin::GlobalSet(slot) | Builtin::MutableGlobalSet(slot) => {
                         let ty = *self
                             .module
                             .globals
@@ -743,6 +811,32 @@ mod tests {
     }
 
     #[test]
+    fn mutable_global_cannot_be_read_as_fixed() {
+        let mut module = empty();
+        module.globals.push(Type::Int);
+        module.functions.push(Function {
+            body: vec![Statement::Expr(Expr {
+                ty: Type::None,
+                kind: ExprKind::Builtin(Builtin::MutableGlobalSet(0), vec![Expr::integer(2)]),
+            })],
+            ..module.entry.clone()
+        });
+        let read = |op| {
+            Statement::Expr(Expr {
+                ty: Type::Int,
+                kind: ExprKind::Builtin(op, vec![]),
+            })
+        };
+        module.entry.body = vec![
+            Statement::store_global(0, Expr::integer(1)),
+            read(Builtin::GlobalGet(0)),
+        ];
+        reject(&module, "fixed read of a mutable global");
+        module.entry.body[1] = read(Builtin::MutableGlobalGet(0));
+        super::module(&module).unwrap();
+    }
+
+    #[test]
     fn rejects_inference_markers_in_storage_and_executable_operations() {
         let mut module = empty();
         module.entry.locals.push(Type::Unrepresented);
@@ -786,11 +880,21 @@ mod tests {
                 kind: ExprKind::Builtin(Builtin::StringFormat(vec!["item".into()]), args),
             })
         };
-        module.entry.body = vec![format(vec![Expr::integer(1)])];
-        super::module(&module).unwrap();
-        for invalid in [vec![], vec![Expr::none()]] {
+        for field in [Expr::integer(1), Expr::none()] {
+            module.entry.body = vec![format(vec![field])];
+            super::module(&module).unwrap();
+        }
+        let unsupported = Expr {
+            ty: Type::Bytes,
+            kind: ExprKind::Bytes(vec![1]),
+        };
+        for invalid in [
+            vec![],
+            vec![unsupported],
+            vec![Expr::none(), Expr::integer(1)],
+        ] {
             module.entry.body = vec![format(invalid)];
-            reject(&module, "str.format needs one str or int");
+            reject(&module, "str.format needs one supported value");
         }
     }
 

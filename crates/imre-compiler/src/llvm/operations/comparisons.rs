@@ -2,7 +2,7 @@
 use super::super::{Compare, Expr, Type, Value, read_only_field_operand};
 use super::ValueJoin;
 use crate::ir::{Builtin, ExprKind};
-use crate::llvm::Emitter;
+use crate::llvm::{CheckedFaultOrigin, Emitter};
 use ruff_python_ast::CmpOp;
 
 impl Value {
@@ -37,17 +37,32 @@ impl Emitter<'_, '_> {
             source.operand
         );
         match (op, expressions) {
-            (Builtin::Int(conversion), [_]) => {
+            (
+                Builtin::Int(conversion)
+                | Builtin::SplitIntList {
+                    origin: conversion, ..
+                },
+                [_],
+            ) => {
                 let origins = crate::ir::SplitFieldOrigins {
                     index: origin.clone(),
                     conversion: conversion.clone(),
                 };
-                let operand = self.at_builtin_origin(
-                    &Builtin::SplitIntField(u32::from(*index), Box::new(origins)),
-                    |e| e.checked_instruction(format!("call i64 @imre_str_field_int({field})")),
-                );
+                let (ty, operand) =
+                    self.at_fault_origin(Some(CheckedFaultOrigin::SplitField(origins)), |e| {
+                        if let Builtin::SplitIntList { sep, strip, .. } = op {
+                            let strip = strip.map_or(-1, i32::from);
+                            let call = format!(
+                                "call ptr @imre_str_field_int_list({field}, i32 {sep}, i32 {strip})"
+                            );
+                            (Type::ListInt, e.checked_pointer(call))
+                        } else {
+                            let call = format!("call i64 @imre_str_field_int({field})");
+                            (Type::Int, e.checked_instruction(call))
+                        }
+                    });
                 Some(Value {
-                    ty: Type::Int,
+                    ty,
                     operand,
                     small_integer: false,
                 })

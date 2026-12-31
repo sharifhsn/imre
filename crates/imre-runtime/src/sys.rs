@@ -4,10 +4,12 @@ pub(crate) const MAXSIZE: usize = isize::MAX as usize;
 pub(crate) const STDLIB_MODULE_NAMES: &str = include_str!("../native/stdlib-module-names.txt");
 
 pub(crate) mod context_warnings;
+#[cfg(unix)]
+mod platform;
 mod recursion;
 
 use super::{Int, LazyLock, Mutex, OUTPUT, Output, Str, flush_stdout, initialize_io};
-pub(crate) use recursion::with_recursion_frame;
+pub(crate) use recursion::{warning_caller, with_recursion_frame};
 mod intern;
 use crate::StrOwner;
 use crate::objects::{Codec, errno_error};
@@ -18,7 +20,7 @@ pub(crate) use encoding::localeconv::numeric_locale;
 mod warnoptions;
 pub(crate) use encoding::{file_encoding, with_errno_message, with_process_locale};
 mod input;
-pub(super) use input::{map_input_line, read_input, read_input_line};
+pub(super) use input::{map_input_line, read_input, read_input_line, read_input_size};
 mod encoding_names;
 pub(crate) use encoding_names::{FILESYSTEM_ERRORS, filesystem_codec};
 
@@ -213,6 +215,15 @@ fn with_standard_output<T>(stderr: bool, operation: impl FnOnce(&mut Output) -> 
     } else {
         operation(&mut OUTPUT.lock().unwrap_or_else(|p| p.into_inner()))
     }
+}
+
+/// The binary view operates below pending encoded text.
+pub(crate) fn write_standard_bytes(stderr: bool, data: &[u8]) -> io::Result<()> {
+    with_standard_output(stderr, |out| out.raw.write_all(data))
+}
+
+pub(crate) fn flush_standard_bytes(stderr: bool) -> io::Result<()> {
+    with_standard_output(stderr, |out| out.raw.flush())
 }
 
 pub(crate) fn close_standard_output(stderr: bool, flush_text: bool) -> io::Result<()> {

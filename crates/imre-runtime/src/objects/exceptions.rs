@@ -22,8 +22,6 @@ use std::rc::Rc;
 pub(crate) use imre_ast::exceptions::Kind;
 use ruff_python_literal::escape::{Escape, UnicodeEscape};
 
-use allocator_api2::boxed::Box;
-
 use super::words::{OwnedWord, WordKind};
 use super::{Object, Storage, StorageCell, Str, fail, object};
 
@@ -122,6 +120,7 @@ enum Payload {
     Message(StrOwner),
     /// Some builtins render a human message that differs from their original arguments.
     Arguments(Box<BuiltinArguments>),
+    Syntax(Rc<SyntaxDiagnostic>),
     Json(Rc<JsonError>),
     Tree(Rc<tree::Errors>),
     Key(OwnedWord),
@@ -141,6 +140,13 @@ struct BuiltinArguments {
     message: StrOwner,
     args: smallvec::SmallVec<[OwnedWord; 5]>,
     os_paths: Option<Box<os::Filenames>>,
+}
+
+struct SyntaxDiagnostic {
+    msg: StrOwner,
+    line: i64,
+    offset: i64,
+    location: Option<OwnedWord>,
 }
 
 struct JsonError {
@@ -204,7 +210,7 @@ impl Exception {
     /// Own every argument before invoking a formatter that can reinitialize the exception.
     fn display_snapshot(&self) -> Result<Self> {
         fn boxed<T>(value: T) -> Result<Box<T>> {
-            Box::try_new(value).map_err(|_| Error::allocation())
+            crate::fallible_box::try_box(value).map_err(|_| Error::allocation())
         }
 
         let payload = match &self.payload {
@@ -237,6 +243,7 @@ impl Exception {
             }
             Payload::Empty
             | Payload::Message(_)
+            | Payload::Syntax(_)
             | Payload::Json(_)
             | Payload::Tree(_)
             | Payload::Key(_)
@@ -347,14 +354,25 @@ impl Exception {
     }
 
     fn name(&self) -> &str {
-        self.named().map_or_else(
-            || self.kind.name(),
-            |descriptor| descriptor.qualified_name().rsplit('.').next().unwrap(),
-        )
+        // The shared kind table also contains qualified names. Use a
+        // single projection for builtins, library and user-defined types.
+        self.diagnostic_name().rsplit('.').next().unwrap()
+    }
+
+    /// Builtins use a bare identifier in the native class table. For a
+    /// named exception the descriptor omits a module only for the entry
+    /// script, whose traceback suppresses the __main__ prefix.
+    pub(super) fn nominal_name(&self) -> std::borrow::Cow<'static, str> {
+        let name = self.diagnostic_name();
+        if self.named().is_some() && !name.contains('.') {
+            std::borrow::Cow::Owned(format!("__main__.{name}"))
+        } else {
+            std::borrow::Cow::Borrowed(name)
+        }
     }
 
     /// Python tracebacks qualify standard-library exceptions with their defining module.
-    fn diagnostic_name(&self) -> &str {
+    fn diagnostic_name(&self) -> &'static str {
         if let Some(descriptor) = self.named() {
             return descriptor.qualified_name();
         }
@@ -381,6 +399,8 @@ impl Exception {
             Kind::SqliteIntegrityError => "sqlite3.IntegrityError",
             Kind::SqliteDataError => "sqlite3.DataError",
             Kind::StructError => "struct.error",
+            Kind::PatternError => "re.PatternError",
+            Kind::GetPassWarning => "getpass.GetPassWarning",
             Kind::CancelledError => "asyncio.exceptions.CancelledError",
             Kind::BadZipFile => "zipfile.BadZipFile",
             Kind::IllegalMonthError => "calendar.IllegalMonthError",
@@ -413,10 +433,25 @@ pub(crate) struct Error {
     kind: Kind,
     // A missing payload uses the preallocated MemoryError when raised.
     payload: Option<Payload>,
-    cause: Option<crate::ObjectOwner>,
+    cause: Option<ErrorOwner>,
+}
+
+enum ErrorOwner {
+    Cause(crate::ObjectOwner),
+    Raised(crate::ObjectOwner),
 }
 
 impl Error {
+    /// Carry an already raised callback exception through fallible cursor
+    /// composition without turning a failed pull into ordinary exhaustion.
+    pub(super) fn raised(owner: crate::ObjectOwner) -> Self {
+        Self {
+            kind: kind_of(&owner),
+            payload: None,
+            cause: Some(ErrorOwner::Raised(owner)),
+        }
+    }
+
     pub(super) fn exit_status(status: i32) -> Self {
         let word = crate::Int::small(i64::from(status)).unwrap().into_raw();
         // SAFETY: the tagged integer transfers its owned word to the exception.
@@ -457,6 +492,49 @@ impl Error {
                 message: StrOwner::new(format!("('{MESSAGE}', {repr})").into()),
                 args: smallvec::smallvec![Self::string_arg(MESSAGE), value],
                 os_paths: None,
+            }))),
+            cause: None,
+        }
+    }
+
+    /// SyntaxError distinguishes the rendered location from the message
+    /// and from its positional arguments. An unexpected EOF carries line
+    /// attributes even when the exception has only one argument.
+    pub(super) fn tokenizer_issue(kind: Kind, issue: imre_ast::tokenizer::Issue) -> Self {
+        if kind == Kind::OverflowError {
+            return Self::new(kind, issue.message);
+        }
+        let location = if let Some(text) = issue.text {
+            let end = |n| {
+                if kind == Kind::SyntaxError {
+                    Self::int_arg(crate::Int::from(n))
+                } else {
+                    // SAFETY: the None word is always zero and has no owner.
+                    unsafe { OwnedWord::from_owned(0, WordKind::new(0)) }
+                }
+            };
+            let fields = [
+                Self::string_arg("<string>"),
+                Self::int_arg(crate::Int::from(issue.line)),
+                Self::int_arg(crate::Int::from(issue.offset)),
+                Self::string_arg(text),
+                end(issue.line),
+                end(issue.offset),
+            ];
+            match super::records::tuples::tuple_from_words(fields.into_iter()) {
+                Ok(word) => Some(word),
+                Err(error) => return error,
+            }
+        } else {
+            None
+        };
+        Self {
+            kind,
+            payload: Some(Payload::Syntax(Rc::new(SyntaxDiagnostic {
+                msg: StrOwner::new(issue.message.into()),
+                line: issue.line,
+                offset: issue.offset,
+                location,
             }))),
             cause: None,
         }
@@ -777,19 +855,24 @@ impl Error {
 
     /// Retain the original exception when a native operation translates an error.
     pub(super) fn with_cause(mut self, cause: Self) -> Self {
-        self.cause = Some(cause.into_object());
+        self.cause = Some(ErrorOwner::Cause(cause.into_object()));
         self
     }
 
     pub(crate) fn with_pending_cause(mut self) -> Self {
-        self.cause = take_pending();
+        self.cause = take_pending().map(ErrorOwner::Cause);
         self
     }
 
     fn into_object(self) -> crate::ObjectOwner {
+        let cause = match self.cause {
+            Some(ErrorOwner::Raised(owner)) => return owner,
+            Some(ErrorOwner::Cause(owner)) => Some(owner),
+            None => None,
+        };
         match self.payload {
             Some(payload @ (Payload::Empty | Payload::Message(_)))
-                if self.kind == Kind::MemoryError && self.cause.is_none() =>
+                if self.kind == Kind::MemoryError && cause.is_none() =>
             {
                 if matches!(payload, Payload::Message(_))
                     && let Ok(error) =
@@ -799,7 +882,7 @@ impl Error {
                 }
                 MEMORY_ERRORS.with(|errors| memory_error_slot(errors).borrow().clone())
             }
-            Some(payload) => exception_with_cause(self.kind, payload, self.cause),
+            Some(payload) => exception_with_cause(self.kind, payload, cause),
             None => SEQUENCE_ALLOCATION_ERROR.with_borrow(crate::ObjectOwner::clone),
         }
     }
@@ -814,7 +897,8 @@ impl Error {
     #[inline(never)]
     pub(crate) fn raise(self) {
         // Allocation failures use reserved exception owners and cannot retain a handler.
-        if self.kind == Kind::MemoryError {
+        // A callback exception already has its original context.
+        if self.kind == Kind::MemoryError || matches!(self.cause, Some(ErrorOwner::Raised(_))) {
             replace_pending(Some(self.into_object()));
         } else {
             publish_raised(self.into_object());
@@ -1639,6 +1723,16 @@ impl Storage {
                 Some(paths) => paths.message(&arguments.message),
                 None => Ok(arguments.message.clone()),
             },
+            Payload::Syntax(error) => {
+                let mut text = String::new();
+                write!(
+                    super::values::ReprWriter(&mut text),
+                    "{} (<string>, line {})",
+                    error.msg,
+                    error.line
+                )?;
+                rendered(text.into())
+            }
             Payload::Json(e) => {
                 let mut text = String::new();
                 write!(
@@ -1678,7 +1772,17 @@ pub unsafe extern "C" fn imre_json_error_field(value: *const Object, field: u32)
     let result = unsafe {
         object(value).0.with(|storage| {
             let exception = storage.exception();
-            if let Payload::Json(e) = &exception.payload {
+            if let Payload::Syntax(e) = &exception.payload {
+                match field {
+                    0 => return Ok(StrOwner::into_raw(e.msg.clone()) as usize),
+                    3 => return Ok(crate::Int::from(e.line).into_raw()),
+                    5 => return Ok(crate::Int::from(e.offset).into_raw()),
+                    _ => {}
+                }
+            }
+            if let Payload::Json(e) = &exception.payload
+                && field < 5
+            {
                 return Ok(match field {
                     0 => StrOwner::into_raw(e.msg.clone()) as Word,
                     1 => StrOwner::into_raw(e.doc.clone()) as Word,
@@ -1688,7 +1792,7 @@ pub unsafe extern "C" fn imre_json_error_field(value: *const Object, field: u32)
                     _ => unreachable!("invalid JSON exception field"),
                 });
             }
-            let name = ["msg", "doc", "pos", "lineno", "colno"][field as usize];
+            let name = ["msg", "doc", "pos", "lineno", "colno", "offset"][field as usize];
             Err(Error::new(
                 Kind::AttributeError,
                 format!("'{}' object has no attribute '{name}'", exception.name()),
@@ -1781,6 +1885,7 @@ pub unsafe extern "C" fn imre_system_exit_code_kind(value: *const Object) -> u32
                 Storage::Sequence(_) => 4,
                 Storage::Dictionary(_) => 5,
                 Storage::Set(_) => 12,
+                Storage::ByteArray(_) => 21,
                 Storage::File(file) => file.memory_class().map_or(15, |(_, kind)| kind),
                 _ => 15,
             });
@@ -1906,6 +2011,7 @@ pub unsafe extern "C" fn imre_system_exit_code_truth(value: *const Object) -> u3
         2 => word != 1, // tagged zero
         // SAFETY: the immutable exit code owns this string.
         3 => !unsafe { &*(word as *const Str) }.is_empty(),
+        14 => true,
         4 | 5 | 10 => super::boxed_values::python_length(kind, word)
             .map_or_else(|error| error.returning(false), |length| length != Some(0)),
         7 => f64::from_bits(word as u64) != 0.0,
@@ -2032,6 +2138,34 @@ pub unsafe extern "C" fn imre_named_exception_new(
         });
         handle
     }
+}
+
+/// Preserve the immutable positional tuple for a marker exception. Display
+/// and argument projection share the same owned record.
+///
+/// # Safety
+/// The caller supplies a static marker descriptor and a rooted tuple record.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_named_exception_positional(
+    descriptor: &'static NamedDescriptor,
+    args: *const usize,
+) -> *const Object {
+    // SAFETY: the root lives for the call; the exception acquires its own reference.
+    let tuple = unsafe { WordKind::new(6).acquire(args as usize) };
+    let value = new_exception(
+        kind_from_raw(descriptor.base),
+        Payload::Positional(imports::Positional(tuple)),
+    );
+    // SAFETY: the fresh exception has not escaped and the descriptor is static.
+    unsafe {
+        value.0.with_mut(|storage| {
+            let Storage::Exception(exception) = storage else {
+                unreachable!()
+            };
+            exception.details_mut().named = Some(descriptor);
+        });
+    }
+    crate::ObjectOwner::into_raw(value)
 }
 
 /// Construct an error with a single non-string argument. Formatting happens
@@ -2244,7 +2378,10 @@ unsafe fn display(value: *const Object, repr: bool) -> *const Str {
                 Payload::Key(key) | Payload::Exit(Some(key)) => {
                     super::values::try_write_argument_repr(&mut output, key.word, key.kind)?;
                 }
-                Payload::Process(_) | Payload::Timeout(_) | Payload::Group(_) => {
+                Payload::Process(_)
+                | Payload::Timeout(_)
+                | Payload::Group(_)
+                | Payload::Syntax(_) => {
                     arguments::write_projected_repr(value, &mut output)?;
                 }
                 _ => write_quoted_repr(s.exception_message()?.as_str(), &mut output)?,
@@ -2284,6 +2421,23 @@ pub unsafe extern "C" fn imre_exception_new(kind: u32, message: *const Str) -> *
         Payload::Message(unsafe { crate::StrOwner::acquire_word(message as Word) })
     };
     crate::ObjectOwner::into_raw(new_exception(kind, payload))
+}
+
+/// Test exact identity, including named subclasses whose builtin base is
+/// the same. A handler matches the full MRO instead.
+///
+/// # Safety
+/// The operand is a rooted exception. Named descriptors carry a nonempty
+/// MRO beginning with the concrete class itself.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_exception_exact(value: *const Object, expected: u32) -> bool {
+    // SAFETY: the rooted storage owns the live exception during the read.
+    unsafe {
+        object(value).0.with(|storage| {
+            let e = storage.exception();
+            e.named().map_or(e.kind as u32, |d| d.mro()[0]) == expected
+        })
+    }
 }
 
 /// The compiler emits only known builtin IDs. Use the same hierarchy as a catch.
@@ -2367,6 +2521,18 @@ pub unsafe extern "C" fn imre_exception_matches_any(
 pub unsafe extern "C" fn imre_exception_message(value: *const Object) -> *const Str {
     // SAFETY: the clone owns its immutable message independently of the exception.
     unsafe { display(value, false) }
+}
+
+/// Return the short name of the actual class, including subclasses observed
+/// through a base exception handler. Display methods never run for this read.
+///
+/// # Safety
+/// `value` must be a rooted native exception.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_exception_class_name(value: *const Object) -> *const Str {
+    // SAFETY: the rooted exception keeps its class descriptor alive.
+    let name = unsafe { object(value).0.with(|s| Str::new(s.exception().name())) };
+    finish(crate::checked_owned_str(name), std::ptr::null())
 }
 
 /// Return the Python diagnostic name without invoking the exception's display methods.
@@ -2459,8 +2625,8 @@ pub unsafe extern "C" fn imre_exception_at_frame(
 /// an additional owned reference to that same exception. Null represents `from None`.
 ///
 /// # Safety
-/// `value` is a fresh, unescaped exception, and `cause` is a rooted exception or
-/// null. The cause cannot contain `value`; neither input is consumed.
+/// Both inputs are rooted. A non-null cause requires a fresh unescaped
+/// exception. Clearing the cause on a caught object cannot add an edge.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_exception_with_cause(
     value: *const Object,
@@ -2468,16 +2634,27 @@ pub unsafe extern "C" fn imre_exception_with_cause(
 ) -> *const Object {
     // SAFETY: the caller roots the nullable exception cause.
     let cause = unsafe { acquire_exception(cause) };
-    // SAFETY: the fresh object cannot alias a cause, and no storage borrow escapes.
+    // SAFETY: a new edge only targets a fresh object. A caught exception
+    // can remove its old edge. Release displaced owners outside storage.
     unsafe {
-        object(value).0.with_mut(|storage| {
+        let old = object(value).0.with_mut(|storage| {
             let Storage::Exception(exception) = storage else {
                 fail("SystemError", "expected an exception object");
             };
-            debug_assert!(exception.cause().is_none() && !exception.suppress_context);
-            exception.set_explicit_cause(cause);
+            if cause.is_none() {
+                exception.suppress_context = true;
+                if exception.cause().is_some() || exception.display_context().is_some() {
+                    let details = exception.details_mut();
+                    return Some((details.cause.take(), details.display_context.take()));
+                }
+            } else {
+                debug_assert!(exception.cause().is_none() && !exception.suppress_context);
+                exception.set_explicit_cause(cause);
+            }
+            None
         });
         super::imre_object_retain(value);
+        drop(old);
     }
     value
 }

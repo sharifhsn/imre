@@ -256,6 +256,20 @@ impl Checker<'_> {
         calls::reject_unpacking(call, self.source)?;
         let arguments = &call.arguments;
         let mut scope = calls::ArgumentScope::default();
+        // A known fixed-output constructor rejects every length before
+        // conversion. Do not require an unreachable __index__ implementation.
+        let fixed = match &receiver.kind {
+            ExprKind::Builtin(Builtin::Sha1New | Builtin::Sha256New, _) => true,
+            ExprKind::Builtin(Builtin::HashNew, args) => match &args[0].kind {
+                ExprKind::Str(name) => matches!(
+                    crate::modules::IntrinsicModule::Hashlib.symbol(name),
+                    Some(Binding::Intrinsic(Intrinsic::Sha1 | Intrinsic::Sha256 | Intrinsic::NamedHash(_)))
+                        if !matches!(name.as_str(), "shake_128" | "shake_256")
+                ),
+                _ => false,
+            },
+            _ => false,
+        };
         let hash = scope.hold(self, receiver);
         let mut length = None;
         let mut count = 0;
@@ -284,6 +298,9 @@ impl Checker<'_> {
         } else {
             format!("HASH.{method}() takes no keyword arguments")
         };
+        if fixed {
+            return Ok(scope.finish(calls::type_error(ty, vec![], fixed_error)));
+        }
         let xof = if count > 1 {
             let kind = if arguments.args.is_empty() {
                 "keyword "

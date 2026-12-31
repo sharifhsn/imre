@@ -17,11 +17,24 @@ impl Checker<'_> {
         expression: &ast::Expr,
         site: Option<ast::ExprRef<'_>>,
     ) -> Result<Expr, String> {
+        self.condition_guarded(expression, site, None)
+    }
+
+    fn condition_guarded(
+        &mut self,
+        expression: &ast::Expr,
+        site: Option<ast::ExprRef<'_>>,
+        mut field: Option<unions::RecordField>,
+    ) -> Result<Expr, String> {
         if let ast::Expr::UnaryOp(unary) = expression
             && unary.op == UnaryOp::Not
         {
             return {
-                let value = self.condition(&unary.operand)?;
+                let value = self.condition_guarded(
+                    &unary.operand,
+                    Some(unary.operand.as_ref().into()),
+                    field,
+                )?;
 
                 Ok(Expr::not(value))
             };
@@ -35,8 +48,9 @@ impl Checker<'_> {
                 let mut values = Vec::new();
                 let mut exits = assignments::BooleanExits::default();
                 for (index, value) in boolean.values.iter().enumerate() {
-                    let condition = self.condition(value)?;
+                    let condition = self.condition_guarded(value, Some(value.into()), field)?;
                     if index + 1 < boolean.values.len() {
+                        field = self.record_edge(&condition, and, field);
                         let known = match condition.kind {
                             ExprKind::Bool(truth) => Some(truth),
                             _ => None,
@@ -57,8 +71,13 @@ impl Checker<'_> {
         }
         // A fixed callable signature checks the arguments. The frame tests the
         // actual Python result, which can implement its own truth protocol.
-        let value = self.expr(expression)?;
-        self.test_truth_at(value, expression, site)
+        let depth = self.present_fields.len();
+        if let Some(proof) = field.and_then(|fact| self.record_read(fact, expression)) {
+            self.present_fields.push(proof);
+        }
+        let value = self.expr(expression);
+        self.present_fields.truncate(depth);
+        self.test_truth_at(value?, expression, site)
     }
 
     fn needs_truth_dispatch(&self, ty: Type) -> bool {
@@ -278,6 +297,21 @@ impl Checker<'_> {
             let ty = if known == Some(and) {
                 right.ty
             } else if known == Some(!and) {
+                selected
+            } else if !and
+                && self.types.is_plain_tuple(right.ty)
+                && let Some(item) = self.types.var_tuple_element(selected).or_else(|| {
+                    self.types.sequence_union_element(selected)?;
+                    self.types.sequence_tuple_element(selected)
+                })
+                && self
+                    .types
+                    .fields(right.ty)
+                    .is_some_and(|fields| fields.iter().all(|&ty| ty == item))
+            {
+                // A compatible plain tuple can use the existing tuple arm
+                // of a read-only sequence. Coerce only the fallback. The
+                // selected list or tuple must keep its original owner.
                 selected
             } else {
                 self.types.join_results(selected, right.ty).ok_or_else(|| {

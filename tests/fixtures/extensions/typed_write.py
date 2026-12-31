@@ -1,3 +1,5 @@
+from array import array
+
 import retainer
 
 
@@ -19,6 +21,11 @@ def main() -> None:
         retainer.wrong_return(b"bytes")
     except TypeError:
         print("rejected result")
+    raw = memoryview(array("f", [1.0])).cast("B")
+    try:
+        retainer.wrong_format(raw)
+    except TypeError:
+        print("rejected byte view")
 
 
 if __name__ == "__main__":

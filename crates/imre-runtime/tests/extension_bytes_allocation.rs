@@ -1,4 +1,4 @@
-//! Fail allocations inside the exported C constructor, leaving all other threads alone.
+//! Count or fail byte allocations without affecting other test threads.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -46,6 +46,44 @@ unsafe extern "C" {
     fn imre_exception_repr(value: *const c_void) -> *const c_void;
     fn imre_object_release(value: *const c_void);
     fn imre_str_release(value: *const c_void);
+    fn imre_bytes_literal(data: *const u8, len: usize) -> *const c_void;
+    fn imre_bytes_split_byte_iter(data: *const c_void, sep: u8) -> *const c_void;
+    fn imre_split_field_next(cursor: *const c_void) -> usize;
+    fn imre_bytes_release(field: *const c_void);
+}
+
+#[test]
+fn consuming_short_fields_stops_allocating() {
+    let lengths = [2, 31, 5, 32, 33, 64, 65, 201, 276, 511].repeat(20);
+    let fields: Vec<_> = lengths.iter().map(|&len| vec![0xff; len]).collect();
+    let data = fields.join(&0);
+
+    // SAFETY: literal copies the live slice; cursor takes its own reference.
+    // Each successful pull transfers a bytes reference. As in a Python loop,
+    // keep that reference alive until after the next pull.
+    unsafe {
+        let source = imre_bytes_literal(data.as_ptr(), data.len());
+        let cursor = imre_bytes_split_byte_iter(source, 0);
+        imre_bytes_release(source);
+        let mut previous = None;
+        for (i, expected) in fields.iter().enumerate() {
+            if i == fields.len() / 2 {
+                FAIL_AT.set(usize::MAX);
+            }
+            let field = imre_split_field_next(cursor) as *const c_void;
+            assert!(!field.is_null());
+            let bytes = &*field.cast::<imre_runtime::Bytes>();
+            assert_eq!(bytes.as_ref(), expected.as_slice());
+            if let Some(old) = previous.replace(field) {
+                imre_bytes_release(old);
+            }
+        }
+        let allocations = usize::MAX - FAIL_AT.replace(0);
+        imre_bytes_release(previous.unwrap());
+        assert_eq!(imre_split_field_next(cursor), 0);
+        imre_object_release(cursor);
+        assert_eq!(allocations, 0);
+    }
 }
 
 fn assert_memory_error() {

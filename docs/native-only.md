@@ -7,16 +7,22 @@ the old execution model. Executables run without a Python installation.
 
 ## What gets checked
 
-`imre check` and `imre build` use the same rules for accepting source. A cold
-branch in a function can prevent compilation even if the inputs you plan to
-use never take it. The rules also apply to `run`, script and `-c` invocations,
-the compiler library and incremental checks. A successful check does not test
-the native toolchain or linker.
+`imre build`, `imre run` and `imre -c` check the definitions your executable can
+reach. Importing one helper from a module doesn't require every unused
+function in that module to compile. Module initialization still counts.
+For example, Python evaluates a decorator's arguments when the function
+is defined, even if the program never calls it.
 
-By default, Imre checks definitions throughout the import graph.
-`--reachable-only` can omit unused definitions. An
-[entry profile](subset.md#closed-entry-profiles) can exclude particular
-branches. Entering an excluded branch raises an error.
+To check those same definitions without linking, use
+`imre check main.py --reachable-only`. To check **all** definitions in
+the import graph, use `imre check main.py`. You can also pass
+`--all-definitions` to `build` or `run`, or set `IMREFLAGS=--all-definitions`
+for a direct script launch. The compiler library checks all definitions by default.
+
+Reachability is determined at compile time. A branch that none of your
+test inputs take can still prevent compilation. With an
+[entry profile](subset.md#closed-entry-profiles), you can explicitly
+exclude a branch. Entering an excluded branch raises an error.
 
 ## Migrating a program
 

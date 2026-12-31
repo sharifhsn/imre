@@ -363,7 +363,7 @@ impl Checker<'_> {
                     .as_ref()
                     .map_or(self.module, |metadata| metadata.module),
                 calls: HashSet::new(),
-                class_reads: HashSet::new(),
+                binding_reads: HashSet::new(),
                 source_frame: true,
                 function,
             },

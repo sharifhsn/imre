@@ -71,8 +71,8 @@ enum Problem {
     Parse(Error),
 }
 
-impl From<allocator_api2::alloc::AllocError> for Problem {
-    fn from(_: allocator_api2::alloc::AllocError) -> Self {
+impl From<std::alloc::AllocError> for Problem {
+    fn from(_: std::alloc::AllocError) -> Self {
         Self::Parse(Error::allocation())
     }
 }

@@ -1,5 +1,5 @@
 //! Direct consumers can suspend and resume a source-defined, annotated producer.
-//! Requiring statement yields outside handlers makes the close edge an ordinary
+//! Keeping suspension outside handlers makes the close edge an ordinary
 //! early return: no producer can catch GeneratorExit or yield during cleanup.
 
 use super::*;
@@ -53,6 +53,329 @@ pub(super) enum Item {
     Known(Type),
 }
 
+/// A guarded header and a fresh terminal row producer can share one
+/// nominal item layout. The ordinary checker still validates both calls,
+/// the local binding and the registered child's result at the delegation.
+pub(super) fn delegated_row_owner(
+    graph: &SourceGraph,
+    module: ModuleId,
+    function: &ast::StmtFunctionDef,
+) -> Option<DefinitionId> {
+    let [prelude @ .., ast::Stmt::If(guard), ast::Stmt::Expr(tail)] = function.body.as_slice()
+    else {
+        return None;
+    };
+    if function.is_async
+        || !function.decorator_list.is_empty()
+        || !guard.elif_else_clauses.is_empty()
+    {
+        return None;
+    }
+    let (ast::Stmt::Expr(head), setup) = guard.body.split_last()? else {
+        return None;
+    };
+    let header = head.value.as_yield_expr()?.value.as_deref()?;
+    let item = header.as_call_expr()?;
+    let Binding::Definition(owner) = graph.resolve(module, &item.func)? else {
+        return None;
+    };
+    let ast::Expr::YieldFrom(delegate) = &*tail.value else {
+        return None;
+    };
+    let call = delegate.value.as_call_expr()?;
+    let name = call.func.as_name_expr()?;
+    let Binding::Definition(id) = graph.resolve(module, &call.func)? else {
+        return None;
+    };
+    if id.module != module {
+        return None;
+    }
+    let ast::Stmt::FunctionDef(child) = graph.modules[module].parsed.suite().get(id.statement)?
+    else {
+        return None;
+    };
+    if child.name.id != name.id
+        || child.returns.is_some()
+        || namedtuples::tokenizer_row_owner(graph, module, child) != Some(owner)
+    {
+        return None;
+    }
+    let mut other = Yields::default();
+    other.visit_body(prelude);
+    other.visit_expr(&guard.test);
+    other.visit_body(setup);
+    other.visit_expr(header);
+    other.visit_expr(&delegate.value);
+    (!(other.found || other.unsupported)).then_some(owner)
+}
+
+/// A child used with both a direct reader and a delegated reader can
+/// require two callback return ABIs. Check the same source body twice,
+/// keeping the direct signature unchanged and dispatching the fresh child
+/// by the resolved definition and source position, never a runtime cast.
+pub(super) fn split_row_calls<'a>(
+    graph: &SourceGraph,
+    signatures: &HashMap<DefinitionId, Signature>,
+    classes: &mut ClassInfo,
+    definitions: &mut Vec<FunctionDefinition<'a>>,
+    owners: &mut Vec<DefinitionId>,
+    inference: &inference::Inference,
+) {
+    struct Direct<'a> {
+        graph: &'a SourceGraph,
+        id: DefinitionId,
+        found: bool,
+    }
+    impl<'ast> Visitor<'ast> for Direct<'_> {
+        fn visit_expr(&mut self, expr: &'ast ast::Expr) {
+            if let ast::Expr::Call(call) = expr
+                && call.arguments.args.len() == 1
+                && call.func.is_name_expr()
+                && self.graph.resolve(self.id.module, &call.func)
+                    == Some(Binding::Definition(self.id))
+            {
+                self.found = true;
+            }
+            if !self.found {
+                walk_expr(self, expr);
+            }
+        }
+    }
+
+    let original_len = definitions.len();
+    for index in 0..original_len {
+        let (module, parent, signature) = &definitions[index];
+        let module = *module;
+        if !classes.producer_items.contains_key(&signature.id)
+            || delegated_row_owner(graph, module, parent).is_none()
+        {
+            continue;
+        }
+        let Some(ast::Stmt::Expr(last)) = parent.body.last() else {
+            continue;
+        };
+        let ast::Expr::YieldFrom(tail) = &*last.value else {
+            continue;
+        };
+        let Some(call) = tail.value.as_call_expr() else {
+            continue;
+        };
+        let Some(Binding::Definition(id)) = graph.resolve(module, &call.func) else {
+            continue;
+        };
+        let Some(child) = signatures.get(&id) else {
+            continue;
+        };
+        let Some(&element) = classes.producer_items.get(&child.id) else {
+            continue;
+        };
+        if call.arguments.args.len() != 2
+            || child.params.len() != 3
+            || child.method.is_some()
+            || child.asynchronous
+        {
+            continue;
+        }
+        let mut direct = Direct {
+            graph,
+            id,
+            found: false,
+        };
+        for (origin, function, _) in &definitions[..original_len] {
+            if *origin == module {
+                direct.visit_body(&function.body);
+            }
+            if direct.found {
+                break;
+            }
+        }
+        if !direct.found {
+            continue;
+        }
+        let key = (module, call.range());
+        let mut copy = child.clone();
+        copy.id = inference.duplicate_producer(child.id);
+        debug_assert_eq!(copy.id, definitions.len());
+        let body = definitions[child.id].1.clone();
+        classes.producer_items.insert(copy.id, element);
+        classes.delegated_rows.insert(key, (child.id, copy.clone()));
+        owners.push(id);
+        definitions.push((module, body, copy));
+    }
+}
+
+impl Checker<'_> {
+    /// A local target can hide a static name only when all reads are
+    /// dominated by the store, and the semantic index confirms its scope.
+    pub(super) fn local_shadow_targets(&self, body: &[ast::Stmt]) -> HashSet<TextRange> {
+        struct References<'a>(&'a str, usize);
+        impl<'ast> Visitor<'ast> for References<'_> {
+            fn visit_expr(&mut self, expr: &'ast ast::Expr) {
+                if matches!(expr, ast::Expr::Name(n) if n.id.as_str() == self.0) {
+                    self.1 += 1;
+                }
+                walk_expr(self, expr);
+            }
+        }
+        let mut targets = HashSet::new();
+        // A simple assignment can introduce an ordinary local with the
+        // spelling of a module function. Require an unconditional store,
+        // no earlier read (including the RHS), and an indexed local target.
+        // Reads preceding an assignment must never call the module function.
+        for (index, statement) in body.iter().enumerate() {
+            let name = match statement {
+                ast::Stmt::Assign(assign) if assign.targets.len() == 1 => {
+                    assign.targets[0].as_name_expr()
+                }
+                ast::Stmt::AnnAssign(assign) if assign.value.is_some() => {
+                    assign.target.as_name_expr()
+                }
+                _ => None,
+            };
+            let Some(name) = name else { continue };
+            let Some(Binding::Definition(id)) = self.graph.modules[self.module]
+                .bindings
+                .get(name.id.as_str())
+            else {
+                continue;
+            };
+            if !self.graph.modules[id.module].parsed.syntax().body[id.statement]
+                .is_function_def_stmt()
+                || !self
+                    .graph
+                    .session
+                    .function_local_target(self.module, name.range())
+            {
+                continue;
+            }
+            let mut prior = References(name.id.as_str(), 0);
+            prior.visit_body(&body[..=index]);
+            if prior.1 == 1 {
+                targets.insert(name.range());
+            }
+        }
+        // An import may also be shadowed by a loop target read only
+        // inside that loop's body.
+        let mut inspect = |stmt: &ast::Stmt| {
+            let ast::Stmt::For(loop_) = stmt else { return };
+            let ast::Expr::Name(name) = &*loop_.target else {
+                return;
+            };
+            if loop_.is_async
+                || !matches!(
+                    self.graph.modules[self.module]
+                        .bindings
+                        .get(name.id.as_str()),
+                    Some(Binding::Module(_) | Binding::IntrinsicModule(_))
+                )
+                || !self
+                    .graph
+                    .session
+                    .function_local_target(self.module, name.range())
+            {
+                return;
+            }
+            let mut all = References(name.id.as_str(), 0);
+            let mut inside = References(name.id.as_str(), 0);
+            all.visit_body(body);
+            inside.visit_body(&loop_.body);
+            if all.1 == inside.1 + 1 {
+                targets.insert(name.range());
+            }
+        };
+        for stmt in body {
+            inspect(stmt);
+            if let ast::Stmt::Try(block) = stmt {
+                for stmt in &block.body {
+                    inspect(stmt);
+                }
+            }
+        }
+        targets
+    }
+
+    /// A local whose sole read is the immediately following iteration can
+    /// hold a cursor in either arm. The list arm must still materialize the
+    /// complete list inside its original scope (including any with block).
+    pub(super) fn iteration_list_joins(&self, body: &[ast::Stmt]) -> HashMap<TextRange, Type> {
+        let mut joins = HashMap::new();
+        if self.classes.producer_items.is_empty() {
+            return joins;
+        }
+        struct Uses<'a> {
+            name: &'a str,
+            count: usize,
+        }
+        impl<'ast> Visitor<'ast> for Uses<'_> {
+            fn visit_expr(&mut self, expr: &'ast ast::Expr) {
+                if matches!(expr, ast::Expr::Name(n) if n.id.as_str() == self.name) {
+                    self.count += 1;
+                }
+                walk_expr(self, expr);
+            }
+        }
+        fn tail(suite: &[ast::Stmt]) -> Option<(&ast::ExprName, &ast::ExprCall)> {
+            let last = match suite.last()? {
+                ast::Stmt::With(w) if !w.is_async => w.body.last()?,
+                other => other,
+            };
+            let ast::Stmt::Assign(a) = last else {
+                return None;
+            };
+            let [ast::Expr::Name(n)] = a.targets.as_slice() else {
+                return None;
+            };
+            Some((n, a.value.as_call_expr()?))
+        }
+        let inspect = |pair: &[ast::Stmt]| {
+            let [ast::Stmt::If(branch), ast::Stmt::For(consume)] = pair else {
+                return None;
+            };
+            let [other] = branch.elif_else_clauses.as_slice() else {
+                return None;
+            };
+            let (left, list) = tail(&branch.body)?;
+            let (right, generator) = tail(&other.body)?;
+            if consume.is_async
+                || other.test.is_some()
+                || left.id != right.id
+                || consume.iter.as_name_expr()?.id != left.id
+                || !self.unshadowed_builtin(&list.func, "list")
+                || !list.arguments.keywords.is_empty()
+            {
+                return None;
+            }
+            let [ast::Expr::Call(value)] = list.arguments.args.as_ref() else {
+                return None;
+            };
+            let (_, Item::Known(item)) = self.generator_signature(self.resolve(&generator.func))?
+            else {
+                return None;
+            };
+            let (_, Item::Known(eager)) = self.generator_signature(self.resolve(&value.func))?
+            else {
+                return None;
+            };
+            if eager != item {
+                return None;
+            }
+            let mut uses = Uses {
+                name: left.id.as_str(),
+                count: 0,
+            };
+            uses.visit_body(body);
+            (uses.count == 3).then_some((left.range(), item))
+        };
+        joins.extend(body.windows(2).filter_map(inspect));
+        for stmt in body {
+            if let ast::Stmt::Try(block) = stmt {
+                joins.extend(block.body.windows(2).filter_map(inspect));
+            }
+        }
+        joins
+    }
+}
+
 pub(super) fn item_type(
     function: &ast::StmtFunctionDef,
     graph: &SourceGraph,
@@ -60,6 +383,50 @@ pub(super) fn item_type(
     classes: &ClassInfo,
     types: &Types,
 ) -> Result<Option<Item>, String> {
+    if function.returns.is_none()
+        && let Some(owner) = delegated_row_owner(graph, module, function)
+        && let Some(id) = classes.declarations.ids.get(&owner)
+        && let Some(layout) = classes.declarations.tuples.get(id)
+        && !types.may_own_file(layout.ty, &classes.fields, true)
+    {
+        return Ok(Some(Item::Known(layout.ty)));
+    }
+    // A direct tokenizer loop with one unmodified namedtuple conversion
+    // has a closed item type even without an Iterator annotation.
+    if function.returns.is_none()
+        && let Some(owner) = namedtuples::tokenizer_row_owner(graph, module, function)
+        && let Some(id) = classes.declarations.ids.get(&owner)
+        && let Some(layout) = classes.declarations.tuples.get(id)
+        && !types.may_own_file(layout.ty, &classes.fields, true)
+    {
+        let mut other = Yields::default();
+        let (last, prefix) = function.body.split_last().unwrap();
+        other.visit_body(prefix);
+        let loop_ = match last {
+            ast::Stmt::For(f) => f,
+            ast::Stmt::Try(block) => {
+                // Row-owner validation has excluded else and finally. A
+                // handler cannot suspend, including during close or failure.
+                for handler in &block.handlers {
+                    other.visit_except_handler(handler);
+                }
+                let [ast::Stmt::For(f)] = block.body.as_slice() else {
+                    return Ok(None);
+                };
+                f
+            }
+            _ => return Ok(None),
+        };
+        other.visit_expr(&loop_.iter);
+        if let [ast::Stmt::Expr(tail)] = loop_.body.as_slice()
+            && let Some(item) = tail.value.as_yield_expr().and_then(|y| y.value.as_deref())
+        {
+            other.visit_expr(item);
+            if !(other.found || other.unsupported) {
+                return Ok(Some(Item::Known(layout.ty)));
+            }
+        }
+    }
     let result = match function.returns.as_deref() {
         Some(ast::Expr::Subscript(result))
             if graph.resolve(module, &result.value)
@@ -75,6 +442,47 @@ pub(super) fn item_type(
         }
         _ => return Ok(None),
     };
+    if let Some(result) = result {
+        let checked_item = |value: &ast::Expr| {
+            let element = annotation(&result.slice, graph, module, classes.declarations, types)?;
+            if types.may_own_file(element, &classes.fields, true) {
+                return Err(graph.modules[module]
+                    .error(value, "a yielded element cannot own a finalizable resource"));
+            }
+            Ok(Some(Item::Known(element)))
+        };
+        // Only two suspension sites, neither protected. Resolve the fresh child
+        // after all producer signatures have been registered.
+        if let [prelude @ .., ast::Stmt::If(guard), ast::Stmt::Expr(tail)] =
+            function.body.as_slice()
+            && prelude
+                .iter()
+                .all(|stmt| matches!(stmt, ast::Stmt::Expr(_)))
+            && guard.elif_else_clauses.is_empty()
+            && let [ast::Stmt::Expr(head)] = guard.body.as_slice()
+            && let ast::Expr::Yield(y) = &*head.value
+            && let Some(value) = y.value.as_deref()
+            && let ast::Expr::YieldFrom(delegate) = &*tail.value
+            && let ast::Expr::Call(call) = &*delegate.value
+            && call.func.is_name_expr()
+        {
+            let mut other = Yields::default();
+            other.visit_body(prelude);
+            other.visit_expr(&guard.test);
+            other.visit_expr(value);
+            other.visit_expr(&delegate.value);
+            if function.is_async
+                || !function.decorator_list.is_empty()
+                || (other.found || other.unsupported)
+            {
+                return Err(graph.modules[module].error(
+                    function,
+                    "a delegated generator requires two unprotected suspension sites",
+                ));
+            }
+            return checked_item(value);
+        }
+    }
     let mut yields = Yields::default();
     yields.visit_body(&function.body);
     if yields.unsupported
@@ -197,6 +605,34 @@ fn file_expression(
 }
 
 impl Checker<'_> {
+    pub(super) fn producer_element(
+        &self,
+        call: &ast::ExprCall,
+        signature: &Signature,
+        item: Item,
+    ) -> Result<Type, Failure> {
+        // Argument binding above can resolve the producer inputs even
+        // when its first item still depends on another inference round.
+        let Item::Known(element) = item else {
+            if self.inference.is_none() {
+                return Err(error(
+                    self.source,
+                    call,
+                    "cannot infer generator item. Add an Iterator annotation",
+                ));
+            }
+            return Err(Failure::Pending {
+                dependency: super::phase::Dependency::Signature {
+                    id: signature.id,
+                    missing_callable_parameters: false,
+                },
+                module: self.module,
+                range: call.range(),
+            });
+        };
+        Ok(element)
+    }
+
     pub(super) fn generator_signature(
         &self,
         binding: Option<Binding>,
@@ -276,7 +712,11 @@ impl Checker<'_> {
         pull.next
             .insert(0, Statement::If(producer.local(first), begin, Vec::new()));
         pull.clear.extend([capture, first]);
+        producer.source_reads().visit_body(&function.body);
         self.locals = producer.locals;
+        self.binding_reads
+            .get_mut()
+            .extend(producer.binding_reads.into_inner());
         Some(pull)
     }
 }

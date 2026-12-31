@@ -19,42 +19,36 @@ impl Checker<'_> {
         };
         let params = [
             parameter("pathname", Type::Str, None),
+            ParameterKind::KeywordOnly.parameter("root_dir", Type::Str, Some(Expr::none())),
             flag("recursive"),
             flag("include_hidden"),
         ];
-        let args = self.arguments(call, &params, None)?.into_formal_order();
-        let (ExprKind::Str(pattern), ExprKind::Bool(recursive), ExprKind::Bool(hidden)) =
-            (&args[0].kind, &args[1].kind, &args[2].kind)
-        else {
+        let args =
+            self.arguments_with(call, &params, None, |checker, index, node| match index {
+                0 => Ok(Self::string_value(checker.expr(node)?)),
+                1 => {
+                    let value = checker.expr(node)?;
+                    if value.ty == Type::None {
+                        Ok(value)
+                    } else {
+                        checker.fspath_value(value, node)
+                    }
+                }
+                _ => checker.expr_expected(node, Type::Bool),
+            })?;
+        let path = args.values[args.order[0]].ty;
+        let root = args.values[args.order[1]].ty;
+        if !matches!(path, Type::Str | Type::Bytes) || (root != Type::None && path != root) {
             return Err(error(
                 self.source,
                 call,
-                "glob.glob requires a literal pathname and fixed boolean flags",
-            ));
-        };
-        let (prefix, leaf) = pattern.split_at(pattern.rfind('/').map_or(0, |at| at + 1));
-        let root = prefix
-            .strip_suffix("**/")
-            .filter(|root| *recursive && (root.is_empty() || root.ends_with('/')));
-        let prefix = root.unwrap_or(prefix);
-        if prefix.contains(['*', '?', '['])
-            || pattern.contains("//")
-            || leaf.is_empty()
-            || leaf == "**"
-        {
-            return Err(error(
-                self.source,
-                call,
-                "glob.glob supports a filename pattern after a fixed directory and optional **/ with recursive=True",
+                "glob.glob requires a str or bytes pattern with a matching root directory",
             ));
         }
-        Ok(operation(
-            PathOperation::GlobNames {
-                recursive: root.is_some(),
-                hidden: *hidden,
-            },
-            self.types.list(Type::Str),
-            vec![unpacking::string(prefix), unpacking::string(leaf)],
+        Ok(self.ordered_builtin(
+            Builtin::Path(PathOperation::GlobNames),
+            self.types.list(path),
+            args,
         ))
     }
 

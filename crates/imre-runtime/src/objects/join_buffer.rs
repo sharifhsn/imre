@@ -1,8 +1,7 @@
 //! Builds a private string list's final join as its elements arrive.
 
 use super::{Object, Storage, StorageCell, Str, exceptions, object};
-use crate::Word;
-use crate::{ObjectOwner, StrOwner};
+use crate::{MAX_STR_CAPACITY, ObjectOwner, StrOwner, Word};
 use smallvec::SmallVec;
 use std::ptr;
 
@@ -12,6 +11,13 @@ pub(super) struct JoinBuffer {
     // When growing the prefix fails, keep later strings until the original
     // join. An append must not raise just because speculative copying failed.
     rest: SmallVec<[StrOwner; 2]>,
+}
+
+fn checked_append_len(len: usize, extra: usize) -> Option<usize> {
+    let total = len.checked_add(extra)?;
+    // CompactString may reserve 1.5 times the current length.
+    let capacity = total.max(len.saturating_add(len / 2));
+    (capacity <= MAX_STR_CAPACITY).then_some(total)
 }
 
 impl JoinBuffer {
@@ -29,7 +35,7 @@ impl JoinBuffer {
         if self.rest.is_empty()
             && let Some(prefix) = &mut self.prefix
             && let Some(extra) = self.separator.len().checked_add(len)
-            && let Some(total) = prefix.len().checked_add(extra)
+            && let Some(total) = checked_append_len(prefix.len(), extra)
         {
             if total != 0
                 && let Some(text) = StrOwner::get_mut(prefix)
@@ -95,7 +101,7 @@ impl JoinBuffer {
 pub unsafe extern "C" fn imre_join_buffer_new(separator: *const Str) -> *const Object {
     // SAFETY: the compiler supplies a rooted exact string.
     let separator = unsafe { StrOwner::acquire_word(separator as Word) };
-    let buffer = allocator_api2::boxed::Box::try_new(JoinBuffer::new(separator))
+    let buffer = crate::fallible_box::try_box(JoinBuffer::new(separator))
         .ok()
         .and_then(|buffer| {
             ObjectOwner::try_new(Object(StorageCell::new(Storage::JoinBuffer(buffer)))).ok()
@@ -191,10 +197,7 @@ pub unsafe extern "C" fn imre_join_buffer_finish(buffer: *const Object) -> *cons
         })
     };
     joined.map_or_else(
-        || {
-            exceptions::sequence_allocation_failed();
-            ptr::null()
-        },
+        || exceptions::Error::memory_error().returning(ptr::null()),
         StrOwner::into_raw,
     )
 }
@@ -202,6 +205,14 @@ pub unsafe extern "C" fn imre_join_buffer_finish(buffer: *const Object) -> *cons
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn speculative_append_checks_both_exact_and_amortized_capacity() {
+        let max = MAX_STR_CAPACITY;
+        assert_eq!(checked_append_len(1, max - 1), Some(max));
+        assert_eq!(checked_append_len(1, max), None);
+        assert_eq!(checked_append_len(max - 1, 1), None);
+    }
 
     #[test]
     fn singleton_keeps_its_owner_and_later_appends_cannot_mutate_an_alias() {

@@ -1,0 +1,68 @@
+{
+  "inputs": {
+    "Cargo.lock": "c6fc4ea0acedd3effd1034c2a0bc6f9883568a891cf126d2a4635c4b64ef1fa2",
+    "Cargo.toml": "3ea5d01007e4e780e6a8f99a635643ffec3845cb1af752571e58017364b4356f",
+    "cargo": "cargo 1.101.0 (6b5fa4792 2026-12-16)",
+    "imre": "f9182cc29d36ad8c935959298988e6e7b8e28bb2abfc4793639e84c2c42bab68",
+    "libimre_runtime.a": "5f8a206b752f2fbf7f78fc354f6b9e3212e27cfc77daee22b6ca6c6fd7e4b22d",
+    "rust-toolchain.toml": "363089138a2b7d4844d951109f8e70dc42e3a521f41d83cbb88e796c39fad943",
+    "rustc": "rustc 1.101.0 (4fe83d837 2026-12-22)"
+  },
+  "tests": {
+    "clippy": {
+      "command": "cargo +1.101.0 clippy --workspace --all-targets --locked --offline --keep-going -j1 --target-dir \"$lint_target\" -- -D warnings",
+      "result": "Finished `dev` profile [unoptimized] target(s) in 3m 33s",
+      "sha256": "07daa96739dd05a74d5ec18bb1984f2ab65d329ea6c47450858f2968124b1c56",
+      "source_check": "compared crates recursively and workspace manifest + lock byte for byte"
+    },
+    "compiler-full": {
+      "command": "cargo +1.101.0 test --offline --locked -j1 -p imre-compiler --lib -- --test-threads=2",
+      "elapsed": [
+        "real\t24m11.451s",
+        "user\t39m57.038s",
+        "sys\t0m47.846s"
+      ],
+      "oracle": [],
+      "result": [
+        "test result: ok. 708 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 1407.25s"
+      ],
+      "sha256": "e0406064dbd63f55a08367c5a813e7493a8cd09e3344e302eedb26a4f5facc89"
+    },
+    "runtime": {
+      "command": "cargo +1.101.0 test --offline --locked -j1 -p imre-runtime --lib -- --test-threads=1",
+      "elapsed": [
+        "real\t1m52.732s",
+        "user\t1m40.938s",
+        "sys\t0m8.689s"
+      ],
+      "oracle": [],
+      "result": [
+        "test result: ok. 478 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 17.14s"
+      ],
+      "sha256": "a4d29d1be346bdd4cd4735fecf94373bcd9f04b973e2407408d2210f36d0c99a"
+    },
+    "rustfmt": {
+      "command": "cargo +1.101.0 fmt --all --check",
+      "exit": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "slice": {
+      "command": "cargo +1.101.0 test --offline --locked -j1 -p imre-compiler --lib -- --ignored --exact slice_sum_validation::bounded_slice_sums --nocapture",
+      "elapsed": [
+        "real\t3m19.181s",
+        "user\t2m59.076s",
+        "sys\t0m19.719s"
+      ],
+      "oracle": [
+        "materialized: 0/1512 differ (0 cleanup only)",
+        "fused: 0/1512 differ (0 cleanup only)",
+        "erase-full-slice: 35/1512 differ (0 cleanup only)",
+        "start-first: 1115/1512 differ (721 cleanup only)"
+      ],
+      "result": [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 708 filtered out; finished in 34.91s"
+      ],
+      "sha256": "56ea3e68cb38ee54652ad2a9b7afb460ad1a715db10b03579d1190459e47cf4f"
+    }
+  }
+}

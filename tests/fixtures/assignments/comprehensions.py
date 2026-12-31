@@ -90,3 +90,7 @@ def nested_generator_flow() -> None:
 
 collect()
 nested_generator_flow()
+
+end = 0
+offsets = [(end := end + size) for size in [2, 3, 8]]
+print(sorted(offsets, key=lambda offset: abs(end - offset)))

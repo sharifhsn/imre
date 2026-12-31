@@ -474,6 +474,7 @@ impl Checker<'_> {
                         .map(|id| &self.classes.declarations.definitions[id])
                 };
                 if self.classes.has_concrete_subclasses(class)
+                    || declaration.pending_slots.contains(&name)
                     || self.classes.methods[class].contains_key(&name)
                     || lineage().any(|base| {
                         base.dataclass.is_some_and(|opts| opts.slots || !opts.init)
@@ -492,6 +493,13 @@ impl Checker<'_> {
                     .iter()
                     .position(|field| field.name == name)
                 {
+                    if self.classes.children_slot(class, index) {
+                        return Err(error(
+                            self.source,
+                            call,
+                            "a recursive child sequence cannot escape its owner",
+                        ));
+                    }
                     Expr {
                         ty: self.read_field_type(class, index)?,
                         kind: ExprKind::Field(Box::new(receiver), index),

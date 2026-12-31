@@ -6,34 +6,308 @@ use ruff_python_ast::CmpOp;
 use ruff_python_ast::UnaryOp;
 use ty_python_semantic::types::KnownClass;
 
+/// A runtime-checked base slot, usable only for an immediate read.
+#[derive(Clone, Copy)]
+pub(super) struct RecordField {
+    owner: (usize, usize),
+    receiver: Type,
+    storage: Type,
+    member: Type,
+}
+
+/// A pure singleton test partitions one tagged local into three cases.
+/// An integer can equal a bool without being either bool singleton.
+#[derive(Clone, Copy)]
+pub(super) struct BoolCases {
+    slot: usize,
+    possible: u8,
+}
+
+impl BoolCases {
+    const TRUE: u8 = 1;
+    const FALSE: u8 = 2;
+    const BOOL: u8 = Self::TRUE | Self::FALSE;
+    const OTHER: u8 = 4;
+    const ALL: u8 = Self::BOOL | Self::OTHER;
+}
+
 impl Checker<'_> {
-    /// Only the string member needs a different rendering for str() and repr().
-    pub(super) fn scalar_union_text(&mut self, value: &Expr) -> Option<Expr> {
-        let members = self
-            .types
-            .members(self.types.payload(value.ty).unwrap_or(value.ty))?;
-        if !members.contains(&Type::Str)
-            || !members
-                .iter()
-                .all(|ty| matches!(ty, Type::Str | Type::Int | Type::Bytes | Type::Float))
+    /// Only identity, negation and short-circuit combinations of *the same*
+    /// assigned local can carry a proof between clauses. In particular, a
+    /// walrus, attribute read, equality or arbitrary call cancels the chain.
+    fn singleton_cases(&self, test: &ast::Expr) -> Option<BoolCases> {
+        match test {
+            ast::Expr::Compare(compare) => {
+                let (left, op @ (CmpOp::Is | CmpOp::IsNot), right) = compare.as_single()? else {
+                    return None;
+                };
+                let ((ast::Expr::Name(name), ast::Expr::BooleanLiteral(b))
+                | (ast::Expr::BooleanLiteral(b), ast::Expr::Name(name))) = (left, right)
+                else {
+                    return None;
+                };
+                let &slot = self.names.get(name.id.as_str())?;
+                let stored = self.locals[slot];
+                if self.module_scope
+                    || !self.assigned.contains(&slot)
+                    || !matches!(self.types.payload(stored).unwrap_or(stored), Type::Union(_))
+                {
+                    return None;
+                }
+                let bit = if b.value {
+                    BoolCases::TRUE
+                } else {
+                    BoolCases::FALSE
+                };
+                Some(BoolCases {
+                    slot,
+                    possible: if *op == CmpOp::Is {
+                        bit
+                    } else {
+                        BoolCases::ALL ^ bit
+                    },
+                })
+            }
+            ast::Expr::UnaryOp(u) if u.op == UnaryOp::Not => {
+                let mut cases = self.singleton_cases(&u.operand)?;
+                cases.possible ^= BoolCases::ALL;
+                Some(cases)
+            }
+            ast::Expr::BoolOp(b) => {
+                let mut operands = b.values.iter();
+                let mut cases = self.singleton_cases(operands.next()?)?;
+                for operand in operands {
+                    let other = self.singleton_cases(operand)?;
+                    if other.slot != cases.slot {
+                        return None;
+                    }
+                    if b.op == ast::BoolOp::And {
+                        cases.possible &= other.possible;
+                    } else {
+                        cases.possible |= other.possible;
+                    }
+                }
+                Some(cases)
+            }
+            _ => None,
+        }
+    }
+
+    /// Refine only exact, projectable two-member layouts. Unknown tags
+    /// and partial exclusions leave storage unchanged. Never discard the
+    /// condition or skip checking a suite on a contradictory path.
+    pub(super) fn restrict_singletons(
+        &mut self,
+        test: &ast::Expr,
+        truth: bool,
+        incoming: Option<BoolCases>,
+    ) -> Option<BoolCases> {
+        let mut cases = self.singleton_cases(test)?;
+        let slot = cases.slot;
+        if !truth {
+            cases.possible ^= BoolCases::ALL;
+        }
+        if let Some(previous) = incoming
+            && previous.slot == slot
         {
+            cases.possible &= previous.possible;
+        }
+        let storage = self.locals[slot];
+        let current = self.narrowed.get(&slot).copied().unwrap_or(storage);
+        let payload = self.types.payload(current).unwrap_or(current);
+        let members = self.types.members(payload)?;
+        let other = match members.as_slice() {
+            [Type::Bool, other] | [other, Type::Bool] => *other,
+            _ => return None,
+        };
+        let ty = match cases.possible {
+            0 => return None,
+            BoolCases::OTHER if current == payload => other,
+            BoolCases::OTHER if self.types.optional_union_member(storage, other) => {
+                self.types.optional(other)
+            }
+            value if value & BoolCases::OTHER == 0 => Type::Bool,
+            _ => return Some(cases),
+        };
+        self.narrowed.insert_mut(slot, ty);
+        Some(cases)
+    }
+
+    /// A guard on a field cannot refine later reads through aliases. Load both
+    /// operands once and in order, then either compare the actual payloads or
+    /// raise with the types of those same values.
+    pub(super) fn optional_order(&mut self, values: &[Expr], ops: &[CmpOp]) -> Option<Expr> {
+        let [op] = ops else { return None };
+        let symbol = match op {
+            CmpOp::Lt => "<",
+            CmpOp::LtE => "<=",
+            CmpOp::Gt => ">",
+            CmpOp::GtE => ">=",
+            _ => return None,
+        };
+        let [a, b] = values else { return None };
+        let left = self.types.payload(a.ty).unwrap_or(a.ty);
+        let right = self.types.payload(b.ty).unwrap_or(b.ty);
+        if left == a.ty && right == b.ty {
             return None;
         }
-        let slot = self.hidden(value.ty);
-        let (test, text, _) = self.protocol_members(&self.local(slot), Type::Str, value.ty);
-        let repr = Expr {
-            ty: Type::Str,
-            kind: ExprKind::Builtin(Builtin::Repr, vec![self.local(slot)]),
+        if !matches!(
+            (left, right),
+            (Type::Int | Type::Float, Type::Int | Type::Float)
+                | (Type::Str, Type::Str)
+                | (Type::Bytes, Type::Bytes)
+        ) {
+            return None;
+        }
+        let mut scope = calls::ArgumentScope::default();
+        let a = scope.hold(self, a.clone());
+        let b = scope.hold(self, b.clone());
+        let payload = |value: &Expr, ty: Type| {
+            if value.ty == ty {
+                value.clone()
+            } else {
+                Expr {
+                    ty,
+                    kind: ExprKind::Unwrap(Box::new(value.clone())),
+                }
+            }
         };
-        let choice = Expr {
-            ty: Type::Str,
-            kind: ExprKind::Conditional(Box::new(test), Box::new(text), Box::new(repr)),
+        let present = Expr {
+            ty: Type::Bool,
+            kind: ExprKind::Compare(vec![payload(&a, left), payload(&b, right)], vec![*op]),
         };
-        Some(Expr::scope(
-            vec![Statement::Assign(slot, value.clone())],
-            choice,
-            vec![slot],
-        ))
+        let missing = |l: &str, r: &str| {
+            calls::type_error(
+                Type::Bool,
+                Vec::new(),
+                format!("'{symbol}' not supported between instances of '{l}' and '{r}'"),
+            )
+        };
+        let select = |value: &Expr, ty: Type, absent: Expr, present: Expr| {
+            if value.ty == ty {
+                return present;
+            }
+            let is_none = Expr {
+                ty: Type::Bool,
+                kind: ExprKind::Builtin(Builtin::IsNone, vec![value.clone()]),
+            };
+            Expr {
+                ty: Type::Bool,
+                kind: ExprKind::Conditional(Box::new(is_none), Box::new(absent), Box::new(present)),
+            }
+        };
+        let absent = select(
+            &b,
+            right,
+            missing("NoneType", "NoneType"),
+            missing("NoneType", &self.type_name(right)),
+        );
+        let present = select(
+            &b,
+            right,
+            missing(&self.type_name(left), "NoneType"),
+            present,
+        );
+        Some(scope.finish(select(&a, left, absent, present)))
+    }
+
+    /// A literal set can contain a separate None arm without requiring
+    /// mutable sets of arbitrary objects. Root the key once, and check all
+    /// string literals even when the key is known to be None.
+    pub(super) fn optional_text_membership(
+        &mut self,
+        key: &Expr,
+        display: &ast::ExprSet,
+    ) -> Result<Option<Expr>, String> {
+        let optional = self.types.payload(key.ty) == Some(Type::Str);
+        if !optional && !matches!(key.ty, Type::Str | Type::StrLiteral(_) | Type::None) {
+            return Ok(None);
+        }
+        let none = display.elts.iter().any(ast::Expr::is_none_literal_expr);
+        if (!optional && !none && key.ty != Type::None)
+            || !display.elts.iter().all(|item| {
+                matches!(
+                    item,
+                    ast::Expr::StringLiteral(_) | ast::Expr::NoneLiteral(_)
+                )
+            })
+        {
+            return Ok(None);
+        }
+        let mut values = Vec::new();
+        for item in &display.elts {
+            if !item.is_none_literal_expr() {
+                values.push(Self::string_value(self.expr(item)?));
+            }
+        }
+        let mut scope = calls::ArgumentScope::default();
+        let key = scope.hold(self, Self::string_value(key.clone()));
+        if key.ty == Type::None {
+            return Ok(Some(scope.finish(Expr::boolean(none))));
+        }
+        let text = if optional {
+            Expr {
+                ty: Type::Str,
+                kind: ExprKind::Unwrap(Box::new(key.clone())),
+            }
+        } else {
+            key.clone()
+        };
+        let found = if values.is_empty() {
+            Expr::boolean(false)
+        } else {
+            let strings = Expr {
+                ty: self.types.set(Type::Str),
+                kind: ExprKind::Set {
+                    element: Type::Str,
+                    values,
+                },
+            };
+            Expr {
+                ty: Type::Bool,
+                kind: ExprKind::Builtin(Builtin::SetContains, vec![text, strings]),
+            }
+        };
+        let result = if optional {
+            let absent = Expr {
+                ty: Type::Bool,
+                kind: ExprKind::Builtin(Builtin::IsNone, vec![key]),
+            };
+            Expr {
+                ty: Type::Bool,
+                kind: ExprKind::Conditional(
+                    Box::new(absent),
+                    Box::new(Expr::boolean(none)),
+                    Box::new(found),
+                ),
+            }
+        } else {
+            found
+        };
+        Ok(Some(scope.finish(result)))
+    }
+
+    /// Every admitted arm has builtin empty formatting equal to str().
+    /// The scalar formatter borrows the single rooted word, including
+    /// nullable zero and both boolean singletons, and decodes its actual tag.
+    pub(super) fn scalar_union_text(&self, value: &Expr) -> Option<Expr> {
+        let scalar = |ty| {
+            matches!(
+                ty,
+                Type::Str | Type::Bool | Type::Int | Type::Bytes | Type::Float
+            )
+        };
+        let payload = self.types.payload(value.ty);
+        let ty = payload.unwrap_or(value.ty);
+        match self.types.members(ty) {
+            Some(arms) if arms.iter().copied().all(scalar) => {}
+            None if payload.is_some() && scalar(ty) => {}
+            _ => return None,
+        }
+        Some(Expr {
+            ty: Type::Str,
+            kind: ExprKind::Builtin(Builtin::Str(None), vec![value.clone()]),
+        })
     }
 
     /// int() on a closed string/integer value preserves the integer or parses the
@@ -100,14 +374,19 @@ impl Checker<'_> {
             )
         } else {
             let members = members.unwrap();
-            let rest = self.types.union(&members[1..])?;
+            let rest = self.types.declared_union(&members[1..])?;
             self.protocol_members(&self.local(slot), members[0], rest)
         };
         Some((slot, test, first, second))
     }
 
     /// Select the active layout of a rooted union without evaluating its receiver again.
-    fn protocol_members(&self, source: &Expr, first: Type, rest: Type) -> (Expr, Expr, Expr) {
+    pub(super) fn protocol_members(
+        &self,
+        source: &Expr,
+        first: Type,
+        rest: Type,
+    ) -> (Expr, Expr, Expr) {
         // A record stored in the base arm can have any of its concrete layouts.
         let alternatives = match first {
             Type::Class(base) => self
@@ -132,6 +411,529 @@ impl Checker<'_> {
         )
     }
 
+    /// A stream union can retain a concrete wrapper or a Python proxy.
+    /// Implicit iteration looks up special methods on the type. A proxy
+    /// that forwards arbitrary attributes need not be iterable.
+    pub(super) fn can_iterate_stream(&self, ty: Type) -> bool {
+        if self.types.is_line_stream(ty) {
+            return true;
+        }
+        let Some(records) = self.types.stream_records(ty) else {
+            return false;
+        };
+        self.types.stream_widens(self.types.io_union(), ty)
+            && records.into_iter().all(|id| {
+                let classes = self.classes.declarations;
+                // A subclass can override the special methods or the base's
+                // readline. Keep such dispatch out of this sealed operation.
+                if !classes.concrete_layouts(id).eq(std::iter::once(id)) {
+                    return false;
+                }
+                let class = &classes.definitions[id];
+                if class.text_wrapper() {
+                    return ["__iter__", "__next__", "readline"]
+                        .iter()
+                        .all(|name| self.inherited_stream_member(id, name));
+                }
+                class.attribute_delegate.is_some()
+                    && ["__iter__", "__next__", "__getitem__"].iter().all(|&name| {
+                        !class.concrete_methods.contains(name)
+                            && !class.static_bindings.contains_key(name)
+                            && !class.fields.iter().any(|field| field.name == name)
+                    })
+            })
+    }
+
+    /// A file is its own iterator. Keep the original tagged owner rooted
+    /// and project its live handle only for the check or a single pull.
+    /// Iteration checks closure at acquisition even without any pulls.
+    pub(super) fn stream_iteration(&self, stream: Expr, pull: bool) -> Expr {
+        debug_assert!(self.can_iterate_stream(stream.ty));
+        let tagged = !self.types.is_stream_handle(stream.ty);
+        let operation = |source: Expr| {
+            if !pull {
+                return Expr {
+                    ty: Type::None,
+                    kind: ExprKind::Builtin(Builtin::FileIterCheck, vec![source]),
+                };
+            }
+            let line = Expr {
+                ty: if matches!(source.ty, Type::BinaryIO | Type::BytesIO) {
+                    Type::Bytes
+                } else {
+                    Type::Str
+                },
+                kind: ExprKind::Builtin(Builtin::FileReadline, vec![source]),
+            };
+            if !tagged {
+                return line;
+            }
+            Expr {
+                ty: self.types.union(&[Type::Str, Type::Bytes]).unwrap(),
+                kind: ExprKind::Builtin(Builtin::UnionInject, vec![line]),
+            }
+        };
+        if !tagged {
+            return operation(stream);
+        }
+        let (test, text, binary) = self.protocol_members(&stream, Type::TextIO, Type::BinaryIO);
+        let yes = operation(text);
+        let mut value = Expr {
+            ty: yes.ty,
+            kind: ExprKind::Conditional(Box::new(test), Box::new(yes), Box::new(operation(binary))),
+        };
+        for id in self.types.stream_records(stream.ty).unwrap_or_default() {
+            let (test, record, _) =
+                self.protocol_members(&stream, Type::Class(id), self.types.io_union());
+            let class = &self.classes.declarations.definitions[id];
+            let selected = if class.text_wrapper() {
+                operation(Expr {
+                    ty: Type::TextWrapper,
+                    kind: ExprKind::Field(Box::new(record), 0),
+                })
+            } else {
+                let reason = if pull { "an iterator" } else { "iterable" };
+                calls::type_error(
+                    value.ty,
+                    vec![],
+                    format!("'{}' object is not {reason}", class.node.name),
+                )
+            };
+            value = Expr {
+                ty: value.ty,
+                kind: ExprKind::Conditional(Box::new(test), Box::new(selected), Box::new(value)),
+            };
+        }
+        value
+    }
+
+    /// The default is evaluated even for present attributes. Keep a widened
+    /// stream tagged until the selected arm is known. Binary streams and
+    /// StringIO have no underlying binary buffer of their own.
+    pub(super) fn stream_getattr(
+        &mut self,
+        args: &[Expr],
+        call: &ast::ExprCall,
+        field_names: Option<Type>,
+    ) -> Result<Option<Expr>, String> {
+        let [receiver, key, default] = args else {
+            return Ok(None);
+        };
+        if let Some(records) = self.types.stream_records(receiver.ty)
+            && let ExprKind::Str(name) = &key.kind
+            && matches!(name.as_str(), "buffer" | "encoding" | "errors")
+            && default.ty == Type::None
+            && call.arguments.keywords.is_empty()
+            && records
+                .iter()
+                .all(|&id| self.inherited_stream_member(id, name))
+        {
+            // Evaluate the arguments once, then look up only the live arm.
+            // A wrapped proxy is a record with its own methods and identity.
+            let mut scope = calls::ArgumentScope::default();
+            let held = scope.hold(self, receiver.clone());
+            scope.hold(self, default.clone());
+            let native = self.types.io_union();
+            let fallback = Expr {
+                ty: native,
+                kind: ExprKind::Builtin(Builtin::UnionProject, vec![held.clone()]),
+            };
+            let mut result = self
+                .stream_getattr(&[fallback, key.clone(), Expr::none()], call, None)?
+                .expect("checked stream attribute");
+            let mut proxies = Vec::new();
+            for id in records {
+                let (test, record, _) = self.protocol_members(&held, Type::Class(id), native);
+                let selected = if let Some(value) = self.proxy_buffer(&record, name)? {
+                    let Some(Type::Class(proxy)) = self.types.payload(value.ty) else {
+                        unreachable!()
+                    };
+                    proxies.push(proxy);
+                    value
+                } else {
+                    let base = Expr {
+                        ty: Type::TextWrapper,
+                        kind: ExprKind::Field(Box::new(record), 0),
+                    };
+                    self.stream_getattr(&[base, key.clone(), Expr::none()], call, None)?
+                        .expect("checked text wrapper attribute")
+                };
+                let ty = if proxies.is_empty() {
+                    result.ty
+                } else {
+                    let Some(layout) = self.types.binary_stream(proxies.clone()) else {
+                        return Ok(None);
+                    };
+                    self.types.optional(layout)
+                };
+                result = Expr {
+                    ty,
+                    kind: ExprKind::Conditional(
+                        Box::new(test),
+                        Box::new(self.coerce(selected, ty, call)?),
+                        Box::new(self.coerce(result, ty, call)?),
+                    ),
+                };
+            }
+            return Ok(Some(scope.finish(result)));
+        }
+        let union = self.types.is_io_union(receiver.ty);
+        if !(union
+            || matches!(
+                receiver.ty,
+                Type::BinaryIO | Type::BytesIO | Type::TextIO | Type::TextWrapper | Type::StringIO
+            ))
+            || default.ty != Type::None
+            || !call.arguments.keywords.is_empty()
+        {
+            return Ok(None);
+        }
+        if !union && let ExprKind::Str(name) = &key.kind {
+            use ir::FileQuery;
+            if name == "read1" && matches!(receiver.ty, Type::BytesIO | Type::BinaryIO) {
+                let mut scope = calls::ArgumentScope::default();
+                let stream = scope.hold(self, receiver.clone());
+                scope.hold(self, default.clone());
+                let method = self.binary_read_once_value(stream.clone());
+                let ty = self.types.optional(method.ty);
+                let value = self.coerce(method, ty, call)?;
+                let lookup = if stream.ty == Type::BytesIO {
+                    value
+                } else {
+                    let buffered = Expr {
+                        ty: Type::Bool,
+                        kind: ExprKind::Builtin(
+                            Builtin::IsInstance(vec![InstanceType::IoBase(ir::IoBase::Buffered)]),
+                            vec![stream],
+                        ),
+                    };
+                    Expr {
+                        ty,
+                        kind: ExprKind::Conditional(
+                            Box::new(buffered),
+                            Box::new(value),
+                            Box::new(Expr::absent(ty)),
+                        ),
+                    }
+                };
+                return Ok(Some(scope.finish(lookup)));
+            }
+            let query = match name.as_str() {
+                "readable" => Some(FileQuery::Readable),
+                "writable" => Some(FileQuery::Writable),
+                "seekable" => Some(FileQuery::Seekable),
+                _ => None,
+            };
+            if let Some(query) = query {
+                let mut scope = calls::ArgumentScope::default();
+                let stream = scope.hold(self, receiver.clone());
+                scope.hold(self, default.clone());
+                let callback = self.stream_query_value(stream, query);
+                let ty = self.types.optional(callback.ty);
+                return Ok(Some(scope.finish(self.coerce(callback, ty, call)?)));
+            }
+        }
+        let names = match &key.kind {
+            ExprKind::Str(name) => vec![name.clone()],
+            kind => {
+                let domain = match kind {
+                    ExprKind::Builtin(Builtin::LiteralView, args) => Some(args[0].ty),
+                    _ => field_names,
+                };
+                let Some(names) = domain.and_then(|ty| self.types.literal_strings(ty)) else {
+                    return Ok(None);
+                };
+                names.to_vec()
+            }
+        };
+        let buffer = names.len() == 1 && names[0] == "buffer";
+        if !buffer
+            && (names.is_empty()
+                || !names
+                    .iter()
+                    .all(|name| matches!(name.as_str(), "encoding" | "errors")))
+        {
+            return Ok(None);
+        }
+        let mut scope = calls::ArgumentScope::default();
+        let stream = scope.hold(self, receiver.clone());
+        let key = self.coerce(key.clone(), Type::Str, call)?;
+        let key = scope.hold(self, key);
+        scope.hold(self, default.clone());
+        let ty = self
+            .types
+            .optional(if buffer { Type::BinaryIO } else { Type::Str });
+        let lookup = |stream: Expr| {
+            let get = |op| Expr {
+                ty,
+                kind: ExprKind::Builtin(op, vec![stream.clone()]),
+            };
+            if buffer {
+                get(Builtin::TextWrapperBuffer { detach: false })
+            } else if names.len() == 1 {
+                get(Builtin::TextMetadata {
+                    errors: names[0] == "errors",
+                })
+            } else {
+                let test =
+                    pipelines::compare(Compare::Equal, key.clone(), unpacking::string("errors"));
+                Expr {
+                    ty,
+                    kind: ExprKind::Conditional(
+                        Box::new(test),
+                        Box::new(get(Builtin::TextMetadata { errors: true })),
+                        Box::new(get(Builtin::TextMetadata { errors: false })),
+                    ),
+                }
+            }
+        };
+        let result = if union {
+            let (is_text, text, _) = self.protocol_members(&stream, Type::TextIO, Type::BinaryIO);
+            Expr {
+                ty,
+                kind: ExprKind::Conditional(
+                    Box::new(is_text),
+                    Box::new(lookup(text)),
+                    Box::new(Expr::absent(ty)),
+                ),
+            }
+        } else if matches!(stream.ty, Type::BinaryIO | Type::BytesIO) {
+            Expr::absent(ty)
+        } else {
+            lookup(stream)
+        };
+        Ok(Some(scope.finish(result)))
+    }
+
+    /// A binary sink takes an immutable view for the duration of one write.
+    /// The original bytearray and all aliases remain mutable.
+    pub(super) fn buffer_snapshot(&mut self, data: Expr) -> Expr {
+        debug_assert!(self.types.byte_buffer(data.ty));
+        let snapshot = |array| Expr {
+            ty: Type::Bytes,
+            kind: ExprKind::Builtin(Builtin::Bytes, vec![array]),
+        };
+        match data.ty {
+            Type::Bytes => data,
+            Type::ByteArray => snapshot(data),
+            _ => {
+                let mut scope = calls::ArgumentScope::default();
+                let data = scope.hold(self, data);
+                let (immutable, bytes, array) =
+                    self.protocol_members(&data, Type::Bytes, Type::ByteArray);
+                scope.finish(Expr {
+                    ty: Type::Bytes,
+                    kind: ExprKind::Conditional(
+                        Box::new(immutable),
+                        Box::new(bytes),
+                        Box::new(snapshot(array)),
+                    ),
+                })
+            }
+        }
+    }
+
+    /// Load the target before evaluating the RHS. Only bytes allocate a new
+    /// result. A bytearray remains the assignment result even if the RHS
+    /// rebinds the target. Preserve an aliased source for the resize check.
+    pub(super) fn buffer_iadd(&mut self, left: Expr, right: Expr) -> Expr {
+        debug_assert!(self.types.byte_buffer(left.ty) && self.types.byte_buffer(right.ty));
+        let mut scope = calls::ArgumentScope::default();
+        let left = scope.hold(self, left);
+        let right = scope.hold(self, right);
+        let concat = |bytes, rhs| Expr {
+            ty: Type::Bytes,
+            kind: ExprKind::Binary(Binary::Add, Box::new(bytes), Box::new(rhs), None),
+        };
+        let extend = |checker: &Self, array: Expr, rhs: Expr| {
+            let add = |item| Expr {
+                ty: Type::None,
+                kind: ExprKind::Builtin(
+                    Builtin::ByteArrayExtend { augmented: true },
+                    vec![array.clone(), item],
+                ),
+            };
+            let operation = if matches!(rhs.ty, Type::Union(_)) {
+                let (immutable, bytes, source) =
+                    checker.protocol_members(&rhs, Type::Bytes, Type::ByteArray);
+                Statement::If(
+                    immutable,
+                    vec![Statement::Expr(add(bytes))],
+                    vec![Statement::Expr(add(source))],
+                )
+            } else {
+                Statement::Expr(add(rhs))
+            };
+            Expr::scope(vec![operation], array, Vec::new())
+        };
+        let result = match left.ty {
+            Type::Bytes => concat(left, self.buffer_snapshot(right)),
+            Type::ByteArray => extend(self, left, right),
+            ty => {
+                let (immutable, bytes, array) =
+                    self.protocol_members(&left, Type::Bytes, Type::ByteArray);
+                let inject = |value| {
+                    Box::new(Expr {
+                        ty,
+                        kind: ExprKind::Builtin(Builtin::UnionInject, vec![value]),
+                    })
+                };
+                Expr {
+                    ty,
+                    kind: ExprKind::Conditional(
+                        Box::new(immutable),
+                        inject(concat(bytes, self.buffer_snapshot(right.clone()))),
+                        inject(extend(self, array, right)),
+                    ),
+                }
+            }
+        };
+        scope.finish(result)
+    }
+
+    /// The data argument is evaluated even when it cannot be written to the
+    /// selected stream. A failed write is catchable by ordinary Python code.
+    pub(super) fn io_write(
+        &mut self,
+        receiver: Expr,
+        data: Expr,
+        call: &ast::ExprCall,
+    ) -> Result<Expr, String> {
+        let data = if matches!(data.ty, Type::StrLiteral(_)) {
+            self.coerce(data, Type::Str, call)?
+        } else {
+            data
+        };
+        if !self.types.text_or_buffer(data.ty) {
+            return Err(error(
+                self.source,
+                call,
+                "IO[Any].write requires str, bytes or bytearray",
+            ));
+        }
+        let mut scope = calls::ArgumentScope::default();
+        let stream = scope.hold(self, receiver);
+        let data = scope.hold(self, data);
+        let (is_text, text, binary) = self.protocol_members(&stream, Type::TextIO, Type::BinaryIO);
+        let write = |stream: Expr, data: Expr| {
+            let (op, args) = match (stream.ty, data.ty) {
+                (Type::TextIO, Type::Str) => (Builtin::TextWrite, vec![stream, data]),
+                (Type::BinaryIO, Type::Bytes) => (Builtin::BinaryWrite, vec![stream, data]),
+                (Type::BinaryIO, Type::ByteArray) => {
+                    let bytes = Expr {
+                        ty: Type::Bytes,
+                        kind: ExprKind::Builtin(Builtin::Bytes, vec![data]),
+                    };
+                    (Builtin::BinaryWrite, vec![stream, bytes])
+                }
+                _ => (
+                    Builtin::FileWriteMismatch,
+                    vec![stream, Expr::boolean(data.ty == Type::ByteArray)],
+                ),
+            };
+            Expr {
+                ty: Type::Int,
+                kind: ExprKind::Builtin(op, args),
+            }
+        };
+        let select = |test, yes, no| Expr {
+            ty: Type::Int,
+            kind: ExprKind::Conditional(Box::new(test), Box::new(yes), Box::new(no)),
+        };
+        let operation = |stream: Expr| {
+            let Some(members) = self.types.members(data.ty) else {
+                return write(stream, data.clone());
+            };
+            // Project only the selected member. A mismatch reports the
+            // original argument type even for a closed stream.
+            let project = |ty| Expr {
+                ty,
+                kind: ExprKind::Builtin(Builtin::UnionProject, vec![data.clone()]),
+            };
+            let mut arms = members.into_iter().rev();
+            let mut result = write(stream.clone(), project(arms.next().unwrap()));
+            for ty in arms {
+                let test = Expr {
+                    ty: Type::Bool,
+                    kind: ExprKind::Builtin(
+                        Builtin::IsInstance(vec![InstanceType::Exact(ty)]),
+                        vec![data.clone()],
+                    ),
+                };
+                result = select(test, write(stream.clone(), project(ty)), result);
+            }
+            result
+        };
+        Ok(scope.finish(select(is_text, operation(text), operation(binary))))
+    }
+
+    /// IO[Any] shares lifecycle operations but preserves the concrete data
+    /// ABI of each read. Hold the receiver once, including effectful calls.
+    pub(super) fn io_operation(
+        &mut self,
+        receiver: Expr,
+        name: &str,
+        size: Option<Expr>,
+    ) -> Option<Expr> {
+        use ir::FileQuery;
+        debug_assert!(self.types.is_io_union(receiver.ty));
+        let common = match name {
+            "encoding" | "errors" => Some((
+                self.types.optional(Type::Str),
+                Builtin::TextMetadata {
+                    errors: name == "errors",
+                },
+            )),
+            "closed" => Some((Type::Bool, Builtin::FileQuery(FileQuery::Closed))),
+            "readable" => Some((Type::Bool, Builtin::FileQuery(FileQuery::Readable))),
+            "writable" => Some((Type::Bool, Builtin::FileQuery(FileQuery::Writable))),
+            "seekable" => Some((Type::Bool, Builtin::FileQuery(FileQuery::Seekable))),
+            "isatty" => Some((Type::Bool, Builtin::FileQuery(FileQuery::Isatty))),
+            "fileno" => Some((Type::Int, Builtin::FileFileno)),
+            "flush" => Some((Type::None, Builtin::TextFlush)),
+            "close" => Some((Type::None, Builtin::TextClose)),
+            "read" | "readline" => None,
+            _ => return None,
+        };
+        let mut scope = calls::ArgumentScope::default();
+        let stream = scope.hold(self, receiver);
+        let size = size.map(|value| scope.hold(self, value));
+        let (test, text, binary) = self.protocol_members(&stream, Type::TextIO, Type::BinaryIO);
+        let operation = |stream: Expr| {
+            if let Some((ty, op)) = &common {
+                return Expr {
+                    ty: *ty,
+                    kind: ExprKind::Builtin(op.clone(), vec![stream]),
+                };
+            }
+            let binary = stream.ty == Type::BinaryIO;
+            let op = match (name, binary, size.is_some()) {
+                ("readline", _, false) => Builtin::FileReadline,
+                ("read", true, true) => Builtin::BinaryReadSize,
+                ("read", false, true) => Builtin::TextReadSize,
+                ("read", true, false) => Builtin::BinaryRead,
+                ("read", false, false) => Builtin::TextRead,
+                _ => unreachable!("checked IO method"),
+            };
+            let mut args = vec![stream];
+            args.extend(size.clone());
+            let value = Expr {
+                ty: if binary { Type::Bytes } else { Type::Str },
+                kind: ExprKind::Builtin(op, args),
+            };
+            Expr {
+                ty: self.types.union(&[Type::Str, Type::Bytes]).unwrap(),
+                kind: ExprKind::Builtin(Builtin::UnionInject, vec![value]),
+            }
+        };
+        let yes = operation(text);
+        let no = operation(binary);
+        Some(scope.finish(Expr {
+            ty: yes.ty,
+            kind: ExprKind::Conditional(Box::new(test), Box::new(yes), Box::new(no)),
+        }))
+    }
+
     /// The source and optional index are rooted by the caller. Both arms read the
     /// same item contract, using the selected container's own bounds and errors.
     pub(super) fn sequence_read(
@@ -140,16 +942,27 @@ impl Checker<'_> {
         item: Type,
         index: Option<(&Expr, Option<Box<ir::FixedOrigin>>)>,
     ) -> Expr {
+        let field = self
+            .types
+            .sequence_tuple_element(source.ty)
+            .expect("sequence tuple arm");
         let (test, list, tuple) =
-            self.protocol_members(source, self.types.list(item), self.types.var_tuple(item));
+            self.protocol_members(source, self.types.list(item), self.types.var_tuple(field));
         let operation = |ty, builtin, args| Expr {
             ty,
             kind: ExprKind::Builtin(builtin, args),
         };
         let (yes, no) = if let Some((index, origin)) = index {
+            let mut read = operation(field, Builtin::TupleIndex, vec![tuple, index.clone()]);
+            if field != item {
+                debug_assert!(field == Type::BuiltinClass && self.types.class_selector(item));
+                // Widen only this read. The tuple's owner and all stored words
+                // retain their normal layout and indexing behavior.
+                read = operation(item, Builtin::UnionInject, vec![read]);
+            }
             (
                 operation(item, Builtin::ListGet(origin), vec![list, index.clone()]),
-                operation(item, Builtin::TupleIndex, vec![tuple, index.clone()]),
+                read,
             )
         } else {
             (
@@ -160,6 +973,19 @@ impl Checker<'_> {
         Expr {
             ty: yes.ty,
             kind: ExprKind::Conditional(Box::new(test), Box::new(yes), Box::new(no)),
+        }
+    }
+
+    pub(super) fn object_buffer_projection(value: Expr, ty: Type) -> Expr {
+        debug_assert_eq!(value.ty, Type::ObjectValue);
+        let operation = if ty == Type::Str {
+            Builtin::ObjectTextProject
+        } else {
+            Builtin::ObjectBufferProject
+        };
+        Expr {
+            ty,
+            kind: ExprKind::Builtin(operation, vec![value]),
         }
     }
 
@@ -228,11 +1054,29 @@ impl Checker<'_> {
                 kind: ExprKind::Builtin(Builtin::RecordView, vec![value]),
             };
         }
-        if value.ty == Type::ObjectValue && ty == Type::Str {
+        // A probe on an optional object proves two things. The slot is
+        // present and the contained object has the tested descriptor.
+        // Unwrap the optional word before projecting the erased payload.
+        let value = if storage == Type::ObjectValue && storage != value.ty {
+            let object = Expr {
+                ty: storage,
+                kind: ExprKind::Unwrap(Box::new(value)),
+            };
+            if ty == storage {
+                return object;
+            }
+            object
+        } else {
+            value
+        };
+        if value.ty == Type::ObjectValue && self.types.nullary_object_callback(ty) {
             return Expr {
                 ty,
-                kind: ExprKind::Builtin(Builtin::ObjectTextProject, vec![value]),
+                kind: ExprKind::Builtin(Builtin::ObjectProviderProject, vec![value]),
             };
+        }
+        if value.ty == Type::ObjectValue && self.types.text_or_buffer(ty) {
+            return Self::object_buffer_projection(value, ty);
         }
         if value.ty == Type::ObjectValue && matches!(ty, Type::BytesIO | Type::StringIO) {
             return Expr {
@@ -257,6 +1101,10 @@ impl Checker<'_> {
                     kind: ExprKind::Builtin(Builtin::RecordView, vec![value]),
                 }
             };
+        }
+        if matches!(ty, Type::IntLiteral(_)) && matches!(value.ty, Type::Int | Type::IntLiteral(_))
+        {
+            return literals::view(value, ty);
         }
         if matches!(ty, Type::StrLiteral(_)) && matches!(value.ty, Type::Str | Type::StrLiteral(_))
         {
@@ -336,6 +1184,152 @@ impl Checker<'_> {
         })
     }
 
+    fn number_storage(&self, ty: Type) -> bool {
+        let ty = self.types.payload(ty).unwrap_or(ty);
+        matches!(ty, Type::Int | Type::Float)
+            || matches!(ty, Type::Union(_)) && ty == self.types.int_or_float()
+    }
+
+    /// Numeric alternatives overlap. Keep integers exact until the selected
+    /// leaf so a large integer cannot compare equal to its rounded double.
+    /// Only built-in numbers can reach this tree. Evaluation and ownership
+    /// stay in the caller's left-to-right argument scope.
+    fn number_equal(&self, a: &Expr, b: &Expr) -> Expr {
+        let choose = |test: Expr, yes: Expr, no: Expr| Expr {
+            ty: Type::Bool,
+            kind: ExprKind::Conditional(Box::new(test), Box::new(yes), Box::new(no)),
+        };
+        if let Some(ty) = self.types.payload(a.ty) {
+            let absent = |value: &Expr| Expr {
+                ty: Type::Bool,
+                kind: ExprKind::Builtin(Builtin::IsNone, vec![value.clone()]),
+            };
+            let both = if self.types.payload(b.ty).is_some() {
+                absent(b)
+            } else {
+                Expr::boolean(false)
+            };
+            let present = Expr {
+                ty,
+                kind: ExprKind::Unwrap(Box::new(a.clone())),
+            };
+            return choose(absent(a), both, self.number_equal(&present, b));
+        }
+        if matches!(a.ty, Type::Union(_)) {
+            debug_assert_eq!(a.ty, self.types.int_or_float());
+            let (test, integer, real) = self.protocol_members(a, Type::Int, Type::Float);
+            return choose(
+                test,
+                self.number_equal(&integer, b),
+                self.number_equal(&real, b),
+            );
+        }
+        if matches!(b.ty, Type::Optional(_) | Type::Union(_)) {
+            return self.number_equal(b, a);
+        }
+        Expr {
+            ty: Type::Bool,
+            kind: ExprKind::Compare(vec![a.clone(), b.clone()], vec![CmpOp::Eq]),
+        }
+    }
+
+    pub(super) fn number_equality(&mut self, values: &[Expr], ops: &[CmpOp]) -> Option<Expr> {
+        let [op @ (CmpOp::Eq | CmpOp::NotEq)] = ops else {
+            return None;
+        };
+        let [left, right] = values else { return None };
+        if !values
+            .iter()
+            .any(|v| matches!(v.ty, Type::Optional(_) | Type::Union(_)))
+            || !values.iter().all(|v| self.number_storage(v.ty))
+            || values
+                .iter()
+                .all(|v| self.types.payload(v.ty).unwrap_or(v.ty) == Type::Int)
+        {
+            return None;
+        }
+        let mut scope = calls::ArgumentScope::default();
+        let a = scope.hold(self, left.clone());
+        let b = scope.hold(self, right.clone());
+        let equal = self.number_equal(&a, &b);
+        Some(scope.finish(if *op == CmpOp::Eq {
+            equal
+        } else {
+            Expr::not(equal)
+        }))
+    }
+
+    /// The members of a native filename union have disjoint equality domains.
+    /// Evaluate both operands even when the union is absent or has a different
+    /// tag. Only project a live owner after checking its concrete member.
+    pub(super) fn path_union_equality(
+        &mut self,
+        values: &mut Vec<Expr>,
+        ops: &[CmpOp],
+    ) -> Option<Expr> {
+        let [op @ (CmpOp::Eq | CmpOp::NotEq)] = ops else {
+            return None;
+        };
+        let scalar = |ty| matches!(ty, Type::Str | Type::Int | Type::Bytes | Type::Path);
+        let index = if scalar(values[1].ty) {
+            0
+        } else if scalar(values[0].ty) {
+            1
+        } else {
+            return None;
+        };
+        let source = values[index].ty;
+        let target = values[1 - index].ty;
+        let union = self.types.payload(source).unwrap_or(source);
+        let members = self.types.members(union)?;
+        if !members.contains(&target) || !members.into_iter().all(scalar) {
+            return None;
+        }
+        let mut scope = calls::ArgumentScope::default();
+        let mut pair: Vec<_> = values
+            .drain(..)
+            .map(|value| scope.hold(self, value))
+            .collect();
+        let stored = pair[index].clone();
+        let present = if source == union {
+            stored.clone()
+        } else {
+            Expr {
+                ty: union,
+                kind: ExprKind::Unwrap(Box::new(stored.clone())),
+            }
+        };
+        let matches = Expr {
+            ty: Type::Bool,
+            kind: ExprKind::Builtin(
+                Builtin::IsInstance(vec![InstanceType::Exact(target)]),
+                vec![present.clone()],
+            ),
+        };
+        pair[index] = Expr {
+            ty: target,
+            kind: ExprKind::Builtin(Builtin::UnionProject, vec![present]),
+        };
+        let same = Expr {
+            ty: Type::Bool,
+            kind: ExprKind::Compare(pair, vec![*op]),
+        };
+        let other = Expr::boolean(*op == CmpOp::NotEq);
+        let select = |test: Expr, yes: Expr, no: Expr| Expr {
+            ty: Type::Bool,
+            kind: ExprKind::Conditional(Box::new(test), Box::new(yes), Box::new(no)),
+        };
+        let mut result = select(matches, same, other.clone());
+        if source != union {
+            let absent = Expr {
+                ty: Type::Bool,
+                kind: ExprKind::Builtin(Builtin::IsNone, vec![stored]),
+            };
+            result = select(absent, other, result);
+        }
+        Some(scope.finish(result))
+    }
+
     /// Compare numeric values without changing the stored member used by repr or identity.
     pub(super) fn numeric_union_comparison(&self, values: Vec<Expr>) -> Vec<Expr> {
         if !values.iter().any(|v| self.types.is_bool_or_int(v.ty))
@@ -353,7 +1347,10 @@ impl Checker<'_> {
 
     /// Class arguments are static builtin/nominal classes or tuples of them;
     /// annotations such as list[int] never become runtime class objects.
-    fn instance_types(&self, expression: &ast::Expr) -> Result<Vec<InstanceType>, String> {
+    pub(super) fn instance_types(
+        &self,
+        expression: &ast::Expr,
+    ) -> Result<Vec<InstanceType>, String> {
         use InstanceType::{Deque, Exact, List, Tuple};
 
         let classinfo = expression
@@ -380,6 +1377,23 @@ impl Checker<'_> {
             return Ok(types);
         }
         match Self::collection_class_name(numeric) {
+            Some("os.PathLike") => {
+                let mut paths = vec![
+                    Exact(Type::Path),
+                    Exact(Type::PurePath(ir::PathFlavor::Posix)),
+                    Exact(Type::PurePath(ir::PathFlavor::Windows)),
+                ];
+                paths.extend(
+                    self.classes
+                        .declarations
+                        .definitions
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, class)| class.concrete_methods.contains("__fspath__"))
+                        .map(|(id, _)| Exact(Type::Class(id))),
+                );
+                return Ok(paths);
+            }
             Some("collections.deque") => return Ok(vec![Deque]),
             Some("collections.abc.MutableMapping") => return Ok(vec![InstanceType::Dict]),
             Some("collections.abc.MutableSequence") => return Ok(vec![List, Deque]),
@@ -408,7 +1422,11 @@ impl Checker<'_> {
         if let Some(ty) = annotations::fixed_instance_type(binding)
             && self.graph.session.is_class_object(self.module, expression)
         {
-            return Ok(vec![Exact(ty)]);
+            let mut accepted = vec![Exact(ty)];
+            if ty == Type::TextWrapper {
+                self.add_stream_subclasses(&mut accepted);
+            }
+            return Ok(accepted);
         }
         match binding {
             Some(Binding::Intrinsic(Intrinsic::Calendar(CalendarType::Date))) => {
@@ -479,7 +1497,14 @@ impl Checker<'_> {
             _ => None,
         };
         if let Some(base) = io_base {
-            return Ok(vec![InstanceType::IoBase(base)]);
+            let mut accepted = vec![InstanceType::IoBase(base)];
+            if matches!(base, ir::IoBase::Any | ir::IoBase::Text) {
+                self.add_stream_subclasses(&mut accepted);
+            }
+            return Ok(accepted);
+        }
+        if self.resolve(expression) == Some(Binding::Intrinsic(Intrinsic::StandardEnum)) {
+            return Ok(vec![InstanceType::Enum]);
         }
         if self.resolve(expression) == Some(Binding::Intrinsic(Intrinsic::IntEnum)) {
             return Ok(vec![InstanceType::IntEnum]);
@@ -535,7 +1560,12 @@ impl Checker<'_> {
                 "list" => InstanceType::List,
                 "dict" => InstanceType::Dict,
                 "set" => InstanceType::Set,
-                "frozenset" => InstanceType::Exact(Type::FrozenStrings),
+                "frozenset" => {
+                    return Ok(vec![
+                        InstanceType::Exact(Type::FrozenStrings),
+                        InstanceType::Exact(Type::FrozenInts),
+                    ]);
+                }
                 "tuple" => InstanceType::Tuple,
                 _ => {
                     return Err(error(
@@ -555,6 +1585,18 @@ impl Checker<'_> {
             expression,
             "isinstance requires supported static classes",
         ))
+    }
+
+    fn add_stream_subclasses(&self, accepted: &mut Vec<InstanceType>) {
+        accepted.extend(
+            self.classes
+                .declarations
+                .definitions
+                .iter()
+                .enumerate()
+                .filter(|(_, class)| class.text_wrapper())
+                .map(|(id, _)| InstanceType::Exact(Type::Class(id))),
+        );
     }
 
     pub(super) fn isinstance(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
@@ -669,6 +1711,36 @@ impl Checker<'_> {
                 "select into an exact type before calling isinstance on a parsed document",
             ));
         }
+        // An erased enum stores its original member tag. Include the
+        // applicable nominal classes for builtin and enum base tests, but
+        // leave exact type comparisons and their projections unchanged.
+        let mut classes = classes;
+        if (self.types.payload(value.ty).unwrap_or(value.ty) == Type::ObjectValue
+            || self.types.value_callback(value.ty).is_some())
+            && classes.iter().any(|c| {
+                matches!(
+                    c,
+                    InstanceType::StrEnum
+                        | InstanceType::IntEnum
+                        | InstanceType::Exact(Type::Str | Type::Int)
+                )
+            })
+        {
+            let records = &self.classes.declarations;
+            for (id, decl) in records.definitions.iter().enumerate() {
+                if decl.enum_members.is_none() {
+                    continue;
+                }
+                let ty = records.instance(id);
+                if classes.iter().any(|c| c.accepts(ty, self.types))
+                    && !classes
+                        .iter()
+                        .any(|c| matches!(c, InstanceType::Exact(t) if *t == ty))
+                {
+                    classes.push(InstanceType::Exact(ty));
+                }
+            }
+        }
         Ok(Expr {
             ty: Type::Bool,
             kind: ExprKind::Builtin(Builtin::IsInstance(classes), vec![value]),
@@ -757,6 +1829,257 @@ impl Checker<'_> {
         }
     }
 
+    /// Follow only ownership-preserving local views. Calls, properties,
+    /// subscript reads and other lookups can return a different value.
+    fn erased_local(&self, value: &Expr) -> Option<usize> {
+        let inner = self.types.payload(value.ty).unwrap_or(value.ty);
+        if inner != Type::ObjectValue && self.types.value_callback(inner).is_none() {
+            return None;
+        }
+        match &value.kind {
+            ExprKind::Local(slot) => Some(*slot),
+            ExprKind::Unwrap(src) if self.types.payload(src.ty) == Some(value.ty) => {
+                self.erased_local(src)
+            }
+            ExprKind::Builtin(Builtin::UnionProject, args)
+                if let [src] = args.as_slice()
+                    && value.ty == Type::ObjectValue
+                    && self.types.value_callback(src.ty).is_some() =>
+            {
+                self.erased_local(src)
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn erased_enum_name(&self, value: &Expr, attr: &ast::ExprAttribute) -> Option<Expr> {
+        if attr.attr.as_str() != "name" {
+            return None;
+        }
+        let slot = self.erased_local(value)?;
+        if !self.present_fields.iter().any(|proof| {
+            matches!(*proof, records::PresentField::EnumName(owner, at)
+                if owner == slot && at == attr.range())
+        }) {
+            return None;
+        }
+        // This particular use is dominated by the successful member
+        // test on the same slot. Neither None nor a callback can pass it.
+        let mut object = value.clone();
+        if let Some(payload) = self.types.payload(object.ty) {
+            object = Expr {
+                ty: payload,
+                kind: ExprKind::Unwrap(Box::new(object)),
+            };
+        }
+        if self.types.value_callback(object.ty).is_some() {
+            object = Expr {
+                ty: Type::ObjectValue,
+                kind: ExprKind::Builtin(Builtin::UnionProject, vec![object]),
+            };
+        }
+        debug_assert_eq!(object.ty, Type::ObjectValue);
+        Some(Expr {
+            ty: Type::Str,
+            kind: ExprKind::Builtin(Builtin::ObjectEnumName, vec![object]),
+        })
+    }
+
+    /// The selected edge of `and` (true) or `or` (false) evaluated all
+    /// operands. Other edges can have skipped a test. Keep at most one
+    /// checked layout, dropping it on user code or any possible write.
+    pub(super) fn record_edge(
+        &self,
+        test: &Expr,
+        truth: bool,
+        prior: Option<RecordField>,
+    ) -> Option<RecordField> {
+        match &test.kind {
+            ExprKind::Unary(UnaryOp::Not, inner) => self.record_edge(inner, !truth, prior),
+            ExprKind::Boolean(and, items) if *and == truth => items
+                .iter()
+                .fold(prior, |fact, item| self.record_edge(item, truth, fact)),
+            ExprKind::Builtin(Builtin::IsInstance(classes), args)
+                if truth
+                    && let [field] = args.as_slice()
+                    && let Type::Class(base) = field.ty
+                    && let ExprKind::Field(owner, index) = &field.kind
+                    && let ExprKind::Local(slot) = owner.kind
+                    && let Some(child) = self.tested_subclass(base, classes)
+                    && !self.types.is_value_struct(field.ty)
+                    && !self.types.is_value_struct(Type::Class(child)) =>
+            {
+                Some(RecordField {
+                    owner: (slot, *index),
+                    receiver: owner.ty,
+                    storage: field.ty,
+                    member: Type::Class(child),
+                })
+            }
+            _ => prior.filter(|_| self.preserves_record_fields(test)),
+        }
+    }
+
+    fn preserves_record_fields(&self, expr: &Expr) -> bool {
+        let scalar = |ty| {
+            matches!(
+                self.types.payload(ty).unwrap_or(ty),
+                Type::Bool | Type::Int | Type::Float | Type::None
+            )
+        };
+        match &expr.kind {
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Bool(_)
+            | ExprKind::None
+            | ExprKind::Local(_) => true,
+            ExprKind::Field(owner, _)
+            | ExprKind::Present(owner)
+            | ExprKind::Absent(owner)
+            | ExprKind::Unwrap(owner)
+            | ExprKind::Unary(UnaryOp::Not, owner) => self.preserves_record_fields(owner),
+            ExprKind::Boolean(_, values) => values
+                .iter()
+                .all(|value| self.preserves_record_fields(value)),
+            ExprKind::Compare(values, _) => values
+                .iter()
+                .all(|value| scalar(value.ty) && self.preserves_record_fields(value)),
+            ExprKind::Conditional(test, yes, no) => {
+                self.preserves_record_fields(test)
+                    && self.preserves_record_fields(yes)
+                    && self.preserves_record_fields(no)
+            }
+            // The comparison's two private operand roots cannot change
+            // any source binding. Still inspect each initializer for calls,
+            // assignments, attributes with descriptors, and other effects.
+            ExprKind::Scope { body, clear, value } => {
+                body.len() == 2
+                    && clear.len() == 2
+                    && body.iter().zip(clear).all(|(stmt, slot)| {
+                        matches!(stmt, Statement::Assign(target, operand)
+                            if target == slot
+                            && self.number_storage(operand.ty)
+                            && self.locals[*slot] == operand.ty
+                            && !self.names.values().any(|bound| bound == slot)
+                            && self.preserves_record_fields(operand))
+                    })
+                    && self.preserves_record_fields(value)
+            }
+            ExprKind::Builtin(Builtin::UnionProject, args) if let [value] = args.as_slice() => {
+                self.number_storage(expr.ty)
+                    && self.number_storage(value.ty)
+                    && self.preserves_record_fields(value)
+            }
+            ExprKind::Builtin(op, args) if let [value] = args.as_slice() => {
+                (matches!(
+                    op,
+                    Builtin::RecordView | Builtin::IsInstance(_) | Builtin::IsNone
+                ) || matches!(op, Builtin::Bool) && scalar(value.ty))
+                    && self.preserves_record_fields(value)
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn record_read(
+        &self,
+        field: RecordField,
+        operand: &ast::Expr,
+    ) -> Option<records::PresentField> {
+        let first = match operand {
+            ast::Expr::Compare(compare) => compare.operands.first()?,
+            _ => operand,
+        };
+        Some(records::PresentField::Projection {
+            owner: field.owner,
+            receiver: field.receiver,
+            storage: field.storage,
+            member: field.member,
+            read: self.first_field_read(first)?.range(),
+        })
+    }
+
+    /// A direct field can also be the first operand evaluated in a
+    /// display. No earlier call, unpacking or descriptor read may intervene.
+    /// The proof below is tied to one source range, slot and stored type.
+    pub(super) fn projected_field(
+        &self,
+        test: &Expr,
+        truth: bool,
+        arm: &ast::Expr,
+    ) -> Option<records::PresentField> {
+        if let ExprKind::Unary(UnaryOp::Not, inner) = &test.kind {
+            return self.projected_field(inner, !truth, arm);
+        }
+        if let Some(field) = self.record_edge(test, truth, None) {
+            return self.record_read(field, arm);
+        }
+        let read = self.first_field_read(arm)?;
+        let ExprKind::Builtin(op, args) = &test.kind else {
+            return None;
+        };
+        let [value] = args.as_slice() else {
+            return None;
+        };
+        if truth
+            && read.attr.as_str() == "name"
+            && let Builtin::IsInstance(classes) = op
+            && !classes.is_empty()
+            && classes.iter().all(|class| {
+                matches!(
+                    class,
+                    InstanceType::Enum
+                        | InstanceType::IntEnum
+                        | InstanceType::StrEnum
+                        | InstanceType::Exact(Type::Enum(_) | Type::IntEnum(_) | Type::StrEnum(_))
+                )
+            })
+            && let Some(slot) = self.erased_local(value)
+        {
+            return Some(records::PresentField::EnumName(slot, read.range()));
+        }
+        // An outer presence guard can authorize the first load in an
+        // immediately nested test. Preserve the original storage type for
+        // the next read. Never strip a call, property, or other effect.
+        let storage = match &value.kind {
+            ExprKind::Unwrap(field)
+                if self.types.payload(field.ty) == Some(value.ty)
+                    && matches!(op, Builtin::IsInstance(_)) =>
+            {
+                field.as_ref()
+            }
+            _ => value,
+        };
+        let ExprKind::Field(receiver, field) = &storage.kind else {
+            return None;
+        };
+        let ExprKind::Local(slot) = receiver.kind else {
+            return None;
+        };
+        let member = match op {
+            Builtin::IsInstance(classes) => {
+                let mut matching = self.types.members(value.ty)?.into_iter().filter(|&ty| {
+                    self.instance_member_matches(value.ty, ty, classes)
+                        .is_none_or(|accepts| accepts == truth)
+                });
+                let (Some(member), None) = (matching.next(), matching.next()) else {
+                    return None;
+                };
+                member
+            }
+            Builtin::IsNone if !truth => self.types.payload(value.ty)?,
+            Builtin::Bool if truth => records::true_scalar(self.types, value.ty)?,
+            _ => return None,
+        };
+        Some(records::PresentField::Projection {
+            owner: (slot, *field),
+            receiver: receiver.ty,
+            storage: storage.ty,
+            member,
+            read: read.range(),
+        })
+    }
+
     fn instance_members(&self, ty: Type) -> Vec<Type> {
         if matches!(ty, Type::AnnotationValue(_)) {
             return self.types.children(ty);
@@ -774,7 +2097,22 @@ impl Checker<'_> {
 
     /// Tests for derived records or exception kinds can require runtime inspection.
     /// A stored builtin exception can be either a SystemExit or an Exception.
-    fn instance_member_matches(&self, ty: Type, classes: &[InstanceType]) -> Option<bool> {
+    fn instance_member_matches(
+        &self,
+        storage: Type,
+        ty: Type,
+        classes: &[InstanceType],
+    ) -> Option<bool> {
+        // An explicit tagged union moves boxed providers into its
+        // callable arm. The remaining data arm cannot hold a callable.
+        // A standalone object can still own a real provider. Its test
+        // must stay dynamic, including in a bare if without an 'and'.
+        if ty == Type::ObjectValue
+            && let [InstanceType::Exact(callback)] = classes
+            && self.types.value_callback(storage) == Some(*callback)
+        {
+            return Some(false);
+        }
         if matches!(ty, Type::ObjectValue | Type::StringIterable) {
             return None;
         }
@@ -789,11 +2127,7 @@ impl Checker<'_> {
                 unknown = true;
                 continue;
             }
-            if matches!(
-                (ty, class),
-                (Type::BinaryIO, InstanceType::Exact(Type::BytesIO))
-                    | (Type::TextIO, InstanceType::Exact(Type::StringIO))
-            ) {
+            if class.inspect_stream(ty) {
                 unknown = true;
                 continue;
             }
@@ -852,7 +2186,7 @@ impl Checker<'_> {
             ExprKind::Builtin(Builtin::IsInstance(classes), args) => {
                 let mut result = None;
                 for member in self.instance_members(args[0].ty) {
-                    let current = self.instance_member_matches(member, classes)?;
+                    let current = self.instance_member_matches(args[0].ty, member, classes)?;
                     if result.is_some_and(|previous| previous != current) {
                         return None;
                     }
@@ -930,8 +2264,62 @@ impl Checker<'_> {
         .then_some((value, class))
     }
 
+    /// A class constant can discriminate a receiver only when *every*
+    /// concrete layout reads a fixed string through the same lookup as
+    /// concrete_attribute. Instance fields, runtime class data, properties
+    /// and documentation shadows cannot participate. Keep all matching
+    /// layouts. tested_subclass will require a single valid view.
+    fn class_string_test(
+        &self,
+        test: &ast::ExprCompare,
+        truth: bool,
+    ) -> Option<(String, Vec<InstanceType>)> {
+        use crate::classes::ClassValue;
+        let equal = match test.ops.as_ref() {
+            [ast::CmpOp::Eq] => truth,
+            [ast::CmpOp::NotEq] => !truth,
+            _ => return None,
+        };
+        let (attr, expected) = match test.operands.as_ref() {
+            [ast::Expr::Attribute(attr), ast::Expr::StringLiteral(text)]
+            | [ast::Expr::StringLiteral(text), ast::Expr::Attribute(attr)] => {
+                (attr, text.value.to_str())
+            }
+            _ => return None,
+        };
+        let name = attr.value.as_name_expr()?.id.as_str();
+        let slot = *self.names.get(name)?;
+        let storage = self.locals[slot];
+        let Type::Class(base) = self.types.payload(storage).unwrap_or(storage) else {
+            return None;
+        };
+        let key = attr.attr.as_str();
+        let defs = self.classes.declarations;
+        if key.starts_with("__") || defs.attribute_writes.contains_key(key) {
+            return None;
+        }
+        let mut candidates = Vec::new();
+        for id in defs.concrete_layouts(base) {
+            let class = &defs.definitions[id];
+            if class.fields.iter().any(|f| f.name == key)
+                || self.classes.methods[id].contains_key(key)
+                || class.deprecated_forwards.contains_key(key)
+            {
+                return None;
+            }
+            let ClassValue::String(text) = class.static_bindings.get(key)? else {
+                return None;
+            };
+            if (text == expected) == equal {
+                candidates.push(InstanceType::Exact(Type::Class(id)));
+            }
+        }
+        (!candidates.is_empty()).then(|| (name.to_owned(), candidates))
+    }
+
     /// A later walrus write invalidates earlier tests even inside the same and/or.
-    /// Attribute/subscript tests deliberately contribute no local storage facts.
+    /// Only a closed class discriminator can turn an attribute comparison into
+    /// a receiver fact. It never grants a fact about mutable field contents.
     fn instance_facts(
         &self,
         test: &ast::Expr,
@@ -950,6 +2338,23 @@ impl Checker<'_> {
             )]);
         }
         match test {
+            ast::Expr::Compare(compare)
+                if let Some((name, layouts)) = self.class_string_test(compare, truth) =>
+            {
+                HashMap::from([(name, vec![(layouts, true)])])
+            }
+            ast::Expr::Call(call)
+                if self.unshadowed_builtin(&call.func, "callable")
+                    && let [ast::Expr::Name(name)] = call.arguments.args.as_slice()
+                    && call.arguments.keywords.is_empty()
+                    && let Some(&slot) = self.names.get(name.id.as_str())
+                    && let Some(callback) = self.types.callable_arm(self.locals[slot]) =>
+            {
+                HashMap::from([(
+                    name.id.to_string(),
+                    vec![(vec![InstanceType::Exact(callback)], truth)],
+                )])
+            }
             ast::Expr::Call(call)
                 if self.unshadowed_builtin(&call.func, "isinstance")
                     && call.arguments.args.len() == 2
@@ -982,6 +2387,9 @@ impl Checker<'_> {
                     && call.arguments.keywords.is_empty() =>
             {
                 self.instance_facts(&call.arguments.args[0], truth)
+            }
+            ast::Expr::Call(call) if let Some((name, arm)) = self.stream_guard(call, truth) => {
+                HashMap::from([(name, vec![(vec![InstanceType::Exact(arm)], true)])])
             }
             ast::Expr::UnaryOp(value) if value.op == ast::UnaryOp::Not => {
                 self.instance_facts(&value.operand, !truth)
@@ -1019,7 +2427,91 @@ impl Checker<'_> {
         })
     }
 
+    /// Consider both exits of a short-circuit expression. For example,
+    /// after rejecting (x is not None and not isinstance(x, str)), the
+    /// surviving values may be either None or str. Only stable, same-slot
+    /// tests participate. A binding expression, call with unknown effects
+    /// or another local cannot supply a proof about the tested value.
+    fn guarded_members(&self, test: &ast::Expr, truth: bool) -> Option<(usize, Vec<Type>)> {
+        let local = |name: &ast::ExprName| {
+            let &slot = self.names.get(name.id.as_str())?;
+            let current = self
+                .narrowed
+                .get(&slot)
+                .copied()
+                .unwrap_or(self.locals[slot]);
+            let payload = self.types.payload(current).unwrap_or(current);
+            matches!(payload, Type::Union(_)).then(|| (slot, self.instance_members(current)))
+        };
+        match test {
+            ast::Expr::Compare(compare) => {
+                let (value, present) = narrowing::none_identity(compare, truth)?;
+                let (slot, mut members) = local(value.as_name_expr()?)?;
+                members.retain(|&ty| (ty != Type::None) == present);
+                Some((slot, members))
+            }
+            ast::Expr::Call(call)
+                if self.unshadowed_builtin(&call.func, "isinstance")
+                    && call.arguments.keywords.is_empty()
+                    && let [ast::Expr::Name(name), target] = call.arguments.args.as_ref() =>
+            {
+                let (slot, mut members) = local(name)?;
+                let classes = self.instance_types(target).ok()?;
+                members.retain(|&ty| {
+                    self.instance_member_matches(self.locals[slot], ty, &classes)
+                        .is_none_or(|matches| matches == truth)
+                });
+                Some((slot, members))
+            }
+            ast::Expr::UnaryOp(unary) if unary.op == UnaryOp::Not => {
+                self.guarded_members(&unary.operand, !truth)
+            }
+            ast::Expr::BoolOp(op) => {
+                let mut operands = op.values.iter();
+                let (slot, mut result) = self.guarded_members(operands.next()?, truth)?;
+                for operand in operands {
+                    let (other, members) = self.guarded_members(operand, truth)?;
+                    if other != slot {
+                        return None;
+                    }
+                    if truth == (op.op == ast::BoolOp::And) {
+                        result.retain(|ty| members.contains(ty));
+                    } else {
+                        for ty in members {
+                            if !result.contains(&ty) {
+                                result.push(ty);
+                            }
+                        }
+                    }
+                }
+                Some((slot, result))
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn apply_instance_facts(&mut self, test: &ast::Expr, truth: bool) {
+        // The other boolean exits already accumulate all the guaranteed
+        // positive facts below, including richer concrete subclass proofs.
+        let mut expression = test;
+        let mut branch = truth;
+        while let ast::Expr::UnaryOp(unary) = expression
+            && unary.op == UnaryOp::Not
+        {
+            expression = &unary.operand;
+            branch = !branch;
+        }
+        if let ast::Expr::BoolOp(op) = expression
+            && branch != (op.op == ast::BoolOp::And)
+            && let Some((slot, members)) = self.guarded_members(expression, branch)
+            && let Some(ty) = self.types.declared_union(&members)
+            && self
+                .instance_members(ty)
+                .iter()
+                .all(|m| members.contains(m))
+        {
+            self.narrowed.insert_mut(slot, ty);
+        }
         for (name, constraints) in self.instance_facts(test, truth) {
             let Some(&slot) = self.names.get(&name) else {
                 continue;
@@ -1029,8 +2521,16 @@ impl Checker<'_> {
                 .get(&slot)
                 .copied()
                 .unwrap_or(self.locals[slot]);
-            if current == Type::ObjectValue {
+            if current == Type::ObjectValue
+                || self.types.payload(current) == Some(Type::ObjectValue)
+            {
                 for (classes, truth) in &constraints {
+                    if *truth
+                        && let [InstanceType::Exact(ty)] = classes.as_slice()
+                        && self.types.nullary_object_callback(*ty)
+                    {
+                        self.narrowed.insert_mut(slot, *ty);
+                    }
                     if *truth && matches!(classes.as_slice(), [InstanceType::ExactText]) {
                         self.narrowed.insert_mut(slot, Type::Str);
                     }
@@ -1042,8 +2542,14 @@ impl Checker<'_> {
                     }
                     if *truth
                         && let [InstanceType::Exact(Type::Class(class))] = classes.as_slice()
-                        && self.boxed_dataclass(*class)
+                        && self.classes.declarations.definitions[*class].can_instantiate()
+                        && !self.types.is_value_struct(Type::Class(*class))
                     {
+                        // This is the sole exact class checked by the same
+                        // descriptor lookup as ObjectRecordProject.
+                        // A class hierarchy needing more than one descriptor
+                        // cannot take this path. Erasure at each incoming
+                        // store still has to pass object_value_supported.
                         self.narrowed.insert_mut(slot, Type::Class(*class));
                     }
                 }
@@ -1085,7 +2591,7 @@ impl Checker<'_> {
             let mut members = self.instance_members(current);
             for (classes, truth) in &constraints {
                 members.retain(|&ty| {
-                    self.instance_member_matches(ty, classes)
+                    self.instance_member_matches(current, ty, classes)
                         .is_none_or(|matches| matches == *truth)
                 });
                 if *truth
@@ -1124,12 +2630,16 @@ impl Checker<'_> {
                 members = self.instance_members(self.locals[slot]);
                 for (classes, truth) in &constraints {
                     members.retain(|&ty| {
-                        self.instance_member_matches(ty, classes)
+                        self.instance_member_matches(self.locals[slot], ty, classes)
                             .is_none_or(|matches| matches == *truth)
                     });
                 }
             }
-            if let Some(ty) = self.types.union(&members) {
+            if let Some(ty) = self
+                .types
+                .declared_union(&members)
+                .or_else(|| self.types.guarded_stream_records(storage, &members))
+            {
                 self.narrowed.insert_mut(slot, ty);
             }
         }

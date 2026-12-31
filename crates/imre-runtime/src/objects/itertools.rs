@@ -86,6 +86,8 @@ pub unsafe extern "C" fn imre_repeat(kind: u32, value: Word, times: Word) -> *co
 
 mod combinatorial;
 mod count;
+pub(super) mod erased;
+mod tokenizer;
 pub(crate) use count::CountValue;
 mod counter_elements;
 mod heap;
@@ -94,11 +96,16 @@ mod tee;
 use std::cell::{Cell, RefCell};
 
 pub(super) enum Adapter {
+    ListChain(ListChain),
+    Producer(Rc<contexts::Manager>),
+    Tokenizer(RefCell<Option<Box<tokenizer::Cursor>>>),
+    BytesUntil(RefCell<Option<(OwnedWord, OwnedWord)>>),
     CounterElements(RefCell<counter_elements::Elements>),
     Combinatorial(RefCell<combinatorial::Cursor>),
     HeapMerge(RefCell<heap::Merge>),
     Batched(RefCell<Batch>),
     Sequence(sources::Sequence),
+    Erased(crate::ObjectOwner),
     Progression(sources::Progression),
     Count {
         current: RefCell<CountValue>,
@@ -155,6 +162,7 @@ impl Drop for Adapter {
 impl Adapter {
     fn take_source(&mut self) -> Option<crate::ObjectOwner> {
         match self {
+            Self::ListChain(chain) => chain.tail.get_mut().take(),
             Self::Tee(fork) => fork.take_source(),
             Self::Batched(batch) => batch.get_mut().source.take(),
             Self::Slice(slice) => slice.source.get_mut().take(),
@@ -182,8 +190,11 @@ impl Adapter {
             Self::Batched(_) => "itertools.batched",
             Self::Combinatorial(cursor) => cursor.borrow().name(),
             Self::HeapMerge(_) => return write!(output, "<generator object merge at {owner:p}>"),
-            Self::CounterElements(_) => "itertools.chain",
-            Self::Sequence(_) => "iterator",
+            Self::CounterElements(_) | Self::ListChain(_) => "itertools.chain",
+            Self::Producer(_) => "generator",
+            Self::Tokenizer(_) => "_tokenize.TokenizerIter",
+            Self::BytesUntil(_) => "callable_iterator",
+            Self::Sequence(_) | Self::Erased(_) => "iterator",
             Self::Tee(_) => "itertools._tee",
             Self::Slice(_) => "itertools.islice",
             Self::Cycle(_) => "itertools.cycle",
@@ -197,6 +208,7 @@ impl Adapter {
 
     fn advance(&self, item: Option<ItemResult>) -> Advance {
         match self {
+            Self::ListChain(chain) => chain.advance(item),
             Self::Tee(fork) => fork.advance(item),
             Self::Batched(batch) => batch.borrow_mut().advance(item),
             Self::Slice(slice) => slice.advance(item),
@@ -224,6 +236,7 @@ impl Adapter {
                                 if matches!(
                                     **state,
                                     Self::Tee(_)
+                                        | Self::ListChain(_)
                                         | Self::Slice(_)
                                         | Self::Cycle(_)
                                         | Self::Batched(_)
@@ -255,26 +268,142 @@ impl Adapter {
             Self::Combinatorial(cursor) => cursor.borrow_mut().next(),
             Self::HeapMerge(cursor) => cursor.borrow_mut().next(),
             Self::CounterElements(elements) => elements.borrow_mut().next(),
+            Self::Producer(owner) => owner.pull(),
+            Self::Tokenizer(state) => tokenizer::pull(state),
+            Self::BytesUntil(state) => next_bytes(state),
             Self::Sequence(seq) => seq.next(),
+            Self::Erased(cursor) => erased::next(cursor),
             Self::Progression(count) => Ok(count.next()),
             Self::Count { current, step } => {
                 let mut value = current.borrow_mut();
                 let next = value.successor(step)?;
                 Ok(Some(std::mem::replace(&mut *value, next).into_word()))
             }
-            Self::Tee(_) | Self::Slice(_) | Self::Cycle(_) | Self::Batched(_) => {
-                self.next_composed()
-            }
+            Self::Tee(_)
+            | Self::ListChain(_)
+            | Self::Slice(_)
+            | Self::Cycle(_)
+            | Self::Batched(_) => self.next_composed(),
             Self::PathWalk(walk) => walk.next(),
             Self::Format(cursor) => cursor.next(),
         }
     }
 }
 
+/// # Safety
+/// Root a native Callable[[], bytes] record and an exact bytes sentinel.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_bytes_until(reader: *const (), stop: *const Bytes) -> *const Object {
+    // SAFETY: the two checked operands outlive both acquisitions.
+    let pair = unsafe {
+        (
+            WordKind::new(6).acquire(reader as usize),
+            WordKind::new(8).acquire(stop as usize),
+        )
+    };
+    crate::ObjectOwner::into_raw(adapter(Adapter::BytesUntil(RefCell::new(Some(pair)))))
+}
+
+fn next_bytes(state: &RefCell<Option<(OwnedWord, OwnedWord)>>) -> ItemResult {
+    // Retain the callable and stop value across arbitrary reader code. Do
+    // not hold a storage or RefCell borrow while invoking the reader.
+    let Some((reader, stop)) = state.borrow().clone() else {
+        return Ok(None);
+    };
+    #[repr(C)]
+    struct Reader {
+        call: unsafe extern "C" fn(*const ()) -> *const Bytes,
+        context: *const (),
+    }
+    // SAFETY: every native callable starts with the entry and context.
+    // The compiler checked the nullary bytes return ABI at construction.
+    let ptr = unsafe {
+        let callback = &*(reader.word as *const Reader);
+        (callback.call)(callback.context)
+    };
+    if ptr.is_null() {
+        let done = exceptions::imre_error_matches(Kind::StopIteration as u32) != 0;
+        let error = exceptions::take_pending().expect("failed reader sets an exception");
+        if !done {
+            return Err(Error::raised(error));
+        }
+    } else {
+        // SAFETY: the return transfers one bytes owner.
+        let value = unsafe { OwnedWord::from_owned(ptr as usize, WordKind::new(8)) };
+        // SAFETY: value and the checked bytes sentinel each retain their
+        // buffer while the two immutable byte slices are compared.
+        if unsafe { (*ptr).as_slice() != (*(stop.word as *const Bytes)).as_slice() } {
+            return Ok(Some(value));
+        }
+    }
+    state.take();
+    Ok(None)
+}
+
+pub(super) struct ListChain {
+    prefix: RefCell<Option<crate::ObjectOwner>>,
+    tail: RefCell<Option<crate::ObjectOwner>>,
+}
+
+impl ListChain {
+    fn advance(&self, item: Option<ItemResult>) -> Advance {
+        match item {
+            Some(Ok(None)) => {
+                // Switch only on exhaustion. An exception leaves the active
+                // iterator in place so the next call can retry it.
+                if self.prefix.take().is_none() {
+                    self.tail.take();
+                    return Advance::Return(Ok(None));
+                }
+            }
+            Some(result) => return Advance::Return(result),
+            None => {}
+        }
+        // Keep both borrows out of the actual pull, which can invoke user code.
+        let source = self
+            .prefix
+            .borrow()
+            .clone()
+            .or_else(|| self.tail.borrow().clone());
+        match source {
+            Some(source) => Advance::Pull(source),
+            None => Advance::Return(Ok(None)),
+        }
+    }
+}
+
+/// # Safety
+/// The caller roots a list of the supplied mode and a cursor of the same
+/// element type. Neither source is advanced by construction.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_list_chain(mode: u32, prefix: usize, tail: usize) -> *const Object {
+    debug_assert!(matches!(mode, 3 | 4));
+    // SAFETY: list acquisition retains its owner and reads its live length
+    // on each pull. Mode zero acquires the original iterator at its position.
+    let prefix = match unsafe { sources::acquire(mode, prefix) } {
+        Ok(source) => source,
+        Err(error) => return error.returning(std::ptr::null()),
+    };
+    // SAFETY: tail is a rooted iterator, as required by the caller contract.
+    let tail = unsafe { crate::ObjectOwner::acquire_word(tail) };
+    crate::ObjectOwner::into_raw(adapter(Adapter::ListChain(ListChain {
+        prefix: RefCell::new(Some(prefix)),
+        tail: RefCell::new(Some(tail)),
+    })))
+}
+
+#[derive(Clone, Copy)]
+enum Incomplete {
+    Emit,
+    Reject,
+    Drop,
+    StrictZip,
+}
+
 pub(super) struct Batch {
     source: Option<crate::ObjectOwner>,
     size: usize,
-    strict: bool,
+    incomplete: Incomplete,
     pending: Vec<OwnedWord>,
 }
 
@@ -288,12 +417,32 @@ impl Batch {
                     self.pending.clear();
                     return Advance::Return(end);
                 }
-                if self.strict {
-                    self.pending.clear();
-                    return Advance::Return(Err(Error::new(
-                        Kind::ValueError,
-                        "batched(): incomplete batch",
-                    )));
+                match self.incomplete {
+                    Incomplete::Emit => {}
+                    Incomplete::Drop => {
+                        self.pending.clear();
+                        return Advance::Return(Ok(None));
+                    }
+                    Incomplete::Reject => {
+                        self.pending.clear();
+                        return Advance::Return(Err(Error::new(
+                            Kind::ValueError,
+                            "batched(): incomplete batch",
+                        )));
+                    }
+                    Incomplete::StrictZip => {
+                        let count = self.pending.len();
+                        self.pending.clear();
+                        let previous = if count == 1 {
+                            "argument 1".to_owned()
+                        } else {
+                            format!("arguments 1-{count}")
+                        };
+                        return Advance::Return(Err(Error::new(
+                            Kind::ValueError,
+                            format!("zip() argument {} is shorter than {previous}", count + 1),
+                        )));
+                    }
                 }
             }
             None if self.source.is_none() => return Advance::Return(Ok(None)),
@@ -329,7 +478,58 @@ pub unsafe extern "C" fn imre_batched(
             Ok(adapter(Adapter::Batched(RefCell::new(Batch {
                 source: Some(sources::acquire(mode, source)?),
                 size: n as usize,
-                strict: strict != 0,
+                incomplete: if strict != 0 {
+                    Incomplete::Reject
+                } else {
+                    Incomplete::Emit
+                },
+                pending: Vec::new(),
+            }))))
+        })
+    };
+    finish(result.map(crate::ObjectOwner::into_raw), std::ptr::null())
+}
+
+/// # Safety
+/// The caller roots a value of the selected iterable representation.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_iterable_cursor(mode: u32, source: usize) -> *const Object {
+    // SAFETY: acquire an independent owner while the operand remains live.
+    let result = unsafe {
+        if mode == 0 {
+            erased::reacquire(source)
+        } else {
+            sources::acquire(mode, source)
+        }
+    };
+    finish(result.map(crate::ObjectOwner::into_raw), std::ptr::null())
+}
+
+/// # Safety
+/// The caller provides one rooted native iterator and a canonical integer
+/// count. A nonpositive count leaves zip with no inputs and no rows.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_shared_zip(
+    mode: u32,
+    source: usize,
+    times: usize,
+    strict: u32,
+) -> *const Object {
+    // SAFETY: the compiler checked the iterator identity and both roots.
+    let result = unsafe {
+        ssize(&Int::borrow(times)).and_then(|times| {
+            let size = times.max(0) as usize;
+            let source = (size != 0)
+                .then(|| sources::acquire(mode, source))
+                .transpose()?;
+            Ok(adapter(Adapter::Batched(RefCell::new(Batch {
+                source,
+                size,
+                incomplete: if strict != 0 {
+                    Incomplete::StrictZip
+                } else {
+                    Incomplete::Drop
+                },
                 pending: Vec::new(),
             }))))
         })

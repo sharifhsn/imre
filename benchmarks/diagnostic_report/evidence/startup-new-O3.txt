@@ -1,0 +1,52 @@
+==PID== Memcheck, a memory error detector
+==PID== Copyright (C) 2002-2024, and GNU GPL'd, by Julian Seward et al.
+==PID== Using Valgrind-3.24.0 and LibVEX; rerun with -h for copyright info
+==PID== Command: bin/startup-new-O3
+==PID== Parent PID: PID
+==PID==
+==PID==
+==PID== HEAP SUMMARY:
+==PID==     in use at exit: 1,093 bytes in 3 blocks
+==PID==   total heap usage: 54 allocs, 51 frees, 4,546 bytes allocated
+==PID==
+==PID== 5 bytes in 1 blocks are still reachable in loss record 1 of 3
+==PID==    at 0x4844818: malloc (vg_replace_malloc.c:446)
+==PID==    by 0x164A30: imre_runtime::sys::encoding::default_encoding (in bin/startup-new-O3)
+==PID==    by 0x229EDE: <std::sync::once::Once>::call_once_force::<<std::sync::once_lock::OnceLock<imre_runtime::sys::encoding::Settings>>::initialize<<std::sync::once_lock::OnceLock<imre_runtime::sys::encoding::Settings>>::get_or_init<imre_runtime::sys::encoding::settings::{closure#0}>::{closure#0}, !>::{closure#0}>::{closure#0} (in bin/startup-new-O3)
+==PID==    by 0x12C138: <std::sys::sync::once::futex::Once>::call (in bin/startup-new-O3)
+==PID==    by 0x130366: <std::sync::once_lock::OnceLock<imre_runtime::sys::encoding::Settings>>::initialize::<<std::sync::once_lock::OnceLock<imre_runtime::sys::encoding::Settings>>::get_or_init<imre_runtime::sys::encoding::settings::{closure#0}>::{closure#0}, !> (in bin/startup-new-O3)
+==PID==    by 0x178370: imre_stdio_start (in bin/startup-new-O3)
+==PID==    by 0x133368: main (in bin/startup-new-O3)
+==PID==
+==PID== 64 bytes in 1 blocks are possibly lost in loss record 2 of 3
+==PID==    at 0x4844818: malloc (vg_replace_malloc.c:446)
+==PID==    by 0x1E1EFE: <std::thread::thread::Thread>::new (in bin/startup-new-O3)
+==PID==    by 0x1E1DFC: <std::thread::thread::Thread>::new_current (in bin/startup-new-O3)
+==PID==    by 0x12CADC: std::thread::current::init_current (in bin/startup-new-O3)
+==PID==    by 0x229D80: <std::sync::once::Once>::call_once_force::<<std::sync::once_lock::OnceLock<std::thread::id::ThreadId>>::initialize<<std::sync::once_lock::OnceLock<std::thread::id::ThreadId>>::get_or_init<imre_runtime::signals::initialize_interrupt::{closure#0}>::{closure#0}, !>::{closure#0}>::{closure#0} (in bin/startup-new-O3)
+==PID==    by 0x12C138: <std::sys::sync::once::futex::Once>::call (in bin/startup-new-O3)
+==PID==    by 0x130319: <std::sync::once_lock::OnceLock<std::thread::id::ThreadId>>::initialize::<<std::sync::once_lock::OnceLock<std::thread::id::ThreadId>>::get_or_init<imre_runtime::signals::initialize_interrupt::{closure#0}>::{closure#0}, !> (in bin/startup-new-O3)
+==PID==    by 0x17835A: imre_stdio_start (in bin/startup-new-O3)
+==PID==    by 0x133368: main (in bin/startup-new-O3)
+==PID==
+==PID== 1,024 bytes in 1 blocks are still reachable in loss record 3 of 3
+==PID==    at 0x4844818: malloc (vg_replace_malloc.c:446)
+==PID==    by 0x1D912D: <std::sync::once::Once>::call_once_force::<<std::sync::once_lock::OnceLock<std::sync::reentrant_lock::ReentrantLock<core::cell::RefCell<alloc::io::buffered::linewriter::LineWriter<std::io::stdio::StdoutRaw>>>>>::initialize<<std::sync::once_lock::OnceLock<std::sync::reentrant_lock::ReentrantLock<core::cell::RefCell<alloc::io::buffered::linewriter::LineWriter<std::io::stdio::StdoutRaw>>>>>::get_or_init<std::io::stdio::stdout::{closure#0}>::{closure#0}, !>::{closure#0}>::{closure#0} (in bin/startup-new-O3)
+==PID==    by 0x12C138: <std::sys::sync::once::futex::Once>::call (in bin/startup-new-O3)
+==PID==    by 0x1278A7: <std::sync::once_lock::OnceLock<std::sync::reentrant_lock::ReentrantLock<core::cell::RefCell<alloc::io::buffered::linewriter::LineWriter<std::io::stdio::StdoutRaw>>>>>::initialize::<<std::sync::once_lock::OnceLock<std::sync::reentrant_lock::ReentrantLock<core::cell::RefCell<alloc::io::buffered::linewriter::LineWriter<std::io::stdio::StdoutRaw>>>>>::get_or_init<std::io::stdio::stdout::{closure#0}>::{closure#0}, !> (in bin/startup-new-O3)
+==PID==    by 0x1EC0EA: std::io::stdio::stdout (in bin/startup-new-O3)
+==PID==    by 0x229BF7: <std::sync::once::Once>::call_once_force::<<std::sync::once_lock::OnceLock<imre_runtime::StdioSettings>>::initialize<<std::sync::once_lock::OnceLock<imre_runtime::StdioSettings>>::get_or_init<imre_runtime::stdio_settings::{closure#0}>::{closure#0}, !>::{closure#0}>::{closure#0} (in bin/startup-new-O3)
+==PID==    by 0x12C138: <std::sys::sync::once::futex::Once>::call (in bin/startup-new-O3)
+==PID==    by 0x1302D4: <std::sync::once_lock::OnceLock<imre_runtime::StdioSettings>>::initialize::<<std::sync::once_lock::OnceLock<imre_runtime::StdioSettings>>::get_or_init<imre_runtime::stdio_settings::{closure#0}>::{closure#0}, !> (in bin/startup-new-O3)
+==PID==    by 0x1783B5: imre_stdio_start (in bin/startup-new-O3)
+==PID==    by 0x133368: main (in bin/startup-new-O3)
+==PID==
+==PID== LEAK SUMMARY:
+==PID==    definitely lost: 0 bytes in 0 blocks
+==PID==    indirectly lost: 0 bytes in 0 blocks
+==PID==      possibly lost: 64 bytes in 1 blocks
+==PID==    still reachable: 1,029 bytes in 2 blocks
+==PID==         suppressed: 0 bytes in 0 blocks
+==PID==
+==PID== For lists of detected and suppressed errors, rerun with: -s
+==PID== ERROR SUMMARY: 1 errors from 1 contexts (suppressed: 0 from 0)

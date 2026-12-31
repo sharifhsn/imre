@@ -305,6 +305,14 @@ ready:
             )
             .unwrap();
         }
+        if !self.enum_class_names.is_empty() {
+            writeln!(
+                self.output.entry_buffer(),
+                "  call void @imre_enum_class_table(ptr @enum_class_names, i64 {})",
+                self.enum_class_names.len()
+            )
+            .unwrap();
+        }
         if !self.http_members.is_empty() {
             self.output
                 .entry_buffer()
@@ -321,6 +329,11 @@ ready:
             self.output
                 .entry_buffer()
                 .push_str("  call void @imre_enum_display_table(ptr null, i64 0, ptr null)\n");
+        }
+        if !self.enum_class_names.is_empty() {
+            self.output
+                .entry_buffer()
+                .push_str("  call void @imre_enum_class_table(ptr null, i64 0)\n");
         }
         if !self.http_members.is_empty() {
             self.output

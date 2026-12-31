@@ -36,14 +36,65 @@ pub(super) fn concat(left: Expr, right: Expr) -> Expr {
 }
 
 /// Uses the sealed ValueError category so ordinary handlers catch arity errors.
-fn unpack_error(message: Expr) -> Statement {
-    Statement::raise(Expr {
+fn unpack_error(message: Expr, origin: ir::FixedOrigin) -> Statement {
+    let error = Expr {
         ty: Type::Exception,
         kind: ExprKind::Exception {
             kind: exception_kind("ValueError").unwrap(),
             message: Some(Box::new(message)),
         },
-    })
+    };
+    Statement::raise_at(error, None, Some(origin))
+}
+
+/// A fixed, forward window can only be shorter than the target count.
+/// Replace the slice with its source only when every bound is effect-free.
+fn take_fixed_slice(value: &mut Expr, count: usize) -> Option<i64> {
+    let ExprKind::Builtin(Builtin::Slice, args) = &mut value.kind else {
+        return None;
+    };
+    let [_, start, stop, step] = args.as_slice() else {
+        return None;
+    };
+    let literal = |bound: &Expr| match &bound.kind {
+        ExprKind::Present(n) => n.tagged_integer_literal(),
+        _ => None,
+    };
+    let start = if ir::omitted(start) {
+        0
+    } else {
+        literal(start)?
+    };
+    if start < 0
+        || literal(stop)? - start != count as i64
+        || !(ir::omitted(step) || literal(step) == Some(1))
+    {
+        return None;
+    }
+    *value = args.swap_remove(0);
+    Some(start)
+}
+
+/// On underflow report the clipped slice length, including an empty
+/// window if the start lies beyond the end of the list.
+fn available_from(length: Expr, start: i64) -> Expr {
+    if start == 0 {
+        return length;
+    }
+    let start = Expr::integer(start);
+    let empty = comparison(length.clone(), Compare::Less, start.clone());
+    let remaining = Expr {
+        ty: Type::Int,
+        kind: ExprKind::Binary(Binary::Subtract, Box::new(length), Box::new(start), None),
+    };
+    Expr {
+        ty: Type::Int,
+        kind: ExprKind::Conditional(
+            Box::new(empty),
+            Box::new(Expr::integer(0)),
+            Box::new(remaining),
+        ),
+    }
 }
 
 /// Target traversal and operand lifetimes are shared by checked and namespace suites.
@@ -97,6 +148,46 @@ impl PatternSnapshot {
         self.body.push(Statement::Assign(slot, item));
         self.clear.push(slot);
     }
+
+    fn pull_split_ints(
+        &mut self,
+        checker: &mut Checker<'_>,
+        captured: usize,
+        length: usize,
+        fixed: usize,
+        origin: ir::FixedOrigin,
+    ) {
+        // Pull all available items through the first extra one before
+        // checking arity. Literal reads let split-field analysis borrow
+        // the original string without constructing either list.
+        for i in 0..=fixed {
+            let field = builtin(
+                Type::Str,
+                Builtin::ListGet(None),
+                vec![checker.local(captured), Expr::integer(i)],
+            );
+            let number = builtin(
+                Type::Int,
+                Builtin::Int(Some(Box::new(origin.clone()))),
+                vec![field],
+            );
+            // The placeholder cannot reach a target after the arity check.
+            let present = comparison(checker.local(length), Compare::Greater, Expr::integer(i));
+            let pull = Expr {
+                ty: Type::Int,
+                kind: ExprKind::Conditional(
+                    Box::new(present),
+                    Box::new(number),
+                    Box::new(Expr::integer(0)),
+                ),
+            };
+            if i == fixed {
+                self.body.push(Statement::Expr(pull));
+            } else {
+                self.capture(checker, pull);
+            }
+        }
+    }
 }
 
 pub(super) fn take_pattern_temporary(value: Expr, slot: usize) -> Expr {
@@ -146,6 +237,8 @@ pub(super) enum Row {
     Pulled(calls::ArgumentScope),
     /// The temporary list contains a prefix and cannot report the map's length.
     Mapped,
+    /// Whitespace fields whose conversions are deferred to the fixed unpack.
+    MappedSplit,
 }
 
 /// Only the expression consuming the pull can release its source temporaries.
@@ -244,16 +337,35 @@ impl Checker<'_> {
         &mut self,
         target: &ast::Expr,
         site: &impl Ranged,
+        expected: Type,
+        actual: Type,
         failure: Failure,
     ) -> Result<Expr> {
-        if !self.inferred_store_conflict(target, site, &failure) {
-            return Err(failure);
-        }
-        self.defer_layout_error(site);
-        if let Some(slot) = target
+        let Some(name) = target
             .as_name_expr()
-            .and_then(|name| self.stored_name(&name.id))
-        {
+            .filter(|_| self.inferred_store_conflict(target, site, &failure))
+        else {
+            return Err(failure);
+        };
+        let name = name.id.as_str();
+        self.unrepresented.borrow_mut().get_or_insert_with(|| {
+            let help = match (expected, actual) {
+                (Type::None, ty) | (ty, Type::None)
+                    if matches!(
+                        ty,
+                        Type::Bool | Type::Int | Type::Float | Type::Str | Type::Bytes
+                    ) =>
+                {
+                    format!(
+                        "Annotate {name:?} at its definition as `{name}: {} | None`",
+                        self.type_name(ty)
+                    )
+                }
+                _ => format!("Use a separate variable for the new value of `{name}`"),
+            };
+            failure.classify(Kind::UnsupportedRepresentation).help(help)
+        });
+        if let Some(slot) = self.stored_name(name) {
             self.locals[slot] = Type::Unrepresented;
         }
         Ok(Expr::unrepresented())
@@ -265,15 +377,62 @@ impl Checker<'_> {
         value: &ast::Expr,
         (expected, declaration): (Type, Option<TypeDeclaration>),
     ) -> Result<Expr, String> {
+        if self.types.deque_element(expected).is_some()
+            && matches!(value, ast::Expr::List(list) if list.elts.is_empty())
+            && self.empty_sequence_copy(target, value)
+        {
+            return Ok(builtin(expected, Builtin::DequeNew, vec![Expr::none()]));
+        }
         if self.inference.is_some() && expected == Type::JsonObject && target.is_attribute_expr() {
-            // Keep a mutable owner until the resolved target decides its storage.
-            self.document_annotation_value(value, expected, documents::MAP)
+            let writable = self.writable_map_site(declaration);
+            if !writable
+                && matches!(value, ast::Expr::Dict(d) if !d.items.is_empty())
+                && documents::constant(value)
+            {
+                return self.expr_expected(value, expected);
+            }
+            let operand = self.document_annotation_value(value, expected, documents::MAP)?;
+            if writable {
+                self.require_writable_map(&operand);
+            }
+            Ok(operand)
         } else {
             self.expr_in_context_for(
                 value,
                 expected,
                 |_, _| false,
                 |checker, operand, expected, site| {
+                    // Defer the layout change to the ordinary assignment
+                    // so evaluation still sees the old binding on failure.
+                    if checker.inference.is_some()
+                        && target.is_attribute_expr()
+                        && (checker
+                            .classes
+                            .record_store_layout(expected, operand.ty)
+                            .is_some()
+                            || checker
+                                .classes
+                                .stream_store_layout(expected, operand.ty)
+                                .is_some())
+                    {
+                        // Recheck the actual receiver and slot after evaluating the RHS.
+                        return Ok(operand);
+                    }
+                    if expected == Type::BinaryIO
+                        && let ast::Expr::Name(name) = target
+                        && let Some(slot) = checker.stored_name(&name.id)
+                        && checker.can_bind_stream_delegate(name, slot, operand.ty)
+                    {
+                        return Ok(operand);
+                    }
+                    if expected == Type::None
+                        && declaration.is_none()
+                        && let ast::Expr::Name(name) = target
+                        && let Some(slot) = checker.stored_name(&name.id)
+                        && checker.can_replace_none(slot, name.id.as_str(), &operand)
+                    {
+                        return Ok(operand);
+                    }
                     if expected == Type::None
                         && declaration.is_none()
                         && matches!(operand.ty, Type::JsonValue | Type::JsonRoot)
@@ -293,6 +452,7 @@ impl Checker<'_> {
                         checker.locals[slot] = Type::Unrepresented;
                         return Ok(operand);
                     }
+                    let actual = operand.ty;
                     match checker.coerce_supplied_result(operand, expected, site) {
                         Ok(value) if checker.native_type_proof(&value, expected) => {
                             if let Some(owner) = declaration {
@@ -301,7 +461,7 @@ impl Checker<'_> {
                             Ok(value)
                         }
                         Err(failure) if declaration.is_none() => {
-                            checker.widen_inferred_store(target, site, failure)
+                            checker.widen_inferred_store(target, site, expected, actual, failure)
                         }
                         result => result,
                     }
@@ -329,22 +489,22 @@ impl Checker<'_> {
                 && !self.names.contains_key(name.id.as_str())
             {
                 let slot = self.declare(name.id.as_str(), value.ty, target)?;
-                // A checked unbound read can already refer to its original slot and flag.
-                if !self.bound_flags.contains_key(name.id.as_str()) {
-                    self.unstored_targets.insert(slot);
-                }
+                // A flag reserves no value storage. The first actual store
+                // can still choose the layout until a checked read sees it.
+                self.unstored_targets.insert(slot);
             }
         }
         Ok(true)
     }
 
-    /// Check the source declaration itself so an inferred ABI formal is distinct
-    /// from an explicitly annotated parameter or a later annotated local.
-    fn direct_unannotated_parameter_store(
+    /// Match the formal declaration and the exact direct assignment.
+    /// A nested block or a later annotation cannot establish this proof.
+    fn direct_parameter_store(
         &self,
         name: &str,
         target: &ast::Expr,
         rhs: &ast::Expr,
+        accepts: impl Fn(Option<&ast::Expr>) -> bool,
     ) -> bool {
         self.graph.modules[self.module]
             .parsed
@@ -356,7 +516,7 @@ impl Checker<'_> {
                     return false;
                 };
                 function.parameters.iter_non_variadic_params().any(|parameter| {
-                    parameter.name().as_str() == name && parameter.annotation().is_none()
+                    parameter.name().as_str() == name && accepts(parameter.annotation())
                 }) && function.body.iter().any(|statement| {
                     matches!(statement, ast::Stmt::Assign(assign)
                         if matches!(assign.targets.as_slice(), [stored] if stored.range() == target.range())
@@ -403,11 +563,11 @@ impl Checker<'_> {
         if old < first_store
             && (self.module_scope
                 || self.block_depth != 1
-                || !self.direct_unannotated_parameter_store(name, target, &assign.value))
+                || !self.direct_parameter_store(name, target, &assign.value, |ty| ty.is_none()))
         {
             return Ok(None);
         }
-        let mut value = self.expr(&assign.value)?;
+        let mut value = self.with_call_highlighting(statement, |cx| cx.expr(&assign.value))?;
         if self.graph.session.assigned_none(self.module, target) {
             value = self.coerce(value, self.types.optional(Type::Int), target)?;
         }
@@ -444,6 +604,42 @@ impl Checker<'_> {
             }
             _ => false,
         }
+    }
+
+    /// A list RHS remains live across receiver and bound evaluation.
+    /// reversed(list) captures the starting index early but reads the
+    /// elements only when the store consumes the iterator.
+    fn list_slice_store(
+        &mut self,
+        value: Expr,
+        reverse: bool,
+        receiver: Expr,
+        slice: &ast::ExprSlice,
+        site: &ast::Expr,
+    ) -> Result<Statement, String> {
+        if self.types.element(receiver.ty).is_none() {
+            return Err(self.unsupported_builtin("slice assignment to a non-list", site));
+        }
+        self.keep_module_list_layout(&receiver);
+        self.keep_module_list_layout(&value);
+        self.expect(receiver.ty, value.ty, site)?;
+        if let Some(owner) = self.inferred_storage(&receiver) {
+            owner.empty.set(false);
+        }
+        let mut scope = calls::ArgumentScope::default();
+        let source = scope.hold(self, value);
+        let length = if reverse {
+            pipelines::collection_length(source.clone())
+        } else {
+            Expr::absent(self.types.optional(Type::Int))
+        };
+        let mut args = vec![source, length, receiver];
+        self.push_slice_bounds(&mut args, slice_bounds(slice))?;
+        Ok(Statement::Expr(scope.finish(builtin(
+            Type::None,
+            Builtin::ListAssignSlice,
+            args,
+        ))))
     }
 
     /// A chain shares one RHS object and visits targets in source order. A later
@@ -510,13 +706,26 @@ impl Checker<'_> {
             }
         }
         if let [target] = targets {
+            if let ast::Expr::Subscript(subscript) = target
+                && let ast::Expr::Slice(slice) = &*subscript.slice
+                && let ast::Expr::Call(call) = rhs
+                && self.unshadowed_builtin(&call.func, "reversed")
+                && call.arguments.keywords.is_empty()
+                && let [input] = call.arguments.args.as_ref()
+            {
+                let value = self.typed_expr(input)?;
+                let receiver = self.expr(&subscript.value)?;
+                let receiver = self.mutation_receiver(receiver, subscript)?;
+                output.push(self.list_slice_store(value, true, receiver, slice, input)?);
+                return Ok(true);
+            }
             if let Some(elements) = pattern_elements(target) {
                 let limit = (!elements
                     .iter()
                     .any(|element| matches!(element, ast::Expr::Starred(_))))
                 .then_some(elements.len());
-                let (value, row) = match self.mapped_unpack(rhs, limit)? {
-                    Some(value) => (value, Some(Row::Mapped)),
+                let (value, row) = match self.mapped_unpack(rhs, limit, target)? {
+                    Some((value, row)) => (value, Some(row)),
                     None => (self.unpacking_value(target, rhs)?, None),
                 };
                 bind_input(self, target, value, row, output)?;
@@ -524,23 +733,63 @@ impl Checker<'_> {
             }
             let local = target
                 .as_name_expr()
-                .filter(|_| {
-                    !self.module_scope && self.block_depth == 1 && self.local_functions.is_empty()
-                })
+                .filter(|_| !self.module_scope && self.block_depth == 1)
                 .and_then(|name| Some((name.id.as_str(), *self.names.get(name.id.as_str())?)));
-            // A signature's input type describes the incoming argument, not the
-            // later value of its unannotated Python parameter. Prove the exact
-            // direct function-suite assignment before splitting its storage.
-            let inferred_parameter = local.is_some_and(|(name, slot)| {
-                self.graph.modules[self.module].is_program_source()
+            // An incoming parameter may acquire a new local layout after
+            // a checked conversion in the top-level function suite.
+            let fresh_list = local.and_then(|(name, slot)| {
+                if !self.sequence_copies.contains(&target.range())
+                    || self.in_try_body
+                    || !self.assigned.contains(&slot)
+                    || !self.named_generators.is_empty()
+                    || self
+                        .local_functions
+                        .values()
+                        .any(|f| f.may_capture(slot, name))
+                {
+                    return None;
+                }
+                let layout = self.locals[slot];
+                let item = self
+                    .types
+                    .sequence_union_element(layout)
+                    .or_else(|| self.types.var_tuple_element(layout))
+                    .or_else(|| self.types.element(layout))?;
+                Some(self.types.list(item))
+            });
+            let converted_parameter = local.is_some_and(|(name, slot)| {
+                if !self.graph.modules[self.module].is_python_source() {
+                    return false;
+                }
+                if sequences::deque_copy(name, target, rhs, |function| self.resolve(function)) {
+                    return self.named_generators.is_empty()
+                        && !self
+                            .local_functions
+                            .values()
+                            .any(|f| f.may_capture(slot, name))
+                        && !self.in_try_body
+                        && self.assigned.contains(&slot)
+                        && self.direct_parameter_store(name, target, rhs, |ty| {
+                            ty.and_then(ast::Expr::as_subscript_expr)
+                                .is_some_and(|sub| {
+                                    annotations::sequence_annotation(
+                                        self.graph.resolve_type(self.module, &sub.value),
+                                    )
+                                })
+                        });
+                }
+                self.local_functions.is_empty()
                     && matches!(self.locals[slot], Type::ListInt | Type::List(_))
                     && !self.declared_slots.contains_key(&slot)
-                    && self.direct_unannotated_parameter_store(name, target, rhs)
+                    && self.direct_parameter_store(name, target, rhs, |ty| ty.is_none())
                     && self.simple_parameter_conversion(name, slot, rhs)
                     && !narrowing::expression_assignments(rhs).contains(name)
             });
-            let previous =
-                local.filter(|(_, slot)| self.inferred_owners.contains(slot) || inferred_parameter);
+            let previous = local.filter(|(_, slot)| {
+                self.local_functions.is_empty() && self.inferred_owners.contains(slot)
+                    || converted_parameter
+                    || fresh_list.is_some()
+            });
             let mut context = self.target_expectation(target, Some(rhs));
             if matches!(context, Some((Type::Callable(_), None)))
                 && let Some((_, slot)) = local
@@ -557,9 +806,10 @@ impl Checker<'_> {
             }
             let scalar_item = context
                 .filter(|(ty, _)| target.is_subscript_expr() && ty.builtin_scalar_name().is_some());
-            let value = if inferred_parameter {
-                // Both recognized conversions have a concrete RHS; the previous
-                // list element type must not constrain the new local's result.
+            let value = if let Some(list) = fresh_list {
+                self.expr_expected(rhs, list)?
+            } else if converted_parameter {
+                // The previous storage must not constrain the new owner's layout.
                 self.typed_expr(rhs)?
             } else if let Some((_, old)) = previous {
                 // An empty literal still needs the old context. Other path or container
@@ -572,6 +822,26 @@ impl Checker<'_> {
                 self.assignment_rhs(target, rhs, expected)?
             } else {
                 self.typed_expr(rhs)?
+            };
+            let value = if context.is_none()
+                && let Some(&item) = self.iteration_lists.get(&target.range())
+                && let ast::Expr::Name(name) = target
+                && !self.names.contains_key(name.id.as_str())
+                && let ast::Expr::Call(list) = rhs
+                && self.unshadowed_builtin(&list.func, "list")
+                && self.types.element(value.ty) == Some(item)
+            {
+                // An unbounded slice owns the evaluated list and never pulls
+                // the other arm's generator before the loop starts.
+                Expr {
+                    ty: self.types.cursor(item),
+                    kind: ExprKind::Builtin(
+                        Builtin::Islice,
+                        vec![value, Expr::none(), Expr::none(), Expr::none()],
+                    ),
+                }
+            } else {
+                value
             };
             if self.ends_before_assignment(&value, targets)? {
                 output.push(Statement::Expr(value));
@@ -587,6 +857,18 @@ impl Checker<'_> {
                 && let ast::Expr::Name(name) = target
                 && !self.names.contains_key(name.id.as_str())
             {
+                // A guard can refine an int read to Literal[n]. A fresh mutable
+                // local copied from that read can receive any int on a different
+                // edge. Preserve literal declarations and contextual targets.
+                let value = if matches!(value.ty, Type::IntLiteral(_))
+                    && let ast::Expr::Name(source) = rhs
+                    && let Some(slot) = self.stored_name(source.id.as_str())
+                    && self.locals[slot] == Type::Int
+                {
+                    literals::view(value, Type::Int)
+                } else {
+                    value
+                };
                 let value = self.consuming_lists.capture_split(target.range(), value);
                 // Later statements still need the binding after this body lost its output.
                 if value.ty == Type::Unrepresented
@@ -600,7 +882,8 @@ impl Checker<'_> {
             } else {
                 value
             };
-            let value_site = (scalar_item.is_some()
+            let value_site = (target.is_attribute_expr()
+                || scalar_item.is_some()
                 || context.is_none() && target.is_subscript_expr())
             .then_some(rhs);
             self.store_value(target, value, value_site, Some(output))?;
@@ -678,6 +961,42 @@ impl Checker<'_> {
                         "item assignment requires a concrete mutable container",
                     ));
                 }
+                if let Type::WeakKeyDict(id) = receiver.ty {
+                    let key = self.weak_dictionary_key(&subscript.slice)?;
+                    if key.ty == Type::Int {
+                        break 'place Statement::Expr(Self::weak_int_error(vec![
+                            value, receiver, key,
+                        ]));
+                    }
+                    let value = match self.types.weak_value(id) {
+                        Some(ty)
+                            if self.types.is_stream_handle(ty)
+                                && self.types.is_stream_handle(value.ty) =>
+                        {
+                            self.coerce(value, ty, target)?
+                        }
+                        _ => value,
+                    };
+                    if !(matches!(value.ty, Type::Int | Type::Class(_))
+                        || self.types.is_stream_handle(value.ty)
+                        || self.types.stream_wrapper(value.ty).is_some())
+                        || self.types.is_value_struct(value.ty)
+                        || !self.types.bind_weak_value(id, value.ty)
+                    {
+                        return Err(error(
+                            self.source,
+                            target,
+                            "expected one fixed record, stream or integer value type per weak dictionary",
+                        ));
+                    }
+                    break 'place Statement::Expr(self.weak_operation(
+                        receiver,
+                        key,
+                        Some(value),
+                        Type::None,
+                        target,
+                    )?);
+                }
                 if let Some((key, element)) = self.types.chainmap_entries(receiver.ty) {
                     let value = self.coerce(value, element, target)?;
                     let key = self.expr_expected(&subscript.slice, key)?;
@@ -732,6 +1051,7 @@ impl Checker<'_> {
                     ));
                 }
                 if matches!(receiver.ty, Type::JsonObject | Type::JsonValue) {
+                    self.require_writable_map(&receiver);
                     return Err(error(
                         self.source,
                         subscript,
@@ -760,12 +1080,17 @@ impl Checker<'_> {
                     } else {
                         None
                     };
-                let receiver = self.json_mutation_receiver(receiver, subscript)?;
+                let receiver = self.mutation_receiver(receiver, subscript)?;
                 if matches!(receiver.ty, Type::ListInt | Type::List(_))
                     && let ast::Expr::Slice(slice) = &*subscript.slice
                 {
-                    self.slice(receiver, slice)?;
-                    return Err(self.unsupported_builtin("a list slice assignment", target));
+                    break 'place self.list_slice_store(
+                        value,
+                        false,
+                        receiver,
+                        slice,
+                        value_site.unwrap_or(target),
+                    )?;
                 }
                 let declaration = self.value_declaration(&receiver);
                 let (key, element) = self
@@ -785,6 +1110,12 @@ impl Checker<'_> {
                     })?;
                 let site = value_site.unwrap_or(target);
                 let owner = self.inferred_storage(&receiver);
+                let value = if let Some(fields) = self.types.dictionary_fields(receiver.ty) {
+                    let member = self.checked_dictionary_field(&fields, &subscript.slice)?;
+                    self.coerce(value, member, site)?
+                } else {
+                    value
+                };
                 let value = self
                     .container_store(owner.as_deref(), false, value, element, site)
                     .map_err(|error| error.expected_from(declaration, site.range()));
@@ -855,7 +1186,7 @@ impl Checker<'_> {
                 if binding == Some(Binding::Intrinsic(Intrinsic::Stdout)) {
                     if !matches!(
                         self.types.payload(value.ty).unwrap_or(value.ty),
-                        Type::TextIO | Type::StringIO | Type::None
+                        Type::TextIO | Type::TextWrapper | Type::StringIO | Type::None
                     ) {
                         return Err(error(
                             self.source,
@@ -882,12 +1213,13 @@ impl Checker<'_> {
                     });
                 }
                 if let Some(class) = self.class_reference(&attribute.value)
-                    && matches!(
-                        self.classes.declarations.definitions[class]
-                            .static_bindings
-                            .get(attribute.attr.as_str()),
-                        Some(crate::classes::ClassValue::Runtime { .. })
-                    )
+                    && (self.implicit_documentation(class, attribute.attr.as_str())
+                        || matches!(
+                            self.classes.declarations.definitions[class]
+                                .static_bindings
+                                .get(attribute.attr.as_str()),
+                            Some(crate::classes::ClassValue::Runtime { .. })
+                        ))
                 {
                     break 'place self.store_class_data(class, attribute, value)?;
                 }
@@ -958,13 +1290,23 @@ impl Checker<'_> {
                         vec![value, receiver],
                     ));
                 }
-                if let Some(class) =
-                    self.mutable_instance_data(receiver.ty, attribute.attr.as_str())
+                if let Some(class) = self.instance_data_target(receiver.ty, attribute.attr.as_str())
                 {
                     break 'place self.store_instance_data(class, attribute, receiver, value)?;
                 }
+                if let Some(ty) = self.function_list(receiver.ty, attribute.attr.as_str()) {
+                    let value = self.coerce(value, ty, target)?;
+                    break 'place Statement::Expr(builtin(
+                        Type::None,
+                        Builtin::Typing(ir::TypingOperation::SetList),
+                        vec![value, receiver, string(attribute.attr.as_str())],
+                    ));
+                }
                 if self.types.has_reflected_functions()
-                    && matches!(receiver.ty, Type::FunctionRef | Type::Callable(_))
+                    && matches!(
+                        receiver.ty,
+                        Type::FunctionRef | Type::FunctionValue | Type::Callable(_)
+                    )
                     && let Some(index) = typing::attribute_index(attribute.attr.as_str())
                 {
                     let value = self.coerce(value, Type::Str, target)?;
@@ -1063,6 +1405,10 @@ impl Checker<'_> {
                         kind: ExprKind::Builtin(Builtin::ChainMapSetMaps, vec![maps, receiver]),
                     });
                 }
+                if let Some(layouts) = self.types.exact_record_union(receiver.ty) {
+                    break 'place self
+                        .write_union_attribute(layouts, receiver, attribute, value)?;
+                }
                 if let Some(property) = self.writable_property(receiver.ty, attribute) {
                     break 'place self.set_property(property, attribute, receiver, value)?;
                 }
@@ -1112,6 +1458,22 @@ impl Checker<'_> {
                         error
                     }
                 })?;
+                if let Type::Class(class) = receiver.ty
+                    && self.classes.widened_record_fields.contains(&(class, field))
+                    && self.native_type_proof(&value, ty)
+                    && let Some(site) = value_site
+                    && let Some(source) = self.classes.declarations.definitions[class]
+                        .fields
+                        .get(field)
+                    && let crate::classes::FieldType::Annotation(annotation) = &source.ty
+                {
+                    let declaration = TypeDeclaration {
+                        module: source.module,
+                        annotation: annotation.range(),
+                    };
+                    self.checked_native_operand(target.range(), declaration);
+                    self.checked_native_operand(site.range(), declaration);
+                }
                 Statement::set_field(receiver, field, value)
             } else {
                 return Err(error(self.source, target, "unsupported assignment target"));
@@ -1125,11 +1487,93 @@ impl Checker<'_> {
 
     /// Literal context is discovered before any target binding is published.
     /// Optional promotions belong to stores rather than the shared RHS object.
+    /// Project a two-field positional exception argument, optionally
+    /// through a constant two-element window. Keep both values boxed.
+    /// The length and both fields must be checked before either store.
+    fn exception_pair(&mut self, value: &ast::Expr) -> Result<Option<Expr>, String> {
+        fn natural(node: &ast::Expr) -> Option<i64> {
+            let ast::Number::Int(n) = &node.as_number_literal_expr()?.value else {
+                return None;
+            };
+            n.as_i64().filter(|&v| v >= 0)
+        }
+        let Some(outer) = value.as_subscript_expr() else {
+            return Ok(None);
+        };
+        let (source, offset) = if let Some(slice) = outer.slice.as_slice_expr() {
+            let (Some(start), Some(stop)) = (
+                slice.lower.as_deref().and_then(natural),
+                slice.upper.as_deref().and_then(natural),
+            ) else {
+                return Ok(None);
+            };
+            if slice.step.is_some() || start.checked_add(2) != Some(stop) {
+                return Ok(None);
+            }
+            (&*outer.value, Some(start))
+        } else {
+            (value, None)
+        };
+        let Some(index) = source.as_subscript_expr() else {
+            return Ok(None);
+        };
+        let Some(attr) = index.value.as_attribute_expr() else {
+            return Ok(None);
+        };
+        if attr.attr.as_str() != "args"
+            || natural(&index.slice).is_none()
+            || !attr
+                .value
+                .as_name_expr()
+                .and_then(|n| self.stored_name(n.id.as_str()))
+                .is_some_and(|slot| self.locals[slot] == Type::Exception)
+        {
+            return Ok(None);
+        }
+        let field = self.expr(source)?;
+        self.expect(Type::ObjectValue, field.ty, source)?;
+        let saved = self.hidden(Type::ObjectValue);
+        let start = offset.unwrap_or(0);
+        let checked = builtin(
+            Type::ObjectValue,
+            Builtin::ExceptionUnpackSource(offset),
+            vec![field],
+        );
+        let body = vec![Statement::Assign(saved, checked)];
+        let values = [start, start + 1]
+            .into_iter()
+            .map(|i| {
+                builtin(
+                    Type::ObjectValue,
+                    Builtin::ExceptionFieldIndex,
+                    vec![self.local(saved), Expr::integer(i)],
+                )
+            })
+            .collect();
+        let ty = self.types.tuple(vec![Type::ObjectValue; 2]);
+        Ok(Some(Expr {
+            ty,
+            kind: ExprKind::Scope {
+                body,
+                value: Box::new(Expr {
+                    ty,
+                    kind: ExprKind::Tuple(values),
+                }),
+                clear: vec![saved],
+            },
+        }))
+    }
+
     fn unpacking_value(&mut self, target: &ast::Expr, value: &ast::Expr) -> Result<Expr, String> {
         if let Some(targets) = pattern_elements(target) {
             let star = targets
                 .iter()
                 .position(|target| matches!(target, ast::Expr::Starred(_)));
+            if matches!(targets, [ast::Expr::Name(_), ast::Expr::Name(_)])
+                && let Some(pair) = self.exception_pair(value)?
+            {
+                return Ok(pair);
+            }
             let fixed = targets.len() - usize::from(star.is_some());
             let literal = match value {
                 ast::Expr::Tuple(tuple) => Some((&tuple.elts, false)),
@@ -1306,7 +1750,7 @@ impl PatternBinder for Checker<'_> {
         target: &ast::Expr,
         targets: &[ast::Expr],
         star: Option<usize>,
-        value: Expr,
+        mut value: Expr,
         row: Option<Row>,
     ) -> StdResult<PatternSnapshot, Self::Error> {
         let fixed = targets.len() - usize::from(star.is_some());
@@ -1343,6 +1787,11 @@ impl PatternBinder for Checker<'_> {
         {
             return Ok(PatternSnapshot::from_items(self, items));
         }
+        let domains = if row.is_none() && star.is_none() {
+            self.split_domains(&value, fixed)
+        } else {
+            None
+        };
         // A successful builtin split returns at most maxsplit + 1 fields.
         let split_fits = row.is_none()
             && value
@@ -1350,14 +1799,26 @@ impl PatternBinder for Checker<'_> {
                 .and_then(|(_, [_, _, limit])| limit.tagged_integer_literal())
                 .and_then(|limit| usize::try_from(limit).ok())
                 .is_some_and(|limit| limit < fixed);
-        let list =
-            matches!(value.ty, Type::ListInt | Type::List(_)) && !matches!(row, Some(Row::Mapped));
-        let unpack_guards = |body: &mut Vec<Statement>, length: Expr| {
+        let list = matches!(value.ty, Type::ListInt | Type::List(_))
+            && !matches!(row, Some(Row::Mapped | Row::MappedSplit));
+        let window = if list && row.is_none() && star.is_none() && !self.graph.plain_native {
+            take_fixed_slice(&mut value, fixed)
+        } else {
+            None
+        };
+        let start = window.unwrap_or(0);
+        let unpack_guards = |checker: &mut Self, body: &mut Vec<Statement>, length: usize| {
+            let origin = checker.fixed_origin(target.range(), None);
+            let length = checker.local(length);
             let with_length = |prefix: String| {
                 concat(
                     concat(
                         string(format!("{prefix}, got ")),
-                        builtin(Type::Str, Builtin::Str, vec![length.clone()]),
+                        builtin(
+                            Type::Str,
+                            Builtin::Str(None),
+                            vec![available_from(length.clone(), start)],
+                        ),
                     ),
                     string(")"),
                 )
@@ -1371,12 +1832,16 @@ impl PatternBinder for Checker<'_> {
                 let message =
                     with_length(format!("not enough values to unpack (expected {expected}"));
                 body.push(Statement::If(
-                    comparison(length.clone(), Compare::Less, Expr::integer(fixed)),
-                    vec![unpack_error(message)],
+                    comparison(
+                        length.clone(),
+                        Compare::Less,
+                        Expr::integer(start + fixed as i64),
+                    ),
+                    vec![unpack_error(message, origin.clone())],
                     Vec::new(),
                 ));
             }
-            if star.is_none() && !split_fits {
+            if star.is_none() && !split_fits && window.is_none() {
                 let prefix = format!("too many values to unpack (expected {fixed}");
                 let message = if list {
                     with_length(prefix)
@@ -1385,7 +1850,7 @@ impl PatternBinder for Checker<'_> {
                 };
                 body.push(Statement::If(
                     comparison(length.clone(), Compare::Greater, Expr::integer(fixed)),
-                    vec![unpack_error(message)],
+                    vec![unpack_error(message, origin)],
                     Vec::new(),
                 ));
             }
@@ -1394,11 +1859,12 @@ impl PatternBinder for Checker<'_> {
         // split consumes at most one surplus element. An eager list must
         // convert every field. Both use the original ordered target stores.
         if star.is_none()
+            && window.is_none()
             && (1..=8).contains(&fixed)
             && matches!(
                 (&row, &value.kind),
                 (None, ExprKind::Builtin(Builtin::SplitIntList { .. }, _))
-                    | (Some(Row::Mapped), ExprKind::Builtin(Builtin::Split, _))
+                    | (Some(Row::MappedSplit), ExprKind::Builtin(Builtin::Split, _))
             )
         {
             let length = self.hidden(Type::Int);
@@ -1407,22 +1873,32 @@ impl PatternBinder for Checker<'_> {
             clear.extend_from_slice(&items);
             let mut body = vec![Statement::UnpackSplitInts {
                 input: value,
+                mapped_origin: matches!(row, Some(Row::MappedSplit))
+                    .then(|| Box::new(self.fixed_origin(target.range(), None))),
                 length,
                 items,
             }];
-            unpack_guards(&mut body, self.local(length));
+            unpack_guards(self, &mut body, length);
             return Ok(PatternSnapshot { body, clear });
         }
-        let (captured, mut body) = if let Some(Row::Projected(captured)) = row {
-            (captured, Vec::new())
+        let mut body = Vec::new();
+        let mut clear = Vec::new();
+        let mapped_split = matches!(row, Some(Row::MappedSplit));
+        let captured = if let Some(Row::Projected(captured)) = row {
+            clear.push(captured);
+            captured
+        } else if window.is_some()
+            && let ExprKind::Local(slot) = value.kind
+        {
+            // Only length and exact list reads precede the snapshot. Leave
+            // these visible to split-field analysis and never clear the user's slot.
+            slot
         } else {
             let captured = self.hidden(value.ty);
-            (
-                captured,
-                vec![Statement::Assign(captured, consume_row(value, row))],
-            )
+            body.push(Statement::Assign(captured, consume_row(value, row)));
+            clear.push(captured);
+            captured
         };
-        let mut clear = vec![captured];
         if fields.is_none() && (fixed != 0 || star.is_none()) {
             let length = self.hidden(Type::Int);
             clear.push(length);
@@ -1430,7 +1906,14 @@ impl PatternBinder for Checker<'_> {
                 length,
                 builtin(Type::Int, Builtin::Len, vec![self.local(captured)]),
             ));
-            unpack_guards(&mut body, self.local(length));
+            if mapped_split {
+                let mut snapshot = PatternSnapshot { body, clear };
+                let origin = self.fixed_origin(target.range(), None);
+                snapshot.pull_split_ints(self, captured, length, fixed, origin);
+                unpack_guards(self, &mut snapshot.body, length);
+                return Ok(snapshot);
+            }
+            unpack_guards(self, &mut body, length);
         }
         let mut snapshot = PatternSnapshot { body, clear };
         for (index, target) in targets.iter().enumerate() {
@@ -1461,7 +1944,7 @@ impl PatternBinder for Checker<'_> {
                 let position = if star.is_some_and(|star| index > star) {
                     -(targets.len() as i64 - index as i64)
                 } else {
-                    index as i64
+                    start + index as i64
                 };
                 let kind = match self.locals[captured] {
                     Type::Str => Builtin::StringGet,
@@ -1475,6 +1958,11 @@ impl PatternBinder for Checker<'_> {
                 )
             };
             snapshot.capture(self, item);
+            if let Some(domains) = &domains {
+                let slot = *snapshot.clear.last().unwrap();
+                self.assigned
+                    .set_value_source(slot, Some(ValueSource::LiteralStrings(domains[index])));
+            }
         }
         Ok(snapshot)
     }
@@ -1712,6 +2200,85 @@ mod tests {
     use crate::CompileOptions;
 
     #[test]
+    fn conversion_of_fresh_text_retains_the_assignment_line_without_carets() {
+        let source = "def convert(line: str) -> int:\n    a, b = line.split('|')\n    a = int(a)\n    return a\n";
+        for plain_native in [false, true] {
+            let options = CompileOptions {
+                plain_native,
+                ..Default::default()
+            };
+            let llvm = crate::compile(source, &options).unwrap();
+            assert!(llvm.lines().any(|line| {
+                line.contains("call ptr @imre_exception_at_frame(ptr null")
+                    && line.ends_with("i32 3, i32 0, i32 0, i32 0)")
+            }));
+        }
+    }
+
+    #[test]
+    fn mapped_whitespace_fields_borrow_the_prefix_and_one_extra() {
+        let source = "def parse(line: str) -> int:\n    a, b, c = map(int, line.split())\n    return a + b + c\n";
+        let llvm = crate::compile(source, &CompileOptions::default()).unwrap();
+        // One bounded parser now owns both the prefix and the surplus probe.
+        // Only three slots can be published, even on the four-field path.
+        let calls: Vec<_> = llvm
+            .lines()
+            .filter(|line| line.contains("call i64 @imre_str_unpack_mapped_ints("))
+            .collect();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].contains(", i64 3)"), "{}", calls[0]);
+        assert!(!llvm.contains("call ptr @imre_str_split_whitespace("));
+        assert!(!llvm.contains("call i64 @imre_str_unpack_ints("));
+    }
+
+    #[test]
+    fn fixed_list_unpack_exposes_split_fields_without_a_slice() {
+        let source = "def row(line: str) -> str:\n    fields = line.split('|')\n    a, b = fields[0:2]\n    return a + b + fields[2]\n";
+        for plain_native in [false, true] {
+            let options = CompileOptions {
+                plain_native,
+                ..Default::default()
+            };
+            let llvm = crate::compile(source, &options).unwrap();
+            // Both lowering modes report the error at the unpack target.
+            assert!(llvm.lines().any(|line| {
+                line.contains("call ptr @imre_exception_at_frame(")
+                    && line.ends_with("i32 3, i32 4, i32 4, i32 8)")
+            }));
+            assert_eq!(llvm.contains("call ptr @imre_seq_slice("), plain_native);
+            assert_eq!(
+                llvm.contains("call void @imre_str_field_spans("),
+                !plain_native
+            );
+        }
+    }
+
+    #[test]
+    fn unpack_elides_only_an_immediate_literal_window_of_matching_width() {
+        for (assignment, elide) in [
+            ("a, b = xs[:2]", true),
+            ("a, b = xs[3:5:1]", true),
+            ("a, b = xs[:3]", false),
+            ("a, b = xs[-2:]", false),
+            ("a, b = xs[:2:0]", false),
+            ("a, b = xs[:4:2]", false),
+            ("a, b = xs[:n]", false),
+            ("a, *b = xs[:2]", false),
+            ("copy = a, b = xs[:2]", false),
+        ] {
+            let source = format!(
+                "def unpack(xs: list[int], n: int) -> None:\n    {assignment}\n    print(a, b)\n"
+            );
+            let llvm = crate::compile(&source, &CompileOptions::default()).unwrap();
+            assert_eq!(
+                llvm.contains("call ptr @imre_list_slice("),
+                !elide,
+                "{assignment}"
+            );
+        }
+    }
+
+    #[test]
     fn nested_json_assignment_names_the_read_only_view_and_the_store() {
         let source = "import json\ndef write(doc):\n    doc['child']['key'] = doc['value']\nwrite(json.loads('{}'))\n";
         let error = crate::check(source).unwrap_err();
@@ -1719,6 +2286,24 @@ mod tests {
             error.contains("cannot assign a field or item of a read-only document view"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn rebinding_an_inferred_global_reports_the_type_of_the_rhs() {
+        let source = r#"output_name = None
+def configure():
+    global output_name
+    output_name = "release.txt"
+configure()
+print(output_name)"#;
+        let error = crate::check(source).unwrap_err();
+        assert!(
+            error.contains("4:19: Imre: expected None, got str")
+                && error.contains("Annotate \"output_name\" at its definition"),
+            "{error}"
+        );
+        let annotated = source.replace("output_name = None", "output_name: str | None = None");
+        crate::check(&annotated).unwrap();
     }
 
     #[test]

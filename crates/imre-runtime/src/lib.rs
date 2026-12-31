@@ -38,6 +38,7 @@
 
 #[cfg(not(target_os = "wasi"))]
 mod extensions;
+mod fallible_box;
 mod fiber;
 mod floats;
 mod format_grammar;
@@ -158,14 +159,14 @@ impl Int {
         Self(Shared::into_raw(wide_owner(value)) as Word)
     }
 
-    fn try_new(value: BigInt) -> std::result::Result<Self, allocator_api2::alloc::AllocError> {
+    fn try_new(value: BigInt) -> std::result::Result<Self, std::alloc::AllocError> {
         if let Some(small) = value.to_i64().and_then(Self::small) {
             return Ok(small);
         }
         Shared::try_new(HeapInt(value)).map(|owner| Self(Shared::into_raw(owner) as Word))
     }
 
-    fn try_from_i64(value: i64) -> std::result::Result<Self, allocator_api2::alloc::AllocError> {
+    fn try_from_i64(value: i64) -> std::result::Result<Self, std::alloc::AllocError> {
         if let Some(small) = Self::small(value) {
             return Ok(small);
         }
@@ -197,6 +198,16 @@ impl Int {
 
     fn is_prefix(&self) -> bool {
         self.0 & (prefix_words::TAG | 1) == prefix_words::TAG
+    }
+
+    fn as_i128(&self) -> Option<i128> {
+        if let Some(n) = self.as_small() {
+            Some(i128::from(n))
+        } else if self.is_prefix() {
+            prefix_words::short(self)
+        } else {
+            self.big().to_i128()
+        }
     }
 
     fn bits(&self) -> u64 {
@@ -508,9 +519,7 @@ fn cached_list(values: &mut Vec<Int>) -> Option<ListOwner> {
     Some(owner)
 }
 
-fn try_new_list(
-    mut values: Vec<Int>,
-) -> std::result::Result<ListOwner, allocator_api2::alloc::AllocError> {
+fn try_new_list(mut values: Vec<Int>) -> std::result::Result<ListOwner, std::alloc::AllocError> {
     cached_list(&mut values).map_or_else(|| ListOwner::try_new(List::new(values)), Ok)
 }
 
@@ -625,8 +634,19 @@ impl Drop for List {
 /// representation directly.
 pub type Str = compact_str::CompactString;
 
+// CompactString 0.10 assumes the capacity fits below its tag before allocation.
+const MAX_STR_CAPACITY: usize = (usize::MAX >> 8) - 1;
+
+/// Reserve a calculated output size, which may exceed any individual input.
+fn try_str_buffer(bytes: usize) -> Option<Str> {
+    if bytes > MAX_STR_CAPACITY {
+        return None;
+    }
+    Str::try_with_capacity(bytes).ok()
+}
+
 /// Immutable byte storage; native handles share ownership and expose no mutable view.
-pub type Bytes = Vec<u8>;
+pub use bytes_owner::Bytes;
 /// CPython's variable-size bytes header, cached hash and trailing NUL also need to fit.
 pub(crate) const MAX_BYTES_LEN: usize = isize::MAX as usize - (4 * size_of::<usize>() + 1);
 
@@ -674,14 +694,8 @@ pub(crate) fn compact_bytes(bytes: &mut Vec<u8>) {
     // length and exact allocation layout without any intervening allocation.
     *bytes = unsafe { Vec::from_raw_parts(data, len, capacity) };
 }
-/// All byte handles crossing the native ABI point into this strong owner.
-#[cfg(target_pointer_width = "64")]
-pub(crate) type BytesOwner = triomphe::Arc<Bytes>;
-/// Closed unions tag the three low bits of a bytes address. triomphe's single
-/// 4-byte counter would put the value at offset 4 on 32-bit targets, so wasm32
-/// uses the 8-aligned shared allocation that str and list already use.
-#[cfg(target_pointer_width = "32")]
-pub(crate) type BytesOwner = Shared<Bytes>;
+mod bytes_owner;
+pub(crate) use bytes_owner::BytesOwner;
 
 /// The caller roots a byte handle for the duration of this ownership increment.
 unsafe fn acquire_bytes(word: Word) -> BytesOwner {
@@ -689,11 +703,7 @@ unsafe fn acquire_bytes(word: Word) -> BytesOwner {
         fail("TypeError", "unexpected null runtime handle");
     }
     // SAFETY: the caller supplies the data pointer of a live BytesOwner.
-    #[cfg(target_pointer_width = "64")]
-    return unsafe { triomphe::ArcBorrow::from_ptr(word as *const Bytes) }.clone_arc();
-    // SAFETY: the caller supplies the data pointer of a live BytesOwner.
-    #[cfg(target_pointer_width = "32")]
-    return unsafe { Shared::acquire_word(word) };
+    unsafe { BytesOwner::acquire(word as *const Bytes) }
 }
 
 unsafe fn retain_bytes(value: *const Bytes) {
@@ -1143,6 +1153,46 @@ pub unsafe extern "C" fn imre_int_binary(a: Word, b: Word, op: u32) -> Word {
     finish(integer_binary(&a, &b, op).map(Int::into_raw), 1)
 }
 
+/// # Safety
+/// Both inputs must be live integers. On success, `fields` receives two owned
+/// integer handles and must point to two writable, aligned words.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_int_divmod(a: usize, b: usize, fields: *mut [usize; 2]) -> i32 {
+    // SAFETY: the caller roots both inputs through the call.
+    let (a, b) = unsafe { (Int::borrow(a), Int::borrow(b)) };
+    let pair = if let (Some(x), Some(y)) = (a.as_i128(), b.as_i128())
+        && (x, y) != (i128::MIN, -1)
+    {
+        // Avoid materializing BigInt digits for the divisor and remainder.
+        floor_divmod(&x, &y).map(|(q, r)| [prefix_words::scalar(q), prefix_words::scalar(r)])
+    } else {
+        floor_divmod(a.big().as_ref(), b.big().as_ref()).map(|(q, r)| [Int::new(q), Int::new(r)])
+    };
+    match pair {
+        Ok(values) => {
+            // SAFETY: the caller supplied space for both results.
+            unsafe { fields.write(values.map(Int::into_raw)) };
+            1
+        }
+        Err(error) => error.returning(0),
+    }
+}
+
+/// Add a signed machine immediate without materializing a second Python integer.
+///
+/// # Safety
+/// The caller roots a canonical integer for the duration of the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_int_offset(word: usize, delta: i64) -> usize {
+    // SAFETY: word is borrowed from the generated caller.
+    let n = unsafe { Int::borrow(word) };
+    if let Some(result) = n.as_i128().and_then(|x| x.checked_add(i128::from(delta))) {
+        prefix_words::scalar(result).into_raw()
+    } else {
+        Int::new(n.big().as_ref() + delta).into_raw()
+    }
+}
+
 /// Arithmetic shared by fixed-layout and runtime-discovered Python modules.
 fn integer_binary(a: &Int, b: &Int, op: u32) -> Result<Int> {
     if op == 0 {
@@ -1469,7 +1519,7 @@ pub unsafe extern "C" fn imre_int_str(value: Word) -> *const Str {
 fn checked_owned_str(text: Str) -> Result<*const Str> {
     StrOwner::try_new(text)
         .map(StrOwner::into_raw)
-        .map_err(|_| Error::allocation())
+        .map_err(|_| Error::memory_error())
 }
 
 /// Returns an owned Python spelling for a compiler-validated boolean.
@@ -1622,10 +1672,12 @@ fn decimal_value(original: &str) -> Result<Int> {
 }
 
 fn strip_split_source(source: &str, strip: i32) -> &str {
-    if strip >= 0 {
-        source.trim_matches(char::from(strip as u8))
-    } else {
-        source
+    let ch = char::from(strip as u8);
+    match strip >> 8 {
+        0 => source.trim_matches(ch),
+        1 => source.trim_start_matches(ch),
+        2 => source.trim_end_matches(ch),
+        _ => source, // -1 for no trim
     }
 }
 
@@ -1647,7 +1699,7 @@ fn split_int_list(source: &str, sep: u8, strip: i32) -> Result<*const List> {
 /// # Safety
 /// The caller roots an immutable string for the conversion.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_str_split_int_list(
+pub unsafe extern "C" fn imre_str_parse_int_list(
     source: *const Str,
     sep: u32,
     strip: i32,
@@ -1662,7 +1714,7 @@ pub unsafe extern "C" fn imre_str_split_int_list(
 /// # Safety
 /// The caller roots a valid, immutable UTF-8 span for the conversion.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_span_split_int_list(
+pub unsafe extern "C" fn imre_span_parse_int_list(
     data: *const u8,
     len: Word,
     sep: u32,
@@ -1795,7 +1847,7 @@ fn unpack_split_ints(
 /// The separator is ASCII. The caller roots a live string and lends disjoint, aligned scratch space
 /// for `count` integer words. A nonzero result transfers all words to the caller.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_str_unpack_split_ints(
+pub unsafe extern "C" fn imre_str_unpack_ints(
     source: *const Str,
     sep: u32,
     strip: i32,
@@ -1811,9 +1863,9 @@ pub unsafe extern "C" fn imre_str_unpack_split_ints(
 
 /// # Safety
 /// The separator is ASCII. The caller roots an immutable UTF-8 span and lends scratch space as for
-/// `imre_str_unpack_split_ints`.
+/// `imre_str_unpack_ints`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_span_unpack_split_ints(
+pub unsafe extern "C" fn imre_span_unpack_ints(
     data: *const u8,
     len: Word,
     sep: u32,
@@ -2678,20 +2730,29 @@ fn grow_int_list(list: &mut IntWords, hint: &Cell<usize>) -> bool {
 
 #[inline(always)]
 fn try_append_int(list: &mut IntWords, value: &Int, hint: &Cell<usize>) -> bool {
+    push_int(list, hint, || value.clone())
+}
+
+#[inline(always)]
+fn push_int(list: &mut IntWords, hint: &Cell<usize>, acquire: impl FnOnce() -> Int) -> bool {
     if list.len() < list.capacity() {
-        list.push(value.clone());
+        list.push(acquire());
         return true;
     }
-    append_after_growth(list, value, hint)
+    append_after_growth(list, hint, acquire)
 }
 
 #[cold]
-fn append_after_growth(list: &mut IntWords, value: &Int, hint: &Cell<usize>) -> bool {
+fn append_after_growth(
+    list: &mut IntWords,
+    hint: &Cell<usize>,
+    acquire: impl FnOnce() -> Int,
+) -> bool {
     if !grow_int_list(list, hint) {
         objects::exceptions::sequence_allocation_failed();
         return false;
     }
-    list.push(value.clone());
+    list.push(acquire());
     true
 }
 
@@ -2710,7 +2771,7 @@ pub unsafe extern "C" fn imre_list_append(list: *const List, value: Word) -> i32
         if value.as_small().is_some() && owner.0.flags.get() & !HINT_SLOTS == 0 {
             return owner.0.words.with_mut(|words| {
                 if words.len() == words.capacity() {
-                    return i32::from(append_after_growth(words, &value, &owner.0.flags));
+                    return i32::from(append_after_growth(words, &owner.0.flags, || Int(value.0)));
                 }
                 words.push(Int(value.0));
                 1
@@ -2722,14 +2783,34 @@ pub unsafe extern "C" fn imre_list_append(list: *const List, value: Word) -> i32
     }
 }
 
-/// list.insert clamps a machine-sized index, but rejects a larger Python int.
-fn insert_index(index: &Int, len: usize) -> Result<usize> {
-    let at = signed_index(index).ok_or_else(|| {
+/// # Safety
+/// Both operands are live. Nonzero status transfers the integer owner to the
+/// list. On error the caller still owns the integer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_list_append_owned(list: *const List, value: Word) -> i32 {
+    // SAFETY: the caller roots the list. Growth and insertion cannot
+    // reenter the runtime, and no reference to list storage escapes.
+    unsafe {
+        let owner = &*list;
+        owner
+            .0
+            .with_mut(|list| i32::from(push_int(list, &owner.0.flags, || Int(value))))
+    }
+}
+
+/// list.insert and list.pop parse their argument as a Py_ssize_t.
+fn method_index(index: &Int) -> Result<isize> {
+    signed_index(index).ok_or_else(|| {
         Error::new(
             Kind::OverflowError,
             "Python int too large to convert to C ssize_t",
         )
-    })?;
+    })
+}
+
+/// list.insert clamps a machine-sized index, but rejects a larger Python int.
+fn insert_index(index: &Int, len: usize) -> Result<usize> {
+    let at = method_index(index)?;
     Ok(if at < 0 {
         len.saturating_add_signed(at)
     } else {
@@ -3749,6 +3830,7 @@ mod tests {
             // retained owner keeps the original list live across the first release.
             unsafe {
                 let original = imre_list_new();
+                assert_eq!(original.addr() & 15, 0);
                 imre_list_retain(original);
                 imre_list_release(original);
                 assert!(LIST_HEADERS.with(|headers| headers.borrow().iter().all(Option::is_none)));
@@ -4349,13 +4431,32 @@ mod tests {
     }
 
     #[test]
+    fn divmod_promotes_the_overflowing_signed_quotient() {
+        for n in [i128::from(MIN_SMALL), i128::MIN] {
+            let (a, b) = (Int::new(n.into()), Int::from(-1));
+            let mut pair = [0; 2];
+            // SAFETY: both integers are rooted and both output words are writable.
+            assert_eq!(unsafe { imre_int_divmod(a.0, b.0, &mut pair) }, 1);
+            let [q, r] = pair.map(Int);
+            assert_eq!(*q.big(), -BigInt::from(n));
+            assert_eq!(r.as_small(), Some(0));
+        }
+    }
+
+    #[test]
     fn zero_integer_divisors_report_the_python_message() {
         let zero = Int::small(0).unwrap();
         for numerator in [Int::small(7).unwrap(), Int::new(BigInt::from(1) << 130_u32)] {
-            for op in [3, 4] {
+            for op in [Some(3), Some(4), None] {
                 // SAFETY: both integer handles remain live. Take the owned error and message.
                 unsafe {
-                    assert_eq!(imre_int_binary(numerator.0, zero.0, op), 1);
+                    if let Some(op) = op {
+                        assert_eq!(imre_int_binary(numerator.0, zero.0, op), 1);
+                    } else {
+                        let mut pair = [0; 2];
+                        assert_eq!(imre_int_divmod(numerator.0, zero.0, &mut pair), 0);
+                        assert_eq!(pair, [0; 2]);
+                    }
                     let error = imre_error_take();
                     assert_eq!(
                         imre_exception_matches(error, Kind::ZeroDivisionError as u32),
@@ -4699,6 +4800,25 @@ mod tests {
             imre_int_release(tail);
             assert!(weak.upgrade().is_none());
         }
+    }
+
+    #[test]
+    fn appending_owned_integers_transfers_one_reference_even_across_growth() {
+        let big = crate::wide_owner(BigInt::from(1_u128 << 100));
+        let weak = Shared::downgrade(&big);
+        let list = imre_list_new();
+        // SAFETY: each successful append takes an independent owner.
+        unsafe {
+            for _ in 0..65 {
+                let item = Shared::into_raw(big.clone()) as usize;
+                assert_eq!(imre_list_append_owned(list, item), 1);
+            }
+            assert_eq!(Shared::strong_count(&big), 66);
+            drop(big);
+            assert!(weak.upgrade().is_some());
+            imre_list_release(list);
+        }
+        assert!(weak.upgrade().is_none());
     }
 
     #[test]

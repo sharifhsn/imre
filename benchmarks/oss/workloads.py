@@ -5,6 +5,7 @@ import csv
 import errno
 import gzip
 import json
+import math
 import os
 import re
 import shutil
@@ -13,7 +14,9 @@ from dataclasses import dataclass, field, replace
 from hashlib import sha256
 from pathlib import Path
 
+import biopython
 import gpu
+import weblate
 
 LPA = (
     "pangenome/odgi/fb43f0817d8f3b81ce854f111d6daed8c4c8cbf4/test/LPA.gfa",
@@ -29,6 +32,14 @@ PANGENOMES = {
         "d4e37769721af8a50f278e783f502584214386e577cbda31b578c44cb64ddfe7",
     ),
 }
+
+
+@dataclass(frozen=True)
+class Repetitions:
+    """Repeat a batch in one process. One pass produces the same output."""
+
+    passes: int
+    calls_per_pass: int
 
 
 @dataclass
@@ -48,9 +59,14 @@ class Job:
     creates_directory: Path | None = None
     input_pins: dict[str, dict[str, str]] = field(default_factory=dict)
     checks: tuple["Job", ...] = ()
+    python_only: bool = False  # Acceptance input outside the Rust reference's domain.
+    repetitions: Repetitions | None = None
     traceback: str = (
         ""  # Untimed checks can require an exact traceback or the final line.
     )
+
+    def with_passes(self, passes):
+        return replace(self, calls=[[*args, str(passes)] for args in self.calls])
 
 
 def graph_inputs(work, name, cache):
@@ -349,15 +365,76 @@ def utterance_manifest(work):
             print(key, (i * 433 % 2017) / 8, file=lengths)
 
 
-def sized_inputs(spec, job):
-    """Use the same commands and input path for every size."""
+DIGITS_AT_LIMIT = "9" * 4300
+
+
+def digit_limit_error(detail=""):
+    return (
+        f"ValueError: Exceeds the limit (4300 digits) for integer string conversion{detail}; "
+        "use sys.set_int_max_str_digits() to increase the limit\n"
+    )
+
+
+def bed_errors(work, prefix, outputs, *bad_rows):
+    """Each malformed row must preserve the output of all preceding rows."""
+    case = Job(
+        "malformed", [[]], outputs, status=1, traceback="exact", python_only=True
+    )
+    checks = []
+    for name, row, error in bad_rows:
+        path = work / (name + ".stdin")
+        path.write_text(prefix + row, encoding="utf-8")
+        checks.append(replace(case, name=name, stdin=path, stderr=error))
+    return tuple(checks)
+
+
+def vcflib_inputs(spec, work, cache):
+    pos = 2**128
+    good = f"chr1\t{pos}\tα\tCAT\n"
+    expected = f"chr1\t{pos - 1}\t{pos + 2}\tα\n"
+    checks = bed_errors(
+        work,
+        good,
+        {"stdout": sha256(expected.encode()).hexdigest()},
+        ("missing-allele", "chr1 2 n", "IndexError: list index out of range\n"),
+        (
+            "parse-limit",
+            f"chr1 {DIGITS_AT_LIMIT}1 n AAA",
+            digit_limit_error(": value has 4301 digits"),
+        ),
+        # Parsing succeeds, but adding the allele length gives end a 4301st digit.
+        ("format-limit", f"chr1 {DIGITS_AT_LIMIT} n AAA", digit_limit_error()),
+    )
+    for fixture in spec["input"]:
+        pin = {k: fixture[k] for k in ("source", "sha256")}
+        path = cache.raw(pin["source"], pin["sha256"])
+        if pin["source"].endswith(".gz"):
+            vcf = work / (fixture["name"] + ".vcf")
+            with gzip.open(path) as src, vcf.open("wb") as dst:
+                shutil.copyfileobj(src, dst)
+            path = vcf
+        yield Job(
+            f"{spec['name']}-{fixture['name']}",
+            [[]],
+            {"stdout": fixture["stdout"]},
+            stdin=path,
+            inputs=(path,),
+            input_pins={"vcf": pin},
+            checks=checks,
+        )
+        checks = ()
+
+
+def sized_inputs(spec, original):
+    """Reuse the input path across sizes. Run untimed checks at the original size."""
+    job = replace(original, checks=())
     (path,) = job.inputs
     block = path.read_bytes()
     # Galaxy's id_only mode needs a FASTA title even without any sequence.
     path.write_bytes(b">r\n" if job.name == "galaxy-length" else b"")
     yield replace(job, name=f"{job.name}-minimum", outputs=spec["minimum"])
     path.write_bytes(block)
-    yield job
+    yield original
     path.write_bytes(block * 64)
     yield replace(job, name=f"{job.name}-64x", outputs=spec["large"])
     if job.name == "galaxy-fastq":
@@ -559,10 +636,188 @@ def uv_locks(spec, work, cache):
         )
 
 
+def scipy_boost(spec, work, cache):
+    """Convert two disjoint sets of Boost.Math tables using the same binary."""
+    dest = Path("scipy/special/tests/data/boost")
+
+    def stage(dataset, subdir=""):
+        cwd = work / subdir
+        src = cwd / "boostmath/test"
+        src.mkdir(parents=True)
+        outputs = {"stdout": dataset["stdout"]}
+        pins = {}
+        for item in dataset["input"]:
+            path = src / Path(item["source"]).name
+            pins[path.name] = {k: item[k] for k in ("source", "sha256")}
+            shutil.copyfile(cache.raw(item["source"], item["sha256"]), path)
+            table = dest / f"{path.stem}_ipp" / f"{path.stem}.txt"
+            outputs[str(Path(subdir) / table)] = item["output_sha256"]
+        return Job(
+            spec["name"] + ("-" + subdir if subdir else ""),
+            [[]],
+            outputs,
+            cwd=cwd,
+            creates_directory=cwd / dest,
+            inputs=tuple(src / name for name in pins),
+            input_pins=pins,
+        )
+
+    primary = stage(spec)
+    bad = work / "bad"
+    bad_src = shutil.copytree(work / "boostmath/test", bad / "boostmath/test")
+    broken = bad_src / "ibeta_large_data.ipp"
+    broken.write_bytes(broken.read_bytes().replace(b", 1210>", b", 1211>", 1))
+    # This basename must be skipped even though it sorts before the bad table.
+    shutil.copyfile(broken, bad_src / "beta_small_data.ipp")
+    partial = {"stdout": spec["bad_count_stdout"]}
+    for table, digest in primary.outputs.items():
+        if table != "stdout":
+            partial[f"bad/{table}"] = (
+                None if Path(table).stem == broken.stem else digest
+            )
+    case = Job(
+        "scipy-boost-bad-count",
+        [[]],
+        partial,
+        cwd=bad,
+        creates_directory=bad / dest,
+        status=1,
+        stderr="ValueError: parsed data: 1210, expected 1211\n",
+        traceback="exact",
+    )
+    yield replace(primary, checks=(case,))
+    yield stage(spec["larger"], "6200")
+
+
+def biopython_pwm(spec, work, cache):
+    def read(pin):
+        return cache.raw(pin["source"], pin["sha256"]).read_bytes()
+
+    matrix = biopython.log_odds(read(spec["motif"]))
+    weights = work / "matrix"
+    weights.write_text("".join(f"{x!r}\n" for row in matrix for x in row))
+    plasmid = b"".join(read(spec["plasmid"]).splitlines()[1:])
+
+    def stage(case, sequence, mode, *, timed=False):
+        path = work / case
+        path.write_bytes(sequence)
+        scores, hits = biopython.reference(matrix, sequence)
+        digest = sha256(scores).hexdigest()
+        if case in ("published", "plasmid") and digest != spec[f"{case}_scores"]:
+            raise ValueError(f"SRF reference disagrees with pinned {case} scores")
+        stdout = hits if mode == "filter" else b""
+        if mode == "recovery":
+            stdout = b"scores array has incorrect data format ('d', expected 'f')\n"
+        pins = {"matrix": spec["motif"]}
+        command = [mode, case]
+        repeats = None
+        if timed:
+            pins[case] = spec["plasmid"]
+            windows = len(sequence) - len(matrix) + 1
+            repeats = Repetitions(1 + math.ceil(2_000_000 / windows), 1)
+        else:
+            command.append("1")
+        return Job(
+            f"{spec['name']}-{case}-{mode}",
+            [command],
+            {"scores": digest, "stdout": sha256(stdout).hexdigest()},
+            inputs=(path, weights),
+            input_pins=pins,
+            python_only=mode == "recovery",
+            repetitions=repeats,
+        )
+
+    test = b"ACGTGTGCGTAGTGCGT"
+    checks = (
+        stage("published", test, "scan"),
+        stage("ambiguous", b"AcGTgTGCGtaGTGCGTN", "filter"),
+        stage("zero", plasmid[: len(matrix) - 1], "filter"),
+        stage("published", test, "recovery"),
+    )
+    # Flanks of the first nonnegative site, at position 217.
+    for case, dna in (("fragment", plasmid[208:240]), ("plasmid", plasmid)):
+        job = stage(case, dna, "scan", timed=True)
+        yield replace(job, checks=checks) if case == "fragment" else job
+        yield stage(case, dna, "filter", timed=True)
+
+
+def weblate_hash(spec, work, cache):
+    edges = Job(
+        "siphashc-arguments", [["edges"]], {"stdout": spec["edges"]}, python_only=True
+    )
+    for catalog in spec["catalog"]:
+        pin = {k: catalog[k] for k in ("source", "sha256")}
+        data = cache.raw(pin["source"], pin["sha256"]).read_bytes()
+        messages = list(weblate.messages(data.decode()))
+        if len(messages) != catalog["messages"]:
+            raise ValueError(f"Unexpected message count for {pin['source']}")
+
+        def stage(case):
+            name = f"{spec['name']}-{catalog['name']}-{case}"
+            path = work / name
+            rows, mode = messages, case
+            if case == "with-context":
+                rows = [msg for msg in messages if msg.get("msgctxt")]
+                mode = "content"
+            if mode == "bulk":
+                payload = data
+                repeats = Repetitions(256, 1)
+            else:
+                fields = list(weblate.hash_inputs(rows, mode))
+                if any("\0" in f for f in fields):
+                    raise ValueError(f"{name} contains a NUL field separator")
+                payload = "\0".join(fields).encode()
+                # At least half a million timed hashes after the one-pass control.
+                passes = 1 + math.ceil(500_000 / len(rows))
+                repeats = Repetitions(passes, len(rows))
+            path.write_bytes(payload)
+            command = ["single" if mode in ("msgid", "target") else mode, name]
+            if mode == "raw":
+                command.append("1")
+            return Job(
+                name,
+                [command],
+                {"ids": catalog[case], "stdout": sha256(b"").hexdigest()},
+                inputs=(path,),
+                input_pins={name: pin},
+                repetitions=repeats if mode != "raw" else None,
+            )
+
+        single = stage(catalog["single"])
+        yield replace(single, checks=(stage("raw"),))
+        if catalog["single"] == "target":
+            yield replace(
+                single, name=single.name + "-fresh", calls=[["fresh", single.name]]
+            )
+            yield replace(
+                single,
+                name=f"siphashc-{catalog['name']}-target-bytes-fresh",
+                calls=[["fresh-bytes", single.name]],
+                outputs={**single.outputs, "ids": catalog["target-bytes"]},
+            )
+        yield stage("content")
+        if "with-context" in catalog:
+            yield stage("with-context")
+        if "bulk" in catalog:
+            yield replace(stage("bulk"), checks=(edges,))
+
+
 def prepare(spec, work, cache):
     owner, project, rev, _ = spec["source"].split("/", 3)
     repo = f"{owner}/{project}"
     name = spec["name"]
+    if name == "weblate-hash":
+        yield from weblate_hash(spec, work, cache)
+        return
+    if name == "biopython-pwm":
+        yield from biopython_pwm(spec, work, cache)
+        return
+    if name == "scipy-boost":
+        yield from scipy_boost(spec, work, cache)
+        return
+    if name == "vcflib-bed":
+        yield from vcflib_inputs(spec, work, cache)
+        return
     if name in ("uv-trampoline", "uv-lock-changes"):
         yield from uv_locks(spec, work, cache)
         return
@@ -864,6 +1119,11 @@ def prepare(spec, work, cache):
             path = work / header
             path.parent.mkdir(parents=True)
             path.write_text("".join(rows), encoding="ascii")
+    elif name == "systemd-dns-gperf":
+        # Same extraction as systemd's generate-dns_type-list.sed.
+        header = (work / "dns-type.h").read_text(encoding="utf-8")
+        names = re.findall(r".* DNS_TYPE_(\w+)", header)
+        (work / "dns_type-list.txt").write_text("\n".join(names) + "\n", encoding="ascii")
     elif name == "systemd-gperf":
         (work / "names").write_text("".join(f"CODE_{i}\n" for i in range(1000)))
         job.calls = [["error", "ERR_", "names", "<stddef.h>", '"errors.h"']]
@@ -999,6 +1259,38 @@ def prepare(spec, work, cache):
         (work / "src/stylesheet").mkdir(parents=True)
         (work / "_palette.scss").rename(work / "src/stylesheet/_palette.scss")
         job.cwd = work / "doc/tools"
+    elif name == "libvirt-pot":
+        template = work / "libvirt.pot"
+        job.inputs = (template,)
+        job.input_pins = {template.name: spec["input"][0]}
+        # Break two continuation lines in one message and a separate msgid.
+        data = template.read_bytes()
+        for placeholder, suffix in (
+            (b"%1$s", b"/libvirt/virtlockd.conf"),
+            (b"%2$s", b"/libvirt/virtlockd-sock"),
+            (b"%1$s", b" (help keyword"),
+        ):
+            data = data.replace(placeholder + suffix, b"%s" + suffix, 1)
+        (work / "bad.pot").write_bytes(data)
+        expected = (
+            b"src/locking/lock_daemon.c:756\n"
+            b"        %s/libvirt/virtlockd.conf\\n\n"
+            b"        %s/libvirt/virtlockd-sock\\n\n"
+            b"tools/virsh.c:466\ntools/virt-admin.c:1242\n"
+            b"   %s (help keyword '%2$s')\\n\n"
+        )
+        # A message without a closing msgstr is never reported by the checker.
+        (work / "truncated.pot").write_bytes(b'#, c-format\nmsgid "%s"')
+        job.checks = (
+            Job(
+                "non-positional-formats",
+                [["bad.pot"]],
+                {"stdout": sha256(expected).hexdigest()},
+                status=1,
+                stderr="Found 2 messages without permutable format strings!\n",
+            ),
+            Job("truncated-message", [["truncated.pot"]], outputs),
+        )
     elif name == "libvirt-merge":
         (work / "base").write_text(
             "[Unit]\nDescription=Daemon\n[Service]\nExecStart=/usr/sbin/libvirtd\n"
@@ -1038,12 +1330,46 @@ def prepare(spec, work, cache):
     elif name == "ucsc-bed12":
         job.stdin = work / "input"
         job.inputs = (job.stdin,)
-        job.stdin.write_text(
-            (
-                "chr1\t215\t1032\tBAC-A\t500\t+\t2\t215,1000,\t40,32,\n"
-                "chr2\t0\t1\tBAC-B\t0\t-\t1\t0\t1\n"
+        rows = (
+            "chr1\t215\t1032\tBAC-A\t500\t+\t2\t215,1000,\t40,32,\n"
+            "chr2\t0\t1\tBAC-B\t0\t-\t1\t0\t1\n"
+        ) * 4096
+        job.stdin.write_text(rows)
+        # The block start fits the parse limit. Its offset from chromStart does not.
+        bad = f"chr1\t-{DIGITS_AT_LIMIT}\t1\tn\t0\t+\t1\t{DIGITS_AT_LIMIT}\t1"
+        job.checks = bed_errors(
+            work, rows, outputs, ("format-limit", bad, digit_limit_error())
+        )
+    elif name == "ucsc-variants":
+
+        def variant(gene, mutation_id, pathogenic, loss_of_function):
+            counts = [pathogenic] + ["0"] * 10 + [loss_of_function, ""]
+            return (
+                f"chr1\t42\t43\tA>G\t3\t.\t42\t43\t0\t{gene}\t{mutation_id}\t1-43-A-G\t"
+                + "\t".join(counts)
+                + "\told summary\n"
             )
-            * 4096
+
+        rows = (
+            variant("GENE1", "rs42", "0", "1")
+            + variant('A&B "α"', "5'<&lt;>", "2", "-1")
+        ) * 4096
+        job.stdin = work / "variants.bed"
+        job.stdin.write_text(rows, encoding="utf-8")
+
+        def malformed(label, row, message):
+            path = work / label
+            path.write_text(rows + row, encoding="utf-8")
+            # Keep the valid rows' expected stdout when the last row fails.
+            return replace(job, name=label, stdin=path, status=1, stderr=message)
+
+        job.checks = (
+            malformed("short-row", "chr1\n", "line 8193: 1 fields, expected 26\n"),
+            malformed(
+                "invalid-count",
+                variant("GENE2", "rs43", "?", "0"),
+                "line 8193: field 13 is not a count: ?\n",
+            ),
         )
     elif name == "wireshark-ignore":
         job.stdin = work / "paths"

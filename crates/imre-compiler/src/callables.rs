@@ -26,7 +26,18 @@ pub(crate) fn singleton_entry(operand: &ir::Expr) -> &ir::Expr {
 }
 
 #[derive(Default)]
-pub(crate) struct Targets(SourceTargets);
+pub(crate) struct Targets(SourceTargets, AdaptedEntries);
+
+/// A view retains the original source singleton and its full entry.
+/// Calls through an adapted signature select the corresponding helper.
+#[derive(Clone, Copy)]
+pub(crate) struct AdaptedEntry {
+    pub source: usize,
+    pub full: Type,
+    pub adapter: usize,
+}
+
+type AdaptedEntries = HashMap<Type, Vec<AdaptedEntry>>;
 
 /// The checked call graph follows every constructed source function, even when
 /// a builtin of the same signature also has a runtime entry point.
@@ -36,6 +47,7 @@ pub(crate) type SourceTargets = HashMap<Type, Vec<Target>>;
 #[derive(Default)]
 pub(crate) struct TargetCollector {
     pub(crate) constructed: SourceTargets,
+    adapters: AdaptedEntries,
     wrapped: Vec<(Type, Target)>,
     open: HashSet<Type>,
     wrapper_owners: Vec<(usize, Type)>,
@@ -60,6 +72,26 @@ impl TargetCollector {
             // These builtins have runtime entry points. A singleton Python
             // function of this signature cannot prove the target of a live lookup.
             self.open.insert(value.ty);
+        }
+        if let ExprKind::Builtin(
+            ir::Builtin::DefaultCallable(adapter) | ir::Builtin::BoxedResultCallable(adapter),
+            args,
+        ) = &value.kind
+            && let [entry] = args.as_slice()
+            && let Some(source) = entry.unbound_function()
+        {
+            let entries = self.adapters.entry(value.ty).or_default();
+            if !entries.iter().any(|e| e.source == source) {
+                entries.push(AdaptedEntry {
+                    source,
+                    full: entry.ty,
+                    adapter: *adapter,
+                });
+                self.constructed.entry(value.ty).or_default().push(Target {
+                    function: *adapter,
+                    bound: false,
+                });
+            }
         }
         // The inherited spelling and the declaring entry can both call this singleton.
         if let ExprKind::Builtin(ir::Builtin::StaticFunction(function), args) = &value.kind
@@ -109,13 +141,43 @@ impl TargetCollector {
     }
 
     pub(crate) fn plain_sources(&self, ty: Type, source: impl Fn(usize) -> bool) -> bool {
+        self.constructed
+            .get(&ty)
+            .is_some_and(|targets| !targets.is_empty())
+            && self.only_plain_sources(ty, source)
+    }
+
+    /// An empty list or an absent optional slot need not have any source
+    /// target. A runtime entry point or a wrapper still prevents the proof.
+    pub(crate) fn only_plain_sources(&self, ty: Type, source: impl Fn(usize) -> bool) -> bool {
         !self.open.contains(&ty)
             && !self.wrapped.iter().any(|(signature, _)| *signature == ty)
-            && self.constructed.get(&ty).is_some_and(|targets| {
-                !targets.is_empty()
-                    && targets
-                        .iter()
-                        .all(|target| !target.bound && source(target.function))
+            && self
+                .stored_targets(ty)
+                .all(|target| !target.bound && source(target.function))
+    }
+
+    /// Adapters supply defaults or box results at invocation time.
+    /// Ownership and reflection follow the original singleton retained
+    /// in the Python callback record.
+    pub(crate) fn stored_targets(&self, ty: Type) -> impl Iterator<Item = Target> + '_ {
+        let entries = self.adapters.get(&ty);
+        self.constructed
+            .get(&ty)
+            .into_iter()
+            .flatten()
+            .map(move |&target| {
+                if !target.bound
+                    && let Some(view) = entries
+                        .and_then(|views| views.iter().find(|view| view.adapter == target.function))
+                {
+                    Target {
+                        function: view.source,
+                        bound: false,
+                    }
+                } else {
+                    target
+                }
             })
     }
 
@@ -142,7 +204,7 @@ impl TargetCollector {
         self.constructed.retain(|ty, _| !self.open.contains(ty));
         self.deduplicate();
         Layouts {
-            targets: Targets(self.constructed),
+            targets: Targets(self.constructed, self.adapters),
             linked_functions,
         }
     }
@@ -170,6 +232,10 @@ impl Targets {
             .targets
     }
 
+    pub(crate) fn adapters(&self, ty: Type) -> &[AdaptedEntry] {
+        self.1.get(&ty).map_or(&[], Vec::as_slice)
+    }
+
     /// An empty set is unknown, not proof that an invocation is unreachable.
     pub(crate) fn get(&self, ty: Type) -> &[Target] {
         self.0.get(&ty).map_or(&[], Vec::as_slice)
@@ -186,45 +252,67 @@ pub(crate) fn retain_unproven_operands<'a>(
     proven: impl Fn(&ir::Expr) -> bool,
     may_enter_uncalled: impl Fn(usize) -> bool,
 ) {
-    let mut direct_inputs: HashMap<_, Vec<_>> = operands
-        .keys()
-        .filter_map(|&id| {
-            let function = functions.get(id)?;
-            (!function.params.is_empty()).then(|| (id, Vec::new()))
-        })
+    if operands.is_empty() {
+        return;
+    }
+    // Only direct calls give a complete binding. Constructors omit the
+    // receiver, and taking a function as a value opens its parameter set.
+    let mut direct_inputs: HashMap<_, Vec<_>> = functions
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| !f.params.is_empty())
+        .map(|(id, _)| (id, Vec::new()))
         .collect();
-    if !direct_inputs.is_empty() {
-        for function in functions.iter().chain([entry]) {
-            ir::walk_expressions(&function.body, &mut |expr| match &expr.kind {
-                ExprKind::Call(id, args) => {
-                    if let Some(inputs) = direct_inputs.get_mut(id) {
-                        inputs.push(args);
-                    }
+    for (caller, function) in functions.iter().chain([entry]).enumerate() {
+        ir::walk_expressions(&function.body, &mut |expr| match &expr.kind {
+            ExprKind::Call(id, args) => {
+                if let Some(inputs) = direct_inputs.get_mut(id) {
+                    inputs.push((caller, args));
                 }
-                ExprKind::Callable { function, .. } => {
-                    direct_inputs.remove(function);
-                    if let Some(raw) = types.original_cache_body(*function) {
-                        direct_inputs.remove(&raw);
-                    }
+            }
+            ExprKind::Callable { function, .. }
+            | ExprKind::Builtin(ir::Builtin::StaticFunction(function), _) => {
+                direct_inputs.remove(function);
+                if let Some(raw) = types.original_cache_body(*function) {
+                    direct_inputs.remove(&raw);
                 }
-                ExprKind::Construct { initializer, .. } => {
-                    direct_inputs.remove(initializer);
+            }
+            ExprKind::Construct { initializer, .. } => {
+                direct_inputs.remove(initializer);
+            }
+            _ => {}
+        });
+    }
+
+    let mut work: Vec<_> = operands.keys().copied().collect();
+    let mut seen = HashSet::new();
+    let mut origins = ir::callable_origins::Origins::default();
+    while let Some(id) = work.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let function = functions.get(id).unwrap_or(entry);
+        let inputs = direct_inputs.get(&id).map_or(&[][..], Vec::as_slice);
+        if let Some(owners) = operands.get_mut(&id) {
+            ir::walk_expressions(&function.body, &mut |value| {
+                if let Some(owner) = operand(value) {
+                    owners.push(owner);
                 }
-                _ => {}
             });
         }
+        origins.inspect(id, function, inputs, &proven);
+        work.extend(inputs.iter().filter_map(|&(caller, args)| {
+            args.values
+                .iter()
+                .any(|arg| matches!(arg.ty, Type::Callable(_)))
+                .then_some(caller)
+        }));
     }
+    let proof = origins.solve();
     operands.retain(|&id, owners| {
-        let function = functions.get(id).unwrap_or(entry);
-        let inputs = direct_inputs.get(&id);
-        ir::retain_unproven_operands(
-            function,
-            owners,
-            inputs.map_or(&[], Vec::as_slice),
-            &operand,
-            &proven,
-        );
-        !owners.is_empty() && (!inputs.is_some_and(Vec::is_empty) || may_enter_uncalled(id))
+        owners.retain(|owner| !proof.contains(id, owner, &proven));
+        !owners.is_empty()
+            && (!direct_inputs.get(&id).is_some_and(Vec::is_empty) || may_enter_uncalled(id))
     });
 }
 

@@ -8,6 +8,7 @@ use std::rc::Rc;
 
 use super::{Object, fail, words::WordKind};
 
+mod cycles;
 pub(super) mod strings;
 pub(super) mod tuples;
 pub(super) mod weak;
@@ -105,8 +106,15 @@ impl RecordDescriptor {
         unsafe { self.semantics.as_ref() }.filter(|s| s.kind == 0)
     }
 
+    /// A named tuple can define display methods. Keep its tuple truth,
+    /// comparison, iteration and field protocols separate from classes.
+    fn display_semantics(&self) -> Option<&RecordSemantics> {
+        // SAFETY: like class_semantics, the descriptor is immutable and rooted.
+        unsafe { self.semantics.as_ref() }.filter(|s| matches!(s.kind, 0 | 1))
+    }
+
     pub(super) fn repr_method(&self) -> Option<TextMethod> {
-        let semantics = self.class_semantics()?;
+        let semantics = self.display_semantics()?;
         if semantics.flags & (1 << 8) == 0 {
             return None;
         }
@@ -119,7 +127,7 @@ impl RecordDescriptor {
     }
 
     pub(super) fn str_method(&self) -> Option<(TextMethod, bool)> {
-        let semantics = self.class_semantics()?;
+        let semantics = self.display_semantics()?;
         if semantics.flags & (1 << 9) == 0 {
             return None;
         }
@@ -207,6 +215,7 @@ pub struct RecordField {
     pub name_len: Word,
     /// Bit zero includes the field in equality; bit one includes it in generated
     /// repr; bit two marks a string containing the complete record repr.
+    /// Bit three identifies a strong edge in a traced record component.
     pub flags: u32,
 }
 
@@ -308,7 +317,7 @@ pub unsafe extern "C" fn imre_record_is_exact_tuple(tuple: *const Word) -> bool 
 /// # Safety
 /// `scratch` contains two header words followed by `descriptor.length` writable
 /// words. The caller initializes and roots every field before probing. The
-/// payload may be hashed and compared, and must never be retained or released.
+/// payload may be read and must never be retained or released.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_tuple_probe(
     scratch: *mut Word,
@@ -387,6 +396,10 @@ pub(super) struct RecordBatch<'a> {
 impl<'a> RecordBatch<'a> {
     /// Wide records with fewer than two slots per block use individual allocations.
     pub(super) fn new(descriptor: &'a RecordDescriptor) -> Option<Self> {
+        // A traced layout needs a registered standalone allocation.
+        if cycles::tracked(descriptor) {
+            return None;
+        }
         let words = layout(descriptor.allocated_words()).size() / size_of::<Word>();
         (words <= BLOCK_WORDS / 2).then_some(Self {
             descriptor,
@@ -408,7 +421,7 @@ impl<'a> RecordBatch<'a> {
             .unwrap_or_else(|_| handle_alloc_error(Layout::new::<Block>()))
     }
 
-    unsafe fn try_allocate(&mut self) -> Result<*mut Word, allocator_api2::alloc::AllocError> {
+    unsafe fn try_allocate(&mut self) -> Result<*mut Word, std::alloc::AllocError> {
         if self.next + self.words > BLOCK_WORDS {
             self.block = Some(Shared::try_new(Block {
                 descriptor: self.descriptor,
@@ -443,7 +456,8 @@ impl<'a> RecordBatch<'a> {
 /// The descriptor and its `length` valid kind entries must remain immutable and
 /// live until all records using them are released; generated descriptors are
 /// static. Generated code must initialize fields before
-/// reading them, preserve each declared representation, and prevent heap cycles.
+/// reading them, preserve each declared representation, and either exclude
+/// heap cycles or identify their strong edges with static tracing metadata.
 pub(crate) unsafe fn imre_record_new(descriptor: *const RecordDescriptor) -> *mut Word {
     // SAFETY: the caller supplies a live descriptor and its immutable field kinds.
     let record = unsafe { allocate_record(descriptor) };
@@ -578,10 +592,22 @@ pub unsafe extern "C" fn imre_record_class_value(
 /// describes all public fields and any cached-property storage.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_record_shallow_copy(source: *const Word) -> *mut Word {
-    // SAFETY: the source descriptor outlives these allocations. The allocation
-    // helper reports MemoryError before we acquire any field references.
+    // SAFETY: the original immutable layout meets the same contract.
+    unsafe { shallow_copy_as(source, descriptor(source)) }
+}
+
+/// Copying a metadata row can change its registration without changing
+/// the meaning of any payload word.
+///
+/// # Safety
+/// The source is live and rooted, with the same length and field kinds
+/// as the supplied descriptor, which must outlive the copy.
+pub(super) unsafe fn shallow_copy_as(source: *const Word, layout: &RecordDescriptor) -> *mut Word {
+    // SAFETY: the allocation helper reports MemoryError before we
+    // acquire any field references. Both layouts describe these bytes.
     unsafe {
-        let layout = descriptor(source);
+        debug_assert_eq!(layout.length, descriptor(source).length);
+        debug_assert_eq!(layout.kinds, descriptor(source).kinds);
         let copy = imre_record_try_new(layout);
         if copy.is_null() {
             return copy;
@@ -636,6 +662,11 @@ unsafe fn allocate_record_payload(descriptor: &RecordDescriptor, words: usize) -
         // allocation can reuse a freed small record without clearing its header.
         let payload = allocation.add(size_of::<Header>()).cast::<Word>();
         payload.write_bytes(0, words);
+        if cycles::tracked(descriptor) && !cycles::register(payload) {
+            // No owners have been installed. The caller handles allocation failure.
+            dealloc(allocation, allocation_layout);
+            return std::ptr::null_mut();
+        }
         payload
     }
 }
@@ -699,7 +730,7 @@ pub unsafe extern "C" fn imre_record_try_cached_result(payload: *const Word) -> 
 ///
 /// # Safety
 /// `payload` is null or transfers one live record owner on its execution thread.
-/// The compiler preserves field kinds, acyclic ownership, and descriptor lifetime.
+/// The compiler preserves field kinds, the ownership plan and descriptor lifetime.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_record_release(payload: *const Word) {
     if payload.is_null() {
@@ -804,6 +835,9 @@ unsafe fn release_record_owner(payload: *const Word, pending: &ReleaseQueue) {
             unsafe { wrappers::release_unowned_cycle(payload) };
         }
         return;
+    }
+    if cycles::tracked(header.descriptor()) {
+        cycles::unregister(payload);
     }
     header.drop_weak_anchor();
     // SAFETY: metadata remains immutable and live even while payloads are released.
@@ -1054,7 +1088,7 @@ mod tests {
         }
     }
 
-    unsafe fn replace(record: *mut Word, field: usize, word: Word, kind: u32) {
+    pub(super) unsafe fn replace(record: *mut Word, field: usize, word: Word, kind: u32) {
         let kind = WordKind::new(kind);
         // SAFETY: tests provide exact descriptors and rooted values. Match the
         // generated acquire/store/release sequence, including self-assignment.

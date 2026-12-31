@@ -1,0 +1,349 @@
+//! Resolve direct sibling imports after the ordinary import graph is complete.
+//! A function-local import is not a request to run another initializer at startup.
+//! A new provider must have no observable definition-time work. For an
+//! existing provider, initialization order must prove prior publication.
+
+use super::*;
+
+impl Loader<'_> {
+    pub(super) fn local_source_imports(&mut self) -> Result<(), String> {
+        if !self.allow_imports {
+            return Ok(());
+        }
+        // Modules added by this pass are never proof of an eager import.
+        let eager = self.modules.len();
+        let mut next = 0;
+        while next < self.modules.len() {
+            let id = next;
+            next += 1;
+            let source = &self.modules[id];
+            if source.bundled
+                || source.archive.is_some()
+                || source.initializer_only
+                || source.bindings.contains_key("__package__")
+                || source.bindings.contains_key("__spec__")
+            {
+                continue;
+            }
+            let parsed = source.parsed.clone();
+            for stmt in parsed.suite() {
+                match stmt {
+                    ast::Stmt::FunctionDef(f) => self.local_definitions(id, f, &f.body, eager)?,
+                    ast::Stmt::ClassDef(c) => {
+                        for f in c.body.iter().filter_map(ast::Stmt::as_function_def_stmt) {
+                            self.local_definitions(id, f, &f.body, eager)?;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn local_definitions(
+        &mut self,
+        id: ModuleId,
+        f: &ast::StmtFunctionDef,
+        suite: &[ast::Stmt],
+        eager: usize,
+    ) -> Result<(), String> {
+        let Some(last) = suite.last() else {
+            return Ok(());
+        };
+        for stmt in suite {
+            if let ast::Stmt::If(branch) = stmt {
+                self.local_definitions(id, f, &branch.body, eager)?;
+                for clause in &branch.elif_else_clauses {
+                    self.local_definitions(id, f, &clause.body, eager)?;
+                }
+                continue;
+            }
+            if let ast::Stmt::Try(block) = stmt {
+                // A local name from an exception handler only dominates
+                // subsequent uses in the same handler. Keep the protected
+                // suite opaque since import failure there can be caught.
+                for ast::ExceptHandler::ExceptHandler(handler) in &block.handlers {
+                    self.local_definitions(id, f, &handler.body, eager)?;
+                }
+                continue;
+            }
+            let ast::Stmt::ImportFrom(import) = stmt else {
+                continue;
+            };
+            let [alias] = import.names.as_slice() else {
+                continue;
+            };
+            if import.is_lazy
+                || import.level == 0
+                || import.module.is_none()
+                || alias.name.as_str() == "*"
+            {
+                continue;
+            }
+            let Ok(name) = self.import_name(id, import) else {
+                continue;
+            };
+            let symbol = alias.name.as_str();
+            let binding = if let Some(def) = self.eager_definition(&name, symbol, eager) {
+                LocalProvider::Published(def)
+            } else {
+                let Some(provider) = self.local_provider(&name, symbol)? else {
+                    continue;
+                };
+                let Some(Binding::Definition(def)) = self.modules[provider].export(symbol) else {
+                    continue;
+                };
+                if def.module != provider || self.may_have_getattr(provider) {
+                    continue;
+                }
+                LocalProvider::Definition(def)
+            };
+            let local = alias.asname.as_ref().unwrap_or(&alias.name);
+            self.modules[id]
+                .local_static_imports
+                .push(LocalStaticImport {
+                    name: local.to_string(),
+                    provider: binding,
+                    symbol: None,
+                    alias: alias.range(),
+                    body: TextRange::new(f.body[0].start(), f.end()),
+                    initialized: stmt.end(),
+                    dominated_end: last.end(),
+                });
+        }
+        Ok(())
+    }
+
+    /// A function or class defined by an already scheduled source module
+    /// can have a stable identity even when other statements in the module
+    /// have effects. Do not move or eliminate those statements. The
+    /// consumer must prove publication at every possible initializer call.
+    fn eager_definition(&self, name: &str, symbol: &str, eager: usize) -> Option<DefinitionId> {
+        let &id = self.by_name.get(name)?;
+        let source = &self.modules[id];
+        if id >= eager
+            || source.initializer_only
+            || source.is_package
+            || !source.is_python_source()
+            || self.may_have_getattr(id)
+        {
+            return None;
+        }
+        let Binding::Definition(def) = source.export(symbol)? else {
+            return None;
+        };
+        if def.module != id
+            || !self.initialized(def)
+            || source.overloads.contains(&def.statement)
+            || source.rebound_values.contains(&def.statement)
+        {
+            return None;
+        }
+        let direct = match source.parsed.suite().get(def.statement)? {
+            ast::Stmt::FunctionDef(f) => f.name.as_str() == symbol && plain_function(f, None),
+            ast::Stmt::ClassDef(c) => {
+                c.name.as_str() == symbol
+                    && c.decorator_list.is_empty()
+                    && c.type_params.is_none()
+                    && c.arguments.as_ref().is_none_or(|args| {
+                        args.keywords.is_empty() && args.args.iter().all(ast::Expr::is_name_expr)
+                    })
+            }
+            _ => false,
+        };
+        direct.then_some(def)
+    }
+
+    /// Select the first physical provider under the owning package. Read its
+    /// bytes once, so the declaration proof and the checked file cannot differ.
+    /// Keep the binding local. Publishing a package child unconditionally would
+    /// make it visible even before the first call.
+    fn local_provider(&mut self, name: &str, symbol: &str) -> Result<Option<ModuleId>, String> {
+        let Some((package, child)) = name.rsplit_once('.') else {
+            return Ok(None);
+        };
+        if let Some(&id) = self.by_name.get(name) {
+            let module = &self.modules[id];
+            return Ok((!module.initializer_only
+                && !module.bundled
+                && module.archive.is_none()
+                && !module.is_package
+                && self.definitions_only(package, module.parsed.suite(), symbol))
+            .then_some(id));
+        }
+        let Some(&parent) = self.by_name.get(package) else {
+            return Ok(None);
+        };
+        if !self.modules[parent].is_package
+            || self.modules[parent].bindings.contains_key(child)
+            || self.session.initial_module_member(parent, child)
+                == Some(crate::analysis::ModuleMember::Data)
+        {
+            return Ok(None);
+        }
+        let relative = name.replace('.', "/");
+        for root in self.search_order(self.search_roots.len()) {
+            if !self.modules[parent].search_roots.contains(root) {
+                continue;
+            }
+            let base = Self::root_at(&self.root, &self.search_roots, root).join(&relative);
+            let Some((path, identity, is_package, index, archive)) =
+                self.module_file(name, root, &base, true)?
+            else {
+                continue;
+            };
+            if is_package || archive.is_some() || self.by_path.contains_key(&identity) {
+                return Ok(None);
+            }
+            let bytes = self
+                .fs
+                .read_source(&identity)
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+            let Ok(ModuleText::Disk(source, hash)) = ModuleText::disk(&path, bytes) else {
+                return Ok(None);
+            };
+            let Ok(text) = crate::normalize_source(&source.text, crate::SourceKind::DiskFile)
+            else {
+                return Ok(None);
+            };
+            let Ok(parsed) = imre_ast::indentation::prepare(&text).parse_module() else {
+                return Ok(None);
+            };
+            if !self.definitions_only(package, parsed.suite(), symbol) {
+                return Ok(None);
+            }
+            let input = ModuleText::Disk(source, hash);
+            let id = self.add_source(path, identity, name.to_owned(), false, input)?;
+            self.modules[id].search_roots = SearchRoots::Single(index);
+            self.scan(id)?;
+            return Ok(Some(id));
+        }
+        Ok(None)
+    }
+
+    /// Check dependencies before adding a provider to the graph. In particular
+    /// an ordinary from-import can run a module __getattr__ or snapshot a
+    /// mutable global. Neither may be moved across the call boundary.
+    fn definitions_only(&self, package: &str, suite: &[ast::Stmt], symbol: &str) -> bool {
+        let mut context = None;
+        let mut wrappers = None;
+        let mut found = false;
+        for stmt in suite {
+            match stmt {
+                ast::Stmt::Expr(e) if e.value.is_string_literal_expr() => {}
+                ast::Stmt::Import(import) if !import.is_lazy => {
+                    for alias in &import.names {
+                        match alias.name.as_str() {
+                            "collections.abc" | "typing" | "re" | "contextlib" => {}
+                            "textwrap" => {
+                                wrappers =
+                                    Some(alias.asname.as_ref().unwrap_or(&alias.name).as_str())
+                            }
+                            _ => return false,
+                        }
+                    }
+                }
+                ast::Stmt::ImportFrom(import) if !import.is_lazy => {
+                    let Some(module) = import.module.as_deref() else {
+                        return false;
+                    };
+                    if import.level > 0 {
+                        let Some(name) = resolve_import(package, import.level, module) else {
+                            return false;
+                        };
+                        let Some(&target) = self.by_name.get(&name) else {
+                            return false;
+                        };
+                        let source = &self.modules[target];
+                        if source.initializer_only
+                            || self.may_have_getattr(target)
+                            || !import.names.iter().all(|alias| {
+                                match source.export(alias.name.as_str()) {
+                                    Some(Binding::Definition(_)) => true,
+                                    Some(Binding::Value(def)) => !self.modules[def.module]
+                                        .rebound_values
+                                        .contains(&def.statement),
+                                    _ => false,
+                                }
+                            })
+                        {
+                            return false;
+                        }
+                    } else {
+                        for alias in &import.names {
+                            match (module, alias.name.as_str()) {
+                                ("__future__", "annotations") => {}
+                                ("contextlib", "contextmanager") => {
+                                    context =
+                                        Some(alias.asname.as_ref().unwrap_or(&alias.name).as_str())
+                                }
+                                _ => return false,
+                            }
+                        }
+                    }
+                }
+                ast::Stmt::FunctionDef(f)
+                    if plain_function(f, None) && f.name.as_str() != "__getattr__" =>
+                {
+                    found |= f.name.as_str() == symbol;
+                }
+                ast::Stmt::ClassDef(c)
+                    if c.decorator_list.is_empty() && c.type_params.is_none() =>
+                {
+                    if let Some(args) = &c.arguments
+                        && (!args.keywords.is_empty()
+                            || !matches!(args.args.as_ref(), [] | [ast::Expr::Attribute(_)]))
+                    {
+                        return false;
+                    }
+                    if let Some(args) = &c.arguments
+                        && let [ast::Expr::Attribute(base)] = args.args.as_ref()
+                        && (base.attr.as_str() != "TextWrapper"
+                            || wrappers.is_none()
+                            || base.value.as_name_expr().map(|name| name.id.as_str()) != wrappers)
+                    {
+                        return false;
+                    }
+                    if !c.body.iter().all(|item| match item {
+                        ast::Stmt::Pass(_) => true,
+                        ast::Stmt::Expr(e) => e.value.is_string_literal_expr(),
+                        // A simple annotation has no eager evaluation on
+                        // Python 3.14 and does not assign a class value.
+                        ast::Stmt::AnnAssign(field) => {
+                            field.value.is_none()
+                                && field
+                                    .target
+                                    .as_name_expr()
+                                    .is_some_and(|n| !n.id.starts_with("__"))
+                        }
+                        ast::Stmt::FunctionDef(f) => plain_function(f, context),
+                        _ => false,
+                    }) {
+                        return false;
+                    }
+                    found |= c.name.as_str() == symbol;
+                }
+                _ => return false,
+            }
+        }
+        found
+    }
+}
+
+fn plain_function(f: &ast::StmtFunctionDef, context: Option<&str>) -> bool {
+    f.type_params.is_none()
+        && inert_defaults(&f.parameters)
+        && match f.decorator_list.as_slice() {
+            [] => true,
+            [decorator] => {
+                context.is_some()
+                    && decorator
+                        .expression
+                        .as_name_expr()
+                        .map(|name| name.id.as_str())
+                        == context
+            }
+            _ => false,
+        }
+}

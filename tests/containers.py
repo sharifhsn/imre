@@ -23,6 +23,22 @@ class Item:
 # Projection-only tuple locals may be scalarized. These cases protect snapshot
 # ownership, evaluation order, control-flow rebinding, and object views.
 ACCEPTED = {
+    "optional_link_chain": dedent("""
+        class Node:
+            edge: "Node | None"
+            def __init__(self, edge: "Node | None") -> None:
+                self.edge = edge
+
+        def read(n: Node) -> int:
+            other = n.edge
+            if other is not None:
+                return 1
+            return 0
+
+        end = Node(None)
+        node = Node(end)
+        print(read(end), read(node), node.edge is end)
+    """),
     "dict_copy_constructor": 'original = {"one": 1}\nvalues: dict[str, int] = dict(original)\n',
     "set_literal_expansion": "values = {1}\nexpanded = {*values}\nexpanded.add(2)\nprint(len(values))\nprint(1 in expanded)\nprint(2 in expanded)\n",
     "dict_literal_expansion": 'values = {"one": 1}\ncopy = {**values}\ncopy["one"] = 2\nprint(values["one"])\nprint(copy["one"])\n',
@@ -314,7 +330,26 @@ main()
 
 # Every rejected program must reach the checker. Cycle cases additionally require
 # the ownership-graph diagnostic, rather than an unsupported-annotation rejection.
+FLOAT_ARRAY = 'from array import array\na = array("f", [1.0, 2.0])\n'
 REJECTED = {
+    # Compiler types must preserve the proof that every exported numeric view
+    # is writable, contiguous and aligned for its declared native format.
+    "readonly_view": 'v = memoryview(b"12345678").cast("d")\n',
+    "strided_view": FLOAT_ARRAY + 'v = memoryview(a)[::2]\n',
+    "readonly_alias": FLOAT_ARRAY + 'v = memoryview(a).toreadonly()\n',
+    "reinterpreted_floats": FLOAT_ARRAY + 'v = memoryview(a).cast("B").cast("d")\n',
+    "erased_float_width": FLOAT_ARRAY + '''
+def widen(v: memoryview) -> memoryview[float]:
+    return v.cast("d")
+b = widen(memoryview(a).cast("B"))
+''',
+    "foreign_byte_order": FLOAT_ARRAY + 'v = memoryview(a).cast("B").cast(">f")\n',
+    "array_resize": FLOAT_ARRAY + 'a.append(3.0)\n',
+    "array_dynamic_typecode": 'import sys\n' + FLOAT_ARRAY + 'b = array(sys.argv[1], [0.0])\n',
+    "array_comparison": FLOAT_ARRAY + 'print(a == a)\n',
+    "array_nested_repr": FLOAT_ARRAY + 'print([a])\n',
+    "array_hash": FLOAT_ARRAY + 'print(hash(a))\n',
+    "view_bool": FLOAT_ARRAY + 'print(bool(memoryview(a)))\n',
     "set_intersection_mixed": 'print(len({1}.intersection(["1"])))\n',
     "set_intersection_many": "print(len({1}.intersection([1], [2])))\n",
     "heap_mismatched_item": 'import heapq\nheapq.heappush([1], "a")\n',
@@ -344,7 +379,6 @@ f(["foo"])
         "print(less(a, b), a.__ge__(b))\n"
     ),
     "set_empty_without_context": "values = set()\nprint(type(values) is set, len(values))\n",
-    "set_iterable_constructor": "values: set[int] = set([1, 2])\nprint(type(values) is set, sorted(values))\n",
     "dict_keys_view_escape": 'values = {"one": 1}\nview = values.keys()\nvalues["one"] = 2\nprint(view.mapping["one"])\n',
     "dict_items_escapes": 'values = {"one": 1}\nproxy = values.items().mapping\nvalues["one"] = 2\nprint(proxy["one"])\n',
     "dict_values_view_escape": 'values = {"one": 1}\nview = values.values()\nvalues["one"] = 2\nprint(view.mapping["one"])\n',
@@ -473,7 +507,6 @@ take({1})
     "set_subset_comparison": "left = {1}\nright = {1, 2}\nprint(left < right)\n",
     "set_index": "values = {1}\nprint(values[0])\n",
     "set_index_write": "values = {1}\nvalues[0] = 2\n",
-    "set_first_class_iterator": "values = {1}\niterator = iter(values)\n",
     "set_first_class_enumerate": "values = {1}\niterator = enumerate(values)\n",
     "set_optional_receiver": "def add(values: set[int] | None) -> None:\n    values.add(1)\n",
     "set_optional_membership": "def has(values: set[int] | None) -> bool:\n    return 1 in values\n",
@@ -530,10 +563,8 @@ take({1})
     "dict_get_without_narrowing": 'values = {"one": 1}\nrequired: int = values.get("one")\n',
     "dict_get_repeated_call_narrowing": 'values = {"one": 1}\nif values.get("one") is not None:\n    required: int = values.get("one")\n',
     "dict_optional_element_without_narrowing": 'values: dict[str, int | None] = {"one": 1}\nrequired: int = values["one"]\n',
-    "dict_optional_receiver": "def show(values: dict[int, int] | None) -> None:\n    print(values[1])\n",
     "dict_string_augmented_assignment": 'values = {1: "one"}\nvalues[1] += "two"\n',
     "dict_items_arguments": 'values = {"one": 1}\nfor key, value in values.items(1):\n    pass\n',
-    "dict_first_class_iterator": 'values = {"one": 1}\niterator = iter(values)\n',
     "dict_wrong_items_target": 'values = {"one": 1}\nfor key, value, extra in values.items():\n    pass\n',
     "dict_invariant_values": """
         def use(values: dict[str, int | None]) -> None:
@@ -651,17 +682,6 @@ alias[0] = "wrong"
     "tuple_positive_bounds": 'pair: tuple[str, int] = ("x", 1)\nprint(pair[2])\n',
     "tuple_negative_bounds": 'pair: tuple[str, int] = ("x", 1)\nprint(pair[-3])\n',
     "wrong_tuple_return": 'def pair() -> tuple[str, int]:\n    return (1, "x")\n',
-    "optional_field_without_narrowing": ITEM
-    + """
-def show(item: Item | None) -> None:
-    print(item.name)
-show(None)
-""",
-    "optional_element_without_narrowing": ITEM
-    + """
-items: list[Item | None] = [None]
-print(items[0].name)
-""",
     "optional_wrong_argument": "def show(value: str | None) -> None:\n    pass\nshow(1)\n",
     "optional_rebind_invalidates_narrowing": ITEM
     + """
@@ -707,13 +727,6 @@ show(Item("x"))
                     required: int = value
                     value = None
                     index += 1
-        use(1)
-    """,
-    "optional_while_condition_backedge": """
-        def use(value: int | None) -> None:
-            if value is not None:
-                while value > 0:
-                    value = None
         use(1)
     """,
     "optional_nested_branch_backedge": """
@@ -769,11 +782,13 @@ show(Item("x"))
             def __init__(self, edge: tuple["Node", int]) -> None:
                 self.edge = edge
     """,
-    "optional_class_cycle": """
+    "optional_link_reassigned": """
         class Node:
             edge: "Node | None"
             def __init__(self, edge: "Node | None") -> None:
                 self.edge = edge
+        end = Node(None)
+        end.edge = end
     """,
     "nested_container_class_cycle": """
         class Node:
@@ -784,6 +799,33 @@ show(Item("x"))
 }
 
 ERRORS = {
+    "optional_while_condition_backedge": (
+        dedent("""
+            def use(value: int | None) -> None:
+                if value is not None:
+                    while value > 0:
+                        value = None
+            use(1)
+        """),
+        "TypeError",
+    ),
+    "optional_element_without_narrowing": (
+        ITEM
+        + """
+items: list[Item | None] = [None]
+print(items[0].name)
+""",
+        "AttributeError",
+    ),
+    "optional_field_without_narrowing": (
+        ITEM
+        + """
+def show(item: Item | None) -> None:
+    print(item.name)
+show(None)
+""",
+        "AttributeError",
+    ),
     "set_iteration_insert_size_change": (
         "values = {1}\nfor value in values:\n    print(value)\n    values.add(2)\n",
         "RuntimeError",
@@ -1131,6 +1173,8 @@ def main() -> None:
             assert checked.returncode == 1 and checked.stderr, (name, checked)
             if name.endswith("class_cycle"):
                 assert "cyclic heap types" in checked.stderr, (name, checked.stderr)
+            if name == "optional_link_reassigned":
+                assert "a recursive parent link is writable only in its first constructor assignment" in checked.stderr, checked.stderr
             if name == "counter_schema":
                 assert "JSON schemas require ordinary dictionaries" in checked.stderr, checked.stderr
             passed += 1

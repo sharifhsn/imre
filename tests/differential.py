@@ -59,6 +59,7 @@ SPECIALIZATIONS = (
     "primitives/tagged_equality.py",
     "primitives/heap_moves.py",
     "primitives/fixed_list_calls.py",
+    "primitives/nested_updates.py",
     "primitives/list_copy.py",
     "primitives/captured_links.py",
     "primitives/loop_powers.py",
@@ -70,22 +71,32 @@ SPECIALIZATIONS = (
     "expressions/slice_boundaries.py",
     "text/indexed_ordinals.py",
     "text/indexed_comparisons.py",
+    "text/field_joins.py",
+    "text/joined_rows.py",
+    "unpacking/list_slices.py",
+    "iterator_pipelines/mapped_fields.py",
+    "iterator_pipelines/split_bytes.py",
     "iterator_pipelines/split_matches.py",
     "iterator_pipelines/ownership.py",
     "iterator_pipelines/resume_producers.py",
+    "iterator_pipelines/saved_multiple_yields.py",
     "iterator_pipelines/file_yields.py",
     "containers/literal_integer_rows.py",
     "containers/list_parts.py",
     "containers/row_keys.py",
     "callables/projected_calls.py",
     "classes/earlier_links.py",
+    "classes/node_visitor.py",
+    "classes/manual_post_init.py",
     "containers/sorted_pair_list.py",
     "containers/filtered_rows.py",
     "processes/explicit_capture.py",
     "containers/dictionaries.py",
     "containers/numbered_keys.py",
+    "containers/guarded_lookups.py",
     "containers/packed_pair_table.py",
     "containers/index_proofs.py",
+    "containers/numeric_buffers.py",
     "dataclasses/copy_readers.py",
 )
 
@@ -97,7 +108,11 @@ def run(command: list[str], stdin: str = "", cwd: Path | None = None) -> subproc
         input=stdin.encode(),
         capture_output=True,
         timeout=60,
-        env={**os.environ, "ASAN_OPTIONS": "detect_leaks=1:halt_on_error=1"},
+        env={
+            **os.environ,
+            "ASAN_OPTIONS": "detect_leaks=1:halt_on_error=1",
+            "PYTHONINTMAXSTRDIGITS": "4300",
+        },
     )
 
 
@@ -123,10 +138,10 @@ def integer_input() -> str:
 
 
 REJECTED = {
-    "rebound_global": 'def f() -> int:\n    return x\n\n\nx = 1\nprint(f())\nx = 2\nprint(f())\n',
     "wrong_return": 'def f() -> int:\n    return "wrong"\nf()\n',
     "wrong_argument": 'def f(x: int) -> None:\n    pass\nf("wrong")\n',
     "wrong_list_write": 'def f(x: list[int]) -> None:\n    x[0] = "wrong"\nf([0])\n',
+    "str_is_the_field": 'print("|".join(str(str) for str in [1, 2]))\n',
     "wrong_alias_write": 'def f(x: list[int]) -> None:\n    y = x\n    y.append("wrong")\nf([0])\n',
     "bool_is_not_exact_int": 'def f(x: list[int]) -> None:\n    x.append(True)\nf([0])\n',
     "ignored_error": 'def f() -> int:\n    return "wrong"  # type: ignore\nf()\n',
@@ -134,7 +149,8 @@ REJECTED = {
     "uninitialized": 'def f(flag: bool) -> int:\n    if flag:\n        x = 1\n    return x\nf(False)\n',
     "empty_loop": 'def f() -> int:\n    for x in range(0):\n        pass\n    return x\nf()\n',
     "rebind_type": 'def f() -> None:\n    x: int = 1\n    x = "wrong"\nf()\n',
-    "rebind_builtin": 'def f() -> None:\n    len = 1\nf()\n',
+    "unbound_len": 'def f() -> int:\n    return len("abc")  # ty: ignore[unresolved-reference]\n    len = 1\nprint(f())\n',
+    "unbound_capture": 'def outer():\n    def read(): return ord("B")\n    read()\n    ord = len\nouter()\n',
     "dead_dynamic_code": 'def f() -> None:\n    if False:\n        eval("1 + 2")\nf()\n',
     "unknown_module": 'import missing_imre_test_module\nprint(1)\n',
     "undefined_global": 'def f() -> int:\n    return x\nf()\n',
@@ -174,6 +190,43 @@ SOURCE_BOUNDARIES = {
 
 # Compare every frame when the compiled operation retains its source location.
 TRACEBACK_ERRORS = {
+    "short_window": ("row = [0, 1]\na, b = row[1:3]\n", "ValueError"),
+    "absent_numeric_column": (
+        "fields = '3|'.rstrip('|').split('|')\n"
+        "print([int(x) for x in fields[1].rstrip(',').split(',')])\n",
+        "IndexError",
+    ),
+    "invalid_numeric_column": (
+        "fields = '|3|,4,'.lstrip('|').split('|')\n"
+        "print([int(x) for x in fields[1].rstrip(',').split(',')])\n",
+        "ValueError",
+    ),
+    "column_conversion": (
+        "a, b = 'bad|1'.split('|')\na = int(a)\n",
+        "ValueError",
+    ),
+    "mapped_extra_field": (
+        "a, b = map(int, '1 2 bad 4'.split())\n",
+        "ValueError",
+    ),
+    "joined_conversion": (
+        "row = ['1', 'bad']\nprint(','.join(str(int(s)) for s in row))\n",
+        "ValueError",
+    ),
+    "joined_unpack": (
+        "rows = [['x', 'y'], ['z']]\nprint(','.join(a for a, b in rows))\n",
+        "ValueError",
+    ),
+    "eager_join_digit_limit": (
+        "print(','.join([f'{n}' for n in [10**4300]]))\n",
+        "ValueError",
+    ),
+    "nested_join_digit_limit": (
+        "def write(values: list[int]):\n"
+        "    print('\\t'.join(['chr1', ','.join(str(n) for n in values) + ',']))\n"
+        "write([0, 10**4300])\n",
+        "ValueError",
+    ),
     "recursive": ('def f(x: int) -> int:\n    return f(x)\nf(1)\n', "RecursionError"),
     "bounds": ("x = [1]\nprint(x[1])\n", "IndexError"),
     "copy_bounds": (
@@ -202,6 +255,19 @@ TRACEBACK_ERRORS = {
         "ValueError",
     ),
 }
+
+# Adding three bases crosses the decimal digit limit. Only the generator
+# should report a str(x) frame in addition to the enclosing join.
+for layout, fields in (("list", "coords"), ("display", '["chr1", coords[0], coords[1], "."]')):
+    for form, items in (("gen", f"str(x) for x in {fields}"), ("map", f"map(str, {fields})")):
+        source = (
+            "def row(coords: list[int]):\n"
+            f"    return '\\t'.join({items})\n"
+            "start = int('9' * 4300)\n"
+            "print(row([1, start]))\n"
+            "print(row([start, start + 3]))\n"
+        )
+        TRACEBACK_ERRORS[f"{layout}_{form}_digit_limit"] = source, "ValueError"
 
 ERRORS = {
     **TRACEBACK_ERRORS,
@@ -264,6 +330,8 @@ def main() -> None:
             passed += 1
             for mode, flags in comparisons.items():
                 binary = temporary / f"{name}-{mode}"
+                if name == "dead_dynamic_code":
+                    flags = [*flags, "--all-definitions"]
                 refused = build(path, binary, flags)
                 assert refused.returncode == 1 and not binary.exists(), (name, mode, refused)
                 assert refused.stderr == checked.stderr and not refused.stdout, (name, mode, refused, checked)
@@ -272,6 +340,14 @@ def main() -> None:
             (path.stem, path.read_text(), integer_input() if path.stem == "integer_matrix" else "", None, modes)
             for path in sorted((ROOT / "programs").glob("*.py"))
         ]
+        cases.append(("pruned_dynamic_code", REJECTED["dead_dynamic_code"], "", None, modes))
+        # A literal wider than the stack formatter can handle.
+        fields = repr(["chr1", *range(64)])
+        source = (
+            f"print('|'.join(str(x) for x in {fields}))\n"
+            f"print('|'.join(map(str, {fields})))\n"
+        )
+        cases.append(("wide_row", source, "", None, modes))
         # A private stdin line may borrow the incremental decoder's buffer.
         # Split a UTF-8 character at the chunk boundary and omit the last LF.
         cases.append((

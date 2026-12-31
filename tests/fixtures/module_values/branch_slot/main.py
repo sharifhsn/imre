@@ -6,14 +6,13 @@ def choose(label):
     return label
 
 
+def prefix():
+    return PREFIX
+
+
 if len(sys.argv) == 1:
     PREFIX = choose("plain")
 else:
     PREFIX = choose("custom")
-
-
-def prefix():
-    return PREFIX
-
 
 print(prefix())

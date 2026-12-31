@@ -133,6 +133,8 @@ fn rewrite(body: &mut [Statement], locals: &mut Vec<Type>, selected: &[bool]) {
                     Builtin::SplitTextSource {
                         fields: width,
                         byte: Some(byte),
+                        // Rejoining reads gaps up to the end of the source.
+                        strip: None,
                         count_all: false,
                     },
                     vec![source.clone()],
@@ -239,7 +241,7 @@ fn forward_formats(region: &mut [Statement]) {
         let Statement::Assign(id, value) = stmt else {
             break;
         };
-        let ExprKind::Builtin(Builtin::Str, args) = &value.kind else {
+        let ExprKind::Builtin(Builtin::Str(_), args) = &value.kind else {
             break;
         };
         if !matches!(part.kind, ExprKind::Local(i) if i == *id) || args[0].ty != Type::Int {

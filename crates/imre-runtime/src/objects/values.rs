@@ -37,6 +37,55 @@ pub(super) fn nan_priority() -> Error {
     Error::new(super::Kind::ValueError, "NaN in a native tuple priority")
 }
 
+/// The only tagged field admitted in an ordered priority is int | float.
+/// Borrow the original Python number without rounding large integers.
+#[derive(Copy, Clone)]
+enum Priority {
+    Integer(usize),
+    Float(f64),
+}
+
+impl Priority {
+    /// The enclosing key owns this live, nonnullable numeric union.
+    unsafe fn read(word: usize) -> Self {
+        let (raw, kind) = super::unions::member(word);
+        if kind.raw() == 2 {
+            return Self::Integer(raw);
+        }
+        assert_eq!(kind.raw(), 5);
+        // SAFETY: a tagged float owns an immutable ObjectValue containing
+        // its f64 bits. The tuple stays rooted until the sort completes.
+        let bits = unsafe {
+            object(raw as *const Object)
+                .0
+                .with(|storage| match storage {
+                    Storage::ObjectValue(value) if value.kind.raw() == 7 => value.word,
+                    _ => unreachable!("expected a boxed float priority"),
+                })
+        };
+        Self::Float(f64::from_bits(bits as u64))
+    }
+
+    /// Both operands are borrowed from rooted keys checked for NaN.
+    unsafe fn compare(self, other: Self) -> Option<Ordering> {
+        // SAFETY: integer arms carry the live aligned Int allocation.
+        unsafe {
+            match (self, other) {
+                (Self::Integer(a), Self::Integer(b)) => Some(crate::imre_int_compare(a, b).cmp(&0)),
+                (Self::Integer(a), Self::Float(b)) => {
+                    Some(crate::floats::imre_int_float_compare(a, b).cmp(&0))
+                }
+                (Self::Float(a), Self::Integer(b)) => Some(
+                    crate::floats::imre_int_float_compare(b, a)
+                        .cmp(&0)
+                        .reverse(),
+                ),
+                (Self::Float(a), Self::Float(b)) => a.partial_cmp(&b),
+            }
+        }
+    }
+}
+
 /// Check the layout once for a whole exact list. The checker admits float
 /// fields only in flat priorities, so nested ordered tuples need no traversal.
 ///
@@ -48,16 +97,25 @@ pub(super) unsafe fn check_priorities(words: &[Word]) -> Result<(), Error> {
     };
     // SAFETY: the first rooted tuple describes every field of every key.
     let layout = unsafe { descriptor(first as *const Word) };
-    for index in 0..layout.len() {
-        // SAFETY: kind 7 denotes a native f64 slot at this field index.
-        unsafe {
-            if *layout.kinds.add(index) == 7
-                && words
+    for index in 0..layout.length {
+        // SAFETY: kind 7 denotes a native f64 and kind 9 a tagged
+        // numeric priority. Every initialized word shares this layout.
+        let nan = unsafe {
+            match *layout.kinds.add(index) {
+                7 => words
                     .iter()
-                    .any(|&word| (*(word as *const f64).add(index)).is_nan())
-            {
-                return Err(nan_priority());
+                    .any(|&word| (*(word as *const f64).add(index)).is_nan()),
+                9 => words.iter().any(|&word| {
+                    matches!(
+                        Priority::read(*(word as *const usize).add(index)),
+                        Priority::Float(value) if value.is_nan()
+                    )
+                }),
+                _ => false,
             }
+        };
+        if nan {
+            return Err(nan_priority());
         }
     }
     Ok(())
@@ -101,6 +159,7 @@ pub(super) unsafe fn tuple_order(left: *const Word, right: *const Word) -> Optio
                         continue 'tuples;
                     }
                     7 => f64::from_bits(left as u64).partial_cmp(&f64::from_bits(right as u64))?,
+                    9 => Priority::read(left).compare(Priority::read(right))?,
                     8 => (&*(left as *const Bytes)).cmp(&*(right as *const Bytes)),
                     _ => unreachable!("the checker proves ordered immutable tuple fields"),
                 }
@@ -228,8 +287,9 @@ unsafe fn integer_equal(left: Word, right: Word) -> bool {
 /// excludes float-containing containers whose boxed identity would be observable.
 ///
 /// # Safety
-/// Each word is rooted and uses `kind`. All descendant ownership graphs are
-/// acyclic and remain immutable throughout this nonreentrant traversal.
+/// Each word is rooted and uses `kind`. The graph of compared fields must
+/// be acyclic and immutable during traversal. Identity-only records can
+/// hold traced cycles because their fields are never visited here.
 pub(super) unsafe fn equal(left: Word, right: Word, kind: WordKind) -> bool {
     // SAFETY: both words remain rooted under the shared descriptor.
     unsafe { try_equal(left, right, kind) }.unwrap_or_else(|error| error.returning(false))
@@ -509,6 +569,23 @@ pub unsafe extern "C" fn imre_value_repr(word: Word, kind: u32) -> *const Str {
     unsafe { super::boxed_values::checked_text(WordKind::new(kind), word, true) }
 }
 
+/// Return an owned str() result for the active member of a scalar union.
+///
+/// # Safety
+/// The caller roots the union word and supplies its exact storage kind.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_scalar_str(word: usize, kind: u32) -> *const Str {
+    // SAFETY: the member remains rooted by the union throughout formatting.
+    unsafe {
+        let (kind, word) = super::boxed_values::concrete(WordKind::new(kind), word);
+        if kind.raw() == 2 {
+            crate::imre_int_str(word)
+        } else {
+            super::boxed_values::checked_text(kind, word, false)
+        }
+    }
+}
+
 /// # Safety
 /// The caller roots the value. The walker roots pending cursors before calling Python.
 pub(super) unsafe fn try_write_repr(
@@ -659,8 +736,8 @@ unsafe fn write_repr_with(
                         | Storage::TokenMissing => Ok(Some(ReprTask::Context(
                             super::contextvars::repr_view(owner, storage),
                         ))),
-                        Storage::File(file) if let Some((name, _)) = file.memory_class() => {
-                            write!(output, "<{name} object at {owner:p}>")?;
+                        Storage::File(file) => {
+                            file.write_repr(output, owner)?;
                             Ok(None)
                         }
                         Storage::Hash(state) => {
@@ -683,7 +760,7 @@ unsafe fn write_repr_with(
                             WordKind::new(5).acquire(owner as Word),
                             None,
                         ))),
-                        Storage::SourceModule { name, filename } => {
+                        Storage::SourceModule { name, filename, .. } => {
                             output.write_str("<module ")?;
                             super::exceptions::write_quoted_repr(name, output)?;
                             output.write_str(" from ")?;
@@ -1111,7 +1188,18 @@ unsafe fn write_scalar(
                 let (member, value) = super::annotations::member(word);
                 write_repr_with(output, value, member, false, false)?;
             }
-            11 => write!(output, "<class '{}'>", *(word as *const Str))?,
+            11 => {
+                let class = &*(word as *const Str);
+                if super::string_enums::is_enum_class(class) {
+                    write!(
+                        output,
+                        "<enum '{}'>",
+                        class.as_str().rsplit('.').next().unwrap()
+                    )?;
+                } else {
+                    write!(output, "<class '{class}'>")?;
+                }
+            }
             1 => {
                 let value = if raw & NULLABLE != 0 { word - 1 } else { word };
                 output.write_str(if value == 0 { "False" } else { "True" })?;
@@ -1277,6 +1365,38 @@ mod tests {
         assert!(writer.quoted_buffer(usize::MAX).is_err());
         super::super::exceptions::write_quoted_repr("a\nb", &mut writer).unwrap();
         assert_eq!(text, "prefix 'a\\nb'");
+    }
+
+    #[test]
+    fn tagged_priorities_compare_exact_integers_and_reject_nan() {
+        use super::super::unions::{imre_union_from_float, integer};
+
+        let kinds = [9];
+        let layout = RecordDescriptor {
+            length: 1,
+            kinds: kinds.as_ptr(),
+            semantics: std::ptr::null(),
+        };
+        // SAFETY: each rooted record owns one tagged number, and the
+        // descriptor lives until all three records have been released.
+        unsafe {
+            let left = imre_record_new(&layout);
+            let right = imre_record_new(&layout);
+            let nan = imre_record_new(&layout);
+            left.write(integer(Int::from(9_007_199_254_740_993_i64)));
+            right.write(imre_union_from_float(
+                9_007_199_254_740_992.0_f64.to_bits() as usize,
+                false,
+            ));
+            nan.write(imre_union_from_float(f64::NAN.to_bits() as usize, false));
+            assert!(check_priorities(&[left as usize, right as usize]).is_ok());
+            assert!(check_priorities(&[left as usize, nan as usize]).is_err());
+            assert_eq!(tuple_order(left, right), Some(Ordering::Greater));
+            assert_eq!(tuple_order(right, left), Some(Ordering::Less));
+            imre_record_release(nan);
+            imre_record_release(right);
+            imre_record_release(left);
+        }
     }
 
     #[test]

@@ -5,6 +5,8 @@ use crate::Word;
 #[cfg(target_os = "linux")]
 mod copy_range;
 mod credentials;
+mod entries;
+pub(super) use entries::descriptor_status;
 
 use super::exceptions::{Error, Filename, Kind, Result, finish};
 use super::files::{errno_error, errno_with_filenames};
@@ -83,30 +85,85 @@ pub(super) fn metadata(
     }
 }
 
-/// Snapshot names and the kernel's directory-entry types without looking up an inode.
-pub(super) fn directory_entry_types(
-    root: &str,
-) -> io::Result<Vec<(std::ffi::OsString, rustix::fs::FileType)>> {
-    use crate::os_unix::ffi::OsStringExt;
+fn directory(
+    root: impl rustix::path::Arg,
+) -> rustix::io::Result<impl Iterator<Item = rustix::io::Result<rustix::fs::DirEntry>>> {
     use rustix::fs::{Dir, Mode, OFlags, open};
-
     let fd = open(
         root,
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
         Mode::empty(),
     )?;
-    let mut entries = Vec::new();
-    for item in Dir::new(fd)? {
-        let entry = item?;
-        let name = entry.file_name().to_bytes();
-        if !matches!(name, b"." | b"..") {
-            entries.push((
-                std::ffi::OsString::from_vec(name.to_vec()),
+    Ok(Dir::new(fd)?.filter(
+        |item| !matches!(item, Ok(entry) if matches!(entry.file_name().to_bytes(), b"." | b"..")),
+    ))
+}
+
+/// Snapshot names and the kernel's directory-entry types without looking up an inode.
+pub(super) fn directory_entry_types(
+    root: &str,
+) -> io::Result<Vec<(std::ffi::OsString, rustix::fs::FileType)>> {
+    directory_entry_types_bytes(root.as_bytes())
+}
+
+pub(super) fn directory_entry_types_bytes(
+    root: &[u8],
+) -> io::Result<Vec<(std::ffi::OsString, rustix::fs::FileType)>> {
+    use std::os::unix::ffi::OsStringExt;
+    directory(root)?
+        .map(|item| {
+            let entry = item?;
+            Ok((
+                std::ffi::OsString::from_vec(entry.file_name().to_bytes().to_vec()),
                 entry.file_type(),
-            ));
+            ))
+        })
+        .collect()
+}
+
+/// # Safety
+/// A non-null path is a rooted str (tag 0) or bytes (tag 1).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_os_listdir(path: *const (), tag: u32) -> *const super::Object {
+    let list = || -> Result<_> {
+        // An omitted or None path selects "." without attaching a filename to errors.
+        let argument = if path.is_null() {
+            None
+        } else {
+            // SAFETY: the caller supplies a rooted handle matching the tag.
+            Some(unsafe { syscall_path(path, tag, "listdir", "path") }?)
+        };
+        let root = argument.as_ref().map_or(c".", |(path, _)| path.as_c_str());
+        let failure = |err: rustix::io::Errno| {
+            errno_with_filenames(
+                err.into(),
+                argument.as_ref().map(|(_, name)| name.clone()),
+                None,
+            )
+        };
+        let mut names = super::Words::new(if tag == 1 { 8 } else { 3 });
+        for item in directory(root).map_err(failure)? {
+            let entry = item.map_err(failure)?;
+            let name = entry.file_name();
+            names
+                .values
+                .try_reserve(1)
+                .map_err(|_| Error::allocation())?;
+            names.values.push(if tag == 1 {
+                crate::BytesOwner::into_raw(super::bytes::owned_input(name.to_bytes())?) as usize
+            } else {
+                let text = name.to_str().map_err(|_| {
+                    Error::new(
+                        Kind::UnicodeDecodeError,
+                        "directory entry is not valid UTF-8",
+                    )
+                })?;
+                StrOwner::into_raw(StrOwner::new(Str::from(text))) as usize
+            });
         }
-    }
-    Ok(entries)
+        Ok(crate::ObjectOwner::into_raw(names.into_object()))
+    };
+    finish(list(), std::ptr::null())
 }
 
 macro_rules! descriptor_constants {
@@ -165,6 +222,44 @@ unsafe fn syscall_path(
         }
     };
     Ok((terminated(text.as_bytes())?, Filename::Str(text)))
+}
+
+/// Fill a fresh os.terminal_size record using the original stdout and a
+/// caller-supplied fallback. The two environment overrides are independent.
+///
+/// # Safety
+/// The caller roots the two integer words of fallback and owns both output slots.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_shutil_terminal_size(fallback: *const usize, result: *mut usize) {
+    fn configured(key: &[u8]) -> Option<Int> {
+        let raw = super::processes::with_environment_value(key, <[u8]>::to_vec)?;
+        let text = std::str::from_utf8(&raw).ok()?;
+        let value = crate::integer_text::try_parse_radix(text, 10).ok()??;
+        value.cmp(&Int::from(0)).is_gt().then_some(value)
+    }
+    let overrides = [configured(b"COLUMNS"), configured(b"LINES")];
+    let mut dimensions = [0u16; 2];
+    if overrides.iter().any(Option::is_none) {
+        let mut size = std::mem::MaybeUninit::<libc::winsize>::uninit();
+        // SAFETY: a successful ioctl writes the entire winsize record.
+        if unsafe { libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, size.as_mut_ptr()) } == 0 {
+            // SAFETY: the successful ioctl initialized both dimensions.
+            let size = unsafe { size.assume_init() };
+            dimensions = [size.ws_col, size.ws_row];
+        }
+    }
+    for (i, preferred) in overrides.into_iter().enumerate() {
+        let value = preferred.unwrap_or_else(|| {
+            if dimensions[i] != 0 {
+                return Int::from(i64::from(dimensions[i]));
+            }
+            // SAFETY: the fallback tuple owns both input words throughout this call.
+            let word = unsafe { Int::borrow(*fallback.add(i)) };
+            Int::clone(&word)
+        });
+        // SAFETY: both output slots were freshly allocated for this result.
+        unsafe { result.add(i).write(value.into_raw()) };
+    }
 }
 
 /// # Safety

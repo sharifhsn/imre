@@ -66,6 +66,13 @@ impl Emitter<'_, '_> {
                 };
                 self.checked_instruction(format!("call ptr @imre_posix_join_error(i32 {flag})"))
             }
+            PosixPathOperation::ExpandUser | PosixPathOperation::ExpandVars => {
+                let user = u32::from(operation == PosixPathOperation::ExpandUser);
+                self.checked_pointer(format!(
+                    "call ptr @imre_posix_expand(ptr {}, i32 {bytes}, i32 {user})",
+                    first.operand
+                ))
+            }
             PosixPathOperation::Basename | PosixPathOperation::Dirname => {
                 let head = u8::from(operation == PosixPathOperation::Dirname);
                 self.checked_pointer(format!(

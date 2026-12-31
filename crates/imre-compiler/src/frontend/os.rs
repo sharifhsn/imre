@@ -186,6 +186,9 @@ impl Checker<'_> {
                 })
             });
         }
+        if matches!(op, Access | Stat | Lstat | Chmod | Rename | Replace) {
+            return self.os_entry(call, op);
+        }
         if matches!(op, Open | Chdir | Unlink | Remove) {
             return self.os_path_at(call, op);
         }
@@ -235,6 +238,10 @@ impl Checker<'_> {
             }
         })?;
         let returns = match op {
+            PathExists | PathIsFile | PathIsDir | Access | Stat | Lstat | Chmod | Rename
+            | Replace => {
+                unreachable!("path entry binding returned above")
+            }
             Close | SetBlocking | SetInheritable | Chdir | Unlink | Remove => Type::None,
             TransferFd | Write | Open | Seek | Dup | Dup2 => Type::Int,
             CopyFileRange | CheckCopyCount | CheckCopyOffset => {
@@ -246,6 +253,159 @@ impl Checker<'_> {
             DeviceEncoding => self.types.optional(Type::Str),
             PtsName | TcGetPgrp | TcSetPgrp => unreachable!("terminal call handled above"),
         };
+        Ok(self.ordered_builtin(Builtin::process(ProcessOperation::Fd(op)), returns, args))
+    }
+
+    /// A known descriptor constant is a load from the target runtime. A
+    /// default is eager even if the attribute exists. Only platform flags
+    /// known to be absent may resolve to a default at compile time.
+    pub(super) fn os_flag_lookup(&mut self, call: &ast::ExprCall) -> Result<Option<Expr>, String> {
+        use crate::modules::IntrinsicModule;
+        let getattr = self.unshadowed_builtin(&call.func, "getattr");
+        let hasattr = self.unshadowed_builtin(&call.func, "hasattr");
+        let [module, ast::Expr::StringLiteral(key), rest @ ..] = call.arguments.args.as_ref()
+        else {
+            return Ok(None);
+        };
+        if !(getattr || hasattr)
+            || !call.arguments.keywords.is_empty()
+            || rest.len() > usize::from(getattr)
+            || rest.iter().any(ast::Expr::is_starred_expr)
+            || self.resolve(module) != Some(Binding::IntrinsicModule(IntrinsicModule::Os))
+        {
+            return Ok(None);
+        }
+        let key = key.value.to_str();
+        let constant = match IntrinsicModule::Os.symbol(key) {
+            Some(Binding::Intrinsic(Intrinsic::DescriptorConstant(name))) => Some(Expr {
+                ty: Type::Int,
+                kind: ExprKind::Builtin(
+                    Builtin::process(ProcessOperation::DescriptorConstant(name)),
+                    vec![],
+                ),
+            }),
+            Some(Binding::Intrinsic(Intrinsic::IntConstant(n))) if key.starts_with("O_") => {
+                Some(Expr::integer(n))
+            }
+            None if cfg!(unix)
+                && matches!(
+                    key,
+                    "O_BINARY"
+                        | "O_TEXT"
+                        | "O_TEMPORARY"
+                        | "O_NOINHERIT"
+                        | "O_SHORT_LIVED"
+                        | "O_RANDOM"
+                        | "O_SEQUENTIAL"
+                ) =>
+            {
+                None
+            }
+            _ => return Ok(None),
+        };
+        if hasattr {
+            return Ok(Some(Expr::boolean(constant.is_some())));
+        }
+        let Some(default) = rest.first() else {
+            return Ok(constant);
+        };
+        let default = self.expr(default)?;
+        let Some(value) = constant else {
+            return Ok(Some(default));
+        };
+        let mut scope = calls::ArgumentScope::default();
+        scope.hold(self, default);
+        Ok(Some(scope.finish(value)))
+    }
+
+    /// These predicates accept the same optional, tagged names exposed by
+    /// OSError.filename. The runtime distinguishes a missing entry from an
+    /// invalid argument and checks int descriptors without taking ownership.
+    pub(super) fn filename_test(
+        &self,
+        value: Expr,
+        node: &ast::Expr,
+        op: FdOperation,
+    ) -> Result<Expr, String> {
+        let value = self.filename_operand(value, node)?;
+        Ok(Expr {
+            ty: Type::Bool,
+            kind: ExprKind::Builtin(Builtin::process(ProcessOperation::Fd(op)), vec![value]),
+        })
+    }
+
+    fn filename_operand(&self, value: Expr, node: &ast::Expr) -> Result<Expr, String> {
+        let value = if matches!(value.ty, Type::PurePath(_)) {
+            self.fspath_value(value, node)?
+        } else {
+            value
+        };
+        let ty = self.types.optional(self.types.filename());
+        self.coerce(value, ty, node)
+    }
+
+    /// Bind path operations without converting a raw name to pathlib.Path.
+    /// Normalization would lose a trailing slash and change OS errors.
+    fn os_entry(&mut self, call: &ast::ExprCall, op: FdOperation) -> Result<Expr, String> {
+        use FdOperation::*;
+        let dir_fd = self.types.optional(Type::Int);
+        let kw = ParameterKind::KeywordOnly;
+        let directory = |name| kw.parameter(name, dir_fd, Some(Expr::absent(dir_fd)));
+        let path = |name| parameter(name, Type::Str, None);
+        let (params, returns, names) = match op {
+            Access => (
+                vec![
+                    path("path"),
+                    parameter("mode", Type::Int, None),
+                    directory("dir_fd"),
+                    kw.parameter("effective_ids", Type::Bool, Some(Expr::boolean(false))),
+                    kw.parameter("follow_symlinks", Type::Bool, Some(Expr::boolean(true))),
+                ],
+                Type::Bool,
+                1,
+            ),
+            Stat | Lstat => {
+                let mut params = vec![path("path")];
+                if op == Stat {
+                    params.push(kw.parameter(
+                        "follow_symlinks",
+                        Type::Bool,
+                        Some(Expr::boolean(true)),
+                    ));
+                }
+                (params, self.types.stat_result(), 1)
+            }
+            Chmod => (
+                vec![
+                    path("path"),
+                    parameter("mode", Type::Int, None),
+                    directory("dir_fd"),
+                ],
+                Type::None,
+                1,
+            ),
+            Rename | Replace => (
+                vec![
+                    path("src"),
+                    path("dst"),
+                    directory("src_dir_fd"),
+                    directory("dst_dir_fd"),
+                ],
+                Type::None,
+                2,
+            ),
+            _ => unreachable!(),
+        };
+        let args = self.arguments_with(call, &params, None, |checker, i, node| {
+            if op == Access && i == 0 {
+                let value = checker.expr(node)?;
+                checker.filename_operand(value, node)
+            } else if i < names {
+                checker.fspath_argument(node)
+            } else {
+                checker.expr_expected(node, params[i].ty)
+            }
+        })?;
         Ok(self.ordered_builtin(Builtin::process(ProcessOperation::Fd(op)), returns, args))
     }
 

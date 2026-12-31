@@ -1,5 +1,49 @@
 use super::Capture;
 
+/// Word assertions on the two outside neighbours of an escaped literal.
+/// Each side has three cases: no neighbour, a non-word character, or a
+/// word character. In particular, (?!\w) also succeeds at end of string,
+/// while (?=\W) needs an actual character.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(transparent)]
+pub struct LiteralEdges(pub u32);
+
+impl LiteralEdges {
+    const ABSENT: u32 = 1;
+    const NONWORD: u32 = 2;
+    const WORD: u32 = 4;
+    const ANY: u32 = Self::ABSENT | Self::NONWORD | Self::WORD;
+
+    pub fn parse(left: &str, right: &str) -> Option<Self> {
+        let before = match left {
+            "" => Self::ANY,
+            r"(?<=\w)" => Self::WORD,
+            r"(?<=\W)" => Self::NONWORD,
+            r"(?<!\w)" => Self::ABSENT | Self::NONWORD,
+            r"(?<!\W)" => Self::ABSENT | Self::WORD,
+            _ => return None,
+        };
+        let after = match right {
+            "" => Self::ANY,
+            r"(?=\w)" => Self::WORD,
+            r"(?=\W)" => Self::NONWORD,
+            r"(?!\w)" => Self::ABSENT | Self::NONWORD,
+            r"(?!\W)" => Self::ABSENT | Self::WORD,
+            _ => return None,
+        };
+        Some(Self(before | (after << 3)))
+    }
+
+    pub fn accepts(self, before: Option<bool>, after: Option<bool>) -> bool {
+        let bit = |word| match word {
+            None => Self::ABSENT,
+            Some(false) => Self::NONWORD,
+            Some(true) => Self::WORD,
+        };
+        self.0 & bit(before) != 0 && (self.0 >> 3) & bit(after) != 0
+    }
+}
+
 /// Encode a literal replacement as UTF-8 runs and capture indices. The high
 /// bit distinguishes a group from a byte count, so user text needs no sentinel.
 pub fn replacement(template: &str, groups: &[Capture]) -> Result<Vec<u8>, &'static str> {

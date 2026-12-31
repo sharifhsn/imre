@@ -1,0 +1,84 @@
+Functions sorted by metric: Exclusive Total CPU Time
+
+Excl. Total   Incl. Total    Name
+CPU           CPU
+ sec.      %   sec.      %
+0.381 100.00  0.381 100.00   <Total>
+0.019   4.97  0.021   5.50   <imre_runtime::objects::files::text_memory::TextMemory>::write
+0.019   4.97  0.026   6.81   <static>@0x9fae3 (<libc.so.6>)
+0.015   3.93  0.016   4.19   regex_automata::dfa::search::find_fwd::<&regex_automata::dfa::dense::DFA<alloc::vec::Vec<u32>>>
+0.014   3.66  0.041  10.73   <regex_automata::dfa::regex::Regex>::try_search
+0.013   3.40  0.014   3.66   <imre_runtime::shared::Shared<compact_str::CompactString>>::try_new
+0.013   3.40  0.084  21.99   imre_regex_replace
+0.013   3.40  0.013   3.40   mmap
+0.012   3.14  0.012   3.14   <static>@0x8f174 (<libc.so.6>)
+0.011   2.88  0.011   2.88   <static>@0x161e27 (<libc.so.6>)
+0.011   2.88  0.018   4.71   free
+0.010   2.62  0.051  13.35   <regex_automata::meta::strategy::Core as regex_automata::meta::strategy::Strategy>::search_slots
+0.010   2.62  0.010   2.62   munmap
+0.009   2.36  0.026   6.81   imre_context_new
+0.008   2.09  0.008   2.09   <core::iter::adapters::map::Map<core::iter::adapters::copied::Copied<core::slice::iter::Iter<u32>>, <char>::from_u32> as core::iter::traits::iterator::Iterator>::fold::<(), core::iter::adapters::flatten::flatten_one<core::option::Option<char>, (), core::iter::traits::iterator::Iterator::for_each::call<char, <alloc::string::String as core::iter::traits::collect::Extend<char>>::extend<core::iter::adapters::flatten::Flatten<core::iter::adapters::map::Map<core::iter::adapters::copied::Copied<core::slice::iter::Iter<u32>>, <char>::from_u32>>>::{closure#0}>::{closure#0}>::{closure#0}>
+0.008   2.09  0.017   4.45   <imre_runtime::objects::files::text_memory::TextMemory>::text
+0.008   2.09  0.008   2.09   imre_error_pending
+0.008   2.09  0.012   3.14   imre_seq_append
+0.008   2.09  0.015   3.93   imre_str_release
+0.008   2.09  0.011   2.88   regex_automata::dfa::search::find_rev::<regex_automata::dfa::dense::DFA<alloc::vec::Vec<u32>>>
+0.007   1.83  0.022   5.76   <imre_runtime::objects::regexes::Substitution>::replace
+0.007   1.83  0.007   1.83   <static>@0x9dc80 (<libc.so.6>)
+0.007   1.83  0.010   2.62   malloc
+0.005   1.31  0.339  89.01   fn_m0_6.local
+0.005   1.31  0.021   5.50   realloc
+0.004   1.05  0.004   1.05   <imre_runtime::objects::files::FileState>::string_io
+0.004   1.05  0.004   1.05   <imre_runtime::objects::files::device::Device>::read_uninit
+0.004   1.05  0.004   1.05   <imre_runtime::objects::text::StripChars>::strip
+0.004   1.05  0.015   3.93   <imre_runtime::objects::words::Words as core::ops::drop::Drop>::drop
+0.004   1.05  0.007   1.83   imre_runtime::objects::concat_parts
+0.004   1.05  0.005   1.31   imre_runtime::objects::stdlib::join_strings
+0.004   1.05  0.004   1.05   mprotect
+0.003   0.79  0.003   0.79   <core::str::pattern::StrSearcher as core::str::pattern::Searcher>::next_match
+0.003   0.79  0.003   0.79   <imre_runtime::shared::Weak<compact_str::CompactString> as core::ops::drop::Drop>::drop
+0.003   0.79  0.003   0.79   <regex_automata::dfa::dense::DFA<alloc::vec::Vec<u32>> as regex_automata::dfa::automaton::Automaton>::start_state_reverse
+0.003   0.79  0.011   2.88   callable_m0_4_async
+0.003   0.79  0.003   0.79   core::str::converts::from_utf8
+0.003   0.79  0.003   0.79   imre_record_retain
+0.003   0.79  0.004   1.05   imre_runtime::objects::records::release_fields::<false>
+0.003   0.79  0.005   1.31   imre_runtime::objects::records::release_fields::<true>
+0.003   0.79  0.007   1.83   imre_runtime::objects::records::release_scalar_record
+0.003   0.79  0.006   1.57   imre_str_concat
+0.002   0.52  0.002   0.52   <core::str::pattern::StrSearcher as core::str::pattern::Searcher>::next_match
+0.002   0.52  0.002   0.52   <core::str::pattern::StrSearcher>::new
+0.002   0.52  0.005   1.31   <imre_runtime::objects::mappings::Tables<usize>>::try_lookup
+0.002   0.52  0.002   0.52   <imre_runtime::objects::sequences::StringIterator>::next_string
+0.002   0.52  0.002   0.52   <imre_runtime::objects::text::SHORT_STRINGS::{K#1}::{closure#0} as core::ops::function::FnOnce<(core::option::Option<&mut core::option::Option<core::cell::RefCell<[core::option::Option<imre_runtime::shared::Shared<compact_str::CompactString>>; 257]>>>,)>>::call_once
+0.002   0.52  0.002   0.52   <imre_runtime::objects::words::WordKind>::retain
+0.002   0.52  0.015   3.93   <imre_runtime::shared::Shared<compact_str::CompactString>>::drop_slow
+0.002   0.52  0.011   2.88   <smallvec::SmallVec<[usize; 3]>>::try_grow
+0.002   0.52  0.002   0.52   <std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&usize>
+0.002   0.52  0.002   0.52   __rustc::__rdl_realloc
+0.002   0.52  0.002   0.52   __rustc::__rust_no_alloc_shim_is_unstable_v2
+0.002   0.52  0.002   0.52   core::str::count::char_count_general_case
+0.002   0.52  0.018   4.71   imre_record_release
+0.002   0.52  0.002   0.52   imre_recursion_leave
+0.002   0.52  0.003   0.79   imre_runtime::objects::mappings::dict_set
+0.002   0.52  0.016   4.19   imre_runtime::objects::records::release
+0.002   0.52  0.002   0.52   imre_runtime::objects::records::strings::release
+0.002   0.52  0.002   0.52   imre_seq_get_index
+0.002   0.52  0.003   0.79   imre_seq_slice
+0.002   0.52  0.004   1.05   imre_str_equal
+0.002   0.52  0.017   4.45   imre_str_split
+0.002   0.52  0.002   0.52   memchr::arch::x86_64::memchr::memchr_raw::find_avx2
+0.001   0.26  0.002   0.52   <&str as core::str::pattern::Pattern>::is_contained_in
+0.001   0.26  0.005   1.31   <alloc::raw_vec::RawVecInner>::finish_grow
+0.001   0.26  0.014   3.66   <alloc::string::String>::try_reserve
+0.001   0.26  0.001   0.26   <compact_str::repr::Repr as core::ops::drop::Drop>::drop::outlined_drop
+0.001   0.26  0.011   2.88   <imre_runtime::objects::contexts::Manager>::resume
+0.001   0.26  0.001   0.26   <imre_runtime::objects::exceptions::ACTIVE::{K#0}::{closure#0} as core::ops::function::FnOnce<(core::option::Option<&mut core::option::Option<core::cell::RefCell<core::option::Option<imre_runtime::shared::Shared<imre_runtime::objects::Object>>>>>,)>>::call_once
+0.001   0.26  0.001   0.26   <imre_runtime::objects::mappings::Mapping>::new
+0.001   0.26  0.001   0.26   <imre_runtime::objects::mappings::Mapping>::subscript
+0.001   0.26  0.001   0.26   <imre_runtime::objects::mappings::Table<imre_runtime::shared::Shared<compact_str::CompactString>, usize>>::key_position
+0.001   0.26  0.002   0.52   <imre_runtime::objects::records::RecordBatch>::try_allocate
+0.001   0.26  0.001   0.26   <imre_runtime::objects::records::weak::Subscriptions as core::ops::drop::Drop>::drop
+0.001   0.26  0.001   0.26   <imre_runtime::objects::records::weak::Subscriptions>::subscribe
+0.001   0.26  0.001   0.26   <imre_runtime::objects::words::Words>::into_storage
+0.001   0.26  0.001   0.26   <regex_automata::dfa::dense::DFA<alloc::vec::Vec<u32>> as regex_automata::dfa::automaton::Automaton>::start_state_forward
+0.001   0.26  0.001   0.26   <smallvec::SmallVec<[usize; 3]>>::into_vec

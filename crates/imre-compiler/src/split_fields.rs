@@ -182,6 +182,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn parse_numbers_from_an_existing_column_only_if_the_split_is_private() {
+        let source = "def blocks(row: str) -> list[int]:\n    cols = row.rstrip('!').split('|')\n    return [int(x) for x in cols[1].rstrip(',').split(',')]\n";
+        let render = |body: &str| crate::compile(body, &crate::CompileOptions::default()).unwrap();
+        let llvm = render(source);
+        let call = "call ptr @imre_str_field_int_list(";
+        assert!(llvm.contains(call));
+        assert!(!llvm.contains("call ptr @imre_str_field_at("));
+        assert!(!llvm.contains("call ptr @imre_str_strip("));
+        let escaped = source.replace("return", "print(cols)\n    return");
+        assert!(!render(&escaped).contains(call));
+    }
+
+    #[test]
     fn repeated_labels_require_private_lists_and_unobserved_field_identity() {
         let cached = |input: &str| {
             crate::compile(input, &crate::CompileOptions::default())

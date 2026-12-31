@@ -2,6 +2,10 @@
 
 mod fields;
 mod forwarding;
+mod selectors;
+mod source_inputs;
+mod stream_inputs;
+mod stream_tuples;
 
 use std::cell::{Cell, RefCell};
 use std::ops::ControlFlow;
@@ -11,12 +15,82 @@ use ruff_python_ast::visitor::{Visitor, walk_expr, walk_stmt};
 use super::phase::Dependency;
 use super::*;
 
+/// A fresh empty list in a returned tuple can adopt a concrete list layout
+/// from the same field of another return. Never change the type of an alias.
+fn contextualize_empty_lists(
+    types: &Types,
+    function: &ast::StmtFunctionDef,
+    returns: &mut [(Type, TextRange)],
+) {
+    if returns.iter().all(|&(ty, _)| ty == returns[0].0)
+        || !returns.iter().all(|&(ty, _)| types.is_plain_tuple(ty))
+    {
+        return;
+    }
+    #[derive(Default)]
+    struct Fresh(std::collections::HashSet<(TextRange, usize)>);
+    impl<'ast> Visitor<'ast> for Fresh {
+        fn visit_stmt(&mut self, stmt: &'ast ast::Stmt) {
+            match stmt {
+                ast::Stmt::FunctionDef(_) | ast::Stmt::ClassDef(_) => {}
+                ast::Stmt::Return(ret) => {
+                    if let Some(ast::Expr::Tuple(row)) = ret.value.as_deref()
+                        && !row.elts.iter().any(|e| matches!(e, ast::Expr::Starred(_)))
+                    {
+                        for (i, expr) in row.elts.iter().enumerate() {
+                            if matches!(expr, ast::Expr::List(l) if l.elts.is_empty()) {
+                                self.0.insert((row.range(), i));
+                            }
+                        }
+                    }
+                }
+                _ => walk_stmt(self, stmt),
+            }
+        }
+    }
+    let mut fresh = Fresh::default();
+    for stmt in &function.body {
+        fresh.visit_stmt(stmt);
+    }
+    if fresh.0.is_empty() {
+        return;
+    }
+    let mut rows: Vec<_> = returns
+        .iter()
+        .map(|&(ty, at)| (types.fields(ty).unwrap(), at))
+        .collect();
+    let width = rows[0].0.len();
+    if rows.iter().any(|(row, _)| row.len() != width) {
+        return;
+    }
+    for i in 0..width {
+        let mut witnesses = rows
+            .iter()
+            .filter(|(_, at)| !fresh.0.contains(&(*at, i)))
+            .map(|(row, _)| row[i]);
+        if let Some(ty) = witnesses.next()
+            && types.element(ty).is_some_and(|item| types.list(item) == ty)
+            && witnesses.all(|other| other == ty)
+        {
+            for (row, at) in &mut rows {
+                if fresh.0.contains(&(*at, i)) {
+                    row[i] = ty;
+                }
+            }
+        }
+    }
+    for ((ty, _), (row, _)) in returns.iter_mut().zip(rows) {
+        *ty = types.tuple(row);
+    }
+}
+
 /// An element inserted into a local container and its direct iteration source, when known.
 struct Insertion<'a> {
     value: &'a ast::Expr,
     index: Option<&'a ast::Expr>,
     for_loop: Option<&'a ast::StmtFor>,
     class: Option<usize>,
+    erased: bool,
 }
 
 fn insertion_operand<'a>(
@@ -155,8 +229,9 @@ pub(super) fn returned_mixed_list(
     uses.mixed
 }
 
-/// Direct class appends may share a declared base across ordinary if/for
-/// statements; any other statement or list reference ends widening.
+/// Direct appends may share a declared class base or require erased
+/// storage across ordinary if/for statements. Other statements and list
+/// references end the search. Every actual store is still checked.
 fn first_insertion<'ast>(
     checker: &Checker<'_>,
     name: &str,
@@ -219,6 +294,18 @@ fn first_insertion<'ast>(
                     .as_call_expr()
                     .and_then(|call| self.checker.class_reference(&call.func));
                 if let Some(first) = &mut self.insertion {
+                    if first.class.is_none() {
+                        // A primitive first write cannot constrain a later
+                        // object-valued local to its own layout. Retain each
+                        // item's tag, even if a branch skips an earlier write.
+                        // A semantic str narrowing can still leave an erased
+                        // local after branch assignment or a str subclass test.
+                        if self.checker.known_storage(value) == Some(Type::ObjectValue) {
+                            first.erased = true;
+                            self.widen = false;
+                        }
+                        return;
+                    }
                     let declarations = self.checker.classes.declarations;
                     let common = first.class.zip(class).and_then(|(current, next)| {
                         std::iter::once(current)
@@ -234,8 +321,14 @@ fn first_insertion<'ast>(
                         index,
                         for_loop: self.for_loop,
                         class,
+                        erased: false,
                     });
-                    self.widen &= class.is_some();
+                    self.widen = self.widen
+                        && (class.is_some()
+                            || self
+                                .checker
+                                .insertion_value_layout(value)
+                                .is_some_and(|ty| self.checker.boxable_value(ty)));
                 }
             } else {
                 if !matches!(stmt, ast::Stmt::If(_)) {
@@ -298,29 +391,245 @@ impl Checker<'_> {
         )
     }
 
-    /// An unannotated helper's return can be unknown to ty even after Imre
-    /// has inferred its fields. Project a field from that native signature.
-    fn indexed_storage(&self, operand: &ast::Expr) -> Option<Type> {
-        let sub = operand.as_subscript_expr()?;
-        let owner = self.known_storage(&sub.value).or_else(|| {
-            let parsed = &self.graph.modules[self.module].parsed;
-            let call = self
+    fn iterated_layout(&self, ty: Type) -> Option<Type> {
+        self.types
+            .iteration_element(ty, false)
+            .or_else(|| self.types.homogeneous_tuple_element(ty))
+    }
+
+    /// Use a later write as context for an empty display. For example, in
+    /// `for row in rows(): out.extend(row)`, the element type comes from
+    /// iterating the native result of rows() twice. Neither call nor store
+    /// is lowered until its ordinary checked use.
+    fn insertion_value_layout(&self, value: &ast::Expr) -> Option<Type> {
+        use crate::analysis::StoredValue;
+        enum Projection<'a> {
+            Item,
+            Index(&'a ast::Expr),
+            FunctionList(&'a str),
+            Call(&'a str, &'a ast::ExprCall),
+        }
+
+        let session = &self.graph.session;
+        let parsed = &self.graph.modules[self.module].parsed;
+        // Constructor references are only hints for the native layout of a
+        // display. The expression and arguments still run at the actual store.
+        let item_type = |item: &ast::Expr| {
+            session.scalar_type(self.module, item).or_else(|| {
+                let id = self.class_reference(&item.as_call_expr()?.func)?;
+                let ty = self.classes.declarations.instance(id);
+                matches!(ty, Type::Class(_)).then_some(ty)
+            })
+        };
+        let mut operand = value;
+        let mut path = Vec::new();
+        let source = loop {
+            if let Some(ty) = session.insertion_scalar(self.module, operand) {
+                break ty;
+            }
+            match operand {
+                ast::Expr::Name(_) => {
+                    let rhs = match session.stored_value(self.module, operand, parsed)? {
+                        StoredValue::Parameter => {
+                            let storage = self.known_storage(operand)?;
+                            // A guard may already have eliminated the record
+                            // alternative before this display. Use the active
+                            // function projection only for a metadata layout
+                            // hint. The later read and insert are still checked.
+                            if matches!(path.last(), Some(Projection::FunctionList(_)))
+                                && self.types.record_or_callback(storage)
+                                && let Some(&slot) =
+                                    self.names.get(operand.as_name_expr()?.id.as_str())
+                                && let Some(&arm) = self.narrowed.get(&slot)
+                                && matches!(arm, Type::FunctionValue | Type::Callable(_))
+                            {
+                                break arm;
+                            }
+                            break storage;
+                        }
+                        StoredValue::Expression(rhs) => rhs,
+                        StoredValue::IterationItem(iter) => {
+                            path.push(Projection::Item);
+                            iter
+                        }
+                    };
+                    // A back edge needs loop inference and could close a cycle.
+                    if rhs.end() > operand.start() {
+                        return None;
+                    }
+                    operand = rhs;
+                }
+                ast::Expr::Attribute(attr) => {
+                    path.push(Projection::FunctionList(attr.attr.as_str()));
+                    operand = &attr.value;
+                }
+                ast::Expr::Call(call) => {
+                    if let Some(Binding::Definition(id)) = self.resolve(&call.func) {
+                        let signature = self.functions.get(&id)?;
+                        break match self.inference {
+                            Some(state) => state.pending.borrow()[signature.id].returns?,
+                            None => signature.returns,
+                        };
+                    }
+                    let method = call.func.as_attribute_expr()?;
+                    path.push(Projection::Call(method.attr.as_str(), call));
+                    operand = &method.value;
+                }
+                ast::Expr::List(items) => {
+                    let (first, rest) = items.elts.split_first()?;
+                    let ty = item_type(first)?;
+                    if rest.iter().any(|e| item_type(e) != Some(ty)) {
+                        return None;
+                    }
+                    break self.types.list(ty);
+                }
+                ast::Expr::Tuple(fields) => {
+                    let fields = fields.elts.iter().map(item_type).collect::<Option<_>>()?;
+                    break self.types.tuple(fields);
+                }
+                ast::Expr::Subscript(sub) if !sub.slice.is_slice_expr() => {
+                    path.push(Projection::Index(&sub.slice));
+                    if let Some(ty) = self.known_storage(&sub.value) {
+                        break ty;
+                    }
+                    operand = &sub.value;
+                }
+                _ => return None,
+            }
+        };
+        path.into_iter()
+            .rev()
+            .try_fold(source, |ty, projection| match projection {
+                Projection::Item => self.iterated_layout(ty),
+                Projection::FunctionList(name) => self.function_list(ty, name),
+                Projection::Call(name, call) if ty == Type::Str => {
+                    let (_, returns, _) = self.text_signature(name, call)?;
+                    Some(returns)
+                }
+                Projection::Call(..) => None,
+                Projection::Index(index) => {
+                    if let Some((_, value)) = self.types.mapping(ty) {
+                        return Some(value);
+                    }
+                    if let Some(fields) = self.types.fields(ty) {
+                        let ast::Number::Int(i) = &index.as_number_literal_expr()?.value else {
+                            return None;
+                        };
+                        return fields.get(usize::try_from(i.as_i64()?).ok()?).copied();
+                    }
+                    self.types.indexed_element(ty)
+                }
+            })
+            .filter(|&ty| ty != Type::Unrepresented)
+    }
+
+    /// Infer a weak get's optional payload from the next straight-line store.
+    /// This is only a layout hint. Never execute the RHS early or fold a miss:
+    /// a previous loop iteration or an alias may already have filled the map.
+    pub(super) fn hint_weak_lookup(&self, rhs: &ast::Expr, later: &[ast::Stmt]) {
+        let Some(method) = rhs.as_call_expr().and_then(|c| c.func.as_attribute_expr()) else {
+            return;
+        };
+        if method.attr.as_str() != "get" {
+            return;
+        }
+        let Some(owner) = method.value.as_name_expr() else {
+            return;
+        };
+        let Some(Type::WeakKeyDict(id)) = self.known_storage(&method.value) else {
+            return;
+        };
+        if self.types.weak_value(id).is_some() {
+            return;
+        }
+        for stmt in later {
+            let assign = match stmt {
+                ast::Stmt::Expr(_) => continue,
+                ast::Stmt::Assign(a) => a,
+                _ => return,
+            };
+            let [target] = assign.targets.as_slice() else {
+                return;
+            };
+            if let Some(name) = target.as_name_expr() {
+                if name.id == owner.id {
+                    return;
+                }
+                continue;
+            }
+            let Some(index) = target.as_subscript_expr() else {
+                return;
+            };
+            if !index.value.as_name_expr().is_some_and(|n| n.id == owner.id) {
+                return;
+            }
+            let mut value = assign.value.as_ref();
+            if let Some(crate::analysis::StoredValue::Expression(expr)) = self
                 .graph
                 .session
-                .assigned_call(self.module, &sub.value, parsed)?;
-            let Binding::Definition(id) = self.resolve(&call.func)? else {
-                return None;
-            };
-            Some(self.functions.get(&id)?.returns)
-        })?;
-        if let Some((_, value)) = self.types.mapping(owner) {
-            return Some(value);
+                .stored_value(self.module, value, &self.graph.modules[self.module].parsed)
+                && expr.end() <= value.start()
+            {
+                value = expr;
+            }
+            let hint = self
+                .known_storage(value)
+                .or_else(|| {
+                    self.class_reference(&value.as_call_expr()?.func)
+                        .map(Type::Class)
+                })
+                .or_else(|| self.insertion_value_layout(value));
+            if let Some(ty @ (Type::Class(_) | Type::Int)) = hint
+                && !self.types.is_value_struct(ty)
+            {
+                self.types.bind_weak_value(id, ty);
+            }
+            return;
         }
-        let fields = self.types.fields(owner)?;
-        let ast::Number::Int(index) = &sub.slice.as_number_literal_expr()?.value else {
-            return None;
-        };
-        fields.get(usize::try_from(index.as_i64()?).ok()?).copied()
+    }
+
+    /// A literal string in a concatenation can suggest the layout of a
+    /// later insertion before the enclosing loop has a local target. This
+    /// never produces an operand. The normal checker must validate both
+    /// sides of each operation and every write against the chosen layout.
+    fn text_insertion_hint(&self, value: &ast::Expr) -> bool {
+        value.is_string_literal_expr()
+            || self.known_storage(value) == Some(Type::Str)
+            || matches!(value, ast::Expr::BinOp(op) if op.op == ast::Operator::Add
+                && (op.left.is_string_literal_expr() || op.right.is_string_literal_expr()))
+    }
+
+    pub(super) fn module_container_hint(
+        &self,
+        name: &str,
+        value: &ast::Expr,
+        later: &[ast::Stmt],
+    ) -> Option<Type> {
+        if matches!(value, ast::Expr::Dict(d) if d.items.is_empty())
+            || self.empty_constructor(value, "dict")
+        {
+            return self.inserted_mapping(name, later);
+        }
+        if self.empty_constructor(value, "set") {
+            let first = first_insertion(self, name, "add", false, later)?;
+            let ty = self.insertion_value_layout(first.value).or_else(|| {
+                if self.text_insertion_hint(first.value) {
+                    return Some(Type::Str);
+                }
+                let source = first.for_loop?;
+                let item = source.target.as_name_expr()?;
+                if first.value.as_name_expr()?.id != item.id
+                    || narrowing::assigned_names(&source.body).contains(item.id.as_str())
+                {
+                    return None;
+                }
+                let fields = source.iter.as_tuple_expr()?;
+                (!fields.elts.is_empty() && fields.elts.iter().all(|e| self.text_insertion_hint(e)))
+                    .then_some(Type::Str)
+            })?;
+            return self.types.hashable_key(ty).then(|| self.types.set(ty));
+        }
+        None
     }
 
     /// Use the first indexed store as context for an unannotated dictionary.
@@ -402,15 +711,16 @@ impl Checker<'_> {
         uses.visit_body(later);
         let (key, value) = uses.store?;
         let item = |expr: &ast::Expr| {
-            let session = &self.graph.session;
-            session
-                .scalar_type(self.module, expr)
-                .or_else(|| {
-                    session
-                        .has_string_layout(self.module, expr)
-                        .then_some(Type::Str)
-                })
-                .or_else(|| self.indexed_storage(expr))
+            // A dynamic call or an unpacked loop variable may get its
+            // scalar layout only after its actual operands are checked.
+            if self.module_scope
+                && let Some(ty) = self.types.mapping_operand(self.module, expr.range())
+            {
+                return Some(ty);
+            }
+            self.insertion_value_layout(expr).or_else(|| {
+                (self.module_scope && self.text_insertion_hint(expr)).then_some(Type::Str)
+            })
         };
         let hashable = |expr| item(expr).filter(|&ty| self.types.hashable_key(ty));
         let key = hashable(key)?;
@@ -506,6 +816,65 @@ impl Checker<'_> {
         set: bool,
         later: &[ast::Stmt],
     ) -> Option<Type> {
+        if let Some(ty) = self.single_insertion(name, set, later) {
+            return Some(ty);
+        }
+        if set {
+            return None;
+        }
+        let source = first_insertion(self, name, "extend", false, later)?.value;
+        // Reversal preserves a sequence's item layout, not its container
+        // identity. Use this fact only where extend consumes the iterator.
+        if let ast::Expr::Call(call) = source
+            && call.arguments.keywords.is_empty()
+            && let [items] = call.arguments.args.as_ref()
+            && !items.is_starred_expr()
+            && self.unshadowed_builtin(&call.func, "reversed")
+        {
+            let ty = self.insertion_value_layout(items)?;
+            return self
+                .types
+                .element(ty)
+                .or_else(|| self.types.homogeneous_tuple_element(ty));
+        }
+        let ty = self.insertion_value_layout(source)?;
+        self.iterated_layout(ty)
+    }
+
+    /// Recover scalar fields that the Python checker could not infer in an
+    /// unannotated generator. Only a direct, unmodified range cursor supplies
+    /// an int here. Reads and appends still go through normal checking.
+    fn appended_tuple(&self, insertion: &Insertion<'_>) -> Option<Type> {
+        let ast::Expr::Tuple(fields) = insertion.value else {
+            return None;
+        };
+        let fields = fields
+            .elts
+            .iter()
+            .map(|e| {
+                if let Some(ty) = self.graph.session.scalar_type(self.module, e) {
+                    return Some(ty);
+                }
+                if let Some(loop_) = insertion.for_loop
+                    && let Some(target) = loop_.target.as_name_expr()
+                    && e.as_name_expr().is_some_and(|name| name.id == target.id)
+                    && !loop_.is_async
+                    && loop_
+                        .iter
+                        .as_call_expr()
+                        .is_some_and(|call| self.unshadowed_builtin(&call.func, "range"))
+                    && !narrowing::assigned_names(&loop_.body).contains(target.id.as_str())
+                {
+                    return Some(Type::Int);
+                }
+                self.known_storage(e)
+                    .filter(|ty| ty.builtin_scalar_name().is_some())
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(self.types.tuple(fields))
+    }
+
+    fn single_insertion(&self, name: &str, set: bool, later: &[ast::Stmt]) -> Option<Type> {
         // A fresh list replaced by the result of a text read has no append
         // sites. The subsequent checked assignment still validates the layout.
         if !set
@@ -534,50 +903,22 @@ impl Checker<'_> {
         if let Some(class) = insertion.class {
             return Some(Type::Class(class));
         }
+        if insertion.erased {
+            return Some(Type::ObjectValue);
+        }
+        if !set {
+            return self
+                .insertion_value_layout(insertion.value)
+                .or_else(|| self.appended_tuple(&insertion))
+                .or_else(|| self.appended_groups(insertion.value, insertion.for_loop?));
+        }
         if let Some(ty) = self.graph.session.scalar_type(self.module, insertion.value) {
             return Some(ty);
         }
-        if set && let Some(element) = self.intersection_element(name, later) {
+        if let Some(element) = self.intersection_element(name, later) {
             return Some(element);
         }
-        if !set && let ast::Expr::List(items) = insertion.value {
-            let (first, rest) = items.elts.split_first()?;
-            let ty = self.graph.session.scalar_type(self.module, first)?;
-            if rest
-                .iter()
-                .all(|item| self.graph.session.scalar_type(self.module, item) == Some(ty))
-            {
-                return Some(self.types.list(ty));
-            }
-        }
-        if !set && let ast::Expr::Tuple(fields) = insertion.value {
-            let fields = fields
-                .elts
-                .iter()
-                .map(|e| {
-                    if let Some(ty) = self.graph.session.scalar_type(self.module, e) {
-                        return Some(ty);
-                    }
-                    // The Python type checker may not have an annotation
-                    // for an input of an inferred generator. Its native
-                    // signature and a range cursor supply exact scalars.
-                    if let Some(loop_) = insertion.for_loop
-                        && loop_.target.as_name_expr()?.id == e.as_name_expr()?.id
-                        && !loop_.is_async
-                        && self.unshadowed_builtin(&loop_.iter.as_call_expr()?.func, "range")
-                    {
-                        return Some(Type::Int);
-                    }
-                    self.known_storage(e)
-                        .filter(|ty| ty.builtin_scalar_name().is_some())
-                })
-                .collect::<Option<Vec<_>>>()?;
-            return Some(self.types.tuple(fields));
-        }
         let for_loop = insertion.for_loop?;
-        if !set {
-            return self.appended_groups(insertion.value, for_loop);
-        }
         if self.returns == Type::Unrepresented {
             return None;
         }
@@ -1010,9 +1351,44 @@ impl Checker<'_> {
         .then(|| argument.range())
     }
 
+    /// Choose a layout without evaluating the RHS or assuming it will run.
+    /// The ordinary assignment checker still verifies the actual payload in
+    /// each arm, including the producer, element type and local binding.
+    fn branch_payload(&self, rhs: &ast::Expr) -> Option<Type> {
+        let session = &self.graph.session;
+        if let ast::Expr::List(list) = rhs {
+            let mut elements = list
+                .elts
+                .iter()
+                .map(|e| session.scalar_type(self.module, e));
+            let first = elements.next()??;
+            return elements
+                .all(|ty| ty == Some(first))
+                .then(|| self.types.list(first));
+        }
+        let known = match rhs {
+            ast::Expr::Call(call) => match self.resolve(&call.func) {
+                Some(Binding::Definition(id)) => self.functions.get(&id).map(|sig| sig.returns),
+                _ => None,
+            },
+            ast::Expr::Name(n) => self
+                .stored_name(n.id.as_str())
+                .filter(|id| self.assigned.contains(id))
+                .map(|id| self.locals[id]),
+            _ => None,
+        };
+        if let Some(list) = known.filter(|&ty| self.types.element(ty).is_some()) {
+            return Some(list);
+        }
+        if rhs.is_call_expr() && session.is_string_list(self.module, rhs) {
+            return Some(self.types.list(Type::Str));
+        }
+        session.scalar_type(self.module, rhs)
+    }
+
     /// Join direct assignments across an exhaustive conditional before its first
     /// suite fixes a local's storage. This supplies a layout for empty-list arms
-    /// and nullable scalar arms while retaining normal definite-assignment checks.
+    /// and nullable scalar or list arms while retaining normal definite-assignment checks.
     pub(super) fn branch_layouts(
         &mut self,
         body: &[ast::Stmt],
@@ -1024,22 +1400,30 @@ impl Checker<'_> {
         {
             return Ok(());
         }
-        let mut arms: HashMap<&str, Vec<&ast::Expr>> = HashMap::new();
-        for suite in std::iter::once(body).chain(clauses.iter().map(|c| c.body.as_slice())) {
+        let mut arms = HashMap::new();
+        for (arm, suite) in std::iter::once(body)
+            .chain(clauses.iter().map(|c| c.body.as_slice()))
+            .enumerate()
+        {
             for stmt in suite {
                 if let ast::Stmt::Assign(a) = stmt
                     && let [ast::Expr::Name(n)] = a.targets.as_slice()
                     && !self.names.contains_key(n.id.as_str())
+                    && self.global_assignment(stmt).is_none()
                 {
-                    arms.entry(n.id.as_str()).or_default().push(&a.value);
+                    let (_, values, unique) =
+                        arms.entry(n.id.as_str()).or_insert((n, Vec::new(), true));
+                    // Total store count alone cannot distinguish two
+                    // writes on a single path and no write on a sibling.
+                    *unique &= values.len() == arm;
+                    values.push(a.value.as_ref());
                 }
             }
         }
-        for (name, values) in arms {
-            if values.len() != clauses.len() + 1 {
+        for (name, (site, values, unique)) in arms {
+            if !unique || values.len() != clauses.len() + 1 {
                 continue;
             }
-            let site = values[0];
             if values.iter().all(|e| matches!(e, ast::Expr::List(_)))
                 && values
                     .iter()
@@ -1065,7 +1449,7 @@ impl Checker<'_> {
                 let mut concrete = values
                     .iter()
                     .filter(|e| !matches!(e, ast::Expr::NoneLiteral(_)))
-                    .map(|e| self.graph.session.scalar_type(self.module, e));
+                    .map(|e| self.branch_payload(e));
                 if let Some(Some(first)) = concrete.next()
                     && concrete.all(|ty| ty == Some(first))
                 {
@@ -1122,22 +1506,22 @@ impl Pending {
         module: ModuleId,
         function: &ast::StmtFunctionDef,
         signature: &Signature,
-    ) -> Option<Diagnostic> {
+    ) -> Option<Report> {
         let parameter = self.params.iter().position(Option::is_none);
         if parameter.is_none() && self.returns.is_some() {
             return None;
         }
         let source = &graph.modules[module].source;
         let report = if self.used_as_value {
-            Diagnostic::at(
+            Report::at(
                 source,
                 function,
-                "this callable needs a fixed signature. Annotate its parameters and return type or call it directly".to_owned(),
+                "this callable needs a fixed signature. Annotate its parameters and return type or call it directly",
             )
             .classified(Kind::UnsupportedRepresentation)
         } else if let Some(index) = parameter {
             let name = &signature.params[index].name;
-            Diagnostic::at(
+            Report::at(
                 source,
                 function,
                 format!(
@@ -1152,10 +1536,10 @@ impl Pending {
                 },
             )
         } else {
-            Diagnostic::at(
+            Report::at(
                 source,
                 function,
-                "cannot infer function return type. Add a return annotation".to_owned(),
+                "cannot infer function return type. Add a return annotation",
             )
         };
         Some(report.in_module(graph, module))
@@ -1178,8 +1562,11 @@ enum MissingInput {
 #[derive(Default)]
 pub(super) struct Inference {
     pending: RefCell<Vec<Pending>>,
+    pub(super) generics: RefCell<HashMap<usize, function_generics::Contract>>,
     /// A fully bound initializer call supplied this fixed callback to the physical formal.
     callback_arguments: RefCell<HashMap<(ModuleId, TextRange), Option<usize>>>,
+    /// An empty argument provides a container but no element evidence.
+    empty_list_arguments: RefCell<HashSet<(usize, usize)>>,
     /// An observed append that required wider storage for an incoming list.
     list_writes: RefCell<HashMap<(usize, usize), (Type, Type)>>,
     sequence_parameters: RefCell<HashMap<(usize, usize), SequenceParameter>>,
@@ -1187,6 +1574,8 @@ pub(super) struct Inference {
     field_updates: RefCell<HashMap<(usize, usize), Type>>,
     revision: Cell<usize>,
     widened: Cell<bool>,
+    mapping_displays: Cell<bool>,
+    pub(super) map_returns: HashMap<usize, TypeDeclaration>,
 }
 
 impl Inference {
@@ -1270,6 +1659,55 @@ impl Inference {
             },
         });
         id
+    }
+
+    /// Register a fixed keyword before the two variadic packs. This happens
+    /// during declaration collection, before argument discovery. Only
+    /// fixed source parameters have default, document or sequence indices.
+    pub(super) fn insert_fixed_keyword(&self, id: usize, index: usize, ty: Type) -> bool {
+        if self.generics.borrow().contains_key(&id)
+            || self
+                .sequence_parameters
+                .borrow()
+                .keys()
+                .any(|&(owner, slot)| owner == id && slot >= index)
+        {
+            return false;
+        }
+        let mut pending = self.pending.borrow_mut();
+        let inputs = &mut pending[id];
+        if index >= inputs.params.len()
+            || inputs
+                .none_defaults
+                .iter()
+                .chain(&inputs.document_parameters)
+                .any(|&slot| slot >= index)
+        {
+            return false;
+        }
+        inputs.params.insert(index, Some(ty));
+        inputs.inferred_params.insert(index, false);
+        true
+    }
+
+    /// Start a second inference at the same declaration, before any calls
+    /// have supplied their argument layouts. Never inherit observations.
+    pub(super) fn duplicate_producer(&self, id: usize) -> usize {
+        let (params, returns, none) = {
+            let pending = self.pending.borrow();
+            let original = &pending[id];
+            (
+                original.params.clone(),
+                original.returns,
+                original.none_defaults.clone(),
+            )
+        };
+        let copy = self.register(params, returns, none);
+        let mut generics = self.generics.borrow_mut();
+        if let Some(contract) = generics.get(&id).cloned() {
+            generics.insert(copy, contract);
+        }
+        copy
     }
 
     pub(super) fn sequence_parameters(&self, id: usize, parameters: Vec<(usize, Type)>) {
@@ -1385,25 +1823,38 @@ impl Inference {
         }
     }
 
+    pub(super) fn discover_mapping_stores(&self) {
+        self.widened.set(true);
+    }
+
     pub(super) fn discover_module_list(&self, types: &Types, owner: DefinitionId) {
         types.infer_module_list(owner);
         self.widened.set(true);
     }
 
-    /// A fresh annotated list has no initializer element to settle its storage.
-    pub(super) fn discover_list_elements(
+    /// A later use may constrain the storage of a fresh display.
+    pub(super) fn discover_displays(
         &self,
         graph: &SourceGraph,
         module: ModuleId,
         function: Option<&ast::StmtFunctionDef>,
     ) {
-        if !self.widened.get()
-            && graph
-                .session
-                .has_annotated_empty_list(module, function, |annotation| {
-                    documents::collects_lists(graph, module, annotation)
-                })
-        {
+        if self.mapping_displays.get() {
+            return;
+        }
+        let table = graph
+            .session
+            .has_annotated_display(module, function, |annotation, value| {
+                if matches!(value, ast::Expr::List(l) if l.elts.is_empty())
+                    && documents::collects_lists(graph, module, annotation)
+                {
+                    self.widened.set(true);
+                }
+                matches!(value, ast::Expr::Dict(d) if !d.items.is_empty())
+                    && documents::constant(value)
+            });
+        if table {
+            self.mapping_displays.set(true);
             self.widened.set(true);
         }
     }
@@ -1414,12 +1865,19 @@ impl Inference {
         &self,
         signature: &Signature,
         classes: &ClassInfo,
+        types: &Types,
         index: usize,
         expected: Type,
         actual: Type,
     ) -> Type {
         let id = signature.id;
-        if !matches!(actual, documents::ANY | documents::MAP | documents::LIST)
+        // A shared mutable default needs a persistent owner in the
+        // same layout as every supplied mapping. Do not change its ABI
+        // based on one explicit argument.
+        let native = expected == Type::JsonObject
+            && signature.params[index].default.is_none()
+            && documents::object_dict(types, actual);
+        if (!native && !matches!(actual, documents::ANY | documents::MAP | documents::LIST))
             || !self.pending.borrow()[id]
                 .document_parameters
                 .contains(&index)
@@ -1428,11 +1886,12 @@ impl Inference {
         }
         let ty = match expected {
             Type::ObjectValue => documents::ANY,
+            Type::JsonObject if native => actual,
             Type::JsonObject => documents::MAP,
             Type::List(_) => documents::LIST,
             _ => return expected,
         };
-        if ty == documents::MAP
+        if (ty == documents::MAP || native)
             && let Some(method) = signature.method
             && method.generated_initializer(classes.declarations)
             && let Some(field) = classes.declarations.definitions[method.class]
@@ -1441,9 +1900,11 @@ impl Inference {
                 .position(|field| field.name == signature.params[index].name)
             && classes.fields[method.class][field] == Type::JsonObject
         {
-            self.document_field(classes, method.class, field);
+            self.document_field(classes, method.class, field, ty);
         }
-        self.widen_parameter(id, index, ty);
+        if self.parameter(id, index) != Some(ty) {
+            self.widen_parameter(id, index, ty);
+        }
         ty
     }
 
@@ -1478,6 +1939,23 @@ impl Inference {
                     ParameterOrigin::ListWrite { prior, item };
             }
             if let Some(ty) = ty {
+                if parameter.ty == Type::NativeModule && *ty == Type::SourceModule
+                    || parameter.ty == Type::JsonObject && parameter.ty != *ty
+                {
+                    signature.plain_source_signature = false;
+                }
+                if parameter.ty != *ty
+                    && matches!(parameter.ty, Type::Union(_) | Type::Optional(_))
+                    && matches!(ty, Type::Union(_) | Type::Optional(_))
+                {
+                    signature.plain_source_signature = false;
+                    if matches!(ty, Type::Optional(_))
+                        && let Some(default) = &mut parameter.default
+                        && let ExprKind::Absent(_) = &default.kind
+                    {
+                        default.ty = *ty;
+                    }
+                }
                 parameter.ty = *ty;
                 if *ty == documents::ANY
                     && let Some(default) = &mut parameter.default
@@ -1646,7 +2124,12 @@ impl Inference {
         if !matches!(
             payload,
             Type::Str | Type::Bytes | Type::Bool | Type::Int | Type::Float | Type::Class(_)
-        ) {
+        ) && !self
+            .generics
+            .borrow()
+            .get(&id)
+            .is_some_and(|contract| contract.optional_callable(index, payload, types))
+        {
             return Type::None;
         }
         let expected = types.optional(payload);
@@ -1722,7 +2205,11 @@ impl Inference {
             expected: Some((params, returns)),
         } = request
         {
-            if params.len() + skip != signature.params.len() {
+            if params.len() + skip != signature.params.len()
+                && !(skip == 0
+                    && signature.callable_defaults(params.len())
+                    && !checker.classes.cached.contains_key(&signature.id))
+            {
                 return Err(error(
                     checker.source,
                     &range,
@@ -1780,7 +2267,7 @@ impl Inference {
         signature: &Signature,
         name: &str,
         graph: &SourceGraph,
-    ) -> Option<Diagnostic> {
+    ) -> Option<Report> {
         let mut conflicts = self.argument_conflicts.borrow_mut();
         signature.params.iter().enumerate()
             .filter(|(_, param)| param.ty == Type::Unrepresented)
@@ -1862,12 +2349,65 @@ impl Inference {
         signatures: &mut HashMap<DefinitionId, Signature>,
         classes: &mut ClassInfo,
         types: &Types,
-    ) -> std::result::Result<(), Diagnostic> {
-        if classes
+    ) -> std::result::Result<(), Report> {
+        // A chain of wrappers may be declared in any order. Each successful
+        // round replaces at least one erased formal with a fixed selector.
+        while self.forward_selectors(graph, owners, definitions, signatures, classes, types) {}
+        self.attribute_selectors(graph, owners, definitions, signatures, types);
+        self.predicate_parameters(graph, owners, definitions, signatures, types);
+        while self.forward_stream_results(graph, owners, definitions, signatures, classes, types) {}
+        self.stream_tuple_results(graph, owners, definitions, signatures, classes, types);
+        self.stream_callback_parameters(graph, owners, definitions, signatures, types);
+        self.source_module_inputs(graph, owners, definitions, signatures, types);
+        self.guarded_stream_inputs(graph, owners, definitions, signatures, classes, types);
+        // A constructor can be passed a class where it accepts a one-argument
+        // callable. Discover the actual storage before lowering any body.
+        let constructor_inputs = classes.methods.iter().any(|methods| {
+            methods.get("__init__").is_some_and(|init| {
+                init.params
+                    .iter()
+                    .any(|param| types.unary_object_callback(param.ty))
+            })
+        });
+        // IO[Any] is a tagged native stream, including after typing.cast.
+        // A helper's annotated stream parameter can retain that tag when a
+        // wider caller supplies it. Its entire body is rechecked on both arms.
+        let stream_inputs = definitions
+            .iter()
+            .any(|(_, _, signature)| signature.params.iter().any(|p| types.is_io_union(p.ty)))
+            && definitions.iter().any(|(_, _, signature)| {
+                signature.method.is_none()
+                    && signature.params.iter().any(|p| {
+                        p.default.is_none() && matches!(p.ty, Type::TextIO | Type::BinaryIO)
+                    })
+            });
+        let stream_inputs = stream_inputs
+            || definitions.iter().any(|(_, _, sig)| {
+                sig.params.iter().any(|p| {
+                    types
+                        .stream_records(types.payload(p.ty).unwrap_or(p.ty))
+                        .is_some()
+                })
+            });
+        // A fully annotated function may be called with a linked source
+        // module. Inspect callers before selecting a native module registry.
+        let module_inputs = definitions.iter().any(|(_, _, sig)| {
+            sig.method.is_none()
+                && sig
+                    .params
+                    .iter()
+                    .any(|p| types.payload(p.ty).unwrap_or(p.ty) == Type::NativeModule)
+        });
+        // Even with no mapping in a function signature a fully typed
+        // wrapper can mutate an alias loaded from a record field.
+        let mapping_fields = classes
             .fields
             .iter()
-            .any(|fields| fields.contains(&Type::JsonObject))
-        {
+            .any(|fields| fields.contains(&Type::JsonObject));
+        // Even an entirely annotated graph may write an ancestor
+        // into an optional slot initially declared with a subclass.
+        let record_fields = classes.has_record_store_candidates();
+        if constructor_inputs || stream_inputs || module_inputs || mapping_fields || record_fields {
             self.widened.set(true);
         }
         // A subclass can supply the only payload for a defining initializer's
@@ -1888,7 +2428,43 @@ impl Inference {
         } else {
             Vec::new()
         };
+        // A dict[str, Any] declaration describes both live Python
+        // mappings and parsed objects. An annotated wrapper or a
+        // function returning such a mapping may supply the only owner
+        // that determines the callee's concrete representation.
+        for (module, function, signature) in definitions.iter() {
+            if signature.returns == Type::JsonObject
+                && let Some(annotation) = function.returns.as_deref()
+            {
+                self.map_returns.insert(
+                    signature.id,
+                    TypeDeclaration {
+                        module: *module,
+                        annotation: annotation.range(),
+                    },
+                );
+            }
+        }
+        let mapping_inputs = mapping_fields
+            || self.mapping_displays.get()
+            || definitions.iter().any(|(_, _, signature)| {
+                signature.returns == Type::JsonObject
+                    || signature
+                        .params
+                        .iter()
+                        .any(|param| param.ty == Type::JsonObject)
+            });
         let sources = (|| {
+            // A fully annotated wrapper can still supply the only concrete
+            // class argument to an initializer in its body.
+            if constructor_inputs
+                || stream_inputs
+                || module_inputs
+                || mapping_inputs
+                || record_fields
+            {
+                return None;
+            }
             let pending = self.pending.borrow();
             let mut inputs = HashSet::new();
             let mut callers = HashSet::new();
@@ -2015,6 +2591,12 @@ impl Inference {
             for signature in signatures.values_mut() {
                 self.update(signature);
             }
+            for (_, signature) in classes.delegated_rows.values_mut() {
+                self.update(signature);
+            }
+            for signature in classes.buffer_calls.values_mut() {
+                self.update(signature);
+            }
             for methods in classes.methods.iter_mut().chain(&mut classes.setters) {
                 for signature in methods.values_mut() {
                     self.update(signature);
@@ -2022,9 +2604,8 @@ impl Inference {
             }
             let before = self.revision.get();
             let class_globals = classes.declarations.has_class_values(graph.entry);
-            let helpers = Helpers::new(self.len() + graph.initializers(class_globals).count());
+            let helpers = Helpers::new(self.len() + graph.initializer_helpers(class_globals));
             let globals = ModuleValues::default();
-            let mut available = HashSet::new();
             let mut errors = Vec::new();
             let mut completed_calls = classes.nonreturning_functions.clone();
             let mut conflicting_returns = None;
@@ -2033,8 +2614,7 @@ impl Inference {
                     graph, module, signatures, classes, types, &helpers, &globals,
                 );
                 checker.inference = Some(self);
-                if let Err(diagnostic) = Initialization::lower(checker, &mut available, range, None)
-                {
+                if let Err(diagnostic) = Initialization::lower(checker, range, false) {
                     errors.push((module, diagnostic));
                 }
             }
@@ -2131,8 +2711,17 @@ impl Inference {
                 let result = (|| {
                     checker.bind_function_signature(function, signature, |_| {})?;
                     checker.collect_local_definitions(statements)?;
+                    let statements = if infer_return {
+                        self.generics
+                            .borrow()
+                            .get(&signature.id)
+                            .and_then(|contract| contract.absent_return(signature, statements))
+                            .unwrap_or(statements)
+                    } else {
+                        statements
+                    };
                     let falls_through =
-                        checker.lower_function_block(statements, None, Some(function))?;
+                        checker.lower_suite(statements, None, Suite::Function(function))?;
                     // An outstanding call cannot establish an implicit return, even
                     // when checking subsequent statements reached the end of the body.
                     if matches!(
@@ -2146,11 +2735,14 @@ impl Inference {
                     if let Some(document) = checker.discover_document_return {
                         let returns = checker.inferred_returns.take().unwrap();
                         if !falls_through
-                            && !returns.is_empty()
-                            && returns.iter().all(|&ty| ty == document)
+                            && let Some(&(layout, _)) = returns.first()
+                            && (layout == document
+                                || document == documents::MAP
+                                    && documents::object_dict(types, layout))
+                            && returns.iter().all(|&(ty, _)| ty == layout)
                         {
                             let mut pending = self.pending.borrow_mut();
-                            pending[signature.id].returns = Some(document);
+                            pending[signature.id].returns = Some(layout);
                             pending[signature.id].document_return = None;
                             drop(pending);
                             self.layout_changed();
@@ -2159,20 +2751,45 @@ impl Inference {
                         superseded_returns =
                             !falls_through && !returns.is_empty() && !checker.explicit_return;
                         if falls_through || returns.is_empty() {
-                            returns.push(Type::None);
+                            returns.push((Type::None, function.name.range()));
                         }
+                        contextualize_empty_lists(checker.types, function, &mut returns);
                         // A Python result can also hold every concrete returning branch.
-                        let mut ty = if returns.contains(&Type::Unrepresented) {
+                        let mut ty = if returns.iter().any(|&(ty, _)| ty == Type::Unrepresented) {
                             Type::Unrepresented
                         } else {
-                            returns[0]
+                            returns[0].0
                         };
-                        for &other in &returns[1..] {
+                        for &(other, site) in &returns[1..] {
                             let Some(joined) = types
                                 .join_results(ty, other)
                                 .or_else(|| classes.parsers.common_namespace(ty, other))
                             else {
-                                conflicting_returns.get_or_insert((*module, function.range()));
+                                conflicting_returns.get_or_insert_with(|| {
+                                    let (first, prior) = returns
+                                        .iter()
+                                        .copied()
+                                        .find(|(ty, _)| *ty != Type::None)
+                                        .unwrap_or(returns[0]);
+                                    let mut diagnostic = phase::diagnostic(
+                                        format!("incompatible return types in `{}`", function.name),
+                                        Annotation::primary(checker.source.span(&site)).message(
+                                            format!("returns `{}`", checker.type_name(other)),
+                                        ),
+                                    );
+                                    diagnostic.annotate(
+                                        Annotation::secondary(checker.source.span(&prior)).message(
+                                            format!(
+                                                "previously returned `{}`",
+                                                checker.type_name(first)
+                                            ),
+                                        ),
+                                    );
+                                    diagnostic.help("return a consistent type on every path");
+                                    Report::new(diagnostic)
+                                        .classified(Kind::ReturnType)
+                                        .in_module(graph, *module)
+                                });
                                 return Ok(());
                             };
                             ty = joined;
@@ -2234,7 +2851,7 @@ impl Inference {
                                 ty == Type::None || ty.builtin_scalar_name().is_some()
                             })
                         && checker.calls.is_empty()
-                        && checker.class_reads.borrow().is_empty()
+                        && checker.binding_reads.borrow().is_empty()
                         && graph.session.function_uses_fixed_names(
                             *module,
                             function,
@@ -2318,6 +2935,42 @@ impl Inference {
                 self.layout_changed();
             }
             self.apply_field_updates(classes, graph)?;
+            // First propagate existing document owners, including fields
+            // learned at the end of the previous round. A store in the
+            // callee also requests a writable mapping, but this request
+            // alone cannot choose native dictionary storage ahead of a
+            // caller's mutable JSON alias. Only default unclaimed formals
+            // at a fixed point, and keep shared defaults in their own ABI.
+            if mapping_inputs && self.revision.get() == before {
+                for (_, _, signature) in definitions.iter() {
+                    for (index, param) in signature.params.iter().enumerate() {
+                        if param.ty == Type::JsonObject
+                            && param.default.is_none()
+                            && let Some(owner) = signature.parameter_declaration(index)
+                            && types.writable_map(owner.module, owner.annotation.start().to_u32())
+                            && self.parameter(signature.id, index) == Some(Type::JsonObject)
+                        {
+                            self.widen_parameter(
+                                signature.id,
+                                index,
+                                types.dict(Type::Str, Type::ObjectValue),
+                            );
+                        }
+                    }
+                }
+            }
+            // Initializers run before body discovery. Their first pending call
+            // can hide a later argument that widens a None default, even in
+            // the round that learns the last outstanding return. Replay those
+            // callers with the new signatures before declaring convergence.
+            if self.revision.get() != before
+                && !self.unresolved()
+                && errors
+                    .iter()
+                    .any(|(_, error)| matches!(error, Failure::Pending { .. }))
+            {
+                self.widened.set(true);
+            }
             if self.revision.get() == before {
                 // Reproduce the canonical diagnostic pass if discovery stalls.
                 if skipped && self.unresolved() {
@@ -2328,6 +2981,14 @@ impl Inference {
                 if pending_field.is_none() && conflicting_returns.is_none() && !self.unresolved() {
                     break;
                 }
+                // Default only after concrete callers have had a chance to
+                // constrain these slots.
+                for (id, index) in self.empty_list_arguments.take() {
+                    self.learn_parameter(id, index, Type::ListInt);
+                }
+                if self.revision.get() != before {
+                    continue;
+                }
                 let mut reports = errors
                     .into_iter()
                     .filter_map(|(module, failure)| match failure {
@@ -2335,16 +2996,8 @@ impl Inference {
                         Failure::Pending { .. } => None,
                     })
                     .collect::<Vec<_>>();
-                if let Some((module, range)) = conflicting_returns {
-                    let mut report = Diagnostic::at(
-                        &graph.modules[module].source,
-                        &range,
-                        "inferred returns require one supported exact or nullable type".to_owned(),
-                    );
-                    report.kind = Kind::ReturnType;
-                    return Err(report
-                        .in_module(graph, module)
-                        .with_following(reports.into_iter()));
+                if let Some(report) = conflicting_returns {
+                    return Err(report.with_following(reports.into_iter()));
                 }
                 if let Some(index) = reports
                     .iter()
@@ -2394,6 +3047,12 @@ impl Inference {
             self.update(signature);
         }
         for signature in signatures.values_mut() {
+            self.update(signature);
+        }
+        for (_, signature) in classes.delegated_rows.values_mut() {
+            self.update(signature);
+        }
+        for signature in classes.buffer_calls.values_mut() {
             self.update(signature);
         }
         for methods in classes.methods.iter_mut().chain(&mut classes.setters) {
@@ -2625,6 +3284,7 @@ impl Checker<'_> {
             .missing_bindings
             .borrow_mut()
             .remove(&signature.id);
+        let args = self.warn_forwarded_call(signature, call, args, &mut scope);
         Ok(scope.finish(self.call_value(signature, ty, args)))
     }
 
@@ -2686,10 +3346,35 @@ impl Checker<'_> {
         });
         let inference = self.inference;
         let can_stop = direct && scope.is_none() && !self.nonreturning_functions.is_empty();
+        let qualified;
+        let parameters = if !direct
+            && skip == 1
+            && receiver.is_none()
+            && calls::unpacked_keywords(call)
+            && let Some(class) = self.mapped_class(call, binding)
+            && self.classes.methods[class]["__init__"].id == signature.id
+        {
+            // A static constructor has the same implicit receiver and
+            // duplicate-argument diagnostics as a saved class value.
+            qualified = self.record_class_object(class);
+            calls::CallParameters::Constructor(signature, class, &qualified)
+        } else if !direct
+            && receiver.is_some()
+            && skip == 1
+            && calls::unpacked_keywords(call)
+            && let Some(method) = signature.method
+            && let class = &self.classes.declarations.definitions[method.class]
+            && class.initializer == Some(method.index)
+            && calls::named_mapping(call, &signature.params).is_some()
+        {
+            calls::CallParameters::BoundInitializer(signature, class.method_origins[method.index])
+        } else {
+            calls::CallParameters::Source { signature, skip }
+        };
         let mut waiting = None;
         let bound = self.bind_eager_arguments(
             call,
-            calls::CallParameters::Source { signature, skip },
+            parameters,
             receiver,
             scope,
             can_stop.then_some(signature.returns),
@@ -2764,7 +3449,22 @@ impl Checker<'_> {
                     );
                 };
                 let node = argument.site();
-                let value = if let Some(ty) = inference.parameter(signature.id, index) {
+                let layout = inference.parameter(signature.id, index);
+                // A generic class formal has no constructor context at its
+                // first call. Use the same checked factory as explicit type[C].
+                let argument = if matches!(layout, None | Some(Type::None))
+                    && matches!(argument, calls::Supplied::Source(_))
+                    && inference.generics.borrow().get(&signature.id).is_some_and(|contract| contract.class_input(index))
+                    && let Some(class) = checker.class_reference(node)
+                {
+                    let ty = record_constructor_type(
+                        class, node, checker.graph, checker.source, checker.classes.declarations, checker.types, 0,
+                    )?;
+                    calls::Supplied::Field(checker.record_constructor_value(class, class, ty, node)?, node)
+                } else {
+                    argument
+                };
+                let value = if let Some(ty) = layout {
                     if inference.none_default(signature.id, index) {
                         let value = argument.value(checker)?;
                         let expected = inference.widen_none_default(
@@ -2801,6 +3501,7 @@ impl Checker<'_> {
                         let ty = inference.document_parameter(
                             signature,
                             checker.classes,
+                            checker.types,
                             index,
                             ty,
                             supplied.ty,
@@ -2926,9 +3627,53 @@ impl Checker<'_> {
                                         site,
                                     );
                                 }
+                                if value.ty == Type::BuiltinClass
+                                    && checker.types.unary_object_callback(expected)
+                                    && parameter.default.is_none()
+                                    && signature.method.is_some_and(|method| {
+                                        checker.classes.declarations.definitions[method.class]
+                                            .initializer == Some(method.index)
+                                    })
+                                {
+                                    // Preserve the class handle. The final pass rechecks every
+                                    // caller, so a real function cannot enter this class slot.
+                                    if inference.parameter(signature.id, index) != Some(Type::BuiltinClass) {
+                                        inference.widen_parameter(signature.id, index, Type::BuiltinClass);
+                                    }
+                                    return Ok(value);
+                                }
+                                if checker.types.payload(expected).unwrap_or(expected) == Type::NativeModule
+                                    && checker.types.payload(value.ty).unwrap_or(value.ty) == Type::SourceModule
+                                    && signature.method.is_none()
+                                    && parameter.default.as_ref().is_none_or(|d| matches!(d.kind, ExprKind::None | ExprKind::Absent(_)))
+                                    && !inference.generics.borrow().contains_key(&signature.id)
+                                {
+                                    let layout = source_inputs::layout(checker.types, expected);
+                                    if inference.parameter(signature.id, index) != Some(layout) {
+                                        inference.widen_parameter(signature.id, index, layout);
+                                    }
+                                    return checker.coerce(value, layout, site);
+                                }
+                                if let Some(layout) = inference.forward_stream_input(
+                                    signature, index, expected, value.ty, checker,
+                                ) {
+                                    return checker.coerce(value, layout, site);
+                                }
+                                if checker.types.is_io_union(value.ty)
+                                    && matches!(expected, Type::TextIO | Type::BinaryIO)
+                                    && signature.method.is_none()
+                                    && parameter.default.is_none()
+                                    && !inference.generics.borrow().contains_key(&signature.id)
+                                {
+                                    if inference.parameter(signature.id, index) != Some(value.ty) {
+                                        inference.widen_parameter(signature.id, index, value.ty);
+                                    }
+                                    return Ok(value);
+                                }
                                 let expected = inference.document_parameter(
                                     signature,
                                     checker.classes,
+                                    checker.types,
                                     index,
                                     expected,
                                     value.ty,
@@ -2992,7 +3737,11 @@ impl Checker<'_> {
                     };
                     checker.keep_module_list_layout(&value);
                     if !can_stop || !checker.terminating_operand(&value) {
-                        inference.learn_parameter(signature.id, index, value.ty);
+                        if checker.defaulted_list(&value) {
+                            inference.empty_list_arguments.borrow_mut().insert((signature.id, index));
+                        } else {
+                            inference.learn_parameter(signature.id, index, value.ty);
+                        }
                     }
                     value
                 };
@@ -3010,6 +3759,15 @@ impl Checker<'_> {
             return Err(error);
         }
         bound
+    }
+
+    pub(super) fn defaulted_list(&self, value: &Expr) -> bool {
+        value.ty == Type::ListInt
+            && match &value.kind {
+                ExprKind::List(items) => items.is_empty(),
+                ExprKind::Local(slot) => self.defaulted_lists.contains(slot),
+                _ => false,
+            }
     }
 }
 
@@ -3322,6 +4080,24 @@ print(read())
     }
 
     #[test]
+    fn initializer_revisits_argument_after_return_discovery() {
+        crate::check(
+            r#"def keep(x, y=None):
+    print(y)
+    return x
+
+print(keep(1), keep(2, "also"))
+
+def mark():
+    return 1
+
+print(mark())
+"#,
+        )
+        .unwrap();
+    }
+
+    #[test]
     fn a_none_default_accepts_a_guarded_record() {
         let mut graph = SourceGraph::single(concat!(
             "class Parcel:\n    def __init__(self, n: int): self.n = n\n",
@@ -3452,7 +4228,10 @@ print(read())
         crate::check_file(&file, None).unwrap();
         std::fs::write(&file, mixed.replace("raise SystemExit(13)", "pass")).unwrap();
         let error = crate::check_file(&file, None).unwrap_err();
-        assert!(error.contains("inferred returns"), "{error}");
+        assert!(
+            error.contains("incompatible return types in `select`"),
+            "{error}"
+        );
         let stored = source.replace(
             "def relay(arg: int): return take(arg)\nprint(relay(choose()))",
             "value: int = take(choose())\nprint(value)",

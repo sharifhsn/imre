@@ -59,7 +59,7 @@ impl Checker<'_> {
         } else {
             self.expr(lines)?
         };
-        if !matches!(input.ty, Type::TextIO | Type::StringIO)
+        if !matches!(input.ty, Type::TextIO | Type::TextWrapper | Type::StringIO)
             && input.ty != Type::Str
             && self.types.element(input.ty) != Some(Type::Str)
         {
@@ -286,7 +286,7 @@ impl Checker<'_> {
             ));
         };
         let stream = self.expr(stream)?;
-        if !matches!(stream.ty, Type::TextIO | Type::StringIO) {
+        if !matches!(stream.ty, Type::TextIO | Type::TextWrapper | Type::StringIO) {
             return Err(error(
                 self.source,
                 call,

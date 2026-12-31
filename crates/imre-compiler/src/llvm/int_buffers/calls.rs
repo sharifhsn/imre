@@ -164,6 +164,7 @@ impl Emitter<'_, '_> {
         let mut all = inputs.to_vec();
         all.extend(extra.iter());
         let origin = args.site.fixed();
+        self.warning_position(origin);
         let name = self.output.function_name(id);
         Some(self.call_with_effect(
             &format!("@{name}.views"),
@@ -220,10 +221,31 @@ mod tests {
                 .split_once("\n}")
                 .unwrap()
                 .0;
+            assert!(
+                specialized
+                    .lines()
+                    .next()
+                    .unwrap()
+                    .contains(" alwaysinline ")
+            );
             assert!(!specialized.contains("call ptr @imre_list_update_view("));
             assert!(!specialized.contains("call i32 @imre_list_set("));
             assert!(specialized.contains("call void @imre_list_index_error("));
         }
+    }
+
+    #[test]
+    fn large_update_helpers_keep_the_regular_inlining_heuristic() {
+        let updates = "    xs[i] = xs[i] + i\n".repeat(32);
+        let source = format!(
+            "def change(xs: list[int], i: int) -> None:\n{updates}\ndef run(i: int) -> int:\n    values = [1] * (i + 1)\n    change(values, i)\n    return values[i]\nprint(run(1))\n"
+        );
+        let llvm = compile(&source, &CompileOptions::default()).unwrap();
+        let header = llvm
+            .lines()
+            .find(|line| line.starts_with("define internal i8 @fn_0.views("))
+            .expect("a fresh repeated list should forward a view");
+        assert!(!header.contains("alwaysinline"));
     }
 
     #[test]

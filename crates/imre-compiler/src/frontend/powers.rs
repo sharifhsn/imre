@@ -30,6 +30,20 @@ fn finite_constant(value: &Expr) -> bool {
     matches!(atom, ExprKind::Float(x) if x.is_finite())
 }
 
+/// As in CPython, bound work by estimating the bit length before exponentiating.
+pub(super) fn constant_integer_power(base: &Expr, exponent: &Expr) -> Option<Expr> {
+    let base = base.tagged_integer_literal()?;
+    let exponent = u32::try_from(exponent.tagged_integer_literal()?).ok()?;
+    let bits = u64::BITS - base.unsigned_abs().leading_zeros();
+    if bits.saturating_mul(exponent) > i128::BITS {
+        return None;
+    }
+    Some(Expr {
+        ty: Type::Int,
+        kind: ExprKind::Int(i128::from(base).checked_pow(exponent)?.to_string()),
+    })
+}
+
 /// Python bools participate in arithmetic as zero and one.
 pub(super) fn integer(value: Expr) -> Expr {
     if value.ty == Type::Bool {
@@ -168,4 +182,19 @@ impl Checker<'_> {
         args.values = args.values.into_iter().map(integer).collect();
         Ok(self.ordered_builtin(operation, ty, args))
     }
+}
+
+#[test]
+fn wide_literal_offsets_do_not_materialize_a_runtime_power() {
+    let compile = |exponent| {
+        crate::compile(
+            &format!("def f(n: int) -> int:\n    return n - 2**{exponent}\nprint(f(1))\n"),
+            &crate::CompileOptions::default(),
+        )
+        .unwrap()
+    };
+    let small = compile(63);
+    assert!(!small.contains("call i64 @imre_int_pow("));
+    assert!(small.contains("call i64 @imre_int_offset("));
+    assert!(compile(1_000_000_000).contains("call i64 @imre_int_pow("));
 }

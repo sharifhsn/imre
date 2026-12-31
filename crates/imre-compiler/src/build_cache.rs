@@ -496,9 +496,9 @@ impl Cache {
         // IR can share an object within the same mode and native toolchain.
         // Pre-policy objects and executables may contain registered code.
         // Version 3: record descriptors gained a class id that type tests read inline.
-        // Version 4: the integration branch combines several layout and lowering changes.
+        // Version 4: record, list and exception layouts changed together.
         let object_inputs = serde_json::to_vec(&(
-            3,
+            4,
             (env::consts::ARCH, env::consts::OS),
             opt.to_str()?,
             options.plain_native,
@@ -537,19 +537,28 @@ impl Cache {
         }
         let root = root.canonicalize().ok()?;
         // Executable lookup runs before IR generation, so it also needs the
-        // source query, startup configuration, and final link inputs.
+        // checking policy, source query, startup configuration, and final link inputs.
         let relro = match link.relro {
             crate::cli::Relro::Full => 0,
             crate::cli::Relro::Partial => 1,
             crate::cli::Relro::Off => 2,
         };
         let link_inputs = serde_json::to_vec(&(
-            8,
+            9,
             module_objects,
+            options.reachable_only,
             (
                 file,
                 command_hash,
                 options.python_startup(),
+                options.python_layout.as_ref().map(|layout| {
+                    (
+                        &layout.prefix,
+                        &layout.base_prefix,
+                        &layout.base_executable,
+                        layout.venv_system_site,
+                    )
+                }),
                 &options.extension_paths,
                 (&options.stdlib_dir, &options.site_dirs),
             ),

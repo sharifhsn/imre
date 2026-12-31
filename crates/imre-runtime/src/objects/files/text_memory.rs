@@ -181,7 +181,9 @@ impl FileState {
         Ok(FileState {
             fd: None,
             raw: false,
+            weak_keys: None,
             name: None,
+            mode: None,
             encoding: None,
             errors: None,
             kind: FileKind::TextMemory,

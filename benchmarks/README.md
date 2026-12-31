@@ -1,8 +1,12 @@
 # Benchmarks
 
+The [diagnostic report canary](diagnostic_report/README.md) measures native Python application work, record lifetimes and the cost of strong parent links against CPython and a pre-collector control.
+
 The [standard library report](stdlib/README.md) tracks which imports compile and which native programs match CPython.
 
 The [upstream Python suite](oss/README.md) measures unchanged scripts from open-source projects and tracks which other scripts Imre can compile.
+
+The [package benchmarks](packages/README.md) compare calls into 20 pinned Python wheels with CPython.
 
 The [native kernels](kernels/README.md) compare dictionary, Unicode and integer operations across Imre, CPython and optimized Rust.
 

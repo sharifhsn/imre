@@ -1,4 +1,6 @@
+import html
 from enum import StrEnum
+from html import escape as escape_html
 from http import HTTPStatus
 from urllib.parse import quote, quote_plus, urlencode, urlsplit, urlunsplit
 
@@ -51,3 +53,10 @@ try:
     print(urlencode({"snow": "☃"}, encoding="ascii"))
 except UnicodeEncodeError as error:
     print(str(error))
+
+for label in ["", "東京", '''<span title="L'été">&amp;</span>''']:
+    query = urlencode({"q": label, "page": "1"}, safe="'")
+    href = html.escape("/search?" + query, True)
+    title = escape_html(s=label)
+    body = html.escape(label, quote=False)
+    print(f'<a href="{href}" title="{title}">{body}</a>')

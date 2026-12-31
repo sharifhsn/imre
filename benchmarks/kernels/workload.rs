@@ -1,5 +1,23 @@
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::hint::black_box;
 use std::time::Instant;
+
+thread_local! {
+    static TOTAL: Cell<u64> = const { Cell::new(0) };
+}
+
+fn account(delta: u64) {
+    TOTAL.set(TOTAL.get() + delta);
+}
+
+fn global_counter(seed: usize, rounds: usize) -> u64 {
+    TOTAL.set(seed as u64);
+    for i in 0..rounds {
+        account((i % 7) as u64);
+    }
+    TOTAL.get()
+}
 
 fn long_keys(width: usize, rounds: usize) -> u64 {
     let prefix = "x".repeat(width - 1);
@@ -151,6 +169,42 @@ fn count(size: usize, rounds: usize) -> u64 {
     total
 }
 
+fn prefix(name: &str, size: usize, rounds: usize) -> u64 {
+    let mut total = 0;
+    if name == "prefix_skipped" {
+        let (a, b) = ("🙂".repeat(size), "界".repeat(size));
+        let selected = vec![false; size];
+        for _ in 0..rounds {
+            let selected = black_box(selected.as_slice());
+            let diff = (0..size).find(|&i| selected[i] && a.chars().nth(i) != b.chars().nth(i));
+            total += diff.unwrap_or(size);
+        }
+        return total as u64;
+    }
+
+    let (a, b) = match name {
+        "prefix_direct" | "prefix_named" => {
+            let common = "Aé界🙂".repeat(size / 4);
+            (format!("{common}x"), format!("{common}y"))
+        }
+        "prefix_early" => {
+            let suffix = "Aé界🙂".repeat(size / 4);
+            (format!("ax{suffix}"), format!("ay{suffix}"))
+        }
+        "prefix_short" => {
+            let path = "src/".repeat(size / 4);
+            (format!("{path}a.py"), format!("{path}b.py"))
+        }
+        "prefix_empty" => (String::new(), String::from("🙂")),
+        _ => panic!("unknown workload {name}"),
+    };
+    for _ in 0..rounds {
+        let (a, b) = black_box((a.as_str(), b.as_str()));
+        total += a.chars().zip(b.chars()).take_while(|(x, y)| x == y).count();
+    }
+    total as u64
+}
+
 fn masked(seed: usize, rounds: usize) -> u64 {
     let mut state = seed as u32;
     for _ in 0..rounds {
@@ -184,17 +238,19 @@ fn main() {
         "window" => window(size, rounds),
         "churn" => churn(size, rounds),
         "mixed_mutation" => mixed_mutation(size, rounds),
+        "global_counter" => global_counter(size, rounds),
         "sparse_edits" => sparse_edits(size, rounds),
         "histogram" => histogram(size, rounds),
         "indexed" | "indexed_len" => indexed(size, rounds),
         "iterated" => iterated(size, rounds),
         "count_indexed" | "count_iterated" => count(size, rounds),
+        name if name.starts_with("prefix_") => prefix(name, size, rounds),
         "masked" | "masked_commuted" => masked(size, rounds),
         "masked_xor" | "masked_xor_split" => masked_xor(size, rounds),
         "startup" => 0,
         _ => panic!("unknown workload {name}"),
     };
-    std::hint::black_box(result);
+    black_box(result);
     let elapsed = start.elapsed().as_nanos();
     println!("{result}\n{elapsed}");
     if args.next().is_some() {

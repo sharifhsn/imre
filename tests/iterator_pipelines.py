@@ -10,16 +10,305 @@ FIXTURES = Path(__file__).resolve().parent / "fixtures" / "iterator_pipelines"
 
 REQUIRE_INT = "def require_int(value: int) -> int:\n    return value\n"
 
+COUNTER = (FIXTURES / "record_next.py").read_text().split("source = Counter(2)")[0]
+PULL = COUNTER + "print(next(Counter(2)))\n"
+
 REJECTED = {
+    "armedgen_twice": '''def scan(flag: bool, data: list[int]) -> None:
+    if flag:
+        values = (k * 3 for k in data if k > 1)
+        for n in values:
+            print(n)
+        print(sum(values))
+    print("end")
+
+
+scan(True, [4, 2, 0, 9])
+scan(False, [3, 1])
+scan(True, [])
+''',
+    "armedgen_outside": '''def scan(flag: bool, data: list[int]) -> None:
+    if flag:
+        values = (k for k in data)
+    if flag:
+        print(sum(values))
+
+
+scan(True, [4, 2, 0, 9])
+scan(False, [3, 1])
+scan(True, [])
+''',
+    "armedgen_source_alias": '''def scan(flag: bool, data: list[int]) -> None:
+    if flag:
+        from warnings import simplefilter as values
+        values = (k * 3 for k in data if k > 1)
+        for n in values:
+            print(n)
+    print("end")
+
+
+scan(True, [4, 2, 0, 9])
+scan(False, [3, 1])
+scan(True, [])
+''',
+    "armedgen_frame": '''def scan(flag: bool, data: list[int]) -> None:
+    if flag:
+        values = (k for k in data)
+        print(sum(values))
+        print('values' in locals())
+    print("end")
+
+
+scan(True, [4, 2, 0, 9])
+scan(False, [3, 1])
+scan(True, [])
+''',
+    "armedgen_repeat": '''def scan(flag: bool, data: list[int]) -> None:
+    if flag:
+        for j in data:
+            values = (k * 3 for k in data if k > 1)
+            for n in values:
+                print(n)
+    print("end")
+
+
+scan(True, [4, 2, 0, 9])
+scan(False, [3, 1])
+scan(True, [])
+''',
+    "armedgen_duplicate": '''def scan(flag: bool, data: list[int]) -> None:
+    if flag:
+        values = (k * 3 for k in data if k > 1)
+        for n in values:
+            print(n)
+    else:
+        values = (k * 5 for k in data if k > 1)
+        for n in values:
+            print(n)
+
+
+scan(True, [4, 2, 0, 9])
+scan(False, [3, 1])
+scan(True, [])
+''',
+    "nx_type_error": PULL.replace("return self.at", "return 'wrong'"),
+    "nx_optionalarg": PULL.replace("__next__(self)", "__next__(self, delta: int = 1)").replace(
+        "self.at += 1", "self.at += delta"
+    ),
+    "nx_extra": COUNTER.replace("__next__(self)", "__next__(self, count: int)") + """try:
+    print(next(Counter(1)))
+except TypeError as exc:
+    print(exc)
+""",
+    "nx_wrong_iterator": COUNTER.replace('-> "Counter"', '-> int').replace(
+        "return self\n", "return 7\n"
+    ) + """try:
+    print(iter(Counter(2)))
+except TypeError as exc:
+    print(exc)
+""",
+    "private_target_alias": "from gettext import gettext as _\nprint([_(\"x\") for _ in [1, 2]])\n",
+    "private_target_function": "def read(x: int) -> int:\n    return x\nprint([read(i) for read in [1] for i in range(2)])\n",
+    "private_target_module": "import math\nprint([math.sqrt(3.0) for math in [2]])\n",
+    "map_type_incompatible_selector": """from typing import Any
+
+
+class Parent:
+    def __init__(self, value: int) -> None:
+        self.value = value
+
+
+class Other:
+    def __init__(self, value: int) -> None:
+        self.value = value
+
+
+def receive(item: type[Any] | Parent | None) -> None:
+    print(item is int)
+
+
+receive(Other(1))
+""",
+    "map_type_null_selector": """from typing import Any
+
+
+class Marker:
+    def __init__(self, value: int) -> None:
+        self.value = value
+
+
+def required(item: type[Any] | tuple[type[Any], ...] | Marker) -> None:
+    print(item is int)
+
+
+def caller(item: type[Any] | Marker | None) -> None:
+    required(item)
+
+
+caller(None)
+""",
+    "map_type_narrow_selector": """from typing import Any
+
+
+class Marker:
+    def __init__(self, value: int) -> None:
+        self.value = value
+
+
+def only_one(value: type[Any] | tuple[type[Any], ...] | Marker | None) -> type[Any] | Marker | None:
+    return value
+
+
+print(only_one(tuple(map(type, [1, 2]))) is int)
+""",
+    "map_type_wrong_target": """def collect(items: list[int]) -> tuple[str, ...]:
+    return tuple(map(type, items))
+
+
+print(collect([1]))
+""",
+    "map_type_bad_item": """def square(n: int) -> int:
+    return n * n
+
+
+print(tuple(map(square, ["cat", "dog"])))
+""",
+    "map_type_bad_arity": """def plus(a: int, b: int) -> int:
+    return a + b
+
+
+print(tuple(map(plus, [1, 2])))
+""",
+    "map_type_extra_source": """print(tuple(map(type, [1], ["x"])))
+""",
+    "map_type_not_iterable": """print(tuple(map(type, 12)))
+""",
+    "map_type_int_promise": """from typing import Any
+
+
+def promise(x: Any) -> tuple[int, ...]:
+    return tuple(map(type, x))
+
+
+print(promise((1, 2)))
+""",
+    "map_type_wrong_class": """from typing import Any
+
+
+def choose(value: Any) -> type[Any]:
+    return tuple(map(type, value))
+
+
+print(choose([1]))
+""",
+    "map_type_arguments": """print(tuple(map(type, ["a"]), 1))
+""",
+    "boxed_iterator_return_list": """from typing import Iterator
+
+
+def read(items: list[int]) -> Iterator[int]:
+    return items
+
+
+print(next(read([1])))
+""",
+    "boxed_iterator_wrong_result": """from typing import Iterator
+
+
+def read(items: list[str]) -> Iterator[int]:
+    return iter(items)
+
+
+print(next(read(["one"])))
+""",
+    "boxed_iterator_erased_to_int": """from typing import Iterator, Any
+
+
+def read(value: Any) -> Iterator[int]:
+    return iter(value)
+
+
+print(next(read(["one"])))
+""",
+    "boxed_iterator_type_var": """from typing import Any, Iterable, Iterator, TypeVar
+
+T = TypeVar("T")
+
+
+def read(items: Iterable[T]) -> Iterator[T]:
+    return iter(["wrong"])
+
+
+def run(items: Any) -> None:
+    print(next(read(items)))
+
+
+run([1, 2, 3])
+""",
+    "boxed_iterator_custom": """from typing import Any, Iterator
+
+
+class Reader:
+    def __iter__(self) -> Iterator[int]:
+        print("called")
+        return iter([1])
+
+
+def read(value: Any) -> None:
+    print(next(iter(value)))
+
+
+read(Reader())
+""",
+    "boxed_iterator_wrong_default": """from typing import Any
+
+
+def read(value: Any) -> int:
+    return next(iter(value))
+
+
+print(read(["word"]))
+""",
+    "boxed_iterator_lazy_alias": """from typing import Iterator
+
+
+def make(items: list[int]) -> Iterator[int]:
+    def iter(seq: list[int]) -> list[int]:
+        return seq
+
+    return iter(items)
+
+
+print(next(make([3])))
+""",
+    "shared_zip_container": "from itertools import repeat\nprint(list(zip(*repeat([1, 2], 2))))\n",
+    "shared_zip_extra": "from itertools import repeat\nprint(list(zip([3], *repeat(iter([1, 2]), 2))))\n",
+    "shared_zip_not_integer": "from itertools import repeat\nprint(list(zip(*repeat(iter([1, 2]), 0.5))))\n",
+    "shared_zip_infinite": "from itertools import repeat\nprint(list(zip(*repeat(iter([1, 2])))))\n",
+    "shared_zip_wrong_keyword": "from itertools import repeat\nprint(list(zip(*repeat(iter([1, 2]), 2), stop=True)))\n",
+    "shared_zip_local": (
+        "from itertools import repeat\n"
+        "def run(repeat: int) -> None:\n"
+        "    print(list(zip(*repeat(iter([1, 2]), 2))))\n"
+        "run(4)\n"
+    ),
     "required_next_adapter": "print(next(filter(None, enumerate(map(int, ['1'])))))\n",
     "invalid_call_inside_invalid_range": REQUIRE_INT + "range(1, 2, 3, require_int('x'))\n",
-    "producer_escape": "from collections.abc import Iterator\ndef values() -> Iterator[int]:\n    for i in range(2):\n        yield i\nsaved = values()\n",
+    "tuple_math_bad_repeat": "print((1,) * 1.5)\n",
+    "tuple_math_bad_reverse": "print('a' * ('b',))\n",
+    "tuple_math_bad_concat": "print(('a',) + ['b'])\n",
+    "tuple_math_bad_left": "print([1] + (2,))\n",
+    "tuple_math_wrong_repeat": "def f(n: int) -> tuple[int, ...]:\n    return ('x',) * n\nprint(f(3))\n",
+    "tuple_math_unknown_index": "def f(n: int) -> int:\n    return ((1, 'two') * n)[n]\nprint(f(1))\n",
+    "tuple_math_bad_prefix": "def f(n: int) -> int:\n    return (('k',) + (1,) * n)[0]\nprint(f(1))\n",
+    "tuple_math_constant_identity": "a = (1,)\nb = (1,)\nprint(a is b)\n",
+    "tuple_math_constant_id": "a = (1,)\nb = (1,)\nprint(id(a) == id(b))\n",
+    "tuple_math_saved_send": "from collections.abc import Iterator\ndef values() -> Iterator[int]:\n    for i in range(2):\n        yield i\nsaved = values()\nsaved.send(3)\n",
     "producer_send": "from collections.abc import Iterator\n\ndef bad() -> Iterator[int]:\n    value = yield 1\n    yield value\n\nprint(sum(bad()))\n",
     "producer_changed": "def numbers():\n    yield 3\n    yield 4\nitems = numbers()\nitems = 3\nfor x in items:\n    print(x)\n",
     "producer_conflict": "def mismatch(n):\n    yield n\n    yield \"not an int\"\nprint(sum(mismatch(5)))\n",
     "producer_delegate": "def nested():\n    yield 1\n    yield from range(2)\nprint(sum(nested()))\n",
     "producer_recursive_no_seed": "def recursion(n: int):\n    for x in recursion(n - 1):\n        yield x\nprint(sum(recursion(3)))\n",
-    "producer_twice": "def countdown(n):\n    yield n\nvalues = countdown(1)\nprint(sum(values))\nprint(sum(values))\n",
     "producer_handles": "from typing import TextIO\ndef bad():\n    yield open(\"in\", encoding=\"utf-8\")\nfor file in bad():\n    print(file.read())\n",
     "producer_wrong_item": "from collections.abc import Iterator\ndef values() -> Iterator[str]:\n    for i in range(2):\n        if i:\n            yield i\nprint(any(values()))\n",
     "producer_handler": "from collections.abc import Iterator\ndef values() -> Iterator[int]:\n    for i in range(2):\n        try:\n            yield i\n        finally:\n            print(i)\nfor x in values():\n    print(x)\n",

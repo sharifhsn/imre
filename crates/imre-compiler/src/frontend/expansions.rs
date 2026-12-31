@@ -140,7 +140,7 @@ impl Checker<'_> {
                     }
                 } else {
                     let pair = shape.map(|(k, v)| self.types.tuple(vec![k, v]));
-                    match self.expansion_source(source, pair)? {
+                    match self.expansion_source(source, pair, None)? {
                         ExpansionSource::Value(value)
                         | ExpansionSource::Iteration(Iteration::Container {
                             iterable: value,
@@ -331,6 +331,13 @@ impl Checker<'_> {
         key: Type,
         value: Type,
     ) -> Result<Expr, String> {
+        if self.types.dictionary_fields(receiver.ty).is_some() {
+            return Err(error(
+                self.source,
+                call,
+                "TypedDict.update requires checked field names and values",
+            ));
+        }
         let mut args = vec![receiver];
         self.mapping_update_sources(call, key, value, &mut args)?;
         Ok(Expr {
@@ -510,7 +517,7 @@ impl Checker<'_> {
                     };
                     if let Some(name) = scalar {
                         self.graph
-                            .checked_non_iterable_spread(self.module, source.range());
+                            .checked_dynamic_iteration(self.module, source.range());
                         let exception = Expr {
                             ty: Type::Exception,
                             kind: ExprKind::Exception {
@@ -651,7 +658,7 @@ impl Checker<'_> {
         {
             ExpansionSource::Value(self.expr_expected_from(source, ty, Some(declaration))?)
         } else {
-            self.expansion_source(source, hint)
+            self.expansion_source(source, hint, None)
                 .map_err(|e| match source {
                     ast::Expr::Generator(it) => e.expected_from(declaration, it.elt.range()),
                     ast::Expr::ListComp(it) => e.expected_from(declaration, it.elt.range()),
@@ -712,7 +719,7 @@ impl Checker<'_> {
             }
             Iteration::Prepared(_)
                 if !matches!(source, ast::Expr::Call(call)
-                if matches!(&*call.func, ast::Expr::Name(name) if name.id == "reversed")) =>
+                if self.unshadowed_builtin(&call.func, "reversed")) =>
             {
                 vec![reserve]
             }
@@ -818,7 +825,7 @@ impl Checker<'_> {
         expression: &ast::Expr,
         element: Option<Type>,
     ) -> Result<Iteration, String> {
-        self.expansion_source(expression, element)?
+        self.expansion_source(expression, element, None)?
             .into_iteration(self, expression)
     }
 
@@ -826,8 +833,19 @@ impl Checker<'_> {
         &mut self,
         expression: &ast::Expr,
         element: Option<Type>,
+        join: Option<&mut row_joins::RowJoin<'_>>,
     ) -> Result<ExpansionSource, String> {
-        if let Some(input) = self.pipeline_input(expression, element, None)? {
+        if join.is_some()
+            && expression.is_list_comp_expr()
+            && let Some(plan) = imre_ast::comprehension::Plan::from_expr(expression)
+            && !plan.body_suspends()
+        {
+            let expected = self.expansion_hint(expression, Type::Str);
+            return self
+                .comprehension_display(&plan, comprehensions::Collector::Display(expected), join)
+                .map(ExpansionSource::Value);
+        }
+        if let Some(input) = self.pipeline_input(expression, element, None, join)? {
             if let Iteration::Prepared(prepared) = &input {
                 self.hint_empty_iteration(prepared, element);
             }
@@ -835,12 +853,20 @@ impl Checker<'_> {
         }
         if let ast::Expr::Call(call) = expression {
             if self.resolve(&call.func).is_some() {
+                // A constructor or factory can return an iterable record.
+                // Feed it through the same acquisition path as a local.
+                let iterable = self.expr(expression)?;
+                if matches!(iterable.ty, Type::Class(id) if self.classes.has_record_iterator(id)) {
+                    return self
+                        .iteration_value(iterable, false, expression)
+                        .map(ExpansionSource::Iteration);
+                }
                 return Ok(ExpansionSource::Iteration(Iteration::Container {
-                    iterable: self.expr(expression)?,
+                    iterable,
                     items: false,
                 }));
             }
-            if matches!(&*call.func, ast::Expr::Name(name) if name.id == "range") {
+            if self.unshadowed_builtin(&call.func, "range") {
                 return self
                     .iteration_input(expression, None, false)
                     .map(ExpansionSource::Iteration);
@@ -898,6 +924,7 @@ impl Checker<'_> {
             } else {
                 receiver
             };
+            let iterable = read_only_mappings::iteration_owner(iterable);
             if self.types.mapping(iterable.ty).is_none() {
                 return Ok(None);
             }
@@ -1052,6 +1079,12 @@ impl Checker<'_> {
         is_set: bool,
         node: &impl Ranged,
     ) -> Result<Expr, String> {
+        if !is_set
+            && let [ast::Expr::Starred(starred)] = values
+            && let Some(list) = self.collect_lazy_list(&starred.value, element)?
+        {
+            return Ok(list);
+        }
         let mut result = is_set.then(|| self.hidden(Type::None));
         let mut prefix = Vec::new();
         let mut body = Vec::new();

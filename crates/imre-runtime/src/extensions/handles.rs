@@ -3,27 +3,37 @@
 
 use super::{ModuleDef, Py, extensions_error};
 use crate::Word;
+use crate::objects::numeric::{self, NumericKind};
 use crate::objects::records::{imre_record_release, imre_record_retain};
+use crate::objects::{Object, imre_object_release, imre_object_retain};
 use crate::{
-    Bytes, Int, Kind, List, imre_int_release, imre_int_retain, imre_list_release, imre_list_retain,
+    Bytes, BytesOwner, Int, Kind, List, Str, imre_int_release, imre_int_retain, imre_list_release,
+    imre_list_retain,
 };
+use num_bigint::BigInt;
 use smallvec::SmallVec;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 
 const BYTES: usize = 2;
+const TEXT: usize = 8;
+const BOX_MASK: usize = MASK | TEXT;
+const NUMERIC: usize = 12;
 const LIST: usize = 4;
 const BIG_INT: usize = 6;
 const MASK: usize = 7;
-// Integers, lists and bytes are shared allocations (8-aligned on every
-// target); boxed values force the same alignment for their Rc payload.
-const _: () = assert!(crate::shared::ALIGN >= 8 && align_of::<Boxed>() >= 8);
+const _: () = assert!(
+    align_of::<BigInt>() >= 8
+        && align_of::<List>() >= 8
+        && align_of::<Bytes>() >= 8
+        && align_of::<Boxed>() >= 16
+);
 
-#[repr(align(8))]
+#[repr(align(16))]
 pub(super) enum Boxed {
     Module(*const ModuleDef),
-    Tuple(SmallVec<[Owned; 2]>),
+    Tuple(TupleItems),
     IntCallback(*const Word),
 }
 
@@ -31,34 +41,80 @@ thread_local! {
     // Aliases to an existing callable must compare equal as PyObject pointers
     // while C owns it. Weak interning never prolongs the receiver's lifetime.
     static CALLBACKS: RefCell<HashMap<Word, Weak<Boxed>>> = RefCell::default();
-    static EMPTY_TUPLE: Cell<Option<Rc<Boxed>>> = const { Cell::new(None) };
 }
 
-/// A previous unobserved argument tuple can provide this call's allocation.
-pub(super) fn argument_tuple(values: SmallVec<[Owned; 2]>) -> Rc<Boxed> {
-    if let Some(mut tuple) = EMPTY_TUPLE.take() {
-        let Some(Boxed::Tuple(storage)) = Rc::get_mut(&mut tuple) else {
-            unreachable!("only unique empty argument tuples enter the cache");
-        };
-        *storage = values;
-        tuple
-    } else {
-        Rc::new(Boxed::Tuple(values))
+/// Idle storage for calls of the same tuple capacity in one module.
+#[derive(Default)]
+pub(super) struct ArgumentCache(Cell<Option<Rc<Boxed>>>);
+
+#[derive(Default)]
+pub(super) struct TupleItems(SmallVec<[Py; 2]>);
+
+impl TupleItems {
+    pub(super) fn as_slice(&self) -> &[Py] {
+        &self.0
     }
 }
 
-/// A tuple retained or returned by C keeps its original arguments and identity.
-pub(super) fn release_arguments(mut tuple: Rc<Boxed>) {
-    if let Some(Boxed::Tuple(values)) = Rc::get_mut(&mut tuple) {
-        // Release all values and any spilled argument buffer before caching
-        // an empty allocation. Drops may reenter; no TLS borrow spans them.
-        drop(std::mem::take(values));
-        drop(EMPTY_TUPLE.replace(Some(tuple)));
+impl Drop for TupleItems {
+    fn drop(&mut self) {
+        for &item in &self.0 {
+            // SAFETY: CallArguments clears borrowed items or acquires
+            // independent references before the final Rc can be dropped.
+            unsafe { item.release() }
+        }
     }
 }
 
-pub(super) fn clear_tuple_cache() {
-    drop(EMPTY_TUPLE.take());
+struct CallArguments<'a> {
+    tuple: Option<Rc<Boxed>>,
+    cache: &'a ArgumentCache,
+}
+
+impl Drop for CallArguments<'_> {
+    fn drop(&mut self) {
+        let mut tuple = self.tuple.take().unwrap();
+        if let Some(Boxed::Tuple(items)) = Rc::get_mut(&mut tuple) {
+            items.0.clear();
+            self.cache.0.set(Some(tuple));
+        } else if let Boxed::Tuple(items) = &*tuple {
+            // The extension kept this tuple. Give it its own references
+            // before control returns to the native caller.
+            for &item in items.as_slice() {
+                // SAFETY: the native caller still roots the original handles.
+                unsafe { item.retain() }
+            }
+        }
+    }
+}
+
+/// Caller roots all argc handles until the function returns, including
+/// through reentry. Only a tuple that outlives the call needs to own them.
+pub(super) unsafe fn with_arguments<T>(
+    cache: &ArgumentCache,
+    args: *const Py,
+    argc: usize,
+    call: impl FnOnce(Py) -> T,
+) -> T {
+    let tuple = cache
+        .0
+        .take()
+        .unwrap_or_else(|| Rc::new(Boxed::Tuple(TupleItems::default())));
+    let mut guard = CallArguments {
+        tuple: Some(tuple),
+        cache,
+    };
+    let tuple = guard.tuple.as_mut().unwrap();
+    let Some(Boxed::Tuple(items)) = Rc::get_mut(tuple) else {
+        unreachable!("expected an unshared, empty tuple")
+    };
+    if argc != 0 {
+        // SAFETY: the compiler supplied argc rooted handles.
+        items
+            .0
+            .extend_from_slice(unsafe { std::slice::from_raw_parts(args, argc) });
+    }
+    call(Py(Rc::as_ptr(tuple).cast_mut().cast()))
 }
 
 impl Drop for Boxed {
@@ -74,7 +130,7 @@ impl Drop for Boxed {
                 // alive until shutdown. Only the final owning reference gets here.
                 if let Some(free) = unsafe { (**def).free } {
                     // SAFETY: the C hook receives its still-live module pointer.
-                    unsafe { free(std::ptr::from_mut(self).cast()) };
+                    unsafe { super::free_module(free, std::ptr::from_mut(self).cast()) };
                 }
             }
             Self::Tuple(_) => {}
@@ -85,6 +141,23 @@ impl Drop for Boxed {
 #[repr(transparent)]
 pub(super) struct Owned(Py);
 
+/// The caller supplies a rooted native callable. Only callbacks need an
+/// owned C handle. Generated code drops that handle on both return paths.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn imre_extension_callback(word: usize) -> Py {
+    let object = CALLBACKS.with_borrow_mut(|cache| {
+        if let Some(existing) = cache.get(&word).and_then(Weak::upgrade) {
+            return existing;
+        }
+        // SAFETY: the exact callable word points to a rooted native record.
+        unsafe { imre_record_retain(word as *const usize) };
+        let object = Rc::new(Boxed::IntCallback(word as *const usize));
+        cache.insert(word, Rc::downgrade(&object));
+        object
+    });
+    Py(Rc::into_raw(object).cast_mut().cast())
+}
+
 impl Owned {
     pub(super) fn new(object: Boxed) -> Self {
         Self(Py(Rc::into_raw(Rc::new(object)).cast_mut().cast()))
@@ -94,11 +167,9 @@ impl Owned {
         Self(Py::integer(value.into_raw()))
     }
 
-    pub(super) fn try_bytes(value: Bytes) -> Option<Self> {
-        let ptr = crate::BytesOwner::into_raw(crate::BytesOwner::try_new(value).ok()?)
-            .cast_mut()
-            .cast::<std::ffi::c_void>();
-        Some(Self(Py(ptr.map_addr(|address| address | BYTES))))
+    pub(super) fn try_bytes(value: Vec<u8>) -> Option<Self> {
+        let root = BytesOwner::for_c(value).ok()?;
+        Some(Self(Py::bits(BytesOwner::into_raw(root) as usize | BYTES)))
     }
 
     pub(super) fn as_py(&self) -> Py {
@@ -114,61 +185,44 @@ impl Owned {
         std::mem::ManuallyDrop::new(self).0
     }
 
-    /// The compiler supplies a live word of the indicated exact native type.
-    pub(super) unsafe fn from_native(kind: u8, word: Word) -> Option<Self> {
-        let value = match kind {
-            0 => Py::NONE,
-            1 => Py::integer(word),
-            2 => Py((word as *mut std::ffi::c_void).map_addr(|address| address | BYTES)),
-            3 => Py((word as *mut std::ffi::c_void).map_addr(|address| address | LIST)),
-            4 => {
-                let object = CALLBACKS.with_borrow_mut(|cache| {
-                    if let Some(existing) = cache.get(&word).and_then(Weak::upgrade) {
-                        return existing;
-                    }
-                    // SAFETY: the exact callable word points to a rooted native record.
-                    unsafe { imre_record_retain(word as *const Word) };
-                    let object = Rc::new(Boxed::IntCallback(word as *const Word));
-                    cache.insert(word, Rc::downgrade(&object));
-                    object
-                });
-                return Some(Self(Py(Rc::into_raw(object).cast_mut().cast())));
-            }
-            _ => {
-                return extensions_error(
-                    Kind::SystemError,
-                    "invalid extension parameter type",
-                    None,
-                );
-            }
-        };
-        // SAFETY: the caller's native value outlives this acquisition.
-        unsafe { value.retain() };
-        Some(Self(value))
-    }
-
     /// Returns an independently owned value in the calling module's native ABI.
-    pub(super) fn native(&self, kind: u32) -> Option<Word> {
+    pub(super) fn into_native(self, kind: u32) -> Option<Word> {
         let value = self.0;
         // SAFETY: self roots this particular handle throughout inspection/acquisition.
         unsafe {
             match kind {
                 0 if value == Py::NONE => Some(0),
                 1 if let Some(word) = value.int_word() => {
-                    imre_int_retain(word);
+                    std::mem::forget(self);
                     Some(word)
                 }
-                2 if let Some(bytes) = value.bytes() => {
-                    crate::retain_bytes(bytes);
-                    Some(bytes as Word)
+                2 | 6 if let Some(bytes) = value.bytes() => {
+                    std::mem::forget(self);
+                    Some(bytes as Word | Word::from(kind == 6))
+                }
+                5 | 6 if let Some(text) = value.text() => {
+                    std::mem::forget(self);
+                    Some(text as Word)
                 }
                 3 if let Some(list) = value.list() => {
-                    imre_list_retain(list);
+                    std::mem::forget(self);
                     Some(list as Word)
                 }
                 4 if let Some(Boxed::IntCallback(record)) = value.boxed() => {
                     imre_record_retain(*record);
                     Some(*record as Word)
+                }
+                7..=9
+                    if let Some(object) = value.numeric()
+                        && matches!(
+                            (kind, numeric::kind(&*object)),
+                            (7, Some(NumericKind::Array))
+                                | (8, Some(NumericKind::FloatView))
+                                | (9, Some(NumericKind::ByteView))
+                        ) =>
+                {
+                    std::mem::forget(self);
+                    Some(object as usize)
                 }
                 _ => extensions_error(
                     Kind::TypeError,
@@ -196,7 +250,7 @@ impl Drop for Owned {
 }
 
 impl Py {
-    // All non-null pointers with this tag carry an aligned crate::BytesOwner address.
+    // A bytes tag with a null payload denotes None.
     pub(super) const NONE: Self = Self(std::ptr::without_provenance_mut(BYTES));
 
     pub(super) fn bits(word: usize) -> Self {
@@ -224,26 +278,31 @@ impl Py {
     }
 
     pub(super) fn bytes(self) -> Option<*const Bytes> {
-        (self != Self::NONE && self.0.addr() & MASK == BYTES).then(|| {
-            self.0
-                .map_addr(|address| address & !MASK)
-                .cast_const()
-                .cast()
-        })
+        (self != Self::NONE && self.0.addr() & MASK == BYTES)
+            .then(|| self.0.map_addr(|a| a & !MASK).cast_const().cast())
+    }
+
+    // SlotAlloc aligns native strings, lists and numeric objects to 16 bytes.
+    fn aligned<T>(self, tag: usize) -> Option<*const T> {
+        (self.0.addr() & BOX_MASK == tag)
+            .then(|| self.0.map_addr(|a| a & !BOX_MASK).cast_const().cast())
+    }
+
+    pub(super) fn text(self) -> Option<*const Str> {
+        self.aligned(TEXT)
     }
 
     pub(super) fn list(self) -> Option<*const List> {
-        (self.0.addr() & MASK == LIST).then(|| {
-            self.0
-                .map_addr(|address| address & !MASK)
-                .cast_const()
-                .cast()
-        })
+        self.aligned(LIST)
+    }
+
+    pub(super) fn numeric(self) -> Option<*const Object> {
+        self.aligned(NUMERIC)
     }
 
     /// Caller roots this opaque PyObject for the entire returned reference.
     pub(super) unsafe fn boxed<'a>(self) -> Option<&'a Boxed> {
-        if self.0.is_null() || self.0.addr() & MASK != 0 || self.exception_kind().is_some() {
+        if self.0.is_null() || self.0.addr() & BOX_MASK != 0 || self.exception_kind().is_some() {
             return None;
         }
         // SAFETY: all remaining valid untagged pointers are Rc<Boxed> payloads.
@@ -255,11 +314,17 @@ impl Py {
             // SAFETY: the caller roots the integer through this acquisition.
             unsafe { imre_int_retain(word) };
         } else if let Some(bytes) = self.bytes() {
-            // SAFETY: the caller roots the immutable byte allocation.
+            // SAFETY: C roots a native bytes reference.
             unsafe { crate::retain_bytes(bytes) };
+        } else if let Some(text) = self.text() {
+            // SAFETY: C roots a native string reference.
+            unsafe { crate::imre_str_retain(text) };
         } else if let Some(list) = self.list() {
             // SAFETY: this tag carries the original list, with no copied backing storage.
             unsafe { imre_list_retain(list) };
+        } else if let Some(object) = self.numeric() {
+            // SAFETY: the caller agrees to keep the numeric object alive during acquisition.
+            unsafe { imre_object_retain(object) };
         } else if !self.0.is_null() && self != Self::NONE && self.exception_kind().is_none() {
             // SAFETY: all remaining valid handles are independently counted boxed objects.
             unsafe { Rc::increment_strong_count(self.0.cast::<Boxed>()) };
@@ -271,14 +336,48 @@ impl Py {
             // SAFETY: the caller transfers one integer reference.
             unsafe { imre_int_release(word) };
         } else if let Some(bytes) = self.bytes() {
-            // SAFETY: the caller transfers one immutable bytes reference.
+            // SAFETY: C transfers a native bytes reference.
             unsafe { crate::release_bytes(bytes) };
+        } else if let Some(text) = self.text() {
+            // SAFETY: C transfers a native string reference.
+            unsafe { crate::imre_str_release(text) };
         } else if let Some(list) = self.list() {
             // SAFETY: the caller transfers a reference to this exact native list.
             unsafe { imre_list_release(list) };
+        } else if let Some(object) = self.numeric() {
+            // SAFETY: the caller transfers one numeric object reference.
+            unsafe { imre_object_release(object) };
         } else if !self.0.is_null() && self != Self::NONE && self.exception_kind().is_none() {
             // SAFETY: the caller transfers one boxed-object reference.
             unsafe { Rc::decrement_strong_count(self.0.cast::<Boxed>()) };
         }
+    }
+}
+
+#[test]
+fn extension_calls_reuse_storage_without_inheriting_oversized_buffers() {
+    // This test exercises slot selection without loading a C module.
+    let module = super::LoadedModule::new(Owned(Py::NONE));
+    let values = [Py::NONE; 65];
+    let call = |argc: u32| {
+        let root = module.for_arity(argc);
+        let args = &values[..argc as usize];
+        // SAFETY: the slice contains argc immortal None handles.
+        unsafe { with_arguments(&root.arguments, args.as_ptr(), args.len(), |_| ()) };
+        let tuple = root.arguments.0.take().unwrap();
+        let Boxed::Tuple(items) = &*tuple else {
+            unreachable!()
+        };
+        assert!(items.as_slice().is_empty());
+        assert!(items.0.capacity() >= args.len());
+        assert!(items.0.capacity() <= args.len().max(2).next_power_of_two());
+        let storage = items.0.as_ptr();
+        root.arguments.0.set(Some(tuple));
+        storage
+    };
+
+    let buffers: Vec<_> = (0..=65).map(call).collect();
+    for (n, storage) in buffers.into_iter().enumerate().rev() {
+        assert_eq!(call(n as u32), storage, "new buffer for {n} arguments");
     }
 }

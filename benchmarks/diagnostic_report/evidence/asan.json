@@ -1,0 +1,30 @@
+{
+  "ASAN_OPTIONS": "detect_leaks=0:halt_on_error=1",
+  "level": 0,
+  "passed": [
+    [
+      "control",
+      0
+    ],
+    [
+      "control",
+      25
+    ],
+    [
+      "control",
+      100
+    ],
+    [
+      "tracked",
+      0
+    ],
+    [
+      "tracked",
+      25
+    ],
+    [
+      "tracked",
+      100
+    ]
+  ]
+}

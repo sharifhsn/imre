@@ -46,7 +46,7 @@ fn decorator_policy(
     configuration(graph, module, call).map(Some)
 }
 
-fn configuration(
+pub(crate) fn configuration(
     graph: &SourceGraph,
     module: ModuleId,
     call: &ast::ExprCall,
@@ -408,7 +408,7 @@ impl Checker<'_> {
             comprehensions::Helper {
                 module: self.module,
                 calls: HashSet::new(),
-                class_reads: HashSet::new(),
+                binding_reads: HashSet::new(),
                 source_frame: false,
                 function: build_wrapper(
                     self.types,
@@ -438,6 +438,24 @@ impl Checker<'_> {
         receiver: &Expr,
         attribute: &ast::ExprAttribute,
     ) -> phase::Result<Option<Expr>, String> {
+        // Use the same receiver-first adapter for direct calls, saved
+        // predicates and annotated returns. Membership IR takes the key first.
+        if attribute.attr.as_str() == "__contains__"
+            && matches!(receiver.ty, Type::FrozenStrings | Type::FrozenInts)
+        {
+            let element = self.types.readable_set_element(receiver.ty).unwrap();
+            return Ok(Some(self.builtin_callable(
+                Some(receiver.clone()),
+                Builtin::SetContains,
+                vec![element],
+                Type::Bool,
+            )));
+        }
+        if attribute.attr.as_str() == "__next__"
+            && let Some(element) = self.types.cursor_element(receiver.ty)
+        {
+            return Ok(Some(self.bound_cursor_next(receiver.clone(), element)));
+        }
         if matches!(receiver.ty, Type::Callable(_))
             && matches!(
                 self.value_source(receiver),
@@ -458,7 +476,7 @@ impl Checker<'_> {
         }
         let site = self.types.source_method_site(receiver.ty);
         if site.is_some_and(|(_, _, ty)| matches!(ty, None | Some(Type::BuiltinClass)))
-            && typing::attribute_index(name).is_some()
+            && (typing::attribute_index(name).is_some() || name == "__doc__")
         {
             return Err(self.unsupported_builtin("source method metadata", attribute));
         }

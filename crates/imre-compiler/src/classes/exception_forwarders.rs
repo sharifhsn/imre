@@ -54,15 +54,14 @@ pub(crate) struct ForwardingInitializer {
 impl ForwardingInitializer {
     /// Every source operation is either a parameter read, a field write or one lexical super call.
     pub(super) fn collect(
+        graph: &SourceGraph,
         definition: DefinitionId,
         node: &ast::StmtClassDef,
         parent: Option<&Class>,
-        module: &crate::modules::SourceModule,
     ) -> Option<Self> {
         let inherited = parent.and_then(|c| c.forwarder.as_ref());
-        let source = &module.source;
+        let source = &graph.modules[definition.module].source;
         if !node.decorator_list.is_empty()
-            || module.bindings.contains_key("super")
             || node
                 .body
                 .iter()
@@ -90,14 +89,6 @@ impl ForwardingInitializer {
             return inherited.cloned();
         };
         let p = &init.parameters;
-        if p.iter_non_variadic_params()
-            .any(|p| p.name().as_str() == "super")
-            || p.vararg
-                .as_ref()
-                .is_some_and(|p| p.name.as_str() == "super")
-        {
-            return None;
-        }
         if (p.vararg.is_none() && inherited.is_none())
             || p.kwarg.is_some()
             || p.vararg.as_ref().is_some_and(|v| v.annotation.is_some())
@@ -156,7 +147,7 @@ impl ForwardingInitializer {
                 }
                 ast::Stmt::Expr(e) => {
                     let call = e.value.as_call_expr()?;
-                    if !super_init(call) || forwarded.is_some() {
+                    if forwarded.is_some() || !resolved_super_init(graph, definition.module, call) {
                         return None;
                     }
                     let mut arguments = Vec::new();

@@ -3,6 +3,1223 @@
 
 use super::*;
 
+pub(crate) enum FunctionBound {
+    Class(DefinitionId),
+    Function,
+    ClassOrFunction(DefinitionId),
+}
+
+/// Compare the full version tuple with a pair. The caller must
+/// independently resolve the left operand to sys.version_info.
+pub(super) fn version_test(expr: &ast::Expr) -> Option<(&ast::Expr, bool)> {
+    let ast::Expr::Compare(test) = expr else {
+        return None;
+    };
+    let [version, ast::Expr::Tuple(pair)] = test.operands.as_ref() else {
+        return None;
+    };
+    let [major, minor] = pair.elts.as_slice() else {
+        return None;
+    };
+    let component = |expr: &ast::Expr| match &expr.as_number_literal_expr()?.value {
+        ast::Number::Int(n) => u32::try_from(n.as_i64()?).ok(),
+        _ => None,
+    };
+    let [a, b, _] = crate::version::components(false);
+    let before = (a, b) < (component(major)?, component(minor)?);
+    match test.ops.as_ref() {
+        [ast::CmpOp::Lt] => Some((version, before)),
+        [ast::CmpOp::GtE] => Some((version, !before)),
+        _ => None,
+    }
+}
+
+impl SourceGraph {
+    /// A matching prefix is smaller than version_info, which has five fields.
+    pub(crate) fn version_pair(&self, module: ModuleId, expr: &ast::Expr) -> Option<bool> {
+        let (version, result) = version_test(expr)?;
+        (self.resolve(module, version) == Some(Binding::Intrinsic(Intrinsic::SysVersionInfo)))
+            .then_some(result)
+    }
+
+    /// Resolve the declared name and whether its TypeVar has a default.
+    /// Only values with no user calls are admitted at module initialization.
+    pub(crate) fn parameter_declaration<'a>(
+        &self,
+        module: ModuleId,
+        statement: &'a ast::Stmt,
+    ) -> Option<(&'a str, bool)> {
+        self.checked_parameter(module, statement)
+            .map(|(name, default, _)| (name, default))
+    }
+
+    /// A validated type parameter only names a type. Its bound classes
+    /// need their ordinary import effects but are not constructed by it.
+    /// Share this proof between the root collector and module execution.
+    pub(crate) fn erased_parameter(&self, id: DefinitionId) -> bool {
+        let source = &self.modules[id.module];
+        self.parameter_declaration(id.module, &source.parsed.suite()[id.statement])
+            .is_some_and(|(name, _)| match source.bindings.get(name) {
+                Some(Binding::Value(owner)) => {
+                    *owner == id && !source.rebound_values.contains(&id.statement)
+                }
+                Some(Binding::ConditionalValue) => true,
+                _ => false,
+            })
+    }
+
+    /// Keep the exact call selected by the language version guard so
+    /// class annotations and import-time validation cannot disagree.
+    fn checked_parameter<'a>(
+        &self,
+        module: ModuleId,
+        statement: &'a ast::Stmt,
+    ) -> Option<(&'a str, bool, &'a ast::ExprCall)> {
+        let selected = if let ast::Stmt::If(guard) = statement {
+            if self.resolve(module, &guard.test)
+                != Some(Binding::Intrinsic(Intrinsic::TypeChecking))
+            {
+                return None;
+            }
+            let mut chosen = None;
+            for clause in &guard.elif_else_clauses {
+                if let Some(test) = &clause.test
+                    && !self.version_pair(module, test)?
+                {
+                    continue;
+                }
+                let [stmt] = clause.body.as_slice() else {
+                    return None;
+                };
+                chosen = Some(stmt);
+                break;
+            }
+            chosen?
+        } else {
+            statement
+        };
+        let ast::Stmt::Assign(assign) = selected else {
+            return None;
+        };
+        let [ast::Expr::Name(target)] = assign.targets.as_slice() else {
+            return None;
+        };
+        let ast::Expr::Call(call) = &*assign.value else {
+            return None;
+        };
+        if self.resolve(module, &call.func) != Some(Binding::Intrinsic(Intrinsic::TypeVar))
+            || !matches!(call.arguments.args.as_ref(), [ast::Expr::StringLiteral(name)]
+                if name.value.to_str() == target.id.as_str())
+        {
+            return None;
+        }
+        let mut options = HashSet::new();
+        let mut variance = false;
+        for keyword in &call.arguments.keywords {
+            let name = keyword.arg.as_deref()?;
+            if !options.insert(name) {
+                return None;
+            }
+            match name {
+                "covariant" | "contravariant"
+                    if !variance && matches!(keyword.value, ast::Expr::BooleanLiteral(_)) =>
+                {
+                    variance = true;
+                }
+                "bound" | "default" if self.closed_generic_argument(module, &keyword.value, 0) => {}
+                "bound"
+                    if self.callback_bound(module, &keyword.value).is_some()
+                        || self.quoted_class_bound(module, &keyword.value).is_some() => {}
+                _ => return None,
+            }
+        }
+        Some((target.id.as_str(), options.contains("default"), call))
+    }
+
+    /// Keep an imported reference only if its sole reaching binding is
+    /// an eager, earlier from-import of the declaration. A same-spelled
+    /// name inside another scope or a possibly unbound branch is insufficient.
+    fn imported_declaration(&self, module: ModuleId, expr: &ast::Expr, declared: &str) -> bool {
+        let Some(name) = expr.as_name_expr() else {
+            return false;
+        };
+        let source = &self.modules[module];
+        !self.session.needs_mutable_slot(module, name.id.as_str())
+            && source.parsed.suite().iter().take_while(|s| s.end() <= expr.start()).any(|s| {
+                matches!(s, ast::Stmt::ImportFrom(import) if !import.is_lazy
+                    && import.names.iter().any(|alias| alias.name.as_str() == declared
+                        && alias.asname.as_ref().unwrap_or(&alias.name).as_str() == name.id.as_str()
+                        && self.session.has_binding_at(module, expr, alias.range(), &source.parsed)))
+            })
+    }
+
+    fn type_parameter(
+        &self,
+        module: ModuleId,
+        class: &ast::StmtClassDef,
+        item: &ast::Expr,
+    ) -> Option<(DefinitionId, bool)> {
+        let name = item.as_name_expr()?.id.as_str();
+        if let Some(Binding::Value(id)) = self.resolve(module, item)
+            && id.module != module
+        {
+            let owner = &self.modules[id.module];
+            let (declared, default) =
+                self.parameter_declaration(id.module, owner.parsed.suite().get(id.statement)?)?;
+            if owner.rebound_values.contains(&id.statement)
+                || self.session.needs_mutable_slot(id.module, declared)
+                || owner.bindings.get(declared) != Some(&Binding::Value(id))
+                || !self.imported_declaration(module, item, declared)
+            {
+                return None;
+            }
+            return Some((id, default));
+        }
+        let mut parameter = None;
+        for (statement, stmt) in self.modules[module].parsed.suite().iter().enumerate() {
+            if stmt.start() >= class.start() {
+                break;
+            }
+            if !crate::narrowing::assigned_names(std::slice::from_ref(stmt)).contains(name) {
+                continue;
+            }
+            let (declared, default) = self.parameter_declaration(module, stmt)?;
+            if declared != name || parameter.is_some() {
+                return None;
+            }
+            parameter = Some((DefinitionId { module, statement }, default));
+        }
+        parameter
+    }
+
+    fn declared_class(
+        &self,
+        module: ModuleId,
+        item: &ast::Expr,
+    ) -> Option<(ModuleId, &ast::StmtClassDef)> {
+        let name = item.as_name_expr()?.id.as_str();
+        let Binding::Definition(id) = self.resolve(module, item)? else {
+            return None;
+        };
+        let owner = &self.modules[id.module];
+        let ast::Stmt::ClassDef(root) = owner.parsed.suite().get(id.statement)? else {
+            return None;
+        };
+        let declared = root.name.id.as_str();
+        if owner.bindings.get(declared) != Some(&Binding::Definition(id))
+            || self.session.needs_mutable_slot(id.module, declared)
+            || if id.module == module {
+                root.end() > item.start() || declared != name
+            } else {
+                !self.imported_declaration(module, item, declared)
+            }
+        {
+            return None;
+        }
+        Some((id.module, root))
+    }
+
+    /// A class argument must have the ordinary type metaclass throughout
+    /// its ancestry. Do not infer this from the last class alone.
+    fn ordinary_class_argument(&self, module: ModuleId, item: &ast::Expr, depth: usize) -> bool {
+        if depth >= 16 {
+            return false;
+        }
+        let Some((owner, class)) = self.declared_class(module, item) else {
+            return false;
+        };
+        // A regular dataclass decorator updates the existing class in place.
+        // slots=True can return a different class, so keep rejecting it here.
+        if (!self.identity_class_decorators(owner, class)
+            && !matches!(crate::classes::dataclass_options(self, owner, class),
+                Ok(Some(options)) if !options.value_struct && !options.slots))
+            || class.type_params.is_some()
+            || self.has_generic_hook(owner, class)
+        {
+            return false;
+        }
+        let Some(args) = &class.arguments else {
+            return true;
+        };
+        args.keywords.is_empty()
+            && match args.args.as_slice() {
+                [] => true,
+                [base] => {
+                    self.reads_builtin(owner, base, "object")
+                        || self.ordinary_class_argument(owner, base, depth + 1)
+                }
+                _ => false,
+            }
+    }
+
+    fn has_generic_hook(&self, module: ModuleId, root: &ast::StmtClassDef) -> bool {
+        let hooks = [
+            "__class_getitem__",
+            "__mro_entries__",
+            "__init_subclass__",
+            "__parameters__",
+            "__typing_subst__",
+            "__typing_prepare_subst__",
+        ];
+        root.body.iter().any(|stmt| {
+            if let ast::Stmt::If(guard) = stmt
+                && guard.elif_else_clauses.is_empty()
+                && self.version_pair(module, &guard.test) == Some(false)
+            {
+                return false;
+            }
+            matches!(stmt, ast::Stmt::FunctionDef(f) if hooks.contains(&f.name.as_str()))
+                || crate::narrowing::assigned_names(std::slice::from_ref(stmt))
+                    .iter()
+                    .any(|n| hooks.contains(&n.as_str()))
+        })
+    }
+
+    /// Ordered type variables on an ordinary Generic declaration. The
+    /// optional suffix can be omitted by a subclass, as in PEP 696.
+    fn generic_parameters(
+        &self,
+        module: ModuleId,
+        class: &ast::StmtClassDef,
+        slice: &ast::Expr,
+    ) -> Option<(HashSet<DefinitionId>, usize)> {
+        let params = match slice {
+            ast::Expr::Tuple(items) => items.elts.as_slice(),
+            single => std::slice::from_ref(single),
+        };
+        let mut seen = HashSet::new();
+        let mut required = 0;
+        for (index, param) in params.iter().enumerate() {
+            let (id, default) = self.type_parameter(module, class, param)?;
+            if !seen.insert(id) {
+                return None;
+            }
+            if !default {
+                if index != required {
+                    return None;
+                }
+                required += 1;
+            }
+        }
+        (!seen.is_empty()).then_some((seen, required))
+    }
+
+    /// Resolve an application of a prior, unmodified Generic root to
+    /// inert type arguments. Only the original nominal parent participates
+    /// in fixed storage. A second Generic must bind every free parameter.
+    pub(crate) fn applied_generic_bases<'a>(
+        &self,
+        module: ModuleId,
+        class: &'a ast::StmtClassDef,
+    ) -> Option<(&'a ast::Expr, Option<&'a ast::Expr>)> {
+        let (arity, _) = self.applied_generic_arity(module, class, 0)?;
+        let args = &class.arguments.as_ref()?.args;
+        let primary = &*args.first()?.as_subscript_expr()?.value;
+        // Only the typing.Generic marker disappears. An ordinary second
+        // base participates in layout, lookup and isinstance checks.
+        let companion = args.get(1).filter(|arg| arg.is_name_expr());
+        if companion.is_some() && arity != 0 {
+            return None;
+        }
+        Some((primary, companion))
+    }
+
+    /// Only closed class declarations and known typing forms can be
+    /// erased here. Arbitrary unions could execute user-defined |.
+    fn closed_generic_argument(&self, module: ModuleId, item: &ast::Expr, depth: usize) -> bool {
+        if depth >= 16 {
+            return false;
+        }
+        match self.resolve(module, item) {
+            Some(Binding::Intrinsic(
+                Intrinsic::Any
+                | Intrinsic::Calendar(crate::ir::CalendarType::DateTime)
+                | Intrinsic::Declaration(
+                    "typing.SupportsInt" | "typing.SupportsIndex" | "typing.SupportsFloat",
+                ),
+            )) => return true,
+            // Follow an eager, earlier alias in its defining module. A
+            // forward reference, lazy type statement or import is not
+            // evidence that the runtime argument has already been evaluated.
+            Some(Binding::TypeAlias(owner, index)) if owner == module => {
+                let (Some(name), Some(TypeAlias::Expression(expr))) =
+                    (item.as_name_expr(), self.modules[owner].aliases.get(index))
+                else {
+                    return false;
+                };
+                return expr.end() <= item.start()
+                    && !self.session.needs_mutable_slot(module, name.id.as_str())
+                    && self.closed_generic_argument(owner, expr, depth + 1);
+            }
+            // These are the compiler's immutable class declarations, with
+            // no user metaclass or decorator that could intercept a union.
+            Some(Binding::Definition(id)) if self.modules[id.module].bundled => {
+                return matches!(&self.modules[id.module].parsed.suite()[id.statement],
+                    ast::Stmt::ClassDef(class) if class.decorator_list.is_empty()
+                        && class.arguments.as_ref().is_none_or(|args| args.keywords.is_empty()));
+            }
+            Some(Binding::Definition(_)) => {
+                return self.ordinary_class_argument(module, item, depth);
+            }
+            _ => {}
+        }
+        if ["int", "str", "bytes", "float", "bool", "object"]
+            .iter()
+            .any(|name| self.reads_builtin(module, item, name))
+        {
+            return true;
+        }
+        let known = |expr| self.closed_generic_argument(module, expr, depth + 1);
+        match item {
+            ast::Expr::Subscript(sub)
+                if self.resolve(module, &sub.value)
+                    == Some(Binding::Intrinsic(Intrinsic::Union)) =>
+            {
+                matches!(sub.slice.as_ref(), ast::Expr::Tuple(items)
+                    if items.elts.len() >= 2 && items.elts.iter().all(known))
+            }
+            ast::Expr::Subscript(sub)
+                if self.resolve(module, &sub.value)
+                    == Some(Binding::Intrinsic(Intrinsic::NominalClass("os.PathLike"))) =>
+            {
+                known(&sub.slice)
+            }
+            ast::Expr::BinOp(op) if op.op == ast::Operator::BitOr => {
+                known(&op.left) && known(&op.right)
+            }
+            ast::Expr::Subscript(sub) if self.reads_builtin(module, &sub.value, "tuple") => {
+                matches!(sub.slice.as_ref(), ast::Expr::Tuple(fields)
+                    if matches!(fields.elts.as_slice(), [element, ast::Expr::EllipsisLiteral(_)] if known(element)))
+            }
+            ast::Expr::Subscript(sub)
+                if self.resolve(module, &sub.value)
+                    == Some(Binding::Intrinsic(Intrinsic::TYPING_IO)) =>
+            {
+                self.resolve(module, &sub.slice) == Some(Binding::Intrinsic(Intrinsic::Any))
+            }
+            _ => false,
+        }
+    }
+
+    fn applied_generic_arity(
+        &self,
+        module: ModuleId,
+        class: &ast::StmtClassDef,
+        depth: usize,
+    ) -> Option<(usize, usize)> {
+        if depth >= 32 {
+            return None;
+        }
+        let args = class.arguments.as_ref()?;
+        if !args.keywords.is_empty()
+            || !self.identity_class_decorators(module, class)
+            || class.type_params.is_some()
+            || args.args.len() > 2
+        {
+            return None;
+        }
+        let app = args.args.first()?.as_subscript_expr()?;
+        let (owner, root) = self.declared_class(module, &app.value)?;
+        let (arity, required) = if let Some(marker) = self.generic_marker(owner, root) {
+            let sub = root.arguments.as_ref()?.args[marker].as_subscript_expr()?;
+            let (params, required) = self.generic_parameters(owner, root, &sub.slice)?;
+            (params.len(), required)
+        } else {
+            self.applied_generic_arity(owner, root, depth + 1)?
+        };
+        if self.has_generic_hook(owner, root) {
+            return None;
+        }
+        let provided = match app.slice.as_ref() {
+            ast::Expr::Tuple(items) => items.elts.as_slice(),
+            single => std::slice::from_ref(single),
+        };
+        if provided.is_empty() || !(required..=arity).contains(&provided.len()) {
+            return None;
+        }
+        let explicit = if let Some(extra) = args.args.get(1)
+            && extra.is_name_expr()
+            && depth == 0
+        {
+            // A second local class is checked by the layout resolver. Never
+            // assume its type parameters when specializing a later subclass.
+            let Binding::Definition(id) = self.resolve(module, extra)? else {
+                return None;
+            };
+            if id.module != module
+                || !matches!(self.modules[module].parsed.suite().get(id.statement),
+                    Some(ast::Stmt::ClassDef(parent)) if parent.start() < class.start())
+            {
+                return None;
+            }
+            None
+        } else if let Some(extra) = args.args.get(1) {
+            let generic = extra.as_subscript_expr()?;
+            if self.resolve(module, &generic.value) != Some(Binding::Intrinsic(Intrinsic::Generic))
+            {
+                return None;
+            }
+            Some(self.generic_parameters(module, class, &generic.slice)?)
+        } else {
+            None
+        };
+        let mut remaining = HashSet::new();
+        let mut needed = 0;
+        for item in provided {
+            // typing accepts a direct None argument as type(None). This
+            // conversion does not apply to expressions like None | None.
+            if item.is_none_literal_expr() || self.closed_generic_argument(module, item, 0) {
+                continue;
+            }
+            let (var, default) = self.type_parameter(module, class, item)?;
+            if let Some((names, _)) = &explicit {
+                if !names.contains(&var) {
+                    return None;
+                }
+            } else if remaining.insert(var) && !default {
+                if needed + 1 != remaining.len() {
+                    return None;
+                }
+                needed += 1;
+            }
+        }
+        Some(
+            explicit.map_or((remaining.len(), needed), |(names, required)| {
+                (names.len(), required)
+            }),
+        )
+    }
+
+    /// An ordinary function binds a legacy variable through its parameters.
+    /// Resolve the original declaration before inferring the call layout.
+    pub(crate) fn function_parameter(
+        &self,
+        module: ModuleId,
+        function: &ast::StmtFunctionDef,
+        item: &ast::Expr,
+    ) -> Option<DefinitionId> {
+        let (id, call) = self.function_variable(module, function, item)?;
+        call.arguments.keywords.is_empty().then_some(id)
+    }
+
+    /// A class default and a parsed forward reference both read a module
+    /// name without a local reaching definition at the use site. Their
+    /// callers separately check the selected binding in its defining module.
+    pub(super) fn earlier_from_import(
+        &self,
+        module: ModuleId,
+        local: &str,
+        declared: &str,
+        before: &ast::Expr,
+    ) -> bool {
+        !self.session.needs_mutable_slot(module, local)
+            && self.modules[module]
+                .parsed
+                .suite()
+                .iter()
+                .take_while(|s| s.end() <= before.start())
+                .any(|s| {
+                    matches!(s, ast::Stmt::ImportFrom(import) if !import.is_lazy
+                    && import.names.iter().any(|alias| alias.name.as_str() == declared
+                        && alias.asname.as_ref().unwrap_or(&alias.name).as_str() == local))
+                })
+    }
+
+    /// Parsed forward references have offsets relative to the string.
+    /// Resolve names through eager imports in the declaring module, using
+    /// the actual bound as the source position. Do not consult a caller's
+    /// namespace or evaluate an arbitrary attribute expression.
+    fn callback_bound(&self, module: ModuleId, value: &ast::Expr) -> Option<FunctionBound> {
+        let parsed;
+        let expression = if let ast::Expr::StringLiteral(text) = value {
+            parsed = ruff_python_parser::parse_expression(text.value.to_str()).ok()?;
+            parsed.expr()
+        } else {
+            value
+        };
+        let ast::Expr::Subscript(sub) = expression else {
+            return self
+                .quoted_function_bound(module, value)
+                .map(FunctionBound::ClassOrFunction);
+        };
+        let source = &self.modules[module];
+        let symbol = |expr: &ast::Expr, member: &str| -> Option<Binding> {
+            if let Some(local) = expr.as_name_expr() {
+                let name = local.id.as_str();
+                return self
+                    .earlier_from_import(module, name, member, value)
+                    .then(|| source.bindings.get(name).copied())
+                    .flatten();
+            }
+            let attr = expr.as_attribute_expr()?;
+            let name = attr.value.as_name_expr()?.id.as_str();
+            let Binding::IntrinsicModule(namespace) = *source.bindings.get(name)? else {
+                return None;
+            };
+            let imported = match namespace {
+                IntrinsicModule::Typing => "typing",
+                IntrinsicModule::CollectionsAbc => "collections.abc",
+                _ => return None,
+            };
+            if attr.attr.as_str() != member
+                || self.session.needs_mutable_slot(module, name)
+                || !source
+                    .parsed
+                    .suite()
+                    .iter()
+                    .take_while(|s| s.end() <= value.start())
+                    .any(|s| {
+                        matches!(s, ast::Stmt::Import(import) if !import.is_lazy &&
+                        import.names.iter().any(|alias| alias.name.as_str() == imported
+                            && alias.asname.as_ref().unwrap_or(&alias.name).as_str() == name))
+                    })
+            {
+                return None;
+            }
+            namespace.symbol(member)
+        };
+        let [ast::Expr::EllipsisLiteral(_), result] = sub.slice.as_tuple_expr()?.elts.as_slice()
+        else {
+            return None;
+        };
+        (symbol(&sub.value, "Callable")? == Binding::Intrinsic(Intrinsic::Callable)
+            && symbol(result, "Any")? == Binding::Intrinsic(Intrinsic::Any))
+        .then_some(FunctionBound::Function)
+    }
+
+    /// Resolve a quoted union without treating the parsed expression's
+    /// offsets as source indexes. Only two simple, earlier names can
+    /// participate and neither is looked up through a user-defined object.
+    fn quoted_function_bound(&self, module: ModuleId, value: &ast::Expr) -> Option<DefinitionId> {
+        let ast::Expr::StringLiteral(text) = value else {
+            return None;
+        };
+        let parsed = ruff_python_parser::parse_expression(text.value.to_str()).ok()?;
+        let ast::Expr::BinOp(union) = parsed.expr() else {
+            return None;
+        };
+        if union.op != ast::Operator::BitOr {
+            return None;
+        }
+        let source = &self.modules[module];
+        let mut record = None;
+        let mut function = false;
+        for arm in [&union.left, &union.right] {
+            let name = arm.as_name_expr()?.id.as_str();
+            if self.session.needs_mutable_slot(module, name) {
+                return None;
+            }
+            match *source.bindings.get(name)? {
+                Binding::Definition(id) if record.is_none() => {
+                    let origin = &self.modules[id.module];
+                    let ast::Stmt::ClassDef(class) = origin.parsed.suite().get(id.statement)?
+                    else {
+                        return None;
+                    };
+                    let declared = class.name.as_str();
+                    if origin.bindings.get(declared) != Some(&Binding::Definition(id))
+                        || self.session.needs_mutable_slot(id.module, declared)
+                    {
+                        return None;
+                    }
+                    if id.module == module {
+                        if class.end() > value.start() || name != declared {
+                            return None;
+                        }
+                    } else if !self.earlier_from_import(module, name, declared, value) {
+                        return None;
+                    }
+                    record = Some(id);
+                }
+                Binding::TypeAlias(owner, index) if owner == module && !function => {
+                    let TypeAlias::Expression(expr) = source.aliases.get(index)? else {
+                        return None;
+                    };
+                    let sub = expr.as_subscript_expr()?;
+                    if expr.end() > value.start()
+                        || self.resolve(module, &sub.value)
+                            != Some(Binding::Intrinsic(Intrinsic::Callable))
+                        || !matches!(sub.slice.as_ref(), ast::Expr::Tuple(items)
+                            if matches!(items.elts.as_slice(), [ast::Expr::EllipsisLiteral(_), result]
+                                if self.resolve(module, result) == Some(Binding::Intrinsic(Intrinsic::Any))))
+                    {
+                        return None;
+                    }
+                    function = true;
+                }
+                _ => return None,
+            }
+        }
+        function.then_some(record?)
+    }
+
+    /// A nominal bound supplies the base view for an ordinary function's
+    /// parameters and result. A returned decorator can use the same module
+    /// variable in its own signature if the outer scope does not bind it.
+    pub(crate) fn function_parameter_bound(
+        &self,
+        module: ModuleId,
+        item: &ast::Expr,
+    ) -> Option<FunctionBound> {
+        let name = item.as_name_expr()?.id.as_str();
+        let statements = self.modules[module].parsed.suite();
+        let index = statements.partition_point(|stmt| stmt.end() <= item.start());
+        let function = statements.get(index)?.as_function_def_stmt()?;
+        let contains = |expr: &ast::Expr| expr.range().contains_range(item.range());
+        let signature = |f: &ast::StmtFunctionDef| {
+            f.type_params.is_none()
+                && (f
+                    .parameters
+                    .iter_non_variadic_params()
+                    .any(|p| p.annotation().is_some_and(contains))
+                    || f.returns.as_deref().is_some_and(contains))
+        };
+        if !signature(function)
+            && (function.type_params.is_some()
+                || !function
+                    .body
+                    .iter()
+                    .any(|stmt| stmt.as_function_def_stmt().is_some_and(signature))
+                || function
+                    .parameters
+                    .iter()
+                    .any(|p| p.name().as_str() == name)
+                || crate::narrowing::assigned_names(&function.body).contains(name))
+        {
+            return None;
+        }
+        let (id, call) = self.function_variable(module, function, item)?;
+        let [keyword] = call.arguments.keywords.as_ref() else {
+            return None;
+        };
+        if keyword.arg.as_deref()? != "bound" {
+            return None;
+        }
+        if keyword.value.is_name_expr() {
+            let Binding::Definition(class) = self.resolve(id.module, &keyword.value)? else {
+                return None;
+            };
+            Some(FunctionBound::Class(class))
+        } else {
+            self.callback_bound(id.module, &keyword.value)
+        }
+    }
+
+    fn function_variable(
+        &self,
+        module: ModuleId,
+        function: &ast::StmtFunctionDef,
+        item: &ast::Expr,
+    ) -> Option<(DefinitionId, &ast::ExprCall)> {
+        item.as_name_expr()?;
+        let Binding::Value(id) = self.resolve_type(module, item)? else {
+            return None;
+        };
+        let source = &self.modules[module];
+        let Binding::Definition(owner) = *source.bindings.get(function.name.as_str())? else {
+            return None;
+        };
+        if owner.module != module
+            || source.parsed.suite().get(owner.statement)?.range() != function.range()
+        {
+            return None;
+        }
+        let origin = &self.modules[id.module];
+        let stmt = origin.parsed.suite().get(id.statement)?;
+        let (declared, _, call) = self.checked_parameter(id.module, stmt)?;
+        if origin.bindings.get(declared) != Some(&Binding::Value(id))
+            || origin.rebound_values.contains(&id.statement)
+            || self.session.needs_mutable_slot(id.module, declared)
+            || (id.module == module
+                && (stmt.end() > function.start() || item.as_name_expr()?.id.as_str() != declared))
+            || (id.module != module && !self.imported_declaration(module, item, declared))
+        {
+            return None;
+        }
+        Some((id, call))
+    }
+
+    /// A quoted simple bound can name the class following its TypeVar.
+    /// Resolving its declaration does not load the class at module startup.
+    fn quoted_class_bound(&self, module: ModuleId, bound: &ast::Expr) -> Option<DefinitionId> {
+        let ast::Expr::StringLiteral(text) = bound else {
+            return None;
+        };
+        let name = text.value.to_str();
+        let source = &self.modules[module];
+        let Binding::Definition(owner) = *source.bindings.get(name)? else {
+            return None;
+        };
+        if owner.module != module
+            || self.session.needs_mutable_slot(module, name)
+            || source
+                .parsed
+                .suite()
+                .get(owner.statement)?
+                .as_class_def_stmt()?
+                .name
+                .as_str()
+                != name
+        {
+            return None;
+        }
+        Some(owner)
+    }
+
+    /// A free legacy type variable on an instance method binds at a call.
+    /// A variable supplied by a class base instead belongs to the owner,
+    /// even if it has the same spelling as a method's other annotations.
+    pub(crate) fn method_parameter(
+        &self,
+        owner: DefinitionId,
+        method: &ast::StmtFunctionDef,
+        item: &ast::Expr,
+    ) -> Option<DefinitionId> {
+        let module = owner.module;
+        let source = &self.modules[module];
+        let class = source
+            .parsed
+            .suite()
+            .get(owner.statement)?
+            .as_class_def_stmt()?;
+        let name = item.as_name_expr()?.id.as_str();
+        let Binding::Value(variable) = self.resolve_type(module, item)? else {
+            return None;
+        };
+        if class.type_params.is_some()
+            || method.type_params.is_some()
+            || !method.decorator_list.is_empty()
+            || !class.body.iter().any(|s| {
+                s.as_function_def_stmt()
+                    .is_some_and(|f| f.range() == method.range() && f.name == method.name)
+            })
+            || crate::narrowing::assigned_names(&class.body).contains(name)
+            || self.type_parameter(module, class, item)?.0 != variable
+            || class.arguments.as_ref().is_some_and(|bases| {
+                bases.args.iter().any(|base| {
+                    ast::helpers::any_over_expr(base, |e| {
+                        e.is_name_expr()
+                            && self.resolve_type(module, e) == Some(Binding::Value(variable))
+                    })
+                })
+            })
+        {
+            return None;
+        }
+        let origin = &self.modules[variable.module];
+        let (declared, _, call) = self.checked_parameter(
+            variable.module,
+            origin.parsed.suite().get(variable.statement)?,
+        )?;
+        (call.arguments.keywords.is_empty()
+            && origin.bindings.get(declared) == Some(&Binding::Value(variable))
+            && !origin.rebound_values.contains(&variable.statement)
+            && !self.session.needs_mutable_slot(variable.module, declared))
+        .then_some(variable)
+    }
+
+    /// A TypeVar bound to the declaring class and attached to self is
+    /// specialized like Self on each inherited physical method. A direct
+    /// parameter or result must refer to that same earlier binding.
+    pub(crate) fn receiver_parameter(
+        &self,
+        module: ModuleId,
+        owner: DefinitionId,
+        item: &ast::Expr,
+        variable: DefinitionId,
+    ) -> Option<()> {
+        if module != owner.module
+            || variable.module != module
+            || variable.statement >= owner.statement
+        {
+            return None;
+        }
+        let source = &self.modules[module];
+        let class = source
+            .parsed
+            .suite()
+            .get(owner.statement)?
+            .as_class_def_stmt()?;
+        let (name, _, call) =
+            self.checked_parameter(module, source.parsed.suite().get(variable.statement)?)?;
+        let [keyword] = call.arguments.keywords.as_ref() else {
+            return None;
+        };
+        if keyword.arg.as_deref()? != "bound"
+            || self.quoted_class_bound(module, &keyword.value)? != owner
+            || source.bindings.get(name) != Some(&Binding::Value(variable))
+            || source.rebound_values.contains(&variable.statement)
+            || self.session.needs_mutable_slot(module, name)
+            || class.type_params.is_some()
+            || crate::narrowing::assigned_names(&class.body).contains(name)
+            || self.type_parameter(module, class, item)?.0 != variable
+        {
+            return None;
+        }
+        let method = class
+            .body
+            .iter()
+            .filter_map(ast::Stmt::as_function_def_stmt)
+            .find(|method| method.range().contains_range(item.range()))?;
+        let mut params = method.parameters.iter_non_variadic_params();
+        let receiver = params.next()?;
+        let declared = receiver.annotation()?;
+        if method.type_params.is_some()
+            || !method.decorator_list.is_empty()
+            || declared.as_name_expr()?.id != name
+            || self.resolve_type(module, declared) != Some(Binding::Value(variable))
+        {
+            return None;
+        }
+        (declared.range() == item.range()
+            || method
+                .returns
+                .as_deref()
+                .is_some_and(|ret| ret.range() == item.range())
+            || params.any(|p| p.annotation().is_some_and(|ty| ty.range() == item.range())))
+        .then_some(())
+    }
+
+    /// A callback result variable can use the existing erased function
+    /// representation when the method result explicitly admits Any. Limit
+    /// this rule to the result positions of that one callback and method.
+    /// Mutable containers, unrelated parameters and bare T returns still
+    /// require a checked specialization.
+    pub(crate) fn erased_callback_result(
+        &self,
+        module: ModuleId,
+        owner: DefinitionId,
+        item: &ast::Expr,
+        variable: DefinitionId,
+    ) -> Option<()> {
+        if owner.module != module {
+            return None;
+        }
+        let class = self.modules[module]
+            .parsed
+            .suite()
+            .get(owner.statement)?
+            .as_class_def_stmt()?;
+        let name = item.as_name_expr()?.id.as_str();
+        if class.type_params.is_some()
+            || self.type_parameter(module, class, item)?.0 != variable
+            || crate::narrowing::assigned_names(&class.body).contains(name)
+        {
+            return None;
+        }
+        let origin = &self.modules[variable.module];
+        let (declared, _, call) = self.checked_parameter(
+            variable.module,
+            origin.parsed.suite().get(variable.statement)?,
+        )?;
+        if !call.arguments.keywords.is_empty()
+            || origin.bindings.get(declared) != Some(&Binding::Value(variable))
+            || origin.rebound_values.contains(&variable.statement)
+            || self.session.needs_mutable_slot(variable.module, declared)
+        {
+            return None;
+        }
+        let method = class
+            .body
+            .iter()
+            .filter_map(ast::Stmt::as_function_def_stmt)
+            .find(|f| f.range().contains_range(item.range()) && f.type_params.is_none())?;
+        let any =
+            |expr| self.resolve_type(module, expr) == Some(Binding::Intrinsic(Intrinsic::Any));
+        let same = |expr: &ast::Expr| {
+            expr.as_name_expr().is_some_and(|n| n.id.as_str() == name)
+                && self.resolve_type(module, expr) == Some(Binding::Value(variable))
+        };
+        let result = method.returns.as_deref()?;
+        let output = match result {
+            ast::Expr::BinOp(union) if union.op == ast::Operator::BitOr => {
+                match (&*union.left, &*union.right) {
+                    (a, b) | (b, a) if any(a) && same(b) => Some(b),
+                    _ => return None,
+                }
+            }
+            expr if any(expr) => None,
+            _ => return None,
+        };
+        let callback = |expr: &ast::Expr| {
+            let sub = expr.as_subscript_expr()?;
+            let [ast::Expr::EllipsisLiteral(_), value] = sub.slice.as_tuple_expr()?.elts.as_slice()
+            else {
+                return None;
+            };
+            (self.resolve_type(module, &sub.value) == Some(Binding::Intrinsic(Intrinsic::Callable))
+                && same(value))
+            .then_some(value.range())
+        };
+        let mut found = None;
+        for annotation in method
+            .parameters
+            .iter_non_variadic_params()
+            .filter_map(|p| p.annotation())
+        {
+            let position = match annotation {
+                ast::Expr::BinOp(union) if union.op == ast::Operator::BitOr => {
+                    callback(&union.left).or_else(|| callback(&union.right))
+                }
+                other => callback(other),
+            };
+            if let Some(range) = position
+                && found.replace(range).is_some()
+            {
+                return None;
+            }
+        }
+        (found? == item.range() || output.is_some_and(|expr| expr.range() == item.range()))
+            .then_some(())
+    }
+
+    /// Verify the declaring TypeVar and its Generic binder before choosing
+    /// storage. Unbounded variables can carry checked native data. Numeric
+    /// bounds preserve both integer and float words, including large ints.
+    pub(crate) fn class_parameter_type(
+        &self,
+        module: ModuleId,
+        owner: DefinitionId,
+        item: &ast::Expr,
+        binding: Binding,
+        types: &crate::types::Types,
+        bound_layout: impl Fn(ModuleId, &ast::Expr) -> Option<crate::ir::Type>,
+    ) -> Option<crate::ir::Type> {
+        use crate::ir::Type;
+        if module != owner.module || !item.is_name_expr() {
+            return None;
+        }
+        let ast::Stmt::ClassDef(root) = self.modules[module].parsed.suite().get(owner.statement)?
+        else {
+            return None;
+        };
+        if !root.range().contains_range(item.range()) {
+            return None;
+        }
+        let parameter = match binding {
+            Binding::Value(id) => id,
+            Binding::ConditionalValue => {
+                // A conditional binding has no unique definition id. Recover
+                // only a single earlier, validated TypeVar declaration and
+                // exclude any subsequent writes, including after the class.
+                let (id, _) = self.type_parameter(module, root, item)?;
+                let name = item.as_name_expr()?.id.as_str();
+                if id.module != module
+                    || crate::narrowing::assigned_names(
+                        &self.modules[module].parsed.suite()[id.statement + 1..],
+                    )
+                    .contains(name)
+                {
+                    return None;
+                }
+                id
+            }
+            _ => return None,
+        };
+        let declaration = &self.modules[parameter.module];
+        let stmt = declaration.parsed.suite().get(parameter.statement)?;
+        let (declared, _, call) = self.checked_parameter(parameter.module, stmt)?;
+        if declaration.rebound_values.contains(&parameter.statement)
+            || self.session.needs_mutable_slot(parameter.module, declared)
+            || (self.generic_marker(module, root).is_none()
+                && self.applied_generic_arity(module, root, 0).is_none())
+        {
+            return None;
+        }
+        let bound = root.arguments.as_ref()?.args.iter().any(|base| {
+            let Some(sub) = base.as_subscript_expr() else {
+                return false;
+            };
+            let parameters = match sub.slice.as_ref() {
+                ast::Expr::Tuple(tuple) => tuple.elts.as_slice(),
+                one => std::slice::from_ref(one),
+            };
+            parameters.iter().any(|expr| {
+                self.type_parameter(module, root, expr)
+                    .is_some_and(|(id, _)| id == parameter)
+            })
+        });
+        if !bound {
+            return None;
+        }
+        let mut ty = Type::ObjectValue;
+        for option in &call.arguments.keywords {
+            match option.arg.as_deref()? {
+                // A default supplies a missing argument. It is not a bound.
+                "covariant" | "contravariant" | "default" => {}
+                "bound"
+                    if matches!(
+                        self.resolve(parameter.module, &option.value),
+                        Some(Binding::TypeAlias(..) | Binding::Definition(_))
+                    ) =>
+                {
+                    // Preserve a nominal bound through the normal annotation
+                    // resolver. Access still uses the declared base layout.
+                    ty = bound_layout(parameter.module, &option.value)?;
+                }
+                "bound" if self.reads_builtin(parameter.module, &option.value, "float") => {
+                    ty = types.int_or_float();
+                }
+                "bound" if self.reads_builtin(parameter.module, &option.value, "str") => {
+                    ty = Type::Str
+                }
+                "bound" if self.reads_builtin(parameter.module, &option.value, "int") => {
+                    ty = Type::Int
+                }
+                "bound" if self.reads_builtin(parameter.module, &option.value, "bytes") => {
+                    ty = Type::Bytes
+                }
+                _ => return None,
+            }
+        }
+        Some(ty)
+    }
+
+    /// Resolve the nominal root and arity before either erasing Any or
+    /// extracting type-variable evidence from a concrete subclass.
+    pub(crate) fn checked_generic_annotation<'a>(
+        &self,
+        module: ModuleId,
+        annotation: &'a ast::ExprSubscript,
+    ) -> Option<Result<(DefinitionId, &'a [ast::Expr]), &'static str>> {
+        let Binding::Definition(id) = self.resolve_type(module, &annotation.value)? else {
+            return None;
+        };
+        let ast::Stmt::ClassDef(root) = self.modules[id.module].parsed.suite().get(id.statement)?
+        else {
+            return None;
+        };
+        if self.has_generic_hook(id.module, root) {
+            return None;
+        }
+        let (arity, required) = if let Some(index) = self.generic_marker(id.module, root) {
+            let marker = root.arguments.as_ref()?.args[index].as_subscript_expr()?;
+            let (params, required) = self.generic_parameters(id.module, root, &marker.slice)?;
+            (params.len(), required)
+        } else {
+            self.applied_generic_arity(id.module, root, 0)?
+        };
+        let args = match annotation.slice.as_ref() {
+            ast::Expr::Tuple(tuple) => tuple.elts.as_slice(),
+            arg => std::slice::from_ref(arg),
+        };
+        if args.is_empty() || !(required..=arity).contains(&args.len()) {
+            return Some(Err(
+                "generic annotation has the wrong number of type arguments",
+            ));
+        }
+        Some(Ok((id, args)))
+    }
+
+    /// Annotation-only applications with erased arguments retain the same
+    /// nominal layout. Construction and live subscriptions are independent
+    /// operations and never go through this path.
+    pub(crate) fn erased_generic_annotation(
+        &self,
+        module: ModuleId,
+        annotation: &ast::ExprSubscript,
+    ) -> Option<Result<DefinitionId, &'static str>> {
+        let (id, args) = match self.checked_generic_annotation(module, annotation)? {
+            Ok(result) => result,
+            Err(message) => return Some(Err(message)),
+        };
+        if !args
+            .iter()
+            .all(|arg| self.resolve_type(module, arg) == Some(Binding::Intrinsic(Intrinsic::Any)))
+        {
+            return Some(Err("erased generic annotation expects Any arguments"));
+        }
+        Some(Ok(id))
+    }
+
+    /// Class layout and typing must agree on the decorators that
+    /// leave the original class object in place.
+    fn identity_class_decorators(&self, module: ModuleId, class: &ast::StmtClassDef) -> bool {
+        class
+            .decorator_list
+            .iter()
+            .all(|d| self.identity_decorator(module, d))
+    }
+
+    /// Recognize a closed Generic base with at most one ABC marker. Parameter
+    /// objects must come from unique earlier definitions or stable imports.
+    pub(crate) fn generic_marker(
+        &self,
+        module: ModuleId,
+        class: &ast::StmtClassDef,
+    ) -> Option<usize> {
+        let args = class.arguments.as_ref()?;
+        if !args.keywords.is_empty()
+            || args.args.len() > 2
+            || class.type_params.is_some()
+            || (!self.identity_class_decorators(module, class)
+                && !matches!(crate::classes::dataclass_options(self, module, class),
+                    Ok(Some(options)) if !options.value_struct))
+        {
+            return None;
+        }
+        let mut marker = None;
+        for (index, base) in args.args.iter().enumerate() {
+            if self.resolve(module, base) == Some(Binding::Intrinsic(Intrinsic::Abc)) {
+                continue;
+            }
+            let sub = base.as_subscript_expr()?;
+            if marker.is_some()
+                || self.resolve(module, &sub.value) != Some(Binding::Intrinsic(Intrinsic::Generic))
+            {
+                return None;
+            }
+            self.generic_parameters(module, class, &sub.slice)?;
+            marker = Some(index);
+        }
+        marker
+    }
+}
+
+/// Typing parses each string into a forward reference at subscription
+/// time. No name lookup, user subscription or class hashing occurs inside
+/// the string until resolution. Check a restricted expression grammar now
+/// and leave layout resolution to the normal annotation checker.
+fn inert_forward_type(text: &str) -> bool {
+    if ruff_python_stdlib::identifiers::is_identifier(text) {
+        return true;
+    }
+    if text.starts_with(char::is_whitespace)
+        || !text.chars().all(|ch| {
+            ch.is_alphanumeric() || matches!(ch, '_' | '.' | '[' | ']' | ',' | ' ' | '|' | '\t')
+        })
+    {
+        return false;
+    }
+    let Ok(parsed) = ruff_python_parser::parse_expression(text) else {
+        return false;
+    };
+    let reference = |item: &ast::Expr| {
+        matches!(
+            item,
+            ast::Expr::Name(_) | ast::Expr::Attribute(_) | ast::Expr::Subscript(_)
+        )
+    };
+    let mut pending = vec![parsed.expr()];
+    while let Some(expr) = pending.pop() {
+        match expr {
+            ast::Expr::Name(_) | ast::Expr::NoneLiteral(_) | ast::Expr::EllipsisLiteral(_) => {}
+            ast::Expr::Attribute(a) if reference(&a.value) => pending.push(&a.value),
+            ast::Expr::Subscript(s) if reference(&s.value) => {
+                pending.push(&s.value);
+                pending.push(&s.slice);
+            }
+            ast::Expr::Tuple(t) if !t.elts.is_empty() => pending.extend(t.elts.iter()),
+            ast::Expr::BinOp(op) if op.op == ast::Operator::BitOr => {
+                pending.push(&op.left);
+                pending.push(&op.right);
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
 pub(super) fn type_statement(stmt: &ast::Stmt) -> bool {
     matches!(stmt, ast::Stmt::Import(_) | ast::Stmt::ImportFrom(_))
         || matches!(stmt, ast::Stmt::Assign(assign) if matches!(assign.targets.as_slice(), [ast::Expr::Name(_)]))
@@ -11,7 +1228,46 @@ pub(super) fn type_statement(stmt: &ast::Stmt) -> bool {
 /// Refuse dynamic subscriptions and unbound names: module-level aliases
 /// really evaluate in Python and may raise before the next statement.
 pub(super) fn static_type(modules: &[SourceModule], module: ModuleId, value: &ast::Expr) -> bool {
+    static_argument(modules, module, value, false)
+}
+
+/// A PEP 604 expression in an evaluated assignment must actually be
+/// safe to construct. A string forward reference, a user type with
+/// __or__/__ror__, a computed subscription and even None | None can
+/// execute or raise. Admit only unshadowed builtin types and None,
+/// checking every operation before flattening any union for layout.
+fn builtin_union(modules: &[SourceModule], module: ModuleId, value: &ast::Expr) -> bool {
+    let mut todo = vec![value];
+    while let Some(e) = todo.pop() {
+        match e {
+            ast::Expr::BinOp(op)
+                if op.op == ast::Operator::BitOr
+                    && !(op.left.is_none_literal_expr() && op.right.is_none_literal_expr()) =>
+            {
+                todo.push(&op.left);
+                todo.push(&op.right);
+            }
+            ast::Expr::NoneLiteral(_) => {}
+            ast::Expr::Name(n)
+                if !modules[module].bindings.contains_key(n.id.as_str())
+                    && static_type(modules, module, e) => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+// The additional proof is local to eager aliases. Reachability, a
+// separately evaluated annotation and NewType use the old predicate.
+fn static_argument(
+    modules: &[SourceModule],
+    module: ModuleId,
+    value: &ast::Expr,
+    alias: bool,
+) -> bool {
+    let nested = |expr: &ast::Expr| static_argument(modules, module, expr, alias);
     match value {
+        ast::Expr::BinOp(_) if alias => builtin_union(modules, module, value),
         ast::Expr::Name(n) if !modules[module].bindings.contains_key(n.id.as_str()) => {
             matches!(
                 n.id.as_str(),
@@ -41,12 +1297,12 @@ pub(super) fn static_type(modules: &[SourceModule], module: ModuleId, value: &as
                             | Intrinsic::NominalClass("collections.abc.Sequence")
                             | Intrinsic::Mapping
                             | Intrinsic::TYPING_MAPPING
-                            | Intrinsic::Named("collections.abc.Collection")
+                            | Intrinsic::Declaration("collections.abc.Collection")
                             | Intrinsic::Literal
                     )
             )
         ),
-        ast::Expr::Tuple(t) => t.elts.iter().all(|v| static_type(modules, module, v)),
+        ast::Expr::Tuple(t) => t.elts.iter().all(nested),
         ast::Expr::NoneLiteral(_) | ast::Expr::EllipsisLiteral(_) | ast::Expr::StringLiteral(_) => {
             true
         }
@@ -56,39 +1312,146 @@ pub(super) fn static_type(modules: &[SourceModule], module: ModuleId, value: &as
                     && !modules[module].bindings.contains_key(n.id.as_str())
             });
             let binding = resolve_binding(modules, module, &s.value);
-            if binding == Some(Binding::Intrinsic(Intrinsic::Union)) {
-                // Unlike list[T], Union evaluates and validates its parameters.
-                // Limit aliases to concrete names and None. Avoid forward
-                // references, calls and invalid forms such as Union[()].
+            let argument = |arg: &ast::Expr| match arg {
+                ast::Expr::Tuple(_) | ast::Expr::EllipsisLiteral(_) => false,
+                ast::Expr::StringLiteral(text) => inert_forward_type(text.value.to_str()),
+                _ => match resolve_binding(modules, module, arg) {
+                    Some(Binding::Definition(id)) => matches!(
+                        &modules[id.module].parsed.syntax().body[id.statement],
+                        ast::Stmt::ClassDef(c) if c.arguments.is_none() && c.decorator_list.is_empty()
+                    ),
+                    _ => nested(arg),
+                },
+            };
+            // os.PathLike uses the builtin generic alias machinery. Limit
+            // erased declarations to recognized, unshadowed result types.
+            if binding == Some(Binding::Intrinsic(Intrinsic::NominalClass("os.PathLike"))) {
+                return matches!(s.slice.as_ref(), ast::Expr::Name(item)
+                    if matches!(item.id.as_str(), "str" | "bytes")
+                        && !modules[module].bindings.contains_key(item.id.as_str()));
+            }
+            if binding == Some(Binding::Intrinsic(Intrinsic::Named("typing.Tuple"))) {
+                return match &*s.slice {
+                    ast::Expr::Tuple(items) => match items.elts.as_slice() {
+                        [item, ast::Expr::EllipsisLiteral(_)] => argument(item),
+                        items => items.iter().all(argument),
+                    },
+                    item => argument(item),
+                };
+            }
+            if binding == Some(Binding::Intrinsic(Intrinsic::Callable)) {
                 let ast::Expr::Tuple(items) = &*s.slice else {
                     return false;
                 };
-                return items.elts.len() > 1
-                    && items.elts.iter().all(|value| {
-                        match resolve_binding(modules, module, value) {
-                            Some(Binding::Intrinsic(Intrinsic::Path)) => true,
-                            None => {
-                                value.is_none_literal_expr()
-                                    || value.is_name_expr() && static_type(modules, module, value)
-                            }
-                            _ => false,
-                        }
+                return match items.elts.as_slice() {
+                    [ast::Expr::List(params), result] => {
+                        params.elts.iter().all(argument) && argument(result)
+                    }
+                    // This erases the shape of the signature only. Projecting
+                    // a function for a call still needs the whole-program proof.
+                    [ast::Expr::EllipsisLiteral(_), result] => {
+                        resolve_binding(modules, module, result)
+                            == Some(Binding::Intrinsic(Intrinsic::Any))
+                    }
+                    _ => false,
+                };
+            }
+            if matches!(
+                binding,
+                Some(Binding::Intrinsic(Intrinsic::Union | Intrinsic::Optional))
+            ) {
+                // Both constructors hash their parameters. A custom
+                // metaclass could run user code even in an unused alias.
+                // Reuse only ordinary aliases already proved inert at
+                // binding time, never a lazy declaration or a NewType.
+                let member = |value: &ast::Expr| match resolve_binding(modules, module, value) {
+                    Some(Binding::Intrinsic(Intrinsic::Path | Intrinsic::Any)) => true,
+                    Some(Binding::TypeAlias(origin, index)) => matches!(
+                        modules[origin].aliases.get(index),
+                        Some(TypeAlias::Expression(ast::Expr::Subscript(_)))
+                    ),
+                    None | Some(Binding::Definition(_)) => {
+                        value.is_none_literal_expr()
+                            || (value.is_name_expr()
+                                || value.is_subscript_expr()
+                                || value.is_string_literal_expr())
+                                && argument(value)
+                    }
+                    _ => false,
+                };
+                // Optional[T,] passes a tuple and raises before the next
+                // statement. Do not unpack a singleton here.
+                if binding == Some(Binding::Intrinsic(Intrinsic::Optional)) {
+                    return member(&s.slice);
+                }
+                return matches!(&*s.slice, ast::Expr::Tuple(items)
+                    if items.elts.len() > 1 && items.elts.iter().all(member));
+            }
+            if binding == Some(Binding::Intrinsic(Intrinsic::Literal))
+                && let ast::Expr::Attribute(member) = &*s.slice
+                && let Some(Binding::Definition(id)) =
+                    resolve_binding(modules, module, &member.value)
+                && let ast::Stmt::ClassDef(class) =
+                    &modules[id.module].parsed.syntax().body[id.statement]
+                && let Some(args) = &class.arguments
+                && let [base] = args.args.as_ref()
+                && args.keywords.is_empty()
+                && class.decorator_list.is_empty()
+                && resolve_binding(modules, id.module, base)
+                    == Some(Binding::Intrinsic(Intrinsic::StandardEnum))
+            {
+                // Literal hashes its argument when the alias is created.
+                // Only a declared constant with ordinary Enum lookup and
+                // identity equality is safe to erase from initialization.
+                return !member.attr.starts_with('_')
+                    && class.body.iter().any(|stmt| {
+                        matches!(stmt, ast::Stmt::Assign(a)
+                            if matches!(a.targets.as_slice(), [ast::Expr::Name(n)]
+                                if n.id == member.attr.as_str()))
+                    })
+                    && !class.body.iter().any(|stmt| {
+                        matches!(stmt, ast::Stmt::FunctionDef(f)
+                            if matches!(f.name.as_str(),
+                                "__eq__" | "__hash__" | "__getattribute__" | "__new__" | "__init__"))
                     });
             }
-            let sealed = matches!(
-                binding,
+            // Signed integer arguments are inert only as literal values.
+            // Do not extend this exception to arbitrary subscriptions.
+            if binding == Some(Binding::Intrinsic(Intrinsic::Literal)) {
+                let items = match &*s.slice {
+                    ast::Expr::Tuple(t) => t.elts.as_slice(),
+                    value => std::slice::from_ref(value),
+                };
+                if !items.is_empty()
+                    && items
+                        .iter()
+                        .all(|item| crate::frontend::integer_text(item).is_some())
+                {
+                    return true;
+                }
+            }
+            if builtin || binding == Some(Binding::Intrinsic(Intrinsic::Literal)) {
+                return nested(&s.slice);
+            }
+            // typing generics check arity and parse forward references at
+            // subscription time, even if nobody later uses the alias.
+            let arity = match binding {
+                Some(Binding::Intrinsic(Intrinsic::Mapping | Intrinsic::TYPING_MAPPING)) => 2,
                 Some(Binding::Intrinsic(
-                    Intrinsic::Iterable
-                        | Intrinsic::Iterator
-                        | Intrinsic::TYPING_SEQUENCE
-                        | Intrinsic::NominalClass("collections.abc.Sequence")
-                        | Intrinsic::Mapping
-                        | Intrinsic::TYPING_MAPPING
-                        | Intrinsic::Named("collections.abc.Collection")
-                        | Intrinsic::Literal
-                ))
-            );
-            (builtin || sealed) && static_type(modules, module, &s.slice)
+                    Intrinsic::Named("typing.List")
+                    | Intrinsic::Iterable
+                    | Intrinsic::Iterator
+                    | Intrinsic::TYPING_SEQUENCE
+                    | Intrinsic::NominalClass("collections.abc.Sequence")
+                    | Intrinsic::Declaration("collections.abc.Collection"),
+                )) => 1,
+                _ => return false,
+            };
+            let arguments = match &*s.slice {
+                ast::Expr::Tuple(t) => t.elts.as_slice(),
+                arg => std::slice::from_ref(arg),
+            };
+            arguments.len() == arity && arguments.iter().all(argument)
         }
         _ => false,
     }
@@ -107,17 +1470,28 @@ impl Loader<'_> {
         module: ModuleId,
         stmt: &ast::Stmt,
     ) -> Result<bool, String> {
-        let ast::Stmt::Assign(assign) = stmt else {
-            return Ok(false);
-        };
-        let [ast::Expr::Name(name)] = assign.targets.as_slice() else {
-            return Ok(false);
+        let (name, value) = match stmt {
+            ast::Stmt::Assign(assign)
+                if let [ast::Expr::Name(name)] = assign.targets.as_slice() =>
+            {
+                (name, &*assign.value)
+            }
+            ast::Stmt::AnnAssign(assign)
+                if assign.simple
+                    && resolve_binding(&self.modules, module, &assign.annotation)
+                        == Some(Binding::Intrinsic(Intrinsic::Named("typing.TypeAlias")))
+                    && let Some(name) = assign.target.as_name_expr()
+                    && let Some(value) = assign.value.as_deref() =>
+            {
+                (name, value)
+            }
+            _ => return Ok(false),
         };
         // A fixed class has one definition. Public aliases such as
         // selectors.DefaultSelector must construct that very same class.
-        if matches!(&*assign.value, ast::Expr::Name(_))
+        if matches!(value, ast::Expr::Name(_))
             && let Some(binding @ Binding::Definition(def)) =
-                resolve_binding(&self.modules, module, &assign.value)
+                resolve_binding(&self.modules, module, value)
             && matches!(
                 &self.modules[def.module].parsed.syntax().body[def.statement],
                 ast::Stmt::ClassDef(_)
@@ -126,7 +1500,7 @@ impl Loader<'_> {
             self.bind(module, name.id.as_str(), binding, name)?;
             return Ok(true);
         }
-        let alias = match &*assign.value {
+        let alias = match value {
             ast::Expr::Call(call)
                 if resolve_binding(&self.modules, module, &call.func)
                     == Some(Binding::Intrinsic(Intrinsic::NewType)) =>
@@ -143,7 +1517,9 @@ impl Loader<'_> {
                 }
                 TypeAlias::NewType(value.clone())
             }
-            value @ ast::Expr::Subscript(_) if static_type(&self.modules, module, value) => {
+            value @ ast::Expr::Subscript(_)
+                if static_argument(&self.modules, module, value, true) =>
+            {
                 TypeAlias::Expression(value.clone())
             }
             _ => return Ok(false),

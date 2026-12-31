@@ -1,5 +1,5 @@
 //! Exact low bits of integer arithmetic, even if an intermediate exceeds i64.
-use super::{Binary, Emitter, Expr, ExprKind, Statement, Type, UnaryOp, Value};
+use super::{Binary, Builtin, Emitter, Expr, ExprKind, Statement, Type, UnaryOp, Value};
 use crate::llvm::remainder_mask;
 use std::collections::BTreeMap;
 
@@ -99,6 +99,111 @@ impl Word {
     }
 }
 
+enum Reduction {
+    Mask(i64),
+    Modulus(usize),
+}
+
+/// Every Word operation preserves congruence modulo 2^k. For a low k-bit
+/// mask we can project once when publishing the batch. Holes in a sparse
+/// mask can affect higher retained bits on the next step.
+fn step_mask(mask: i64) -> i64 {
+    if mask & (mask + 1) == 0 { -1 } else { mask }
+}
+
+/// The indexed pull used by `for item in data`, then a sequence of pure
+/// updates to a single integer. Only the final update may discard high bits.
+struct ByteFold<'a> {
+    source: usize,
+    cursor: usize,
+    item: usize,
+    state: usize,
+    reduction: Reduction,
+    steps: Vec<Word>,
+    invariants: BTreeMap<usize, &'a Expr>,
+}
+
+impl<'a> ByteFold<'a> {
+    fn recognize(test: &Expr, body: &'a [Statement]) -> Option<Self> {
+        let [
+            Statement::Assign(item, get),
+            Statement::Assign(cursor, next),
+            updates @ ..,
+        ] = body
+        else {
+            return None;
+        };
+        let ExprKind::Builtin(Builtin::BytesGet, args) = &get.kind else {
+            return None;
+        };
+        let [
+            Expr {
+                kind: ExprKind::Local(source),
+                ty: Type::Bytes,
+            },
+            Expr {
+                kind: ExprKind::Local(index),
+                ..
+            },
+        ] = args.as_slice()
+        else {
+            return None;
+        };
+        let (Statement::Assign(state, result), prefix) = updates.split_last()? else {
+            return None;
+        };
+        if index != cursor
+            || item == cursor
+            || state == cursor
+            || state == item
+            || result.ty != Type::Int
+            || !test.tests_index_before_len(*source, *cursor)
+            || next.local_integer_offset() != Some((*cursor, 1))
+        {
+            return None;
+        }
+        let (input, reduction) = match &result.kind {
+            ExprKind::Binary(Binary::Modulo, input, divisor, ..)
+                if let ExprKind::Local(slot) = divisor.kind
+                    && divisor.ty == Type::Int
+                    && ![*item, *state, *cursor].contains(&slot) =>
+            {
+                (input.as_ref(), Reduction::Modulus(slot))
+            }
+            _ => {
+                let (input, mask) = projection(result)?;
+                (input, Reduction::Mask(mask))
+            }
+        };
+        let mut invariants = BTreeMap::new();
+        let mut steps = Vec::new();
+        for stmt in prefix {
+            let Statement::Assign(dst, value) = stmt else {
+                return None;
+            };
+            if dst != state {
+                return None;
+            }
+            steps.push(Word::parse(value, &mut invariants)?);
+        }
+        steps.push(Word::parse(input, &mut invariants)?);
+        invariants.remove(item)?;
+        invariants.remove(state)?;
+        if invariants.contains_key(cursor) {
+            return None;
+        }
+        Some(Self {
+            source: *source,
+            cursor: *cursor,
+            item: *item,
+            state: *state,
+            reduction,
+            steps,
+            invariants,
+        })
+    }
+}
+
 impl Emitter<'_, '_> {
     fn decode_slot(&mut self, slot: usize) -> String {
         let word = self.borrow_slot(slot);
@@ -183,6 +288,86 @@ impl Emitter<'_, '_> {
         let result = tree.emit(self, &inputs);
         let raw = self.instruction(format!("and i64 {result}, {mask}"));
         Some(self.tag_small(&raw))
+    }
+
+    /// The ordinary iteration handles empty input, arbitrary seeds and errors
+    /// such as division by zero. Extend it by at most 256 bytes before the
+    /// next interrupt check. All three changed locals are small on this path.
+    pub(super) fn masked_bytes(&mut self, test: &Expr, body: &[Statement]) {
+        if !self.module.source_frames.is_empty() {
+            return;
+        }
+        let Some(plan) = ByteFold::recognize(test, body) else {
+            return;
+        };
+        let cursor = self.borrow_slot(plan.cursor).operand;
+        let mut ready = self.instruction(format!("trunc i64 {cursor} to i1"));
+        let (mask, per_step) = match plan.reduction {
+            Reduction::Mask(mask) => (mask.to_string(), step_mask(mask)),
+            Reduction::Modulus(slot) => {
+                let word = self.borrow_slot(slot).operand;
+                let small = self.instruction(format!("trunc i64 {word} to i1"));
+                let divisor = self.instruction(format!("ashr i64 {word}, 1"));
+                let positive = self.instruction(format!("icmp sgt i64 {divisor}, 0"));
+                let mask = self.instruction(format!("sub i64 {divisor}, 1"));
+                let bits = self.instruction(format!("and i64 {divisor}, {mask}"));
+                let power = self.instruction(format!("icmp eq i64 {bits}, 0"));
+                for check in [small, positive, power] {
+                    ready = self.instruction(format!("and i1 {ready}, {check}"));
+                }
+                (mask, -1)
+            }
+        };
+        // The source stays rooted throughout the batch. A logical shift also
+        // sends negative indices to the ordinary Python indexing path.
+        let bytes = self.borrow_slot(plan.source).operand;
+        let size = self.entry_alloca("i64");
+        let data = self.instruction(format!(
+            "call ptr @imre_bytes_span(ptr {bytes}, ptr {size})"
+        ));
+        let len = self.instruction(format!("load i64, ptr {size}"));
+        let start = self.instruction(format!("lshr i64 {cursor}, 1"));
+        let fits = self.instruction(format!("icmp ule i64 {len}, 4611686018427387903"));
+        let more = self.instruction(format!("icmp ult i64 {start}, {len}"));
+        let bound = self.instruction(format!("and i1 {fits}, {more}"));
+        let run = self.instruction(format!("and i1 {ready}, {bound}"));
+        let [enter, step, save, done] = std::array::from_fn(|_| self.label());
+        self.branch(&run, &enter, &done);
+        self.start(&enter);
+        let mut inputs = self.low_words(plan.invariants);
+        let seed = self.decode_slot(plan.state);
+        let limit = self.instruction(format!("add nuw i64 {start}, 256"));
+        let full = self.instruction(format!("icmp ult i64 {limit}, {len}"));
+        let end = self.instruction(format!("select i1 {full}, i64 {limit}, i64 {len}"));
+        self.jump(&step);
+        self.start(&step);
+        let next = self.body.name("%byte_next");
+        let updated = self.body.name("%byte_state");
+        let index = self.instruction(format!("phi i64 [{start}, %{enter}], [{next}, %{step}]"));
+        let mut state =
+            self.instruction(format!("phi i64 [{seed}, %{enter}], [{updated}, %{step}]"));
+        let ptr = self.instruction(format!(
+            "getelementptr inbounds i8, ptr {data}, i64 {index}"
+        ));
+        let byte = self.instruction(format!("load i8, ptr {ptr}, align 1"));
+        let item = self.instruction(format!("zext i8 {byte} to i64"));
+        inputs.insert(plan.item, item.clone());
+        for update in plan.steps {
+            inputs.insert(plan.state, state);
+            state = update.emit(self, &inputs);
+        }
+        self.line(format!("{updated} = and i64 {state}, {per_step}"));
+        self.line(format!("{next} = add nuw i64 {index}, 1"));
+        let finished = self.instruction(format!("icmp eq i64 {next}, {end}"));
+        self.branch(&finished, &save, &step);
+        self.start(&save);
+        let raw = self.instruction(format!("and i64 {updated}, {mask}"));
+        for (slot, raw) in [(plan.state, raw), (plan.cursor, end), (plan.item, item)] {
+            let value = self.tag_small(&raw);
+            self.store_with_previous_small(slot, &value, true);
+        }
+        self.jump(&done);
+        self.start(&done);
     }
 
     /// Called after the ordinary body of a proven-small unit-step range. The
@@ -384,6 +569,26 @@ mod tests {
                 composed,
                 "{update}"
             );
+        }
+    }
+
+    #[test]
+    fn only_pure_masked_byte_updates_batch() {
+        for (update, batched) in [
+            ("x = (x * 3 + b) & 255", true),
+            ("x = x ^ b\n        x = x * 7 % m", true),
+            ("x = (x + b) % 255", false),
+            ("x = (x + b) % b", false),
+            ("x = (x + b) % x", false),
+            ("x = ((x >> 1) + b) & 255", false),
+            ("m = m + 1\n        x = (x + b) % m", false),
+            ("print(b)\n        x = (x + b) & 255", false),
+        ] {
+            let source = format!(
+                "def mix(data: bytes, x: int, m: int) -> int:\n    for b in data:\n        {update}\n    return x\n"
+            );
+            let llvm = compile(&source, &CompileOptions::default()).unwrap();
+            assert_eq!(llvm.contains("%byte_state"), batched, "{update}");
         }
     }
 

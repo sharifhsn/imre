@@ -22,6 +22,15 @@ pub(super) fn search_operation(ty: Type, name: &str, call: &ast::ExprCall) -> Op
     })
 }
 
+pub(super) fn strip_mode(name: &str) -> Option<u32> {
+    match name {
+        "strip" => Some(0),
+        "lstrip" => Some(1),
+        "rstrip" => Some(2),
+        _ => None,
+    }
+}
+
 pub(super) fn split_parameters(optional_sep: Type) -> Vec<Parameter> {
     vec![
         parameter("sep", optional_sep, Some(Expr::absent(optional_sep))),
@@ -127,6 +136,7 @@ impl Checker<'_> {
             Type::BuiltinClass => "type",
             Type::BytesIO => "_io.BytesIO",
             Type::StringIO => "_io.StringIO",
+            Type::TextWrapper => "_io.TextIOWrapper",
             Type::Deque(_) => "collections.deque",
             Type::RegexPattern | Type::RegexBytesPattern => "re.Pattern",
             Type::RegexMatch | Type::RegexBytesMatch => "re.Match",
@@ -211,7 +221,8 @@ impl Checker<'_> {
         }))
     }
 
-    /// Evaluate a nullable text operand once and use the present class's normal str method.
+    /// Keep the optional value rooted through the selected conversion. A cause
+    /// lookup, for example, must run exactly once even when it returns None.
     pub(super) fn optional_text(
         &mut self,
         value: Expr,
@@ -228,10 +239,10 @@ impl Checker<'_> {
             ty: payload,
             kind: ExprKind::Unwrap(Box::new(local)),
         };
-        let present = if matches!(payload, Type::Class(_)) {
-            self.record_text(present, at)?
-        } else {
-            present
+        let present = match payload {
+            Type::Str => present,
+            Type::Class(_) => self.record_text(present, at)?,
+            _ => self.checked_string(present, at)?,
         };
         Ok(scope.finish(Expr {
             ty: Type::Str,
@@ -392,9 +403,9 @@ impl Checker<'_> {
         let split = name == "splitlines";
         let mapping = match name {
             "capitalize" => Some(TextOperation::Capitalize),
-            "title" | "swapcase" => Some(TextOperation::CaseMap {
-                title: name == "title",
-            }),
+            "title" => Some(TextOperation::CaseMap(ir::CaseMapping::Title)),
+            "swapcase" => Some(TextOperation::CaseMap(ir::CaseMapping::Swap)),
+            "casefold" => Some(TextOperation::CaseMap(ir::CaseMapping::Fold)),
             _ => None,
         };
         let returns = if mapping.is_some() {
@@ -578,16 +589,7 @@ impl Checker<'_> {
             return Ok(self.evaluated_receiver(Some(receiver), error));
         };
         let value = self.expr(width)?;
-        // An indirect descriptor call has no syntactic receiver to root a Python __index__.
-        if self.graph.reachable_only()
-            && !matches!(value.ty, Type::Int | Type::Bool | Type::IntEnum(_))
-            && !matches!(call.func.as_ref(), ast::Expr::Attribute(attr) if attr.attr.as_str() == "zfill")
-        {
-            return Err(self.unsupported_builtin("indirect str.zfill width", width));
-        }
-        let size = self
-            .index_word(value, width, false)
-            .map_err(|_| self.unsupported_builtin("str.zfill width", width))?;
+        let size = self.index_word(value, width, false)?;
         self.graph.checked_argument_type(self.module, width.range());
         Ok(Expr {
             ty: Type::Str,
@@ -738,7 +740,6 @@ impl Checker<'_> {
         name: &str,
         call: &ast::ExprCall,
     ) -> Result<Expr, String> {
-        use ParameterKind::PositionalOnly;
         if matches!(name, "startswith" | "endswith")
             && call.arguments.keywords.is_empty()
             && let [argument] = call.arguments.args.as_ref()
@@ -831,8 +832,34 @@ impl Checker<'_> {
                 ),
             });
         }
+        let (operation, returns, parameters) = self
+            .text_signature(name, call)
+            .expect("only supported text methods reach this binder");
+        let arguments =
+            self.arguments_with(call, &parameters, Some(receiver), |checker, i, arg| {
+                let parameter = &parameters[i];
+                if matches!(name, "find" | "index") && parameter.name == "start" {
+                    let bound = checker.optional_scalar_argument(arg, parameter.ty)?;
+                    // An Int is already the nonzero word accepted by the search ABI.
+                    Ok(match bound.kind {
+                        ExprKind::Present(value) if value.ty == Type::Int => *value,
+                        _ => bound,
+                    })
+                } else {
+                    checker.direct_argument(arg, parameter.ty, parameter.sign_only)
+                }
+            })?;
+        Ok(self.ordered_builtin(Builtin::Text(operation), returns, arguments))
+    }
+
+    pub(super) fn text_signature(
+        &self,
+        name: &str,
+        call: &ast::ExprCall,
+    ) -> Option<(TextOperation, Type, Vec<calls::Parameter>)> {
+        use ParameterKind::PositionalOnly;
         let optional_string = self.types.optional(Type::Str);
-        let (operation, returns, parameters) = match name {
+        Some(match name {
             "lower" => (TextOperation::Lower, Type::Str, vec![]),
             "upper" => (TextOperation::Upper, Type::Str, vec![]),
             "split" | "rsplit" => (
@@ -843,12 +870,8 @@ impl Checker<'_> {
                 self.types.list(Type::Str),
                 split_parameters(optional_string),
             ),
-            "strip" | "lstrip" | "rstrip" => (
-                TextOperation::Strip(match name {
-                    "lstrip" => 1,
-                    "rstrip" => 2,
-                    _ => 0,
-                }),
+            _ if let Some(mode) = strip_mode(name) => (
+                TextOperation::Strip(mode),
                 Type::Str,
                 if call.arguments.is_empty() {
                     vec![]
@@ -892,28 +915,15 @@ impl Checker<'_> {
                 };
                 (op, Type::Int, parameters)
             }
-            "partition" => (
-                TextOperation::Partition,
+            "partition" | "rpartition" => (
+                TextOperation::Partition {
+                    reverse: name == "rpartition",
+                },
                 self.types.tuple(vec![Type::Str; 3]),
                 vec![PositionalOnly.parameter("sep", Type::Str, None)],
             ),
-            _ => unreachable!("only supported text methods reach this binder"),
-        };
-        let arguments =
-            self.arguments_with(call, &parameters, Some(receiver), |checker, i, arg| {
-                let parameter = &parameters[i];
-                if matches!(name, "find" | "index") && parameter.name == "start" {
-                    let bound = checker.optional_scalar_argument(arg, parameter.ty)?;
-                    // An Int is already the nonzero word accepted by the search ABI.
-                    Ok(match bound.kind {
-                        ExprKind::Present(value) if value.ty == Type::Int => *value,
-                        _ => bound,
-                    })
-                } else {
-                    checker.direct_argument(arg, parameter.ty, parameter.sign_only)
-                }
-            })?;
-        Ok(self.ordered_builtin(Builtin::Text(operation), returns, arguments))
+            _ => return None,
+        })
     }
 
     /// Check each conditional arm in context and convert it to the requested scalar.

@@ -1,36 +1,13 @@
-//! Preserve Python function identities in typing's run-time overload registry.
+//! Preserve source function identities, metadata and typing's overload registry.
 use super::*;
-use crate::modules::IntrinsicModule;
 use crate::types::FunctionSite;
 use ruff_python_ast::visitor::{Visitor, walk_expr, walk_stmt};
 use std::collections::BTreeMap;
 use std::result::Result;
 
-struct UsesOverload<'a> {
-    graph: &'a SourceGraph,
-    module: ModuleId,
-    found: bool,
-}
-impl<'a> Visitor<'a> for UsesOverload<'_> {
-    fn visit_expr(&mut self, expression: &'a ast::Expr) {
-        if self.found {
-            return;
-        }
-        if matches!(
-            self.graph.resolve(self.module, expression),
-            Some(Binding::Intrinsic(
-                Intrinsic::Overload | Intrinsic::GetOverloads
-            ))
-        ) {
-            self.found = true;
-        } else {
-            walk_expr(self, expression);
-        }
-    }
-}
-
 struct Sites<'a> {
     types: &'a Types,
+    keep_docstrings: bool,
     module: ModuleId,
     name: &'a str,
     line_starts: Vec<usize>,
@@ -55,6 +32,10 @@ impl<'a> Visitor<'a> for Sites<'_> {
                     FunctionSite {
                         module: self.name.into(),
                         qualname: self.scope.join("."),
+                        doc: self
+                            .keep_docstrings
+                            .then(|| docstring(&node.body))
+                            .flatten(),
                         line,
                     },
                 );
@@ -74,33 +55,14 @@ impl<'a> Visitor<'a> for Sites<'_> {
 }
 
 pub(super) fn collect_sites(graph: &SourceGraph, types: &Types) {
-    let used = graph.modules.iter().enumerate().any(|(id, m)| {
-        if !m.bindings.values().any(|b| {
-            matches!(
-                b,
-                Binding::IntrinsicModule(IntrinsicModule::Typing)
-                    | Binding::Intrinsic(Intrinsic::Overload | Intrinsic::GetOverloads)
-            )
-        }) {
-            return false;
-        }
-        let mut visitor = UsesOverload {
-            graph,
-            module: id,
-            found: false,
-        };
-        visitor.visit_body(&m.parsed.syntax().body);
-        visitor.found
-    });
-    if used {
-        collect_all_sites(graph, types);
-    }
-}
-
-fn collect_all_sites(graph: &SourceGraph, types: &Types) {
+    // A function may reach an erased value or a dictionary without
+    // any syntactically visible metadata lookup in this module graph.
+    // Index declarations independently of spelling and use the final
+    // IR target proof to decide which runtime records need metadata.
     for (id, m) in graph.modules.iter().enumerate() {
         Sites {
             types,
+            keep_docstrings: graph.python_optimization() < 2,
             module: id,
             name: if id == graph.entry {
                 "__main__"
@@ -123,7 +85,7 @@ pub(super) fn profile_sites(
     definitions: &[FunctionDefinition<'_>],
 ) -> crate::ProfileSites {
     let sites = Types::default();
-    collect_all_sites(graph, &sites);
+    collect_sites(graph, &sites);
     definitions
         .iter()
         .filter_map(|(module, function, signature)| {
@@ -162,6 +124,393 @@ pub(super) fn dummy() -> Expr {
     Expr {
         ty: Type::OverloadStub,
         kind: ExprKind::Builtin(Builtin::Typing(ir::TypingOperation::Dummy), vec![]),
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum ListHints {
+    Declared,
+    Settled,
+}
+
+/// A parameter annotated Callable[..., Any] may also be an instance
+/// with a real __call__ method. A resolved isinstance guard supplies
+/// a candidate record arm, never evidence that the actual argument
+/// has that type. Calls must satisfy the union and uses must narrow it.
+pub(super) fn guarded_callable(
+    info: &ClassInfo,
+    module: ModuleId,
+    definition: &ast::StmtFunctionDef,
+    parameter: &str,
+) -> Option<Type> {
+    let mut record = None;
+    for stmt in &definition.body {
+        let ast::Stmt::If(test) = stmt else { continue };
+        let condition = match test.test.as_ref() {
+            ast::Expr::UnaryOp(op) if op.op == ast::UnaryOp::Not => op.operand.as_ref(),
+            expr => expr,
+        };
+        let ast::Expr::Call(call) = condition else {
+            continue;
+        };
+        let [ast::Expr::Name(name), tested] = call.arguments.args.as_ref() else {
+            continue;
+        };
+        if name.id.as_str() != parameter
+            || !call.arguments.keywords.is_empty()
+            || !info.graph.reads_builtin(module, &call.func, "isinstance")
+        {
+            continue;
+        }
+        let Some(Binding::Definition(target)) = info.graph.resolve(module, tested) else {
+            continue;
+        };
+        let Some(&class) = info.declarations.ids.get(&target) else {
+            continue;
+        };
+        if info.declarations.instance(class) != Type::Class(class)
+            || !info.declarations.definitions[class]
+                .concrete_methods
+                .contains("__call__")
+        {
+            continue;
+        }
+        let (_, method) = info.source_method(class, "__call__")?;
+        if method.is_async
+            || !method.decorator_list.is_empty()
+            || method.type_params.is_some()
+            || record.replace(class).is_some_and(|other| other != class)
+        {
+            return None;
+        }
+    }
+    info.types
+        .declared_union(&[Type::Class(record?), Type::FunctionValue])
+}
+
+/// An attribute written as [] needs a list layout before its first append.
+/// A direct append of an annotated parameter supplies a candidate, never a
+/// proof. Every read and write is checked with that invariant list type.
+/// Different element layouts for the same public name are ambiguous.
+pub(super) fn collect_list_hints(
+    types: &Types,
+    definition: &ast::StmtFunctionDef,
+    signature: &Signature,
+    pass: ListHints,
+) {
+    if !signature.params.iter().any(|param| {
+        matches!(param.ty, Type::FunctionValue | Type::Callable(_))
+            || types.record_or_callback(param.ty)
+    }) {
+        return;
+    }
+
+    struct Appends<'a> {
+        types: &'a Types,
+        signature: &'a Signature,
+        annotated: Option<&'a ast::Parameters>,
+    }
+
+    impl Appends<'_> {
+        fn parameter(&self, operand: &ast::Expr) -> Option<Type> {
+            let name = operand.as_name_expr()?.id.as_str();
+            if let Some(parameters) = self.annotated
+                && !parameters.iter_non_variadic_params().any(|parameter| {
+                    parameter.name().as_str() == name && parameter.annotation().is_some()
+                })
+            {
+                return None;
+            }
+            self.signature
+                .params
+                .iter()
+                .find(|p| p.name == name)
+                .map(|p| p.ty)
+                .filter(|ty| self.annotated.is_none() || *ty != Type::Unrepresented)
+        }
+    }
+
+    impl<'a> Visitor<'a> for Appends<'_> {
+        fn visit_stmt(&mut self, statement: &'a ast::Stmt) {
+            if !matches!(
+                statement,
+                ast::Stmt::ClassDef(_) | ast::Stmt::FunctionDef(_)
+            ) {
+                walk_stmt(self, statement);
+            }
+        }
+
+        fn visit_expr(&mut self, expression: &'a ast::Expr) {
+            if let ast::Expr::Call(call) = expression
+                && let ast::Expr::Attribute(method) = &*call.func
+                && method.attr.as_str() == "append"
+                && let ast::Expr::Attribute(attr) = &*method.value
+                && let Some(receiver) = self.parameter(&attr.value)
+                && (matches!(receiver, Type::FunctionValue | Type::Callable(_))
+                    || self.types.record_or_callback(receiver))
+                && call.arguments.keywords.is_empty()
+                && let [item] = call.arguments.args.as_ref()
+                && let Some(element) = self.parameter(item)
+                && !reserved_function_attribute(attr.attr.as_str())
+            {
+                self.types
+                    .suggest_function_list(attr.attr.as_str(), element);
+            }
+            if !matches!(expression, ast::Expr::Lambda(_)) {
+                walk_expr(self, expression);
+            }
+        }
+    }
+
+    let annotated: Option<&ast::Parameters> = match pass {
+        ListHints::Declared => Some(&definition.parameters),
+        ListHints::Settled => None,
+    };
+    Appends {
+        types,
+        signature,
+        annotated,
+    }
+    .visit_body(&definition.body);
+}
+
+/// Built-in function/type descriptors and the two separately represented
+/// wrapper attributes do not follow an ordinary function dictionary lookup.
+fn reserved_function_attribute(name: &str) -> bool {
+    matches!(
+        name,
+        "__annotate__"
+            | "__annotations__"
+            | "__builtins__"
+            | "__call__"
+            | "__class__"
+            | "__closure__"
+            | "__code__"
+            | "__defaults__"
+            | "__delattr__"
+            | "__dict__"
+            | "__dir__"
+            | "__doc__"
+            | "__eq__"
+            | "__format__"
+            | "__ge__"
+            | "__get__"
+            | "__getattribute__"
+            | "__getstate__"
+            | "__globals__"
+            | "__gt__"
+            | "__hash__"
+            | "__init__"
+            | "__init_subclass__"
+            | "__kwdefaults__"
+            | "__le__"
+            | "__lt__"
+            | "__module__"
+            | "__name__"
+            | "__ne__"
+            | "__new__"
+            | "__qualname__"
+            | "__reduce__"
+            | "__reduce_ex__"
+            | "__repr__"
+            | "__setattr__"
+            | "__sizeof__"
+            | "__str__"
+            | "__subclasshook__"
+            | "__type_params__"
+            | "__wrapped__"
+            | "__deprecated__"
+    )
+}
+
+impl Checker<'_> {
+    /// A list may outlive the function or be shared with a second function.
+    /// The same name must have a consistent representation at every site.
+    pub(super) fn function_list(&self, receiver: Type, name: &str) -> Option<Type> {
+        if !self.types.has_reflected_functions()
+            || !matches!(receiver, Type::FunctionValue | Type::Callable(_))
+        {
+            return None;
+        }
+        self.function_list_layout(name).ok()
+    }
+
+    /// The collector follows values of ordinary dictionaries, lists,
+    /// concrete record words and checked object boxes. A callable owns
+    /// its actual context, which may differ for identical signatures.
+    /// Set elements and dictionary keys must remain detached because
+    /// the trial cannot inspect them. Track both paths independently.
+    fn untracked_payload(&self, root: Type) -> Option<(Type, Option<(usize, usize)>)> {
+        let mut pending = vec![(root, true, None)];
+        let mut seen = HashSet::new();
+        while let Some((ty, traced, at)) = pending.pop() {
+            if !seen.insert((ty, traced)) {
+                continue;
+            }
+            match ty {
+                Type::None
+                | Type::Bool
+                | Type::Int
+                | Type::Float
+                | Type::Str
+                | Type::StrLiteral(_)
+                // BuiltinClass uses the string owner ABI (word kind 11).
+                | Type::BuiltinClass
+                | Type::Bytes
+                | Type::RegexMatch
+                | Type::Enum(_)
+                | Type::StrEnum(_)
+                | Type::IntEnum(_)
+                | Type::FrozenInts
+                | Type::FrozenStrings
+                | Type::PlainObject
+                | Type::ListInt => {}
+                Type::Callable(_) | Type::FunctionValue | Type::ObjectValue if traced => {}
+                Type::Class(id) if traced && !self.types.is_value_struct(ty) => {
+                    let Some(fields) = self.classes.fields.get(id) else {
+                        return Some((ty, at));
+                    };
+                    pending.extend(
+                        fields
+                            .iter()
+                            .enumerate()
+                            .map(|(slot, &field)| (field, true, Some((id, slot)))),
+                    );
+                    pending.extend(
+                        self.types
+                            .concrete_subclasses(id)
+                            .iter()
+                            .map(|&child| (child, true, at)),
+                    );
+                }
+                Type::Dict(_) => {
+                    let Some((key, value)) = self.types.plain_dict(ty) else {
+                        return Some((ty, at));
+                    };
+                    pending.extend([(key, false, at), (value, traced, at)]);
+                }
+                Type::Set(_) => {
+                    pending.extend(
+                        self.types
+                            .children(ty)
+                            .into_iter()
+                            .map(|child| (child, false, at)),
+                    );
+                }
+                Type::Optional(_) | Type::Union(_) | Type::List(_) => {
+                    pending.extend(
+                        self.types
+                            .children(ty)
+                            .into_iter()
+                            .map(|child| (child, traced, at)),
+                    );
+                }
+                _ if self.types.is_plain_or_declared_tuple(ty) => {
+                    pending.extend(
+                        self.types
+                            .children(ty)
+                            .into_iter()
+                            .map(|child| (child, traced, at)),
+                    );
+                }
+                _ => return Some((ty, at)),
+            }
+        }
+        None
+    }
+
+    pub(super) fn function_list_layout(&self, name: &str) -> Result<Type, String> {
+        let element = self.types.function_list_item(name).ok_or_else(|| {
+            format!("function attribute {name:?} has no unambiguous list element type")
+        })?;
+        let list = self.types.list(element);
+        if !matches!(list, Type::List(_)) || self.types.is_value_struct(element) {
+            return Err(format!(
+                "function attribute {name:?} requires a reference list layout"
+            ));
+        }
+        if let Type::Class(id) = element {
+            for (sub, decl) in self.classes.declarations.definitions.iter().enumerate() {
+                if sub != id && !self.classes.declarations.subclass(sub, id) {
+                    continue;
+                }
+                if let Some((slot, bad, location)) = self.classes.fields[sub]
+                    .iter()
+                    .enumerate()
+                    .find_map(|(slot, &ty)| {
+                        self.untracked_payload(ty).map(|(bad, at)| (slot, bad, at))
+                    })
+                {
+                    let field = decl
+                        .fields
+                        .get(slot)
+                        .map_or("<inferred>", |field| field.name.as_str());
+                    let via = location.map_or_else(String::new, |(id, index)| {
+                        let nested = self.classes.declarations.definitions[id]
+                            .fields
+                            .get(index)
+                            .map_or("<inferred>", |f| f.name.as_str());
+                        format!(" via {}.{nested}", self.type_name(Type::Class(id)))
+                    });
+                    return Err(format!(
+                        "function attribute {name:?} has an unproved ownership path through {}.{field}{via} ({})",
+                        self.type_name(Type::Class(sub)),
+                        self.type_name(bad)
+                    ));
+                }
+            }
+        } else if self.untracked_payload(element).is_some() {
+            return Err(format!(
+                "function attribute {name:?} cannot own items of type {}",
+                self.type_name(element)
+            ));
+        }
+        Ok(list)
+    }
+}
+
+/// A literal type argument is inert even when the two named arguments
+/// are reversed. The value is returned unchanged, irrespective of what
+/// the string claims. Reject unpacking and ambiguous argument bindings.
+pub(super) fn quoted_cast_arguments(
+    call: &ast::ExprCall,
+) -> Option<(&ast::ExprStringLiteral, &ast::Expr)> {
+    let named =
+        |arg: &ast::Keyword, name: &str| arg.arg.as_ref().is_some_and(|id| id.as_str() == name);
+    let (target, value) = match (
+        call.arguments.args.as_ref(),
+        call.arguments.keywords.as_ref(),
+    ) {
+        ([target, value], []) => (target, value),
+        ([target], [value]) if named(value, "val") => (target, &value.value),
+        ([], [target, value]) if named(target, "typ") && named(value, "val") => {
+            (&target.value, &value.value)
+        }
+        ([], [value, target]) if named(target, "typ") && named(value, "val") => {
+            (&target.value, &value.value)
+        }
+        _ => return None,
+    };
+    let ast::Expr::StringLiteral(literal) = target else {
+        return None;
+    };
+    (!value.is_starred_expr()).then_some((literal, value))
+}
+
+impl Checker<'_> {
+    pub(super) fn quoted_cast<'a>(
+        &self,
+        expression: &'a ast::Expr,
+    ) -> Option<(&'a ast::ExprStringLiteral, &'a ast::Expr)> {
+        let ast::Expr::Call(call) = expression else {
+            return None;
+        };
+        if !self.has_static_namespace_root(&call.func)
+            || self.resolve(&call.func) != Some(Binding::Intrinsic(Intrinsic::Cast))
+        {
+            return None;
+        }
+        quoted_cast_arguments(call)
     }
 }
 
@@ -213,11 +562,7 @@ impl Checker<'_> {
         } else {
             self.types.list(Type::FunctionRef)
         };
-        if let ast::Expr::Name(n) = argument
-            && matches!(n.id.as_str(), "sum" | "print")
-            && !self.names.contains_key(n.id.as_str())
-            && self.resolve(argument).is_none()
-        {
+        if let Some(name @ ("sum" | "print")) = self.builtin_name(argument) {
             let text = |v: &str| Expr {
                 ty: Type::Str,
                 kind: ExprKind::Str(v.into()),
@@ -229,7 +574,7 @@ impl Checker<'_> {
                 } else {
                     Op::GetBuiltin
                 },
-                vec![text("builtins"), text(n.id.as_str())],
+                vec![text("builtins"), text(name)],
             ));
         }
         let f = self.expr(argument)?;
@@ -268,58 +613,65 @@ pub(super) fn validate_functions(
     types: &Types,
     graph: &SourceGraph,
     definitions: &[DefinitionId],
+    targets: &crate::callables::TargetCollector,
 ) -> Result<(), String> {
-    if !types.has_reflected_functions() {
-        return Ok(());
-    }
-    let mut signatures = HashMap::new();
     let mut reflected = HashSet::new();
     let mut indirect = BTreeMap::<usize, Vec<&Expr>>::new();
     let mut direct = HashSet::new();
     let mut registered = HashSet::new();
     let mut recovered = HashSet::new();
+    let mut erased_sources = HashSet::new();
+    let mut observes_erased = false;
+    let mut boxed = HashSet::new();
+    let mut incompatible_union = false;
     for (id, function) in functions.iter().chain([entry]).enumerate() {
         ir::walk_expressions(&function.body, &mut |e| {
             let operand = match &e.kind {
-                ExprKind::Callable { function, receiver } => {
-                    let good = receiver.is_none()
-                        && types.dispatcher(e.ty).is_none()
-                        && types.function_site(*function).is_some()
-                        && types.cache_adapter(*function).is_none();
-                    for ty in types.source_callable_types(e.ty) {
-                        let (valid, functions) =
-                            signatures.entry(ty).or_insert_with(|| (true, Vec::new()));
-                        if good {
-                            functions.push(*function);
-                        } else {
-                            *valid = false;
-                        }
+                ExprKind::Builtin(Builtin::BoxValue, args)
+                    if matches!(args[0].ty, Type::Callable(_)) =>
+                {
+                    boxed.insert(args[0].ty);
+                    reflected.insert(args[0].ty);
+                    return;
+                }
+                ExprKind::Builtin(Builtin::UnionInject, args)
+                    if types.payload(args[0].ty).unwrap_or(args[0].ty) == Type::ObjectValue =>
+                {
+                    if let Some(target) = types.value_callback(e.ty) {
+                        incompatible_union |= !types.nullary_object_callback(target);
                     }
                     return;
                 }
-                ExprKind::Builtin(
-                    Builtin::Typing(
-                        op @ (ir::TypingOperation::Register
-                        | ir::TypingOperation::Get
-                        | ir::TypingOperation::Attr(_)),
-                    ),
-                    args,
-                ) if matches!(args[0].ty, Type::Callable(_)) => {
-                    if *op == ir::TypingOperation::Register {
-                        registered.insert(args[0].ty);
+                ExprKind::Builtin(Builtin::RecordView, args)
+                    if e.ty == Type::FunctionValue && matches!(args[0].ty, Type::Callable(_)) =>
+                {
+                    erased_sources.insert(args[0].ty);
+                    return;
+                }
+                ExprKind::Builtin(Builtin::Typing(op), args) => {
+                    use ir::TypingOperation::*;
+                    let receiver = match op {
+                        Register | Get | Doc | Attr(_) | GetList | HasList | DeleteList => &args[0],
+                        SetAttr(_) | SetList => &args[1],
+                        _ => return,
+                    };
+                    if receiver.ty == Type::FunctionValue {
+                        observes_erased = true;
+                        return;
                     }
-                    &args[0]
+                    if !matches!(receiver.ty, Type::Callable(_)) {
+                        return;
+                    }
+                    if *op == Register {
+                        registered.insert(receiver.ty);
+                    }
+                    receiver
                 }
                 ExprKind::Builtin(Builtin::RecordView, args)
                     if args[0].ty == Type::FunctionRef && matches!(e.ty, Type::Callable(_)) =>
                 {
                     recovered.insert(e.ty);
                     return;
-                }
-                ExprKind::Builtin(Builtin::Typing(ir::TypingOperation::SetAttr(_)), args)
-                    if matches!(args[1].ty, Type::Callable(_)) =>
-                {
-                    &args[1]
                 }
                 _ => return,
             };
@@ -331,10 +683,45 @@ pub(super) fn validate_functions(
             }
         });
     }
-    let safe: HashSet<_> = signatures
+    let safe: HashSet<_> = reflected
         .iter()
-        .filter_map(|(&ty, (valid, _))| valid.then_some(ty))
+        .chain(&erased_sources)
+        .copied()
+        .filter(|&ty| {
+            types.dispatcher(ty).is_none()
+                && types.constructor_base(ty).is_none()
+                && targets.plain_sources(ty, |function| {
+                    types.function_site(function).is_some()
+                        && types.cache_adapter(function).is_none()
+                })
+        })
         .collect();
+    // A provider may be routed through an alias or a mutable mapping.
+    // Repacking an erased owner into a tagged union is sound only if
+    // that union calls the function with the same ABI.
+    if !boxed.is_empty() && incompatible_union {
+        return Err("an erased callback cannot enter an incompatible callable union".into());
+    }
+    let mut providers = HashSet::new();
+    for ty in boxed {
+        if !types.nullary_object_callback(ty) || !safe.contains(&ty) {
+            return Err(
+                "erased callable values require a closed nullary function returning object".into(),
+            );
+        }
+        providers.extend(targets.stored_targets(ty).map(|target| target.function));
+    }
+    // A Callable[..., Any] loses the precise call ABI. Every source
+    // signature that enters it must still own a metadata-bearing
+    // unbound function. FunctionViews separately checks target closure.
+    if observes_erased {
+        if erased_sources.iter().any(|ty| !safe.contains(ty)) {
+            return Err(
+                "function metadata requires plain source functions with known declarations".into(),
+            );
+        }
+        reflected.extend(erased_sources);
+    }
     indirect.retain(|_, operands| {
         operands.retain(|value| !safe.contains(&value.ty));
         !operands.is_empty()
@@ -353,7 +740,7 @@ pub(super) fn validate_functions(
     );
     if !indirect.is_empty() {
         return Err(
-            "typing overloads require plain source functions for every possible argument".into(),
+            "function metadata and typing overloads require plain source functions for every possible argument".into(),
         );
     }
     if !recovered.is_empty() && (registered.len() != 1 || recovered != registered) {
@@ -363,11 +750,14 @@ pub(super) fn validate_functions(
     }
     // A signature can include bound methods. Only its unbound sources have metadata.
     for ty in &reflected {
-        if let Some((_, sources)) = signatures.get(ty) {
-            direct.extend(sources);
-        }
+        direct.extend(
+            targets
+                .stored_targets(*ty)
+                .filter(|target| !target.bound)
+                .map(|target| target.function),
+        );
     }
     reflected.retain(|ty| safe.contains(ty));
-    types.set_reflected_functions(reflected, direct);
+    types.set_reflected_functions(reflected, direct, providers);
     Ok(())
 }

@@ -9,16 +9,21 @@ use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::os::fd::{AsRawFd, IntoRawFd, OwnedFd, RawFd};
 
-use super::exceptions::{Error, Kind, Result, finish};
+use super::exceptions::{Error, Filename, Kind, Result, finish};
 use super::{
     Bytes, Int, Object, Storage, StorageCell, Str, StringPart, concat_parts, fail, object,
 };
 mod buffered;
+mod device;
+mod dynamic;
 mod gzip;
 mod path_text;
 mod random;
+mod repr;
 mod seekable;
 mod text_memory;
+mod view;
+mod wrapper;
 pub(crate) use seekable::Memory;
 pub(super) use seekable::disk_offset;
 
@@ -26,8 +31,21 @@ pub(super) use buffered::decode_text_lines;
 
 use buffered::{Input, Output};
 
+/// Consume a character budget from decoded text without splitting a UTF-8 scalar.
+/// The caller advances its byte cursor by the length of the returned slice.
+pub(crate) fn text_prefix<'a>(text: &'a str, remaining: &mut usize) -> &'a str {
+    let mut chars = text.char_indices();
+    for _ in 0..*remaining {
+        if chars.next().is_none() {
+            break;
+        }
+        *remaining -= 1;
+    }
+    &text[..chars.offset()]
+}
+
 /// Append a raw read result before its caller advances the input cursor.
-pub(crate) fn append_read_bytes(out: &mut Bytes, bytes: &[u8]) -> Result<()> {
+pub(crate) fn append_read_bytes(out: &mut Vec<u8>, bytes: &[u8]) -> Result<()> {
     out.try_reserve(bytes.len())
         .map_err(|_| Error::allocation())?;
     out.extend_from_slice(bytes);
@@ -36,7 +54,7 @@ pub(crate) fn append_read_bytes(out: &mut Bytes, bytes: &[u8]) -> Result<()> {
 
 /// Copy the available prefix up to the requested limit, including the first LF for a line.
 pub(crate) fn append_read_ahead(
-    out: &mut Bytes,
+    out: &mut Vec<u8>,
     available: &[u8],
     limit: usize,
     line: bool,
@@ -51,14 +69,20 @@ pub(crate) fn append_read_ahead(
     Ok(count)
 }
 
-pub(super) type BoxedFile = allocator_api2::boxed::Box<FileState>;
+pub(super) type BoxedFile = Box<FileState>;
 
 pub(crate) struct FileState {
     fd: Option<RawFd>,
     // Closing a stream releases its descriptor, not its original I/O class.
     raw: bool,
+    // Closing or detaching preserves the Python key. Only final release
+    // drops this optional anchor and invalidates observing weak tables.
+    weak_keys: Option<std::rc::Rc<super::records::weak::Subscriptions>>,
     stream: Option<Stream>,
-    pub(super) name: Option<StrOwner>,
+    // Keep the original str, bytes or fd even after close. Explicit
+    // TextIOWrapper construction has no mode, unlike open().
+    name: Option<Filename>,
+    mode: Option<StrOwner>,
     // A closed text wrapper still owns its encoding; StringIO has no byte codec.
     pub(super) encoding: Option<StrOwner>,
     errors: Option<StrOwner>,
@@ -69,6 +93,7 @@ pub(crate) struct FileState {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FileKind {
     Text,
+    TextWrite,
     BinaryRead,
     BinaryRandom,
     GzipBinaryRead,
@@ -86,24 +111,29 @@ enum Stream {
     UnreadGzip { file: File, capacity: usize },
     Write(Output),
     Memory(Memory),
+    Wrapped(Box<wrapper::Wrapper>),
+    Shared(view::Buffer),
     TextMemory(text_memory::TextMemory),
     Member(Box<super::zipfile::Member>),
 }
 
 impl Stream {
     /// Closes exactly once even when flushing fails. A close error takes precedence.
-    fn close(self) -> io::Result<()> {
+    fn close(self, flush_text: bool) -> io::Result<()> {
         let (file, flushed) = match self {
             // The process owns fd 0. Closing the wrapper only marks it closed.
             Self::ProcessInput => return Ok(()),
-            Self::Standard(stderr) => return crate::sys::close_standard_output(stderr, true),
-            Self::Read(input) => (input.into_file(), Ok(())),
+            Self::Standard(stderr) => return crate::sys::close_standard_output(stderr, flush_text),
+            Self::Shared(buffer) => return buffer.close(),
+            Self::Read(input) => (input.into_device(), Ok(())),
             Self::Random(file) => return file.close(),
-            Self::UnreadGzip { file, .. } => (file, Ok(())),
-            Self::Write(writer) => writer.finish(),
-            Self::Memory(_) | Self::TextMemory(_) | Self::Member(_) => return Ok(()),
+            Self::UnreadGzip { file, .. } => (file.into(), Ok(())),
+            Self::Write(writer) => writer.finish(flush_text),
+            Self::Memory(_) | Self::TextMemory(_) | Self::Wrapped(_) | Self::Member(_) => {
+                return Ok(());
+            }
         };
-        close_file(file).and(flushed)
+        file.close().and(flushed)
     }
 }
 
@@ -122,12 +152,16 @@ impl Drop for FileState {
     fn drop(&mut self) {
         if let Some(stream) = self.stream.take() {
             // Final release must remain infallible even during error cleanup.
-            let _ = stream.close();
+            let _ = stream.close(self.kind != FileKind::BinaryWrite);
         }
     }
 }
 
 impl FileState {
+    pub(super) fn weak_key(&mut self) -> std::rc::Weak<super::records::weak::Subscriptions> {
+        std::rc::Rc::downgrade(self.weak_keys.get_or_insert_with(Default::default))
+    }
+
     /// Opens an anonymous binary update stream, buffered against its own POSIX descriptor.
     pub(crate) fn temporary(directory: Option<&str>) -> Result<Self> {
         let file = super::tempdirs::anonymous_file(directory)?;
@@ -143,8 +177,10 @@ impl FileState {
         Ok(Self {
             fd: Some(fd),
             raw: false,
-            stream: Some(Stream::Random(random::Random::new(file, capacity)?)),
-            name: None,
+            weak_keys: None,
+            stream: Some(Stream::Random(random::Random::new(file.into(), capacity)?)),
+            name: Some(Filename::Descriptor(fd)),
+            mode: None,
             encoding: None,
             errors: None,
             kind: FileKind::BinaryRandom,
@@ -152,10 +188,17 @@ impl FileState {
     }
 
     pub(crate) fn closed(&self) -> bool {
-        self.stream.is_none()
+        match &self.stream {
+            Some(Stream::Wrapped(wrapper)) => wrapper.closed().unwrap_or(true),
+            Some(Stream::Shared(buffer)) => buffer.closed(),
+            other => other.is_none(),
+        }
     }
 
     pub(crate) fn fileno(&self) -> Result<RawFd> {
+        if let Some(Stream::Wrapped(wrapper)) = &self.stream {
+            return wrapper.fileno();
+        }
         let Some(fd) = self.fd else {
             return Err(Error::new(Kind::UnsupportedOperation, "fileno"));
         };
@@ -167,7 +210,12 @@ impl FileState {
     }
 
     pub(crate) fn close(&mut self) -> io::Result<()> {
-        self.stream.take().map_or(Ok(()), Stream::close)
+        if let Some(Stream::Shared(buffer)) = &self.stream {
+            return buffer.close();
+        }
+        self.stream.take().map_or(Ok(()), |stream| {
+            stream.close(self.kind != FileKind::BinaryWrite)
+        })
     }
 
     pub(super) fn communicate_stdin(&mut self, input: &[u8], close: bool) -> Result<()> {
@@ -210,7 +258,11 @@ impl FileState {
             Stream::Write(Output::pipe(file, capacity, text && bufsize == 1)?)
         };
         let kind = if text {
-            FileKind::Text
+            if read {
+                FileKind::Text
+            } else {
+                FileKind::TextWrite
+            }
         } else if read {
             FileKind::BinaryRead
         } else {
@@ -220,7 +272,9 @@ impl FileState {
             Storage::File(BoxedFile::new(Self {
                 fd: Some(fd),
                 raw: !text && capacity == 0,
-                name: None,
+                weak_keys: None,
+                name: Some(Filename::Descriptor(fd)),
+                mode: None,
                 encoding: text.then(|| super::literal_string("UTF-8")),
                 errors: text.then(|| super::literal_string("strict")),
                 stream: Some(stream),
@@ -230,6 +284,17 @@ impl FileState {
     }
 
     fn stream(&mut self) -> Result<&mut Stream> {
+        if let Some(Stream::Wrapped(wrapper)) = &self.stream {
+            wrapper.check_open()?;
+        }
+        if let Some(Stream::Shared(buffer)) = &self.stream
+            && buffer.closed()
+        {
+            return Err(Error::new(
+                Kind::ValueError,
+                "I/O operation on closed file.",
+            ));
+        }
         self.stream
             .as_mut()
             .ok_or_else(|| Error::new(Kind::ValueError, "I/O operation on closed file."))
@@ -246,6 +311,9 @@ impl FileState {
 
     /// A codec writer forwards missing attributes to the actual binary stream.
     pub(super) fn binary_type_name(&self) -> &'static str {
+        if self.raw {
+            return "_io.FileIO";
+        }
         match self.kind {
             FileKind::Memory => "_io.BytesIO",
             FileKind::BinaryRead => "_io.BufferedReader",
@@ -253,21 +321,46 @@ impl FileState {
             FileKind::BinaryWrite => "_io.BufferedWriter",
             FileKind::GzipBinaryRead => "GzipFile",
             FileKind::Member => "ZipExtFile",
-            FileKind::Text | FileKind::TextMemory => unreachable!("expected a binary stream"),
+            FileKind::Text | FileKind::TextWrite | FileKind::TextMemory => {
+                unreachable!("expected a binary stream")
+            }
         }
     }
 
     pub(super) fn read(&mut self) -> Result<Str> {
+        self.read_chars(None)
+    }
+
+    fn read_chars(&mut self, size: Option<usize>) -> Result<Str> {
+        if let Some(Stream::Shared(buffer)) = &self.stream {
+            return buffer.reader(|file| file.read_chars(size));
+        }
+        if let Some(Stream::Wrapped(wrapper)) = &mut self.stream {
+            return wrapper.read(false, size);
+        }
         if self.kind == FileKind::TextMemory {
-            return self.text_memory()?.read(None, false);
+            return self.text_memory()?.read(size, false);
         }
         if matches!(self.stream, Some(Stream::ProcessInput)) {
-            return crate::sys::read_input();
+            return match size {
+                Some(limit) => crate::sys::read_input_size(limit),
+                None => crate::sys::read_input(),
+            };
         }
-        self.input()?.read_text()
+        let input = self.input()?;
+        match size {
+            Some(limit) => input.read_text_size(limit),
+            None => input.read_text(),
+        }
     }
 
     pub(super) fn readline(&mut self) -> Result<Str> {
+        if let Some(Stream::Shared(buffer)) = &self.stream {
+            return buffer.reader(FileState::readline);
+        }
+        if let Some(Stream::Wrapped(wrapper)) = &mut self.stream {
+            return wrapper.read(true, None);
+        }
         if self.kind == FileKind::TextMemory {
             return self.text_memory()?.read(None, true);
         }
@@ -284,7 +377,10 @@ impl FileState {
         if matches!(self.stream, Some(Stream::ProcessInput)) {
             return crate::sys::map_input_line(|s| consume(std::borrow::Cow::Borrowed(s)));
         }
-        if self.kind == FileKind::TextMemory {
+        if let Some(Stream::Shared(buffer)) = &self.stream {
+            return buffer.reader(|file| file.map_line(consume));
+        }
+        if self.kind == FileKind::TextMemory || matches!(self.stream, Some(Stream::Wrapped(_))) {
             return self
                 .readline()
                 .map(|line| consume(std::borrow::Cow::Borrowed(&line)));
@@ -292,40 +388,11 @@ impl FileState {
         self.input()?.map_text_line(consume)
     }
 
-    fn readlines(&mut self, hint: isize) -> Result<crate::ObjectOwner> {
-        // IOBase checks for a closed stream even on StringIO, whose own
-        // readline() uses a slightly different diagnostic.
-        self.stream()?;
-        let mut lines = super::Words::new(3);
-        let mut read = 0;
-        loop {
-            let line = self.readline()?;
-            if line.is_empty() {
-                break;
-            }
-            // A positive hint stops after the first line that takes the
-            // character count strictly over the limit, including newlines.
-            if hint > 0 {
-                read += line.chars().count();
-            }
-            lines
-                .values
-                .try_reserve(1)
-                .map_err(|_| Error::allocation())?;
-            let line = StrOwner::try_new(line).map_err(|_| Error::allocation())?;
-            lines.values.push(StrOwner::into_raw(line) as Word);
-            if hint > 0 && read > hint as usize {
-                break;
-            }
-        }
-        Ok(lines.into_object())
-    }
-
     fn input(&mut self) -> Result<&mut Input> {
         if self.kind == FileKind::BinaryWrite {
             return Err(Error::new(Kind::UnsupportedOperation, "read"));
         }
-        let closed = if self.kind != FileKind::Text {
+        let closed = if !matches!(self.kind, FileKind::Text | FileKind::TextWrite) {
             "read of closed file"
         } else {
             "I/O operation on closed file."
@@ -351,7 +418,7 @@ impl FileState {
         Ok(file)
     }
 
-    pub(crate) fn read_size(&mut self, value: &Int) -> Result<Bytes> {
+    pub(crate) fn read_size(&mut self, value: &Int) -> Result<Vec<u8>> {
         // GzipFile checks its own closed state before forwarding the argument
         // to BufferedReader. A plain BufferedWriter validates a C int first.
         if self.kind == FileKind::Member {
@@ -378,7 +445,7 @@ impl FileState {
         if self.kind == FileKind::Memory {
             return self.read_bytes(usize::try_from(size).ok());
         }
-        if size < -1 {
+        if size < -1 && !self.raw {
             return Err(Error::new(
                 Kind::ValueError,
                 "read length must be non-negative or -1",
@@ -391,9 +458,51 @@ impl FileState {
             return self.read_bytes(usize::try_from(size).ok());
         }
         if size == 0 && matches!(self.stream, Some(Stream::UnreadGzip { .. })) {
-            return Ok(Bytes::new());
+            return Ok(Vec::new());
         }
-        self.input()?.read_bytes(usize::try_from(size).ok())
+        self.read_bytes(usize::try_from(size).ok())
+    }
+
+    fn read_once(&mut self, value: &Int) -> Result<Vec<u8>> {
+        match self.kind {
+            FileKind::Memory => return self.read_size(value),
+            FileKind::BinaryWrite => {
+                Self::check_writer_read_size(value)?;
+                return Err(Error::new(Kind::UnsupportedOperation, "read1"));
+            }
+            FileKind::Member => {
+                let limit = value.to_i64().map_or_else(
+                    || (value.big().sign() != num_bigint::Sign::Minus).then_some(usize::MAX),
+                    |n| usize::try_from(n).ok(),
+                );
+                self.check_member("read from closed file.")?;
+                let Stream::Member(member) = self.stream()? else {
+                    unreachable!()
+                };
+                return member.read_chunks(limit, true);
+            }
+            FileKind::GzipBinaryRead => {
+                self.stream()?;
+            }
+            _ => {}
+        }
+        let count = value.to_i64().ok_or_else(|| {
+            Error::new(
+                Kind::OverflowError,
+                "Python int too large to convert to C ssize_t",
+            )
+        })?;
+        let limit = usize::try_from(count).ok();
+        if self.kind == FileKind::BinaryRandom && count != 0 {
+            self.check_random_reentry()?;
+        }
+        match &mut self.stream {
+            Some(Stream::Random(file)) => file.read_once(limit),
+            Some(Stream::ProcessInput) => {
+                read_one_chunk(&mut io::stdin().lock(), limit.unwrap_or(128 * 1024))
+            }
+            _ => self.input()?.read_once(limit),
+        }
     }
 
     /// BufferedWriter.read converts its count to a C int before rejecting the access mode.
@@ -411,6 +520,9 @@ impl FileState {
     }
 
     pub(crate) fn write_bytes(&mut self, bytes: &[u8]) -> Result<()> {
+        if let Some(Stream::Standard(stderr)) = self.stream {
+            return crate::sys::write_standard_bytes(stderr, bytes).map_err(errno_error);
+        }
         if self.kind == FileKind::BinaryRandom {
             let Some(Stream::Random(file)) = self.stream.as_mut() else {
                 return Err(Error::new(Kind::ValueError, "write to closed file"));
@@ -437,7 +549,7 @@ impl FileState {
                 "write() on read-only GzipFile object",
             ));
         }
-        let closed = if self.kind != FileKind::Text {
+        let closed = if !matches!(self.kind, FileKind::Text | FileKind::TextWrite) {
             "write to closed file"
         } else {
             "I/O operation on closed file."
@@ -449,7 +561,7 @@ impl FileState {
         let Stream::Write(writer) = stream else {
             return Err(Error::new(Kind::UnsupportedOperation, "not writable"));
         };
-        writer.write(bytes).map_err(errno_error)
+        writer.write_raw(bytes).map_err(errno_error)
     }
 
     pub(super) fn write(&mut self, text: &str) -> Result<()> {
@@ -462,11 +574,22 @@ impl FileState {
         input: impl FnOnce() -> Result<StrOwner>,
     ) -> Result<()> {
         match self.stream {
+            Some(Stream::Shared(ref buffer)) => {
+                return buffer.access(|file| {
+                    if file.kind != FileKind::BinaryWrite {
+                        return Err(Error::new(Kind::UnsupportedOperation, "not writable"));
+                    }
+                    file.write_with(text, input)
+                });
+            }
             Some(Stream::Standard(false)) => {
                 return crate::sys::write_stdout_with(text, false, input);
             }
             Some(Stream::Standard(true)) => return crate::sys::write_standard_stream(true, text),
             _ => {}
+        }
+        if let Some(Stream::Wrapped(wrapper)) = &mut self.stream {
+            return wrapper.write(text, input);
         }
         if self.kind == FileKind::TextMemory {
             return self.text_memory()?.write(text);
@@ -482,6 +605,14 @@ impl FileState {
         text: &str,
         input: impl FnOnce() -> Result<StrOwner>,
     ) -> Result<()> {
+        if let Some(Stream::Shared(buffer)) = &self.stream {
+            return buffer.access(|file| {
+                if file.kind != FileKind::BinaryWrite {
+                    return Err(Error::new(Kind::UnsupportedOperation, "not writable"));
+                }
+                file.write_line(text, input)
+            });
+        }
         if let Some(Stream::Standard(false)) = self.stream {
             return crate::sys::write_stdout_with(text, true, input);
         }
@@ -496,6 +627,7 @@ impl FileState {
     pub(super) fn write_escaped_display(&mut self, text: &str) -> Result<()> {
         match self.stream()? {
             Stream::Standard(false) => crate::sys::write_escaped_stdout(text),
+            Stream::Shared(buffer) => buffer.access(|file| file.write_escaped_display(text)),
             _ => self.write(text),
         }
     }
@@ -507,7 +639,21 @@ impl FileState {
         if matches!(self.kind, FileKind::BinaryWrite | FileKind::BinaryRandom) && self.closed() {
             return Err(Error::new(Kind::ValueError, "flush of closed file"));
         }
+        if self.kind == FileKind::BinaryWrite {
+            match self.stream()? {
+                Stream::Standard(stderr) => {
+                    return crate::sys::flush_standard_bytes(*stderr).map_err(errno_error);
+                }
+                Stream::Write(writer) => return writer.flush_raw().map_err(errno_error),
+                _ => {}
+            }
+        }
+        self.flush_text()
+    }
+
+    fn flush_text(&mut self) -> Result<()> {
         match self.stream()? {
+            Stream::Shared(buffer) => buffer.access(FileState::flush_text),
             Stream::Standard(stderr) => {
                 crate::sys::flush_standard(*stderr).map_err(crate::objects::errno_error)
             }
@@ -517,6 +663,7 @@ impl FileState {
             | Stream::Member(_)
             | Stream::Memory(_)
             | Stream::TextMemory(_) => Ok(()),
+            Stream::Wrapped(wrapper) => wrapper.flush(),
             Stream::Write(writer) => writer.flush().map_err(errno_error),
             Stream::Random(file) => file.flush().map_err(errno_error),
         }
@@ -705,10 +852,11 @@ pub unsafe extern "C" fn imre_text_open_errors(
     )
 }
 
-/// Read encoding or errors from the actual output stream, including after close.
+/// Read encoding or errors even after close. A required attribute read on a
+/// binary stream raises. A defaulted getattr selects its fallback upstream.
 ///
 /// # Safety
-/// The compiler supplies a rooted text file, StringIO or codec writer.
+/// The compiler supplies a rooted file, memory stream or codec writer.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_text_metadata(file: *const Object, errors: u32) -> *const Str {
     // SAFETY: the caller roots the stream for both the type check and the read.
@@ -725,6 +873,20 @@ pub unsafe extern "C" fn imre_text_metadata(file: *const Object, errors: u32) ->
         }
         object(file).0.with(|s| {
             let file = s.file();
+            if !matches!(
+                file.kind,
+                FileKind::Text | FileKind::TextWrite | FileKind::TextMemory
+            ) {
+                let name = if errors != 0 { "errors" } else { "encoding" };
+                return Error::new(
+                    Kind::AttributeError,
+                    format!(
+                        "'{}' object has no attribute '{name}'",
+                        file.binary_type_name()
+                    ),
+                )
+                .returning(std::ptr::null());
+            }
             (if errors != 0 {
                 &file.errors
             } else {
@@ -736,7 +898,7 @@ pub unsafe extern "C" fn imre_text_metadata(file: *const Object, errors: u32) ->
     }
 }
 
-/// Opens an immutable-byte stream in rb, wb, ab, or xb mode (0 through 3).
+/// Opens a binary stream in rb, wb, ab, or xb mode (0 through 3), or raw rb (4).
 ///
 /// # Safety
 /// The path must point into a live StrOwner; the compiler validates the mode and clear pending state.
@@ -781,10 +943,12 @@ pub(super) fn standard_input() -> crate::ObjectOwner {
             fd: Some(io::stdin().as_raw_fd()),
             stream: Some(Stream::ProcessInput),
             raw: false,
+            weak_keys: None,
             encoding: Some(crate::sys::standard_field(0, false)),
             errors: Some(crate::sys::standard_field(0, true)),
             kind: FileKind::Text,
-            name: Some(StrOwner::new(Str::new("<stdin>"))),
+            name: Some(Filename::Str(super::literal_string("<stdin>"))),
+            mode: Some(super::literal_string("r")),
         },
     )))))
 }
@@ -800,17 +964,19 @@ pub(super) fn standard_stream(stderr: bool) -> crate::ObjectOwner {
             }),
             stream: Some(Stream::Standard(stderr)),
             raw: false,
+            weak_keys: None,
             encoding: Some(crate::sys::standard_field(
                 if stderr { 2 } else { 1 },
                 false,
             )),
             errors: Some(crate::sys::standard_field(if stderr { 2 } else { 1 }, true)),
-            kind: FileKind::Text,
-            name: Some(StrOwner::new(Str::new(if stderr {
+            kind: FileKind::TextWrite,
+            name: Some(Filename::Str(super::literal_string(if stderr {
                 "<stderr>"
             } else {
                 "<stdout>"
             }))),
+            mode: Some(super::literal_string("w")),
         },
     )))))
 }
@@ -836,14 +1002,18 @@ fn open_state_with_encoding(
     gzip: bool,
     encoding: Option<(&str, &str)>,
 ) -> Result<FileState> {
-    let opened = open_file_with(path.as_bytes(), mode, |error| {
+    // Binary open mode 4 denotes a raw reader. The file access itself is
+    // read-only. Text mode 4 continues to mean preserved newlines.
+    let raw = binary && !gzip && mode == 4;
+    let mode = if raw { 0 } else { mode };
+    let opened = open_file_with(path.as_bytes(), mode, false, |error| {
         errno_with_filenames(
             error,
             Some(super::exceptions::Filename::Str(path.clone())),
             None,
         )
     })?;
-    state_from_file(path, mode, binary, gzip, encoding, None, opened)
+    state_from_file(path, mode, binary, gzip, encoding, raw, opened)
 }
 
 fn state_from_file(
@@ -852,14 +1022,14 @@ fn state_from_file(
     binary: bool,
     gzip: bool,
     encoding: Option<(&str, &str)>,
-    writer_capacity: Option<usize>,
+    raw: bool,
     (file, metadata): (File, std::fs::Metadata),
 ) -> Result<FileState> {
     // CPython 3.14 bounds the device's preferred block size for buffered I/O.
-    let capacity = writer_capacity
-        .unwrap_or_else(|| crate::text_output::binary_capacity(metadata.blksize().into()));
+    let capacity = crate::text_output::binary_capacity(metadata.blksize().into());
     let fd = file.as_raw_fd();
     let stream = match mode {
+        0 if raw => Stream::Read(Input::pipe(file, true, 0)?),
         0 if gzip => Stream::UnreadGzip { file, capacity },
         0 | 4 | 5 => {
             let mut input = Input::new(file, gzip, binary, capacity);
@@ -873,9 +1043,19 @@ fn state_from_file(
     };
     Ok(FileState {
         fd: Some(fd),
-        raw: false,
+        raw,
+        weak_keys: None,
         stream: Some(stream),
-        name: Some(path.clone()),
+        name: Some(Filename::Str(path.clone())),
+        mode: (!binary && !gzip).then(|| {
+            super::literal_string(match mode {
+                0 | 4 | 5 => "r",
+                1 => "w",
+                2 => "a",
+                3 => "x",
+                _ => unreachable!(),
+            })
+        }),
         encoding: encoding
             .map(|(name, _)| super::text::try_owned_string(name))
             .transpose()?,
@@ -883,7 +1063,8 @@ fn state_from_file(
             .map(|(_, policy)| super::text::try_owned_string(policy))
             .transpose()?,
         kind: match (binary, mode) {
-            (false, _) => FileKind::Text,
+            (false, 0 | 4 | 5) => FileKind::Text,
+            (false, _) => FileKind::TextWrite,
             (true, 0) if gzip => FileKind::GzipBinaryRead,
             (true, 0) => FileKind::BinaryRead,
             (true, _) => FileKind::BinaryWrite,
@@ -893,7 +1074,7 @@ fn state_from_file(
 
 /// Open a raw descriptor with the same pathname and directory errors as Python open().
 pub(crate) fn open_file(path: &str, mode: u32) -> Result<(std::fs::File, std::fs::Metadata)> {
-    open_file_with(path.as_bytes(), mode, |error| {
+    open_file_with(path.as_bytes(), mode, false, |error| {
         errno_with_filename(error, Some(path))
     })
 }
@@ -921,12 +1102,13 @@ pub(crate) fn file_flags(mode: u32, update: bool) -> i32 {
 fn open_file_with(
     path: &[u8],
     mode: u32,
+    update: bool,
     path_error: impl Fn(io::Error) -> Error,
 ) -> Result<(File, std::fs::Metadata)> {
     super::super::initialize_io();
     let path =
         CString::new(path).map_err(|_| Error::new(Kind::ValueError, "embedded null byte"))?;
-    let flags = file_flags(mode, false);
+    let flags = file_flags(mode, update);
     let fd = super::os::open_at(
         &path,
         flags,
@@ -970,7 +1152,7 @@ fn with_path_file<T>(
     let path = StrOwner::new(Str::from(path));
     let mut state = open_state(&path, mode, binary, false)?;
     let result = operation(&mut state);
-    let closed = state.stream.take().unwrap().close().map_err(errno_error);
+    let closed = state.close().map_err(errno_error);
     closed.and(result)
 }
 
@@ -978,11 +1160,11 @@ pub(crate) fn read_path_text(path: &str) -> Result<Str> {
     path_text::read(path, None, None, None)
 }
 
-pub(super) fn read_path_bytes(path: &str) -> Result<Bytes> {
+pub(super) fn read_path_bytes(path: &str) -> Result<Vec<u8>> {
     read_path(path, Ok)
 }
 
-fn read_path<T>(path: &str, decode: impl FnOnce(Bytes) -> Result<T>) -> Result<T> {
+fn read_path<T>(path: &str, decode: impl FnOnce(Vec<u8>) -> Result<T>) -> Result<T> {
     let (mut file, metadata) = open_file(path, 0)?;
     let mut bytes = Vec::new();
     // Path owns the descriptor until close and consumes it to EOF.
@@ -996,7 +1178,10 @@ fn read_path<T>(path: &str, decode: impl FnOnce(Bytes) -> Result<T>) -> Result<T
         let capacity = metadata.blksize().clamp(128 * 1024, 8 * 1024 * 1024) as usize;
         let mut input = Input::new(file, false, true, capacity);
         let result = input.read_bytes(None);
-        file = input.into_file();
+        let device::Device::File(owned) = input.into_device() else {
+            unreachable!("path reader owns its file")
+        };
+        file = owned;
         result
     };
     let result = result.and_then(decode);
@@ -1033,6 +1218,43 @@ pub unsafe extern "C" fn imre_binary_read(value: *const Object) -> *const Bytes 
     )
 }
 
+/// A single successful read may return fewer bytes than requested. Never
+/// refill the rest of this request from a pipe after receiving a prefix.
+fn read_one_chunk(input: &mut impl Read, size: usize) -> Result<Vec<u8>> {
+    if size > crate::MAX_BYTES_LEN {
+        return Err(Error::new(Kind::OverflowError, "byte string is too large"));
+    }
+    let mut bytes = crate::zeroed_io_buffer(size)?;
+    if size > 0 {
+        let used = loop {
+            match input.read(&mut bytes) {
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                result => break result.map_err(errno_error)?,
+            }
+        };
+        bytes.truncate(used);
+        crate::compact_bytes(&mut bytes);
+    }
+    Ok(bytes)
+}
+
+/// # Safety
+/// The caller roots a buffered binary stream and its size operand.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_binary_read_once(value: *const Object, size: usize) -> *const Bytes {
+    // SAFETY: both owners remain live. No callback runs during the read.
+    let result = unsafe {
+        let size = Int::borrow(size);
+        object(value)
+            .0
+            .with_mut(|storage| storage.file_mut().read_once(&size))
+    };
+    finish(
+        result.map(|bytes| crate::BytesOwner::into_raw(crate::BytesOwner::new(bytes))),
+        std::ptr::null(),
+    )
+}
+
 /// Reads at most a signed, index-sized count from the shared binary cursor.
 ///
 /// # Safety
@@ -1052,6 +1274,47 @@ pub unsafe extern "C" fn imre_binary_read_size(value: *const Object, size: Word)
     )
 }
 
+/// Read the original path of a binary file, including after close. The
+/// callable signature alone cannot establish the layout of its receiver.
+///
+/// # Safety
+/// The compiler supplies a rooted callable record and the unique descriptor
+/// for binary readline adapters. Only that descriptor owns a one-file tuple.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_binary_reader_name(
+    callable: *const usize,
+    reader_layout: *const super::records::RecordDescriptor,
+) -> *const Str {
+    // SAFETY: the descriptor comparison precedes every access to the bound
+    // context. The caller roots both records and the stream during the read.
+    let name = unsafe {
+        if !std::ptr::eq(super::records::descriptor(callable), reader_layout) {
+            return Error::new(
+                Kind::AttributeError,
+                "'function' object has no attribute '__self__'",
+            )
+            .returning(std::ptr::null());
+        }
+        let context = *callable.add(1) as *const usize;
+        let stream = *context as *const Object;
+        object(stream).0.with(|storage| {
+            let Storage::File(file) = storage else {
+                unreachable!()
+            };
+            file.text_name().ok_or_else(|| {
+                Error::new(
+                    Kind::AttributeError,
+                    format!(
+                        "'{}' object has no attribute 'name'",
+                        file.binary_type_name()
+                    ),
+                )
+            })
+        })
+    };
+    finish(name.map(StrOwner::into_raw), std::ptr::null())
+}
+
 /// Reads through the next LF, retaining that byte. Empty bytes indicate EOF.
 ///
 /// # Safety
@@ -1068,6 +1331,54 @@ pub unsafe extern "C" fn imre_binary_readline(value: *const Object) -> *const By
         result.map(|bytes| crate::BytesOwner::into_raw(crate::BytesOwner::new(bytes))),
         std::ptr::null(),
     )
+}
+
+/// Report a bytes or bytearray argument to a text writer or str to a binary
+/// writer. The Python method checks its argument type before closed state,
+/// except for read-only binary methods that reject every write.
+///
+/// # Safety
+/// Root an exact file object with clear pending state. The argument was
+/// already evaluated and cannot be accepted by this stream.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_file_write_mismatch(value: *const Object, mutable: bool) -> usize {
+    // SAFETY: no callback or borrow escapes this synchronous operation.
+    let result = unsafe {
+        object(value).0.with_mut(|storage| {
+            let file = storage.file_mut();
+            let error = match file.kind {
+                FileKind::TextMemory => Error::new(
+                    Kind::TypeError,
+                    if mutable {
+                        "string argument expected, got 'bytearray'"
+                    } else {
+                        "string argument expected, got 'bytes'"
+                    },
+                ),
+                FileKind::Text | FileKind::TextWrite => Error::new(
+                    Kind::TypeError,
+                    if mutable {
+                        "write() argument must be str, not bytearray"
+                    } else {
+                        "write() argument must be str, not bytes"
+                    },
+                ),
+                FileKind::BinaryRead | FileKind::Member => {
+                    Error::new(Kind::UnsupportedOperation, "write")
+                }
+                FileKind::GzipBinaryRead => {
+                    file.stream()?;
+                    Error::new(Kind::OSError, "write() on read-only GzipFile object")
+                }
+                FileKind::Memory | FileKind::BinaryWrite | FileKind::BinaryRandom => Error::new(
+                    Kind::TypeError,
+                    "a bytes-like object is required, not 'str'",
+                ),
+            };
+            Err(error)
+        })
+    };
+    finish(result, 0)
 }
 
 /// Writes exact raw bytes and returns their count as a canonical integer.
@@ -1102,6 +1413,29 @@ pub unsafe extern "C" fn imre_text_enter(value: *const Object) -> u32 {
     finish(result, 0)
 }
 
+/// Acquire a file iterator without pulling or taking ownership. In CPython
+/// BytesIO.__iter__ returns self even after close. Its first read still
+/// fails, as does entering the same stream as a context manager. Inspect the
+/// live kind here because a BinaryIO parameter can erase the memory layout.
+///
+/// # Safety
+/// The stream is rooted and pending state must be clear.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_file_iter_check(value: *const Object) -> u32 {
+    // SAFETY: the caller roots an exact file. No borrow escapes this closure.
+    let result = unsafe {
+        object(value).0.with_mut(|storage| {
+            let file = storage.file_mut();
+            if matches!(file.kind, FileKind::Memory) {
+                Ok(1)
+            } else {
+                file.stream().map(|_| 1)
+            }
+        })
+    };
+    finish(result, 0)
+}
+
 /// Reads to EOF using the wrapper's UTF-8 and newline policies.
 ///
 /// # Safety
@@ -1121,18 +1455,97 @@ pub unsafe extern "C" fn imre_text_read(value: *const Object) -> *const Str {
     )
 }
 
+/// A delegated read1 may run arbitrary Python. The wrapper driver releases
+/// its stream borrow at the call boundary and validates it on resumption.
+fn read_text(file: &Object, line: bool, size: Option<usize>) -> Result<Str> {
+    if wrapper::has_reader(file) {
+        return wrapper::read_stream(file, line, size);
+    }
+    // SAFETY: the rooted non-callback stream returns an independent string.
+    unsafe {
+        file.0.with_mut(|storage| {
+            let state = storage.file_mut();
+            if line {
+                state.readline()
+            } else {
+                state.read_chars(size)
+            }
+        })
+    }
+}
+
+/// Like FileState::map_line, allowing a user-defined read1 before consume.
+/// The internal consumer may only inspect or copy its input.
+pub(super) fn map_text_line<T>(
+    file: &Object,
+    consume: impl FnOnce(std::borrow::Cow<'_, str>) -> T,
+) -> Result<T> {
+    if wrapper::has_reader(file) {
+        let line = wrapper::read_stream(file, true, None)?;
+        return Ok(consume(std::borrow::Cow::Borrowed(&line)));
+    }
+    // SAFETY: neither the sealed stream nor consume runs user code.
+    unsafe { file.0.with_mut(|s| s.file_mut().map_line(consume)) }
+}
+
+fn readlines(file: &Object, hint: isize) -> Result<crate::ObjectOwner> {
+    // IOBase checks for a closed stream even on StringIO, whose own
+    // readline() uses a slightly different diagnostic.
+    // SAFETY: the open check has no callbacks and returns no storage borrow.
+    unsafe { file.0.with_mut(|s| s.file_mut().stream().map(|_| ()))? };
+    let mut lines = super::Words::new(3);
+    let mut read = 0;
+    loop {
+        let line = read_text(file, true, None)?;
+        if line.is_empty() {
+            break;
+        }
+        // A positive hint stops after the first line that takes the
+        // character count strictly over the limit, including newlines.
+        if hint > 0 {
+            read += line.chars().count();
+        }
+        lines
+            .values
+            .try_reserve(1)
+            .map_err(|_| Error::allocation())?;
+        let line = StrOwner::try_new(line).map_err(|_| Error::allocation())?;
+        lines.values.push(StrOwner::into_raw(line) as usize);
+        if hint > 0 && read > hint as usize {
+            break;
+        }
+    }
+    Ok(lines.into_object())
+}
+
+/// Read at most the requested number of decoded characters from a text stream.
+///
+/// # Safety
+/// Root a TextIO and its canonical integer argument with clear pending state.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_text_read_size(value: *const Object, size: usize) -> *const Str {
+    // SAFETY: both arguments stay live through the synchronous read.
+    let result = unsafe {
+        let count = Int::borrow(size);
+        super::bytes::native_size(&count)
+            .and_then(|n| read_text(object(value), false, usize::try_from(n).ok()))
+    };
+    finish(
+        result
+            .and_then(|s| StrOwner::try_new(s).map_err(|_| Error::allocation()))
+            .map(StrOwner::into_raw),
+        std::ptr::null(),
+    )
+}
+
 /// Reads through one universal newline, returning an owned string or empty at EOF.
 ///
 /// # Safety
 /// Root an exact TextIO with clear pending state.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_text_readline(value: *const Object) -> *const Str {
-    // SAFETY: reading has no callbacks and the decoded result is independently owned.
-    let result = unsafe {
-        object(value)
-            .0
-            .with_mut(|storage| storage.file_mut().readline())
-    };
+    // SAFETY: the caller roots the file across any buffer callback.
+    let result = read_text(unsafe { object(value) }, true, None);
     finish(
         result.map(|text| StrOwner::into_raw(StrOwner::new(text))),
         std::ptr::null(),
@@ -1150,7 +1563,7 @@ pub unsafe extern "C" fn imre_text_readlines(file: *const Object, hint: Word) ->
         } else {
             super::bytes::native_size(&Int::borrow(hint))
         };
-        hint.and_then(|n| object(file).0.with_mut(|s| s.file_mut().readlines(n)))
+        hint.and_then(|n| readlines(object(file), n))
     };
     finish(result.map(crate::ObjectOwner::into_raw), std::ptr::null())
 }
@@ -1210,13 +1623,23 @@ pub unsafe extern "C" fn imre_text_readline_inline(
         }
         owner
     }
+    // SAFETY: the file and destination are rooted across any callback.
+    let source = unsafe { object(file) };
+    if wrapper::has_reader(source) {
+        let result =
+            wrapper::read_stream(source, true, None).map(|line| capture(Cow::Borrowed(&line), out));
+        return finish(result, std::ptr::null());
+    }
     // SAFETY: capture consumes the decoded bytes during this borrow. A
     // failed read never changes the destination or its previous string owner.
     let result = unsafe {
         object(file).0.with_mut(|s| {
             let file = s.file_mut();
             if file.kind == FileKind::TextMemory
-                || matches!(file.stream, Some(Stream::ProcessInput))
+                || matches!(
+                    file.stream,
+                    Some(Stream::ProcessInput | Stream::Shared(_) | Stream::Wrapped(_))
+                )
             {
                 return file.map_line(|line| capture(line, out));
             }
@@ -1248,24 +1671,21 @@ pub unsafe extern "C" fn imre_text_readline_strip(
     use std::borrow::Cow;
     // SAFETY: copy the trimmed slice before releasing the input buffer.
     let result = unsafe {
-        object(file).0.with_mut(|s| {
-            s.file_mut().map_line(|text| {
-                let trimmed =
-                    super::text::StripChars::Whitespace.strip(&text, mode != 2, mode != 1);
-                let original = text.len();
-                let len = trimmed.len();
-                let stripped = if trimmed.as_ptr() == text.as_ptr()
-                    && let Cow::Owned(mut owned) = text
-                {
-                    owned.truncate(len);
-                    Str::from(owned)
-                } else {
-                    Str::new(trimmed)
-                };
-                let owner = StrOwner::new(stripped);
-                length.write(original as Word);
-                StrOwner::into_raw(owner)
-            })
+        map_text_line(object(file), |text| {
+            let trimmed = super::text::StripChars::Whitespace.strip(&text, mode != 2, mode != 1);
+            let original = text.len();
+            let len = trimmed.len();
+            let stripped = if trimmed.as_ptr() == text.as_ptr()
+                && let Cow::Owned(mut owned) = text
+            {
+                owned.truncate(len);
+                Str::from(owned)
+            } else {
+                Str::new(trimmed)
+            };
+            let owner = StrOwner::new(stripped);
+            length.write(original as Word);
+            StrOwner::into_raw(owner)
         })
     };
     finish(result, std::ptr::null())
@@ -1407,9 +1827,18 @@ pub unsafe extern "C" fn imre_text_close(value: *const Object) -> u32 {
 
 /// Detach the descriptor before closing so all existing stream aliases observe closure.
 pub(super) fn close_stream(file: &Object) -> Result<()> {
-    // SAFETY: only an independent stream owner escapes the nonreentrant access.
-    let stream = unsafe { file.0.with_mut(|storage| storage.file_mut().stream.take()) };
-    stream.map_or(Ok(()), Stream::close).map_err(errno_error)
+    // Explicit close keeps a text wrapper attached to its closed buffer.
+    // SAFETY: binary buffers cannot reference wrappers. Only the sealed
+    // underlying stream can be accessed while the wrapper is borrowed.
+    unsafe {
+        file.0.with_mut(|storage| {
+            let file = storage.file_mut();
+            if let Some(Stream::Wrapped(wrapper)) = &mut file.stream {
+                return wrapper.close();
+            }
+            file.close().map_err(errno_error)
+        })
+    }
 }
 
 /// # Safety
@@ -1421,7 +1850,7 @@ pub unsafe extern "C" fn imre_text_closed(value: *const Object) -> u32 {
     unsafe {
         object(value)
             .0
-            .with(|storage| u32::from(storage.file().stream.is_none()))
+            .with(|storage| u32::from(storage.file().closed()))
     }
 }
 
@@ -1640,9 +2069,11 @@ mod tests {
             FileState {
                 fd: Some(file.as_raw_fd()),
                 raw: false,
+                weak_keys: None,
                 stream: Some(Stream::Write(Output::new(file, 8192, false).ok().unwrap())),
-                kind: FileKind::Text,
+                kind: FileKind::TextWrite,
                 name: None,
+                mode: None,
                 encoding: Some(crate::objects::literal_string("UTF-8")),
                 errors: Some(crate::objects::literal_string("strict")),
             },
@@ -1802,6 +2233,21 @@ mod tests {
     }
 
     #[test]
+    fn closed_memory_iterator_is_acquired_before_the_read_fails() {
+        let data = FileState::memory(crate::BytesOwner::new(Vec::new()));
+        let handle = crate::ObjectOwner::as_ptr(&data);
+        // SAFETY: data owns the stream throughout. Clear each expected error.
+        unsafe {
+            assert_eq!(imre_text_close(handle), 1);
+            assert_eq!(imre_file_iter_check(handle), 1);
+            assert_eq!(imre_text_enter(handle), 0);
+            take_error(Kind::ValueError);
+            assert!(imre_binary_read(handle).is_null());
+            take_error(Kind::ValueError);
+        }
+    }
+
+    #[test]
     fn text_reads_decode_normalize_recover_and_share_closed_state() {
         let directory = Directory::new();
         let path = directory.0.join("input");
@@ -1830,6 +2276,8 @@ mod tests {
             assert_eq!(imre_text_close(crate::ObjectOwner::as_ptr(&file)), 1);
             drop(file);
             assert_eq!(imre_text_closed(crate::ObjectOwner::as_ptr(&alias)), 1);
+            assert_eq!(imre_file_iter_check(crate::ObjectOwner::as_ptr(&alias)), 0);
+            take_error(Kind::ValueError);
             assert_eq!(imre_text_enter(crate::ObjectOwner::as_ptr(&alias)), 0);
             take_error(Kind::ValueError);
             assert!(imre_text_read(crate::ObjectOwner::as_ptr(&alias)).is_null());

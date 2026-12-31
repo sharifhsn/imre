@@ -5,7 +5,6 @@
 //! Keep the ordinary hash index for mutations and irregular input.
 
 use super::{Locator, ScalarKey};
-use allocator_api2::boxed::Box;
 
 const PREFIX_BYTES: usize = 8;
 const MAX_DIGITS: usize = 9;
@@ -113,7 +112,7 @@ impl Numbered {
             slots.try_reserve(past.max(n + 1) as usize).ok()?;
             slots.resize(self.first as usize, u32::MAX);
             slots.extend(0..self.count);
-            self.scattered = Some(Box::try_new(Positions { slots }).ok()?);
+            self.scattered = Some(crate::fallible_box::try_box(Positions { slots }).ok()?);
         }
         let slots = &mut self.scattered.as_mut()?.slots;
         let required = n as usize + 1;
@@ -208,9 +207,11 @@ mod tests {
             unreachable!()
         };
         for n in (0..360).step_by(3).rev() {
-            t.store_hashed::<true>(&key(&format!("r{n:03}")), n + 3)
-                .ok()
-                .unwrap();
+            t.store_hashed(&key(&format!("r{n:03}")), n + 3, |slot, value| {
+                *slot = value
+            })
+            .ok()
+            .unwrap();
         }
         t.insert(key("r002"), 77).ok().unwrap();
         assert!(matches!(t.prefix.locator, Locator::Numbered(_)));
@@ -257,7 +258,10 @@ mod tests {
             if i % 2 == 0 {
                 table.insert(k, i + 7).ok().unwrap();
             } else {
-                table.store_hashed::<true>(&k, i + 7).ok().unwrap();
+                table
+                    .store_hashed(&k, i + 7, |slot, value| *slot = value)
+                    .ok()
+                    .unwrap();
             }
         }
         assert!(matches!(table.prefix.locator, Locator::Numbered(_)));

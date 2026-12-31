@@ -81,7 +81,9 @@ fn block(body: &[Statement], functions: &[bool], targets: Context<'_>) -> bool {
             expression(receiver, functions, targets) || expression(value, functions, targets)
         }
         Statement::AugmentField(receiver, _, op, value) => {
-            op.may_raise()
+            // The frontend converts the RHS to the field type for text
+            // and bytes concatenation, which may fail during allocation.
+            op.may_raise_with_operands(value.ty, value.ty)
                 || expression(receiver, functions, targets)
                 || expression(value, functions, targets)
         }

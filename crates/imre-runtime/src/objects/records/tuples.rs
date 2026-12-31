@@ -148,6 +148,21 @@ impl TupleBuilder {
         self.metadata.as_ref().unwrap().descriptor.len()
     }
 
+    /// # Safety
+    /// The tuple remains rooted and has a valid descriptor. The builder has
+    /// enough room for all fields, including those already initialized.
+    unsafe fn extend_tuple(&mut self, tuple: *const usize) {
+        // SAFETY: each descriptor entry gives the kind of its live field.
+        // Acquire a new reference for each copy, including repeated fields.
+        unsafe {
+            let desc = descriptor(tuple);
+            for i in 0..desc.length {
+                let kind = WordKind::new(*desc.kinds.add(i));
+                self.push(kind.acquire(kind.read_record_field(tuple.add(i))));
+            }
+        }
+    }
+
     fn push(&mut self, item: OwnedWord) {
         let i = self.len();
         let meta = Rc::get_mut(self.metadata.as_mut().unwrap()).unwrap();
@@ -191,6 +206,92 @@ impl Drop for TupleBuilder {
                 dealloc(self.base.as_ptr().cast(), self.allocation);
             }
         }
+    }
+}
+
+/// # Safety
+/// The caller roots a native tuple and a canonical Python integer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_tuple_repeat(tuple: *const usize, count: usize) -> *const usize {
+    // SAFETY: both operands remain rooted for the entire operation.
+    let Some(count) = (unsafe { crate::signed_index(&Int::borrow(count)) }) else {
+        return Error::new(
+            Kind::OverflowError,
+            "cannot fit 'int' into an index-sized integer",
+        )
+        .returning(std::ptr::null());
+    };
+    let copies = usize::try_from(count).unwrap_or(0);
+    // SAFETY: the live record owns its immutable descriptor.
+    let len = unsafe { descriptor(tuple).length };
+    // SAFETY: only an exact tuple can be reused, with an owned reference.
+    if (copies == 1 || len == 0) && unsafe { imre_record_is_exact_tuple(tuple) } {
+        // SAFETY: the input root remains live until we return.
+        unsafe { imre_record_retain(tuple) };
+        return tuple;
+    }
+    let Some(total) = len.checked_mul(copies) else {
+        return Error::allocation().returning(std::ptr::null());
+    };
+    let mut out = match TupleBuilder::new(total) {
+        Ok(builder) => builder,
+        Err(err) => return err.returning(std::ptr::null()),
+    };
+    if len > 0 {
+        for _ in 0..copies {
+            // SAFETY: total includes all copies of this rooted tuple.
+            unsafe { out.extend_tuple(tuple) };
+        }
+    }
+    out.finish().into_word() as *const usize
+}
+
+/// # Safety
+/// The caller roots two initialized native tuples until the result is returned.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_tuple_concat(
+    left: *const usize,
+    right: *const usize,
+) -> *const usize {
+    // SAFETY: both records own immutable descriptors.
+    let (a, b) = unsafe { (descriptor(left).length, descriptor(right).length) };
+    for (len, other) in [(a, right), (b, left)] {
+        // SAFETY: an empty operand permits reusing an exact tuple.
+        if len == 0 && unsafe { imre_record_is_exact_tuple(other) } {
+            // SAFETY: acquire the result while the input root is live.
+            unsafe { imre_record_retain(other) };
+            return other;
+        }
+    }
+    let Some(total) = a.checked_add(b) else {
+        return Error::allocation().returning(std::ptr::null());
+    };
+    let mut out = match TupleBuilder::new(total) {
+        Ok(builder) => builder,
+        Err(err) => return err.returning(std::ptr::null()),
+    };
+    // SAFETY: total includes all fields of both rooted tuples.
+    unsafe {
+        out.extend_tuple(left);
+        out.extend_tuple(right);
+    }
+    out.finish().into_word() as *const usize
+}
+
+/// The empty exact tuple has one Python identity across modules and
+/// representations. The address is only for identity tests and id().
+///
+/// # Safety
+/// The caller roots the initialized tuple. Never dereference, release or
+/// retain the result as a record.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_tuple_identity_address(tuple: *const usize) -> *const usize {
+    static EMPTY: usize = 0;
+    // SAFETY: the rooted tuple owns its immutable descriptor and metadata.
+    if unsafe { descriptor(tuple).length == 0 && imre_record_is_exact_tuple(tuple) } {
+        &raw const EMPTY
+    } else {
+        tuple
     }
 }
 

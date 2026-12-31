@@ -10,16 +10,20 @@ use std::ops::Range;
 use super::exceptions::{Error, Kind, sequence_allocation_failed};
 use super::{Bytes, Str};
 
+mod expansion;
+
+// A borrow permits reading the payload. Keep the allocation's original
+// pointer to acquire a reference count outside that payload.
 enum Spelling<'a> {
-    Text(&'a Str),
-    Bytes(&'a Bytes),
+    Text(&'a Str, *const Str),
+    Bytes(&'a Bytes, *const Bytes),
 }
 
 enum OwnedSpelling {
     WholeText(crate::StrOwner),
     WholeBytes(crate::BytesOwner),
     Text(Str),
-    Bytes(Bytes),
+    Bytes(Vec<u8>),
 }
 
 impl OwnedSpelling {
@@ -37,39 +41,43 @@ impl<'a> Spelling<'a> {
     /// The compiler tags every rooted handle with its exact static representation.
     unsafe fn borrow(value: *const (), bytes: u32) -> Self {
         if bytes == 0 {
+            let root = value.cast::<Str>();
             // SAFETY: tag 0 identifies a rooted Str for this borrow's lifetime.
-            Self::Text(unsafe { &*value.cast::<Str>() })
+            Self::Text(unsafe { &*root }, root)
         } else {
+            let root = value.cast::<Bytes>();
             // SAFETY: the caller supplies tag 1 only for a rooted Bytes handle.
-            Self::Bytes(unsafe { &*value.cast::<Bytes>() })
+            Self::Bytes(unsafe { &*root }, root)
         }
     }
 
     fn bytes(&self) -> &[u8] {
         match self {
-            Self::Text(s) => s.as_bytes(),
-            Self::Bytes(b) => b,
+            Self::Text(s, _) => s.as_bytes(),
+            Self::Bytes(b, _) => b,
+        }
+    }
+
+    fn retain(&self) -> OwnedSpelling {
+        // SAFETY: borrow received a rooted handle of this exact type.
+        unsafe {
+            match *self {
+                Self::Text(_, root) => {
+                    OwnedSpelling::WholeText(StrOwner::acquire_word(root as usize))
+                }
+                Self::Bytes(_, root) => OwnedSpelling::WholeBytes(crate::BytesOwner::acquire(root)),
+            }
         }
     }
 
     /// All split offsets are adjacent to ASCII delimiters or at an endpoint.
     fn slice(&self, range: Range<usize>) -> Option<OwnedSpelling> {
         if range == (0..self.bytes().len()) {
-            // SAFETY: both references originate in rooted owners.
-            return Some(unsafe {
-                match self {
-                    Self::Text(t) => OwnedSpelling::WholeText(StrOwner::acquire_word(
-                        std::ptr::from_ref(*t) as Word,
-                    )),
-                    Self::Bytes(b) => OwnedSpelling::WholeBytes(crate::acquire_bytes(
-                        std::ptr::from_ref(*b) as Word,
-                    )),
-                }
-            });
+            return Some(self.retain());
         }
         match self {
-            Self::Text(s) => Str::try_new(&s[range]).ok().map(OwnedSpelling::Text),
-            Self::Bytes(b) => {
+            Self::Text(s, _) => Str::try_new(&s[range]).ok().map(OwnedSpelling::Text),
+            Self::Bytes(b, _) => {
                 let part = &b[range];
                 let mut copy = Vec::new();
                 copy.try_reserve_exact(part.len()).ok()?;
@@ -108,15 +116,7 @@ pub unsafe extern "C" fn imre_posix_join(
         if final_part.bytes().starts_with(b"/") {
             // An absolute final path replaces the whole prefix. Return one owner
             // of that argument without allocating a copy.
-            match final_part {
-                // SAFETY: the spelling tag proves the rooted Rc payload type.
-                Spelling::Text(_) => unsafe {
-                    StrOwner::increment_strong_count(last.cast::<Str>())
-                },
-                // SAFETY: the spelling tag proves the rooted Rc payload type.
-                Spelling::Bytes(_) => unsafe { crate::retain_bytes(last.cast::<Bytes>()) },
-            }
-            return last;
+            return final_part.retain().into_raw();
         }
     }
     let mut output = Vec::new();

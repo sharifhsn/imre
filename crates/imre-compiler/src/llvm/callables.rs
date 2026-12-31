@@ -66,6 +66,7 @@ pub(super) fn adapters(emitter: &mut Emitter<'_, '_>) {
     }
     for (name, kinds, length) in [
         ("python_function", "i32 0, i32 6", 2),
+        ("binary_reader", "i32 0, i32 6", 2),
         ("callable", "i32 0, i32 6", 2),
         ("class_factory", "i32 0, i32 11", 2),
         ("callable_enum", "i32 0, i32 10", 2),
@@ -249,6 +250,22 @@ impl Emitter<'_, '_> {
         entry.reference(self.output, self.module, function)
     }
 
+    /// The same unbound record can have several positional or result views.
+    /// Translate its entry only at this call site. Other targets at
+    /// this signature (including bound methods) keep their own entry.
+    pub(super) fn indirect_entry(&mut self, callable: &Value) -> String {
+        let ty = callable.ty;
+        let original = self.instruction(format!("load ptr, ptr {}", callable.operand));
+        let mut entry = original.clone();
+        for view in self.callable_targets.adapters(ty).to_vec() {
+            let full = self.callable_entry(view.source, false, view.full);
+            let adapted = self.callable_entry(view.adapter, false, ty);
+            let same = self.instruction(format!("icmp eq ptr {original}, @{full}"));
+            entry = self.instruction(format!("select i1 {same}, ptr @{adapted}, ptr {entry}"));
+        }
+        entry
+    }
+
     /// Locate the receiver in the two-word prefix shared by native callable records.
     pub(super) fn callable_context_slot(&mut self, callable: &Value) -> String {
         self.callable_uses.context = true;
@@ -304,7 +321,12 @@ impl Emitter<'_, '_> {
             .as_ref()
             .is_some_and(|r| matches!(r.ty, Type::IntEnum(_) | Type::StrEnum(_) | Type::Enum(_)));
         let policy = self.module.types.cache_adapter(function);
-        let layout = if policy.is_some() {
+        let layout = if receiver
+            .as_ref()
+            .is_some_and(|r| self.module.types.binary_reader_layout(function, ty, r.ty))
+        {
+            "binary_reader"
+        } else if policy.is_some() {
             "cache_callable"
         } else if receiver.is_none() && self.linked_functions.contains(&function) {
             "python_function"
@@ -315,10 +337,12 @@ impl Emitter<'_, '_> {
             "class_factory"
         } else if scalar {
             "callable_enum"
-        } else if receiver
-            .as_ref()
-            .is_some_and(|r| matches!(r.ty, Type::Deque(_) | Type::List(_) | Type::FrozenStrings))
-        {
+        } else if receiver.as_ref().is_some_and(|r| {
+            matches!(
+                r.ty,
+                Type::Deque(_) | Type::List(_) | Type::FrozenStrings | Type::FrozenInts
+            )
+        }) {
             "callable_object"
         } else if receiver.as_ref().is_some_and(|r| r.ty == Type::ListInt) {
             "callable_list"
@@ -375,13 +399,40 @@ impl Emitter<'_, '_> {
                 site.qualname.rsplit('.').next().unwrap().as_bytes(),
                 Type::Str,
             );
-            self.line(format!("call void @imre_typing_declare(ptr {}, i32 {function}, ptr {}, ptr {}, ptr {}, i32 {})",
+            let doc = site
+                .doc
+                .as_ref()
+                .map(|text| self.pooled_literal(text.as_bytes(), Type::Str));
+            let raw_doc = doc.as_ref().map_or("null", |value| value.operand.as_str());
+            let provider = self.module.types.is_object_provider(function);
+            self.line(format!("call void @imre_typing_declare_function(ptr {}, i32 {function}, ptr {}, ptr {}, ptr {}, i32 {}, ptr {raw_doc}, i1 {provider})",
                 result.operand,module.operand,name.operand,short_name.operand,site.line));
+            if let Some(value) = doc {
+                self.release(&value);
+            }
             self.release(&short_name);
             self.release(&name);
             self.release(&module);
         }
         result
+    }
+
+    // Evaluate in source order. A later assignment expression can
+    // replace this local before a native call consumes it.
+    fn native_argument(&mut self, args: &CallArgs, index: usize) -> Operand {
+        let later = &args.values[index + 1..];
+        self.operand_preserving(&args.values[index], |slot| {
+            later.len() <= ir::STACK_USE_GUIDELINE
+                && later
+                    .iter()
+                    .all(|e| ir::expression_preserves_local(e, slot))
+        })
+    }
+
+    fn native_arguments(&mut self, args: &CallArgs) -> Vec<Operand> {
+        (0..args.values.len())
+            .map(|i| self.native_argument(args, i))
+            .collect()
     }
 
     /// A local record keeps its integer list alive until the call returns
@@ -399,7 +450,7 @@ impl Emitter<'_, '_> {
                 .iter()
                 .any(|arg| arg.ty == Type::ListInt && matches!(arg.kind, ExprKind::Field(..)))
         {
-            return self.call_operands(args);
+            return self.native_arguments(args);
         }
         // CallArgs::order is parameter order. Analyze and evaluate the
         // written order instead, including keywords and fallible arguments.
@@ -426,7 +477,7 @@ impl Emitter<'_, '_> {
                         ownership: Ownership::Borrowed,
                     }
                 } else {
-                    self.operand(arg)
+                    self.native_argument(args, index)
                 }
             })
             .collect()
@@ -460,7 +511,7 @@ impl Emitter<'_, '_> {
             {
                 self.direct_operands(id, args)
             }
-            _ => self.call_operands(args),
+            _ => self.native_arguments(args),
         };
         self.transfer_call_operands(&mut values);
         let inputs: Vec<_> = args
@@ -528,10 +579,11 @@ impl Emitter<'_, '_> {
                         self.callable_entry(target.function, target.bound, callable.value.ty)
                     )
                 } else {
-                    self.instruction(format!("load ptr, ptr {}", callable.value.operand))
+                    self.indirect_entry(&callable.value)
                 };
                 let context = self.callable_context_slot(&callable.value);
                 let context = self.instruction(format!("load ptr, ptr {context}"));
+                self.warning_position(args.site.fixed());
                 self.call_with_effect(
                     &entry,
                     Some(&context),
@@ -597,6 +649,23 @@ mod tests {
             // A transitive write through another parameter requires an owner.
             assert_eq!(retained(2), [true], "{body}");
         }
+    }
+
+    #[test]
+    fn only_a_later_write_needs_to_preserve_an_owner() {
+        let source = include_str!("../../../../tests/fixtures/calls/borrow_duration.py");
+        let llvm = compile(source, &CompileOptions::default()).unwrap();
+        let retains = |name| {
+            llvm.split_once(name)
+                .unwrap()
+                .1
+                .split_once("\n}")
+                .unwrap()
+                .0
+                .matches("call void @imre_str_retain(")
+                .count()
+        };
+        assert_eq!(retains("@fn_1(") + 1, retains("@fn_2("));
     }
 
     #[test]

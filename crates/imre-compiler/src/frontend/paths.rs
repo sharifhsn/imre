@@ -23,15 +23,6 @@ fn joined(left: Expr, right: Expr) -> Expr {
     }
 }
 
-/// A raw binary mode contains one access letter, one b and an optional +.
-pub(super) fn is_raw_binary_mode(mode: &str) -> bool {
-    let mode = mode.as_bytes();
-    let expected_len = if mode.contains(&b'+') { 3 } else { 2 };
-    mode.len() == expected_len
-        && mode.contains(&b'b')
-        && mode.iter().any(|c| matches!(c, b'r' | b'w' | b'x' | b'a'))
-}
-
 /// An update mode has one access letter, one '+' and optionally 'b' or 't', in any order.
 pub(super) fn is_update_mode(mode: &str) -> bool {
     let mode = mode.as_bytes();
@@ -79,6 +70,92 @@ pub(super) fn file_open_mode(mode: &str) -> Option<(Type, Builtin)> {
 }
 
 impl Checker<'_> {
+    /// Bind the source and options in Python evaluation order. Only a known
+    /// mode proves a single result type. The other calls retain their tag so
+    /// ordinary IO[Any] operations can select the actual read and write ABI.
+    pub(super) fn buffered_open(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+        let supplied = &call.arguments;
+        if !has_open_arguments(supplied) {
+            return Err(self.unsupported_builtin("open with unsupported arguments", call));
+        }
+        let mode = match supplied.find_argument_value("mode", 1) {
+            Some(ast::Expr::StringLiteral(s)) => Some(s.value.to_str()),
+            None => Some("r"),
+            _ => None,
+        };
+        let string = self.types.optional(Type::Str);
+        let keyword = ParameterKind::KeywordOnly;
+        let params = [
+            parameter("file", Type::Unrepresented, None),
+            parameter(
+                "mode",
+                Type::Str,
+                Some(Expr {
+                    ty: Type::Str,
+                    kind: ExprKind::Str("r".into()),
+                }),
+            ),
+            keyword.parameter("encoding", string, Some(Expr::absent(string))),
+            keyword.parameter("errors", string, Some(Expr::absent(string))),
+            keyword.parameter("newline", string, Some(Expr::absent(string))),
+            keyword.parameter("closefd", Type::Bool, Some(Expr::boolean(true))),
+        ];
+        let mut args = self.arguments_with(call, &params, None, |checker, index, node| {
+            if index != 0 {
+                return checker.expr_expected(node, params[index].ty);
+            }
+            let value = checker.expr(node)?;
+            let value = if mode.is_some() && supplied.keywords.is_empty() {
+                checker.require_text_path(value)
+            } else {
+                value
+            };
+            let supported = |ty| matches!(ty, Type::Int | Type::Str | Type::Bytes | Type::Path);
+            if supported(value.ty)
+                || matches!(value.ty, Type::PurePath(_))
+                || checker
+                    .types
+                    .members(value.ty)
+                    .is_some_and(|arms| arms.into_iter().all(supported))
+            {
+                return Ok(value);
+            }
+            checker.path_text(value, node)
+        })?;
+        // Retain the direct path for simple literal opens. The only removed
+        // operands are a mode literal and inert default values.
+        if let Some((ty, builtin)) = mode.and_then(file_open_mode)
+            && !mode.is_some_and(|s| s.contains('t'))
+            && let Some(path) = supplied.find_argument_value("file", 0)
+            && matches!(
+                args.values[0].ty,
+                Type::Str | Type::Path | Type::PurePath(_)
+            )
+            && (supplied.keywords.is_empty()
+                || (ty == Type::TextIO
+                    && supplied.keywords.len() == 1
+                    && supplied.keywords[0].arg.as_deref() == Some("encoding")
+                    && matches!(&supplied.keywords[0].value, ast::Expr::StringLiteral(s)
+                        if is_utf8_codec(s.value.to_str()))))
+        {
+            let value = self.path_text(args.values.remove(0), path)?;
+            let mut values = vec![value];
+            if !supplied.keywords.is_empty() {
+                values.push(args.values.remove(1));
+            }
+            return Ok(Expr {
+                ty,
+                kind: ExprKind::Builtin(builtin, values),
+            });
+        }
+        let returns = match mode {
+            Some(literal) if literal.contains('b') => Type::BinaryIO,
+            Some(_) => Type::TextIO,
+            None => self.types.io_union(),
+        };
+        Ok(self.ordered_builtin(Builtin::DynamicOpen, returns, args))
+    }
+
     pub(super) fn make_directory(
         &mut self,
         call: &ast::ExprCall,
@@ -153,19 +230,25 @@ impl Checker<'_> {
         })
     }
 
+    /// Only native paths and the closed string/path pair can be
+    /// displayed as text without invoking a user-defined method.
+    pub(super) fn builtin_path_display(&self, ty: Type) -> bool {
+        ty.is_path()
+            || self
+                .types
+                .members(ty)
+                .is_some_and(|items| items == [Type::Str, Type::Path])
+    }
+
     pub(super) fn path_text(&self, value: Expr, node: &impl Ranged) -> Result<Expr, String> {
         match value.ty {
             Type::Str => Ok(value),
             Type::JsonRoot | Type::JsonValue => self.coerce(value, Type::Str, node),
-            ty if self
-                .types
-                .members(ty)
-                .is_some_and(|members| members == [Type::Str, Type::Path]) =>
-            {
-                Ok(operation(PathOperation::UnionText, Type::Str, vec![value]))
-            }
             Type::Path | Type::PurePath(_) => {
                 Ok(operation(PathOperation::Text, Type::Str, vec![value]))
+            }
+            ty if self.builtin_path_display(ty) => {
+                Ok(operation(PathOperation::UnionText, Type::Str, vec![value]))
             }
             _ => Err(error(
                 self.source,
@@ -216,6 +299,12 @@ impl Checker<'_> {
                 let value = self.expr(arg)?;
                 if value.ty == Type::Unrepresented {
                     return Err(self.unsupported_call(call));
+                }
+                if matches!(
+                    value.ty,
+                    Type::Bytes | Type::Int | Type::Union(_) | Type::Optional(_) | Type::None
+                ) {
+                    return self.filename_test(value, arg, ir::FdOperation::PathExists);
                 }
                 Ok(operation(
                     PathOperation::OsExists,
@@ -835,6 +924,30 @@ impl Checker<'_> {
         if let Some(newline) = newline {
             builtin = self.text_newline(newline, builtin)?;
         }
+        // The stream exposes the original spelling through repr even
+        // after close. Use the same retained mode as builtin open().
+        if matches!(mode, "rt" | "tr") {
+            let optional = self.types.optional(Type::Str);
+            let absent = Expr::absent(optional);
+            let encoding = if args.len() > 1 {
+                self.coerce(args.pop().unwrap(), optional, call)?
+            } else {
+                absent.clone()
+            };
+            let newline = if let Some(value) = newline {
+                self.expr_expected(value, optional)?
+            } else {
+                absent.clone()
+            };
+            args.extend([
+                unpacking::string(mode),
+                encoding,
+                absent,
+                newline,
+                Expr::boolean(true),
+            ]);
+            builtin = Builtin::DynamicOpen;
+        }
         Ok(Expr {
             ty,
             kind: ExprKind::Builtin(builtin, args),
@@ -967,7 +1080,8 @@ impl Checker<'_> {
             if let Type::Class(id) = other.ty
                 && declarations.concrete_layouts(id).any(|layout| {
                     let class = &declarations.definitions[layout];
-                    self.classes.methods[layout].contains_key("__getattr__")
+                    class.attribute_delegate.is_some()
+                        || self.classes.methods[layout].contains_key("__getattr__")
                         || self.classes.methods[layout].contains_key("__getattribute__")
                         || class
                             .fields
@@ -1044,6 +1158,81 @@ impl Checker<'_> {
         arguments: ir::CallArgs,
     ) -> Expr {
         self.ordered_builtin(Builtin::Path(kind), returns, arguments)
+    }
+
+    pub(super) fn os_listdir(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+        calls::reject_unpacking(call, self.source)?;
+        let arg = match (
+            call.arguments.args.as_slice(),
+            call.arguments.keywords.as_slice(),
+        ) {
+            ([], []) => None,
+            ([path], []) => Some(path),
+            ([], [kw]) if kw.arg.as_deref() == Some("path") => Some(&kw.value),
+            _ => {
+                return Err(error(
+                    self.source,
+                    call,
+                    "os.listdir accepts one optional path",
+                ));
+            }
+        };
+        let path = if let Some(arg) = arg {
+            let value = self.expr(arg)?;
+            // CPython prefers __index__ to __fspath__ for this API. Inspect
+            // source methods even when reachable checking hasn't lowered them.
+            let supported = match value.ty {
+                Type::Class(id) => self
+                    .classes
+                    .declarations
+                    .concrete_layouts(id)
+                    .all(|layout| {
+                        self.classes.source_method(layout, "__index__").is_none()
+                            && self.classes.source_method(layout, "__fspath__").is_some()
+                    }),
+                ty => matches!(
+                    ty,
+                    Type::None
+                        | Type::Str
+                        | Type::Bytes
+                        | Type::Path
+                        | Type::PurePath(_)
+                        | Type::StrLiteral(_)
+                        | Type::StrEnum(_)
+                ),
+            };
+            if !supported {
+                return Err(error(
+                    self.source,
+                    arg,
+                    "os.listdir requires a fixed text or bytes path, or None. File descriptors are unsupported",
+                ));
+            }
+            self.graph.checked_overload(self.module, call.range());
+            if value.ty == Type::None {
+                value
+            } else {
+                self.syscall_fspath(value, arg, "listdir", "path")?
+            }
+        } else {
+            Expr::none()
+        };
+        let element = match path.ty {
+            Type::Str | Type::None => Type::Str,
+            Type::Bytes => Type::Bytes,
+            _ => {
+                return Err(error(
+                    self.source,
+                    call,
+                    "os.listdir requires a fixed str or bytes path result",
+                ));
+            }
+        };
+        Ok(operation(
+            PathOperation::ListDir,
+            self.types.list(element),
+            vec![path],
+        ))
     }
 
     pub(super) fn os_walk(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {

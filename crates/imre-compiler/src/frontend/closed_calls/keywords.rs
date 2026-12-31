@@ -196,8 +196,11 @@ pub(super) fn scalarize(
         excluded: graph.entry_profile.ranges(module).collect(),
         ..Default::default()
     };
-    for p in parameters(&function.parameters) {
-        scan.escaped.insert(p.name.to_string());
+    // This scan is about Python bindings, not native ABI order. Both
+    // *args and **kwargs already have a value on entry. A later display
+    // cannot replace reads before or on a path around that assignment.
+    for p in function.parameters.iter() {
+        scan.escaped.insert(p.name().to_string());
     }
     scan.visit_body(&function.body);
     scan.assigned

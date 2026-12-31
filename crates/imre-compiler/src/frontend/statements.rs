@@ -52,17 +52,6 @@ pub(super) fn finish_try(
     normal_exit && final_falls
 }
 
-pub(super) fn if_clauses(
-    branch: &ast::StmtIf,
-) -> impl Iterator<Item = (Option<&ast::Expr>, &[ast::Stmt])> {
-    std::iter::once((Some(branch.test.as_ref()), branch.body.as_slice())).chain(
-        branch
-            .elif_else_clauses
-            .iter()
-            .map(|clause| (clause.test.as_ref(), clause.body.as_slice())),
-    )
-}
-
 pub(super) fn push_if(
     output: &mut Vec<Statement>,
     condition: Expr,
@@ -75,7 +64,59 @@ pub(super) fn push_if(
     (yes, no)
 }
 
+fn yield_item(item: Expr) -> Statement {
+    let resume = contexts::op(ir::ProcessOperation::GeneratorYield, Type::Bool, vec![item]);
+    Statement::If(resume, Vec::new(), vec![Statement::Return(Expr::none())])
+}
+
 impl Checker<'_> {
+    fn delegate_producer(&mut self, source: &ast::Expr, element: Type) -> Result<Vec<Statement>> {
+        let site = self.source;
+        let unsupported = || {
+            error(
+                site,
+                source,
+                "yield from requires a fresh local terminal-loop producer of the same item type",
+            )
+        };
+        let ast::Expr::Call(call) = source else {
+            return Err(unsupported());
+        };
+        // The ordinary Iterator annotation alone does not establish ownership.
+        // Require a registered loop producer, excluding aliases and delegation cycles.
+        let binding = self.resolve(&call.func);
+        if let ast::Expr::Name(name) = &*call.func
+            && !self.names.contains_key(name.id.as_str())
+            && let Some(Binding::Definition(id)) = binding
+            && id.module == self.module
+            && let Some(signature) = self.functions.get(&id)
+            && self.classes.producer_items.get(&signature.id)
+                == Some(&native_generators::Item::Known(element))
+            && let Some(ast::Stmt::FunctionDef(child)) = self.graph.modules[id.module]
+                .parsed
+                .suite()
+                .get(id.statement)
+            && child.name.id == name.id
+            && child.decorator_list.is_empty()
+            && (matches!(child.body.last(), Some(ast::Stmt::For(_)))
+                || (child.returns.is_none()
+                    && namedtuples::tokenizer_row_owner(self.graph, self.module, child).is_some()))
+            && let Some(Iteration::Prepared(mut input)) =
+                self.pipeline_input(source, Some(element), None, None)?
+        {
+            // Setup lives here, after the header's close edge. The scope owns
+            // the child on exhaustion, exception and close while forwarding.
+            self.forget_pull_writes(&input);
+            input.next.push(pipelines::Prepared::exhaust_if_empty(
+                self.local(input.ready),
+            ));
+            input.next.push(yield_item(self.local(input.value)));
+            input.next.push(Statement::Clear(input.value));
+            return Ok(input.loop_suite(Vec::new(), Vec::new()));
+        }
+        Err(unsupported())
+    }
+
     /// Return the single completed operation. Compound lowerings write their block into `body`.
     pub(super) fn source_statement(
         &mut self,
@@ -83,13 +124,23 @@ impl Checker<'_> {
         body: &mut Vec<Statement>,
     ) -> Result<(Option<Statement>, bool)> {
         Ok(match stmt {
-            _ if !matches!(stmt, ast::Stmt::AnnAssign(a) if a.target.is_name_expr())
+            // An unsubscripted Final asks the checker to infer storage
+            // from the assigned object, as in an imported module initializer.
+            _ if !matches!(stmt, ast::Stmt::AnnAssign(a) if a.target.is_name_expr()
+                    && self.resolve(&a.annotation) != Some(Binding::Intrinsic(Intrinsic::Final)))
                 && let Some((targets, rhs)) = imre_ast::assignment_parts(stmt) =>
             {
                 (None, self.assignment_statement(targets, rhs, body)?)
             }
             ast::Stmt::If(branch) => (None, self.branch(branch, body)?),
             ast::Stmt::FunctionDef(def) => (self.define_local_function(def)?, true),
+            ast::Stmt::Expr(expr)
+                if let Some(native_generators::Item::Known(element)) = self.generator_item
+                    && let ast::Expr::YieldFrom(delegate) = &*expr.value =>
+            {
+                append_block(body, self.delegate_producer(&delegate.value, element)?);
+                (None, true)
+            }
             ast::Stmt::Expr(expr) => self.effect(&expr.value)?,
             ast::Stmt::Return(ret) if !self.module_scope => (Some(self.returned(ret)?), false),
             ast::Stmt::For(loop_) => {
@@ -158,20 +209,20 @@ impl Checker<'_> {
                     item
                 }
             };
-            let resume = contexts::op(ir::ProcessOperation::GeneratorYield, Type::Bool, vec![item]);
-            return Ok((
-                Some(Statement::If(
-                    resume,
-                    Vec::new(),
-                    vec![Statement::Return(Expr::none())],
-                )),
-                true,
-            ));
+            return Ok((Some(yield_item(item)), true));
         }
         if let ast::Expr::Yield(yielded) = expr
-            && yielded.value.is_none()
-            && self.context_method
+            && let Some(handle) = self.context_handle
         {
+            if let Type::YieldingContext { item, .. } = handle {
+                let element = self.types.fields(Type::Tuple(item)).unwrap()[0];
+                let value = match yielded.value.as_deref() {
+                    Some(value) => self.expr_expected(value, element)?,
+                    None => self.coerce(Expr::none(), element, expr)?,
+                };
+                return Ok((Some(yield_item(value)), true));
+            }
+            debug_assert!(yielded.value.is_none());
             return Ok((
                 Some(Statement::Expr(contexts::op(
                     ir::ProcessOperation::ContextYield,
@@ -245,13 +296,24 @@ impl Checker<'_> {
                     self.coerce(value, Type::Str, ret)?
                 }
             } else if let Some(document) = self.discover_document_return {
-                if documents::fresh_display(value, document) {
+                let writable = self.returns == Type::JsonObject
+                    && self.writable_map_site(self.return_declaration);
+                if documents::fresh_display(value, document)
+                    && !(self.returns == Type::JsonObject
+                        && documents::plain_display(value)
+                        && (writable
+                            || matches!(value.as_ref(), ast::Expr::Dict(d) if d.items.is_empty())))
+                {
                     // This checked literal can take either layout during final lowering.
                     // Only an already existing mutable owner selects the document ABI.
                     self.explicit_return = true;
                     return self.expr_expected(value, document).map(Statement::Return);
                 }
-                self.document_annotation_value(value, self.returns, document)?
+                let operand = self.document_annotation_value(value, self.returns, document)?;
+                if writable {
+                    self.require_writable_map(&operand);
+                }
+                operand
             } else if self.inferred_returns.is_some() {
                 if let Some(context) = self.inferred_return_context {
                     self.expr_in_context(
@@ -279,6 +341,9 @@ impl Checker<'_> {
                 }
             } else {
                 origin = value.range();
+                if self.refine_local_result && !self.explicit_return {
+                    self.returns = self.local_numeric_result(value);
+                }
                 let expected = self.returns;
                 self.with_declared_operand(|checker| {
                     checker.expr_in_context(
@@ -298,7 +363,10 @@ impl Checker<'_> {
 
         if let Some(types) = &mut self.inferred_returns {
             if !terminates {
-                types.push(value.ty);
+                types.push((
+                    value.ty,
+                    ret.value.as_deref().map_or(ret.range(), Ranged::range),
+                ));
             }
         } else {
             if !terminates {

@@ -3,6 +3,38 @@
 use super::*;
 use ruff_python_ast::CmpOp;
 
+fn member_value(classes: &Classes, class: usize, name: &str) -> Option<Expr> {
+    let members = classes.definitions[class].enum_members.as_ref()?;
+    let &member = members.names.get(name)?;
+    Some(Expr {
+        ty: classes.instance(class),
+        kind: ExprKind::Builtin(Builtin::StrEnumMember { class, member }, Vec::new()),
+    })
+}
+
+/// A default may read a member directly or through one stable local or
+/// imported alias. The class itself must be the exact earlier declaration.
+pub(super) fn member_default(
+    graph: &SourceGraph,
+    module: ModuleId,
+    classes: &Classes,
+    expression: &ast::Expr,
+) -> Option<Expr> {
+    let (owner, value) = if expression.is_name_expr() {
+        graph.captured_initializer(module, expression)?
+    } else {
+        (module, expression)
+    };
+    let attr = value.as_attribute_expr()?;
+    let Binding::Definition(id) = graph.resolve(owner, &attr.value)? else {
+        return None;
+    };
+    if !graph.session.captures_class(owner, &attr.value, id) {
+        return None;
+    }
+    member_value(classes, *classes.ids.get(&id)?, attr.attr.as_str())
+}
+
 impl Checker<'_> {
     pub(super) fn assert_never(
         &mut self,
@@ -97,14 +129,7 @@ impl Checker<'_> {
     }
 
     pub(super) fn enum_member(&self, class: usize, name: &str) -> Option<Expr> {
-        let members = self.classes.declarations.definitions[class]
-            .enum_members
-            .as_ref()?;
-        let &member = members.names.get(name)?;
-        Some(Expr {
-            ty: self.classes.declarations.instance(class),
-            kind: ExprKind::Builtin(Builtin::StrEnumMember { class, member }, Vec::new()),
-        })
+        member_value(self.classes.declarations, class, name)
     }
 
     /// A direct iterator can read the sealed enum without exposing a mutable mapping.
@@ -365,6 +390,9 @@ impl Checker<'_> {
         if let (ast::Expr::NoneLiteral(_), value) | (value, ast::Expr::NoneLiteral(_)) =
             (left, right)
         {
+            if let Some(test) = self.weak_presence_test(value, op)? {
+                return Ok(test);
+            }
             return Ok(Self::identity_is_none(self.expr(value)?, op));
         }
         if let Some(value) = self.context_missing_test(left, right, op == ast::CmpOp::IsNot)? {
@@ -379,7 +407,7 @@ impl Checker<'_> {
                     (right, left)
                 };
                 let other = self.expr(other)?;
-                let value = if other.ty == Type::BuiltinClass {
+                let value = if self.types.class_selector(other.ty) {
                     self.record_class_object(class)
                 } else if let Some(base) = self.types.constructor_base(other.ty) {
                     self.record_constructor_value(class, base, other.ty, literal)?
@@ -457,8 +485,22 @@ impl Checker<'_> {
         if self.types.is_url_split_result(left.ty) || self.types.is_url_split_result(right.ty) {
             return Err(self.unsupported_builtin("urllib.parse.urlsplit result identity", node));
         }
-        let (left, right) = if left.ty == Type::BuiltinClass || right.ty == Type::BuiltinClass {
-            (self.class_object_view(left), self.class_object_view(right))
+        let (left, right) =
+            if self.types.class_selector(left.ty) || self.types.class_selector(right.ty) {
+                (self.class_object_view(left), self.class_object_view(right))
+            } else {
+                (left, right)
+            };
+        // An erased value may contain a function. Comparing against a
+        // specific callable only needs its stable record address, never
+        // a projection or an invocation through an inferred signature.
+        let is_function = |ty| matches!(ty, Type::FunctionValue | Type::Callable(_));
+        let (left, right) = if is_function(right.ty)
+            && self.types.payload(left.ty) == Some(Type::ObjectValue)
+        {
+            (left.into_object_value(), right)
+        } else if is_function(left.ty) && self.types.payload(right.ty) == Some(Type::ObjectValue) {
+            (left, right.into_object_value())
         } else {
             (left, right)
         };
@@ -469,6 +511,13 @@ impl Checker<'_> {
                     e.kind,
                     ExprKind::Builtin(Builtin::ExceptionArgs | Builtin::ImportErrorField(0), _)
                 )
+                // A named exception projects its positional tuple from the
+                // compiler-owned hidden field. An arbitrary object field is
+                // not evidence that either identity operand is a tuple.
+                || matches!(&e.kind, ExprKind::Field(owner, index)
+                    if matches!(owner.ty, Type::Class(class)
+                        if self.classes.declarations.definitions[class].fields
+                            .get(*index).is_some_and(|field| field.name == crate::classes::EXCEPTION_ARGS_SLOT)))
                 || matches!(&e.kind, ExprKind::Builtin(Builtin::BoxValue, args)
                     if matches!(args.as_slice(), [value] if matches!(value.ty, Type::Tuple(_))))
         };
@@ -493,33 +542,49 @@ impl Checker<'_> {
                 same
             });
         }
-        let retained_owner = |ty| {
+        // A boxed bool is identified by its exact kind and singleton bit.
+        // The field comparison checks both, preserving operand evaluation
+        // order without invoking equality or asking for truthiness.
+        let stable_identity = |ty| {
             matches!(
                 ty,
-                Type::Str
+                Type::Bool
+                    | Type::Enum(_)
+                    | Type::Str
                     | Type::StrLiteral(_)
                     | Type::Bytes
                     | Type::ListInt
                     | Type::List(_)
                     | Type::PlainObject
+                    | Type::Cursor(_)
                     | Type::BytesIO
                     | Type::StringIO
             )
         };
         let identity = match (left.ty, right.ty) {
-            (Type::ObjectValue, ty) if retained_owner(ty) => {
+            (data, Type::Enum(_)) if self.types.value_callback(data).is_some() => {
                 Some(Builtin::ExceptionFieldIdentity { reversed: false })
             }
-            (ty, Type::ObjectValue) if retained_owner(ty) => {
+            (Type::Enum(_), data) if self.types.value_callback(data).is_some() => {
                 Some(Builtin::ExceptionFieldIdentity { reversed: true })
             }
-            (Type::ObjectValue, Type::Class(class)) if self.boxed_dataclass(class) => {
+            (Type::ObjectValue, ty) if stable_identity(ty) || is_function(ty) => {
+                Some(Builtin::ExceptionFieldIdentity { reversed: false })
+            }
+            (ty, Type::ObjectValue) if stable_identity(ty) || is_function(ty) => {
+                Some(Builtin::ExceptionFieldIdentity { reversed: true })
+            }
+            (Type::ObjectValue, Type::Class(class))
+                if self.object_value_supported(Type::Class(class)) =>
+            {
                 Some(Builtin::ObjectRecordIdentity {
                     class,
                     reversed: false,
                 })
             }
-            (Type::Class(class), Type::ObjectValue) if self.boxed_dataclass(class) => {
+            (Type::Class(class), Type::ObjectValue)
+                if self.object_value_supported(Type::Class(class)) =>
+            {
                 Some(Builtin::ObjectRecordIdentity {
                     class,
                     reversed: true,
@@ -550,7 +615,7 @@ impl Checker<'_> {
         if [left.ty, right.ty].iter().all(|t| {
             matches!(
                 t,
-                Type::FunctionRef | Type::Callable(_) | Type::OverloadStub
+                Type::FunctionRef | Type::FunctionValue | Type::Callable(_) | Type::OverloadStub
             )
         }) {
             return Ok(Self::identity_result(
@@ -573,8 +638,13 @@ impl Checker<'_> {
                 op == ast::CmpOp::IsNot,
             ));
         }
-        // Empty tuples share one identity. An exact int is never a bool singleton.
-        let identical = if [left.ty, right.ty] == [self.types.tuple(Vec::new()); 2] {
+        // Static module lists and empty tuples each have a single identity.
+        let identical = if let (Some(a), Some(b)) = (
+            self.types.static_list_name(left.ty),
+            self.types.static_list_name(right.ty),
+        ) {
+            Some(a == b)
+        } else if [left.ty, right.ty] == [self.types.tuple(Vec::new()); 2] {
             Some(true)
         } else if matches!(
             (left.ty, right.ty),
@@ -667,16 +737,35 @@ impl Checker<'_> {
                 expr
             });
         }
+        // Prefer the broader domain when comparing a mixed factory
+        // result to a source stream, regardless of operand order.
         if let Some((union, members)) = types
             .iter()
-            .find_map(|&ty| self.types.members(ty).map(|members| (ty, members)))
-            && members.iter().all(|ty| {
-                matches!(
-                    ty,
-                    Type::Bool | Type::LogRecord | Type::Str | Type::Bytes | Type::Path
-                )
+            .rev()
+            .filter_map(|&ty| self.types.members(ty).map(|members| (ty, members)))
+            .max_by_key(|(ty, members)| (self.types.stream_records(*ty).is_some(), members.len()))
+            && (self.types.is_io_union(union)
+                || self.types.stream_records(union).is_some()
+                || self.types.text_or_buffer(union)
+                // The same tagged record pointer is stable through copies
+                // and optional storage, even across distinct descriptors.
+                || members.iter().all(|&ty| self.types.exact_record_arm(ty))
+                // A tagged enum word can be compared with the same
+                // marker in a group. Never compare tuple owners this way.
+                || self.types.text_enum_values(union)
+                    && types.iter().any(|ty| matches!(ty, Type::Enum(_)))
+                || members.iter().all(|ty| {
+                    matches!(
+                        ty,
+                        Type::Bool | Type::LogRecord | Type::Str | Type::Bytes | Type::Path
+                    )
+                }))
+            && types.iter().all(|ty| {
+                *ty == union
+                    || members.contains(ty)
+                    || (self.types.is_io_union(union) || self.types.stream_records(union).is_some())
+                        && (self.types.is_line_stream(*ty) || self.types.stream_widens(*ty, union))
             })
-            && types.iter().all(|ty| *ty == union || members.contains(ty))
         {
             // A member's pointer and its tagged union word can differ. Put both
             // operands in the same representation while preserving None and bool.
@@ -714,6 +803,30 @@ impl Checker<'_> {
                 vec![left, right],
                 op == ast::CmpOp::IsNot,
             ));
+        }
+        // Class handles in a tagged selector own a boxed name, which
+        // need not use the same allocation as a second handle. Records
+        // preserve their own identity. Do not admit general tuple identity.
+        if [left.ty, right.ty] != [Type::BuiltinClass; 2]
+            && types.iter().any(|&ty| self.types.class_selector(ty))
+            && types
+                .iter()
+                .all(|&ty| self.types.class_selector(ty) || matches!(ty, Type::Class(_)))
+            && !types.iter().all(|&ty| {
+                self.types
+                    .members(ty)
+                    .is_some_and(|arms| arms.iter().any(|a| matches!(a, Type::VarTuple(_))))
+            })
+        {
+            let same = Expr {
+                ty: Type::Bool,
+                kind: ExprKind::Builtin(Builtin::ClassSelectorIdentity, vec![left, right]),
+            };
+            return Ok(if op == ast::CmpOp::IsNot {
+                Expr::not(same)
+            } else {
+                same
+            });
         }
         if types == [Type::BuiltinClass; 2] {
             return Ok(Expr {
@@ -781,7 +894,10 @@ impl Checker<'_> {
                         | Type::None
                 )
             })
-            || types.iter().all(|ty| matches!(ty, Type::VarTuple(_)))
+            || (types
+                .iter()
+                .all(|&ty| matches!(ty, Type::VarTuple(_)) || self.types.is_plain_tuple(ty))
+                && types.iter().any(|&ty| self.types.stable_tuple_identity(ty)))
             || types == [Type::NativeModule; 2]
             || types == [Type::ModuleNamespace; 2]
             || types
@@ -799,6 +915,7 @@ impl Checker<'_> {
                         | Type::ChainMap(_)
                         | Type::Set(_)
                         | Type::FrozenStrings
+                        | Type::FrozenInts
                         | Type::Deque(_)
                         | Type::Class(_)
                         | Type::ModuleSpec(_)
@@ -816,7 +933,14 @@ impl Checker<'_> {
                     .iter()
                     .all(|ty| matches!(ty, Type::ContextMissing | Type::ObjectValue)))
             || types == [Type::LogRecord; 2]
+            || types.iter().all(|ty| matches!(ty, Type::NullContext(_)))
             || types.iter().all(|ty| matches!(ty, Type::Cursor(_)))
+            || (types
+                .iter()
+                .any(|&ty| self.types.cursor_element(ty) == Some(Type::ObjectValue))
+                && types
+                    .iter()
+                    .all(|ty| matches!(ty, Type::Cursor(_) | Type::StringIO | Type::BytesIO)))
             || types == [Type::Path; 2]
             || (types.iter().all(|ty| matches!(ty, Type::Tuple(_)))
                 && types
@@ -828,6 +952,9 @@ impl Checker<'_> {
                 .iter()
                 .all(|ty| matches!(ty, Type::Popen(..) | Type::ActivePopen))
             || types == [Type::LogManager; 2]
+            || types
+                .iter()
+                .all(|ty| matches!(ty, Type::RedirectStdout { .. }))
             || types == [Type::StringIO; 2]
             || types == [Type::HandlerLock; 2]
             || types == [Type::TimedFileHandler; 2]
@@ -850,12 +977,17 @@ impl Checker<'_> {
             || types.iter().all(|ty| {
                 matches!(
                     ty,
-                    Type::TextOutput | Type::CodecWriter | Type::TextIO | Type::StringIO
+                    Type::TextOutput
+                        | Type::CodecWriter
+                        | Type::TextIO
+                        | Type::TextWrapper
+                        | Type::StringIO
                 )
             })
             || types
                 .iter()
                 .all(|ty| matches!(ty, Type::BytesIO | Type::StringIO | Type::BinaryIO))
+            || types.iter().copied().all(numeric::is_buffer)
             || types == [Type::ByteArray; 2]
             || types == [Type::Hash; 2])
         {

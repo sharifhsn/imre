@@ -1,3 +1,15 @@
+from typing import Callable
+
+
+def show_when(value: str | None, bool: Callable[[str | None], bool]) -> None:
+    if bool(value):
+        print(value is None, value)
+
+
+def missing(value: str | None) -> bool:
+    return value is None
+
+
 def number(value: int | None) -> int:
     if value:
         return value + 1
@@ -62,3 +74,6 @@ flag: bool | None = False
 print(bool(flag))
 flag = True
 print(bool(flag))
+
+show_when(None, missing)
+show_when("present", missing)

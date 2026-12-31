@@ -18,7 +18,8 @@ REJECTED = {
     "gzip_nonbytes": 'import gzip\ngzip.compress("text")\n',
     "gzip_clock": 'import gzip\ngzip.compress(b"data", mtime=None)\n',
     "struct_dynamic_format": 'import struct\ndef f(fmt: str) -> bytes:\n    return struct.pack(fmt, 1)\nprint(f("<i"))\n',
-    "struct_unknown_code": 'import struct\nstruct.calcsize("P")\n',
+    "struct_non_native_pointer": 'import struct\nstruct.calcsize("=P")\n',
+    "struct_pointer_pack": 'import struct\nstruct.pack("P", 1)\n',
     "struct_wrong_type": 'import struct\nstruct.pack("h", b"x")\n',
     "struct_wrong_count": 'import struct\nstruct.pack("<II", 1)\n',
     "struct_too_many_fields": 'import struct\nstruct.Struct("257c")\n',
@@ -32,10 +33,14 @@ REJECTED = {
     "bytes_bool_count": "print(bytes(True))\n",
     "bytes_bool_element": "print(bytes([True]))\n",
     "from_bytes_order": 'def read(order: str) -> int:\n    return int.from_bytes(b"ab", order)\n',
+    "from_bytes_keyword_order": 'print(int.from_bytes(b"ab", byteorder="native"))\n',
+    "from_bytes_duplicate_order": 'int.from_bytes(b"a", "big", byteorder="little")\n',
     "bytes_string_constructor": 'print(bytes("text"))\n',
     "bytes_tuple_noninteger": 'print(bytes((1, "two")))\n',
     "bytes_keywords": "print(bytes(source=3))\n",
     "bytes_mixed_add": 'print(b"a" + "b")\n',
+    "strip_text_chars": 'b"a".strip("a")\n',
+    "strip_keyword_chars": 'b"a".lstrip(chars=b"a")\n',
     "split_text_separator": 'b"a".split("b")\n',
     "split_wrong_limit": 'b"a".split(b"b", 1.5)\n',
     "split_duplicate_separator": 'b"a".split(b"b", sep=None)\n',
@@ -57,12 +62,10 @@ REJECTED = {
         "print(convert(1))\n"
     ),
     "decode_errors": 'print(b"x".decode(errors="replace"))\n',
-    "bytes_iterator_escape": 'value = iter(b"abc")\n',
     "bytes_default_wrong_type": 'def bad(value: bytes = "x") -> bytes:\n    return value\n',
     "binary_text_write": 'with open("out", "wb") as stream:\n    stream.write("wrong")\n',
     "text_bytes_write": 'with open("out", "w", encoding="utf-8") as stream:\n    stream.write(b"wrong")\n',
     "binary_annotation": 'from typing import BinaryIO\nvalue: BinaryIO = open("out", "w", encoding="utf-8")\n',
-    "binary_encoding": 'value = open("out", "wb", encoding="utf-8")\n',
     "binary_bool_size": 'with open("input", "rb") as stream:\n    stream.read(True)\n',
     "binary_seek_text_offset": 'with open("input", "rb") as stream:\n    stream.seek("start")\n',
     "binary_closed_write": 'with open("out", "wb") as stream:\n    stream.closed = False\n',
@@ -71,6 +74,7 @@ REJECTED = {
 IMPORTED_REJECTIONS = {}
 
 ERRORS = {
+    "binary_encoding": ('value = open("out", "wb", encoding="utf-8")\n', "ValueError"),
     "uncaught_decode": (
         'print("before")\nprint(b"\\xff".decode())\n',
         "UnicodeDecodeError",
@@ -202,11 +206,18 @@ def main() -> None:
         for definitions in ((formatter, invalid), (invalid, formatter)):
             script = temporary / "format_contract.py"
             script.write_text("\n".join((*definitions, "print(version(3))\n")))
-            result = run([compiler, "-B", str(script)], temporary)
+            result = run([compiler, "check", str(script), "--all-definitions"], temporary)
             assert result.returncode == 1 and not result.stdout, result
             line = 5 if definitions[0] == formatter else 2
             assert f"format_contract.py:{line}:12" in result.stderr, result
             assert "invalid-explicit-return" in result.stderr or "expected int, got str" in result.stderr, result
+            checks += 1
+
+            result = run([compiler, "check", str(script), "--reachable-only"], temporary)
+            assert result.returncode == 1 and not result.stdout, result
+            line = 2 if definitions[0] == formatter else 5
+            assert f"format_contract.py:{line}:12" in result.stderr, result
+            assert "bytes percent formatting" in result.stderr, result
             checks += 1
 
         rejected = {name: {"main.py": source} for name, source in REJECTED.items()}

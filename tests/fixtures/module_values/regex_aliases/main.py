@@ -17,3 +17,14 @@ for text in ["42", "déjà", ""]:
         print(match.group("word") or "absent")
     if match := find(text):
         print(match.start())
+
+
+def print_word(line: str):
+    if match := row.search(line):
+        print(match.group("word"))
+
+
+row = compile_pattern(r"(?P<word>\w+)")
+print_word("opening")
+row = compile_pattern(r"(\d+) (?P<word>\w+)")
+print_word("12 closing")

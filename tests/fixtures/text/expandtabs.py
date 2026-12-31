@@ -141,6 +141,7 @@ print("-".zfill(3))
 saved_zfill = str.zfill
 print(source("é").zfill(flag(3)))
 print(saved_zfill("🦀-", 4))
+print(saved_zfill("2", Width(5)))
 print("1".zfill(True))
 try: print("abc".zfill(1 << 100))
 except OverflowError as e: print(e)

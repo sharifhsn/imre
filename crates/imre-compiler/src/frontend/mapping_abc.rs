@@ -3,18 +3,8 @@
 use super::*;
 
 /// Preserve evaluated arguments when a class or ABC check raises at runtime.
-fn type_error(result: Type, message: String, mut inputs: Vec<Expr>) -> Expr {
-    inputs.push(Expr {
-        ty: Type::Exception,
-        kind: ExprKind::Exception {
-            kind: exception_kind("TypeError").unwrap(),
-            message: Some(Box::new(unpacking::string(message))),
-        },
-    });
-    Expr {
-        ty: result,
-        kind: ExprKind::Builtin(Builtin::RaiseException, inputs),
-    }
+fn type_error(result: Type, message: String, inputs: Vec<Expr>) -> Expr {
+    calls::type_error(result, inputs, message)
 }
 
 pub(super) fn abstract_message(class: &str, methods: &HashSet<String>) -> String {
@@ -49,17 +39,10 @@ impl Checker<'_> {
         call: &ast::ExprCall,
         message: String,
     ) -> Result<Expr, String> {
-        calls::reject_unpacking(call, self.source)?;
-        let mut inputs = Vec::new();
-        for value in &call.arguments.args {
-            inputs.push(self.expr(value)?);
-        }
-        for keyword in &call.arguments.keywords {
-            inputs.push(self.expr(&keyword.value)?);
-        }
+        let result = self.failed_construction(class, call, "TypeError", message)?;
         self.graph
             .checked_abstract_class_call(self.module, call.range());
-        Ok(type_error(Type::Class(class), message, inputs))
+        Ok(result)
     }
 
     /// Resolve declared Mapping subclasses statically and check class values at runtime.
@@ -102,8 +85,7 @@ impl Checker<'_> {
         ) {
             true
         } else if let ast::Expr::Name(n) = child
-            && !self.names.contains_key(n.id.as_str())
-            && self.resolve(child).is_none()
+            && self.unshadowed_builtin(child, n.id.as_str())
             && matches!(
                 n.id.as_str(),
                 "dict"
@@ -157,7 +139,7 @@ impl Checker<'_> {
         })
     }
 
-    pub(super) fn mapping_length(
+    pub(super) fn record_length(
         &mut self,
         receiver: Expr,
         call: &ast::ExprCall,
@@ -179,7 +161,7 @@ impl Checker<'_> {
             if checker.classes.methods[class].contains_key("__bool__") {
                 let site = checker.truth_call_site(site);
                 checker.record_slot_at(class, receiver, "__bool__", &[], at, site)
-            } else if checker.classes.declarations.definitions[class].mapping {
+            } else if checker.classes.methods[class].contains_key("__len__") {
                 let size = checker.record_slot(class, receiver, "__len__", &[], at)?;
                 let origin = checker.fixed_origin(at.range(), None);
                 Ok(Expr {
@@ -262,16 +244,17 @@ impl Checker<'_> {
 
     /// Membership evaluates the needle before its receiver, then dispatches a
     /// concrete override or the inherited Mapping lookup.
-    pub(super) fn mapping_membership(
+    pub(super) fn record_membership(
         &mut self,
+        class: usize,
         key: Expr,
         owner: Expr,
         at: &impl Ranged,
     ) -> Result<Expr, String> {
         let at_key = self.hidden(key.ty);
         let at_owner = self.hidden(owner.ty);
-        let class = self.mapping_class(owner.ty).unwrap();
         let direct = |checker: &mut Self, class: usize, receiver: Expr| {
+            checker.require_protocol(class, "__contains__", at)?;
             if checker.classes.methods[class].contains_key("__contains__") {
                 let found = checker.record_slot(
                     class,
@@ -281,8 +264,14 @@ impl Checker<'_> {
                     at,
                 )?;
                 checker.test_truth(found, at)
-            } else {
+            } else if checker.classes.declarations.definitions[class].mapping {
                 checker.mapping_lookup(receiver, checker.local(at_key), None, at)
+            } else {
+                Err(error(
+                    checker.source,
+                    at,
+                    "missing membership method on record",
+                ))
             }
         };
         let value = if self.classes.has_concrete_subclasses(class) {

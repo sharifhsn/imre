@@ -33,7 +33,9 @@ impl EmptyKeywords {
                     names: HashMap::new(),
                     escaped: HashSet::new(),
                 };
-                for p in f.parameters.iter_non_variadic_params() {
+                // All parameters, including *args and **kwargs, are bound
+                // on entry even when a branch also stores an empty display.
+                for p in f.parameters.iter() {
                     scan.escaped.insert(p.name().to_string());
                 }
                 for statement in &f.body {

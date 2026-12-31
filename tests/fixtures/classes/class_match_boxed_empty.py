@@ -1,0 +1,24 @@
+class Packet:
+    __slots__ = ("text", "count")
+    text: str
+    count: int
+
+    def __init__(self, label: str):
+        self.text = label
+        self.count = len(label)
+
+
+def inspect(item: object | None) -> str:
+    match item:
+        case Packet() as p:
+            return p.text + str(p.count)
+        case _:
+            return "skip"
+
+
+def check() -> None:
+    value = Packet("雪")
+    print(inspect(value), inspect("text"), inspect(None), inspect(2))
+
+
+check()

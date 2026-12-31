@@ -1,4 +1,5 @@
-//! Instance attributes first assigned by a native TestCase fixture.
+//! Instance attributes with explicit runtime presence, including fields
+//! first assigned by a native TestCase fixture.
 //! Constructing a case leaves these slots absent. Completing each assignment
 //! publishes its value, independently of whether the rest of setUp succeeds.
 
@@ -10,7 +11,7 @@ use super::*;
 
 #[derive(Clone, Copy)]
 pub(super) struct Field {
-    ready: usize,
+    pub(super) ready: usize,
     value: usize,
     ty: Type,
     pub(super) shared: Option<class_data::Shadow>,
@@ -64,14 +65,9 @@ fn value_type(
             _ => return None,
         },
         ast::Expr::Call(c)
-            if c.func.as_name_expr().is_some_and(|n| n.id == "dict")
+            if graph.reads_builtin(module, &c.func, "dict")
                 && c.arguments.keywords.is_empty()
                 && let [env @ ast::Expr::Attribute(mapping)] = c.arguments.args.as_slice()
-                && graph.session.is_known_class(
-                    module,
-                    &c.func,
-                    ty_python_semantic::types::KnownClass::Dict,
-                )
                 && graph.session.is_stdlib_module(module, &mapping.value, "os") =>
         {
             let item = match graph.resolve(module, env) {
@@ -121,6 +117,63 @@ pub(super) fn slots(
     fields: &mut [Vec<Type>],
 ) -> std::result::Result<Slots, String> {
     let mut slots = vec![HashMap::new(); fields.len()];
+    // A slotted receiver can survive a failed constructor. A plain
+    // class can also declare attributes never initialized by its constructor.
+    // Separate presence from a stored zero, false or Python None.
+    for (id, class) in classes.definitions.iter().enumerate() {
+        if class.pending_slots.is_empty() {
+            continue;
+        }
+        let inherited = class
+            .storage_base
+            .map_or(0, |base| classes.definitions[base].fields.len());
+        for (value, declaration) in class.fields.iter().enumerate() {
+            if !class.pending_slots.contains(&declaration.name) {
+                continue;
+            }
+            let ty = fields[id][value];
+            let supported = if !class.fixed_slots {
+                // Zeroed references are safe for cleanup. Reads still
+                // require the separate ready bit, including for streams.
+                matches!(
+                    types.payload(ty).unwrap_or(ty),
+                    Type::Int
+                        | Type::Bool
+                        | Type::Float
+                        | Type::Str
+                        | Type::Bytes
+                        | Type::TextIO
+                        | Type::BinaryIO
+                )
+            } else {
+                types.payload(ty).is_some()
+            };
+            if value < inherited
+                || !supported
+                || !matches!(declaration.ty, crate::classes::FieldType::Annotation(_))
+                || declaration.default.is_some()
+                || declaration.weak_proxy
+            {
+                return Err(graph.modules[declaration.module].error(&declaration.ty,
+                    if !class.fixed_slots {
+                        "an annotation without an initializing store requires a scalar or stream field"
+                    } else {
+                        "publishing an incomplete instance requires own optional slots with explicit annotations"
+                    }));
+            }
+            let ready = fields[id].len();
+            fields[id].push(Type::Bool);
+            slots[id].insert(
+                declaration.name.clone(),
+                Field {
+                    ready,
+                    value,
+                    ty,
+                    shared: None,
+                },
+            );
+        }
+    }
     let Some(case) = classes.definitions.iter().position(|c| {
         let m = &graph.modules[c.definition.module];
         m.bundled && m.name == "unittest" && c.name == "TestCase"
@@ -307,6 +360,168 @@ impl Checker<'_> {
         self.classes.setup_fields.get(id)?.get(name).copied()
     }
 
+    fn missing_setup_field(&self, id: usize, name: &str) -> Statement {
+        let definition = &self.classes.declarations.definitions[id];
+        // A missing slot descriptor uses the qualified owner. An ordinary
+        // instance with no such dictionary entry reports the short name.
+        let module = definition.definition.module;
+        let owner = if definition.fixed_slots
+            && definition.pending_slots.contains(name)
+            && module != self.graph.entry
+        {
+            format!("{}.{}", self.graph.modules[module].name, definition.name)
+        } else {
+            definition.name.clone()
+        };
+        Statement::raise(Expr {
+            ty: Type::Exception,
+            kind: ExprKind::Exception {
+                kind: exception_kind("AttributeError").unwrap(),
+                message: Some(Box::new(unpacking::string(format!(
+                    "'{owner}' object has no attribute '{name}'"
+                )))),
+            },
+        })
+    }
+
+    fn late_attribute(&self, ty: Type, name: &str) -> Option<(usize, Field)> {
+        let Type::Class(id) = ty else { return None };
+        let class = &self.classes.declarations.definitions[id];
+        if class.fixed_slots
+            || !class.pending_slots.contains(name)
+            || class.static_bindings.contains_key(name)
+        {
+            return None;
+        }
+        Some((id, self.setup_field(ty, name)?))
+    }
+
+    /// A cleared word must remain safe to destroy even if no later store
+    /// executes. The presence check makes its private value unobservable.
+    pub(super) fn delete_late_attribute(
+        &mut self,
+        receiver: &Expr,
+        name: &str,
+    ) -> Option<Statement> {
+        let (id, field) = self.late_attribute(receiver.ty, name)?;
+        let empty = match field.ty {
+            Type::Bool => Expr::boolean(false),
+            Type::Int => Expr::integer(0),
+            Type::Float => Expr {
+                ty: Type::Float,
+                kind: ExprKind::Float(0.0),
+            },
+            Type::Str => unpacking::string(""),
+            Type::Bytes => Expr {
+                ty: Type::Bytes,
+                kind: ExprKind::Bytes(Vec::new()),
+            },
+            ty if self.types.payload(ty).is_some() => Expr::absent(ty),
+            _ => return None,
+        };
+        let slot = self.hidden(receiver.ty);
+        let local = self.local(slot);
+        let ready = Expr {
+            ty: Type::Bool,
+            kind: ExprKind::Field(Box::new(local.clone()), field.ready),
+        };
+        Some(Statement::Scope {
+            body: vec![
+                Statement::Assign(slot, receiver.clone()),
+                Statement::If(
+                    ready,
+                    vec![
+                        Statement::set_field(local.clone(), field.value, empty),
+                        Statement::set_field(local, field.ready, Expr::boolean(false)),
+                    ],
+                    vec![self.missing_setup_field(id, name)],
+                ),
+            ],
+            clear: vec![slot],
+        })
+    }
+
+    /// The optional default may itself change the selected attribute.
+    /// Keep all operands alive until the call has performed its lookup.
+    pub(super) fn late_attribute_builtin(
+        &mut self,
+        op: &str,
+        args: &[Expr],
+        call: &ast::ExprCall,
+    ) -> Result<Option<Expr>, String> {
+        let [receiver, key, rest @ ..] = args else {
+            return Ok(None);
+        };
+        let ExprKind::Str(name) = &key.kind else {
+            return Ok(None);
+        };
+        let Some((id, field)) = self.late_attribute(receiver.ty, name) else {
+            return Ok(None);
+        };
+        self.reject_builtin_keywords(call)?;
+        let mut scope = calls::ArgumentScope::default();
+        let object = scope.hold(self, receiver.clone());
+        let result = match (op, rest) {
+            ("setattr", [value]) => {
+                let value = self.coerce(value.clone(), field.ty, call)?;
+                let value = scope.hold(self, value);
+                scope
+                    .body
+                    .push(Statement::set_field(object.clone(), field.value, value));
+                scope.body.push(Statement::set_field(
+                    object,
+                    field.ready,
+                    Expr::boolean(true),
+                ));
+                Expr::none()
+            }
+            ("delattr", []) => {
+                let Some(delete) = self.delete_late_attribute(&object, name) else {
+                    return Ok(None);
+                };
+                scope.body.push(delete);
+                Expr::none()
+            }
+            ("getattr", [] | [_]) => {
+                let ready = Expr {
+                    ty: Type::Bool,
+                    kind: ExprKind::Field(Box::new(object.clone()), field.ready),
+                };
+                let value = Expr {
+                    ty: field.ty,
+                    kind: ExprKind::Field(Box::new(object), field.value),
+                };
+                if let [default] = rest {
+                    let fallback = scope.hold(self, default.clone());
+                    let ty = if field.ty == fallback.ty {
+                        field.ty
+                    } else if fallback.ty == Type::None {
+                        self.types.optional(field.ty)
+                    } else if let Some(ty) = self.types.union(&[field.ty, fallback.ty]) {
+                        ty
+                    } else {
+                        return Ok(None);
+                    };
+                    let yes = self.coerce(value, ty, call)?;
+                    let no = self.coerce(fallback, ty, call)?;
+                    Expr {
+                        ty,
+                        kind: ExprKind::Conditional(Box::new(ready), Box::new(yes), Box::new(no)),
+                    }
+                } else {
+                    scope.body.push(Statement::If(
+                        Expr::not(ready),
+                        vec![self.missing_setup_field(id, name)],
+                        vec![],
+                    ));
+                    value
+                }
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(scope.finish(result)))
+    }
+
     pub(super) fn read_setup_field(
         &mut self,
         receiver: Expr,
@@ -333,16 +548,7 @@ impl Checker<'_> {
                     checker.coerce(default, field.ty, attribute)?,
                 ));
             }
-            Ok(Statement::raise(Expr {
-                ty: Type::Exception,
-                kind: ExprKind::Exception {
-                    kind: exception_kind("AttributeError").unwrap(),
-                    message: Some(Box::new(unpacking::string(format!(
-                        "'{}' object has no attribute '{name}'",
-                        definition.name
-                    )))),
-                },
-            }))
+            Ok(checker.missing_setup_field(id, name))
         };
         let mut missing = absent(self, class)?;
         for child in self.classes.declarations.concrete_layouts(class) {

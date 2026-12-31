@@ -9,7 +9,7 @@ struct Format {
 }
 
 impl Format {
-    fn parse(text: &str) -> StdResult<Self, String> {
+    fn parse(text: &str, size_only: bool) -> StdResult<Self, String> {
         let mut codes = text.bytes().peekable();
         let order = codes.next_if(|c| b"@=<>!".contains(c)).unwrap_or(b'@');
         let native = order == b'@';
@@ -52,6 +52,7 @@ impl Format {
                 ),
                 b'q' | b'Q' => (Type::Int, 8),
                 b'n' | b'N' if native => (Type::Int, 8),
+                b'P' if native && size_only => (Type::Int, size_of::<usize>() as u32),
                 b'?' => (Type::Bool, 1),
                 b'f' => (Type::Float, 4),
                 b'd' => (Type::Float, 8),
@@ -106,7 +107,7 @@ impl Checker<'_> {
                 ty: Type::Str,
                 kind: ExprKind::Str(text),
             },
-            "size" => Expr::integer(Format::parse(&text)?.size),
+            "size" => Expr::integer(Format::parse(&text, true)?.size),
             _ => {
                 return Err(error(
                     self.source,
@@ -160,7 +161,8 @@ impl Checker<'_> {
             args = rest;
             text
         };
-        let fmt = Format::parse(&text).map_err(|message| error(self.source, call, &message))?;
+        let fmt = Format::parse(&text, operation == "calcsize")
+            .map_err(|message| error(self.source, call, &message))?;
         let pack = operation == "pack";
         let (ty, fields) = match operation {
             "calcsize" if args.is_empty() => return Ok(Expr::integer(fmt.size)),

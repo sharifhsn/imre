@@ -71,6 +71,7 @@ pub mod sqlite;
 pub mod startup;
 pub mod statistics;
 pub mod strings;
+pub mod tokenizer;
 mod type_aliases;
 use type_aliases::annotation_scope_error;
 pub mod zlib;

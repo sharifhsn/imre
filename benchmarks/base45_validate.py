@@ -235,15 +235,12 @@ def validate(binary: Path, compiler: Path, directory: Path) -> dict:
                 timeout=60,
                 check=False,
             )
-            expected_type = "bytes" if operation == "encode" else "str | bytes"
-            diagnostic = f"Imre: expected {expected_type}, got int"
             assert checked.returncode == 1 and not checked.stdout, checked
-            assert checked.stderr.strip() == f"{source.resolve()}:2:11: {diagnostic}", (
-                checked.stderr
-            )
-            rejected_calls.append(
-                {"operation": operation, "diagnostic": checked.stderr}
-            )
+            expected_type = "bytes" if operation == "encode" else "str | bytes"
+            message = f"Imre: expected {expected_type}, got int"
+            diagnostic = checked.stderr.partition("\n")[0]
+            assert diagnostic == f"{source.resolve()}:2:11: {message}", checked.stderr
+            rejected_calls.append({"operation": operation, "diagnostic": diagnostic})
             raise TypeError("wrong-typed call rejected during native compilation")
         mode = (
             "encode"

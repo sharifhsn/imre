@@ -14,6 +14,35 @@ pub(super) fn displayable(ty: Type) -> bool {
             | Type::ObjectValue
     )
 }
+
+pub(super) fn native_len(ty: Type) -> Option<Builtin> {
+    match ty {
+        ty if numeric::is_buffer(ty) => Some(Builtin::Numeric(ir::NumericOp::Len)),
+        Type::WeakKeyDict(_) => Some(Builtin::WeakDictLen),
+        Type::Context => Some(Builtin::ContextVar(ir::ContextOperation::Len)),
+        Type::JsonRoot | Type::JsonValue | Type::JsonObject => Some(Builtin::JsonLen),
+        Type::Str
+        | Type::Bytes
+        | Type::ByteArray
+        | Type::CsvRow
+        | Type::StringIterable
+        | Type::ListInt
+        | Type::List(_)
+        | Type::Dict(_)
+        | Type::Set(_)
+        | Type::Deque(_)
+        | Type::FrozenStrings
+        | Type::FrozenInts
+        | Type::StringKeys
+        | Type::CodecInfo
+        | Type::Tuple(_)
+        | Type::VarTuple(_)
+        | Type::ReadOnlyObjectMapping
+        | Type::ReadOnlyMapping(_) => Some(Builtin::Len),
+        _ => None,
+    }
+}
+
 impl Checker<'_> {
     /// Return the callable currently bound in the native builtins namespace.
     pub(super) fn builtin_len(&self) -> Expr {
@@ -23,11 +52,6 @@ impl Checker<'_> {
                 .callable(vec![self.types.len_argument()], Type::Int),
             kind: ExprKind::Builtin(Builtin::BuiltinsLen, vec![]),
         }
-    }
-
-    pub(super) fn unshadowed_len(&self, expr: &ast::Expr) -> bool {
-        matches!(expr, ast::Expr::Name(name) if name.id == "len" && !self.names.contains_key("len"))
-            && self.resolve(expr).is_none()
     }
 
     /// Pack and retain the actual argument for a direct, cached or iterator call to len.
@@ -410,9 +434,9 @@ impl Checker<'_> {
         call: &ast::ExprCall,
         binding: Option<Binding>,
     ) -> Result<Option<Expr>, String> {
-        if matches!(&*call.func, ast::Expr::Name(name) if name.id == "hasattr" && !self.names.contains_key("hasattr"))
-            && binding.is_none()
-            && call.arguments.keywords.is_empty()
+        let hasattr =
+            self.unshadowed_builtin(&call.func, "hasattr") && call.arguments.keywords.is_empty();
+        if hasattr
             && let [module, ast::Expr::StringLiteral(name)] = call.arguments.args.as_slice()
             && self.resolve(module)
                 == Some(Binding::IntrinsicModule(
@@ -425,22 +449,7 @@ impl Checker<'_> {
                 kind: ExprKind::Builtin(Builtin::BuiltinsHasLast, vec![]),
             }));
         }
-        if matches!(&*call.func, ast::Expr::Name(name) if name.id == "hasattr" && !self.names.contains_key("hasattr"))
-            && binding.is_none()
-            && call.arguments.keywords.is_empty()
-            && let [module, ast::Expr::StringLiteral(attr)] = call.arguments.args.as_slice()
-            && let Some(Binding::IntrinsicModule(namespace @ crate::modules::IntrinsicModule::Sys)) =
-                self.resolve(module)
-            && matches!(
-                namespace.symbol(attr.value.to_str()),
-                Some(Binding::Intrinsic(
-                    Intrinsic::SysIntern { .. }
-                        | Intrinsic::SysEncoding(_)
-                        | Intrinsic::SysException
-                        | Intrinsic::SysExit
-                ))
-            )
-        {
+        if hasattr && crate::modules::has_sys_attribute(call, |expr| self.resolve(expr)) {
             return Ok(Some(Expr::boolean(true)));
         }
         match binding {

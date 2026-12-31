@@ -14,9 +14,9 @@ At the start of a module Imre accepts the mandatory `__future__` features
 `print_function`, `unicode_literals` and `with_statement`. Reading a feature
 object is unsupported.
 
-An entry script can bind a name to a scalar literal or a list or tuple of
-literals before an ordinary import. Calls and computed initializers must
-follow the imports.
+Before an ordinary import, a module can bind names to scalar literals,
+lists or tuples of literals, and aliases of earlier scalar constants.
+Calls and computed initializers must follow the imports.
 
 Module functions with annotated results can use `functools.cache` or
 `functools.lru_cache` with a literal capacity. The native cache accepts fixed
@@ -71,7 +71,22 @@ This callback has two parameters and does not accept a modulus.
 | Processes | Synchronous `subprocess.run` with string arguments, captured UTF-8 text, working directories, replacement environments, checked status, and `os.environ.copy()` snapshots |
 | Builtins | `print` for scalar arguments, a path, an exception, a set, or a record; `repr(value)` for supported data values; `input()` without a prompt; `bool()` or `bool(value)`; `int(int_or_float_or_bool_or_string)`; `float()` or `float(int_or_float_or_bool_or_string_or_bytes)`; `str()` or `str(int_or_float_or_bool_or_string_or_bytes_or_None_or_path_or_exception_or_record)`; `abs(int_or_float_or_bool)`; `len(string_or_bytes_or_container)`; `list([iterable])`; `sorted(iterable, key=callback_or_None, reverse=bool)`; integer `sum(iterable[, start])` and numeric list `sum(values)`; `min(integer_generator)` and `max(integer_generator)`; `any(iterable)` and `all(iterable)`; immediate `map(callback, iterable)`, `filter(predicate_or_None, iterable)`, `zip(iterable, ..., strict=condition)`, `reversed(sequence)`, and `enumerate(iterable[, start])`; contextual empty `dict()` and `set()`; `range` with one to three integer arguments at an iteration boundary |
 
-Booleans have a separate exact type: use `int(flag)` to store one in an integer list. A fresh local initialized with `rows = []` can take its element type from the first direct `rows.append(value)` statement later in the suite, including inside a loop or conditional. The same rule applies independently to each name in an assignment such as `names, sizes = [], []`. This inference supports scalar `int`, `bool`, `float`, `str`, and `bytes` operands. An empty list otherwise defaults to `list[int]` unless a typed storage, call, or return boundary supplies its element type. No annotation permits `Any`, an unrestricted union, an untyped object, or a foreign container to enter native storage. ty checks ordinary Python typing first; Imre additionally enforces exact types, definite assignment, fixed bindings, and every container write. Suppression comments cannot waive Imre's contract.
+Use `int(flag)` to store a boolean in an integer list.
+
+For `rows = []`, a later `rows.append(value)` or `rows.extend(values)`
+can supply the element type, even inside a loop or conditional. If
+`fields(line)` returns `list[str]`, appending its result makes
+`rows` a `list[list[str]]`. Extending with the same result makes it
+a `list[str]`. Resetting `rows` to `[]` keeps that type. All writes
+must fit it, including writes through an alias.
+
+The same rules apply to each list in `names, sizes = [], []`. A call
+like `show([])` can use the element type inferred from a later
+`show(["one"])`. Without evidence from a write, annotation, call or
+return, an empty list still defaults to `list[int]`. An annotation
+may be needed if several assignments could supply a write's value.
+
+No annotation permits `Any`, an unrestricted union, an untyped object, or a foreign container to enter native storage. ty checks ordinary Python typing first; Imre additionally enforces exact types, definite assignment, fixed bindings, and every container write. Suppression comments cannot waive Imre's contract.
 
 If the last statement of a function is a `for` loop over a list or `zip` without `else`, a scalar loop item can reuse an unannotated local name of a different type. This requires a simple name or flat tuple of names, an iterable expression that does not use the old binding, and no local functions or named generators. The new binding takes effect only on a successful iteration.
 
@@ -103,7 +118,7 @@ def checksum(text):
 print(checksum("12345"))
 ```
 
-For this call, Imre infers `checksum(str) -> int`. A function with a native signature needs a concrete type for each parameter and its result. If the compiler cannot infer the signature of an unused function, annotate it or pass `--reachable-only` to omit it.
+For this call, Imre infers `checksum(str) -> int`. A function with a native signature needs a concrete type for each parameter and its result. If `imre check` cannot infer the signature of an unused function, annotate it or use `imre check --reachable-only` to check what the default build needs.
 
 An unannotated function needs one compatible signature across its calls.
 Calling `def show(x): return x` with both an integer and a string does not
@@ -366,9 +381,19 @@ def total(path: str) -> int:
 
 A generator expression evaluates its leftmost iterable and acquires that iterator immediately. Its remaining iterables, filters, and element expression run only as the consumer requests values. Enclosing local bindings remain live between requests; generator targets have private scope. Assignment expressions write to the enclosing scope, but a delayed write does not prove the target initialized after a possibly empty or short-circuited consumer.
 
+A fixed constructor can consume a generator expression or `difflib.ndiff`
+with a first assignment such as `self.rows = list(chunks)`. This requires
+one use of the original input, the builtin `list`, fixed arguments and only
+inert literals after the iterator argument. After `chunks = list(chunks)`
+the new list is reusable. Retaining or inspecting that
+iterator or consuming it again requires a live cursor. These constructor
+calls can still fail to compile.
+
 A synchronous top-level generator function can feed a loop, comprehension, or immediate consumer such as `sum`. A standalone `yield value` can appear at multiple points, including branches and nested loops. Use `Iterator[T]` to declare the item type. Without an annotation, the checker needs one concrete type from a yield it can reach before checking a recursive consumer. Every yield must conform to that layout. Arguments are evaluated at creation. Execution starts on the first pull. Each pull resumes immediately after the previous yield.
 
-A producer call can also be assigned to a private name used once by a following consumer. Simple numeric initializations may separate creation from consumption. A saved reference can keep the suspended frame alive after a short circuit. A bare return ends the sequence. The producer cannot suspend in a `try` or `with` suite or yield an item owning a finalizable resource. Escaping generators, `send`, `yield from`, and asynchronous generators remain unsupported.
+A saved generator call creates a lazy cursor. Aliases share its position. A short-circuiting consumer can leave the cursor suspended, and a later consumer resumes it. The producer releases its private state on exhaustion or final release. An error leaves the cursor exhausted. When an assignment has a single consumer, the compiler can keep the producer private across intervening numeric initializations.
+
+A guarded header may delegate to a fresh checked producer with a terminal `yield from`. Imre also recognizes the checked tokenizer row loop with an exception handler. Other suspensions in `try` or `with` suites are unsupported. A bare return ends the sequence. Items cannot own finalizable resources. General delegation, `send`, `throw` and asynchronous generators remain unsupported.
 
 For simple filters and projections over a text stream or `enumerate(stream)`, Imre can run the producer directly in the consumer's loop. More complex supported producers use a suspended native frame. Both paths wait until the first pull to acquire the file iterator and share its position with other readers.
 
@@ -386,6 +411,35 @@ With no default, an empty iterable raises `ValueError`.
 Mixed integer and float inputs and the `key` argument are unsupported.
 
 `any` and `all` truth-test yielded values and return a boolean. `any` stops at the first true value and returns false for an empty input; `all` stops at the first false value and returns true for an empty input. Skipped elements, conversions, filters, and strict-zip probes do not execute. All source expressions still must type-check.
+
+## Passing numeric data to C
+
+Use `array` from the standard library to allocate aligned, writable storage.
+For example, this gives eight doubles a two-row shape without moving them.
+
+```python
+from array import array
+
+values = array("d", [float(i) for i in range(8)])
+matrix = memoryview(values).cast("B").cast("d", shape=[2, 4])
+assert len(matrix) == 2
+assert matrix.tobytes() == values.tobytes()
+```
+
+- Construct an array from a literal typecode (`"f"` or `"d"`) and a
+  `list[float]`. Read its elements with integer indices. Arrays and views
+  support `len` and `tobytes()`.
+- A view covers the whole array. Casting through `"B"` lets you supply
+  a shape without copying the data. Imre checks the shape against the byte
+  length at runtime. For a numeric cast, the compiler must be able to prove
+  that the format matches the original allocation.
+- Use `array[float]` and `memoryview[float]` in function and extension signatures.
+  These annotations accept either backing precision, so reshape data before
+  passing it through an annotated parameter.
+
+The compiler rejects resizing, slicing, read-only sources and storing
+arrays or views in other containers. To pass a matrix like this to C and
+read back scores, [run the Biopython example](extensions.md#try-biopythons-motif-scorer).
 
 ## Typed JSON boundaries
 
@@ -440,7 +494,9 @@ Equal keys keep their original order, including in reverse sorts.
 `json.dumps(value)` returns a string and `json.dump(value, stream)` writes to
 a text stream. Both accept scalar values, typed lists, tuples, dictionaries
 with string or integer keys, and parsed documents. Fresh nested list and dict
-displays can mix JSON types. Both functions accept `indent` (integer, string,
+displays can mix JSON types. A local dictionary used only for serialization
+can also mix fields such as a list of paths, a count and a status string.
+Give each field a distinct string literal key. Both functions accept `indent` (integer, string,
 or `None`), `ensure_ascii`, `allow_nan`, `sort_keys`, and `separators`.
 Separators are unpacked as the item separator and key separator; sorting
 compares dictionary keys before converting them to JSON strings.
@@ -634,6 +690,10 @@ The CPython module is `stdlib/imre/toml.py`. Add `stdlib` to the import path as 
 
 ## Native text operations
 
+`html.escape(s, quote=True)` escapes `&`, `<`, `>`, `"` and `'` in a native
+string. Pass `quote=False` to leave both kinds of quotes unchanged. The
+`quote` argument must be a boolean. Only `escape` is supported in `html`.
+
 `ord(value)` returns the Unicode code point of one native string character or the unsigned value of a one-byte `bytes` object. Invalid lengths count Unicode scalars for strings and bytes for `bytes`. Direct consumers can also iterate `map(ord, source)`: input evaluation happens at iterator creation and the conversion runs on each pull. A source `StrEnum` contributes its Unicode value. Mutable `bytearray`, native strings containing lone surrogate code points, and storing the builtin as a first-class callback are outside this subset.
 
 `str.lower()` uses Unicode 16 full lowercase mappings, including expanding characters and contextual Greek final sigma. `str.capitalize()` titlecases the first code point and lowercases the remainder in the original string context.
@@ -749,8 +809,8 @@ Word escapes (`\w`, `\W`) use Python's Unicode alphanumeric characters plus unde
 
 `re.compile` accepts a literal text or bytes pattern with fixed flags. For text,
 Unicode matching is the default. Supported flags include `re.VERBOSE`, `re.ASCII`,
-`re.MULTILINE`, and `re.UNICODE` for text. The compiler rejects unsupported
-patterns and incompatible flag combinations.
+`re.MULTILINE`, and, for text, `re.UNICODE` and `re.IGNORECASE` (`re.I`).
+The compiler rejects unsupported patterns and incompatible flag combinations.
 
 `re.search`, `re.match`, and `re.fullmatch` accept a literal or a compiled pattern
 and a subject. A compiled pattern also has the corresponding methods. `match`
@@ -772,9 +832,24 @@ every nonoverlapping match and support numbered and named capture references,
 unmatched groups, and replacement escapes. `subn` returns a pair containing the new text and the replacement count.
 The module functions accept the same fixed flags as `re.compile` by keyword,
 for example `re.sub("^old", "new", text, flags=re.MULTILINE)`. Callable
-replacements and substitution limits are unsupported. Substitution and
-iteration reject patterns with a possible empty match, including alternatives
-such as `a?|b`.
+replacements and substitution limits are unsupported. General pattern
+substitution and iteration reject patterns with a possible empty match,
+including alternatives such as `a?|b`.
+
+For text substitutions without flags, a fixed literal or a single
+`re.escape(text)` can be surrounded by word-character assertions.
+The left edge permits one positive or negative lookbehind and the right
+edge permits one positive or negative lookahead. Each tests `\w` or
+`\W`. For example,
+`re.sub(r"(?<!\w)end(?!\w)", "!", line)` leaves `send` unchanged.
+These literal substitutions can match an empty needle once at each
+eligible character boundary. Other dynamic expressions, captures inside
+the assertions and arbitrary lookbehind remain unsupported.
+
+`re.sub` and `re.subn` also accept a final positive lookahead with fixed
+width and no captures. For example, `re.sub(r"([A-Z])(?=[A-Z][a-z])", r"\1_", "HTTPRequest")`
+returns `"HTTP_Request"`. The two characters tested by the lookahead remain
+available for the next match.
 
 ```python
 import re
@@ -884,9 +959,25 @@ ordering stops at the first unequal field.
 
 ## Assignment and container expansion
 
-An entry script can initialize a global before its function declarations
-with one assignment in each arm of an `if`/`else`. Both values must fit
-one native type.
+You can name a variable or typed callback `len`. A local assignment to
+`len` hides the builtin throughout that function, even before the assignment.
+Some names, including `int` and `map`, are reserved at module scope.
+
+A top-level call to `ord("A")` returns `65` before `ord = len`. A function
+that calls `ord("A")` after that assignment gets `1`, even if you defined
+it earlier. If Imre can't tell whether a call refers to the builtin or the
+module variable, it reports a compile-time error. For example, Imre can
+reject a loop that calls and reassigns `ord`, even if a `break` prevents
+a second iteration.
+
+An entry script can initialize a global with one assignment in each arm
+of an `if`/`else`. Both values must fit one native type. To update a
+module-level counter inside a function, declare it `global` before
+using `+=`.
+
+A function local may have the same name as a module variable. Imre
+can still reject that local if another function uses `global` to write
+to the module variable.
 
 An `enumerate` index initialized to `None` stays `None` on empty input.
 A helper that always exits via `sys.exit` can terminate an exception
@@ -935,6 +1026,8 @@ merged = {**{"one": 1}, "one": 2, "three": 3}
 Destination annotations can type empty source literals and promote copied values into optional storage. Existing source containers keep their own exact layout and aliases. A direct call to a source function, ordinary method, classmethod, or staticmethod can expand an exact fixed tuple at any positional argument. Receivers, each starred tuple (including an empty tuple), and keywords evaluate once in Python order. Dynamic iterables and keyword mapping expansion in calls, variadic parameters, and arbitrary user-defined iteration protocols remain outside this subset.
 
 In module and function bodies, a tuple display consumes each `*source` completely before the next expression runs. A later mutation cannot change which elements an earlier spread captured, though mutable elements retain their identity. An iteration error stops the display before the following expression. A homogeneous result can be annotated `tuple[T, ...]` and accepts computed integer indexes. For mixed displays such as `(func, *args)`, a literal index is supported when every possible length gives that position the same type. Class fields and parameter defaults reject starred tuple displays.
+
+Plain tuples support concatenation and repetition by integers or booleans in either order. The result shares references to the original elements. Constant repetitions of small fixed layouts preserve their individual field types. Other lengths use a variable layout, so indexed reads must agree for every possible length. Counts outside the signed index range raise `OverflowError` before the empty tuple shortcut. An empty concatenation operand or a single repetition preserves the other exact tuple. `is` can check a variable tuple against a fixed tuple, including the empty singleton. Comparing or taking the address of two potentially pooled fixed literals remains outside the subset.
 
 ## Assignment expressions
 
@@ -1052,7 +1145,16 @@ In an enumerated split loop, a guard such as `"TODO" in line` or
 `line.find("TODO") >= 0` can skip materializing nonmatching fields.
 An explicit search offset or a dynamic needle keeps the ordinary search.
 
-`separator.join(source)` accepts a supported immediate iterable yielding exact strings. The separator evaluates first and remains owned while the source evaluates and is consumed; rebinding its original variable does not change it. Empty input returns an empty string. `text.replace(old, new)` replaces all nonoverlapping occurrences using exact string arguments. An empty `old` inserts `new` at Unicode scalar boundaries, including both ends. The optional integer replacement count can be passed positionally or as `count=`. During explicit checking, a string literal’s `replace` method diagnoses a literal or container display with a fixed non-string class in either string argument. Executables raise a catchable `TypeError` when the call runs. `join` takes its iterable positionally.
+`separator.join(source)` evaluates the separator once, then consumes its
+single positional argument, a supported immediate iterable of exact strings.
+With no items it returns `""`. With one item it returns the original string.
+
+A list literal can mix strings and integers in
+`"\t".join(str(x) for x in [chrom, start, end])` or
+`"\t".join(map(str, [chrom, start, end]))`. All fields are evaluated
+before the first conversion. Both forms also accept an existing `list[int]`.
+
+`text.replace(old, new)` replaces all nonoverlapping occurrences using exact string arguments. An empty `old` inserts `new` at Unicode scalar boundaries, including both ends. The optional integer replacement count can be passed positionally or as `count=`. During explicit checking, a string literal’s `replace` method diagnoses a literal or container display with a fixed non-string class in either string argument. Executables raise a catchable `TypeError` when the call runs.
 
 ## First-party module graphs
 
@@ -1063,11 +1165,38 @@ Any imported Python must itself fit the native subset.
 
 `imre check` and `imre build` resolve imports under one module root. By default this is the entry file's directory, or the parent of its outermost package when enclosing directories contain `__init__.py`. `--module-root DIRECTORY` selects the root explicitly. An entry inside a package follows `python -m package.program` semantics: enclosing package initializers are loaded and relative imports are valid. A package `__main__.py` can be the entry; `__init__.py` itself cannot.
 
-For example, `import package.operations` binds `package`, `import package.operations as operations` binds the child module, and `from package.operations import solve as run` binds the same function under `run`. Module-qualified calls and imported calls resolve to their defining module's namespace. In an imported module, fixed exports initialized with scalar, list, or tuple literals may precede imports. The compiler initializes those values before the dependency runs; other executable code must follow imports. Imported-module definitions may follow value assignments; calls made during initialization must only reach definitions and globals already initialized at that point, including through methods, constructors, and comprehension helpers. Fixed module, definition, and exported value bindings cannot be reassigned or shadowed by parameters or locals.
+For example, `import package.operations` binds `package`, `import package.operations as operations` binds the child module, and `from package.operations import solve as run` binds the same function under `run`. Module-qualified calls and imported calls resolve to their defining module's namespace. In an imported module, fixed exports initialized with scalar, list, or tuple literals may precede imports. The compiler initializes those values before the dependency runs. Imported-module definitions may follow value assignments; calls made during initialization must only reach definitions and globals already initialized at that point, including through methods, constructors, and comprehension helpers. Imported functions and module aliases cannot be reassigned.
 
-Imported modules, including package `__init__.py` files, run their typed top-level code once before their importer continues. Dependencies initialize in import order, and each initializer follows source order. Direct unconditional `NAME = expression` and `NAME: T = expression` assignments create typed exported value bindings. Aliases and re-exports share the same storage, so mutations to an imported dictionary remain visible in the defining module. Chained, unpacked, or conditional initializer locals are not exported. A single-name assignment in the entry module before a later function or class creates a fixed global. Its initializer runs once in source order. Subsequent executable statements use entry locals. A module can import postponed annotations and read its own module docstring through `__doc__`. Initialized global owners are released on normal and exceptional process exits.
+Imported modules, including package `__init__.py` files, run their typed top-level code once before their importer continues. Dependencies initialize in import order, and each initializer follows source order. Direct unconditional `NAME = expression` and `NAME: T = expression` assignments create typed exported value bindings. Aliases and re-exports share the same storage, so mutations to an imported dictionary remain visible in the defining module. Chained, unpacked, or conditional initializer locals are not exported. A module can import postponed annotations and read its own module docstring through `__doc__`. Initialized global owners are released on normal and exceptional process exits.
 
-An optional `if __name__ == "__main__":` guard without an `else` is supported. Every loaded module is type-checked and lowered for validation, including unused functions and inactive guards. The fixed `__name__` string is `"__main__"` in the entry and the qualified module name in imported code.
+You can define a function in an entry script before assigning a global it reads.
+
+```python
+def report():
+    print(prefix)
+
+prefix = "build"
+report()
+```
+
+If you move `report()` above the assignment, compilation fails at the
+call. This also applies when the call needs a later import or class alias.
+Default arguments are evaluated earlier, when the `def` executes.
+
+`__doc__` initially holds the module's docstring or `None`. You can
+replace it with a plain assignment. Loop targets and `:=` in a
+comprehension can't update a module's `__doc__`.
+
+Before a top-level assignment to `__package__`, a direct read gets the
+value supplied by the loader. Keep relative imports above assignments
+to `__package__`. Changing a package's search path (`__path__`) or a
+module's `__builtins__` is unsupported.
+
+To load a child module explicitly, use `import plugins.ext`. Imre
+rejects `from plugins import ext` if resolving the import might call
+`plugins.__getattr__`.
+
+An optional `if __name__ == "__main__":` guard without an `else` is supported. `imre check` validates even unused functions and inactive guards in loaded modules by default. The fixed `__name__` string is `"__main__"` in the entry and the qualified module name in imported code.
 
 Static imports search the module root and configured extension paths for `.py` files, regular packages with `__init__.py`, and namespace package directories. A regular package or module takes precedence over namespace portions. Wildcards, dynamic or function-local imports, import cycles, dependencies outside the module root and explicit extension paths, and general standard-library imports or shadowing are rejected. The compiler recognizes sealed bindings for `itertools.groupby`, `enum.StrEnum`, `enum.auto`, `typing.Literal`, `typing.assert_never`, `typing.TextIO`, `typing.BinaryIO`, `typing.Union`, `typing.Callable`, `typing.Self`, `collections.abc.Callable`, `dataclasses.dataclass`, `dataclasses.field`, `pathlib.Path`, `tempfile.TemporaryDirectory`, `subprocess.run`, `subprocess.CompletedProcess`, `subprocess.SubprocessError`, `subprocess.CalledProcessError`, `subprocess.TimeoutExpired`, `os.environ` for `copy()`, `sys.argv`, `io.UnsupportedOperation`, `urllib.parse.unquote`, `imre.json.decode`/`encode`, and `imre.toml.decode`; these do not execute standard-library Python code. Their import aliases and first-party re-exports preserve identity. A package can re-export definitions from its children. A child may import literal exports already initialized by its parent, but cannot read later exports or the unfinished parent's definitions. Symlinks cannot escape the module root or give one source file multiple module identities. The source-string library APIs accept sealed bindings but remain isolated from filesystem imports, which use the path-based APIs.
 
@@ -1105,6 +1234,10 @@ Scalar defaults accept `int`, `float`, `bool`, `str`, `bytes` and
 `None` literals. Numbers may have one unary sign. Each literal must
 fit its parameter’s exact type. A Boolean default requires a Boolean
 parameter. A `None` default requires `None` or an optional type.
+Integer defaults include arbitrary-precision hexadecimal, octal and binary
+literals. A default may name a scalar literal assigned once at module scope
+earlier in the same file. For example, `ALPHABET = b"01"` may precede
+`def encode(value, alphabet=ALPHABET): ...`.
 
 An unannotated parameter of a plain module function can also refer to a
 list created by an earlier assignment in that module. The name must
@@ -1128,7 +1261,15 @@ Calls can expand a fixed tuple literal or local with `*args`, and a dictionary w
 
 A direct call to a compiled source function can use one trailing `**mapping` after positional and named arguments. A typed dictionary with string keys can fill positional-or-keyword and keyword-only parameters when its values fit their declared types. The call uses current entries and checks duplicate, unexpected and missing arguments before entering the function. A typed `**fields: T` parameter receives a fresh plain dictionary of remaining entries in insertion order. For `record(prefix="default", /, **fields)`, a mapping entry named `prefix` goes into `fields`.
 
-A function or method can declare homogeneous positional arguments such as `*args: str`. The body can iterate, check the length or expand the values into a fresh list. Indexing and slicing the pack are outside this subset. Returning the pack, mutating it, or observing its concrete storage is unsupported. Untyped `**kwargs` parameters and variable-length positional spreading into an ordinary fixed call remain unsupported.
+In a function or method declared with `*parts: str`, `if parts` tests whether any
+arguments were supplied, so even a single empty string makes it true. Integer
+indexing follows tuple rules, including negative indices and `IndexError`.
+The same applies to other concrete element types. You can also iterate over the
+arguments, call `len(parts)`, or forward them to another variadic function.
+An `Any` or `object` element annotation still excludes indexing. Slicing,
+returning the whole pack, and observing its identity are unsupported.
+Untyped `**kwargs` and variable-length positional spreading into a fixed
+signature remain unsupported.
 
 Builtins and methods accept specific keywords. `open` accepts `encoding="utf-8"`, `sum` accepts `start`, `zip` accepts `strict`, and both `sorted` and `list.sort` accept `key` and `reverse`.
 
@@ -1233,6 +1374,7 @@ The compiler computes field offsets and the unpacked tuple type.
 Formats support byte order and alignment prefixes `@ = < > !`, repeat
 counts, and padding `x`. Fields can be integers (`bBhHiIlLqQ` and native
 `nN`), floats (`fd`), booleans (`?`), or immutable bytes (`cs`).
+`struct.calcsize` also accepts the native pointer code `P`.
 
 The compiler rejects dynamic formats, other codes, mutable buffers, and
 mismatched argument types or counts. Layouts have at most 256 fields and
@@ -1244,6 +1386,8 @@ errors raise `struct.error`. Float overflow raises `OverflowError`.
 `bytes.startswith` and `bytes.endswith` accept a bytes argument and optional positional integer or `None` bounds. `bytes.find`, `rfind`, `index`, `rindex` and `count` also accept a single byte as an integer from 0 to 255. They follow the string search rules with offsets measured in bytes.
 
 `data.split(sep=None, maxsplit=-1)` returns a `list[bytes]` without decoding the input. A bytes separator such as `b"\0"` preserves empty fields, including one after a trailing separator. An empty separator raises `ValueError`. Omitting `sep` or passing `None` splits on runs of ASCII whitespace. Both arguments may be passed by name. A nonnegative integer `maxsplit` limits the number of splits. A limit outside the signed index range raises `OverflowError`.
+
+When a loop or comprehension iterates directly over an unlimited split with a one-byte literal separator, Imre can scan the input as it goes. For example, `for row in payload.split(b"\n")` can stop at the first matching row without allocating the remaining fields. If you save a row or pass it to an extension that retains it, its contents stay valid after the loop ends. Under memory pressure, the scan can raise `MemoryError` after the loop has processed earlier fields.
 
 The MD5, SHA-1, SHA-2 (224, 256, 384 and 512) and SHA-3 (224, 256, 384 and 512) constructors accept exact bytes in typed code. Pass the initial bytes positionally, as `data=`, or as `string=`. Supplying both names raises `TypeError`. The constructor checks the truth of `usedforsecurity` before reading the input. `update(data)` adds bytes and returns `None`. Text passed to a constructor or to `update` raises `TypeError`.
 
@@ -1262,8 +1406,13 @@ for bytes and bytearrays when the builtin conversion is unshadowed.
 
 `bytes(text, "utf-8")` encodes a string. The second argument must be a
 literal UTF-8 codec name. `int.from_bytes(data)` reads immutable bytes as an
-unsigned big-endian integer. A second positional argument can specify the
-literal `"big"` or `"little"`. The result has no fixed width.
+unsigned big-endian integer. Pass the literal `"big"` or `"little"` as the
+second argument or by keyword (`byteorder=`). The result has no fixed width.
+
+`data.strip()`, `data.lstrip()` and `data.rstrip()` trim ASCII whitespace from
+both ends, the start or the end. An optional positional bytes argument gives
+the set of bytes to remove. For example, `data.lstrip(b"\0")` removes leading
+zero bytes. Passing `None` uses the default whitespace set.
 
 `bytes()` returns empty bytes; `bytes(count)` creates that many zero bytes; `bytes(list_of_ints)` checks each integer is in 0 through 255; and `bytes(existing_bytes)` preserves its value. Counts must fit a native signed index before the nonnegative check: negative representable counts raise `ValueError`, unrepresentable counts raise `OverflowError`, and out-of-range list values raise `ValueError`. Booleans do not satisfy these exact integer inputs. Other iterable constructors are unsupported.
 
@@ -1288,15 +1437,24 @@ inspected or is not a directory. `os.mkdir(path, mode=0o777)` creates
 one directory and requires an existing parent. Both take strings, bytes
 or native paths. Directory descriptors are unsupported.
 
-`glob.glob("src/**/*.py", recursive=True)` returns a fresh list of
-string paths. A literal filename or shell pattern can follow a fixed
-directory prefix and one optional `**/`. Recursive descent requires
-`recursive=True` and follows links to directories. Hidden names are
-skipped unless the filename pattern starts with a dot or
-`include_hidden=True`. Only the latter also visits hidden subdirectories.
-Both flags must be fixed booleans. Dynamic patterns, other wildcards
-in directories, terminal `**`, trailing or repeated slashes, `root_dir`, `dir_fd`
-and `iglob` are unsupported.
+`glob.glob` accepts runtime string or byte patterns, a matching
+`root_dir`, and boolean `recursive` and `include_hidden` flags. A local
+import of the module or its glob function can provide the same binding.
+Patterns can include wildcard directories and multiple recursive
+components. With recursion enabled, `**` includes the starting directory
+and follows directory symlinks. The resulting list preserves spelling,
+scandir order, and duplicate matches. An explicit leading dot matches a
+hidden entry. Recursive descent skips hidden names unless `include_hidden`
+is true. Byte patterns match individual bytes. `dir_fd` and `iglob`
+remain unsupported.
+
+POSIX `expanduser` and `expandvars` accept the checked filesystem path
+protocol. A leading tilde uses HOME or a POSIX account directory.
+Environment substitutions are single-pass and preserve missing names.
+The byte forms preserve undecoded bytes. Text remains subject to the
+native Unicode scalar restriction. The exception names `re.error` and
+`re.PatternError` identify the same category. Direct construction accepts
+one text message.
 
 On POSIX, `os.path.join(a, *parts)`, `basename(p)`, `dirname(p)`, `split(p)`, `splitext(p)`, and `isfile(path)` take strings, bytes, or native `pathlib.Path` values. Calls can also use `posixpath`, aliased modules, and imported function names. String and byte spellings preserve redundant slashes, dots, and trailing separators according to each function. A native `Path` supplies its normalized string spelling. A join accepts fixed positional components and raises `TypeError` when string and byte paths are mixed. Both split functions return pairs of strings or bytes. `isfile` follows symlinks and returns `False` if the path cannot be inspected or does not point to a regular file.
 
@@ -1424,6 +1582,14 @@ names if the binding is read later or captured by a closure.
 
 Both reader types support `readline()` and line iteration. Text reads honor the selected error and newline policies across buffer boundaries. Binary lines retain their bytes and end at LF. A line includes its terminator when one exists. An empty read signals EOF, so a blank line and the last unterminated line are both observable. Aliases, `for` loops, comprehensions, and explicit reads advance the same cursor. Breaking a loop leaves the handle available to its owner. Binary `read(n)` accepts an exact integer, reads at most that many bytes, and returns the remainder for `-1`. Zero requests no bytes. Smaller negative sizes raise `ValueError`, and sizes outside the native signed index range raise `OverflowError`.
 
+For a binary `readline` callback, `callback.__self__.name` can recover
+an original text filename even after close. The checker traces local
+bindings, direct arguments and supported generator frames. A bytes
+filename, a file descriptor or an unknown owner can prevent compilation
+of this lookup. A known bound source method uses ordinary receiver
+attribute lookup. Plain functions lack `__self__` and `io.BytesIO`
+lacks `name`.
+
 Text files and `io.StringIO` support `readlines([hint])` and `writelines(lines)`, including through a `typing.TextIO` parameter. `readlines()` returns a fresh `list[str]` from the current position, preserving the line endings returned by `readline()`. A positive integer hint stops the read after the first complete line that brings the total character count above the hint, or at EOF. An omitted hint, `None`, or a nonpositive integer reads to EOF. The hint is positional and must fit the native signed index range.
 
 `writelines(lines)` consumes a natively supported iterable of strings in order, adds no separators, and returns `None`. It checks that the stream is open even for empty input. Earlier writes remain visible if iteration or a later write fails. Imre rejects both methods on binary streams.
@@ -1449,6 +1615,27 @@ Invalid UTF-8 raises `UnicodeDecodeError`, matching `UnicodeError` and `ValueErr
 `imre [-I] [-B] [-O ...] [-X utf8[=0|1]] -c CODE [ARG ...]` compiles the command in memory and runs it as `__main__`. Python 3.14's command dedent applies before parsing. The program sees `['-c', *args]` in `sys.argv`; `sys.orig_argv` preserves the complete invocation, including the original indentation and option spelling. `sys.executable` identifies the Imre launcher. Commands may import supported source modules from the working directory and `PYTHONPATH`. `-I` excludes the working directory and ignores `PYTHONPATH` and other Python startup environment flags. The selected `isolated`, `ignore_environment`, `safe_path`, `no_user_site`, `dont_write_bytecode`, and `utf8_mode` fields are available through `sys.flags` in command mode. The native compiler's existing text, filesystem, and import restrictions still apply. `IMRE_ENCODED_FLAGS` and `IMREFLAGS` select the native compiler and linker settings independently of Python startup flags.
 
 In command mode, each `-O` raises `sys.flags.optimize` by one. `PYTHONOPTIMIZE` can raise that level unless `-I` ignores it. At level one or higher, `__debug__` is false and assertions do not evaluate their conditions or messages. At level two or higher, the module docstring is `None`. File builds use level zero, including when LLVM code generation uses `--opt-level 3`.
+
+A `-c` command can start with `import sys; sys.path = ['/opt/lib'] + sys.path`
+to search explicit directories first, even with `-I`. Each entry must name an
+existing absolute directory. Imre resolves string literals, concatenation and
+`os.fsdecode` of UTF-8 bytes at compile time. You can import `sys` and `os`
+before the assignment.
+
+Commands and directly launched scripts report the launcher's installation
+through `sys.prefix`, `sys.exec_prefix`, and their `base_` counterparts.
+In a virtual environment, `sys.executable` keeps the launcher path and
+`sys._base_executable` identifies the underlying interpreter. `sys.path` lists
+the compiler's search roots. `site.getsitepackages()` also lists
+installation directories that have yet to be created.
+
+`sysconfig.get_path()` and `get_paths()` accept literal arguments for the
+`posix_prefix` and `venv` schemes. A literal `vars` dictionary can override
+`base`, `platbase`, and `installed_base`. `get_config_var()` reports Imre's
+installation variables and returns `None` for unknown names.
+`importlib.machinery.EXTENSION_SUFFIXES` lists the native archive suffixes
+in import order. Imre rejects runtime changes to this list and `sys.path`,
+including through aliases. Use `list(sys.path)` for a mutable copy.
 
 ## Command-line options
 
@@ -1583,6 +1770,13 @@ use native payloads (`None`, booleans, integers, strings, bytes and
 supported tuples). `get_map`, arbitrary data objects and automatic `fileno()`
 conversion are outside this selector subset. Pass a socket's integer `fileno()`.
 
+On Unix, `os.listdir(path=None)` returns a list of entry names in filesystem
+order, excluding `.` and `..`. Omit the path or pass `None` for the current
+directory. Pass a string, bytes, a native path, or an object whose
+`__fspath__()` returns a fixed string or bytes type. Bytes paths preserve raw
+names. Text paths raise `UnicodeDecodeError` for names that aren't valid UTF-8.
+File descriptors are unsupported.
+
 On Unix, `os.walk(top, topdown=True, onerror=None, followlinks=False)`
 accepts text and native paths. It returns a lazy, single-pass iterator
 of `(str, list[str], list[str])` rows, preserving the directory spelling.
@@ -1617,7 +1811,7 @@ including `check_returncode()`, sees each field's exact `str`, `bytes`, or
 `None` type. If a user call, explicit raise or different mode can supply the
 exception, the field type includes the representations used by the program.
 
-For programs that explicitly launch Python helpers, `sys.executable` is the
+For standalone builds that explicitly launch Python helpers, `sys.executable` is the
 absolute interpreter path selected by `IMRE_PYTHON`, or the first executable
 `python3` on `PATH`. It is an empty string if neither is available. The
 native program itself has no Python runtime dependency. `sysconfig.get_path("scripts")`
@@ -1630,6 +1824,13 @@ remain available when the program accesses them.
 `sys.getdefaultencoding()` and `sys.getfilesystemencoding()` return the native text encoding (`"utf-8"`). The native standard streams expose that encoding as `.encoding`, including through `sys.__stdin__`, `sys.__stdout__` and `sys.__stderr__`.
 
 `sys.platform` gives the target platform name; `os.name` gives its OS interface (`posix` or `nt`). `sys.stdout.write(text)` and `sys.stderr.write(text)` return the number of Unicode characters written. Each stream’s `flush()` flushes that stream.
+
+`platform.python_implementation()` returns `"Imre"`. `platform.python_version()`
+and `platform.python_version_tuple()` report the Python language version.
+On Unix, `platform.machine()`, `system()`, `release()` and `version()` read
+the host's `uname` data. The zero-argument forms of `platform.libc_ver()` and
+`platform.mac_ver()` report the Linux glibc version and macOS release,
+respectively, with empty strings for unavailable fields.
 
 `_opcode.ENABLE_SPECIALIZATION` and `_opcode.ENABLE_SPECIALIZATION_FT` are both the integer `0`: Imre emits native code and does not specialize CPython bytecode at runtime. Other `_opcode` operations are unsupported.
 
@@ -1721,6 +1922,19 @@ A dataclass has neither tuple length nor indexing; both operations raise its
 ordinary Python `TypeError`. Inheritance, mutable container fields, and
 unguarded access on a general `object` are outside this subset.
 
+If `Retry` defines a static method named `timeout`, a later assignment
+in the class body can use `delay = timeout()`. Inside another method,
+a bare name skips the class namespace. Use `Retry.timeout()` there.
+
+A class body can also read its own `__module__`, `__qualname__`,
+and `__firstlineno__`. In an inherited method, the implicit
+`__class__` still refers to the class that defined the method.
+
+Python changes names like `__port` to `_Net__port` inside a class
+named `Net`. Imre rejects global lookups through `__port`. It can also
+reject variables that use both spellings in the same file, even in
+separate functions. This check ignores attribute names and keyword labels.
+
 Class bodies may bind a string literal or a fixed tuple of up to 1024 string
 literals. A tuple may alias an earlier tuple in the same class or concatenate
 it with a literal suffix. Reads through the class, an instance, and an
@@ -1741,7 +1955,7 @@ class Counter:
         return self.value
 ```
 
-Ordinary class bodies contain field annotations without defaults, typed methods, and optional docstrings. An instance method's first positional parameter is named `self`; its exact class type is inferred, or an explicit annotation must name that class. Other parameter and return types follow the same inference rules as direct functions; an initializer must return `None`. Method calls use the receiver's exact class and a fixed implementation. Passing or returning an instance preserves its identity, and aliases observe field replacement. Ordinary classes use identity for `==` and `!=`; distinct nominal classes compare unequal.
+Ordinary class bodies contain field annotations without defaults, typed methods, and optional docstrings. Instance methods and class methods bind their first positional parameter by position. The spellings `self` and `cls` are conventional. For an instance method the exact class type is inferred, or an explicit annotation must name that class. Other parameter and return types follow the same inference rules as direct functions; an initializer must return `None`. Method calls use the receiver's exact class and a fixed implementation. Passing or returning an instance preserves its identity, and aliases observe field replacement. Ordinary classes use identity for `==` and `!=`; distinct nominal classes compare unequal.
 
 For a class without class-level field declarations, Imre can infer fields
 from direct assignments in `__init__`.
@@ -1777,7 +1991,7 @@ escape, including through a call to a base initializer.
 
 When a checked guard narrows an optional record stored in a mutable field, each subsequent attribute read checks the current field; clearing it through an alias produces the usual `AttributeError`.
 
-`@property` marks a getter with only `self`. Each read calls it again. A following `@name.setter` or a class binding `name = property(get_name, set_name)` uses a fixed instance method to handle writes. Assignment evaluates the value before the receiver and discards the setter’s return. Augmented assignment evaluates the receiver once, calls the getter before evaluating the right operand, then invokes the setter with the result. A subclass may replace a property, including by removing its setter. Deletion is unsupported. An ordinary fixed class can use `@functools.cached_property` on a getter with an annotated result: the first successful read caches the value on that instance, including `None`. A failed getter runs again on the next read. Overriding or deleting the cached attribute is unsupported. `@classmethod` binds a first positional parameter named `cls` to the declaring class; `cls(...)` and `cls.method(...)` resolve statically. `@staticmethod` has no implicit parameter. Class/static methods work through either a class or an instance, and an instance expression still evaluates before arguments. `Class.method(instance, ...)` also supports unbound instance methods. `typing.Self`, including aliases and quoted annotations, means the owning class in method annotations; it is not a runtime type object or a stored class value.
+`@property` marks a getter with only the receiver. Each read calls it again. A following `@name.setter` or a class binding `name = property(get_name, set_name)` uses a fixed instance method to handle writes. Assignment evaluates the value before the receiver and discards the setter’s return. Augmented assignment evaluates the receiver once, calls the getter before evaluating the right operand, then invokes the setter with the result. A subclass may replace a property, including by removing its setter. Deletion is unsupported. An ordinary fixed class can use `@functools.cached_property` on a getter with an annotated result: the first successful read caches the value on that instance, including `None`. A failed getter runs again on the next read. Overriding or deleting the cached attribute is unsupported. `@classmethod` binds a first positional parameter named `cls` to the declaring class; `cls(...)` and `cls.method(...)` resolve statically. `@staticmethod` has no implicit parameter. Class/static methods work through either a class or an instance, and an instance expression still evaluates before arguments. `Class.method(instance, ...)` also supports unbound instance methods. `typing.Self`, including aliases and quoted annotations, means the owning class in method annotations; it is not a runtime type object or a stored class value.
 
 `@dataclass` and `@dataclass(...)` generate structural initialization, equality, and repr using the same fixed layout. Import aliases and reexports of `dataclasses.dataclass` and `dataclasses.field` retain their identity. This is a compile-time facility, not general decorator execution.
 
@@ -1810,6 +2024,14 @@ Class options `init`, `eq`, `repr`, `frozen`, `kw_only`, and `slots` are support
 Generated equality follows modern CPython: an object equals itself; otherwise instances of the same dataclass compare selected fields in declaration order. `eq=False` preserves identity equality. Distinct records containing the same scalar NaN compare unequal. Compared container fields containing floats are rejected because native unboxed floats cannot preserve Python container NaN identity; use `field(compare=False)` or `@dataclass(eq=False)` for such storage. Nested record fields preserve their own identity and equality behavior.
 
 Fixed classes and dataclasses can define `__str__(self) -> str`. `str(record)`, `print(record)`, `f"{record}"`, and `f"{record!s}"` call this method once. Without an override they use the record’s repr. The method also supports ordinary instance calls and bound method values.
+
+In reachable builds, a program can compare two records even when an uncalled
+`__eq__` writes out the generated dataclass comparison. Imre verifies that
+the method returns `NotImplemented` for other types and compares each
+participating field in order. The class must be sealed, and the field
+comparison must agree with generated equality even for `x == x`. For
+example, an explicit comparison of a float field could change the result
+for NaN and is rejected.
 
 Generated dataclass repr includes field names and values in declaration order, omitting `field(repr=False)`. `repr(record)`, `f"{record!r}"`, and representations of records inside containers use this repr even when the record defines `__str__`. With `repr=False`, the class uses the ordinary object repr, which includes its address. Resource fields require `repr=False` on the field or class.
 
@@ -2076,7 +2298,10 @@ exceeds a machine word. A positive power-of-two remainder admits the same
 optimization. Division and right shifts within the expression can depend
 on high bits and keep their ordinary semantics. In a unit-step range
 loop, a single masked update can keep the accumulator and index unboxed
-between interrupt checks.
+between interrupt checks. Loops over immutable bytes can do the same for
+successive updates to one integer, such as `x = ((x ^ byte) * prime) % size`.
+If the divisor is a parameter, Imre checks for a positive power of two at
+runtime before batching the updates.
 
 Assignment and return expressions produce owned references when their type needs one. Operator and call operands may borrow a direct local only when later expression evaluation cannot replace that binding; earlier operands retain separate owners across assignment expressions. Parameters that can own a file take a reference on entry, so rebinding can close the previous value inside the function. Other unchanged parameters can borrow the caller's root. Owned local slots release their values on exit. A return acquires or transfers ownership even when returning a borrowed parameter. List-element reads generally remain owned across later evaluation; field and tuple reads, optional unwrapping, pops, and computed results are also owned, so mutation cannot invalidate an intermediate value. This also keeps a method receiver alive if later arguments replace its original field. An assignment publishes the replacement before dropping the old value. Ordinary subscript and field assignment evaluate the RHS first; augmented assignment instead captures the target and old value before evaluating its RHS.
 
@@ -2141,8 +2366,8 @@ remain outside this subset.
 User exception classes keep their nominal identity in both builtin and user
 handlers. A marker class may inherit several exception bases with a consistent
 Python method resolution order. A class that carries fields can use an ordinary
-typed initializer or a dataclass initializer with `__post_init__`. Its constructor
-must initialize its base exactly once. An explicit `Exception.__init__(self, ...)`
+typed initializer or a dataclass initializer with `__post_init__`. The usual
+constructor must initialize its base exactly once. An explicit `Exception.__init__(self, ...)`
 or `BaseException.__init__(self, ...)` keeps the positional arguments in `.args`,
 including `None`, booleans, integers, strings, bytes, and fixed tuples of those
 values. The `super().__init__` form accepts zero arguments, one string, or
@@ -2151,7 +2376,18 @@ multiple supported values. Constructor keyword arguments, typed fields, and cust
 such a constructor. A subclass can extend one inherited payload or inherit its
 constructor unchanged. A base handler sees its original fields, argument tuple
 and formatter; a sibling exception remains distinct. Two independent payload
-layouts, dynamic constructor selection and reinitializing a payload are unsupported.
+layouts and dynamic constructor selection are unsupported.
+
+One narrower form inherits the positional tuple created by
+`BaseException.__new__`. A direct `Exception`, `RuntimeError` or
+`ValueError` subclass can declare a single slot annotated `Final[int]`
+and use an initializer whose only action assigns its integer argument
+to that slot. Only a supplied positional argument enters `.args`.
+A keyword or omitted default leaves an empty tuple. Calling this bound
+initializer again writes the slot and preserves the original `.args`.
+Other payload reinitialization and subclasses of this slotted form remain
+unsupported. Literal integer `ClassVar` values are separate class data.
+The checker rejects conflicts with descriptors such as `args`.
 
 An unannotated variadic exception initializer can store named parameters in
 fields and call `super().__init__` once, forwarding parameters or its positional
@@ -2182,7 +2418,7 @@ Before creating file writers or initializing standard output, the runtime ignore
 
 `imre build` and `imre run` remove unreachable code and data at every optimization level.
 Imre passes `-dead_strip` to the macOS linker and `--gc-sections` to the Linux linker.
-Use `--no-gc-sections` to keep unused code. On Linux, Imre also enables full RELRO so the
+To inspect an unused function in a linked executable, pass both `--all-definitions` to compile it and `--no-gc-sections` to keep its section. On Linux, Imre also enables full RELRO so the
 loader can make the global offset table read-only after resolving dynamic symbols at startup.
 Select `-C relro-level=partial` for lazy binding or `-C relro-level=off` to disable RELRO.
 
@@ -2218,7 +2454,7 @@ arguments to the compiled program.
 `imre build` and `imre run` share a per-user cache with the bundled native
 Linux toolchain and an ordinary runtime archive. Source builds on x86-64
 Debian and Ubuntu can also use the cache with distribution Clang 18 and GNU
-BFD as the system `ld`. Both commands
+BFD as the system `ld`. By default, both commands
 reuse the last executable when its sources, import lookups, build options, compiler,
 runtime, and native link inputs are still current. Program arguments and the output
 path can change between invocations. Imre checks the executable's content
@@ -2249,6 +2485,14 @@ terminal output. `--whole-program` optimizes all modules together and uses a
 separate executable cache. `--no-cache` bypasses cache reads and writes while
 preserving the selected code generation mode. These options also work in
 `IMREFLAGS` and `IMRE_ENCODED_FLAGS`.
+
+Default builds and `--all-definitions` builds cache executables separately.
+A cached executable is reused only while source files and import resolution
+are unchanged, including in modules with skipped definitions.
+
+With `--entry-profile FILE`, Imre rereads the profile, checks the selected
+code and relinks every time. It can still reuse unchanged module objects
+unless you also pass `--whole-program`.
 
 Custom Clang drivers and raw `-C link-arg` arguments, explicit targets, emitted
 LLVM, sanitizers, ThinLTO, and unsupported toolchains bypass the native object
@@ -2309,9 +2553,36 @@ Pass a system-allocator archive when supplying a custom runtime to `--sanitize`.
 The [test guide](../tests/README.md) lists the toolchain and commands for
 comparing compiled programs with CPython.
 
+### Which definitions get checked
+
+| Command | Default | Override |
+| --- | --- | --- |
+| `imre build`, `imre run` | Definitions reachable from the entry point and module initialization | `--all-definitions` |
+| `imre script.py`, `imre -c` | Reachable definitions | `IMREFLAGS=--all-definitions` unless isolated with `-I` |
+| `imre check` (including `--watch`) | All definitions in loaded modules | `--reachable-only` |
+
+In reachable-only mode, Imre folds `==` and `!=` comparisons of
+`sys.implementation.name` with a string literal or `sys.version_info[0]`,
+`[1]` or `[2]` with an integer literal. A version guard can select a
+module binding when both branches assign the same name. A fixed module
+binding like `convert = lambda x: x` supports direct calls with one
+positional argument.
+
+An unused helper may contain an unsupported call. If your program starts
+calling the helper, the build fails at that call. Imports must resolve,
+and each reachable call needs a native implementation. Decorators, default
+arguments and class bodies can run code during import and are still checked.
+Imre can skip an unread module value when it can verify that its initializer
+has no observable effects. Examples include extending a constant tuple with
+a literal tuple and constructing a `defaultdict` with `bool` and a literal dict.
+Imre still checks that dictionary keys are hashable and that unused compiled
+regexes are valid.
+
 ### Closed entry profiles
 
-`--reachable-only` checks and compiles definitions used by the entrypoint. Imre can skip calls in unused functions. Imports must resolve and each selected call needs a native implementation. Unreferenced first-party module values built solely from builtin literals may omit their storage if their keys are statically hashable and their annotations contain only static types. Other first-party initializers and modules with observable import effects remain subject to normal checks; unknown exports are rejected. `--entry-profile FILE` also selects particular branch bodies in named functions. The JSON file maps each qualified function name to the condition and value it requires.
+Use `--entry-profile FILE` to select particular branches in reachable
+functions. The JSON file maps each qualified function name to the condition
+and value it requires. Combining a profile with `--all-definitions` is an error.
 
 ```json
 {"tools.report.run": {"mode": "Mode.markdown", "args.debug": "False"}}

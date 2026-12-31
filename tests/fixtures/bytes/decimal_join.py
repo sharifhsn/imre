@@ -2,6 +2,8 @@ from typing import Callable
 
 
 def format_with(str: Callable[[int], str], data: bytes):
+    values = list(data)
+    print("-".join(str(n) for n in values), "-".join(map(str, values)))
     return "-".join(str(n) for n in data)
 
 

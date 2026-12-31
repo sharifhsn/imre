@@ -5,12 +5,13 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use imre_ast::providers::BUILTIN_FUNCTIONS;
 use ruff_db::parsed::ParsedModuleRef;
 use ruff_python_ast::{self as ast, name::Name};
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
-use crate::analysis::{CheckedDiagnostic, Session};
-use crate::frontend::phase::Diagnostic;
+use crate::analysis::{CheckedDiagnostic, NameLookup, Session, is_builtin_name};
+use crate::frontend::phase::{Report, Source};
 use crate::ir::{
     Builtin, CopyOperation, CsvRows, FnmatchOperation, PosixPathOperation, SysEncoding,
     UnicodeProperty, WrapperAttributes,
@@ -30,20 +31,34 @@ pub(crate) fn same_source_path(left: &Path, right: &Path) -> bool {
     left == right
 }
 
+mod command;
 mod declarations;
 pub(crate) mod doctest;
 mod empty_keywords;
+mod keyword_bounds;
+pub(crate) use keyword_bounds::KeywordEntry;
 mod entry_profile;
+pub(crate) mod static_exports;
 
+mod local_imports;
 mod namedtuple_fields;
 mod ordered_imports;
+mod path_probe;
+mod platform;
+pub(crate) use ordered_imports::SourceReads;
 mod os;
 pub(crate) use os::credential_arity;
+mod identity_decorators;
 mod reachability;
-pub(crate) use reachability::{http_command_key, inert_defaults, inert_literal};
+mod source_decorators;
+pub(crate) use reachability::{
+    http_command_key, inert_defaults, inert_literal, plain_class_namespace,
+};
 mod type_aliases;
+pub(crate) use type_aliases::FunctionBound;
 
 pub(crate) type ModuleId = usize;
+pub(crate) type MethodId = (ModuleId, TextSize);
 
 /// Return the package used to resolve imports originating in this module.
 pub(crate) fn import_package(module: &str, is_package: bool) -> &str {
@@ -113,6 +128,7 @@ fn sealed_package_child(name: &str) -> bool {
 /// Python implementations available to the closed native source graph.
 pub(crate) fn bundled_runtime_source(name: &str) -> Option<(&'static str, &'static str)> {
     match name {
+        "html" => bundled_source!("html/__init__.py"),
         "http" => bundled_source!("http/__init__.py"),
         // The bundled urlopen implementation uses the fixed-layout client.
         "http.client" => Some((
@@ -184,6 +200,17 @@ pub(crate) enum Binding {
 pub(crate) enum ImportSnapshot {
     Intrinsic(Intrinsic),
     Values(Vec<DefinitionId>),
+    Absent {
+        alias: TextRange,
+        values: Vec<AbsentValue>,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum AbsentValue {
+    None,
+    Zero,
+    Error(String),
 }
 
 /// Sealed namespaces expose only compiler-known symbols, never module values.
@@ -248,6 +275,8 @@ pub(crate) enum IntrinsicModule {
     Fractions,
     Statistics,
     Fnmatch,
+    Gettext,
+    GetPass,
     Glob,
     Time,
     Warnings,
@@ -264,6 +293,7 @@ pub(crate) enum IntrinsicModule {
     Fcntl,
     Random,
     Secrets,
+    Site,
     Sysconfig,
     Signal,
     SignalNative,
@@ -381,6 +411,7 @@ pub(crate) enum Intrinsic {
     FutureFeature,
     ShallowCopy,
     DeepCopy,
+    CopyReplace,
     TypeChecking,
     GetLogger,
     GetLevelName,
@@ -425,6 +456,7 @@ pub(crate) enum Intrinsic {
     Gather,
     TaskGroup,
     Semaphore,
+    NullContext,
     ContextManager,
     Linecache(crate::ir::LinecacheOperation),
     InspectGetattrStatic,
@@ -441,6 +473,7 @@ pub(crate) enum Intrinsic {
     UpdateWrapper,
     Wraps,
     CachedProperty,
+    TotalOrdering,
     NewType,
     Partial,
     Placeholder(crate::ir::PlaceholderKind),
@@ -477,6 +510,7 @@ pub(crate) enum Intrinsic {
         simple: bool,
     },
     WarningReset,
+    WarningEmit,
     CatchWarnings,
     WarningDisplay {
         show: bool,
@@ -487,15 +521,25 @@ pub(crate) enum Intrinsic {
     UnidiffParseError,
     Awaitable,
     TypeVar,
+    Generic,
+    Override,
     Stderr,
     Stdout,
     OriginalStdout,
     SysExecutable,
+    SysBaseExecutable,
+    SysPrefix,
+    SysBasePrefix,
+    SysPath,
+    SysModules,
     SysFlags,
     SysDontWriteBytecode,
     SysImplementation,
     SysPycachePrefix,
     SysPlatform,
+    PlatformText(&'static str),
+    PlatformLibcVer,
+    PlatformMacVer,
     SysMaxSize,
     SysVersionInfo,
     SysThreadInfo,
@@ -525,7 +569,11 @@ pub(crate) enum Intrinsic {
     ErrnoAttribute,
     ErrnoFrom(usize),
     ModuleType,
+    ExtensionSuffixes,
+    GetSitePackages,
+    GetSysconfigVar,
     GetSysconfigPath,
+    GetSysconfigPaths,
     OsPathExists,
     StringConstant(&'static str),
     StartupFilesystemRoots,
@@ -589,6 +637,7 @@ pub(crate) enum Intrinsic {
     ThreadCurrent,
     ThreadGetIdent,
     ThreadActiveCount,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     SocketControlSize {
         padded: bool,
     },
@@ -602,6 +651,7 @@ pub(crate) enum Intrinsic {
     },
     /// Qualified identity used by typed intrinsics and unsupported-call diagnostics.
     Named(&'static str),
+    WeakKeyDictionary,
     WeakProxy,
     WeakProxyClass {
         callable: bool,
@@ -644,6 +694,7 @@ pub(crate) enum Intrinsic {
         split: bool,
     },
     RegexVerbose,
+    RegexIgnoreCase,
     RegexUnicode,
     RegexAscii,
     RegexMultiline,
@@ -692,6 +743,7 @@ pub(crate) enum Intrinsic {
     StatisticsError,
     BinaryStruct(&'static str),
     StructError,
+    PatternError,
     Statistic(imre_ast::statistics::Statistic),
     Any,
     TomlDecode,
@@ -777,6 +829,7 @@ pub(crate) enum Intrinsic {
 }
 
 impl Intrinsic {
+    pub(crate) const ARRAY: Self = Self::NominalClass("array.array");
     pub(crate) const DATACLASS_FIELD: Self = Self::Named("dataclasses.field");
     pub(crate) const ARGUMENT_PARSER: Self = Self::Named("argparse.ArgumentParser");
     pub(crate) const REGEX_DEBUG: Self = Self::Named("re.DEBUG");
@@ -842,6 +895,27 @@ pub(crate) enum Adapter {
     StarMap,
 }
 
+/// A literal attribute query on these sealed names is constant.
+pub(crate) fn has_sys_attribute(
+    call: &ast::ExprCall,
+    resolve: impl FnOnce(&ast::Expr) -> Option<Binding>,
+) -> bool {
+    let [owner, ast::Expr::StringLiteral(attr)] = call.arguments.args.as_slice() else {
+        return false;
+    };
+    resolve(owner) == Some(Binding::IntrinsicModule(IntrinsicModule::Sys))
+        && matches!(
+            IntrinsicModule::Sys.symbol(attr.value.to_str()),
+            Some(Binding::Intrinsic(
+                Intrinsic::SysIntern { .. }
+                    | Intrinsic::SysEncoding(_)
+                    | Intrinsic::SysImplementation
+                    | Intrinsic::SysException
+                    | Intrinsic::SysExit
+            ))
+        )
+}
+
 impl IntrinsicModule {
     fn named(name: &str) -> Option<Self> {
         match name {
@@ -878,6 +952,8 @@ impl IntrinsicModule {
             "fractions" => Some(Self::Fractions),
             "statistics" => Some(Self::Statistics),
             "fnmatch" => Some(Self::Fnmatch),
+            "gettext" => Some(Self::Gettext),
+            "getpass" if cfg!(any(target_os = "linux", target_os = "macos")) => Some(Self::GetPass),
             "glob" => Some(Self::Glob),
             "time" => Some(Self::Time),
             "warnings" => Some(Self::Warnings),
@@ -894,6 +970,7 @@ impl IntrinsicModule {
             "resource" if cfg!(target_os = "linux") => Some(Self::Resource),
             "random" => Some(Self::Random),
             "secrets" => Some(Self::Secrets),
+            "site" => Some(Self::Site),
             "sysconfig" => Some(Self::Sysconfig),
             "signal" => Some(Self::Signal),
             "_signal" if cfg!(unix) => Some(Self::SignalNative),
@@ -1184,7 +1261,7 @@ impl IntrinsicModule {
                     _ => return None,
                 })
             }
-            (Self::Array, "array") => Intrinsic::NominalClass("array.array"),
+            (Self::Array, "array") => Intrinsic::ARRAY,
             (Self::Numbers, "Number") => Intrinsic::Number,
             (Self::Numbers, "Rational") => Intrinsic::Named("numbers.Rational"),
             (Self::Ast, "parse") => Intrinsic::Named("ast.parse"),
@@ -1225,7 +1302,7 @@ impl IntrinsicModule {
             (Self::CollectionsAbc, "MutableSequence") => {
                 Intrinsic::NominalClass("collections.abc.MutableSequence")
             }
-            (Self::CollectionsAbc, "MutableMapping") => {
+            (Self::CollectionsAbc | Self::Typing, "MutableMapping") => {
                 Intrinsic::NominalClass("collections.abc.MutableMapping")
             }
             (Self::AnnotationLib, "ForwardRef") => Intrinsic::ForwardRef,
@@ -1255,6 +1332,7 @@ impl IntrinsicModule {
                 Intrinsic::Named("importlib.resources.readers.NamespaceReader")
             }
             (Self::ImportlibMetadata, "PackageNotFoundError") => Intrinsic::PackageNotFoundError,
+            (Self::ImportlibMachinery, "EXTENSION_SUFFIXES") => Intrinsic::ExtensionSuffixes,
             (Self::ImportlibMachinery, "ModuleSpec") => Intrinsic::ModuleSpec,
             (Self::ImportlibMachinery, "FrozenImporter") => {
                 Intrinsic::Named("importlib.machinery.FrozenImporter")
@@ -1364,7 +1442,13 @@ impl IntrinsicModule {
             (Self::Inspect, "iscoroutinefunction") => Intrinsic::InspectCoroutine { mark: false },
             (Self::Inspect, "markcoroutinefunction") => Intrinsic::InspectCoroutine { mark: true },
             (Self::Inspect, "_sentinel") => Intrinsic::InspectSentinel,
+            (Self::Contextlib, "ExitStack") => Intrinsic::Named("contextlib.ExitStack"),
+            (Self::Contextlib, "AbstractContextManager") => {
+                Intrinsic::Named("contextlib.AbstractContextManager")
+            }
+            (Self::Contextlib, "nullcontext") => Intrinsic::NullContext,
             (Self::Contextlib, "contextmanager") => Intrinsic::ContextManager,
+            (Self::Warnings, "warn") => Intrinsic::WarningEmit,
             (Self::Warnings, "simplefilter") => Intrinsic::WarningFilter { simple: true },
             (Self::Warnings, "filterwarnings") => Intrinsic::WarningFilter { simple: false },
             (Self::Warnings, "catch_warnings") => Intrinsic::CatchWarnings,
@@ -1439,12 +1523,15 @@ impl IntrinsicModule {
             (Self::Unidiff, "Hunk") => Intrinsic::Hunk,
             (Self::Unidiff, "UnidiffParseError") => Intrinsic::UnidiffParseError,
             (Self::CollectionsAbc, "Awaitable") => Intrinsic::Awaitable,
+            (Self::Typing, "_type_check") => Intrinsic::Named("typing._type_check"),
             (Self::Typing, "overload") => Intrinsic::Overload,
             (Self::Typing, "get_overloads") => Intrinsic::GetOverloads,
             (Self::Typing, "_overload_registry") => Intrinsic::OverloadRegistry,
             (Self::Typing, "_overload_dummy") => Intrinsic::OverloadDummy,
             (Self::Typing, "clear_overloads") => Intrinsic::ClearOverloads,
             (Self::Typing, "TypeVar") => Intrinsic::TypeVar,
+            (Self::Typing, "Generic") => Intrinsic::Generic,
+            (Self::Typing, "override") => Intrinsic::Override,
             (Self::Typing, "NewType") => Intrinsic::NewType,
             (Self::Functools, "cache") => Intrinsic::FunctionCache,
             (Self::Functools, "_CacheInfo") => Intrinsic::CacheInfo,
@@ -1458,6 +1545,12 @@ impl IntrinsicModule {
             (Self::Functools, "singledispatch") => Intrinsic::SingleDispatch,
             (Self::Functools, "update_wrapper") => Intrinsic::UpdateWrapper,
             (Self::Functools, "wraps") => Intrinsic::Wraps,
+            (Self::Gettext, "gettext") => Intrinsic::Named("gettext.gettext"),
+            (Self::Gettext, "ngettext") => Intrinsic::Named("gettext.ngettext"),
+            (Self::Gettext, "textdomain") => Intrinsic::Named("gettext.textdomain"),
+            (Self::Gettext, "bindtextdomain") => Intrinsic::Named("gettext.bindtextdomain"),
+            (Self::GetPass, "getpass") => Intrinsic::Named("getpass.getpass"),
+            (Self::GetPass, "GetPassWarning") => Intrinsic::Named("getpass.GetPassWarning"),
             (Self::Glob, "glob") => Intrinsic::Named("glob.glob"),
             (Self::Glob, "iglob") => Intrinsic::Named("glob.iglob"),
             (Self::Glob, "escape") => Intrinsic::Named("glob.escape"),
@@ -1475,6 +1568,7 @@ impl IntrinsicModule {
             (Self::Fnmatch, "translate") => Intrinsic::Fnmatch(FnmatchOperation::Translate),
             (Self::Fnmatch, "_translate") => Intrinsic::Fnmatch(FnmatchOperation::Parts),
             (Self::Functools, "cached_property") => Intrinsic::CachedProperty,
+            (Self::Functools, "total_ordering") => Intrinsic::TotalOrdering,
             (Self::Functools | Self::FunctoolsNative, "partial") => Intrinsic::Partial,
             (Self::Functools | Self::FunctoolsNative, "Placeholder") => {
                 Intrinsic::Placeholder(crate::ir::PlaceholderKind::Value)
@@ -1574,6 +1668,7 @@ impl IntrinsicModule {
             (Self::Sys, "version") => Intrinsic::SysVersion,
             (Self::Sys, "maxunicode") => Intrinsic::IntConstant(0x10FFFF),
             (Self::Sys, "hexversion") => Intrinsic::SysHexversion,
+            (Self::Sys, "modules") => Intrinsic::SysModules,
             (Self::Sys, "platform") => Intrinsic::SysPlatform,
             (Self::Sys, "maxsize") => Intrinsic::SysMaxSize,
             #[cfg(target_os = "linux")]
@@ -1612,7 +1707,14 @@ impl IntrinsicModule {
             (Self::Sys, "argv") => Intrinsic::Argv,
             (Self::Sys, "orig_argv") => Intrinsic::OrigArgv,
             (Self::Sys, "executable") => Intrinsic::SysExecutable,
+            (Self::Sys, "_base_executable") => Intrinsic::SysBaseExecutable,
+            (Self::Sys, "prefix" | "exec_prefix") => Intrinsic::SysPrefix,
+            (Self::Sys, "base_prefix" | "base_exec_prefix") => Intrinsic::SysBasePrefix,
+            (Self::Sys, "path") => Intrinsic::SysPath,
+            (Self::Site, "getsitepackages") => Intrinsic::GetSitePackages,
+            (Self::Sysconfig, "get_config_var") => Intrinsic::GetSysconfigVar,
             (Self::Sysconfig, "get_path") => Intrinsic::GetSysconfigPath,
+            (Self::Sysconfig, "get_paths") => Intrinsic::GetSysconfigPaths,
             (Self::Sys, "exit") => Intrinsic::SysExit,
             (Self::Sys, "__displayhook__") => Intrinsic::SysDisplayHook,
             (Self::LoggingHandlers, "TimedRotatingFileHandler") => Intrinsic::TimedFileHandler,
@@ -1650,6 +1752,7 @@ impl IntrinsicModule {
             (Self::Shlex, "split") => Intrinsic::ShlexSplit,
             (Self::Shlex, "quote") => Intrinsic::ShlexQuote,
             (Self::Shlex, "join") => Intrinsic::ShlexJoin,
+            (Self::Difflib, "get_close_matches") => Intrinsic::Named("difflib.get_close_matches"),
             (Self::Difflib, "ndiff") => Intrinsic::Ndiff,
             (Self::DoctestRuntime, "capture_start") => Intrinsic::DocCaptureStart,
             (Self::DoctestRuntime, "capture_take") => Intrinsic::DocCaptureTake,
@@ -1670,6 +1773,7 @@ impl IntrinsicModule {
             (Self::Typing, "Optional") => Intrinsic::Optional,
             (Self::Typing, "Union") => Intrinsic::Union,
             (Self::Typing, "Literal") => Intrinsic::Literal,
+            (Self::Typing, "TypeAlias") => Intrinsic::Named("typing.TypeAlias"),
             (Self::Typing, "NamedTuple") => Intrinsic::TypedNamedTuple,
             (Self::Typing, "Self") => Intrinsic::SelfType,
             (Self::Typing, "ClassVar") => Intrinsic::ClassVar,
@@ -1681,6 +1785,9 @@ impl IntrinsicModule {
             (Self::CollectionsAbc, "Mapping") => Intrinsic::Mapping,
             (Self::Typing | Self::CollectionsAbc, "Iterable") => Intrinsic::Iterable,
             (Self::Typing | Self::CollectionsAbc, "Iterator") => Intrinsic::Iterator,
+            (Self::Typing | Self::CollectionsAbc, "Generator") => {
+                Intrinsic::Named("typing.Generator")
+            }
             (Self::Io, "UnsupportedOperation") => Intrinsic::UnsupportedOperation,
             (Self::Gzip, "open") => Intrinsic::GzipOpen,
             (Self::Gzip, "compress") => Intrinsic::Named("gzip.compress"),
@@ -1748,13 +1855,13 @@ impl IntrinsicModule {
             (Self::Threading, "Lock") | (Self::Thread, "LockType" | "allocate_lock") => {
                 Intrinsic::ThreadLockClass { reentrant: false }
             }
-            (Self::Threading, "RLock") | (Self::Thread, "RLock") => {
+            (Self::Threading | Self::Thread | Self::Functools, "RLock") => {
                 Intrinsic::ThreadLockClass { reentrant: true }
             }
             (Self::Threading, "local") | (Self::Thread, "_local") => {
                 Intrinsic::Named("_thread._local")
             }
-            (Self::Functools, "RLock") => Intrinsic::Named("_thread.RLock"),
+            (Self::WeakRef, "WeakKeyDictionary") => Intrinsic::WeakKeyDictionary,
             (Self::WeakRef, "proxy") => Intrinsic::WeakProxy,
             (Self::WeakRef, "ProxyType") => Intrinsic::WeakProxyClass { callable: false },
             (Self::WeakRef, "CallableProxyType") => Intrinsic::WeakProxyClass { callable: true },
@@ -1977,6 +2084,7 @@ impl IntrinsicModule {
             (Self::Io, "BufferedIOBase") => Intrinsic::BUFFERED_IO_BASE,
             (Self::Io, "TextIOBase") => Intrinsic::TEXT_IO_BASE,
             (Self::Io, "StringIO") => Intrinsic::StringIo,
+            (Self::Io | Self::IoNative, "TextIOWrapper") => Intrinsic::Named("io.TextIOWrapper"),
             (Self::Zipfile, "BadZipFile") => Intrinsic::BadZipFile,
             (Self::Csv, "reader") => Intrinsic::CsvReader(CsvRows::Lists),
             (Self::Csv, "DictReader") => Intrinsic::CsvReader(CsvRows::Dicts),
@@ -1990,6 +2098,7 @@ impl IntrinsicModule {
             (Self::ReConstants, "MAXGROUPS") => {
                 Intrinsic::IntConstant(i64::from(imre_regex::MAX_GROUPS))
             }
+            (Self::Re, "error" | "PatternError") => Intrinsic::PatternError,
             (Self::Re, "compile") => Intrinsic::RegexCompile,
             (Self::Re, "search") => Intrinsic::RegexSearch,
             (Self::Re, "match") => Intrinsic::RegexMatchStart,
@@ -2003,6 +2112,7 @@ impl IntrinsicModule {
             (Self::Re, "split") => Intrinsic::RegexRuns { split: true },
             (Self::Re, "DEBUG") => Intrinsic::REGEX_DEBUG,
             (Self::Re, "VERBOSE") => Intrinsic::RegexVerbose,
+            (Self::Re, "IGNORECASE" | "I") => Intrinsic::RegexIgnoreCase,
             (Self::Re, "UNICODE") => Intrinsic::RegexUnicode,
             (Self::Re, "ASCII" | "A") => Intrinsic::RegexAscii,
             (Self::Re, "MULTILINE" | "M") => Intrinsic::RegexMultiline,
@@ -2073,6 +2183,7 @@ impl IntrinsicModule {
             (Self::Math, "comb") => Intrinsic::Named("math.comb"),
             (Self::Math, "copysign") => Intrinsic::Named("math.copysign"),
             (Self::Codecs, "CodecInfo") => Intrinsic::Named("codecs.CodecInfo"),
+            (Self::Contextlib, "redirect_stdout") => Intrinsic::Named("contextlib.redirect_stdout"),
             (Self::Contextlib, "ContextDecorator") => {
                 Intrinsic::Named("contextlib.ContextDecorator")
             }
@@ -2119,6 +2230,7 @@ impl IntrinsicModule {
             (Self::Math, "nan") => Intrinsic::Named("math.nan"),
             (Self::Copy, "copy") => Intrinsic::ShallowCopy,
             (Self::Copy, "deepcopy") => Intrinsic::DeepCopy,
+            (Self::Copy, "replace") => Intrinsic::CopyReplace,
             (Self::Itertools, "batched") => Intrinsic::Batched,
             (Self::Itertools, "zip_longest") => Intrinsic::ZipLongest,
             (Self::Itertools, "product") => {
@@ -2180,7 +2292,7 @@ impl IntrinsicModule {
             (Self::Json, "load") => Intrinsic::JsonLoad,
             (Self::Json, "dumps") => Intrinsic::JsonDumps,
             (Self::Json, "dump") => Intrinsic::JsonDump,
-            (Self::Json, "JSONDecodeError") => Intrinsic::JsonDecodeError,
+            (Self::Json | Self::JsonDecoder, "JSONDecodeError") => Intrinsic::JsonDecodeError,
             (Self::ImreJson, "encode") => Intrinsic::JsonEncode,
             (Self::ImreToml, "decode") => Intrinsic::TomlDecode,
             (Self::Imre, "struct") => Intrinsic::Struct,
@@ -2188,6 +2300,7 @@ impl IntrinsicModule {
             (Self::Dataclasses, "field") => Intrinsic::DATACLASS_FIELD,
             (Self::Dataclasses, "fields") => Intrinsic::Named("dataclasses.fields"),
             (Self::Dataclasses, "asdict") => Intrinsic::AsDict,
+            (Self::Dataclasses, "replace") => Intrinsic::Named("dataclasses.replace"),
             (Self::Dataclasses, "KW_ONLY") => Intrinsic::Named("dataclasses.KW_ONLY"),
             (Self::Pathlib, "Path" | "PosixPath") => Intrinsic::Path,
             (Self::Pathlib, "PurePath" | "PurePosixPath") => {
@@ -2217,6 +2330,7 @@ impl IntrinsicModule {
             (Self::Shutil, "_destinsrc") => Intrinsic::DestInSrc,
             (Self::Shutil, "ignore_patterns") => Intrinsic::IgnorePatterns,
             (Self::Shutil, "disk_usage") => Intrinsic::DiskUsage,
+            (Self::Shutil, "get_terminal_size") => Intrinsic::Named("shutil.get_terminal_size"),
             (Self::Shutil, "which") => Intrinsic::Which,
             (Self::Shutil, "copyfile") => Intrinsic::Copy(CopyOperation::File),
             (Self::Shutil, "copymode") => Intrinsic::Copy(CopyOperation::Mode),
@@ -2268,6 +2382,7 @@ impl IntrinsicModule {
             (Self::Os, "process_cpu_count") if cfg!(target_os = "linux") => {
                 Intrinsic::Named("os.process_cpu_count")
             }
+            (Self::Os, "listdir") if cfg!(unix) => Intrinsic::Named("os.listdir"),
             (Self::Os, "walk") if cfg!(unix) => Intrinsic::Named("os.walk"),
             (Self::Os, "fwalk") if cfg!(unix) => Intrinsic::Named("os.fwalk"),
             (Self::Os, "F_OK") => Intrinsic::AccessMode(0),
@@ -2289,6 +2404,7 @@ impl IntrinsicModule {
             (Self::Os, "getenvb") if cfg!(unix) => Intrinsic::Named("os.getenvb"),
             (Self::Os, "getcwd") => Intrinsic::GetCwd { bytes: false },
             (Self::Os, "getcwdb") if cfg!(unix) => Intrinsic::GetCwd { bytes: true },
+            (Self::Os, "PathLike") => Intrinsic::NominalClass("os.PathLike"),
             (Self::Os, "fspath") => Intrinsic::FsPath,
             (Self::Os, "_fspath") if cfg!(unix) => Intrinsic::Named("os._fspath"),
             (Self::Os, "fsdecode") => Intrinsic::FsDecode,
@@ -2309,6 +2425,8 @@ impl IntrinsicModule {
             (Self::PosixPath, "commonpath") => Intrinsic::PosixPath(PosixPathOperation::Commonpath),
             (Self::PosixPath, "join") => Intrinsic::PosixPath(PosixPathOperation::Join),
             (Self::PosixPath, "basename") => Intrinsic::PosixPath(PosixPathOperation::Basename),
+            (Self::PosixPath, "expanduser") => Intrinsic::PosixPath(PosixPathOperation::ExpandUser),
+            (Self::PosixPath, "expandvars") => Intrinsic::PosixPath(PosixPathOperation::ExpandVars),
             (Self::PosixPath, "dirname") => Intrinsic::PosixPath(PosixPathOperation::Dirname),
             (Self::PosixPath, "split") => Intrinsic::PosixPath(PosixPathOperation::Split),
             (Self::PosixPath, "splitext") => Intrinsic::PosixPath(PosixPathOperation::Splitext),
@@ -2438,7 +2556,7 @@ impl TypeAlias {
 pub(crate) struct SourceModule {
     pub(crate) path: PathBuf,
     pub(crate) name: String,
-    pub(crate) source: String,
+    pub(crate) source: Source,
     doctest_documents: std::sync::OnceLock<Vec<doctest::Docstring>>,
     pub(crate) bundled: bool,
     /// The entry imports this source only for its initialization effects.
@@ -2460,6 +2578,8 @@ pub(crate) struct SourceModule {
     pub(crate) entry_globals: Vec<usize>,
     /// First physical binding of each mutable module value.
     pub(crate) rebound_values: HashSet<usize>,
+    /// Implicit path probes keyed by the importing statement.
+    pub(crate) path_probes: HashMap<usize, DefinitionId>,
     /// Mutable exports read at the source from-import, keyed by statement.
     pub(crate) snapshots: HashMap<usize, ImportSnapshot>,
     /// Executable entry statements, or inactive main guards that still require checking.
@@ -2470,11 +2590,41 @@ pub(crate) struct SourceModule {
     pub(crate) archive: Option<NativeArchive>,
 }
 
+pub(crate) fn immutable_loader_binding(name: &str) -> String {
+    format!("native modules cannot change {name}")
+}
+
 impl SourceModule {
-    pub(crate) fn is_program_source(&self) -> bool {
+    /// Only imports the loader proved are fixed local bindings can appear
+    /// before an instance has been fully initialized.
+    pub(crate) fn static_import_target(&self, stmt: &ast::Stmt) -> Option<&str> {
+        self.static_import(stmt).map(|import| import.name.as_str())
+    }
+
+    fn static_import(&self, stmt: &ast::Stmt) -> Option<&LocalStaticImport> {
+        if !matches!(stmt, ast::Stmt::Import(_) | ast::Stmt::ImportFrom(_)) {
+            return None;
+        }
+        self.local_static_imports
+            .iter()
+            .find(|i| i.initialized == stmt.end())
+    }
+
+    pub(crate) fn fixed_loader_binding(&self, name: &str) -> bool {
+        matches!(name, "__builtins__" | "__name__" | "__spec__")
+            || self.is_package && name == "__path__"
+    }
+
+    /// A Python file with a checked body, including files in installed
+    /// packages. Bundled providers and native stubs have separate contracts.
+    pub(crate) fn is_python_source(&self) -> bool {
         !self.bundled
             && self.archive.is_none()
-            && matches!(self.search_roots, SearchRoots::Single(0))
+            && matches!(self.search_roots, SearchRoots::Single(_))
+    }
+
+    pub(crate) fn is_program_source(&self) -> bool {
+        self.is_python_source() && matches!(self.search_roots, SearchRoots::Single(0))
     }
 
     pub(crate) fn checks_source_contracts(&self) -> bool {
@@ -2502,18 +2652,55 @@ impl SearchRoots {
 }
 
 impl SourceModule {
-    /// Consecutive executable statements can borrow their original parsed body.
-    pub(crate) fn executable_statements(&self) -> std::borrow::Cow<'_, [ast::Stmt]> {
-        use std::borrow::Cow;
-
-        let source = &self.parsed.syntax().body;
-        let Some((&first, &last)) = self.executable.first().zip(self.executable.last()) else {
-            return Cow::Borrowed(&[]);
+    /// A source import creates its spec before executing any statements.
+    /// Strings built solely from that package name need no later binding.
+    fn package_strings(&self, value: &ast::Expr) -> bool {
+        let ast::Expr::List(items) = value else {
+            return false;
         };
-        if self.executable.len() == last - first + 1 {
-            Cow::Borrowed(&source[first..=last])
-        } else {
-            Cow::Owned(self.executable.iter().map(|&i| source[i].clone()).collect())
+        !self.bindings.contains_key("__spec__")
+            && items.elts.iter().all(|item| match item {
+                ast::Expr::StringLiteral(_) => true,
+                ast::Expr::FString(s) => s.value.elements().all(|part| {
+                    part.as_interpolation().is_none_or(|field| {
+                        field.conversion == ast::ConversionFlag::None
+                            && field.debug_text.is_none()
+                            && field.format_spec.is_none()
+                            && matches!(&*field.expression, ast::Expr::Attribute(a)
+                            if a.attr.as_str() == "parent"
+                            && matches!(&*a.value, ast::Expr::Name(n) if n.id == "__spec__"))
+                    })
+                }),
+                _ => false,
+            })
+    }
+
+    /// Only a direct, unshadowed module initializer can use this fixed view.
+    pub(crate) fn reads_spec_parent(&self, attr: &ast::ExprAttribute) -> bool {
+        attr.attr.as_str() == "parent"
+            && matches!(&*attr.value, ast::Expr::Name(n) if n.id == "__spec__")
+            && self.parsed.syntax().body.iter().any(|stmt| {
+                stmt.range().contains_range(attr.range())
+                    && value_name(stmt).is_some()
+                    && module_value(stmt).is_some_and(|value| {
+                        value.range().contains_range(attr.range()) && self.package_strings(value)
+                    })
+            })
+    }
+
+    /// Keep declarations interleaved with script locals in the entry frame.
+    /// Even an erased declaration, such as a class alias, binds a name here.
+    fn ordered_script(&self) -> Option<Range<usize>> {
+        let first = *self.executable.first()?;
+        let end = self.parsed.syntax().body.len();
+        (first + self.executable.len() != end).then_some(first..end)
+    }
+
+    /// Code that runs after all declarations have executed.
+    pub(crate) fn script(&self) -> &[ast::Stmt] {
+        match (self.executable.first(), self.ordered_script()) {
+            (Some(&first), None) => &self.parsed.syntax().body[first..],
+            _ => &[],
         }
     }
 
@@ -2545,8 +2732,23 @@ impl SourceModule {
             })
     }
 
+    fn earlier_initializer(&self, module: ModuleId, expr: &ast::Expr) -> Option<&ast::Expr> {
+        let name = expr.as_name_expr()?;
+        let Binding::Value(id) = *self.bindings.get(name.id.as_str())? else {
+            return None;
+        };
+        if id.module != module || self.rebound_values.contains(&id.statement) {
+            return None;
+        }
+        let statement = self.parsed.syntax().body.get(id.statement)?;
+        if statement.end() > expr.start() {
+            return None;
+        }
+        module_value(statement)
+    }
+
     fn local_value(&self, id: ModuleId, statement: &ast::Stmt) -> Option<DefinitionId> {
-        let name = value_name(statement)?;
+        let name = write_target(statement)?.as_name_expr()?.id.as_str();
         let Binding::Value(first) = *self.bindings.get(name)? else {
             return None;
         };
@@ -2691,10 +2893,20 @@ impl SourceModule {
                 return Some(Binding::Intrinsic(Intrinsic::Named(export)));
             }
         }
-        if self.is_bundled("platform") && name == "win32_is_iot" {
-            return Some(Binding::Intrinsic(Intrinsic::Named(
-                "platform.win32_is_iot",
-            )));
+        if self.is_bundled("platform") {
+            let export = match name {
+                "machine" if cfg!(unix) => Some(Intrinsic::PlatformText("imre_platform_machine")),
+                "release" if cfg!(unix) => Some(Intrinsic::PlatformText("imre_platform_release")),
+                "system" if cfg!(unix) => Some(Intrinsic::PlatformText("imre_platform_system")),
+                "version" if cfg!(unix) => Some(Intrinsic::PlatformText("imre_platform_version")),
+                "libc_ver" if cfg!(unix) => Some(Intrinsic::PlatformLibcVer),
+                "mac_ver" if cfg!(unix) => Some(Intrinsic::PlatformMacVer),
+                "win32_is_iot" => Some(Intrinsic::Named("platform.win32_is_iot")),
+                _ => None,
+            };
+            if let Some(export) = export {
+                return Some(Binding::Intrinsic(export));
+            }
         }
         if self.is_bundled("doctest") {
             let export = match name {
@@ -2731,26 +2943,26 @@ impl SourceModule {
         (self.archive.is_none() || matches!(binding, Binding::Definition(_))).then_some(binding)
     }
 
-    pub(crate) fn diagnostic(&self, node: &impl Ranged, message: &str) -> Diagnostic {
-        Diagnostic::at(&self.source, node, message.to_owned()).with_path(&self.path)
+    pub(crate) fn diagnostic(&self, node: &impl Ranged, message: &str) -> Report {
+        Report::at(&self.source, node, message).with_path(&self.path)
     }
 
     pub(crate) fn error(&self, node: &impl Ranged, message: &str) -> String {
-        format!(
-            "{}:{}",
-            self.path.display(),
-            Diagnostic::at(&self.source, node, message)
-        )
+        self.diagnostic(node, message).to_string()
     }
 }
 
 pub(crate) struct SourceGraph {
+    pub(crate) decorated_functions: HashSet<DefinitionId>,
     /// Fixed at graph construction, in the checked resolver's search order.
     pub(crate) filesystem_roots: Box<[PathBuf]>,
+    pub(crate) command_path_count: usize,
     pub(crate) command_startup: Option<(crate::CommandFlags, String)>,
+    pub(crate) python_layout: Option<Arc<imre_ast::layout::InterpreterLayout>>,
     pub(crate) virtual_command: bool,
     pub(crate) plain_native: bool,
     pub(crate) empty_keywords: empty_keywords::EmptyKeywords,
+    pub(crate) keyword_bounds: keyword_bounds::KeywordBounds,
     /// Import proofs belong to source resolution and survive representation changes.
     checked_builtin_imports: Vec<(ModuleId, TextRange)>,
     checked_diagnostics: std::cell::RefCell<Vec<Vec<CheckedDiagnostic>>>,
@@ -2764,7 +2976,7 @@ pub(crate) struct SourceGraph {
     pub(crate) modules: Vec<SourceModule>,
     by_name: HashMap<String, ModuleId>,
     pub(crate) entry: ModuleId,
-    ordered_bindings: Option<ordered_imports::Bindings>,
+    ordered_bindings: ordered_imports::Bindings,
     /// The absolute entry spelling used for Python's `__file__`.
     entry_filename: PathBuf,
     /// Split literal prefixes at imports so allocations and package exports are
@@ -2904,14 +3116,27 @@ impl SourceGraph {
             .map_or(0, |(flags, _)| flags.optimize)
     }
 
-    pub(crate) fn include_key_reprs(&mut self, owners: &HashSet<DefinitionId>) {
-        self.reachable = Some(Arc::new(reachability::Reachable::collect_with_reprs(
-            self, owners,
+    pub(crate) fn include_implicit_methods(&mut self, methods: &HashSet<MethodId>) {
+        self.reachable = Some(Arc::new(reachability::Reachable::collect_with_methods(
+            self, methods,
         )));
     }
 
     pub(crate) fn reachable_only(&self) -> bool {
         self.reachable.is_some()
+    }
+
+    pub(crate) fn check_name_collisions(&self) -> Result<(), Report> {
+        for (id, module) in self.modules.iter().enumerate() {
+            let skipped = self
+                .reachable
+                .as_ref()
+                .map_or(&[][..], |r| r.skipped[id].as_slice());
+            self.session
+                .check_name_collisions(id, module, skipped)
+                .map_err(|(at, message)| module.diagnostic(&at, &message))?;
+        }
+        Ok(())
     }
 
     pub(crate) fn entry_may_call(&self) -> impl Fn(&DefinitionId) -> bool + '_ {
@@ -2931,16 +3156,28 @@ impl SourceGraph {
             .is_none_or(|r| r.definitions.contains(&definition))
     }
 
+    pub(crate) fn initialization_only(&self, class: DefinitionId) -> bool {
+        self.reachable
+            .as_ref()
+            .is_some_and(|r| r.initialization_only.contains(&class))
+    }
+
     pub(crate) fn inherits_class_method(&self, class: DefinitionId, name: &str) -> bool {
         self.reachable
             .as_ref()
             .is_none_or(|r| r.inherited_class_method(class, name))
     }
 
-    pub(crate) fn unused_literal_global(&self, definition: DefinitionId) -> bool {
+    pub(crate) fn unused_global(&self, definition: DefinitionId) -> bool {
         self.reachable
             .as_ref()
-            .is_some_and(|r| r.unused_literals.contains(&definition))
+            .is_some_and(|r| r.unused_globals.contains(&definition))
+    }
+
+    pub(crate) fn receiver_method(&self, name: &str) -> bool {
+        self.reachable
+            .as_ref()
+            .is_some_and(|r| r.receiver_methods.contains(name))
     }
 
     pub(crate) fn includes_method(&self, module: ModuleId, method: &ast::StmtFunctionDef) -> bool {
@@ -2990,6 +3227,13 @@ impl SourceGraph {
     pub(crate) fn checked_excess_argument(&self, module: ModuleId, argument: TextRange) {
         self.checked_diagnostics.borrow_mut()[module]
             .push(CheckedDiagnostic::ExcessArgument(argument));
+    }
+
+    /// The exact-class comparison handles this NotImplemented result
+    /// outside the specialized bool-returning method.
+    pub(crate) fn checked_equality_decline(&self, module: ModuleId, expr: TextRange) {
+        self.checked_diagnostics.borrow_mut()[module]
+            .push(CheckedDiagnostic::EqualityDecline(expr));
     }
 
     /// Native lowering accepts an inert body at this exact return annotation.
@@ -3058,10 +3302,11 @@ impl SourceGraph {
             .push(CheckedDiagnostic::OptionalLockContext(expr));
     }
 
-    /// This operand is evaluated by a tuple display that raises a native TypeError.
-    pub(crate) fn checked_non_iterable_spread(&self, module: ModuleId, value: TextRange) {
+    /// The precise spread or loop operand has a native iteration check
+    /// which raises TypeError if it is not iterable.
+    pub(crate) fn checked_dynamic_iteration(&self, module: ModuleId, value: TextRange) {
         self.checked_diagnostics.borrow_mut()[module]
-            .push(CheckedDiagnostic::NonIterableSpread(value));
+            .push(CheckedDiagnostic::CheckedIteration(value));
     }
 
     pub(crate) fn checked_keywords(
@@ -3084,7 +3329,7 @@ impl SourceGraph {
             .push(CheckedDiagnostic::BuiltinAttribute(name));
     }
 
-    /// Record an integer access with a proved native indexing implementation.
+    /// Record an access with a checked native indexing implementation.
     /// Other diagnostics at this index or inside the receiver remain visible.
     pub(crate) fn checked_index_read(&self, module: ModuleId, read: TextRange) {
         self.checked_diagnostics.borrow_mut()[module]
@@ -3099,6 +3344,11 @@ impl SourceGraph {
     /// The native table is a concrete dict, even for errno.errorcode (a Mapping in typeshed).
     pub(crate) fn checked_dict_deletion(&self, module: ModuleId, target: TextRange) {
         self.checked_diagnostics.borrow_mut()[module].push(CheckedDiagnostic::DictDeletion(target));
+    }
+
+    /// Only the exact name read that produced a statically known package.
+    pub(crate) fn checked_spec_name(&self, module: ModuleId, name: TextRange) {
+        self.checked_diagnostics.borrow_mut()[module].push(CheckedDiagnostic::SpecName(name));
     }
 
     /// This read raises Python's error if the local has no binding.
@@ -3123,6 +3373,11 @@ impl SourceGraph {
             overloads[id].push(CheckedDiagnostic::BuiltinImport(range));
         }
         for (id, diagnostics) in overloads.iter_mut().enumerate() {
+            for snapshot in self.modules[id].snapshots.values() {
+                if let ImportSnapshot::Absent { alias, .. } = snapshot {
+                    diagnostics.push(CheckedDiagnostic::CaughtImport(*alias));
+                }
+            }
             diagnostics.sort_unstable_by_key(|note| note.sort_key());
             diagnostics.dedup();
             let module = &self.modules[id];
@@ -3131,14 +3386,13 @@ impl SourceGraph {
                 .syntax()
                 .body
                 .iter()
-                .filter_map(|stmt| {
+                .flat_map(|stmt| {
                     if let ast::Stmt::ClassDef(c) = stmt {
-                        Some(&c.body)
+                        c.body.as_slice()
                     } else {
-                        None
+                        std::slice::from_ref(stmt)
                     }
                 })
-                .flatten()
                 .filter_map(|stmt| {
                     let ast::Stmt::FunctionDef(method) = stmt else {
                         return None;
@@ -3205,6 +3459,16 @@ impl SourceGraph {
         (skipped, overloads)
     }
 
+    pub(crate) fn is_ordered_script(&self, id: ModuleId, range: &Range<usize>) -> bool {
+        id == self.entry && self.modules[id].ordered_script().as_ref() == Some(range)
+    }
+
+    pub(crate) fn initializer_helpers(&self, entry_declarations: bool) -> usize {
+        self.initializers(entry_declarations)
+            .filter(|(id, range)| !self.is_ordered_script(*id, range))
+            .count()
+    }
+
     /// Entry segments preserve globals, platform import checks, and definition-time effects.
     pub(crate) fn initializers(
         &self,
@@ -3216,10 +3480,18 @@ impl SourceGraph {
                 let module = &self.modules[*id];
                 *id != self.entry
                     || !module.snapshots.is_empty()
+                    || !module.path_probes.is_empty()
                     || entry_declarations
+                    || module.ordered_script().is_some()
                     || !module.entry_globals.is_empty()
                     || !module.overloads.is_empty()
                     || !module.rebound_values.is_empty()
+                    // A prefix split before an import can contain eager reads
+                    // even when none of its declarations need runtime storage.
+                    || matches!(
+                        module.parsed.syntax().body.get(segment.end),
+                        Some(ast::Stmt::Import(_) | ast::Stmt::ImportFrom(_))
+                    )
                     || (!segment.is_empty()
                         && errno_import(&module.parsed.syntax().body[segment.end - 1]).is_some())
             })
@@ -3233,8 +3505,18 @@ impl SourceGraph {
         Self::single_with_mode(source, false)
     }
 
+    #[cfg(test)]
     pub(crate) fn single_with_mode(source: &str, reachable_only: bool) -> Result<Self, String> {
+        Self::single_for_target(source, reachable_only, None)
+    }
+
+    pub(crate) fn single_for_target(
+        source: &str,
+        reachable_only: bool,
+        target: Option<&'static str>,
+    ) -> Result<Self, String> {
         let mut loader = Loader::new(PathBuf::from("/"), &[], None, FileSystem::default())?;
+        loader.target_platform = platform::name(target);
         loader.allow_imports = false;
         loader.reachable_only = reachable_only;
         let filename = PathBuf::from(MEMORY_SOURCE_PATH);
@@ -3274,6 +3556,7 @@ impl SourceGraph {
             false,
             ModuleText::Text(command.source.as_str().into(), crate::SourceKind::Command),
         )?;
+        loader.prepare_command_path(entry)?;
         loader.scan(entry)?;
         let reachable_only = loader.reachable_only;
         let mut graph = loader.finish(
@@ -3283,6 +3566,7 @@ impl SourceGraph {
             options.entry_profile.as_deref(),
         )?;
         graph.command_startup = Some((command.flags.clone(), command.executable.clone()));
+        graph.python_layout = options.python_layout.clone();
         graph.virtual_command = true;
         Ok(graph)
     }
@@ -3327,6 +3611,7 @@ impl SourceGraph {
         loader.scan(id)?;
         let mut graph = loader.finish(id, filename, reachable, options.entry_profile.as_deref())?;
         graph.command_startup = Some((flags.clone(), executable.to_owned()));
+        graph.python_layout = options.python_layout.clone();
         Ok(graph)
     }
 
@@ -3427,7 +3712,12 @@ impl SourceGraph {
             "__main__".to_owned()
         };
         let source = ModuleText::disk(&entry, bytes)?;
-        let mut loader = Loader::new(root, &options.extension_paths, None, fs)?;
+        let mut loader = Loader::new(
+            root,
+            &options.extension_paths,
+            Some((options, site_probes)),
+            fs,
+        )?;
         loader.reachable_only = reachable_only;
         if inferred && importable {
             loader.inputs.missing.push(loader.root.join("__init__.py"));
@@ -3534,16 +3824,108 @@ impl SourceGraph {
 
     /// Resolves namespace paths while leaving local-value attributes to the expression checker.
     pub(crate) fn resolve(&self, module: ModuleId, expression: &ast::Expr) -> Option<Binding> {
+        self.resolve_with(module, expression, |_, _| {})
+    }
+
+    /// Visit each resolved component, even if the final member is missing.
+    fn resolve_with(
+        &self,
+        module: ModuleId,
+        expression: &ast::Expr,
+        mut read: impl FnMut(Option<(ModuleId, &str)>, Binding),
+    ) -> Option<Binding> {
         if let Some(import) = self.local_static_binding(module, expression) {
-            return self.local_import_value(module, expression, import);
+            let binding = self.local_import_value(module, expression, import)?;
+            read(None, binding);
+            return Some(binding);
         }
-        let binding = resolve_binding(&self.modules, module, expression)?;
-        if let Binding::Definition(id) = binding
-            && self.builtin_before_function(module, expression, id)
+        let source = &self.modules[module];
+        let root = namespace_root(expression);
+        let name = root.as_name_expr()?.id.as_str();
+        if name == "__class__"
+            && let Some(class) = self.session.class_cell(module, root)
         {
-            return None;
+            let body = &source.parsed.syntax().body;
+            let statement = body
+                .binary_search_by_key(&class.start(), Ranged::start)
+                .ok()?;
+            let binding = Binding::Definition(DefinitionId { module, statement });
+            read(None, binding);
+            return resolve_members(&self.modules, module, expression, binding, &mut read);
         }
-        Some(binding)
+        let binding = *source.bindings.get(name)?;
+        let binding = match self.name_lookup(module, root, name) {
+            // Preserve explicit bindings on compiler-generated operands.
+            None | Some(NameLookup::Global) => {
+                read(Some((module, name)), binding);
+                binding
+            }
+            Some(NameLookup::Implicit)
+                if name == "__doc__" && source.implicit_value_name(0).is_some() =>
+            {
+                Binding::Value(DefinitionId {
+                    module,
+                    statement: 0,
+                })
+            }
+            _ => return None,
+        };
+        resolve_members(&self.modules, module, expression, binding, &mut read)
+    }
+
+    fn is_package_child(&self, parent: ModuleId, name: &str, child: ModuleId) -> bool {
+        self.modules[child].name.rsplit_once('.')
+            == Some((self.modules[parent].name.as_str(), name))
+    }
+
+    pub(crate) fn name_lookup(
+        &self,
+        module: ModuleId,
+        expr: &ast::Expr,
+        name: &str,
+    ) -> Option<NameLookup> {
+        // Importing pkg.name creates a global in pkg even without a lexical store there.
+        let source = &self.modules[module];
+        let read = self.session.name_lookup(
+            module,
+            expr,
+            &source.type_guards,
+            self.python_optimization() >= 2,
+        )?;
+        if read == NameLookup::Implicit
+            && source.is_package
+            && let Some(&Binding::Module(child)) = source.bindings.get(name)
+            && self.is_package_child(module, name, child)
+        {
+            return Some(NameLookup::Global);
+        }
+        Some(read)
+    }
+
+    pub(crate) fn class_local_name<'a>(
+        &self,
+        module: ModuleId,
+        expr: &'a ast::Expr,
+    ) -> Option<&'a str> {
+        let name = expr.as_name_expr()?.id.as_str();
+        (self.name_lookup(module, expr, name) == Some(NameLookup::ClassLocal)).then_some(name)
+    }
+
+    pub(crate) fn reads_implicit(&self, module: ModuleId, expr: &ast::Expr) -> bool {
+        expr.as_name_expr().is_some_and(|n| {
+            self.name_lookup(module, expr, n.id.as_str()) == Some(NameLookup::Implicit)
+        })
+    }
+
+    pub(crate) fn needs_global_slot(&self, module: ModuleId, expr: &ast::Expr, name: &str) -> bool {
+        self.session.needs_module_slot(module, name)
+            && self.name_lookup(module, expr, name) == Some(NameLookup::Global)
+    }
+
+    pub(crate) fn reads_builtin(&self, module: ModuleId, expr: &ast::Expr, name: &str) -> bool {
+        expr.as_name_expr().is_some_and(|n| n.id == name)
+            && is_builtin_name(name)
+            && self.reads_implicit(module, expr)
     }
 
     pub(crate) fn builtin_function_shadow(
@@ -3554,30 +3936,10 @@ impl SourceGraph {
         let Binding::Definition(id) = binding else {
             return None;
         };
-        if !crate::frontend::reserved_builtin_function(name) {
+        if !BUILTIN_FUNCTIONS.contains(&name) {
             return None;
         }
         self.modules[id.module].parsed.syntax().body[id.statement].as_function_def_stmt()
-    }
-
-    /// A bare read during module initialization can still reach the builtin before a local def.
-    fn builtin_before_function(
-        &self,
-        module: ModuleId,
-        expression: &ast::Expr,
-        id: DefinitionId,
-    ) -> bool {
-        let ast::Expr::Name(name) = expression else {
-            return false;
-        };
-        let statement = &self.modules[id.module].parsed.syntax().body[id.statement];
-        id.module == module
-            && name.start() < statement.end()
-            && statement
-                .as_function_def_stmt()
-                .is_some_and(|function| function.name.id == name.id)
-            && crate::frontend::reserved_builtin_function(name.id.as_str())
-            && self.session.is_unbound_module_read(module, expression)
     }
 
     /// Recognize Protocol and Protocol[T] at the point where the class is defined.
@@ -3606,11 +3968,7 @@ impl SourceGraph {
         if imports.is_empty() {
             return None;
         }
-        let mut root = expression;
-        while let ast::Expr::Attribute(attr) = root {
-            root = &attr.value;
-        }
-        let name = root.as_name_expr()?.id.as_str();
+        let name = namespace_root(expression).as_name_expr()?.id.as_str();
         imports
             .iter()
             .find(|i| i.name == name && i.body.contains_range(expression.range()))
@@ -3622,10 +3980,10 @@ impl SourceGraph {
         expression: &ast::Expr,
         import: &LocalStaticImport,
     ) -> Option<Binding> {
-        if expression.start() < import.initialized {
+        if expression.start() < import.initialized || expression.end() > import.dominated_end {
             return None;
         }
-        if import.module_name == "importlib.metadata" {
+        if let LocalProvider::Sealed("importlib.metadata") = import.provider {
             let attr = expression.as_attribute_expr()?;
             return self
                 .session
@@ -3650,7 +4008,12 @@ impl SourceGraph {
         {
             return None;
         }
-        let owner = IntrinsicModule::named(import.module_name)?;
+        let owner = match import.provider {
+            LocalProvider::Definition(id) | LocalProvider::Published(id) => {
+                return attribute.is_none().then_some(Binding::Definition(id));
+            }
+            LocalProvider::Sealed(name) => IntrinsicModule::named(name)?,
+        };
         match (&import.symbol, attribute) {
             (None, None) => Some(Binding::IntrinsicModule(owner)),
             (None, Some(attr)) => owner.symbol(attr),
@@ -3660,12 +4023,25 @@ impl SourceGraph {
     }
 
     /// The loader has already resolved this import and recorded the scope of its binding.
-    pub(crate) fn local_static_import(&self, module: ModuleId, stmt: &ast::Stmt) -> bool {
-        matches!(stmt, ast::Stmt::Import(_) | ast::Stmt::ImportFrom(_))
-            && self.modules[module]
-                .local_static_imports
-                .iter()
-                .any(|i| i.initialized == stmt.end())
+    pub(crate) fn local_static_import(
+        &self,
+        module: ModuleId,
+        stmt: &ast::Stmt,
+        reads: &mut HashSet<DefinitionId>,
+    ) -> bool {
+        let Some(import) = self.modules[module].static_import(stmt) else {
+            return false;
+        };
+        if let LocalProvider::Published(def) = import.provider {
+            // Import itself observes publication, even if the alias is
+            // never loaded. InitializationOrder assigns this extra index
+            // only when the module body has completed.
+            reads.insert(DefinitionId {
+                module: def.module,
+                statement: self.modules[def.module].parsed.suite().len(),
+            });
+        }
+        true
     }
 
     /// A postponed annotation may reference a type imported under TYPE_CHECKING.
@@ -3673,33 +4049,32 @@ impl SourceGraph {
         if let Some(import) = self.local_static_binding(module, expression) {
             return self.local_import_value(module, expression, import);
         }
-        match expression {
-            ast::Expr::Name(name) => self.modules[module]
-                .type_bindings
-                .get(name.id.as_str())
-                .copied()
-                .or_else(|| self.resolve(module, expression)),
-            ast::Expr::Attribute(attribute) => match self.resolve_type(module, &attribute.value)? {
-                Binding::Module(target) => {
-                    self.modules[module].source_attribute(&self.modules[target], attribute)
-                }
-                Binding::IntrinsicModule(target) => {
-                    stdlib_attribute(&self.modules, module, target, attribute).ok()
-                }
-                _ => None,
-            },
-            _ => None,
-        }
+        let root = namespace_root(expression);
+        let name = root.as_name_expr()?.id.as_str();
+        let binding = self.modules[module]
+            .type_bindings
+            .get(name)
+            .copied()
+            .or_else(|| self.resolve(module, root))?;
+        resolve_members(&self.modules, module, expression, binding, &mut |_, _| {})
     }
+}
+
+#[derive(Clone, Copy)]
+enum LocalProvider {
+    Sealed(&'static str),
+    Definition(DefinitionId),
+    Published(DefinitionId),
 }
 
 struct LocalStaticImport {
     name: String,
-    module_name: &'static str,
+    provider: LocalProvider,
     symbol: Option<String>,
     alias: TextRange,
     body: TextRange,
     initialized: TextSize,
+    dominated_end: TextSize,
 }
 
 /// An unconditional function-local import dominates the remaining statements in that body.
@@ -3710,8 +4085,29 @@ fn function_imports(
     imports: &mut Vec<LocalStaticImport>,
     mut declaration: impl FnMut(&str),
 ) {
-    for stmt in &f.body {
-        // These modules have no observable initialization or mutable exports.
+    // The name shadows for the whole function, but each guarded
+    // import can dominate only the rest of its own suite. Keep the
+    // same provider restrictions for if, elif and else.
+    fn guarded(suite: &[ast::Stmt]) -> Option<(&ast::Stmt, TextSize)> {
+        let first = suite.first()?;
+        let allowed = matches!(first, ast::Stmt::ImportFrom(import)
+                if matches!(import.module.as_deref(), Some("difflib" | "glob" | "warnings")))
+            || matches!(first, ast::Stmt::Import(import)
+                    if matches!(import.names.as_slice(), [alias]
+                        if matches!(alias.name.as_str(),
+                            "annotationlib" | "shutil" | "fnmatch" | "glob" | "re" | "argparse" | "importlib.metadata" | "warnings")));
+        allowed.then(|| (first, suite.last().unwrap().end()))
+    }
+    let candidates = f.body.iter().flat_map(|stmt| {
+        let branches = stmt.as_if_stmt().into_iter().flat_map(|branch| {
+            std::iter::once(branch.body.as_slice())
+                .chain(branch.elif_else_clauses.iter().map(|c| c.body.as_slice()))
+        });
+        std::iter::once((stmt, f.end())).chain(branches.filter_map(guarded))
+    });
+    for (stmt, dominated_end) in candidates {
+        // These sealed modules have no observable import-time work in the
+        // supported subset. Local and global random calls use the same state.
         // Other local imports still take their ordinary lowering path.
         let (alias, module_name, symbol, default_name) = match stmt {
             ast::Stmt::Import(import) if !import.is_lazy => {
@@ -3724,8 +4120,17 @@ fn function_imports(
                 match alias.name.as_str() {
                     "importlib.metadata" => (alias, "importlib.metadata", None, "importlib"),
                     "fnmatch" => (alias, "fnmatch", None, "fnmatch"),
+                    "glob" => (alias, "glob", None, "glob"),
+                    "getpass" if IntrinsicModule::named("getpass").is_some() => {
+                        (alias, "getpass", None, "getpass")
+                    }
+                    "errno" => (alias, "errno", None, "errno"),
+                    "random" => (alias, "random", None, "random"),
+                    "shutil" => (alias, "shutil", None, "shutil"),
+                    "annotationlib" => (alias, "annotationlib", None, "annotationlib"),
                     "argparse" => (alias, "argparse", None, "argparse"),
                     "re" => (alias, "re", None, "re"),
+                    "warnings" => (alias, "warnings", None, "warnings"),
                     _ => continue,
                 }
             }
@@ -3737,8 +4142,12 @@ fn function_imports(
                     continue;
                 };
                 let owner = match import.module.as_deref() {
+                    Some("difflib") if alias.name.as_str() == "get_close_matches" => "difflib",
                     Some("fnmatch") => "fnmatch",
+                    Some("glob") if alias.name.as_str() == "glob" => "glob",
+                    Some("getpass") => "getpass",
                     Some("re") => "re",
+                    Some("warnings") => "warnings",
                     _ => continue,
                 };
                 let name = alias.name.as_str();
@@ -3756,10 +4165,11 @@ fn function_imports(
                 .as_ref()
                 .map_or(default_name, |n| n.as_str())
                 .into(),
-            module_name,
+            provider: LocalProvider::Sealed(module_name),
             symbol,
             alias: alias.range(),
             body: TextRange::new(f.body[0].start(), f.end()),
+            dominated_end,
             initialized: stmt.end(),
         });
     }
@@ -3808,32 +4218,45 @@ fn stdlib_attribute(
     stdlib_symbol(modules, target, attr.attr.as_str())
 }
 
+fn namespace_root(mut expr: &ast::Expr) -> &ast::Expr {
+    while let ast::Expr::Attribute(attr) = expr {
+        expr = &attr.value;
+    }
+    expr
+}
+
 fn resolve_binding(
     modules: &[SourceModule],
     module: ModuleId,
     expression: &ast::Expr,
 ) -> Option<Binding> {
-    match expression {
-        ast::Expr::Name(name) => modules[module].bindings.get(name.id.as_str()).copied(),
-        ast::Expr::Attribute(attribute) => {
-            match resolve_binding(modules, module, &attribute.value)? {
-                Binding::Module(target) => {
-                    modules[module].source_attribute(&modules[target], attribute)
-                }
-                Binding::IntrinsicModule(target) => {
-                    stdlib_attribute(modules, module, target, attribute).ok()
-                }
-                Binding::Definition(_)
-                | Binding::ConditionalValue
-                | Binding::RuntimeClass
-                | Binding::Value(_)
-                | Binding::ImportedValue(_, _)
-                | Binding::TypeAlias(..)
-                | Binding::Intrinsic(_) => None,
-            }
+    let name = namespace_root(expression).as_name_expr()?.id.as_str();
+    let binding = *modules[module].bindings.get(name)?;
+    resolve_members(modules, module, expression, binding, &mut |_, _| {})
+}
+
+fn resolve_members(
+    modules: &[SourceModule],
+    module: ModuleId,
+    expression: &ast::Expr,
+    root: Binding,
+    read: &mut impl FnMut(Option<(ModuleId, &str)>, Binding),
+) -> Option<Binding> {
+    let ast::Expr::Attribute(attr) = expression else {
+        return Some(root);
+    };
+    let (origin, binding) = match resolve_members(modules, module, &attr.value, root, read)? {
+        Binding::Module(target) => (
+            Some((target, attr.attr.as_str())),
+            modules[module].source_attribute(&modules[target], attr)?,
+        ),
+        Binding::IntrinsicModule(target) => {
+            (None, stdlib_attribute(modules, module, target, attr).ok()?)
         }
-        _ => None,
-    }
+        _ => return None,
+    };
+    read(origin, binding);
+    Some(binding)
 }
 
 pub(crate) const LOGGING_CLASSES: &str = "__imre_logging_classes__";
@@ -3995,6 +4418,7 @@ impl ModuleText<'_> {
 }
 
 struct Loader<'a> {
+    target_platform: Option<&'static str>,
     local_declarations: BTreeSet<String>,
     fs: FileSystem<'a>,
     /// ty only searches typeshed for builtins; record sealed imports missing from its inventory.
@@ -4003,13 +4427,18 @@ struct Loader<'a> {
     inputs: crate::SourceInputs,
     root: PathBuf,
     search_roots: Vec<PathBuf>,
+    command_path: command::CommandPath,
     archive_roots: usize,
+    /// Explicit file builds keep their normal prohibition on substituting
+    /// project files for an installed standard library declaration.
+    protect_installed_stdlib: bool,
     site_probes: Option<(HashSet<PathBuf>, &'a mut SiteProbes)>,
     session: Session,
     modules: Vec<SourceModule>,
     by_name: HashMap<String, ModuleId>,
     by_path: HashMap<PathBuf, ModuleId>,
-    loading: HashSet<ModuleId>,
+    /// Import site where each active module is currently suspended.
+    loading: HashMap<ModuleId, TextSize>,
     /// Newly discovered definition re-exports whose grouped from-import is still loading children.
     pending_reexports: Vec<(ModuleId, ast::name::Name)>,
     /// A from-import of a still-initializing module observes the value at that point.
@@ -4066,11 +4495,15 @@ impl<'a> Loader<'a> {
         }
         Ok(Self {
             fs,
+            target_platform: platform::name(options.and_then(|opts| opts.target_os)),
             local_declarations: BTreeSet::new(),
             archive_roots,
+            protect_installed_stdlib: options
+                .is_some_and(|options| options.python_startup().is_none()),
             site_probes: probes.map(|probes| (site_roots, probes)),
             session: Session::new(&root, &search_roots)?,
             search_roots,
+            command_path: Default::default(),
             inputs,
             checked_builtin_imports: Vec::new(),
             has_checked_only_import: false,
@@ -4078,7 +4511,7 @@ impl<'a> Loader<'a> {
             modules: Vec::new(),
             by_name: HashMap::new(),
             by_path: HashMap::new(),
-            loading: HashSet::new(),
+            loading: HashMap::new(),
             pending_reexports: Vec::new(),
             partial_value_imports: HashSet::new(),
             ordered_imports: false,
@@ -4133,27 +4566,22 @@ impl<'a> Loader<'a> {
             std::borrow::Cow::Borrowed(_) => text.into_owned(),
             std::borrow::Cow::Owned(normalized) => normalized,
         };
+        let source = Source::new(&path, source);
         let parsed = self.session.add(&path, &source, kind)?;
         let errors = imre_ast::executable::BindingErrors::check(parsed.suite(), &source);
         if let Some((site, message)) = errors
             .first_symbol()
             .or_else(|| errors.handler.map(|e| (e.range, e.message)))
         {
-            return Err(Diagnostic::at(&source, &site, message.to_owned())
-                .with_path(&path)
-                .to_string());
+            return Err(Report::at(&source, &site, message).to_string());
         }
         if let Some((site, message)) = errors.pattern {
-            return Err(
-                Diagnostic::at(&source, &site, message.checked().into_owned())
-                    .with_path(&path)
-                    .to_string(),
-            );
+            return Err(Report::at(&source, &site, message.checked()).to_string());
         }
         let id = self.modules.len();
         self.by_name.insert(name.clone(), id);
         self.by_path.insert(identity, id);
-        self.loading.insert(id);
+        self.loading.insert(id, TextSize::new(0));
         self.modules.push(SourceModule {
             path,
             name,
@@ -4176,6 +4604,7 @@ impl<'a> Loader<'a> {
             type_guards: Vec::new(),
             entry_globals: Vec::new(),
             rebound_values: HashSet::new(),
+            path_probes: HashMap::new(),
             snapshots: HashMap::new(),
             executable: Vec::new(),
         });
@@ -4189,6 +4618,7 @@ impl<'a> Loader<'a> {
         reachable_only: bool,
         profile: Option<&Path>,
     ) -> Result<SourceGraph, String> {
+        self.local_source_imports()?;
         let mut declarations = std::mem::take(&mut self.local_declarations);
         // Resolve against the completed graph. Type-only imports neither run a
         // module initializer nor introduce runtime bindings or import cycles.
@@ -4213,7 +4643,7 @@ impl<'a> Loader<'a> {
                                 .copied()
                                 .map(Binding::Module)
                                 .or_else(|| {
-                                    IntrinsicModule::named(name).map(Binding::IntrinsicModule)
+                                    self.selected_intrinsic(name).map(Binding::IntrinsicModule)
                                 });
                             if let Some(binding) = found {
                                 let local = alias.asname.as_ref().map_or(name, |id| id.as_str());
@@ -4228,7 +4658,29 @@ impl<'a> Loader<'a> {
                         continue;
                     };
                     let name = self.import_name(id, import)?;
+                    // The vendored typing_extensions declaration re-exports
+                    // typing.Self. A local or installed provider owns its own
+                    // names. A guarded alias never creates a runtime binding.
+                    let extensions = name == "typing_extensions"
+                        && import
+                            .names
+                            .iter()
+                            .any(|alias| alias.name.as_str() == "Self")
+                        && !self.by_name.contains_key(&name)
+                        && self.project_provider(&name)?.is_none()
+                        && self.checked_import_declaration(&name)?.as_deref()
+                            == Some("stdlib/typing_extensions.pyi");
                     for alias in &import.names {
+                        let local = alias.asname.as_ref().unwrap_or(&alias.name);
+                        if extensions
+                            && alias.name.as_str() == "Self"
+                            && !self.modules[id].bindings.contains_key(local.as_str())
+                        {
+                            self.modules[id]
+                                .type_bindings
+                                .insert(local.to_string(), Binding::Intrinsic(Intrinsic::SelfType));
+                            continue;
+                        }
                         let binding = self
                             .by_name
                             .get(&name)
@@ -4243,13 +4695,12 @@ impl<'a> Loader<'a> {
                             .or_else(|| {
                                 stdlib_symbol(
                                     &self.modules,
-                                    IntrinsicModule::named(&name)?,
+                                    self.selected_intrinsic(&name)?,
                                     alias.name.as_str(),
                                 )
                                 .ok()
                             });
                         if let Some(binding) = binding {
-                            let local = alias.asname.as_ref().unwrap_or(&alias.name);
                             self.modules[id]
                                 .type_bindings
                                 .insert(local.to_string(), binding);
@@ -4272,14 +4723,22 @@ impl<'a> Loader<'a> {
         }
         self.inputs.missing.sort_unstable();
         self.inputs.missing.dedup();
+        let command_path_count = self.command_path.paths.len();
         let mut graph = SourceGraph {
-            filesystem_roots: std::iter::once(self.root)
-                .skip(usize::from(self.skip_current_root))
-                .chain(self.search_roots)
+            decorated_functions: HashSet::new(),
+            command_path_count,
+            filesystem_roots: self
+                .command_path
+                .paths
+                .into_iter()
+                .chain((!self.skip_current_root).then_some(self.root))
+                .chain(self.search_roots.into_iter().skip(command_path_count))
                 .collect(),
             command_startup: None,
+            python_layout: None,
             virtual_command: false,
             empty_keywords: empty_keywords::EmptyKeywords::default(),
+            keyword_bounds: keyword_bounds::KeywordBounds::default(),
             checked_builtin_imports: self.checked_builtin_imports,
             checked_diagnostics: std::cell::RefCell::new(vec![Vec::new(); self.modules.len()]),
             mutable_json: Default::default(),
@@ -4293,9 +4752,7 @@ impl<'a> Loader<'a> {
             entry_filename,
             inputs: self.inputs,
             session: self.session,
-            ordered_bindings: self
-                .ordered_imports
-                .then(|| ordered_imports::Bindings::new(&self.modules)),
+            ordered_bindings: ordered_imports::Bindings::new(&self.modules),
             modules: self.modules,
             by_name: self.by_name,
             entry,
@@ -4309,25 +4766,30 @@ impl<'a> Loader<'a> {
         // Reachability and lowering can ask ty for an instance member before
         // the ordinary file check has visited the constructor.
         graph.session.prepare_field_dependencies(&graph);
+        graph.bind_decorated_functions();
         if reachable_only {
             graph.reachable = Some(Arc::new(reachability::Reachable::collect(&graph)));
         }
         graph.empty_keywords = empty_keywords::EmptyKeywords::collect(&graph);
+        graph.keyword_bounds = keyword_bounds::KeywordBounds::collect(&graph);
         graph.mutable_builtin_len = graph.writes_builtin_len();
         Ok(graph)
     }
 
     fn scan(&mut self, id: ModuleId) -> Result<(), String> {
         let is_entry = self.is_entry(id);
+        let selected = self
+            .target_platform
+            .and_then(|platform| platform::select(&self.session, id, &self.modules[id], platform));
+        if let Some(text) = &selected {
+            self.modules[id].parsed = self.session.replace_source(id, text.clone())?;
+        }
         let parsed = self.modules[id].parsed.clone();
         let suite = parsed.suite();
         // An import-only entry still needs to check each initializer independently.
         if self.modules[id].initializer_only || is_entry {
             self.modules[id].unread_imports = self.session.unread_imports(id, suite, is_entry);
         }
-        let global_writes = self
-            .session
-            .nested_global_writes(id, self.session.tokens(&parsed));
         let mut imports = Vec::new();
         let first_party = self.modules[id].is_program_source();
         let mut declaration = |name: &str| {
@@ -4335,7 +4797,8 @@ impl<'a> Loader<'a> {
                 self.local_declarations.insert(name.to_owned());
             }
         };
-        for stmt in suite {
+        let mut declaration_end = 0;
+        for (at, stmt) in suite.iter().enumerate() {
             match stmt {
                 ast::Stmt::FunctionDef(f) => function_imports(f, &mut imports, &mut declaration),
                 ast::Stmt::ClassDef(c) => {
@@ -4343,16 +4806,29 @@ impl<'a> Loader<'a> {
                         function_imports(f, &mut imports, &mut declaration);
                     }
                 }
-                _ => {}
+                ast::Stmt::Import(_) | ast::Stmt::ImportFrom(_) => {}
+                _ => continue,
             }
+            declaration_end = at + 1;
         }
         if !imports.is_empty() {
             for module_name in imports
                 .iter()
-                .map(|import| import.module_name)
+                .filter_map(|import| match import.provider {
+                    LocalProvider::Sealed(name) => Some(name),
+                    LocalProvider::Definition(_) | LocalProvider::Published(_) => None,
+                })
                 .collect::<std::collections::BTreeSet<_>>()
             {
-                self.intrinsic_module(module_name, None)?;
+                if self.intrinsic_module(module_name, None)?.is_none() {
+                    // A project provider won lookup. Leave the import in its
+                    // original position for ordinary lowering or rejection.
+                    // Folding the spelling here could skip its initializer
+                    // and silently call an unrelated standard-library API.
+                    imports.retain(|import| {
+                        !matches!(import.provider, LocalProvider::Sealed(name) if name == module_name)
+                    });
+                }
             }
             // Typeshed omits CPython's private _translate companion. The import
             // was resolved above against the sealed module's real export.
@@ -4360,33 +4836,36 @@ impl<'a> Loader<'a> {
                 imports
                     .iter()
                     .filter(|i| {
-                        i.module_name == "fnmatch" && i.symbol.as_deref() == Some("_translate")
+                        matches!(i.provider, LocalProvider::Sealed("fnmatch"))
+                            && i.symbol.as_deref() == Some("_translate")
                     })
                     .map(|i| (id, i.alias)),
             );
             self.modules[id].local_static_imports = imports;
         }
-        let last_declaration = suite.iter().rposition(|statement| {
-            matches!(
-                statement,
-                ast::Stmt::FunctionDef(_)
-                    | ast::Stmt::ClassDef(_)
-                    | ast::Stmt::Import(_)
-                    | ast::Stmt::ImportFrom(_)
-            )
-        });
         let mut executable = false;
         let mut segment = 0;
         let mut definition_prefix = false;
         let mut field_separators = Vec::new();
         let mut runtime_classes = Vec::new();
         for (index, statement) in suite.iter().enumerate() {
+            if is_entry && self.command_path.prelude.contains(&index) {
+                continue;
+            }
             if self.modules[id].archive.is_some() && !native_declaration(statement) {
                 return Err(self.modules[id].error(statement,
-                    "native stubs allow type-only imports and fully annotated, required positional-only methods with an ellipsis body"));
+                    "native stubs allow type-only imports and fully annotated, required positional parameters with an ellipsis body"));
             }
             if let Some((name, slot)) = self.modules[id].import_config_slot(statement) {
                 self.bind(id, name, Binding::Intrinsic(slot), statement)?;
+                continue;
+            }
+            if let ast::Stmt::If(guard) = statement
+                && let Some(import) = self.version_declaration(id, guard)?
+            {
+                self.import(id, index, import)
+                    .map_err(|error| self.modules[id].error(import, &error))?;
+                self.modules[id].type_guards.push(index);
                 continue;
             }
             match statement {
@@ -4415,9 +4894,34 @@ impl<'a> Loader<'a> {
                         matches!(stmt, ast::Stmt::Import(_) | ast::Stmt::ImportFrom(_))
                     }) =>
                 {
+                    if self.reachable_only
+                        && let Some(import) = self.sealed_declaration(guard)?
+                    {
+                        self.import(id, index, import)
+                            .map_err(|error| self.modules[id].error(import, &error))?;
+                        self.modules[id].type_guards.push(index);
+                        continue;
+                    }
+                    if self.reachable_only && !is_entry && self.absent_import(id, index, guard)? {
+                        continue;
+                    }
                     return Err(
                         self.modules[id].error(guard, "optional imports have no native lowering")
                     );
+                }
+                // A later bare annotation of a fallback name is not a new store.
+                ast::Stmt::AnnAssign(field)
+                    if field.simple
+                        && field.value.is_none()
+                        && let Some(name) = value_name(statement)
+                        && let Some(Binding::ImportedValue(def, _)) =
+                            self.modules[id].bindings.get(name)
+                        && matches!(
+                            self.modules[def.module].snapshots.get(&def.statement),
+                            Some(ImportSnapshot::Absent { .. })
+                        ) =>
+                {
+                    self.modules[id].type_guards.push(index);
                 }
                 _ if self.alias_declaration(id, statement)? => {
                     self.modules[id].type_guards.push(index);
@@ -4430,7 +4934,10 @@ impl<'a> Loader<'a> {
                     self.modules[id].executable.push(index);
                 }
                 ast::Stmt::FunctionDef(function) => {
-                    definition_prefix |= self.partial_source(id);
+                    definition_prefix |= self.partial_source(id)
+                        || (is_entry
+                            && (!function.decorator_list.is_empty()
+                                || !inert_defaults(&function.parameters)));
                     let name = function.name.as_str();
                     let current = Binding::Definition(DefinitionId {
                         module: id,
@@ -4452,7 +4959,7 @@ impl<'a> Loader<'a> {
                         && self.modules[id].is_program_source()
                         && !decorated
                         && !self.modules[id].overloads.contains(&first.statement)
-                        && !global_writes.contains(name)
+                        && !self.session.needs_mutable_slot(id, name)
                         && (self.modules[id].rebound_values.contains(&first.statement)
                             || self.session.module_function_declarations(id, name))
                     {
@@ -4469,7 +4976,8 @@ impl<'a> Loader<'a> {
                     }
                 }
                 ast::Stmt::ClassDef(class) => {
-                    definition_prefix |= self.partial_source(id)
+                    definition_prefix |= is_entry
+                        || self.partial_source(id)
                         || class
                             .body
                             .iter()
@@ -4497,6 +5005,15 @@ impl<'a> Loader<'a> {
                         // Emit accepted prefixes before the dependency starts:
                         // a literal can fail to allocate, and a guard can raise.
                         let module = &self.modules[id];
+                        // An alias of an earlier scalar literal has no dependency on
+                        // the next import. Keep emitting the read in source order.
+                        let closed_export = |value: &ast::Expr| {
+                            literal_export(value)
+                                || (!is_entry && module.package_strings(value))
+                                || module
+                                    .earlier_initializer(id, value)
+                                    .is_some_and(ast::Expr::is_literal_expr)
+                        };
                         let prefix = module
                             .executable
                             .iter()
@@ -4508,8 +5025,21 @@ impl<'a> Loader<'a> {
                                 || conditional_imports(&self.modules, id, stmt).is_some()
                                 || (module.is_package
                                     && value_name(stmt).is_some()
-                                    && module_value(stmt).is_some_and(literal_export))
+                                    && module_value(stmt).is_some_and(closed_export))
                         });
+                        // Compile the pattern in the prefix segment, before the
+                        // dependency runs. Do not borrow a later import for flags.
+                        let ordered_value = |value: &ast::Expr| {
+                            let regex = Some(Binding::Intrinsic(Intrinsic::RegexCompile));
+                            let ascii = Some(Binding::Intrinsic(Intrinsic::RegexAscii));
+                            closed_export(value)
+                                || matches!(value, ast::Expr::Call(call)
+                                    if resolve_binding(&self.modules, id, &call.func) == regex
+                                        && call.arguments.keywords.is_empty()
+                                        && matches!(&call.arguments.args[..],
+                                            [ast::Expr::StringLiteral(_) | ast::Expr::BytesLiteral(_), flags]
+                                            if resolve_binding(&self.modules, id, flags) == ascii))
+                        };
                         let nested_source = module.name.contains('.') && !module.bundled;
                         let ordered = (!module.is_package
                             || nested_source && module.is_program_source())
@@ -4519,13 +5049,13 @@ impl<'a> Loader<'a> {
                                     || value_name(stmt).is_some()
                                         && module_value(stmt).is_some_and(|value| {
                                             nested_source
-                                                || literal_export(value)
+                                                || ordered_value(value)
                                                     && module.rebound_target(id, stmt).is_none()
                                         })
                                     || self.partial_source(id) && matches!(stmt, ast::Stmt::Expr(_))
                             });
                         // Entry preludes use global slots, not the executable
-                        // list. Only split between imports and closed literals.
+                        // list. Keep the same ordering for their call assignments.
                         let entry_prefix = !is_entry
                             || !executable
                                 && module
@@ -4537,7 +5067,7 @@ impl<'a> Loader<'a> {
                                         let stmt = &suite[at];
                                         matches!(stmt, ast::Stmt::Assign(_))
                                             && value_name(stmt).is_some()
-                                            && module_value(stmt).is_some_and(literal_export)
+                                            && module_value(stmt).is_some_and(ordered_value)
                                             && module.rebound_target(id, stmt).is_none()
                                     });
                         if !entry_prefix || !simple && !ordered {
@@ -4568,10 +5098,13 @@ impl<'a> Loader<'a> {
                         segment = index;
                     }
                     let pending = self.pending_reexports.len();
+                    self.loading.insert(id, statement.start());
                     let imported = self.import(id, index, statement);
                     self.pending_reexports.truncate(pending);
                     imported.map_err(|error| self.modules[id].error(statement, &error))?;
-                    if errno_import(statement).is_some() {
+                    if errno_import(statement).is_some()
+                        || self.modules[id].path_probes.contains_key(&index)
+                    {
                         // The target decides which forward symbols exist. A failed from-import
                         // must precede the next imported module, even if its alias is unused.
                         self.initialization.push((id, segment..index + 1));
@@ -4636,15 +5169,41 @@ impl<'a> Loader<'a> {
                             }
                         }
                     }
-                    let entry_global = is_entry
+                    let mut entry_global = is_entry
                         && !executable
-                        && (last_declaration.is_some_and(|last| index < last)
+                        && (index < declaration_end
                             || matches!(
                                 module_value(statement),
                                 Some(ast::Expr::Call(call)) if resolve_binding(&self.modules, id, &call.func) == Some(Binding::Intrinsic(Intrinsic::RegexCompile))
                             ));
-                    let initializer = branch_initializer(statement).filter(|(name, _, _)| {
-                        entry_global && !self.modules[id].bindings.contains_key(*name)
+                    let branch = branch_initializer(statement);
+                    if is_entry
+                        && !entry_global
+                        && index >= declaration_end
+                        && let Some(name) = value_name(statement)
+                            .filter(|_| module_value(statement).is_some())
+                            .or_else(|| branch.map(|(name, _, _)| name))
+                        && !self.modules[id].bindings.contains_key(name)
+                        && (self.modules[id].implicit_value_name(0) == Some(name)
+                            || self.session.needs_module_slot(id, name))
+                        && self
+                            .session
+                            .local_only_store(id, name, declaration_end)
+                            .is_none()
+                    {
+                        entry_global = true;
+                    }
+                    let fixed_branch = !is_entry
+                        && self.reachable_only
+                        && statement.as_if_stmt().is_some_and(|guard| {
+                            reachability::version_condition(&guard.test, |expr| {
+                                resolve_binding(&self.modules, id, expr)
+                            })
+                            .is_some()
+                        });
+                    let initializer = branch.filter(|(name, _, _)| {
+                        (entry_global || fixed_branch)
+                            && !self.modules[id].bindings.contains_key(*name)
                     });
                     if let ast::Stmt::If(guard) = statement
                         && initializer.is_none()
@@ -4702,7 +5261,7 @@ impl<'a> Loader<'a> {
                             }),
                             statement,
                         )?;
-                        if global_writes.contains(name) {
+                        if self.session.needs_mutable_slot(id, name) {
                             self.modules[id].rebound_values.insert(index);
                         }
                     }
@@ -4715,11 +5274,13 @@ impl<'a> Loader<'a> {
                 }
             }
         }
-        if is_entry && let Some(last) = last_declaration {
+        if is_entry && declaration_end != 0 {
             let module = &mut self.modules[id];
             // Optional imports and type aliases keep their import-scan rules. Execute
             // their prefix in the same initializer as the intervening declarations.
-            let prefix = module.executable.partition_point(|&index| index < last);
+            let prefix = module
+                .executable
+                .partition_point(|&index| index < declaration_end);
             if prefix != 0 {
                 module
                     .entry_globals
@@ -4736,7 +5297,7 @@ impl<'a> Loader<'a> {
                     module: id,
                     statement: 0,
                 }));
-                if global_writes.contains(name) {
+                if self.session.needs_mutable_slot(id, name) {
                     module.rebound_values.insert(0);
                 }
             }
@@ -4760,7 +5321,7 @@ impl<'a> Loader<'a> {
                 });
         if !field_separators.is_empty() {
             let module = &mut self.modules[id];
-            let mut source = module.source.clone();
+            let mut source = selected.unwrap_or_else(|| module.source.to_owned());
             for range in field_separators {
                 let spaces = " ".repeat(range.len());
                 source.replace_range(range, &spaces);
@@ -4768,29 +5329,21 @@ impl<'a> Loader<'a> {
             module.parsed = self.session.replace_source(id, source)?;
         }
         self.loading.remove(&id);
+        if is_entry
+            && let Some(Range { start, .. }) = self.modules[id].ordered_script()
+            && segment < start
+        {
+            self.initialization.push((id, segment..start));
+            segment = start;
+        }
         self.initialization.push((id, segment..suite.len()));
         Ok(())
     }
 
     /// Record writes to established values, including those inside module-level control flow.
     fn scan_value_writes(&mut self, id: ModuleId, statement: &ast::Stmt) -> Result<(), String> {
-        use ast::statement_visitor::{StatementVisitor, walk_stmt};
-
-        #[derive(Default)]
-        struct Writes<'a>(Vec<&'a ast::Stmt>);
-        impl<'a> StatementVisitor<'a> for Writes<'a> {
-            fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
-                if value_name(stmt).is_some() {
-                    self.0.push(stmt);
-                } else if !matches!(stmt, ast::Stmt::FunctionDef(_) | ast::Stmt::ClassDef(_)) {
-                    walk_stmt(self, stmt);
-                }
-            }
-        }
-        let mut writes = Writes::default();
-        writes.visit_stmt(statement);
         let module = &mut self.modules[id];
-        for stmt in writes.0 {
+        for stmt in value_writes(std::slice::from_ref(statement)) {
             if let Some(first) = module.local_value(id, stmt) {
                 if self.partial_value_imports.contains(&first) {
                     return Err(module.error(stmt,
@@ -4873,6 +5426,19 @@ impl<'a> Loader<'a> {
         Ok(binding)
     }
 
+    fn may_have_getattr(&self, id: ModuleId) -> bool {
+        let source = &self.modules[id];
+        let at = self
+            .loading
+            .get(&id)
+            .copied()
+            .unwrap_or_else(|| source.parsed.syntax().end());
+        source.bindings.contains_key("__getattr__")
+            || !self
+                .session
+                .import_precedes_stores(id, "__getattr__", at, &source.type_guards)
+    }
+
     fn package_child(
         &mut self,
         parent: ModuleId,
@@ -4880,10 +5446,22 @@ impl<'a> Loader<'a> {
         source_exports: bool,
     ) -> Result<Binding, String> {
         let name = format!("{}.{member}", self.modules[parent].name);
+        if self.may_have_getattr(parent) {
+            return Err(format!(
+                "cannot resolve {name:?} without calling the package's __getattr__"
+            ));
+        }
+        if self.session.initial_module_member(parent, member)
+            == Some(crate::analysis::ModuleMember::Method)
+        {
+            return Err(format!(
+                "{member:?} is a builtin module attribute of {:?}, so this from-import cannot select {name:?}",
+                self.modules[parent].name
+            ));
+        }
         if let Some(&child) = self.by_name.get(&name)
-            && self.loading.contains(&child)
+            && self.loading.contains_key(&child)
             && self.partial_source(child)
-            && !self.modules[parent].bindings.contains_key("__getattr__")
         {
             // A fromlist can find the loading child before its parent publishes it.
             self.ordered_imports = true;
@@ -4898,6 +5476,249 @@ impl<'a> Loader<'a> {
             },
         )
         .map(Binding::Module)
+    }
+
+    /// Freeze a missing top-level dependency only if none of the configured
+    /// roots can provide it. Keep negative probes as cache dependencies, even
+    /// for file types the native loader cannot compile. A present extension
+    /// might fail for a completely different reason.
+    fn missing_top_level(&mut self, name: &str) -> bool {
+        if !cfg!(all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_env = "gnu"
+        )) || !self.allow_imports
+            || !name.is_ascii()
+            || name.contains('.')
+            || name.starts_with("__")
+            || self.by_name.contains_key(name)
+            || self.selected_intrinsic(name).is_some()
+            || INTRINSIC_MODULES.contains(&name)
+            || imre_ast::providers::BUILTIN_MODULES.contains(&name)
+            || imre_ast::providers::is_frozen(name, || true)
+            || imre_ast::providers::is_native_package(name)
+            || imre_ast::providers::is_native_fallback(name)
+            || vendored_stdlib_declaration(name).is_some()
+            || bundled_runtime_source(name).is_some()
+            || ruff_python_stdlib::sys::is_known_standard_library(
+                crate::version::LANGUAGE.minor,
+                name,
+            )
+        {
+            return false;
+        }
+        for index in self.search_order(self.search_roots.len()) {
+            let root = Self::root_at(&self.root, &self.search_roots, index);
+            let base = root.join(name);
+            let paths = std::iter::once(base.clone()).chain(
+                [
+                    "py",
+                    "pyc",
+                    "pyi",
+                    "so",
+                    "abi3.so",
+                    "cpython-314-x86_64-linux-gnu.so",
+                ]
+                .into_iter()
+                .chain(imre_ast::NATIVE_ARCHIVE_EXTENSIONS)
+                .map(|ext| base.with_extension(ext)),
+            );
+            for path in paths {
+                if self.fs.exists(&path) || !matches!(path.try_exists(), Ok(false)) {
+                    return false;
+                }
+                self.inputs.missing.push(path);
+            }
+        }
+        true
+    }
+
+    /// Preserve only a literal fallback and, optionally, the caught error
+    /// after its traceback has been cleared. Never run this path for a
+    /// dependency whose own initialization could raise ModuleNotFoundError.
+    fn absent_import(
+        &mut self,
+        id: ModuleId,
+        index: usize,
+        guard: &ast::StmtTry,
+    ) -> Result<bool, String> {
+        let Some(ast::Stmt::Import(import)) = guard.body.first() else {
+            return Ok(false);
+        };
+        let [alias] = import.names.as_slice() else {
+            return Ok(false);
+        };
+        let [ast::ExceptHandler::ExceptHandler(handler)] = guard.handlers.as_slice() else {
+            return Ok(false);
+        };
+        let Some(kind) = handler.type_.as_deref() else {
+            return Ok(false);
+        };
+        let module = alias.name.as_str();
+        let caught = handler.name.as_ref().map(|n| n.as_str());
+        let source = &self.modules[id];
+        if guard.body[1..].iter().any(|s| {
+            !matches!(s, ast::Stmt::Assign(a) if value_name(s).is_some() && a.value.is_none_literal_expr())
+        })
+            || guard.is_star
+            || !guard.finalbody.is_empty()
+            || import.is_lazy
+            || alias.asname.is_some()
+            || !matches!(kind, ast::Expr::Name(n) if n.id == "ModuleNotFoundError")
+            || self.session.name_lookup(id, kind, &source.type_guards, false)
+                != Some(NameLookup::Implicit)
+            || caught.is_some_and(|n| {
+                source.bindings.contains_key(n)
+                    || n == module
+                    || n.starts_with("__")
+                    || is_builtin_name(n)
+            })
+        {
+            return Ok(false);
+        }
+        let mut values = Vec::new();
+        let mut names = HashSet::new();
+        let mut saved = false;
+        for statement in &handler.body {
+            let ast::Stmt::Assign(assignment) = statement else {
+                return Ok(false);
+            };
+            let Some(name) = value_name(statement) else {
+                return Ok(false);
+            };
+            if !names.insert(name)
+                || is_builtin_name(name)
+                || name.starts_with("__")
+                || caught == Some(name)
+                || source.bindings.contains_key(name)
+            {
+                return Ok(false);
+            }
+            let value = match &*assignment.value {
+                ast::Expr::NoneLiteral(_) => AbsentValue::None,
+                ast::Expr::NumberLiteral(lit) if matches!(&lit.value, ast::Number::Int(n) if n.as_i64() == Some(0)) => {
+                    AbsentValue::Zero
+                }
+                ast::Expr::Call(call)
+                    if !saved
+                        && call.arguments.keywords.is_empty()
+                        && matches!(call.arguments.args.as_ref(), [ast::Expr::NoneLiteral(_)])
+                        && matches!(&*call.func, ast::Expr::Attribute(a)
+                            if a.attr.as_str() == "with_traceback"
+                            && matches!(&*a.value, ast::Expr::Name(n) if Some(n.id.as_str()) == caught)) =>
+                {
+                    saved = true;
+                    AbsentValue::Error(module.to_owned())
+                }
+                _ => return Ok(false),
+            };
+            if name == module && !matches!(value, AbsentValue::None) {
+                return Ok(false);
+            }
+            values.push((name, value));
+        }
+        if !names.contains(module) || !self.missing_top_level(module) {
+            return Ok(false);
+        }
+        let def = DefinitionId {
+            module: id,
+            statement: index,
+        };
+        for (member, (name, _)) in values.iter().enumerate() {
+            self.bind(id, name, Binding::ImportedValue(def, member), guard)?;
+        }
+        let snapshot = ImportSnapshot::Absent {
+            alias: alias.name.range(),
+            values: values.into_iter().map(|(_, v)| v).collect(),
+        };
+        self.modules[id].snapshots.insert(index, snapshot);
+        Ok(true)
+    }
+
+    /// A single import from a sealed 3.14 module cannot take the fallback
+    /// when its exact export exists. Preserve the normal resolver and shadow
+    /// checks. Declaration-only bindings still reject runtime reads.
+    fn sealed_declaration<'s>(
+        &mut self,
+        guard: &'s ast::StmtTry,
+    ) -> Result<Option<&'s ast::Stmt>, String> {
+        let [stmt @ ast::Stmt::ImportFrom(import)] = guard.body.as_slice() else {
+            return Ok(None);
+        };
+        let [ast::ExceptHandler::ExceptHandler(handler)] = guard.handlers.as_slice() else {
+            return Ok(None);
+        };
+        let (Some(name), [alias]) = (import.module.as_deref(), import.names.as_slice()) else {
+            return Ok(None);
+        };
+        if guard.is_star
+            || !guard.orelse.is_empty()
+            || !guard.finalbody.is_empty()
+            || handler.name.is_some()
+            || !matches!(handler.type_.as_deref(), Some(ast::Expr::Name(n)) if n.id == "ImportError")
+            || import.is_lazy
+            || import.level != 0
+            || !matches!(
+                (name, alias.name.as_str()),
+                ("typing", "AnyStr" | "Never" | "override") | ("warnings", "deprecated")
+            )
+        {
+            return Ok(None);
+        }
+        let Some(owner) = self.intrinsic_module(name, Some(&import.names))? else {
+            return Ok(None);
+        };
+        Ok(matches!(
+            owner.symbol(alias.name.as_str()),
+            Some(Binding::Intrinsic(
+                Intrinsic::Declaration(_) | Intrinsic::Override
+            ))
+        )
+        .then_some(stmt))
+    }
+
+    /// Select one source-ordered declaration import under a proven
+    /// true version test. The import must resolve to the real sealed
+    /// module. A user module, dynamic test or other effect keeps its
+    /// ordinary initialization path.
+    fn version_declaration<'s>(
+        &mut self,
+        id: ModuleId,
+        guard: &'s ast::StmtIf,
+    ) -> Result<Option<&'s ast::Stmt>, String> {
+        let Some((version, true)) = type_aliases::version_test(&guard.test) else {
+            return Ok(None);
+        };
+        let [stmt @ ast::Stmt::ImportFrom(import)] = guard.body.as_slice() else {
+            return Ok(None);
+        };
+        let (Some(name), [alias]) = (import.module.as_deref(), import.names.as_slice()) else {
+            return Ok(None);
+        };
+        if import.is_lazy
+            || import.level != 0
+            || !matches!(name, "warnings" | "typing")
+            || resolve_binding(&self.modules, id, version)
+                != Some(Binding::Intrinsic(Intrinsic::SysVersionInfo))
+        {
+            return Ok(None);
+        }
+        let Some(owner) = self.intrinsic_module(name, Some(&import.names))? else {
+            return Ok(None);
+        };
+        Ok(matches!(
+            owner.symbol(alias.name.as_str()),
+            Some(Binding::Intrinsic(
+                Intrinsic::Declaration(
+                    "warnings.deprecated"
+                        | "typing.AnyStr"
+                        | "typing.Never"
+                        | "typing.NoReturn"
+                        | "typing.TypedDict"
+                ) | Intrinsic::Override
+            ))
+        )
+        .then_some(stmt))
     }
 
     fn import(&mut self, id: ModuleId, index: usize, statement: &ast::Stmt) -> Result<(), String> {
@@ -4952,9 +5773,22 @@ impl<'a> Loader<'a> {
                 if import.is_lazy {
                     return Err("lazy imports are unsupported".into());
                 }
+                if import.level > 0 {
+                    let module = &self.modules[id];
+                    if module.bindings.contains_key("__package__")
+                        || !self.session.import_precedes_stores(
+                            id,
+                            "__package__",
+                            import.start(),
+                            &module.type_guards,
+                        )
+                    {
+                        return Err("relative import may use a rebound __package__".into());
+                    }
+                }
                 let name = self.import_name(id, import)?;
                 if import.names.iter().any(|alias| alias.name.as_str() == "*") {
-                    return Err("wildcard imports require runtime binding".into());
+                    return self.import_star(id, &name, import);
                 }
                 if import.level == 0
                     && name == "imre._calendar"
@@ -5065,6 +5899,12 @@ impl<'a> Loader<'a> {
                         }
                         .filter(|binding| {
                             self.reachable_only
+                                // These declarations have checked annotation or
+                                // decorator semantics. Runtime use is separate.
+                                || matches!(
+                                    binding,
+                                    Binding::Intrinsic(Intrinsic::Declaration("typing.NoReturn" | "typing.Never" | "typing.TypedDict" | "typing.AnyStr" | "warnings.deprecated"))
+                                )
                                 || !matches!(
                                     binding,
                                     Binding::Intrinsic(Intrinsic::Declaration(_))
@@ -5119,6 +5959,7 @@ impl<'a> Loader<'a> {
                             (module, alias.name.as_str()),
                             (IntrinsicModule::Collections, "_count_elements")
                                 | (IntrinsicModule::Struct, "_clearcache")
+                                | (IntrinsicModule::Typing, "_type_check")
                         ) {
                             self.checked_builtin_imports.push((id, alias.range()));
                         }
@@ -5138,7 +5979,7 @@ impl<'a> Loader<'a> {
                 // Only a from-import may read an explicitly ready binding from a loading module.
                 let target = match self.by_name.get(&name).copied() {
                     Some(target)
-                        if self.loading.contains(&target)
+                        if self.loading.contains_key(&target)
                             && (self.modules[target].is_package || self.partial_source(target)) =>
                     {
                         target
@@ -5146,11 +5987,18 @@ impl<'a> Loader<'a> {
                     _ if unread => self.load_source(&name, ImportUse::Initialization)?,
                     _ => self.load_source(&name, ImportUse::Named)?,
                 };
+                if !self.modules[target].is_package
+                    && self.may_have_getattr(target)
+                    && let Some(hook) = self.path_probe(target, import)?
+                {
+                    self.modules[id].path_probes.insert(index, hook);
+                    self.ordered_imports = true;
+                }
                 for (member, alias) in import.names.iter().enumerate() {
                     let binding = if let Some(binding) =
                         self.modules[target].export(alias.name.as_str())
                     {
-                        if self.loading.contains(&target) {
+                        if self.loading.contains_key(&target) {
                             let package = self.modules[target].is_package;
                             let available = match binding {
                                 Binding::Definition(def) => {
@@ -5160,7 +6008,7 @@ impl<'a> Loader<'a> {
                                     // an earlier from-import of the loading package.
                                     let published = || {
                                         package
-                                            && !self.loading.contains(&def.module)
+                                            && !self.loading.contains_key(&def.module)
                                             && !self.pending_reexports.iter().any(|(id, name)| {
                                                 *id == target && *name == alias.name.id
                                             })
@@ -5199,7 +6047,7 @@ impl<'a> Loader<'a> {
                             }
                         }
                         if let Binding::Module(child) = binding {
-                            if self.loading.contains(&child) {
+                            if self.loading.contains_key(&child) {
                                 return Err(format!(
                                     "cyclic import through {:?}",
                                     self.modules[child].name
@@ -5212,7 +6060,7 @@ impl<'a> Loader<'a> {
                         binding
                     } else if self.modules[target].is_package {
                         self.package_child(target, alias.name.as_str(), false)?
-                    } else if !self.loading.contains(&target)
+                    } else if !self.loading.contains_key(&target)
                         && self.modules[target].archive.is_none()
                         // A stored binding rejected by export() is deliberately private.
                         && !self.modules[target].bindings.contains_key(alias.name.as_str())
@@ -5226,7 +6074,7 @@ impl<'a> Loader<'a> {
                         ));
                     };
                     if let Binding::Value(def) = binding
-                        && self.loading.contains(&def.module)
+                        && self.loading.contains_key(&def.module)
                     {
                         self.partial_value_imports.insert(def);
                     }
@@ -5279,6 +6127,19 @@ impl<'a> Loader<'a> {
         Ok(())
     }
 
+    /// Supplying package roots makes third-party imports ordinary source
+    /// imports. A missing wheel must remain missing, even for a name with
+    /// a built-in adapter in standalone programs.
+    fn selected_intrinsic(&self, name: &str) -> Option<IntrinsicModule> {
+        IntrinsicModule::named(name).filter(|module| {
+            self.search_roots.is_empty()
+                || !matches!(
+                    module,
+                    IntrinsicModule::Tomli | IntrinsicModule::TomliW | IntrinsicModule::Unidiff
+                )
+        })
+    }
+
     /// Intrinsic imports use fixed identities, but never silently accept a
     /// first-party file that attempts to shadow the standard-library namespace.
     fn intrinsic_module(
@@ -5292,7 +6153,7 @@ impl<'a> Loader<'a> {
         if matches!(name, "concurrent" | "concurrent.futures") {
             return Err(format!("{name} requires runtime import initialization"));
         }
-        let module = IntrinsicModule::named(name).filter(|module| {
+        let module = self.selected_intrinsic(name).filter(|module| {
             self.reachable_only || !matches!(module, IntrinsicModule::Declaration(_))
         });
         if let Some(module) = module {
@@ -5446,7 +6307,7 @@ impl<'a> Loader<'a> {
 
     /// Resolve earlier search roots before selecting a bundled fallback.
     fn project_provider(&mut self, name: &str) -> Result<Option<ModuleFile>, String> {
-        for index in usize::from(self.skip_current_root)..=self.archive_roots {
+        for index in self.search_order(self.archive_roots) {
             let root = Self::root_at(&self.root, &self.search_roots, index);
             {
                 let base = root.join(name);
@@ -5603,7 +6464,7 @@ impl<'a> Loader<'a> {
             return Err("the private textwrap implementation is not an importable module".into());
         }
         if let Some(&id) = self.by_name.get(name) {
-            if self.loading.contains(&id) {
+            if self.loading.contains_key(&id) {
                 return Err(format!(
                     "cyclic import through {name:?} (the entry module cannot import itself)"
                 ));
@@ -5750,7 +6611,7 @@ impl<'a> Loader<'a> {
             return Ok(None);
         };
         let id = match self.by_name.get(parent).copied() {
-            Some(id) if self.loading.contains(&id) && self.modules[id].is_package => id,
+            Some(id) if self.loading.contains_key(&id) && self.modules[id].is_package => id,
             _ if unread => self.load_source(parent, ImportUse::Initialization)?,
             _ => self.load_module(parent)?,
         };
@@ -5775,7 +6636,8 @@ impl<'a> Loader<'a> {
 
     /// A declaration supplied by ty can describe a third-party module whose executable
     /// is on a checked search root. Other sealed names keep their normal precedence.
-    fn checked_import_declaration(&mut self, first: &str) -> Result<Option<String>, String> {
+    fn checked_import_declaration(&mut self, name: &str) -> Result<Option<String>, String> {
+        let first = name.split('.').next().unwrap_or("");
         let declaration = if INTRINSIC_MODULES.contains(&first) {
             None
         } else {
@@ -5791,8 +6653,19 @@ impl<'a> Loader<'a> {
         {
             return Ok(None);
         }
-        if IntrinsicModule::named(first).is_none() {
+        if self.selected_intrinsic(first).is_none() {
             if self.has_installed_source(first) {
+                if self.protect_installed_stdlib
+                    && ruff_python_stdlib::sys::is_known_standard_library(
+                        crate::version::LANGUAGE.minor,
+                        first,
+                    )
+                    && self.project_provider(first)?.is_some()
+                {
+                    return Err(format!(
+                        "standard-library shadowing is unsupported: {first:?}"
+                    ));
+                }
                 return Ok(None);
             }
             if !ruff_python_stdlib::sys::is_known_standard_library(
@@ -5803,8 +6676,9 @@ impl<'a> Loader<'a> {
                 return Ok(declaration);
             }
         }
+        let unsupported = if bundled_package(first) { name } else { first };
         Err(format!(
-            "unsupported standard-library import {first:?} (local shadowing is disabled)"
+            "unsupported standard-library import {unsupported:?} (local shadowing is disabled)"
         ))
     }
 
@@ -5984,31 +6858,28 @@ impl<'a> Loader<'a> {
         usage: ImportUse,
     ) -> Result<Option<ModuleId>, String> {
         let unread = usage == ImportUse::Initialization;
-        let first = name.split('.').next().unwrap_or("");
         let declaration = if selected.is_some() {
             None
         } else {
-            self.checked_import_declaration(first)?
+            self.checked_import_declaration(name)?
         };
         let parent = self.package_parent(name, unread)?;
         // Parent initialization can have loaded this child while exposing re-exports.
         if let Some(&id) = self.by_name.get(name) {
-            if self.loading.contains(&id) {
+            if self.loading.contains_key(&id) {
                 return Err(format!("cyclic import through {name:?}"));
             }
             return Ok(Some(id));
         }
         // A regular package owns its subtree. A namespace searches its portions in path order.
         let relative = name.replace('.', "/");
-        let (mut resolved, roots) = match selected {
-            Some(file) => (Some(file), 0..0),
-            None => (None, 0..self.search_roots.len() + 1),
-        };
+        let mut resolved = selected;
+        let roots = resolved
+            .is_none()
+            .then(|| self.search_order(self.search_roots.len()));
         let mut filesystem_roots = Vec::new();
-        for root_index in roots {
-            if (root_index == 0 && self.skip_current_root)
-                || parent.is_some_and(|(id, _)| !self.modules[id].search_roots.contains(root_index))
-            {
+        for root_index in roots.into_iter().flatten() {
+            if parent.is_some_and(|(id, _)| !self.modules[id].search_roots.contains(root_index)) {
                 continue;
             }
             let root = Self::root_at(&self.root, &self.search_roots, root_index);
@@ -6030,7 +6901,7 @@ impl<'a> Loader<'a> {
         if let Some(declaration) = declaration {
             if resolved.is_some() || portions.peek().is_some() {
                 self.has_checked_only_import = true;
-            } else if let Some(file) = if name == first {
+            } else if let Some(file) = if parent.is_none() {
                 Some(declaration)
             } else {
                 vendored_stdlib_declaration(&relative)
@@ -6041,9 +6912,9 @@ impl<'a> Loader<'a> {
             }
         }
         let Some((path, identity, is_package, root_index, archive)) = resolved else {
-            let has_namespace = portions.peek().is_some();
             #[cfg(target_os = "linux")]
             {
+                let has_namespace = portions.peek().is_some();
                 let [tagged, abi3, _, _, shared, _, _] = imre_ast::module_suffixes();
                 // Only a failed AOT lookup needs native filenames. Reuse its eligible
                 // filesystem roots and package-directory observations, in search order.
@@ -6175,6 +7046,14 @@ impl<'a> Loader<'a> {
         parent: Option<(ModuleId, &str)>,
     ) -> Result<(), String> {
         if let Some((parent, child)) = parent {
+            if self.session.initial_module_member(parent, child)
+                == Some(crate::analysis::ModuleMember::Data)
+            {
+                return Err(format!(
+                    "{} by importing {name:?}",
+                    immutable_loader_binding(child)
+                ));
+            }
             let binding = Binding::Module(id);
             if let Some(previous) = self.modules[parent].bindings.get(child)
                 && *previous != binding
@@ -6318,26 +7197,26 @@ fn native_declaration(statement: &ast::Stmt) -> bool {
         ast::Stmt::Import(import) => import
             .names
             .iter()
-            .all(|a| matches!(a.name.as_str(), "typing" | "collections.abc")),
+            .all(|a| matches!(a.name.as_str(), "typing" | "collections.abc" | "array")),
         ast::Stmt::ImportFrom(import) => {
             import.level == 0
                 && import.names.iter().all(|a| {
                     matches!(
                         (import.module.as_ref().map(|m| m.as_str()), a.name.as_str()),
                         (Some("typing" | "collections.abc"), "Callable")
+                            | (Some("array"), "array")
                             | (Some("__future__"), "annotations")
                     )
                 })
         }
         ast::Stmt::Expr(doc) => matches!(&*doc.value, ast::Expr::StringLiteral(_)),
-        ast::Stmt::FunctionDef(f) => signature_declaration(f) && f.parameters.args.is_empty(),
+        ast::Stmt::FunctionDef(f) => signature_declaration(f),
         _ => false,
     }
 }
 
 /// Recognize a signature-only declaration that cannot run a Python body. Both native
-/// stubs and `TYPE_CHECKING` suites use required, annotated positional parameters;
-/// native stubs additionally restrict them to positional-only parameters.
+/// stubs and `TYPE_CHECKING` suites use required, annotated positional parameters.
 fn signature_declaration(function: &ast::StmtFunctionDef) -> bool {
     !function.is_async
         && function.type_params.is_none()
@@ -6356,6 +7235,26 @@ fn signature_declaration(function: &ast::StmtFunctionDef) -> bool {
             if matches!(&*statement.value, ast::Expr::EllipsisLiteral(_)))
 }
 
+/// Simple assignments, augmented assignments and deletions in this module frame.
+pub(crate) fn value_writes(body: &[ast::Stmt]) -> Vec<&ast::Stmt> {
+    use ast::statement_visitor::{StatementVisitor, walk_stmt};
+
+    #[derive(Default)]
+    struct Writes<'a>(Vec<&'a ast::Stmt>);
+    impl<'a> StatementVisitor<'a> for Writes<'a> {
+        fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
+            if stmt.is_delete_stmt() || write_target(stmt).is_some_and(ast::Expr::is_name_expr) {
+                self.0.push(stmt);
+            } else if !matches!(stmt, ast::Stmt::FunctionDef(_) | ast::Stmt::ClassDef(_)) {
+                walk_stmt(self, stmt);
+            }
+        }
+    }
+    let mut writes = Writes::default();
+    writes.visit_body(body);
+    writes.0
+}
+
 /// A single named assignment can initialize or replace a module value.
 pub(crate) fn value_name(statement: &ast::Stmt) -> Option<&str> {
     Some(value_target(statement)?.as_name_expr()?.id.as_str())
@@ -6368,6 +7267,14 @@ pub(crate) fn value_target(statement: &ast::Stmt) -> Option<&ast::Expr> {
         }
         ast::Stmt::AnnAssign(assignment) => Some(&assignment.target),
         _ => None,
+    }
+}
+
+/// An augmented store can update a slot that has already been initialized.
+pub(crate) fn write_target(statement: &ast::Stmt) -> Option<&ast::Expr> {
+    match statement {
+        ast::Stmt::AugAssign(a) => Some(&a.target),
+        stmt => value_target(stmt),
     }
 }
 
@@ -6439,7 +7346,7 @@ mod native_tests {
             ),
             (
                 "from __future__ import print_function\nprint(annotations)\n",
-                "name is not a local value",
+                "cannot find `annotations` in this scope",
             ),
         ] {
             let error = crate::compile(source, &options).unwrap_err();
@@ -6734,12 +7641,14 @@ mod native_tests {
             1
         );
 
-        fs::write(&stub, "def combine(data: str, /) -> int: ...\n").unwrap();
+        fs::write(&stub, "def combine(data: str | bytes, /) -> int: ...\n").unwrap();
+        crate::compile_file(&entry, None, &options).unwrap();
+        fs::write(&stub, "def combine(data: bytes, /) -> float: ...\n").unwrap();
         assert!(
             crate::compile_file(&entry, None, &options)
                 .err()
                 .unwrap()
-                .contains("native declarations currently support")
+                .contains("native declarations support")
         );
 
         fs::write(
@@ -6752,7 +7661,7 @@ mod native_tests {
         assert!(error.contains("unsupported type annotation"), "{error}");
 
         for invalid in [
-            "def combine(data: bytes) -> int: ...",
+            "def combine(*, data: bytes) -> int: ...",
             "def combine(data: bytes = b'', /) -> int: ...",
             "def combine(*data: bytes) -> int: ...",
             "async def combine(data: bytes, /) -> int: ...",
@@ -6916,7 +7825,7 @@ mod native_tests {
                     .find(|module| module.is_bundled(name))
                     .unwrap();
                 assert_eq!(
-                    module.source,
+                    &*module.source,
                     crate::normalize_source(source, crate::SourceKind::File).unwrap(),
                     "checked source for {name}",
                 );

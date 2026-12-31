@@ -140,7 +140,12 @@ fn main() {
     let path = out_dir.join("platform.c");
     std::fs::write(&path, c).unwrap();
     println!("cargo:rerun-if-changed=native/locale_decode.c");
+    println!("cargo:rerun-if-changed=native/extension_args.c");
+    println!("cargo:rerun-if-changed=native/extension_error.c");
+    println!("cargo:rerun-if-changed=include/Python.h");
     native
+        .file("native/extension_args.c")
+        .file("native/extension_error.c")
         .file(path)
         .file("native/locale_decode.c")
         .compile("imre_errno_headers");

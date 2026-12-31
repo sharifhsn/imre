@@ -14,15 +14,18 @@ import subprocess
 import sys
 import tempfile
 import time
-import tomllib
 from collections import Counter
 from dataclasses import replace
 from pathlib import Path
-from statistics import geometric_mean, median
+from statistics import geometric_mean, median, quantiles
+
+import tomllib
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import biopython
 import survey
+import weblate
 import workloads
 from benchmark import executable, pin_cpu, sha256
 
@@ -42,6 +45,7 @@ def _download(url, path):
         [
             "curl",
             "-qfsSL",
+            "--compressed",
             "--proto",
             "=https",
             "--retry",
@@ -201,19 +205,21 @@ def verify_case(case, commands, work):
     if len(case.calls) != 1 or case.traceback not in ("", "exact", "last-line"):
         raise ValueError(f"Invalid acceptance case {case.name}")
     errors = {}
-    for key, command in commands.items():
+    engines = ("cpython", "imre") if case.python_only else commands
+    for key in engines:
         _, errors[key] = execute(
-            case, command, work, traceback=bool(case.traceback) and key != "rust"
+            case, commands[key], work, traceback=bool(case.traceback) and key != "rust"
         )
     if case.traceback == "exact" and errors["imre"] != errors["cpython"]:
         raise ValueError(f"{case.name}: traceback mismatch: {errors!r}")
-    return dict(
-        name=case.name,
-        outputs=case.outputs,
-        exit_status=case.status,
-        stderr=case.stderr,
-        traceback=case.traceback,
-    )
+    return {
+        "name": case.name,
+        "engines": list(errors),
+        "outputs": case.outputs,
+        "exit_status": case.status,
+        "stderr": case.stderr,
+        "traceback": case.traceback,
+    }
 
 
 def measure_latency(args, job, work, source, flags, *, codon=False, timeout=None):
@@ -290,6 +296,29 @@ def engine_order(commands, sample):
     return order if sample % 2 else order[::-1]
 
 
+def matched_deltas(long, control):
+    return (a - b for a, b in zip(long, control, strict=True))
+
+
+def ns_per_call(long, control, extra_calls):
+    """Subtract the matched control before taking the median."""
+    return median(matched_deltas(long, control)) / extra_calls
+
+
+def format_speedup_spread(wall, control):
+    """Compare engines within each sample round. Both do the same call count."""
+    cp, im = (matched_deltas(wall[k], control[k]) for k in ("cpython", "imre"))
+    ratios = [a / b for a, b in zip(cp, im, strict=True) if a > 0 and b > 0]
+    spread = "unresolved"
+    if len(ratios) >= 2:
+        low, _, high = quantiles(ratios, method="inclusive")
+        spread = f"{low:.2f}–{high:.2f}×"
+    total = len(wall["imre"])
+    if len(ratios) < total:
+        spread += f" ({len(ratios)}/{total} usable)"
+    return spread
+
+
 def stage_source(spec, work, cache):
     pin = cache.raw(spec["source"], spec["sha256"])
     relative = Path(spec["source"].split("/", 3)[3])
@@ -310,8 +339,29 @@ def measure(args, spec, work, cache):
     driver = spec.get("driver")
     binary = source.with_name("native")
     flags = ["--quiet", "--opt-level", "3", "--runtime", args.runtime]
-    if driver:
-        flags.append("--reachable-only")
+    kernel = None
+    if spec["name"] == "weblate-hash":
+        kernel, cc = weblate.build_siphashc(
+            args.compiler, spec["extension"], work, cache
+        )
+        extension = dict(
+            spec["extension"],
+            cc=cc,
+            kernel_sha256=sha256(kernel),
+            stub_sha256=sha256(weblate.STUB),
+        )
+    elif spec["name"] == "biopython-pwm":
+        kernel, cc = biopython.build_pwm(args.compiler, work)
+        extension = {
+            "source": spec["source"],
+            "sha256": spec["sha256"],
+            "cc": cc,
+            "imre_rust_object_sha256": sha256(kernel),
+            "adapter_sha256": sha256(biopython.SCORER),
+            "stub_sha256": sha256(biopython.STUB),
+        }
+    if kernel:
+        flags.extend(["--extension-path", work])
     if args.clang:
         flags.extend(["--clang", args.clang])
     start = time.perf_counter_ns()
@@ -329,6 +379,8 @@ def measure(args, spec, work, cache):
         "cpython": [sys.executable, "-Es" if driver else "-I", source],
         "imre": [binary],
     }
+    if spec["name"] == "biopython-pwm":
+        commands["cpython"].insert(2, "-S")  # Exclude third-party site packages.
     if spec["name"] in {"libadwaita-palette", "grpc-tracers"}:
         # Upstream uses non-raw strings with regex escapes.
         commands["cpython"].insert(2, "-Wignore::SyntaxWarning")
@@ -339,6 +391,8 @@ def measure(args, spec, work, cache):
     rustc = None
     for job in workloads.prepare(spec, work, cache):
         metadata = {}
+        if kernel:
+            metadata["extension"] = extension
         if driver:
             metadata.update(driver=driver, driver_sha256=sha256(source))
         if job.input_pins:
@@ -385,6 +439,8 @@ def measure(args, spec, work, cache):
                         "-o",
                         rust,
                     ]
+                    if kernel:
+                        build.extend(["-C", f"link-arg={kernel}"])
                 start = time.perf_counter_ns()
                 subprocess.run(build, stdout=subprocess.PIPE, check=True, timeout=120)
                 rust_compile_ns = time.perf_counter_ns() - start
@@ -394,12 +450,28 @@ def measure(args, spec, work, cache):
                 ).strip()
             metadata["rustc"] = rustc
             metadata["rust_compile_ns"] = rust_compile_ns
-            if spec["name"] == "verkko-coverage" or job.name in (
+            if spec["name"] == "weblate-hash":
+                direct = job.calls[0][0] in ("bulk", "fresh-bytes")
+                metadata.update(
+                    speedup_goal=1 if direct else 2,
+                    timed_function="siphashc.siphash" if direct else "calculate_hash",
+                )
+            elif spec["name"] == "biopython-pwm":
+                metadata.update(
+                    speedup_goal=1,
+                    timed_function="_pwm.calculate",
+                    filter_hits=job.calls[0][0] == "filter",
+                    input_bytes=job.inputs[0].stat().st_size,  # One byte per DNA base.
+                )
+            elif spec["name"] == "verkko-coverage" or job.name in (
                 "galaxy-fastq-64x",
                 "galaxy-fastq-150bp",
             ):
                 metadata.update(speedup_goal=2, rust_time_goal=1.5)
-            elif job.name == "bazel-lock-32x":
+            elif job.name == "bazel-lock-32x" or spec["name"] in (
+                "libvirt-pot",
+                "scipy-boost",
+            ):
                 metadata.update(speedup_goal=2, rust_time_goal=2)
             elif job.name == "duckdb-html-64x":
                 commands["rust_buffered"] = [rust, "--buffered"]
@@ -412,6 +484,8 @@ def measure(args, spec, work, cache):
                 metadata["speedup_goal"] = 3
                 if spec["name"] in ("verkko", "odgi"):
                     metadata["rust_time_goal"] = 1.5
+                elif spec["name"] == "vcflib-bed":
+                    metadata["rust_time_goal"] = 2
         elif job.name in (
             "espnet",
             "vg",
@@ -426,8 +500,17 @@ def measure(args, spec, work, cache):
                 verify_case(case, commands, work) for case in job.checks
             ]
         wall = {key: [] for key in commands}
+        if repeats := job.repetitions:
+            one_pass = job.with_passes(1)
+            job = job.with_passes(repeats.passes)
+            control = {key: [] for key in commands}
+            timed = [(job, wall), (one_pass, control)]
+            metadata["input_bytes"] *= repeats.passes
+        else:
+            timed = [(job, wall)]
         samples = args.samples or spec.get("samples", 6)
         for sample in range(-1, samples):
+            timed.reverse()  # Alternate which member of a matched pair runs first.
             for key in engine_order(commands, sample):
                 if launcher and sample < 0:
                     # Measure the fresh child with wait4 on the discarded warmup.
@@ -438,10 +521,23 @@ def measure(args, spec, work, cache):
                         raise ValueError(f"invalid peak RSS for {job.name} ({key})")
                     metadata.setdefault("peak_rss_kib", {})[key] = kib
                     continue
-                ns = invoke(job, commands[key], work)
-                if sample >= 0:
-                    wall[key].append(ns)
-        if launcher and "rust_time_goal" in metadata:
+                for case, times in timed:
+                    ns = invoke(case, commands[key], work)
+                    if sample >= 0:
+                        times[key].append(ns)
+        if repeats:
+            extra = (repeats.passes - 1) * repeats.calls_per_pass
+            costs = {k: ns_per_call(wall[k], control[k], extra) for k in commands}
+            imre = costs["imre"]
+            metadata["loop"] = {
+                "passes": repeats.passes,
+                "calls_per_pass": repeats.calls_per_pass,
+                "control_wall_ns": control,
+                "ns_per_call": costs,
+                "goal_met": imre > 0
+                and costs["cpython"] / imre >= metadata["speedup_goal"],
+            }
+        if "rust_time_goal" in metadata:
             native = median(wall["imre"])
             metadata["goals_met"] = (
                 median(wall["cpython"]) / native >= metadata["speedup_goal"]
@@ -485,10 +581,15 @@ def report(result):
     print("## Upstream Python workloads")
     scripts = {job["source"] for job in result["jobs"] if "driver" not in job}
     modules = {job["source"] for job in result["jobs"] if "driver" in job}
+    native_modules = {s for s in modules if s.endswith(".c")}
+    extensions = {
+        job["extension"]["source"] for job in result["jobs"] if "extension" in job
+    }
     if result["jobs"]:
         print(
             f"\n- Unchanged standalone scripts — {len(scripts)}\n"
-            f"- Unchanged modules imported by local drivers — {len(modules)}\n"
+            f"- Unchanged imported Python modules — {len(modules - native_modules)}\n"
+            f"- Unchanged imported C extensions — {len(extensions)}\n"
             f"- Timed jobs with verified outputs — {len(result['jobs'])}"
         )
         print(
@@ -509,11 +610,48 @@ def report(result):
                 speed = f"**{speed} (slower than CPython)**"
             elif cp / native < job.get("speedup_goal", 1):
                 speed = f"**{speed} (below {job['speedup_goal']}× goal)**"
-            label = job["name"] + (" (imported module)" if "driver" in job else "")
+            label, source = job["name"], job["source"]
+            if job.get("timed_function") == "siphashc.siphash":
+                label += " (direct extension call)"
+                source = job["extension"]["source"] + "/siphashc.c"
+            elif source in native_modules:
+                label += " (direct extension call)"
+            elif "driver" in job:
+                label += " (imported module)"
             print(
-                f"| {link(job['source'], label)} | {job['calls']} | "
+                f"| {link(source, label)} | {job['calls']} | "
                 f"{cp / 1e6:.2f} | {native / 1e6:.2f} | {speed} | {cost / 1e6:.0f} | {payback} |"
             )
+    loops = [job for job in result["jobs"] if "loop" in job]
+    if loops:
+        print("\n### Extension call loops\n")
+        print(
+            "Median ns per call after subtracting a matched one-pass run. "
+            "Warm jobs reuse the input. Fresh jobs split it on every pass. "
+            "All jobs store the results. "
+            "The range shows the middle half of paired CPython / Imre speedups.\n"
+        )
+        print(
+            "| Job | Function and input | CPython | Imre | Rust | CPython / Imre | Middle half | Imre / Rust | CPython goal |"
+        )
+        print("|---|---|---:|---:|---:|---:|---:|---:|---:|")
+        for job in loops:
+            loop = job["loop"]
+            cp, im, rs = (loop["ns_per_call"][k] for k in ("cpython", "imre", "rust"))
+            speed = f"{cp / im:.2f}×" if min(cp, im) > 0 else "unresolved"
+            ratio = f"{im / rs:.2f}×" if min(im, rs) > 0 else "unresolved"
+            goal = "met" if loop["goal_met"] else "**missed**"
+            inputs = "Fresh" if job["name"].endswith("-fresh") else "Warm"
+            if function := job.get("timed_function"):
+                inputs = f"`{function}` ({inputs.lower()})"
+                if job.get("filter_hits"):
+                    inputs += " + hit list"
+            spread = format_speedup_spread(job["wall_ns"], loop["control_wall_ns"])
+            print(
+                f"| {job['name']} | {inputs} | {cp:.1f} | {im:.1f} | {rs:.1f} | {speed} | "
+                f"{spread} | {ratio} | {job['speedup_goal']}× {goal} |"
+            )
+        print()
     cli = [job for job in result["jobs"] if "latency_ns" in job]
     if cli:
         print("\n### Native CLI latency\n")

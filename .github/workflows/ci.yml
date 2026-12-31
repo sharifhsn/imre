@@ -157,10 +157,14 @@ jobs:
       - run: python3 -m unittest discover -s benchmarks/oss
       - name: Check and benchmark pinned upstream Python scripts
         run: python3 benchmarks/oss/run.py --output "$RUNNER_TEMP/oss.json" >> "$GITHUB_STEP_SUMMARY"
+      - name: Compare pinned wheel consumers with CPython
+        run: python3 benchmarks/packages/run.py --runtime target/release/libimre_runtime.a --output "$RUNNER_TEMP/packages.json"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: upstream-python
-          path: ${{ runner.temp }}/oss.json
+          path: |
+            ${{ runner.temp }}/oss.json
+            ${{ runner.temp }}/packages.json
           if-no-files-found: error
       - name: Check native ABI signatures and exports in both runtime archives
         run: |

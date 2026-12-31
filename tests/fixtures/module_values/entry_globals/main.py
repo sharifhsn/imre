@@ -17,9 +17,10 @@ BASE = Path("a") / ".." / "b"
 
 def report() -> None:
     VALUES.append("from main")
-    print("|".join(VALUES))
+    print(SEPARATOR.join(VALUES))
     print(str(BASE.absolute()) == str(Path(".").resolve()) + "/a/../b")
 
 
+SEPARATOR = "|"
 if __name__ == "__main__":
     report()

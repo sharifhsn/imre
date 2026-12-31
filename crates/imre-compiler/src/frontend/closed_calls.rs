@@ -10,15 +10,18 @@ use ruff_python_ast::visitor::{
     Visitor, walk_except_handler, walk_expr, walk_keyword, walk_pattern, walk_stmt,
 };
 
-/// Match the ABI order: ordinary parameters, keyword-only parameters, then the private pack.
+/// Share the ABI order across top-level and lifted functions. Both rest
+/// parameters are local bindings, including when an outer variable has
+/// the same name as the inner keyword dictionary.
 pub(super) fn parameters(params: &ast::Parameters) -> impl Iterator<Item = &ast::Parameter> {
     params
         .iter_non_variadic_params()
         .map(|p| &p.parameter)
         .chain(params.vararg.as_deref())
+        .chain(params.kwarg.as_deref())
 }
 
-fn project(value: ast::Expr, index: usize) -> ast::Expr {
+pub(super) fn project(value: ast::Expr, index: usize) -> ast::Expr {
     let range = value.range();
     ast::Expr::Subscript(ast::ExprSubscript {
         node_index: ast::AtomicNodeIndex::NONE,

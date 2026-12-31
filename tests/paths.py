@@ -27,14 +27,24 @@ REJECTED = {
     "open_repeated_update": "Path('a').open('r++')",
     "open_binary_encoding": "Path('a').open('rb', encoding='utf-8')",
     "open_dynamic_mode": "mode = 'r'\nPath('a').open(mode)",
-    "open_other_errors": "open('a', errors='surrogateescape')",
-    "open_binary_policy": "open('a', 'rb', errors='backslashreplace')",
     "mkdir_descriptor": "import os\nos.mkdir('new', dir_fd=3)",
-    "glob_dynamic": "import glob, sys\nglob.glob(sys.argv[1])",
-    "glob_no_recursion": "import glob\nglob.glob('**/*.h')",
-    "glob_extra_wildcard": "import glob\nglob.glob('include/*/**/thing', recursive=True)",
-    "glob_root": "import glob\nglob.glob('*.h', root_dir='include')",
+    "glob_invalid": "import glob\nglob.glob(7)",
+    "glob_bad_recursive": "import glob\nglob.glob('**/*.h', recursive='yes')",
+    "glob_bad_positional": "import glob\nglob.glob('*.h', True)",
+    "glob_mixed_root": "import glob\nglob.glob('*.h', root_dir=b'include')",
+    "glob_bad_kwarg": "import glob\nglob.glob('*.h', unexpected=True)",
+    "glob_shadowed": "def f():\n    from glob import glob\n    glob = 1\n    return glob('*')\nf()",
+    "glob_before_local": "def f():\n    print(glob('*.h'))\n    from glob import glob\nf()",
+    "glob_after_guard": "def f(flag: bool):\n    if flag:\n        from glob import glob\n    return glob('*')\nf(False)",
+    "bad_vars": "import os\nresult: str = os.path.expandvars(b'bytes')",
+    "pattern_error_no_message": "import re\nraise re.PatternError()",
     "os_walk_bytes": "import os\nlist(os.walk(b'a'))",
+    "listdir_index": (
+        "import os\nclass FD:\n"
+        "    def __index__(self) -> int: return 3\n"
+        "    def __fspath__(self) -> str: return '.'\n"
+        "os.listdir(FD())"
+    ),
     "os_walk_error_handler": "import os\nlist(os.walk('.', onerror=print))",
     "chdir_fd": "import os\nos.chdir(3)",
     "disk_usage_fd": "import shutil\nshutil.disk_usage(1)",
@@ -77,7 +87,14 @@ REJECTED = {
 # Native paths retain Imre's Unicode-scalar string domain. Unix surrogateescape
 # names cannot be represented; exercise the explicit boundary and retry cleanup.
 INVALID_NAMES = """from pathlib import Path
+import os
 for turn in range(4):
+    assert os.listdir(b'invalid-names')[0] == b'\\xff.json'
+    try:
+        os.listdir('invalid-names')
+        print('unexpected text name')
+    except UnicodeDecodeError:
+        pass
     try:
         for path in Path('invalid-names').iterdir():
             print('unexpected path')

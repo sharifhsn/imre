@@ -8,18 +8,36 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 // The first four words own module, qualname, name and an optional deprecation
-// marker. The remaining words are untraced scalars private to this layout.
+// marker, followed by two private scalars, an optional docstring and
+// the optional dictionary of checked list attributes.
 const LINE: usize = 4;
-const SHARED: usize = 5;
+const FLAGS: usize = 5;
+const SHARED: usize = 1;
+const PROVIDER: usize = 2;
+const DOC: usize = 6;
+const LISTS: usize = 7;
 struct AttributeLayout(RecordDescriptor);
 // SAFETY: the descriptor and its kind array are immutable and static.
 unsafe impl Sync for AttributeLayout {}
-static KINDS: [u32; 6] = [3, 3, 3, 3, 0, 0];
+static KINDS: [u32; 8] = [3, 3, 3, 3, 0, 0, 3, 5];
 static ATTRIBUTES: AttributeLayout = AttributeLayout(RecordDescriptor {
     length: KINDS.len() as Word,
     kinds: KINDS.as_ptr(),
     semantics: std::ptr::null(),
 });
+
+// Only private rows with list storage need a collector entry. Sharing
+// the initial row, or writing a string attribute, does not create one.
+// Separate statics have distinct addresses and identical field layouts.
+static LIST_ATTRIBUTES: AttributeLayout = AttributeLayout(RecordDescriptor {
+    length: KINDS.len(),
+    kinds: KINDS.as_ptr(),
+    semantics: std::ptr::null(),
+});
+
+pub(super) fn owned_list_slot(layout: &RecordDescriptor) -> Option<usize> {
+    std::ptr::eq(layout, &LIST_ATTRIBUTES.0).then_some(LISTS)
+}
 
 type Groups = HashMap<String, HashMap<String, Vec<(usize, OwnedWord)>>>;
 const OVERLOAD_DUMMY_ERROR: &str = "You should not call an overloaded function. A series of @overload-decorated functions outside a stub module should always be followed by an implementation that is not @overload-ed.";
@@ -46,7 +64,9 @@ thread_local! {
 unsafe fn fields(function: *const Word) -> *mut Word {
     // SAFETY: only compiler-proven unbound functions use this API. Their
     // adapter ignores its context and the ordinary callable owns that field.
-    unsafe { function.add(1).cast::<*mut Word>().read() }
+    let attributes = unsafe { function.add(1).cast::<*mut Word>().read() };
+    assert!(!attributes.is_null(), "missing source function metadata");
+    attributes
 }
 
 /// Attaches a shared default record to the fresh function. The first mutation
@@ -54,16 +74,21 @@ unsafe fn fields(function: *const Word) -> *mut Word {
 ///
 /// # Safety
 /// The callable owns a null context. Its module, qualname and short name are
-/// rooted native strings.
+/// rooted native strings. The optional docstring is null or rooted.
+/// The provider flag certifies a checked, synchronous entry with no
+/// explicit arguments and a boxed object result, including default views.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_typing_declare(
+pub unsafe extern "C" fn imre_typing_declare_function(
     function: *mut Word,
     id: u32,
     module: *const Str,
     qualname: *const Str,
     name: *const Str,
     line: u32,
+    doc: *const Str,
+    provider: bool,
 ) {
+    let flags = SHARED | if provider { PROVIDER } else { 0 };
     SITES.with_borrow_mut(|sites| {
         let names = [module, qualname, name];
         let initial = || {
@@ -76,7 +101,11 @@ pub unsafe extern "C" fn imre_typing_declare(
                     attrs.add(i).cast::<*const Str>().write(value);
                 }
                 attrs.add(LINE).write(line as Word);
-                attrs.add(SHARED).write(1);
+                attrs.add(FLAGS).write(flags);
+                if !doc.is_null() {
+                    StrOwner::increment_strong_count(doc);
+                    attrs.add(DOC).cast::<*const Str>().write(doc);
+                }
                 OwnedWord::from_owned(attrs as Word, WordKind::new(6))
             }
         };
@@ -87,7 +116,10 @@ pub unsafe extern "C" fn imre_typing_declare(
                 // SAFETY: the cached row owns these three strings and keeps its
                 // initial fields immutable. Each function holds its own row reference.
                 if unsafe {
-                    *attrs.cast::<[*const Str; 3]>() != names || *attrs.add(LINE) != line as Word
+                    *attrs.cast::<[*const Str; 3]>() != names
+                        || *attrs.add(LINE) != line as Word
+                        || *attrs.add(FLAGS) != flags
+                        || attrs.add(DOC).cast::<*const Str>().read() != doc
                 } {
                     *site = initial();
                 }
@@ -98,6 +130,46 @@ pub unsafe extern "C" fn imre_typing_declare(
             site.clone().initialize_record_field(function.add(1));
         }
     });
+}
+
+/// A function tag alone does not establish arity or a result ABI.
+///
+/// # Safety
+/// The caller roots a boxed value. A function word always owns a
+/// metadata-bearing plain function. A non-null result is borrowed.
+pub(super) unsafe fn provider_payload(value: *const Object) -> *const Word {
+    // SAFETY: inspect the immutable ABI flag only on a plain function.
+    unsafe {
+        let Some((kind, word)) = (*value).0.with(super::exceptions::projected_word) else {
+            return std::ptr::null();
+        };
+        if kind.raw() == 14 && *fields(word as *const Word).add(FLAGS) & PROVIDER != 0 {
+            word as *const Word
+        } else {
+            std::ptr::null()
+        }
+    }
+}
+
+/// # Safety
+/// The caller roots the view throughout projection. Success transfers
+/// a separate strong reference. Never call an unchecked code pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_object_provider(value: *const Object) -> *const Word {
+    // SAFETY: provider_payload borrows only from the rooted object and
+    // its function record remains live until the acquire completes.
+    unsafe {
+        let function = provider_payload(value);
+        if function.is_null() {
+            return super::exceptions::Error::new(
+                super::exceptions::Kind::TypeError,
+                "erased function does not have a checked nullary entry",
+            )
+            .returning(std::ptr::null());
+        }
+        records::imre_record_retain(function);
+        function
+    }
 }
 
 unsafe fn with_key<R>(function: *const Word, f: impl FnOnce(&str, &str, usize) -> R) -> R {
@@ -217,6 +289,21 @@ pub(super) unsafe fn write_repr(
 }
 
 /// # Safety
+/// The rooted source function owns its attribute record. A nonzero
+/// result transfers one string reference in the Optional[str] ABI.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_typing_function_doc(function: *const usize) -> usize {
+    // SAFETY: the row is live and this slot is always null or an owned string.
+    unsafe {
+        let doc = fields(function).add(DOC).cast::<*const Str>().read();
+        if !doc.is_null() {
+            StrOwner::increment_strong_count(doc);
+        }
+        doc as usize
+    }
+}
+
+/// # Safety
 /// The source function owns its attributes; index 0..4 selects a text field.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_typing_function_attr(
@@ -242,6 +329,137 @@ pub unsafe extern "C" fn imre_typing_function_attr(
 }
 
 /// # Safety
+/// The function owns a live attribute record. On the first write its
+/// immutable, shared defaults must be copied into a private row.
+unsafe fn writable_fields(function: *mut usize, lists: bool) -> *mut usize {
+    // SAFETY: the unbound source owns this context slot. The shared
+    // row contains only scalar fields, strings and a null dictionary.
+    unsafe {
+        let context = function.add(1).cast::<*mut usize>();
+        let attrs = fields(function);
+        let current = records::descriptor(attrs);
+        if *attrs.add(FLAGS) & SHARED == 0 && (!lists || owned_list_slot(current).is_some()) {
+            return attrs;
+        }
+        // A previous mutation may already have made this row private.
+        // Preserve its attributes when upgrading to a tracked descriptor.
+        let layout = if lists {
+            &LIST_ATTRIBUTES.0
+        } else {
+            &ATTRIBUTES.0
+        };
+        let copy = records::shallow_copy_as(attrs, layout);
+        if copy.is_null() {
+            return std::ptr::null_mut();
+        }
+        *copy.add(FLAGS) &= !SHARED;
+        *context = copy;
+        records::imre_record_release(attrs);
+        copy
+    }
+}
+
+/// # Safety
+/// The caller roots the source function while borrowing its private
+/// attribute dictionary. A null pointer denotes a never-written row.
+unsafe fn attached(function: *const usize) -> *const Object {
+    // SAFETY: this is the final nullable Object field of the metadata.
+    unsafe { fields(function).add(LISTS).cast::<*const Object>().read() }
+}
+
+/// # Safety
+/// The name is rooted by the lookup or deletion.
+unsafe fn absent_attribute(name: *const Str) {
+    if super::exceptions::imre_error_pending() == 0 {
+        // SAFETY: only the owned error message escapes this scope.
+        let name = unsafe { (&*name).as_str() };
+        super::exceptions::Error::new(
+            super::exceptions::Kind::AttributeError,
+            compact_str::format_compact!("'function' object has no attribute '{name}'"),
+        )
+        .raise();
+    }
+}
+
+/// # Safety
+/// The caller roots a source function and a native attribute name.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_typing_list_has(function: *const usize, name: *const Str) -> bool {
+    // SAFETY: the function owns the table and its keys are exact strings.
+    unsafe {
+        let table = attached(function);
+        !table.is_null() && super::mappings::imre_dict_contains(table, name as usize) != 0
+    }
+}
+
+/// # Safety
+/// Both arguments are rooted. The name has one checked concrete list
+/// layout across all writes. A hit transfers a strong reference.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_typing_list_get(
+    function: *const usize,
+    name: *const Str,
+) -> *const Object {
+    // SAFETY: the attribute dictionary stores non-null list objects
+    // and the output word is independent of its backing storage.
+    unsafe {
+        let table = attached(function);
+        let mut word = 0;
+        if table.is_null()
+            || super::mappings::imre_dict_try_get(table, name as usize, &mut word) == 0
+        {
+            absent_attribute(name);
+            return std::ptr::null();
+        }
+        word as *const Object
+    }
+}
+
+/// # Safety
+/// Inputs are rooted. The function owns its private row and installed
+/// table. Each list element must obey its concrete ownership descriptor.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_typing_list_set(
+    value: *const Object,
+    function: *mut usize,
+    name: *const Str,
+) -> u8 {
+    // SAFETY: the shared defaults never hold a list. A private row
+    // receives the new dictionary's owner and set retains its inputs.
+    unsafe {
+        let attrs = writable_fields(function, true);
+        if attrs.is_null() {
+            return 0;
+        }
+        let slot = attrs.add(LISTS).cast::<*const Object>();
+        let mut table = slot.read();
+        if table.is_null() {
+            table = super::mappings::imre_dict_new(WordKind::STR.raw(), WordKind::OBJECT.raw());
+            slot.write(table);
+        }
+        super::mappings::imre_dict_set(table, name as usize, value as usize);
+    }
+    0
+}
+
+/// # Safety
+/// The caller roots the source function and the string key. Any
+/// independently held alias of the removed list remains an owner.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_typing_list_delete(function: *const usize, name: *const Str) -> u8 {
+    // SAFETY: a hit implies an unshared row. No Python code runs
+    // between the string membership check and the deletion.
+    unsafe {
+        if imre_typing_list_has(function, name) {
+            super::mappings::imre_dict_delete(attached(function), name as usize);
+        } else {
+            absent_attribute(name);
+        }
+    }
+    0
+}
+
+/// # Safety
 /// The caller roots both the string and the plain mutable function; the index
 /// selects one of its four owned string fields.
 #[unsafe(no_mangle)]
@@ -251,20 +469,11 @@ pub unsafe extern "C" fn imre_typing_set_function_attr(
     index: u32,
 ) -> u8 {
     assert!(index < 4);
-    // SAFETY: the callable owns its context. All attribute fields are either
-    // strings or primitive scalars, with no user-defined finalizers.
+    // SAFETY: copy the defaults before replacing a retained string.
     unsafe {
-        let context = function.add(1).cast::<*mut Word>();
-        let mut attrs = *context;
-        if *attrs.add(SHARED) != 0 {
-            let copy = records::imre_record_shallow_copy(attrs);
-            if copy.is_null() {
-                return 0;
-            }
-            records::imre_record_release(attrs);
-            attrs = copy;
-            *attrs.add(SHARED) = 0;
-            *context = attrs;
+        let attrs = writable_fields(function, false);
+        if attrs.is_null() {
+            return 0;
         }
         StrOwner::increment_strong_count(value);
         let previous = attrs
@@ -276,4 +485,82 @@ pub unsafe extern "C" fn imre_typing_set_function_attr(
         }
     }
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ObjectOwner;
+    use crate::objects::{boxed_values, exceptions, imre_seq_new, unions};
+
+    const CALLABLE: &RecordDescriptor = &RecordDescriptor {
+        length: 2,
+        kinds: [0, 6].as_ptr(),
+        semantics: std::ptr::null(),
+    };
+
+    #[test]
+    fn shared_site_detaches_on_write_and_list_alias_outlives_deletion() {
+        let text = StrOwner::new(Str::new("marked"));
+        let name = StrOwner::as_ptr(&text);
+        // SAFETY: CALLABLE has the unbound two-word layout. No entry is
+        // invoked. Both names and the docstring are rooted for each use.
+        unsafe {
+            let a = records::imre_record_new(CALLABLE);
+            let b = records::imre_record_new(CALLABLE);
+            for function in [a, b] {
+                imre_typing_declare_function(function, 5, name, name, name, 3, name, true);
+            }
+            assert_eq!(fields(a), fields(b));
+            let list = ObjectOwner::from_raw(imre_seq_new(3));
+            let weak = ObjectOwner::downgrade(&list);
+            imre_typing_list_set(ObjectOwner::as_ptr(&list), a, name);
+            assert_ne!(fields(a), fields(b));
+            assert!(imre_typing_list_has(a, name));
+            assert!(!imre_typing_list_has(b, name));
+            let alias = ObjectOwner::from_raw(imre_typing_list_get(a, name));
+            assert_eq!(ObjectOwner::as_ptr(&alias), ObjectOwner::as_ptr(&list));
+            drop(list);
+            imre_typing_list_delete(a, name);
+            assert!(!imre_typing_list_has(a, name));
+            assert_eq!(*fields(a).add(FLAGS), PROVIDER);
+            let doc = StrOwner::from_raw(imre_typing_function_doc(a) as *const Str);
+            assert_eq!(StrOwner::as_ptr(&doc), name);
+            records::imre_record_release(a);
+            records::imre_record_release(b);
+            assert!(weak.upgrade().is_some());
+            drop(alias);
+            assert!(weak.upgrade().is_none());
+            assert_eq!(exceptions::imre_error_pending(), 0);
+        }
+    }
+
+    #[test]
+    fn provider_projection_checks_the_abi_and_retains_the_original() {
+        let text = StrOwner::new(Str::new("select"));
+        let name = StrOwner::as_ptr(&text);
+        // SAFETY: both records have the static unbound layout. A reused
+        // ordinal must not grant the newer function the older entry ABI.
+        unsafe {
+            let a = records::imre_record_new(CALLABLE);
+            let b = records::imre_record_new(CALLABLE);
+            imre_typing_declare_function(a, 7, name, name, name, 1, std::ptr::null(), true);
+            imre_typing_declare_function(b, 7, name, name, name, 1, std::ptr::null(), false);
+            let valid = boxed_values::imre_box_value(14, a as usize);
+            let invalid = ObjectOwner::from_raw(boxed_values::imre_box_value(14, b as usize));
+            records::imre_record_release(a);
+            records::imre_record_release(b);
+            assert_eq!(provider_payload(valid), a as *const usize);
+            assert!(imre_object_provider(ObjectOwner::as_ptr(&invalid)).is_null());
+            assert!(exceptions::take_pending().is_some());
+            let retained = imre_object_provider(valid);
+            let tagged = unions::imre_union_from_object(valid as usize);
+            assert_eq!(tagged, retained as usize | 4);
+            unions::imre_union_release(tagged);
+            let read = StrOwner::from_raw(imre_typing_function_attr(retained, 2));
+            assert_eq!(StrOwner::as_ptr(&read), name);
+            records::imre_record_release(retained);
+            assert_eq!(exceptions::imre_error_pending(), 0);
+        }
+    }
 }

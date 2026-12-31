@@ -142,6 +142,8 @@ exception_kinds! {
         SqliteOperationalError = 104 => "OperationalError",
         SqliteIntegrityError = 105 => "IntegrityError",
         SqliteDataError = 106 => "DataError",
+        PatternError = 107 => "PatternError",
+        GetPassWarning = 108 => "GetPassWarning",
         LzmaError = 94 => "LZMAError",
         IllegalMonthError = 96 => "IllegalMonthError",
         IllegalWeekdayError = 97 => "IllegalWeekdayError",
@@ -170,6 +172,7 @@ pub const WARNING_CATEGORIES: &[Kind] = &[
     Kind::UnicodeWarning,
     Kind::BytesWarning,
     Kind::EncodingWarning,
+    Kind::GetPassWarning,
 ];
 
 impl Kind {
@@ -181,6 +184,7 @@ impl Kind {
                 matches!(self, Self::BaseExceptionGroup | Self::ExceptionGroup)
             }
             Self::Warning => WARNING_CATEGORIES.contains(&self),
+            Self::UserWarning => matches!(self, Self::UserWarning | Self::GetPassWarning),
             Self::NameError => matches!(self, Self::NameError | Self::UnboundLocalError),
             Self::SyntaxError => matches!(
                 self,

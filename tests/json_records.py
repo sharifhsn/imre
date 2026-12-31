@@ -10,10 +10,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import assignments
 
 ROOT = Path(__file__).resolve().parents[1]
-assignments.BOOTSTRAP = (
-    f"import sys; sys.path.insert(0, {str(ROOT / 'stdlib')!r});\n"
-    + assignments.BOOTSTRAP
-)
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "json_records"
 IMPORT = "from imre.json import decode\n"
 ITEM = "class Item:\n    value: int\n    def __init__(self, value: int) -> None:\n        self.value = value\n"
@@ -42,7 +38,14 @@ REJECTED = {
     "mutate_json_rows": 'from typing import Any\ndef mutate(rows: list[dict[str, Any]], other: dict[str, Any]) -> None:\n    rows[0] = other\n',
     "sort_json_alias": 'from typing import Any\ndef mutate(rows: list[dict[str, Any]]) -> None:\n    rows.sort(key=lambda row: 1)\ndef pass_alias(rows: list[dict[str, Any]]) -> None:\n    alias = rows\n    mutate(alias)\n',
     "append_json_rows": 'from typing import Any\ndef mutate(rows: list[dict[str, Any]]) -> None:\n    rows.append(rows[0])\n',
-    "write_json_object": 'from typing import Any\ndef write(row: dict[str, Any]) -> None:\n    row["field"] = 1\n',
+    # A formal alone may have live dictionary storage. Supply a real
+    # parsed alias, which cannot safely adopt the native write layout.
+    "write_parsed_json_object": (
+        'import json\nfrom typing import Any\ndef write(row: dict[str, Any]) -> None:\n'
+        '    row["field"] = 1\ndef expose() -> None:\n'
+        '    row: dict[str, Any] = json.loads(\'{"field":2}\')\n'
+        '    write(row)\n    print(row["field"])\nexpose()\n'
+    ),
     "alias_updated_root": (
         'import json\ndef change() -> None:\n    row = json.loads("{}")\n'
         '    alias = row\n    row["x"] = json.loads("[1]")[0]\n'
@@ -143,6 +146,7 @@ if __name__ == "__main__":
         imported_rejections=IMPORTED_REJECTIONS,
         errors={},
         label="typed JSON",
+        reference_package=ROOT / "stdlib" / "imre",
         description=__doc__,
         thinlto_build_timeout=120,
     )

@@ -1,0 +1,301 @@
+{
+  "binaries": {
+    "control-new-O0": "49c514f1ff61bf146a832c6f66cc1ceccaa04a2182304610ef8a8ee60ff356ce",
+    "control-new-O3": "1ca634984895718964f93de6145ae09828ee768107a4b60f060da9b582e9a791",
+    "control-old-O0": "21faf1f020a4ecee45c3b660a319a1459c813f14f020316d2c2df3877ac408ad",
+    "control-old-O3": "6ed26fb5504d818495248e6c88e3f5a0a39ca1958a56be65bcecdda76bdc58a7",
+    "tracked-new-O0": "cdab5d9118617c8c305498467431dcc83048efe433480046d32eca28e410a7b0",
+    "tracked-new-O3": "5e5f5fe3b40b3953f7e8f9d94349c81012923e03c419680f41f3bb3a3143e44e"
+  },
+  "gate": {
+    "arms": [
+      [
+        "control",
+        0,
+        "py"
+      ],
+      [
+        "control",
+        0,
+        "old-O0"
+      ],
+      [
+        "control",
+        0,
+        "old-O3"
+      ],
+      [
+        "control",
+        0,
+        "new-O0"
+      ],
+      [
+        "control",
+        0,
+        "new-O3"
+      ],
+      [
+        "control",
+        25,
+        "py"
+      ],
+      [
+        "control",
+        25,
+        "old-O0"
+      ],
+      [
+        "control",
+        25,
+        "old-O3"
+      ],
+      [
+        "control",
+        25,
+        "new-O0"
+      ],
+      [
+        "control",
+        25,
+        "new-O3"
+      ],
+      [
+        "control",
+        100,
+        "py"
+      ],
+      [
+        "control",
+        100,
+        "old-O0"
+      ],
+      [
+        "control",
+        100,
+        "old-O3"
+      ],
+      [
+        "control",
+        100,
+        "new-O0"
+      ],
+      [
+        "control",
+        100,
+        "new-O3"
+      ],
+      [
+        "tracked",
+        0,
+        "py"
+      ],
+      [
+        "tracked",
+        0,
+        "new-O0"
+      ],
+      [
+        "tracked",
+        0,
+        "new-O3"
+      ],
+      [
+        "tracked",
+        25,
+        "py"
+      ],
+      [
+        "tracked",
+        25,
+        "new-O0"
+      ],
+      [
+        "tracked",
+        25,
+        "new-O3"
+      ],
+      [
+        "tracked",
+        100,
+        "py"
+      ],
+      [
+        "tracked",
+        100,
+        "new-O0"
+      ],
+      [
+        "tracked",
+        100,
+        "new-O3"
+      ]
+    ],
+    "build": "89a5c43115d5301a291fdee30eb7f13f5675cd597f9a7306ebf260190e90c2cc",
+    "reference": "7e3d1de00f583da7eed8f81f73ba37667058b5fe156b86109d45eaf04ab7daf8"
+  },
+  "lifecycle": [
+    {
+      "after_force": 0,
+      "before_force": 0,
+      "density": 0,
+      "effective_periodic_calls": 0,
+      "expected_cyclic": 0,
+      "observed": 105600,
+      "peak_keys": 7281,
+      "periodic_drops": 0,
+      "python_after_gc": 0,
+      "python_before_gc": 0
+    },
+    {
+      "after_force": 0,
+      "before_force": 6831,
+      "density": 25,
+      "effective_periodic_calls": 18,
+      "expected_cyclic": 26400,
+      "observed": 105600,
+      "peak_keys": 12292,
+      "periodic_drops": 19569,
+      "python_after_gc": 0,
+      "python_before_gc": 26400
+    },
+    {
+      "after_force": 0,
+      "before_force": 13134,
+      "density": 100,
+      "effective_periodic_calls": 47,
+      "expected_cyclic": 105600,
+      "observed": 105600,
+      "peak_keys": 19486,
+      "periodic_drops": 92466,
+      "python_after_gc": 0,
+      "python_before_gc": 105600
+    }
+  ],
+  "matched": {
+    "asan.json": "2d610ea23b8466289b9f6c89bf9d0769559d8537d165a48b77db566f57c66fdd",
+    "audit.json": "4d5b3de3dd1356e7b5dcd32d280e801cad2cf99d5d98a9787a520d09ded8d39d",
+    "lifecycle.csv": "b1cc64dad7a1347ca74443f0c717dd3026f7b9394487baa66e38dcbb1f3415ed",
+    "manifest.json": "b4bc9c781c2bc152af733f348e5b065f2f0db539701803db41a88c4613d6690d",
+    "reference.json": "7e3d1de00f583da7eed8f81f73ba37667058b5fe156b86109d45eaf04ab7daf8"
+  },
+  "reference": {
+    "report_bytes": 11354053,
+    "report_sha256": "476fd87e01ce10396a23938db0d9e7e442c7fdb6d3969c8914c99b6f823d2fa0",
+    "stdout": "3200 102400 7 3891459 17007309 0\n",
+    "verified": [
+      [
+        "installed",
+        "control",
+        0,
+        "py"
+      ],
+      [
+        "installed",
+        "control",
+        25,
+        "py"
+      ],
+      [
+        "installed",
+        "control",
+        100,
+        "py"
+      ],
+      [
+        "installed",
+        "tracked",
+        0,
+        "py"
+      ],
+      [
+        "installed",
+        "tracked",
+        25,
+        "py"
+      ],
+      [
+        "installed",
+        "tracked",
+        100,
+        "py"
+      ],
+      [
+        "components",
+        "control",
+        0,
+        "py"
+      ],
+      [
+        "components",
+        "control",
+        25,
+        "py"
+      ],
+      [
+        "components",
+        "control",
+        100,
+        "py"
+      ],
+      [
+        "components",
+        "tracked",
+        0,
+        "py"
+      ],
+      [
+        "components",
+        "tracked",
+        25,
+        "py"
+      ],
+      [
+        "components",
+        "tracked",
+        100,
+        "py"
+      ]
+    ]
+  },
+  "same_interpreter_and_prior_tools": true,
+  "sanitizer": {
+    "ASAN_OPTIONS": "detect_leaks=0:halt_on_error=1",
+    "level": 0,
+    "passed": [
+      [
+        "control",
+        0
+      ],
+      [
+        "control",
+        25
+      ],
+      [
+        "control",
+        100
+      ],
+      [
+        "tracked",
+        0
+      ],
+      [
+        "tracked",
+        25
+      ],
+      [
+        "tracked",
+        100
+      ]
+    ]
+  },
+  "tools": {
+    "new": [
+      "f51d9cc4bb84d5b368d4b60d4a6c7292faf74c2eecdab585361ad8885263ea35",
+      "4b7a74a9132a46530e123601e1be08aca8d152bd8a5634c50f7d828e4cab60f6"
+    ],
+    "old": [
+      "03570b7c7c4768b657c105be670df0b34bdeb1b1aac7b346e843773df6ec3627",
+      "bab04c593de1a9ecda3c01ae3ce48a53a0c7f0d1fa8c36ca4e087e171547fb24"
+    ]
+  }
+}

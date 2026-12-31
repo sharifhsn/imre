@@ -571,6 +571,7 @@ impl Analyzer {
                 input,
                 length,
                 items,
+                ..
             } => {
                 self.expression(input, &mut state, record);
                 // A default whitespace split can be empty.

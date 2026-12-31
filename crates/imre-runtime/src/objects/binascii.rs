@@ -58,11 +58,11 @@ pub(crate) fn adler32(data: &[u8], seed: &crate::Int) -> u32 {
     }
 }
 
-fn owned(bytes: Bytes) -> *const Bytes {
+fn owned(bytes: Vec<u8>) -> *const Bytes {
     BytesOwner::into_raw(BytesOwner::new(bytes))
 }
 
-fn encode(data: &[u8], alphabet: &GeneralPurpose, newline: bool) -> Result<Bytes> {
+fn encode(data: &[u8], alphabet: &GeneralPurpose, newline: bool) -> Result<Vec<u8>> {
     let n = base64::encoded_len(data.len(), true).ok_or_else(Error::allocation)?;
     let mut encoded = allocate(
         n.checked_add(usize::from(newline))
@@ -98,7 +98,7 @@ fn unpack_digits([a, b, c, d]: [u8; 4]) -> [u8; 3] {
     [a << 2 | b >> 4, b << 4 | c >> 2, c << 6 | d]
 }
 
-fn decode(data: &[u8], strict: bool, urlsafe: bool) -> Result<Bytes> {
+fn decode(data: &[u8], strict: bool, urlsafe: bool) -> Result<Vec<u8>> {
     const STANDARD_DIGITS: [u8; 256] = decode_digits(false);
     const URLSAFE_DIGITS: [u8; 256] = decode_digits(true);
     let digits = if urlsafe {
@@ -113,7 +113,7 @@ fn decode(data: &[u8], strict: bool, urlsafe: bool) -> Result<Bytes> {
     }
 }
 
-fn decode_groups<const STRICT: bool>(data: &[u8], digits: &[u8; 256]) -> Result<Bytes> {
+fn decode_groups<const STRICT: bool>(data: &[u8], digits: &[u8; 256]) -> Result<Vec<u8>> {
     let mut decoded = allocate(data.len().div_ceil(4) * 3)?;
     let mut input = data;
     while !input.is_empty() {
@@ -200,7 +200,7 @@ fn decode_groups<const STRICT: bool>(data: &[u8], digits: &[u8; 256]) -> Result<
 }
 
 /// Decode ASCII hex pairs with binascii's strict length and alphabet rules.
-pub(crate) fn unhexlify(data: &[u8]) -> Result<Bytes> {
+pub(crate) fn unhexlify(data: &[u8]) -> Result<Vec<u8>> {
     let (pairs, remainder) = data.as_chunks::<2>();
     if !remainder.is_empty() {
         return Err(Error::new(Kind::BinasciiError, "Odd-length string"));
@@ -268,15 +268,15 @@ pub unsafe extern "C" fn imre_binascii_unhexlify(value: *const Bytes) -> *const 
     finish(unhexlify(unsafe { &*value }).map(owned), std::ptr::null())
 }
 
-pub(crate) fn binascii_encode(data: &[u8], newline: bool) -> Result<Bytes> {
+pub(crate) fn binascii_encode(data: &[u8], newline: bool) -> Result<Vec<u8>> {
     encode(data, &STANDARD, newline)
 }
 
-pub(crate) fn binascii_decode(data: &[u8], strict: bool) -> Result<Bytes> {
+pub(crate) fn binascii_decode(data: &[u8], strict: bool) -> Result<Vec<u8>> {
     decode(data, strict, false)
 }
 
-pub(crate) fn urlsafe_encode(data: &[u8]) -> Result<Bytes> {
+pub(crate) fn urlsafe_encode(data: &[u8]) -> Result<Vec<u8>> {
     encode(data, &URL_SAFE, false)
 }
 

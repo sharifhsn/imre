@@ -8,6 +8,8 @@ def relay(number: int, **options) -> str:
     return label(number, **options)
 
 
+module.describe()
+module.describe(b"01", prefix="binary")
 print(relay(40))
 print(relay(41, text="forwarded"))
 print(bridge())

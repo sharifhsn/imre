@@ -1,6 +1,6 @@
 //! Dynamic columns in a private delimited row. The frame owns the source
 //! through the last write; only the common prefix needs cached boundaries.
-use super::{Error, Int, StringPart, field_boundaries, index};
+use super::{Int, StringPart, field_boundaries};
 use crate::{Word, usize_of};
 
 #[repr(C)]
@@ -61,28 +61,19 @@ pub unsafe extern "C" fn imre_row_prepare(
 
 impl Row {
     /// # Safety
-    /// The row's immutable text remains rooted until the write completes.
-    unsafe fn project(&self, at: &Int) -> Result<StringPart, Error> {
-        let i = index(crate::list_subscript_index(at)?, usize_of(self.count >> 1))?;
-        if i < self.ends.len() {
-            let start = if i == 0 { 0 } else { self.ends[i - 1] + 1 };
-            Ok(StringPart {
-                // SAFETY: an existing column begins at zero or just after an ASCII separator.
-                data: unsafe { self.text.data.add(start) },
-                length: (self.ends[i] - start) as Word,
-            })
-        } else {
-            // SAFETY: the source is immutable and the cached ends are ASCII boundaries.
-            let text = unsafe { self.text.as_str() };
-            let tail = &text[self.ends[self.ends.len() - 1] + 1..];
-            let s = tail
-                .split(self.separator as char)
-                .nth(i - self.ends.len())
-                .expect("validated column");
-            Ok(StringPart {
-                data: s.as_ptr(),
-                length: s.len() as Word,
-            })
+    /// The text is rooted and i is an existing column beyond the cached prefix.
+    #[inline(never)]
+    unsafe fn scan_column(&self, i: usize) -> StringPart {
+        // SAFETY: the cache ends at an ASCII separator before column i.
+        let text = unsafe { self.text.as_str() };
+        let tail = &text[self.ends[self.ends.len() - 1] + 1..];
+        let s = tail
+            .split(self.separator as char)
+            .nth(i - self.ends.len())
+            .expect("validated column");
+        StringPart {
+            data: s.as_ptr(),
+            length: s.len() as Word,
         }
     }
 }
@@ -94,12 +85,25 @@ impl Row {
 pub unsafe extern "C" fn imre_row_part(row: *const Row, at: Word, out: *mut StringPart) -> u32 {
     // SAFETY: the compiler preserves both owners. Failure leaves the output unused.
     unsafe {
-        match (*row).project(&Int::borrow(at)) {
-            Ok(part) => {
-                out.write(part);
-                1
+        let row = &*row;
+        // As in read_int_item, even negative indices within MAX_LIST_LEN fit a tag.
+        let Some(i) = Int::borrow(at).as_small().and_then(|i| {
+            crate::normalized_index(isize::try_from(i).ok()?, usize_of(row.count >> 1))
+        }) else {
+            crate::imre_list_index_error(at, 0);
+            return 0;
+        };
+        let part = if i < row.ends.len() {
+            // An existing field starts at zero or just after an ASCII separator.
+            let start = if i == 0 { 0 } else { row.ends[i - 1] + 1 };
+            StringPart {
+                data: row.text.data.add(start),
+                length: (row.ends[i] - start) as Word,
             }
-            Err(error) => error.returning(0),
-        }
+        } else {
+            row.scan_column(i)
+        };
+        out.write(part);
+        1
     }
 }

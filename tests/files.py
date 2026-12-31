@@ -678,6 +678,260 @@ ERRORS = {
 }
 
 REJECTED = {
+    "entry_chmod_mode": 'import os\nos.chmod("x", "600")',
+    "entry_replace_type": 'import os\nos.replace("x", 0.5)',
+    "entry_rename_keyword": 'import os\nos.rename("x", "y", dir_fd=4)',
+    "entry_stat_source": 'import os\nos.stat(0.5)',
+    "entry_access_flag": 'import os\nos.access("x", "read")',
+    "entry_optional_dir": 'import os\nos.rename("x", "y", dst_dir_fd="bad")',
+    "entry_forged_stream": """
+        import typing as t
+
+        def invalid() -> tuple[t.IO[t.Any], bool]:
+            return t.cast(t.IO[t.Any], 37), True
+
+        f, close = invalid()
+        f.close()
+    """,
+    "entry_early_import": """
+        import errno
+
+        def invalid() -> int:
+            number = errno.EEXIST
+            import errno
+            return number
+
+        print(invalid())
+    """,
+    "entry_wrong_method": """
+        import typing as t
+
+        class Proxy:
+            def __init__(self, f: t.IO[t.Any]) -> None:
+                self.f = f
+
+            def __getattr__(self, name: str) -> t.Any:
+                return getattr(self.f, name)
+
+            def close(self, arg: int) -> None:
+                self.f.close()
+
+        def choose(flag: bool) -> tuple[t.IO[t.Any], bool]:
+            f = open("out", "wb")
+            if not flag:
+                return f, True
+            return t.cast(t.IO[t.Any], Proxy(f)), True
+
+        stream, close = choose(True)
+        stream.close()
+    """,
+    "io_any_invalid": "from typing import Any, IO\ndef close(x: IO[Any]) -> None: x.close()\nclose('bad')",
+    "io_any_argument": "from typing import Any, IO\ndef close(x: IO[Any]) -> None: x.close(2)",
+    "io_any_wrong_owner": "from typing import Any, IO\ndef read(x: IO[Any]) -> str: return x.read()",
+    "io_any_invalid_argument": "from typing import IO\ndef read(x: IO[object]) -> None: pass",
+    "io_any_unknown": "from typing import Any, IO\ndef bad(x: IO[Any]) -> None: x.unsupported()",
+    "io_any_bad_store": """
+        import io
+        from typing import IO, Any
+        class Wrapper:
+            def __init__(self, stream: IO[Any]) -> None: self.stream = stream
+        wrapper = Wrapper(io.BytesIO())
+        wrapper.stream = 1
+    """,
+    "delegate_factory_args": """
+        import io
+
+        class Proxy:
+            def make(self, count: int) -> io.BytesIO:
+                return io.BytesIO()
+
+            def __getattr__(self, key: str):
+                return getattr(self.make(1), key)
+
+        Proxy().read()
+    """,
+    "delegate_missing_factory": """
+        class Proxy:
+            def __getattr__(self, key: str):
+                return getattr(self.missing(), key)
+
+        Proxy().read()
+    """,
+    "delegate_property_factory": """
+        import io
+
+        class Proxy:
+            @property
+            def stream(self) -> io.BytesIO:
+                return io.BytesIO()
+
+            def __getattr__(self, key: str):
+                return getattr(self.stream(), key)
+
+        Proxy().read()
+    """,
+    "delegate_non_stream": """
+        class Proxy:
+            def make(self) -> str:
+                return "abc"
+
+            def __getattr__(self, key: str):
+                return getattr(self.make(), key)
+
+        Proxy().read()
+    """,
+    "delegate_effectful": """
+        import io
+
+        class Proxy:
+            def __init__(self, f: io.BytesIO):
+                self.stream = f
+
+            def __getattr__(self, key: str):
+                print(key)
+                return getattr(self.stream, key)
+
+        Proxy(io.BytesIO()).read()
+    """,
+    "delegate_wrong_key": """
+        import io
+
+        class Proxy:
+            def __init__(self, f: io.BytesIO):
+                self.stream = f
+
+            def __getattr__(self, key: str):
+                return getattr(self.stream, "closed")
+
+        Proxy(io.BytesIO()).read()
+    """,
+    "delegate_absent": """
+        class Proxy:
+            def __getattr__(self, key: str):
+                return getattr(self.stream, key)
+
+        Proxy().read()
+    """,
+    "delegate_shadowed_getattr": """
+        import io
+
+        def getattr(stream: io.BytesIO, name: str) -> int:
+            return 4
+
+        class Proxy:
+            def __init__(self, f: io.BytesIO):
+                self.stream = f
+
+            def __getattr__(self, key: str):
+                return getattr(self.stream, key)
+
+        Proxy(io.BytesIO()).read()
+    """,
+    "text_wrapper_uninitialized": """
+        import io
+
+        class Missing(io.TextIOWrapper):
+            def __init__(self, f: io.BytesIO):
+                self.raw = f
+
+        Missing(io.BytesIO()).read()
+    """,
+    "text_wrapper_duplicate_initialization": """
+        import io
+
+        class Twice(io.TextIOWrapper):
+            def __init__(self, f: io.BytesIO):
+                super().__init__(f)
+                super().__init__(f)
+
+        Twice(io.BytesIO())
+    """,
+    "text_wrapper_shadowed_super": """
+        import io
+
+        class Shadow(io.TextIOWrapper):
+            def __init__(self, super: int):
+                super().__init__()
+
+        Shadow(2)
+    """,
+    "text_wrapper_descriptor": """
+        import io
+
+        class Shadow(io.TextIOWrapper):
+            def __init__(self, f: io.BytesIO):
+                super().__init__(f)
+                self.encoding = "ascii"
+
+        Shadow(io.BytesIO())
+    """,
+    "text_wrapper_effectful_destructor": """
+        import io
+
+        class SideEffect(io.TextIOWrapper):
+            def __init__(self, f: io.BytesIO):
+                super().__init__(f)
+
+            def __del__(self):
+                print("effect")
+                try:
+                    self.detach()
+                except Exception:
+                    pass
+
+        SideEffect(io.BytesIO())
+    """,
+    "text_wrapper_shadowed_handler": """
+        import io
+        Exception = KeyError
+
+        class WrongHandler(io.TextIOWrapper):
+            def __init__(self, f: io.BytesIO):
+                super().__init__(f)
+
+            def __del__(self):
+                try:
+                    self.detach()
+                except Exception:
+                    pass
+
+        WrongHandler(io.BytesIO())
+    """,
+    "text_wrapper_virtual_detach": """
+        import io
+
+        class Override(io.TextIOWrapper):
+            def __init__(self, f: io.BytesIO):
+                super().__init__(f)
+
+            def detach(self):
+                print("effect")
+
+            def __del__(self):
+                try:
+                    self.detach()
+                except Exception:
+                    pass
+
+        Override(io.BytesIO())
+    """,
+    "text_wrapper_forwarded_bad_flag": """
+        import io
+        from typing import Any
+
+        class Forward(io.TextIOWrapper):
+            def __init__(self, f: io.BytesIO, **opts: Any):
+                super().__init__(f, **opts)
+
+        Forward(io.BytesIO(), line_buffering="yes")
+    """,
+    "text_wrapper_text_buffer": "import io\nio.TextIOWrapper(io.StringIO()).read()",
+    "text_wrapper_duplicated_encoding": (
+        "import io\nio.TextIOWrapper(io.BytesIO(), 'utf-8', encoding='ascii')"
+    ),
+    "text_wrapper_unknown_option": "import io\nio.TextIOWrapper(io.BytesIO(), ignore=True)",
+    "text_wrapper_wrong_encoding_type": "import io\nio.TextIOWrapper(io.BytesIO(), 42)",
+    "text_wrapper_detach_argument": "import io\nio.TextIOWrapper(io.BytesIO()).detach(42)",
     "csv_explicit_header": "import csv\ncsv.DictReader(['a'], ['name'])",
     "csv_custom_restkey": "import csv\ncsv.DictReader(['a'], restkey='other')",
     "csv_row_mutation": "import csv\nnext(csv.DictReader(['a','b']))['a'] = 'x'",
@@ -699,17 +953,20 @@ REJECTED = {
         def read(objects: dict[str, object]) -> bytes:
             return cast(BytesIO, objects["stream"]).read()
     """,
-    "dynamic_mode": 'mode = "r"\nopen("input.txt", mode, encoding="utf-8")',
-    "binary_mode": 'open("input.txt", "rb", encoding="utf-8")',
-    "append_update": 'open("input.txt", "a+", encoding="utf-8")',
-    "encoding": 'open("input.txt", "r", encoding="latin1")',
-    "dynamic_encoding": 'encoding = "utf-8"\nopen("input.txt", "r", encoding=encoding)',
+    "runtime_open_mode_type": 'mode = 1\nopen("input.txt", mode)',
+    "runtime_open_file_type": 'mode = "r"\nopen(1.5, mode)',
+    "runtime_open_encoding_type": 'mode = "r"\nopen("input.txt", mode, encoding=2)',
+    "runtime_open_errors_type": 'mode = "r"\nopen("input.txt", mode, errors=1.5)',
+    "runtime_open_duplicate": 'mode = "r"\nopen("input.txt", mode, mode="w")',
+    "runtime_open_opener": 'mode = "r"\nopen("input.txt", mode, opener=print)',
+    "runtime_open_widen": (
+        'from typing import TextIO\ndef read(mode: str) -> TextIO:\n    return open("input.txt", mode)'
+    ),
     "escaped_file_target": (
         'with open("input.txt", "rt") as f:\n    print(f.read())\n'
         'with open("input.txt", "rb") as f:\n    print(f.read())\nprint(f.closed)'
     ),
-    "unsupported_newline": 'open("input.txt", "r", encoding="utf-8", newline="other")',
-    "read_size": 'with open("input.txt", "r", encoding="utf-8") as stream:\n    stream.read(1)',
+    "read_size_type": 'with open("input.txt", "r") as stream:\n    stream.read("1")',
     "readline_size": 'with open("input.txt", "r", encoding="utf-8") as stream:\n    stream.readline(2)',
     "readlines_keyword": 'open("input.txt").readlines(hint=1)',
     "readlines_float": 'open("input.txt").readlines(1.0)',

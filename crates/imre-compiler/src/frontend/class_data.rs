@@ -46,6 +46,26 @@ impl Storage {
         self.cells.len() + self.shadows.len()
     }
 
+    fn reserve_shadow(
+        &mut self,
+        class: usize,
+        start: usize,
+        name: &str,
+        ty: Type,
+        types: &Types,
+    ) -> Shadow {
+        let key = (class, name.to_owned());
+        if let Some(shadow) = self.shadows.get(&key) {
+            return *shadow;
+        }
+        let extra = self.fields.entry(class).or_default();
+        let ready = start + extra.len();
+        let shadow = Shadow::new(ready, ready + 1, ty, types);
+        extra.extend([Type::Bool, shadow.stored]);
+        self.shadows.insert(key, shadow);
+        shadow
+    }
+
     pub(super) fn extend_layouts(&mut self, layouts: &mut [Vec<Type>]) {
         for (c, f) in self.fields.drain() {
             layouts[c].extend(f);
@@ -81,6 +101,8 @@ impl Checker<'_> {
             .and_then(|field| field.shared)
         {
             ty = shadow.ty;
+        } else if name == "__doc__" && matches!(ty, Type::None | Type::Str) {
+            ty = self.types.optional(Type::Str);
         } else if ty == Type::None && writes.len() == 1 {
             ty = self.types.optional(*writes.iter().next().unwrap());
         }
@@ -118,6 +140,9 @@ impl Checker<'_> {
             .copied()
     }
     pub(super) fn class_data_type(&self, class: usize, name: &str) -> Option<Type> {
+        if self.implicit_documentation(class, name) {
+            return Some(self.types.optional(Type::Str));
+        }
         self.cell(class, name).map(|cell| cell.ty).or_else(|| {
             self.setup_field(Type::Class(class), name)?
                 .shared
@@ -177,9 +202,10 @@ impl Checker<'_> {
                 data.cells.insert(key.clone(), c);
                 c
             };
-            // A frozen instance cannot bind an inherited attribute. Its hash and
-            // wire schema continue to describe only its exact declared fields.
-            if def.dataclass.is_some_and(|options| options.frozen) {
+            // A class cell can still change, but an instance without a
+            // dictionary cannot hide it. Do not invent per-instance
+            // storage just because a write occurs somewhere in the graph.
+            if def.slots_only || def.dataclass.is_some_and(|options| options.frozen) {
                 continue;
             }
             if self
@@ -188,23 +214,80 @@ impl Checker<'_> {
             {
                 continue;
             }
-            let extra = data.fields.entry(class).or_default();
-            let ready = self.classes.fields[class].len() + extra.len();
-            let stored = self.types.optional(cell.ty);
-            extra.extend([Type::Bool, stored]);
-            data.shadows.insert(
-                key,
-                Shadow {
-                    ready,
-                    value: ready + 1,
-                    ty: cell.ty,
-                    stored,
-                },
+            data.reserve_shadow(
+                class,
+                self.classes.fields[class].len(),
+                name,
+                cell.ty,
+                self.types,
             );
         }
         Ok(())
     }
+    // Implicit documentation is not a class-body local when the
+    // literal is absent. It becomes a normal shadowable class value
+    // when type creates an ordinary Python class.
+    pub(super) fn implicit_documentation(&self, class: usize, name: &str) -> bool {
+        if name != "__doc__" {
+            return false;
+        }
+        let decl = &self.classes.declarations.definitions[class];
+        self.graph.modules[decl.definition.module].is_python_source()
+            && decl.node.decorator_list.is_empty()
+            && decl.enum_members.is_none()
+            && decl.dataclass.is_none()
+            && !self.classes.declarations.tuples.contains_key(&class)
+            && matches!(
+                decl.static_bindings.get(name),
+                None | Some(crate::classes::ClassValue::String(_))
+            )
+            && !decl.fields.iter().any(|field| field.name == name)
+            && !decl.concrete_methods.contains(name)
+            && !self.has_property(class, name)
+    }
+
+    pub(super) fn initial_documentation(
+        &self,
+        class: usize,
+        at: &impl Ranged,
+    ) -> Result<Expr, String> {
+        let decl = &self.classes.declarations.definitions[class];
+        // An explicit string assignment wins over the leading literal
+        // and survives Python's -OO docstring stripping.
+        if let Some(crate::classes::ClassValue::String(text)) = decl.static_bindings.get("__doc__")
+        {
+            return self.coerce(
+                unpacking::string(text.clone()),
+                self.types.optional(Type::Str),
+                at,
+            );
+        }
+        let doc = (self.graph.python_optimization() < 2)
+            .then(|| docstring(&decl.node.body))
+            .flatten()
+            .map_or_else(Expr::none, unpacking::string);
+        self.coerce(doc, self.types.optional(Type::Str), at)
+    }
+
     fn shadow(&self, class: usize, name: &str) -> Option<Shadow> {
+        // Reserve storage only on observed receivers. Other classes,
+        // including unrelated records in imported modules, pay no cost.
+        if self.implicit_documentation(class, name)
+            && !self.classes.declarations.definitions[class].slots_only
+            && self
+                .classes
+                .declarations
+                .attribute_writes
+                .contains_key(name)
+        {
+            return Some(self.globals.class_data.borrow_mut().reserve_shadow(
+                class,
+                self.classes.fields[class].len(),
+                name,
+                self.types.optional(Type::Str),
+                self.types,
+            ));
+        }
         self.globals
             .class_data
             .borrow()
@@ -237,6 +320,15 @@ impl Checker<'_> {
         original: Expr,
     ) -> Result<Expr, String> {
         let name = attr.attr.as_str();
+        if self.implicit_documentation(class, name)
+            && !self
+                .classes
+                .declarations
+                .written_class_docs
+                .contains(&self.classes.declarations.definitions[class].definition)
+        {
+            return self.read_shadow(class, attr, receiver, original);
+        }
         let Some(_) = self.cell(class, name) else {
             if self
                 .classes
@@ -272,14 +364,29 @@ impl Checker<'_> {
                 item
             });
         }
-        let value = value.unwrap();
+        self.read_shadow(class, attr, receiver, value.unwrap())
+    }
+    fn read_shadow(
+        &mut self,
+        class: usize,
+        attr: &ast::ExprAttribute,
+        receiver: Option<Expr>,
+        value: Expr,
+    ) -> Result<Expr, String> {
+        let name = attr.attr.as_str();
+        if !self
+            .classes
+            .declarations
+            .attribute_writes
+            .contains_key(name)
+        {
+            return Ok(self.evaluated_receiver(receiver, value));
+        }
         let Some(receiver) = receiver else {
             return Ok(value);
         };
-        if self.classes.declarations.definitions[class]
-            .dataclass
-            .is_some_and(|options| options.frozen)
-        {
+        let def = &self.classes.declarations.definitions[class];
+        if def.slots_only || def.dataclass.is_some_and(|options| options.frozen) {
             return Ok(self.evaluated_receiver(Some(receiver), value));
         }
         let s = self
@@ -303,7 +410,7 @@ impl Checker<'_> {
         let c = self
             .cell(class, attr.attr.as_str())
             .ok_or_else(|| error(self.source, attr, "class data is not initialized"))?;
-        self.class_reads
+        self.binding_reads
             .borrow_mut()
             .insert(self.classes.declarations.definitions[class].definition);
         let value = self.coerce(value, c.ty, attr)?;
@@ -325,9 +432,29 @@ impl Checker<'_> {
             vec![slot],
         )))
     }
-    pub(super) fn mutable_instance_data(&self, ty: Type, name: &str) -> Option<usize> {
+    fn read_only_cell(&self, class: usize, name: &str) -> bool {
+        let def = &self.classes.declarations.definitions[class];
+        def.slots_only
+            && !def.dataclass.is_some_and(|d| d.frozen)
+            && (self.cell(class, name).is_some() || self.implicit_documentation(class, name))
+    }
+
+    pub(super) fn instance_data_target(&self, ty: Type, name: &str) -> Option<usize> {
         let Type::Class(class) = ty else { return None };
-        self.shadow(class, name).map(|_| class)
+        (self.shadow(class, name).is_some() || self.read_only_cell(class, name)).then_some(class)
+    }
+
+    // The receiver and any RHS have already been evaluated at dispatch.
+    // Choose on the concrete layout, including an unslotted subclass
+    // that can shadow the same class attribute as an ordinary instance.
+    fn read_only_failure(&self, class: usize, name: &str) -> Expr {
+        let cls = &self.classes.declarations.definitions[class].name;
+        calls::failed_call(
+            Type::None,
+            Vec::new(),
+            "AttributeError",
+            unpacking::string(format!("'{cls}' object attribute '{name}' is read-only")),
+        )
     }
     fn writable_shadow(&self, class: usize, attr: &ast::ExprAttribute) -> Result<Shadow, String> {
         if self.classes.declarations.definitions[class]
@@ -353,9 +480,12 @@ impl Checker<'_> {
     ) -> Result<Statement, String> {
         let slot = self.hidden(value.ty);
         let branch = self.dispatch_record(class, receiver, attr, |me, concrete, view| {
-            if me.has_property(concrete, attr.attr.as_str())
-                || me.shadow(concrete, attr.attr.as_str()).is_none()
-            {
+            let name = attr.attr.as_str();
+            let property = me.has_property(concrete, name);
+            if !property && me.read_only_cell(concrete, name) {
+                return Ok(me.read_only_failure(concrete, name));
+            }
+            if property || me.shadow(concrete, name).is_none() {
                 let setter = me.classes.setters[concrete].get(attr.attr.as_str());
                 let put = me.direct_setter(concrete, setter, attr, view, me.local(slot))?;
                 return Ok(Expr::scope(vec![put], Expr::none(), Vec::new()));
@@ -386,6 +516,9 @@ impl Checker<'_> {
     ) -> Result<Statement, String> {
         let name = attr.attr.as_str();
         self.dispatch_record(class, receiver, attr, |me, concrete, view| {
+            if me.read_only_cell(concrete, name) && !me.has_property(concrete, name) {
+                return Ok(me.read_only_failure(concrete, name));
+            }
             let s = me.writable_shadow(concrete, attr)?;
             let release = me.coerce(Expr::none(), s.stored, attr)?;
             let cls = &me.classes.declarations.definitions[concrete].name;

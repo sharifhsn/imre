@@ -11,10 +11,22 @@ FIXTURES = Path(__file__).resolve().parent / "fixtures" / "inference"
 REJECTED = {
     "mixed_list_bucket": 'd = {}\nd["x"] = []\nd["x"].append("first")\nalias = d["x"]\nalias.append(9)\n',
     "optional_mixed_loop": 'def f():\n    i = None\n    for i, x in enumerate(["one"]): pass\n    for j, i in enumerate(["one"]): pass\n    print(i)\nf()\n',
-    "handler_may_return": 'import sys\ndef stop(flag):\n    if flag:\n        return\n    sys.exit(1)\ndef f():\n    try:\n        value = int("bad")\n    except Exception:\n        stop(True)\n    print(value)\nf()\n',
     "mixed_intersection": 'KNOWN = {"a"}\ndef matches(rows) -> list[str]:\n    words = set()\n    for row in rows:\n        fields = row.split()\n        if fields:\n            words.add(fields[-1])\n    alias = words\n    alias.add(9)\n    return sorted(words & KNOWN)\nprint(matches(["a"]))\n',
     "conflicting_returns": 'def choose(flag: bool):\n    if flag:\n        return 1\n    return "one"\nchoose(True)\n',
     "mixed_appends": 'items = []\nitems.append("one")\nitems.append(2)\n',
+    "conflicting_row_writes": (
+        "def row(text):\n    return text.split()\n"
+        "def collect(text):\n    rows = []\n    rows.append(row(text))\n"
+        '    rows.append([1])\ncollect("a b")\n'
+    ),
+    "annotated_extend": (
+        "def collect(text):\n    fields: list[int] = []\n"
+        '    fields.extend(text.partition(":"))\ncollect("a:b")\n'
+    ),
+    "typed_empty_caller": (
+        "def count(items):\n    return len(items)\n"
+        'numbers: list[int] = []\ncount(numbers)\ncount(["one"])\n'
+    ),
     "live_loop_rebind": 'def f(xs: list[str]) -> None:\n    x = 1\n    for x in xs:\n        print(x)\n    print(x)\nf([])\n',
     "annotated_loop_rebind": 'def f(xs: list[str]) -> None:\n    x: int = 1\n    for x in xs:\n        print(x)\nf([])\n',
     "finally_loop_rebind": 'def f(xs: list[str]) -> None:\n    x = 1\n    try:\n        for x in xs:\n            print(x)\n    finally:\n        print(x)\nf([])\n',
@@ -79,6 +91,7 @@ IMPORTED_REJECTIONS = {
 }
 
 ERRORS = {
+    "handler_may_return": ('import sys\ndef stop(flag):\n    if flag:\n        return\n    sys.exit(1)\ndef f():\n    try:\n        value = int("bad")\n    except Exception:\n        stop(True)\n    print(value)\nf()\n', "UnboundLocalError"),
     "optional_unchecked_loop": ('def f():\n    i = None\n    for i, item in enumerate(range(0)): pass\n    return i + 1\nf()\n', "TypeError"),
     "inferred_failure": (
         'def parse(value):\n    print("before conversion")\n    return int(value)\nprint(parse("bad"))\n',

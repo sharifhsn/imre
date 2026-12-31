@@ -176,9 +176,11 @@ impl Rows {
         Ok(out)
     }
 
-    pub(super) fn take_boxed(&mut self) -> Words {
-        self.boxed();
-        self.boxed.take().unwrap()
+    pub(super) fn take_boxed(&mut self) -> Result<Words> {
+        match self.boxed.take() {
+            Some(words) => Ok(words),
+            None => self.try_boxed_words(),
+        }
     }
 
     /// Preserve the same representable size limit in both layouts, without

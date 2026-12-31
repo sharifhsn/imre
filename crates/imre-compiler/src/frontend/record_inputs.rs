@@ -1,15 +1,19 @@
-//! Recognize a frozen dataclass which normalizes a literal mapping in __post_init__.
+//! Check dataclass construction, including normalized inputs and copies.
 
 use super::*;
 
-impl Checker<'_> {
+pub(super) struct Normalizer<'a> {
+    pub field: &'a str,
+    pub wrapper: usize,
+    pub module: ModuleId,
+    pub call: &'a ast::ExprCall,
+}
+
+impl<'a> Checker<'a> {
     /// A Python constructor can accept a literal mapping when its first and
     /// only post-init action wraps that field in a generated, side-effect-free
     /// dataclass. Store the normalized value directly in the fixed record.
-    pub(super) fn normalized_record_input(
-        &self,
-        class: usize,
-    ) -> Option<(String, usize, ast::ExprCall)> {
+    pub(super) fn normalized_record_input(&self, class: usize) -> Option<Normalizer<'a>> {
         let owner = &self.classes.declarations.definitions[class];
         if !owner.generated_initializer || !owner.dataclass?.frozen {
             return None;
@@ -35,11 +39,7 @@ impl Checker<'_> {
             return None;
         };
         let module = owner.method_origins[i].module;
-        let builtin = |expr: &ast::Expr, name: &str| {
-            this != name
-                && matches!(expr,ast::Expr::Name(n) if n.id.as_str()==name)
-                && self.graph.resolve(module, expr).is_none()
-        };
+        let builtin = |expr: &ast::Expr, name: &str| self.graph.reads_builtin(module, expr, name);
         let [value, class_spec] = test.arguments.args.as_ref() else {
             return None;
         };
@@ -95,13 +95,17 @@ impl Checker<'_> {
             || wrapper
                 .fields
                 .iter()
-                .any(|f| matches!(f.default, Some(crate::classes::FieldDefault::Record(_))))
+                .any(|f| matches!(f.default, Some(crate::classes::FieldDefault::Record { .. })))
         {
             return None;
         }
         let offset = owner.fields.iter().position(|f| f.name == field)?;
-        (self.classes.fields[class][offset] == Type::Class(index))
-            .then(|| (field.to_owned(), index, wrap.clone()))
+        (self.classes.fields[class][offset] == Type::Class(index)).then_some(Normalizer {
+            field,
+            wrapper: index,
+            module,
+            call: wrap,
+        })
     }
 }
 
@@ -152,8 +156,7 @@ pub(super) fn copies_keywords(
     let [v] = ty.arguments.args.as_ref() else {
         return false;
     };
-    if !is_name(&ty.func, "type")
-        || graph.resolve(module, &ty.func).is_some()
+    if !graph.reads_builtin(module, &ty.func, "type")
         || !is_name(v, receiver)
         || !ty.arguments.keywords.is_empty()
         || !call.arguments.args.is_empty()
@@ -185,8 +188,107 @@ pub(super) fn copies_keywords(
 }
 
 impl Checker<'_> {
-    /// Retain receiver and each supplied override in Python call order before
-    /// reading fields, then call the concrete dataclass's normal initializer.
+    /// A shallow replacement reads ordinary init fields on the exact runtime
+    /// class. There must be no hooks or descriptors involved in those reads.
+    pub(super) fn replace_dataclass(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+        calls::reject_unpacking(call, self.source)?;
+        let [object] = call.arguments.args.as_ref() else {
+            return Err(error(
+                self.source,
+                call,
+                "dataclasses.replace requires one positional instance",
+            ));
+        };
+        let receiver = self.expr(object)?;
+        let Type::Class(class) = receiver.ty else {
+            return Err(error(
+                self.source,
+                object,
+                "dataclasses.replace requires a dataclass instance",
+            ));
+        };
+        let owner = &self.classes.declarations.definitions[class];
+        let plain = |ty| {
+            self.types.asdict_scalar(ty)
+                || matches!(ty, Type::Enum(_) | Type::IntEnum(_) | Type::StrEnum(_))
+        };
+        let fields = &self.classes.fields[class];
+        if !owner.generated_initializer
+            || owner.dataclass.is_none_or(|d| d.value_struct)
+            || !owner.abstract_methods.is_empty()
+            || self.classes.has_concrete_subclasses(class)
+            || owner.node.arguments.as_ref().is_some_and(|a| !a.is_empty())
+            || !owner.node.body.iter().all(|stmt| match stmt {
+                ast::Stmt::AnnAssign(field) => field.simple,
+                ast::Stmt::Pass(_) => true,
+                ast::Stmt::Expr(s) => matches!(&*s.value, ast::Expr::StringLiteral(_)),
+                // Generated initializers already invoke a checked self-only
+                // post-init. Never bypass a missing or deferred hook.
+                ast::Stmt::FunctionDef(f) if f.name.as_str() == "__post_init__" => {
+                    f.decorator_list.is_empty()
+                        && !f.is_async
+                        && !imre_ast::code_flags::is_generator(&f.body)
+                        && self.classes.methods[class].contains_key("__post_init__")
+                        && self.normalized_record_input(class).is_none()
+                }
+                ast::Stmt::FunctionDef(f) => {
+                    !f.name.starts_with("__") && f.decorator_list.is_empty()
+                }
+                _ => false,
+            })
+            || !fields.iter().all(|&ty| {
+                plain(ty)
+                    || self.types.element(ty).is_some_and(plain)
+                    || self.types.set_element(ty).is_some_and(plain)
+                    || self
+                        .types
+                        .plain_dict(ty)
+                        .is_some_and(|(k, v)| plain(k) && plain(v))
+            })
+        {
+            return Err(error(
+                self.source,
+                object,
+                "dataclasses.replace requires an exact plain dataclass with a generated initializer",
+            ));
+        }
+        // Every field must have an init parameter of the same layout. Passing
+        // all of them also prevents defaults or factories from running again.
+        let complete = self.classes.methods[class]
+            .get("__init__")
+            .is_some_and(|init| {
+                owner.fields.len() == fields.len()
+                    && init.params.len() == fields.len() + 1
+                    && owner.fields.iter().zip(fields).all(|(field, &ty)| {
+                        init.params[1..]
+                            .iter()
+                            .any(|p| p.name == field.name && p.ty == ty)
+                    })
+            });
+        if !complete {
+            return Err(error(
+                self.source,
+                object,
+                "dataclasses.replace requires all fields to be initializer parameters",
+            ));
+        }
+        let mut seen = HashSet::new();
+        for kw in &call.arguments.keywords {
+            let Some(name) = &kw.arg else {
+                return Err(error(self.source, kw, calls::UNSUPPORTED_UNPACKING));
+            };
+            if !seen.insert(name.as_str()) || !owner.fields.iter().any(|f| f.name == name.as_str())
+            {
+                return Err(error(
+                    self.source,
+                    kw,
+                    "duplicate or unknown dataclasses.replace field",
+                ));
+            }
+        }
+        self.construct_copy(class, receiver, &call.arguments.keywords)
+    }
+
     pub(super) fn copy_with_keywords(
         &mut self,
         class: usize,
@@ -216,6 +318,18 @@ impl Checker<'_> {
                 "variadic asdict copies require a frozen scalar dataclass",
             ));
         }
+        self.construct_copy(class, receiver, keywords)
+    }
+
+    /// Retain the receiver and overrides in call order before reading omitted
+    /// fields. Construct a fresh record, retaining shared field owners.
+    fn construct_copy(
+        &mut self,
+        class: usize,
+        receiver: Expr,
+        keywords: &[ast::Keyword],
+    ) -> Result<Expr, String> {
+        let declaration = &self.classes.declarations.definitions[class];
         let source = self.hidden(receiver.ty);
         let mut body = vec![Statement::Assign(source, receiver)];
         let mut clear = vec![source];

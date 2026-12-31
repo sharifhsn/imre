@@ -7,23 +7,52 @@ use crate::objects::exceptions::imre_error_pending;
 use crate::{Error, Int, Kind, imre_list_append, imre_list_set_index};
 use num_bigint::BigInt;
 use num_traits::ToPrimitive;
-use std::ffi::{CStr, c_char, c_int, c_long, c_ulong, c_void};
+use std::ffi::{CStr, c_char, c_int, c_long, c_ulong, c_ulonglong, c_void};
 
 // These distinct immortal addresses allow ordinary C variables of type
 // PyObject * to hold the supported PyExc_* exception classes.
-static EXCEPTIONS: [usize; 4] = [0; 4];
-const CLASSES: [Kind; 4] = [
+#[repr(align(16))]
+struct Token {
+    _address: u8,
+}
+static EXCEPTIONS: [Token; 5] = [const { Token { _address: 0 } }; 5];
+const CLASSES: [Kind; 5] = [
     Kind::ValueError,
     Kind::RuntimeError,
     Kind::TypeError,
     Kind::SystemError,
+    Kind::BufferError,
 ];
 
 impl Py {
+    pub(super) unsafe fn type_name(self) -> &'static str {
+        // SAFETY: the caller roots the argument.
+        match unsafe { self.boxed() } {
+            Some(Boxed::Module(_)) => "module",
+            Some(Boxed::Tuple(_)) => "tuple",
+            Some(Boxed::IntCallback(_)) => "function",
+            _ if let Some(object) = self.numeric() => {
+                use crate::objects::numeric::{self, NumericKind};
+                // SAFETY: caller roots this numeric handle.
+                match numeric::kind(unsafe { &*object }) {
+                    Some(NumericKind::Array) => "array.array",
+                    Some(NumericKind::FloatView | NumericKind::ByteView) => "memoryview",
+                    None => unreachable!("invalid numeric object"),
+                }
+            }
+            _ if self.bytes().is_some() => "bytes",
+            _ if self.text().is_some() => "str",
+            _ if self.list().is_some() => "list",
+            _ if self.int_word().is_some() => "int",
+            _ if self == Py::NONE => "NoneType",
+            _ => "type",
+        }
+    }
+
     pub(super) fn exception_kind(self) -> Option<Kind> {
         let offset = self.0.addr().wrapping_sub(EXCEPTIONS.as_ptr().addr());
-        if offset < size_of_val(&EXCEPTIONS) && offset.is_multiple_of(size_of::<usize>()) {
-            Some(CLASSES[offset / size_of::<usize>()])
+        if offset < size_of_val(&EXCEPTIONS) && offset.is_multiple_of(size_of::<Token>()) {
+            Some(CLASSES[offset / size_of::<Token>()])
         } else {
             None
         }
@@ -51,8 +80,19 @@ unsafe extern "C" fn imre_py_set_error(class: Py, message: *const c_char) {
 }
 
 #[unsafe(no_mangle)]
+unsafe extern "C" fn imre_py_c_string_is_utf8(s: *const c_char) -> c_int {
+    // SAFETY: each non-null %s argument points to a C string valid for the call.
+    c_int::from(!s.is_null() && unsafe { CStr::from_ptr(s) }.to_str().is_ok())
+}
+
+#[unsafe(no_mangle)]
 extern "C" fn imre_py_none() -> Py {
     Py::NONE
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn imre_py_err_no_memory() -> Py {
+    Error::memory_error().returning(Py::NULL)
 }
 
 #[unsafe(no_mangle)]
@@ -70,6 +110,11 @@ unsafe extern "C" fn imre_py_decref(value: Py) {
 #[unsafe(no_mangle)]
 extern "C" fn imre_py_long_from_unsigned_long(value: c_ulong) -> Py {
     Owned::integer(Int::from_usize(value as usize)).into_py()
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn imre_py_long_from_unsigned_long_long(value: c_ulonglong) -> Py {
+    Owned::integer(crate::prefix_words::scalar(value)).into_py()
 }
 
 #[unsafe(no_mangle)]
@@ -94,7 +139,7 @@ unsafe extern "C" fn imre_py_bytes_from_string_and_size(data: *const c_char, siz
         );
     }
     let mut bytes = Vec::new();
-    if bytes.try_reserve_exact(size).is_err() {
+    if bytes.try_reserve_exact(size + 1).is_err() {
         return Error::memory_error().returning(Py::NULL);
     }
     if data.is_null() {
@@ -109,24 +154,34 @@ unsafe extern "C" fn imre_py_bytes_from_string_and_size(data: *const c_char, siz
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn imre_py_parse_count(args: Py, count: Word) -> c_int {
-    let count = crate::usize_of(count);
+unsafe extern "C" fn imre_py_parse_items(args: Py, count: usize) -> *const Py {
     // SAFETY: an extension must pass a rooted argument tuple.
     if let Some(Boxed::Tuple(values)) = unsafe { args.boxed() } {
+        let values = values.as_slice();
         if values.len() == count {
-            return 1;
+            // The tuple is immutable as long
+            // as the caller roots it, including across converter reentry.
+            return values.as_ptr();
         }
         return extensions_error(
             Kind::TypeError,
             format!("expected {count} arguments, received {}", values.len()),
-            0,
+            std::ptr::null(),
         );
     }
     extensions_error(
         Kind::SystemError,
         "PyArg_ParseTuple requires an argument tuple",
-        0,
+        std::ptr::null(),
     )
+}
+
+// Older SDK archives check arity and then fetch each argument separately.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn imre_py_parse_count(args: Py, count: usize) -> c_int {
+    // SAFETY: same rooted-tuple contract as imre_py_parse_items.
+    let items = unsafe { imre_py_parse_items(args, count) };
+    (!items.is_null()).into()
 }
 
 #[unsafe(no_mangle)]
@@ -134,9 +189,9 @@ unsafe extern "C" fn imre_py_tuple_item(args: Py, index: Word) -> Py {
     let index = crate::usize_of(index);
     // SAFETY: Python.h's format parser holds its argument tuple during this read.
     if let Some(Boxed::Tuple(values)) = unsafe { args.boxed() }
-        && let Some(value) = values.get(index)
+        && let Some(value) = values.as_slice().get(index)
     {
-        return value.as_py();
+        return *value;
     }
     extensions_error(
         Kind::IndexError,
@@ -182,10 +237,95 @@ unsafe extern "C" fn imre_py_parse_bytes(
     // SAFETY: Python.h's argument tuple roots immutable bytes until the C
     // method returns; y# promises two writable out-pointers of these types.
     unsafe {
-        data.write((*bytes).as_ptr().cast());
-        length.write((*bytes).len() as isize);
+        let bytes = &*bytes;
+        data.write(bytes.c_span().cast());
+        length.write(bytes.len() as isize);
     }
     1
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn imre_py_parse_unsigned_long_at(
+    args: Py,
+    index: usize,
+    out: *mut c_ulong,
+) -> c_int {
+    // SAFETY: Python.h verified the arity and the tuple roots this operand.
+    unsafe { imre_py_parse_unsigned_long(imre_py_tuple_item(args, index), out) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn imre_py_parse_bytes_at(
+    args: Py,
+    index: usize,
+    data: *mut *const c_char,
+    length: *mut isize,
+) -> c_int {
+    // SAFETY: Python.h verified the arity and the tuple roots this operand.
+    unsafe { imre_py_parse_bytes(imre_py_tuple_item(args, index), data, length) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn imre_py_unicode_as_utf8_and_size(
+    value: Py,
+    size: *mut isize,
+) -> *const c_char {
+    let error = if let Some(text) = value.text() {
+        // SAFETY: C holds the native string alive, including any view we attach.
+        let owner = std::mem::ManuallyDrop::new(unsafe { crate::StrOwner::from_raw(text) });
+        if let Ok(data) = owner.terminated_utf8() {
+            if !size.is_null() {
+                // SAFETY: a non-null size points to a writable Py_ssize_t.
+                unsafe { size.write(owner.len() as isize) };
+            }
+            return data.cast();
+        }
+        Error::memory_error()
+    } else {
+        Error::new(Kind::TypeError, "bad argument type for built-in operation")
+    };
+    if !size.is_null() {
+        // SAFETY: the same size slot also reports failure.
+        unsafe { size.write(-1) };
+    }
+    error.returning(std::ptr::null())
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn imre_py_bytes_as_string_and_size(
+    value: Py,
+    data: *mut *mut c_char,
+    length: *mut isize,
+) -> c_int {
+    if data.is_null() {
+        return extensions_error(
+            Kind::SystemError,
+            "PyBytes_AsStringAndSize requires a data output pointer",
+            -1,
+        );
+    }
+    let Some(root) = value.bytes() else {
+        // SAFETY: the caller roots the argument.
+        let name = unsafe { value.type_name() };
+        return extensions_error(Kind::TypeError, format!("expected bytes, {name} found"), -1);
+    };
+    // SAFETY: the caller holds the bytes handle throughout.
+    let owner = unsafe { &*root };
+    if length.is_null() && owner.contains(&0) {
+        return extensions_error(Kind::ValueError, "embedded null byte", -1);
+    }
+    // SAFETY: this same handle roots the returned C buffer.
+    let Ok(pointer) = owner.c_buffer() else {
+        return Error::memory_error().returning(-1);
+    };
+    // SAFETY: C supplies writable output pointers, with an optional length.
+    unsafe {
+        data.write(pointer.cast());
+        if !length.is_null() {
+            length.write(owner.len() as isize);
+        }
+    }
+    0
 }
 
 #[unsafe(no_mangle)]
@@ -277,5 +417,56 @@ unsafe extern "C" fn imre_py_call_one_arg(callable: Py, argument: Py) -> Py {
         Py::NULL
     } else {
         Py::integer(output)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::extensions::{ArgumentCache, with_arguments};
+    use std::ptr;
+
+    #[test]
+    fn an_empty_y_hash_argument_has_a_valid_c_address() {
+        let bytes = crate::BytesOwner::new(Vec::new());
+        let value = Py::bits(bytes.as_ptr() as usize | 2);
+        let (mut data, mut length) = (ptr::null(), -1);
+        // SAFETY: bytes roots value. Both outputs are writable.
+        let ok = unsafe { imre_py_parse_bytes(value, &mut data, &mut length) };
+        assert_eq!((ok, length), (1, 0));
+        assert_eq!(data, bytes.c_buffer().unwrap().cast_const().cast());
+    }
+
+    #[test]
+    fn both_imre1_parsers_read_a_native_span_after_c_retains_the_tuple() {
+        let bytes = Owned::try_bytes(b"\0a\xff".to_vec()).unwrap();
+        // SAFETY: the handle owns the native bytes.
+        let expected = unsafe { &*bytes.as_py().bytes().unwrap() }.as_ptr().cast();
+        // SAFETY: bytes roots the argument. Transfer an extra C tuple
+        // reference out of the call, then drop the caller's only root.
+        let retained = unsafe {
+            with_arguments(&ArgumentCache::default(), &bytes.as_py(), 1, |tuple| {
+                tuple.retain();
+                Owned::take(tuple)
+            })
+        };
+        drop(bytes);
+        let args = retained.as_py();
+
+        // SAFETY: retained roots the tuple and item. All outputs are writable.
+        unsafe {
+            let (mut indexed, mut n) = (ptr::null(), 0);
+            assert_eq!(imre_py_parse_bytes_at(args, 0, &mut indexed, &mut n), 1);
+            assert_eq!((indexed, n), (expected, 3));
+
+            let object = imre_py_tuple_item(args, 0);
+            let (mut parsed, mut n) = (ptr::null(), 0);
+            assert_eq!(imre_py_parse_bytes(object, &mut parsed, &mut n), 1);
+            assert_eq!((parsed, n), (expected, 3));
+            assert_eq!(
+                std::slice::from_raw_parts(parsed.cast::<u8>(), 3),
+                b"\0a\xff"
+            );
+        }
     }
 }

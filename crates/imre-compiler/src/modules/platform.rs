@@ -1,0 +1,272 @@
+//! Select module declarations behind a target-proven sys.platform guard.
+//! Inspect the original parsed file after syntax and binding validation.
+//! Only the semantic parser view changes. Every selected token keeps its
+//! byte offsets, source line and column in the original module.
+
+use super::{ModuleId, Session, SourceModule};
+use ruff_python_ast::{self as ast, token::TokenKind};
+use ruff_text_size::{Ranged, TextRange};
+
+/// Match the runtime's sys.platform for the *executable* target.
+pub(super) fn name(os: Option<&'static str>) -> Option<&'static str> {
+    match os.unwrap_or(std::env::consts::OS) {
+        "unknown" => None,
+        "macos" => Some("darwin"),
+        "windows" => Some("win32"),
+        other => Some(other),
+    }
+}
+
+struct Guard<'a> {
+    session: &'a Session,
+    id: ModuleId,
+    module: &'a SourceModule,
+    platform: &'a str,
+}
+
+impl Guard<'_> {
+    /// Require the exact preceding, eager import to be the unique
+    /// reaching binding. A local object called sys proves nothing.
+    fn reads_platform(&self, expr: &ast::Expr) -> bool {
+        let (root, member) = match expr {
+            ast::Expr::Attribute(attr) if attr.attr.as_str() == "platform" => (&*attr.value, false),
+            ast::Expr::Name(_) => (expr, true),
+            _ => return false,
+        };
+        let Some(root_name) = root.as_name_expr() else {
+            return false;
+        };
+        self.module
+            .parsed
+            .suite()
+            .iter()
+            .take_while(|stmt| stmt.start() < expr.start())
+            .any(|stmt| {
+                let (aliases, symbol) = match stmt {
+                    ast::Stmt::Import(import) if !member && !import.is_lazy => {
+                        (&import.names, "sys")
+                    }
+                    ast::Stmt::ImportFrom(import)
+                        if member
+                            && !import.is_lazy
+                            && import.level == 0
+                            && import.module.as_deref() == Some("sys") =>
+                    {
+                        (&import.names, "platform")
+                    }
+                    _ => return false,
+                };
+                aliases.iter().any(|alias| {
+                    alias.name.as_str() == symbol
+                        && alias.asname.as_ref().unwrap_or(&alias.name).as_str()
+                            == root_name.id.as_str()
+                        && self.session.has_binding_at(
+                            self.id,
+                            root,
+                            alias.range(),
+                            &self.module.parsed,
+                        )
+                })
+            })
+    }
+
+    /// An unknown operand in an evaluated position forbids selection,
+    /// even if a later operand would decide the result unconditionally.
+    fn truth(&self, expr: &ast::Expr) -> Option<bool> {
+        fn literal(expr: &ast::Expr) -> Option<&str> {
+            Some(expr.as_string_literal_expr()?.value.to_str())
+        }
+        match expr {
+            ast::Expr::BoolOp(op) => {
+                let and = op.op == ast::BoolOp::And;
+                for operand in &op.values {
+                    if self.truth(operand)? != and {
+                        return Some(!and);
+                    }
+                }
+                Some(and)
+            }
+            ast::Expr::UnaryOp(op) if op.op == ast::UnaryOp::Not => Some(!self.truth(&op.operand)?),
+            ast::Expr::Call(call) if call.arguments.keywords.is_empty() => {
+                let method = call.func.as_attribute_expr()?;
+                let [arg] = call.arguments.args.as_ref() else {
+                    return None;
+                };
+                let value = literal(arg)?;
+                if !self.reads_platform(&method.value) {
+                    return None;
+                }
+                match method.attr.as_str() {
+                    "startswith" => Some(self.platform.starts_with(value)),
+                    "endswith" => Some(self.platform.ends_with(value)),
+                    _ => None,
+                }
+            }
+            ast::Expr::Compare(test) => {
+                let [left, right] = test.operands.as_ref() else {
+                    return None;
+                };
+                let [op] = test.ops.as_ref() else {
+                    return None;
+                };
+                let text = literal(right)?;
+                if !self.reads_platform(left) {
+                    return None;
+                }
+                match op {
+                    ast::CmpOp::Eq => Some(self.platform == text),
+                    ast::CmpOp::NotEq => Some(self.platform != text),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn selected<'a>(&self, guard: &'a ast::StmtIf) -> Option<&'a [ast::Stmt]> {
+        if self.truth(&guard.test)? {
+            return Some(&guard.body);
+        }
+        for clause in &guard.elif_else_clauses {
+            if let Some(test) = &clause.test
+                && !self.truth(test)?
+            {
+                continue;
+            }
+            return Some(&clause.body);
+        }
+        Some(&[])
+    }
+}
+
+fn erase(text: &mut [u8]) {
+    for byte in text {
+        if !matches!(*byte, b'\r' | b'\n') {
+            *byte = b' ';
+        }
+    }
+}
+
+/// Promote just the first logical indentation level of the chosen block.
+/// Resetting columns with form feeds is the same operation used by
+/// imre_ast::indentation. Do not touch continuations or literal contents.
+fn promote(
+    session: &Session,
+    module: &SourceModule,
+    bytes: &mut [u8],
+    range: TextRange,
+) -> Option<()> {
+    let mut depth = 0usize;
+    let mut first = true;
+    for token in session.tokens(&module.parsed).in_range(range) {
+        match token.kind() {
+            TokenKind::Newline => first = true,
+            TokenKind::Indent => depth += 1,
+            TokenKind::Dedent => depth = depth.checked_sub(1)?,
+            TokenKind::NonLogicalNewline | TokenKind::Comment => {}
+            _ => {
+                if first && depth == 0 {
+                    let end = token.start().to_usize();
+                    let start = module.source[..end].rfind('\n').map_or(0, |i| i + 1);
+                    let prefix = &mut bytes[start..end];
+                    if prefix.is_empty()
+                        || !prefix.iter().all(|b| matches!(*b, b' ' | b'\t' | b'\x0c'))
+                    {
+                        return None;
+                    }
+                    prefix.fill(b'\x0c');
+                }
+                first = false;
+            }
+        }
+    }
+    Some(())
+}
+
+pub(super) fn select(
+    session: &Session,
+    id: ModuleId,
+    module: &SourceModule,
+    platform: &str,
+) -> Option<String> {
+    let guard = Guard {
+        session,
+        id,
+        module,
+        platform,
+    };
+    let mut parser = None;
+    let mut expected = Vec::new();
+    for stmt in module.parsed.suite() {
+        if let ast::Stmt::If(branch) = stmt
+            && branch
+                .body
+                .iter()
+                .chain(branch.elif_else_clauses.iter().flat_map(|part| &part.body))
+                .any(|item| matches!(item, ast::Stmt::FunctionDef(_) | ast::Stmt::ClassDef(_)))
+            && let Some(selected) = guard.selected(branch)
+        {
+            let bytes = parser.get_or_insert_with(|| module.source.as_bytes().to_vec());
+            let begin = stmt.start().to_usize();
+            let end = stmt.end().to_usize();
+            if let (Some(first), Some(last)) = (selected.first(), selected.last()) {
+                let range = TextRange::new(first.start(), last.end());
+                erase(&mut bytes[begin..range.start().to_usize()]);
+                erase(&mut bytes[range.end().to_usize()..end]);
+                promote(session, module, bytes, range)?;
+                expected.extend(selected.iter().map(Ranged::range));
+            } else {
+                erase(&mut bytes[begin..end]);
+            }
+        } else {
+            expected.push(stmt.range());
+        }
+    }
+    let parser = parser?;
+    if ast::helpers::any_over_body(
+        module.parsed.suite(),
+        |e| matches!(e, ast::Expr::Attribute(attr) if attr.attr.as_str() == "platform" && attr.ctx != ast::ExprContext::Load),
+    ) {
+        return None;
+    }
+    let text = String::from_utf8(parser).ok()?;
+    // Refuse any layout that would lose a statement or change its span.
+    let parsed = imre_ast::indentation::prepare(&text).parse_module().ok()?;
+    parsed
+        .suite()
+        .iter()
+        .map(Ranged::range)
+        .eq(expected)
+        .then_some(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn select_for_the_executable_target_and_keep_the_original_source() {
+        let text = "import sys as runtime\n\
+                    if runtime.platform == 'win32':\n    def windows(): return 1\n\
+                    elif runtime.platform.startswith('dar'):\n    def apple(): return 2\n\
+                    else:\n    def other(): return 3\n";
+        for (target, function) in [
+            ("windows", "windows"),
+            ("macos", "apple"),
+            ("linux", "other"),
+        ] {
+            let graph =
+                super::super::SourceGraph::single_for_target(text, true, Some(target)).unwrap();
+            let module = &graph.modules[graph.entry];
+            assert_eq!(&*module.source, text);
+            let [ast::Stmt::Import(_), ast::Stmt::FunctionDef(def)] =
+                module.parsed.suite().as_slice()
+            else {
+                panic!("unselected module declarations on {target}");
+            };
+            assert_eq!(def.name.as_str(), function);
+            assert_eq!(&module.source[def.name.range()], function);
+        }
+        assert_eq!(name(Some("unknown")), None);
+    }
+}

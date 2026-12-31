@@ -59,8 +59,7 @@ impl Checker<'_> {
             | Type::Deque(_)
             | Type::PlainObject => true,
             Type::Class(class) => {
-                !self.classes.has_concrete_subclasses(class)
-                    && !self.classes.methods[class].contains_key("__call__")
+                !self.classes.has_concrete_subclasses(class) && !self.classes.declares_call(class)
             }
             _ => false,
         };

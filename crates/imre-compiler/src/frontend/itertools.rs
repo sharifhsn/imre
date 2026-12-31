@@ -3,6 +3,113 @@
 use super::*;
 
 impl Checker<'_> {
+    /// A pair of equivalent constructors may differ only by a tested
+    /// optional encoding. Every operand is an assigned local and neither
+    /// arm has other effects. Retain the callback's real ABI in both arms.
+    pub(super) fn guarded_tokenizer(&self, branch: &ast::StmtIf) -> Option<Expr> {
+        let ast::Expr::Compare(test) = branch.test.as_ref() else {
+            return None;
+        };
+        let [CmpOp::Is] = test.ops.as_ref() else {
+            return None;
+        };
+        let [ast::Expr::Name(encoding), ast::Expr::NoneLiteral(_)] = test.operands.as_ref() else {
+            return None;
+        };
+        let [other] = branch.elif_else_clauses.as_slice() else {
+            return None;
+        };
+        let ([ast::Stmt::Assign(yes)], [ast::Stmt::Assign(no)]) =
+            (branch.body.as_slice(), other.body.as_slice())
+        else {
+            return None;
+        };
+        let ([ast::Expr::Name(left)], [ast::Expr::Name(right)]) =
+            (yes.targets.as_slice(), no.targets.as_slice())
+        else {
+            return None;
+        };
+        if other.test.is_some() || left.id != right.id || self.names.contains_key(left.id.as_str())
+        {
+            return None;
+        }
+        let a = yes.value.as_call_expr()?;
+        let b = no.value.as_call_expr()?;
+        for call in [a, b] {
+            if self.resolve(&call.func)
+                != Some(Binding::Intrinsic(Intrinsic::Declaration(
+                    "_tokenize.TokenizerIter",
+                )))
+            {
+                return None;
+            }
+        }
+        let ([ast::Expr::Name(reader)], [ast::Expr::Name(also)]) =
+            (a.arguments.args.as_ref(), b.arguments.args.as_ref())
+        else {
+            return None;
+        };
+        let ([extra], [codec, flag]) =
+            (a.arguments.keywords.as_ref(), b.arguments.keywords.as_ref())
+        else {
+            return None;
+        };
+        if reader.id != also.id
+            || extra.arg.as_deref() != Some("extra_tokens")
+            || flag.arg.as_deref() != extra.arg.as_deref()
+            || codec.arg.as_deref() != Some("encoding")
+            || codec.value.as_name_expr()?.id != encoding.id
+            || flag.value.as_name_expr()?.id != extra.value.as_name_expr()?.id
+        {
+            return None;
+        }
+        let operand = |name: &ast::ExprName| {
+            let &slot = self.names.get(name.id.as_str())?;
+            self.assigned.contains(&slot).then(|| self.local(slot))
+        };
+        let reader = operand(reader)?;
+        let extra = operand(extra.value.as_name_expr()?)?;
+        let encoding = operand(encoding)?;
+        if ![Type::Str, Type::Bytes]
+            .into_iter()
+            .any(|result| reader.ty == self.types.callable(vec![], result))
+            || extra.ty != Type::Bool
+            || self.types.payload(encoding.ty) != Some(Type::Str)
+        {
+            return None;
+        }
+        let row = self.types.tuple(namedtuples::tokenizer_fields(self.types));
+        Some(Expr {
+            ty: self.types.cursor(row),
+            kind: ExprKind::Builtin(Builtin::Tokenizer, vec![reader, extra, encoding]),
+        })
+    }
+
+    pub(super) fn tokenizer_iter(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+        // Presence of encoding changes the callback ABI. Never select the ABI
+        // by inspecting a runtime result or accepting an opaque callable.
+        let encoded = call
+            .arguments
+            .keywords
+            .iter()
+            .any(|kw| kw.arg.as_deref() == Some("encoding"));
+        let returns = if encoded { Type::Bytes } else { Type::Str };
+        let mut params = vec![
+            ParameterKind::PositionalOnly.parameter(
+                "readline",
+                self.types.callable(vec![], returns),
+                None,
+            ),
+            ParameterKind::KeywordOnly.parameter("extra_tokens", Type::Bool, None),
+        ];
+        if encoded {
+            params.push(ParameterKind::KeywordOnly.parameter("encoding", Type::Str, None));
+        }
+        let args = self.arguments(call, &params, None)?;
+        let row = self.types.tuple(namedtuples::tokenizer_fields(self.types));
+        Ok(self.ordered_builtin(Builtin::Tokenizer, self.types.cursor(row), args))
+    }
+
     pub(super) fn batched_cursor(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
         let params = [
             ParameterKind::PositionalOrKeyword.parameter("iterable", Type::Int, None),
@@ -210,14 +317,80 @@ impl Checker<'_> {
                 .is_none()
                 .then(|| source.clone());
         }
-        let element = self.cursor_source_element(source.ty)?;
+        let input = self.deque_cursor(source.clone());
+        let element = self.cursor_source_element(input.ty)?;
         Some(Expr {
             ty: self.types.var_tuple(element),
-            kind: ExprKind::Builtin(Builtin::IterableTuple, vec![source.clone()]),
+            kind: ExprKind::Builtin(Builtin::IterableTuple, vec![input]),
+        })
+    }
+
+    /// Stored chain cursors may retain a live list and an existing iterator.
+    /// Direct iteration uses the broader pipeline lowering in chain_input.
+    pub(super) fn list_chain(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+        self.reject_builtin_keywords(call)?;
+        let [first, second] = call.arguments.args.as_ref() else {
+            return Err(error(self.source, call, "stored chain requires two inputs"));
+        };
+        let prefix = self.expr(first)?;
+        let Some(element) = self.types.element(prefix.ty) else {
+            return Err(error(
+                self.source,
+                first,
+                "stored chain requires a list prefix",
+            ));
+        };
+        let tail = self.cursor_source_value(second)?;
+        if self.types.cursor_element(tail.ty) != Some(element) {
+            return Err(error(
+                self.source,
+                second,
+                "stored chain requires an iterator with the same element type",
+            ));
+        }
+        Ok(Expr {
+            ty: self.types.cursor(element),
+            kind: ExprKind::Builtin(Builtin::ListChain, vec![prefix, tail]),
         })
     }
 
     /// Constructors consume each input once, but return an independently pullable cursor.
+    pub(super) fn starred_product(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+        let [ast::Expr::Starred(star)] = call.arguments.args.as_ref() else {
+            return Err(error(
+                self.source,
+                call,
+                "starred product requires one unpacked argument",
+            ));
+        };
+        if !call.arguments.keywords.is_empty() {
+            return Err(error(
+                self.source,
+                call,
+                "starred product does not support keywords",
+            ));
+        }
+        // Evaluate the entire list before snapshotting any pool. Its length
+        // determines the row width at runtime, independently of pool size.
+        let source = self.expr(&star.value)?;
+        let element = self
+            .types
+            .element(source.ty)
+            .filter(|&pool| self.types.is_plain_tuple(pool))
+            .and_then(|pool| self.types.homogeneous_tuple_element(pool))
+            .ok_or_else(|| {
+                error(
+                    self.source,
+                    star,
+                    "starred product requires a list of homogeneous plain tuples",
+                )
+            })?;
+        Ok(Expr {
+            ty: self.types.cursor(self.types.var_tuple(element)),
+            kind: ExprKind::Builtin(Builtin::ProductPools, vec![source]),
+        })
+    }
+
     pub(super) fn combinatorial_cursor(
         &mut self,
         call: &ast::ExprCall,
@@ -380,8 +553,7 @@ impl Checker<'_> {
         if n == 0 {
             // Do evaluate the supplied expression, but do not call iter on it.
             // range is represented by a private cursor even in this discarded position.
-            let value = if matches!(source, ast::Expr::Call(call) if matches!(&*call.func, ast::Expr::Name(name) if name.id == "range")
-                && self.resolve(&call.func).is_none() && !self.names.contains_key("range"))
+            let value = if matches!(source, ast::Expr::Call(call) if self.unshadowed_builtin(&call.func, "range"))
             {
                 self.cursor_source(source)?.0
             } else {
@@ -519,28 +691,121 @@ impl Checker<'_> {
         Ok(value)
     }
 
+    /// A deque needs its own live iterator before an ordinary cursor
+    /// consumer can borrow it. Keep the original receiver rooted once.
+    fn deque_cursor(&self, source: Expr) -> Expr {
+        let Some(element) = self.types.deque_element(source.ty) else {
+            return source;
+        };
+        Expr {
+            ty: self.types.cursor(element),
+            kind: ExprKind::Builtin(Builtin::DequeIter { reverse: false }, vec![source]),
+        }
+    }
+
+    /// Acquire the stream now, independently of whether it is ever
+    /// pulled. An optional stream must raise at iter(None).
+    pub(super) fn iter_stream(&mut self, source: Expr) -> Expr {
+        let mut scope = calls::ArgumentScope::default();
+        let mut stream = scope.hold(self, source);
+        if let Some(ty) = self.types.payload(stream.ty) {
+            let missing = Expr {
+                ty: Type::Bool,
+                kind: ExprKind::Builtin(Builtin::IsNone, vec![stream.clone()]),
+            };
+            stream = scope.hold(
+                self,
+                Expr {
+                    ty,
+                    kind: ExprKind::Conditional(
+                        Box::new(missing),
+                        Box::new(calls::type_error(
+                            ty,
+                            vec![],
+                            "'NoneType' object is not iterable".into(),
+                        )),
+                        Box::new(Expr {
+                            ty,
+                            kind: ExprKind::Unwrap(Box::new(stream)),
+                        }),
+                    ),
+                },
+            );
+        }
+        scope.body.push(Statement::Expr(
+            self.stream_iteration(stream.clone(), false),
+        ));
+        scope.finish(stream)
+    }
+
+    /// Acquire an erased iterable before its first pull, including any
+    /// TypeError for non-iterables and closed-stream checks.
+    pub(super) fn erased_cursor(&self, source: Expr) -> Expr {
+        Expr {
+            ty: self.types.cursor(Type::ObjectValue),
+            kind: ExprKind::Builtin(Builtin::IterableCursor, vec![source]),
+        }
+    }
+
     pub(super) fn iter_cursor(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
         self.reject_builtin_keywords(call)?;
         let cursor = self.cursor_source_value(&call.arguments.args[0])?;
-        if cursor.ty == Type::StringIO {
-            return Ok(self.open_string_io(cursor));
-        }
-        if let Some(element) = self.types.deque_element(cursor.ty) {
-            return Ok(Expr {
-                ty: self.types.cursor(element),
-                kind: ExprKind::Builtin(Builtin::DequeIter { reverse: false }, vec![cursor]),
-            });
-        }
-        if !matches!(cursor.ty, Type::CsvReader(_))
-            && self.types.cursor_element(cursor.ty).is_none()
+        if cursor.ty == Type::ObjectValue
+            || self.types.cursor_element(cursor.ty) == Some(Type::ObjectValue)
         {
+            return Ok(self.erased_cursor(cursor));
+        }
+        if let Type::Class(class) = cursor.ty
+            && self.classes.has_record_iterator(class)
+        {
+            let iterator = self.record_primitive(cursor, "__iter__", &[], call)?;
+            if self.types.cursor_element(iterator.ty).is_some()
+                || self.can_iterate_stream(iterator.ty)
+                || self.is_record_iterator(iterator.ty)
+            {
+                return Ok(iterator);
+            }
             return Err(error(
                 self.source,
                 call,
-                "iter requires a supported iterator",
+                "iter requires a first-class iterator result",
             ));
         }
-        Ok(cursor)
+        let ty = self.types.payload(cursor.ty).unwrap_or(cursor.ty);
+        if self.can_iterate_stream(ty) {
+            return Ok(self.iter_stream(cursor));
+        }
+        let cursor = self.deque_cursor(cursor);
+        if matches!(cursor.ty, Type::CsvReader(_)) || self.types.cursor_element(cursor.ty).is_some()
+        {
+            return Ok(cursor);
+        }
+        if matches!(
+            cursor.ty,
+            Type::Str
+                | Type::StrLiteral(_)
+                | Type::Bytes
+                | Type::ListInt
+                | Type::List(_)
+                | Type::Tuple(_)
+                | Type::VarTuple(_)
+                | Type::Dict(_)
+                | Type::Set(_)
+        ) && let Some(element) = self.cursor_source_element(cursor.ty)
+        {
+            return Ok(Expr {
+                ty: self.types.cursor(element),
+                kind: ExprKind::Builtin(Builtin::IterableCursor, vec![cursor]),
+            });
+        }
+        Err(error(
+            self.source,
+            call,
+            &format!(
+                "iter requires a supported iterator, got {}",
+                self.type_name(cursor.ty)
+            ),
+        ))
     }
 
     pub(super) fn next_cursor(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
@@ -563,7 +828,7 @@ impl Checker<'_> {
             } else {
                 pipelines::Consumption::Normal
             };
-            let input = self.callback_input(inner, None, pipeline, consumption)?;
+            let input = self.callback_input(inner, None, pipeline, consumption, None)?;
             return self.next_prepared(input, rest, call);
         }
         let source = self.expr(source)?;
@@ -583,7 +848,13 @@ impl Checker<'_> {
         rest: &[ast::Expr],
         call: &ast::ExprCall,
     ) -> Result<Expr, String> {
-        let prepared = if matches!(source.ty, Type::CsvReader(_)) {
+        let prepared = if self.is_record_iterator(source.ty) {
+            if rest.is_empty() {
+                // Preserve the original StopIteration, including its payload.
+                return self.record_primitive(source, "__next__", &[], call);
+            }
+            self.prepare_record_next(source, call)?
+        } else if matches!(source.ty, Type::CsvReader(_)) {
             if rest.is_empty() {
                 return Ok(Expr {
                     ty: self.csv_row_type(source.ty),
@@ -591,10 +862,7 @@ impl Checker<'_> {
                 });
             }
             self.prepare_csv_reader(source)
-        } else if matches!(
-            source.ty,
-            Type::TextIO | Type::StringIO | Type::BinaryIO | Type::BytesIO
-        ) {
+        } else if self.can_iterate_stream(source.ty) {
             let mut lines = self.prepare_file_lines(source);
             // next(stream) pulls directly. It does not invoke iter(stream)'s
             // separate closed-file check before readline.

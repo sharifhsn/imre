@@ -85,9 +85,9 @@ pub(super) fn collects_lists(graph: &SourceGraph, module: ModuleId, expr: &ast::
     list_depth(graph, module, expr, 0) == Some(2)
 }
 
-/// A string-keyed display with different literal value types needs a tag on each
+/// A string-keyed display with different scalar value types needs a tag on each
 /// value. Homogeneous displays keep their ordinary unboxed storage.
-pub(super) fn mixed_scalar_fields(dict: &ast::ExprDict) -> bool {
+pub(super) fn mixed_scalar_fields(checker: &Checker<'_>, dict: &ast::ExprDict) -> bool {
     let mut first = None;
     let mut mixed = false;
     for item in &dict.items {
@@ -105,6 +105,17 @@ pub(super) fn mixed_scalar_fields(dict: &ast::ExprDict) -> bool {
             {
                 Type::Int
             }
+            ast::Expr::Name(name) => match checker
+                .names
+                .get(name.id.as_str())
+                .map(|&slot| checker.locals[slot])
+            {
+                Some(ty @ (Type::None | Type::Bool | Type::Int | Type::Str)) => ty,
+                _ => return false,
+            },
+            ast::Expr::Call(call) if checker.unshadowed_builtin(&call.func, "int") => Type::Int,
+            ast::Expr::Call(call) if checker.unshadowed_builtin(&call.func, "str") => Type::Str,
+            ast::Expr::Call(call) if checker.unshadowed_builtin(&call.func, "bool") => Type::Bool,
             _ => return false,
         };
         mixed |= *first.get_or_insert(kind) != kind;
@@ -129,6 +140,17 @@ pub(super) fn constant(expr: &ast::Expr) -> bool {
         }
         _ => false,
     }
+}
+
+/// Only an actual native dict with this invariant layout may cross a
+/// dict[str, Any] boundary. A tagged document, a mapping proxy, an
+/// ordered dict and a homogeneous container keep their original ABI.
+pub(super) fn object_dict(types: &Types, ty: Type) -> bool {
+    matches!(ty, Type::Dict(_)) && ty == types.dict(Type::Str, Type::ObjectValue)
+}
+
+pub(super) fn plain_display(rhs: &ast::Expr) -> bool {
+    matches!(rhs, ast::Expr::Dict(display) if display.items.iter().all(|entry| entry.key.is_some()))
 }
 
 /// A fresh literal has no container owner before its destination chooses storage.
@@ -197,6 +219,53 @@ impl Checker<'_> {
         })
     }
 
+    pub(super) fn map_field_source(&self, owner: Type, index: usize) -> Option<TypeDeclaration> {
+        let Type::Class(class) = owner else {
+            return None;
+        };
+        let field = self.classes.declarations.definitions[class]
+            .fields
+            .get(index)?;
+        Some(TypeDeclaration {
+            module: field.module,
+            annotation: field.ty.range(),
+        })
+    }
+
+    pub(super) fn map_origins(&self, receiver: &Expr) -> Vec<TypeDeclaration> {
+        match self.value_source(receiver) {
+            Some(ValueSource::MapOrigins(origins)) => origins.to_vec(),
+            _ => self.value_declaration(receiver).into_iter().collect(),
+        }
+    }
+
+    pub(super) fn writable_map_site(&self, site: Option<TypeDeclaration>) -> bool {
+        site.is_some_and(|site| {
+            self.types
+                .writable_map(site.module, site.annotation.start().to_u32())
+        })
+    }
+
+    // A rejected store or a native consumer can identify a declaration
+    // whose literal or parameter needs a writable dictionary. The
+    // discovery pass records demand only. It never converts a parsed
+    // owner or detaches an existing alias, and lowering must still check
+    // the receiver and every stored value with the selected layout.
+    pub(super) fn require_writable_map(&self, receiver: &Expr) {
+        if receiver.ty == Type::JsonObject
+            && let Some(inference) = self.inference
+        {
+            for owner in self.map_origins(receiver) {
+                if self
+                    .types
+                    .request_writable_map(owner.module, owner.annotation.start().to_u32())
+                {
+                    inference.layout_changed();
+                }
+            }
+        }
+    }
+
     /// Carry an existing document owner across an annotation. Other values keep
     /// the ordinary annotation context, including JSON projections and fresh displays.
     pub(super) fn document_annotation_value(
@@ -222,10 +291,20 @@ impl Checker<'_> {
                 },
             );
         }
+        // A Python dictionary display is writable even if it currently
+        // holds only JSON scalars. Keep its owner through an alias,
+        // a field assignment or a return. Parsed data still supplies
+        // its own layout below.
+        let writable = ordinary == Type::JsonObject && document == MAP;
+        if writable && plain_display(rhs) {
+            return self.expr_expected(rhs, self.types.dict(Type::Str, Type::ObjectValue));
+        }
         let retained = |actual| {
             actual == document || actual == ANY || document == ANY && matches!(actual, LIST | MAP)
         };
-        let value = self.expr_expected_if(rhs, ordinary, |_, ty| retained(ty))?;
+        let value = self.expr_expected_if(rhs, ordinary, |checker, ty| {
+            retained(ty) || writable && object_dict(checker.types, ty)
+        })?;
         if retained(value.ty) {
             self.document_coerce(value, document, rhs)
         } else {

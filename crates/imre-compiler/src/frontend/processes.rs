@@ -180,6 +180,7 @@ pub(super) fn process_error_view(
                     | ProcessOperation::RunUntilComplete
                     | ProcessOperation::TaskResult
                     | ProcessOperation::Gather { .. }
+                    | ProcessOperation::ExitStackClose
                     | ProcessOperation::ContextEnter
                     | ProcessOperation::ContextExit
                     | ProcessOperation::ContextThrow,
@@ -1124,7 +1125,7 @@ impl Checker<'_> {
                     // dynamic -1 would create a pipe and change the returned type.
                     if (index == 5 && api == LaunchApi::CheckOutput)
                         || validation != 0
-                        || matches!(value.ty, Type::TextIO | Type::StringIO | Type::BinaryIO | Type::BytesIO)
+                        || matches!(value.ty, Type::TextIO | Type::TextWrapper | Type::StringIO | Type::BinaryIO | Type::BytesIO)
                         || integer_deadline(arg)
                         || matches!(&value.kind, ExprKind::Builtin(Builtin::FileFileno, _))
                     {
@@ -1147,7 +1148,11 @@ impl Checker<'_> {
             if (streams >> shift) & 15 == 6
                 && matches!(
                     args.values[args.order[param]].ty,
-                    Type::BinaryIO | Type::BytesIO | Type::TextIO | Type::StringIO
+                    Type::BinaryIO
+                        | Type::BytesIO
+                        | Type::TextIO
+                        | Type::TextWrapper
+                        | Type::StringIO
                 )
             {
                 streams |= 1 << shift;
@@ -1402,6 +1407,48 @@ impl Checker<'_> {
             });
         }
         self.coerce(value, expected, expression)
+    }
+
+    pub(super) fn gettext_call(
+        &mut self,
+        name: &str,
+        call: &ast::ExprCall,
+    ) -> Result<Expr, String> {
+        self.reject_builtin_keywords(call)?;
+        let (symbol, prefix) = match (name, call.arguments.args.len()) {
+            ("gettext.ngettext", 3) => ("imre_ngettext", true),
+            ("gettext.gettext", 1) => ("imre_gettext", true),
+            ("gettext.textdomain", 0) => ("imre_gettext_domain", false),
+            ("gettext.textdomain", 1) => ("imre_gettext_select", false),
+            ("gettext.bindtextdomain", 1) => ("imre_gettext_directory", true),
+            ("gettext.bindtextdomain", 2) => ("imre_gettext_bind", false),
+            _ => return Err(self.unsupported_builtin(name, call)),
+        };
+        let mut args = Vec::new();
+        for (index, arg) in call.arguments.args.iter().enumerate() {
+            let value = self.expr(arg)?;
+            let allowed = if index == 2 {
+                value.ty == Type::Int
+            } else {
+                matches!(value.ty, Type::Str | Type::StrLiteral(_))
+            };
+            if !allowed {
+                return Err(self.unsupported_builtin(name, call));
+            }
+            args.push(value);
+        }
+        if prefix {
+            args.push(if self.graph.python_layout.is_some() {
+                self.installation_path(Intrinsic::SysBasePrefix, call)?
+            } else {
+                unpacking::string("")
+            });
+        }
+        Ok(operation(
+            ProcessOperation::Gettext(symbol),
+            Type::Str,
+            args,
+        ))
     }
 
     /// A string default keeps a precise string result, while None uses the

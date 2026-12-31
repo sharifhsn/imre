@@ -134,6 +134,25 @@ pub(crate) fn read_input() -> Result<Str> {
     Ok(Str::from(all))
 }
 
+/// Read characters from the same process-wide decoder as input() and readline().
+pub(crate) fn read_input_size(mut remaining: usize) -> Result<Str> {
+    let mut input = INPUT.lock().unwrap_or_else(|poison| poison.into_inner());
+    let mut text = String::new();
+    input.eof = false;
+    while remaining > 0 {
+        let chunk = crate::objects::text_prefix(&input.text[input.offset..], &mut remaining);
+        text.try_reserve(chunk.len())
+            .map_err(|_| crate::Error::allocation())?;
+        text.push_str(chunk);
+        input.offset += chunk.len();
+        if remaining == 0 || input.eof {
+            break;
+        }
+        input.fill(&mut io::stdin().lock(), encoding::settings(false, None))?;
+    }
+    Ok(Str::from(text))
+}
+
 pub(crate) fn read_input_line() -> Result<Str> {
     let mut input = INPUT.lock().unwrap_or_else(|poison| poison.into_inner());
     input.line()

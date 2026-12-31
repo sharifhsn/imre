@@ -1,0 +1,980 @@
+{
+  "complete": true,
+  "reference_only": true,
+  "platform": "Linux-6.18.64-x86_64-with-glibc2.41",
+  "python": "3.14.5 (main, Jun  2 2026, 22:25:17) [Clang 22.1.3 ]",
+  "affinity": [
+    4
+  ],
+  "input_sha256": "194b1c34fada9703683acb1d234289e97e5cb9ea34387a97e6a0ca86ce923812",
+  "harness_sha256": "c8c87193f74fbbae0eb32d1b9e67b88a42045d6fb32af17db5b4ebcb2fea063b",
+  "wheels": {
+    "black-26.12.0-py3-none-any.whl": "d32b0d93fc87c254d8e6697eb17d1704ccd15447694f1391b2c27795de7c6192",
+    "click-8.5.1-py3-none-any.whl": "8bb5376d2006950386f8c6427613334a2acadc5f559cb80e638d00b4df957e37",
+    "mypy_extensions-1.2.0-py3-none-any.whl": "993e7a20aa5671eb41a7132cf555af30062da99729601601b9a8382b11cae768",
+    "packaging-26.4-py3-none-any.whl": "81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2",
+    "pathspec-1.1.1-py3-none-any.whl": "a00ce642f577bf7f473932318056212bc4f8bfdf53128c78bbd5af0b9b20b189",
+    "platformdirs-4.16.0-py3-none-any.whl": "b1e850499b77dd0c1d949a34c72f54efa964c59e66eb94bcc9ea05ceeb33dc18",
+    "pytokens-0.4.1-py3-none-any.whl": "26cef14744a8385f35d0e095dc8b3a7583f6c953c2e3d269c7f82484bf5ad2de"
+  },
+  "programs": {
+    "cpython": "c27397da5541f67655be462e128ca3d3eb6e0a8eb0d39036896c9042529f4304"
+  },
+  "samples": 0,
+  "cases": {
+    "black": {
+      "outputs": {
+        "cpython": {
+          "src/_black_version.py": {
+            "bytes": 20,
+            "sha256": "18be5bf64db0b9b46302aefab63ea6e1978d883026616229ef148cf0282d85c3",
+            "mode": 420
+          },
+          "src/black/__init__.py": {
+            "bytes": 67758,
+            "sha256": "88b9c571fe3d03e39fe3aa7c1ed6b3b4631c80a8700303dfd331b4791693f290",
+            "mode": 420
+          },
+          "src/black/__main__.py": {
+            "bytes": 47,
+            "sha256": "9a881e038a3dcede30fae7cabda42348486d4a042470c54b2bd0a1bdd079c07f",
+            "mode": 420
+          },
+          "src/black/_width_table.py": {
+            "bytes": 3096,
+            "sha256": "df03af6f43fa2d21f572e748fe896f6217428afee3f0952e2b6fdcaedaba88f5",
+            "mode": 420
+          },
+          "src/black/brackets.py": {
+            "bytes": 15312,
+            "sha256": "5d210e8289f3433d7aeb0c1760bc846261e3260e44054142ff3cc6aa4476e3ac",
+            "mode": 420
+          },
+          "src/black/cache.py": {
+            "bytes": 4872,
+            "sha256": "b5dc19f7e1876407d6afa5f55c2dc254367a4cf9863172610252017464b3b412",
+            "mode": 420
+          },
+          "src/black/comments.py": {
+            "bytes": 50171,
+            "sha256": "06d8486ece481259f147be32d393e93a61b17f9fb3263c780b0fbe7ec741ad22",
+            "mode": 420
+          },
+          "src/black/concurrency.py": {
+            "bytes": 10234,
+            "sha256": "4637a01029956f4c61ccb6405ca20be242cefd8f62d7c39a4354ddad21d3e4fa",
+            "mode": 420
+          },
+          "src/black/const.py": {
+            "bytes": 321,
+            "sha256": "53b7039e15a58e6ae278eb4f05474ed95733ebd27f55707af81afde30b8256ea",
+            "mode": 420
+          },
+          "src/black/debug.py": {
+            "bytes": 1922,
+            "sha256": "ed843cbc4ae37fe3f8cc6e5d75b87e469768b3a022a5dd2260d648df3183f57d",
+            "mode": 420
+          },
+          "src/black/files.py": {
+            "bytes": 16389,
+            "sha256": "b8dddf125248337a171177bd371070f7a44fd19635d9d972bf20a8849a3bea0a",
+            "mode": 420
+          },
+          "src/black/handle_ipynb_magics.py": {
+            "bytes": 17728,
+            "sha256": "89108fcfab7e1001e5ed02c2a1a33cfd60fd45e86bfba5083eff8eb99fc7f931",
+            "mode": 420
+          },
+          "src/black/linegen.py": {
+            "bytes": 131778,
+            "sha256": "d6894c3a50814e69b04fcbbd8f7301de99e3e463ae937630f2ae8ffaf4b50bdc",
+            "mode": 420
+          },
+          "src/black/lines.py": {
+            "bytes": 75841,
+            "sha256": "7d5ee01b098e25fdd87d5906ef76d7dbe089a7c76963e8b203e4c803d5e934c8",
+            "mode": 420
+          },
+          "src/black/mode.py": {
+            "bytes": 12859,
+            "sha256": "9d7d9439907b4748430d190f3ca6fc332fc69bdda489280f6fd52ba775fa587b",
+            "mode": 420
+          },
+          "src/black/nodes.py": {
+            "bytes": 35341,
+            "sha256": "2de56715c29b67bd013dccc72aac2d1528eef129df72e4c89f5e6d5ca15547fc",
+            "mode": 420
+          },
+          "src/black/numerics.py": {
+            "bytes": 1753,
+            "sha256": "608a2e98260321a77bd82979af480b77cb12695581e2b0a2b668e60fb21d00b2",
+            "mode": 420
+          },
+          "src/black/output.py": {
+            "bytes": 4204,
+            "sha256": "71406738501ae7b1dc6f435c20e12301003203a3f5fd48f21c6e41fcf29ae905",
+            "mode": 420
+          },
+          "src/black/parsing.py": {
+            "bytes": 10151,
+            "sha256": "33acc9f6ae340ace248a1f9ed568bbf3cfdfc3cdf9880924f387c4714588c70f",
+            "mode": 420
+          },
+          "src/black/ranges.py": {
+            "bytes": 31790,
+            "sha256": "099ebb2fdd1a98768c97f2031617ffe3a66bbaacd617120e48adfa086062d6a2",
+            "mode": 420
+          },
+          "src/black/report.py": {
+            "bytes": 4527,
+            "sha256": "8086e60f575973e15985faf5d999689b2dd4d4e1b4a31aab8c077d24fcfa9377",
+            "mode": 420
+          },
+          "src/black/resources/__init__.py": {
+            "bytes": 0,
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "mode": 420
+          },
+          "src/black/rusty.py": {
+            "bytes": 557,
+            "sha256": "e0b2a8dca4d459867670de902a6c306556ec08db767e9bb9973b9ed95faec480",
+            "mode": 420
+          },
+          "src/black/schema.py": {
+            "bytes": 431,
+            "sha256": "aeed33f4403e7f7c1f2cb54f79f785a4cd2ce0662c620fd48e93a230b86375b0",
+            "mode": 420
+          },
+          "src/black/strings.py": {
+            "bytes": 17522,
+            "sha256": "e8c75da14f1eecb7a2fe6b420635f5050eec036ee25b6a6971ec0475492ef5ac",
+            "mode": 420
+          },
+          "src/black/trans.py": {
+            "bytes": 112002,
+            "sha256": "f558dca2fd4c5bab9d43ecb6547ac03f8577e81622f601afcd4677ad70132235",
+            "mode": 420
+          },
+          "src/blackd/__init__.py": {
+            "bytes": 11059,
+            "sha256": "05cfd568aa93116e8aad2b1e512360340e99d0b8f57dfed729ff7d637874b4f4",
+            "mode": 420
+          },
+          "src/blackd/__main__.py": {
+            "bytes": 37,
+            "sha256": "2f8c407038752b9cdbe92b09075d3601ec16d86d773fdfb0d91884c2e163f160",
+            "mode": 420
+          },
+          "src/blackd/client.py": {
+            "bytes": 4717,
+            "sha256": "74ca6728830a509de4b7db9775bd25b0ef56bfe46fb407b8707645115ad61ac3",
+            "mode": 420
+          },
+          "src/blackd/middlewares.py": {
+            "bytes": 1487,
+            "sha256": "bae7e94492cd19e2146ffaa1a7b5c3e65e3c43bfa98befc0a4d39bad535043d1",
+            "mode": 420
+          },
+          "src/blackd_format/__init__.py": {
+            "bytes": 11749,
+            "sha256": "37ed295bb81dbcef8f9632ddc22a4b4c050100fc5afba0e0031cf7e3ca6096aa",
+            "mode": 420
+          },
+          "src/blackd_format/__main__.py": {
+            "bytes": 65,
+            "sha256": "e9d4355c8af75258c8d66395a9a286145e66534d7b6a11af0021c2cc11afd3b8",
+            "mode": 420
+          },
+          "src/blib2to3/__init__.py": {
+            "bytes": 8,
+            "sha256": "f7ff302fd49cbfcfc2b3c1c9c891c6bf1d6fc1712bb2ebe5b00a8d64b709411d",
+            "mode": 420
+          },
+          "src/blib2to3/pgen2/__init__.py": {
+            "bytes": 143,
+            "sha256": "858eb0f50533bd3bd16fe32815f77fabfed92ede885070b6cb15827ec66ea500",
+            "mode": 420
+          },
+          "src/blib2to3/pgen2/driver.py": {
+            "bytes": 10437,
+            "sha256": "2e2b49ec33b68305cfd75897a18812795f4d62f63f60c41ef9fa05121c5461f1",
+            "mode": 420
+          },
+          "src/blib2to3/pgen2/grammar.py": {
+            "bytes": 6836,
+            "sha256": "ca0affcffbdc3ae4b9a1014b48daf87553f7ffd03383cf54f06b69cc26bca642",
+            "mode": 420
+          },
+          "src/blib2to3/pgen2/literals.py": {
+            "bytes": 1580,
+            "sha256": "6e5ee0069c08b1d452b7c95a184452c8e561e18a4a4a7014208d78081713e4cb",
+            "mode": 420
+          },
+          "src/blib2to3/pgen2/parse.py": {
+            "bytes": 19233,
+            "sha256": "9f8bd696501afb1be13e5984f384a19c4462456a18785800669a3f2e8f1a47d8",
+            "mode": 420
+          },
+          "src/blib2to3/pgen2/pgen.py": {
+            "bytes": 14131,
+            "sha256": "cb9a83687e3e824230f958731623d1de162ef1e0df5927fecffedd105d12e292",
+            "mode": 420
+          },
+          "src/blib2to3/pgen2/token.py": {
+            "bytes": 1810,
+            "sha256": "f982de75c962d4702c811941a5e6b7eca25c08da17f60744773f82cdbad4bb9c",
+            "mode": 420
+          },
+          "src/blib2to3/pgen2/tokenize.py": {
+            "bytes": 11979,
+            "sha256": "de1ca6cb85444a477a1d139ddd2928711158bb9b25aa7b94f19b8b2161dfb3d6",
+            "mode": 420
+          },
+          "src/blib2to3/pygram.py": {
+            "bytes": 4862,
+            "sha256": "c2f0287e411f085457a8a36110ba3080e2c5a40557a17f875477a55ffc9a83a2",
+            "mode": 420
+          },
+          "src/blib2to3/pytree.py": {
+            "bytes": 19409,
+            "sha256": "854a22cdc5b2f04dd1d5e699d8377eeadbd27f457f6c81efd5caf73bdc13a533",
+            "mode": 420
+          }
+        }
+      },
+      "changed": {
+        "cpython": [
+          "src/black/comments.py",
+          "src/black/concurrency.py",
+          "src/black/handle_ipynb_magics.py",
+          "src/black/linegen.py",
+          "src/black/lines.py",
+          "src/black/mode.py",
+          "src/black/parsing.py",
+          "src/black/trans.py",
+          "src/blackd/__init__.py",
+          "src/blib2to3/pgen2/tokenize.py"
+        ]
+      },
+      "measurements": []
+    },
+    "ruff": {
+      "outputs": {
+        "cpython": {
+          "scripts/add_plugin.py": {
+            "bytes": 5225,
+            "sha256": "1f980a8fe71a61516e6bf26bfe809fa4272334d5a6e90e8f08c02ca2abe6b605",
+            "mode": 420
+          },
+          "scripts/add_rule.py": {
+            "bytes": 7133,
+            "sha256": "b546c3553ebba6983781d606efff1a0fa69ed8c142ace882f95a101c042932d4",
+            "mode": 420
+          },
+          "scripts/build_ruff_pgo.py": {
+            "bytes": 18206,
+            "sha256": "626e9b3dd5a6057569ffdf29c5e16c8ebbeb7ddaf2f3dcb50376bee05fe4e67a",
+            "mode": 420
+          },
+          "scripts/bump-workspace-crate-versions.py": {
+            "bytes": 5138,
+            "sha256": "d2efe33854d1fea8c82700e397f714e2617bac6c9f1ca7bcc870e5c38b098495",
+            "mode": 420
+          },
+          "scripts/check-cargo-bans.py": {
+            "bytes": 5707,
+            "sha256": "4633e12e759416bf0b5f02d112b74e741bb4514291a582304f68a843975def4d",
+            "mode": 420
+          },
+          "scripts/check_docs_formatted.py": {
+            "bytes": 12994,
+            "sha256": "6050e74fcfef8c8bcfd035854e30d4aaa68a45d650410cba571ec42279d10fe4",
+            "mode": 420
+          },
+          "scripts/collect_ty_ecosystem_run_metadata.py": {
+            "bytes": 15588,
+            "sha256": "c38b39f0c12d354fbf2beac85eff0c875f9b31df1a2190ae3240f284957cb02f",
+            "mode": 420
+          },
+          "scripts/conformance.py": {
+            "bytes": 38083,
+            "sha256": "240e0afa2a9a782b53d88b14b8bb4be0cea9c657c8df3dee0ec7b8212166bb96",
+            "mode": 420
+          },
+          "scripts/ecosystem_all_check.py": {
+            "bytes": 2768,
+            "sha256": "bb7521fbaa3e4bfe3660d1faa6806ca6278b895ea55c8e15be179dce94ca9103",
+            "mode": 420
+          },
+          "scripts/generate-crate-readmes.py": {
+            "bytes": 7043,
+            "sha256": "b51e1c5249cf42acaa2c11b2bcf6c6fee8c2ef99077358f22f1a96951fa30fd9",
+            "mode": 420
+          },
+          "scripts/generate_builtin_modules.py": {
+            "bytes": 4031,
+            "sha256": "201bfc66da049bcebfb3fc46793b684c87167d65c8cdfaf09c910be509976640",
+            "mode": 420
+          },
+          "scripts/generate_known_standard_library.py": {
+            "bytes": 2383,
+            "sha256": "73e62ed218170095cda435f9c01f06eadfd94ad90b8cdb3912b0ca2466530c3e",
+            "mode": 420
+          },
+          "scripts/generate_mkdocs.py": {
+            "bytes": 11254,
+            "sha256": "357553b8596d6a633e3740b4db70269a876248254d02adf8af071a9b64736f1f",
+            "mode": 420
+          },
+          "scripts/memory_report.py": {
+            "bytes": 16758,
+            "sha256": "e1f4d89dbc8a91ec41fea96724dd25245ed66db2f33538ec5f8d9f448c036540",
+            "mode": 420
+          },
+          "scripts/patch-dist-manifest-checksums.py": {
+            "bytes": 2040,
+            "sha256": "e9a2d7b35ef60fea6ae440d4acd49598a70b911a37b69f84b8b4bdad608a18ce",
+            "mode": 420
+          },
+          "scripts/publish-crates.py": {
+            "bytes": 6675,
+            "sha256": "e55143a9b1155e0182d762b50afd9d77b3255b101d787db27316e3aad2180952",
+            "mode": 420
+          },
+          "scripts/run_ty_ecosystem_repro.py": {
+            "bytes": 3109,
+            "sha256": "6c59269248fc0fb069ee1d3116d0a8b456d8054101dee34fd3309f2c408ee7fa",
+            "mode": 420
+          },
+          "scripts/setup_primer_project.py": {
+            "bytes": 8076,
+            "sha256": "85e6f1d7cf8dacd25e73f68ceb05158b1eda937675f0bf9d0533565eddc770bf",
+            "mode": 420
+          },
+          "scripts/transform_readme.py": {
+            "bytes": 3161,
+            "sha256": "f58312d347ac263b716ec8fb4bc26cc6d5c8c84ca19eaa3514a17035f1f170a0",
+            "mode": 420
+          },
+          "scripts/ty_benchmark/src/benchmark/__init__.py": {
+            "bytes": 2413,
+            "sha256": "a6acef578b757bf2e44d436b8fdb402f20d7efae1d73f7d079cdb5249399565e",
+            "mode": 420
+          },
+          "scripts/ty_benchmark/src/benchmark/lsp_client.py": {
+            "bytes": 5812,
+            "sha256": "7b52f5b9f3c091be724ed2e162a27f10d14a7b7b06162a73d4458d1b99b6b85f",
+            "mode": 420
+          },
+          "scripts/ty_benchmark/src/benchmark/projects.py": {
+            "bytes": 14454,
+            "sha256": "cdac9f5e228f4a0e08ac4666fbce7a29e26f9060fc82119ac787faf5533a804a",
+            "mode": 420
+          },
+          "scripts/ty_benchmark/src/benchmark/run.py": {
+            "bytes": 5883,
+            "sha256": "e157ca3b333e929744622c53c95891c7829718b043ea35e2762808776c80f123",
+            "mode": 420
+          },
+          "scripts/ty_benchmark/src/benchmark/snapshot.py": {
+            "bytes": 5089,
+            "sha256": "7dee4521e60224c1cb9f25c3a420a4f7ec505ebf4ba4c01e527ddaf2b8922a44",
+            "mode": 420
+          },
+          "scripts/ty_benchmark/src/benchmark/test_lsp_diagnostics.py": {
+            "bytes": 15963,
+            "sha256": "ef53fab263e370af33500e32fb1f24a09ee8f93448c99f37f3a6abdc5c8b8c27",
+            "mode": 420
+          },
+          "scripts/ty_benchmark/src/benchmark/tool.py": {
+            "bytes": 9042,
+            "sha256": "81057355c689e562606ca0ecf5163b614956bd226505c13db6ad1d182b00d640",
+            "mode": 420
+          },
+          "scripts/ty_benchmark/src/benchmark/venv.py": {
+            "bytes": 3253,
+            "sha256": "318c800852f7ce7e78c1b90d253d3a3ffb9f2fddbd7711c22933abfbc68da946",
+            "mode": 420
+          },
+          "scripts/update_ambiguous_characters.py": {
+            "bytes": 4331,
+            "sha256": "c8e5d25a4ebe77daa5b58401b0e4a8a4749aaee95debdfa27cedeeb4a6a4a69d",
+            "mode": 420
+          },
+          "scripts/update_schemastore.py": {
+            "bytes": 5776,
+            "sha256": "941aaa8226714c4bbaf281e5a45236dca4d78177b865521222ecb4a691e74eac",
+            "mode": 420
+          }
+        }
+      },
+      "changed": {
+        "cpython": [
+          "scripts/check_docs_formatted.py",
+          "scripts/collect_ty_ecosystem_run_metadata.py",
+          "scripts/conformance.py",
+          "scripts/memory_report.py",
+          "scripts/setup_primer_project.py",
+          "scripts/ty_benchmark/src/benchmark/test_lsp_diagnostics.py",
+          "scripts/ty_benchmark/src/benchmark/tool.py"
+        ]
+      },
+      "measurements": []
+    },
+    "uv": {
+      "outputs": {
+        "cpython": {
+          "scripts/assemble-release-artifacts.py": {
+            "bytes": 6725,
+            "sha256": "5c85692ec3ae0645e4d468f75b2a72ff6adc6f61374934bde1aca5263b7448d3",
+            "mode": 420
+          },
+          "scripts/benchmark/src/benchmark/__init__.py": {
+            "bytes": 2259,
+            "sha256": "4b90913bdf0021e42fbfa919503af0500d109609590d1d1152523c13b01dc613",
+            "mode": 420
+          },
+          "scripts/benchmark/src/benchmark/resolver.py": {
+            "bytes": 50192,
+            "sha256": "e1dc18aab6216f2a2089834c7aec9ba7680a4fddd9d71f7aa9189b6a1ba7cbba",
+            "mode": 420
+          },
+          "scripts/benchmark/src/benchmark/tools.py": {
+            "bytes": 11018,
+            "sha256": "0ef2df7948c7c8fd4736eed1a1f96ce6a554c2f37071b95ec781b05bc3c5e316",
+            "mode": 420
+          },
+          "scripts/build_uv_pgo.py": {
+            "bytes": 21753,
+            "sha256": "c9e0e633b55ef8a3d1a9ec7c61ff3ef28b0d1e574963c90510cd21fe05771abb",
+            "mode": 420
+          },
+          "scripts/bump-workspace-crate-versions.py": {
+            "bytes": 4515,
+            "sha256": "81da46318ba9d5f6eb11980d4322d7966824c3808c66c2c0163f032714d6cec0",
+            "mode": 420
+          },
+          "scripts/cargo-vet-workspaces.py": {
+            "bytes": 2022,
+            "sha256": "3faf6aec3d309cbdb6e8e80e724c22ff3ac4622b5c7e79f61b687def5f45d414",
+            "mode": 420
+          },
+          "scripts/check-cargo-bans.py": {
+            "bytes": 5277,
+            "sha256": "5ab3eb33cb3461d21f43b0879c5ba049a059bc81c6b091f3b6f0fab33a0a897a",
+            "mode": 420
+          },
+          "scripts/check-cargo-lock-changes.py": {
+            "bytes": 2543,
+            "sha256": "72b2ba18baf2735bf52bf577c502bdbbb1a67843a85a64c11361215f24d73a7c",
+            "mode": 420
+          },
+          "scripts/check-trampoline-version-consistency.py": {
+            "bytes": 1625,
+            "sha256": "29e5fca6ffdda841f8f12b124a65fed992b1a593523261062ff7c62230b405bf",
+            "mode": 420
+          },
+          "scripts/check_cache_compat.py": {
+            "bytes": 4379,
+            "sha256": "7689a4115cf08979a2bd7b5bb2d1e2aae97fae81df2ee07d425aa8caf4aa36f4",
+            "mode": 420
+          },
+          "scripts/check_embedded_python.py": {
+            "bytes": 3479,
+            "sha256": "759c97d85af66e5dd2ddf8e8de88da56827df5680690166bca32556c6718baba",
+            "mode": 420
+          },
+          "scripts/check_registry.py": {
+            "bytes": 9751,
+            "sha256": "8b65c0b029064af53d2e824d96711e5d143f43faccd1fdc0e7cd2495964d7c8c",
+            "mode": 420
+          },
+          "scripts/check_system_python.py": {
+            "bytes": 12067,
+            "sha256": "267e57d281f0ca588c39559497d61624c8709d4a9fa0fa51b1af470c67909c1d",
+            "mode": 420
+          },
+          "scripts/check_uv_wheel_contents.py": {
+            "bytes": 2881,
+            "sha256": "1eb799bd7466193ce1ce80e1e45a666dc399d568c08523d90c65c2068d8aebcc",
+            "mode": 420
+          },
+          "scripts/codspeed-profiles.py": {
+            "bytes": 17618,
+            "sha256": "7f5e0345c3b23b70fed4d04bcc2b3a4a7f08877eea434ffe1704086586d9cce2",
+            "mode": 420
+          },
+          "scripts/create-python-mirror.py": {
+            "bytes": 9733,
+            "sha256": "a1385a3cb6c792264a327312d2c8ac9601d4f6cc66f933c72a6fbef20cca9af8",
+            "mode": 420
+          },
+          "scripts/generate-crate-readmes.py": {
+            "bytes": 5287,
+            "sha256": "de7f0e42fd9940496a95825742c6b326a22832c6f3e4a18bc74d767c077362f5",
+            "mode": 420
+          },
+          "scripts/generate-known-stdlib.py": {
+            "bytes": 2107,
+            "sha256": "6ea0e8d8671d4238023dfe4e0dd5fdee294a2bf26be5efdd9f357bcf69417dae",
+            "mode": 420
+          },
+          "scripts/normalize-trampoline-versions.py": {
+            "bytes": 924,
+            "sha256": "c3576e2b64d6f0f8dc48261319a0919cf630801c50e6ebcf6ffeb1ea7bee77b7",
+            "mode": 420
+          },
+          "scripts/patch-dist-manifest-checksums.py": {
+            "bytes": 2382,
+            "sha256": "3c20c9b25b86353907a5ec62c4d8462ad16e8d2675e595a7c95fe6cf9a816adf",
+            "mode": 420
+          },
+          "scripts/publish/test_publish.py": {
+            "bytes": 28132,
+            "sha256": "6bd690a283e5bf601b8ab045c3e863fee1ca91528bd060ab1f4634214c007c16",
+            "mode": 420
+          },
+          "scripts/publish-crates.py": {
+            "bytes": 6118,
+            "sha256": "bc45ffb7097a253601a62a46ac7b356d3005a5b12d5be346eacc5a5df412bddb",
+            "mode": 420
+          },
+          "scripts/registries-test.py": {
+            "bytes": 15606,
+            "sha256": "1aef1147a3f75845e35d3d62c3397d98b2214f36d7d79520038ee0db955f586d",
+            "mode": 420
+          },
+          "scripts/repair-sdist-cargo-lock.py": {
+            "bytes": 3988,
+            "sha256": "299d0b37182f8fe717cd1208340a1ba308e64f1a4e298adfdb920a1e54fe3f54",
+            "mode": 420
+          },
+          "scripts/reverse-changelog.py": {
+            "bytes": 1410,
+            "sha256": "a64754cb29823660ed73b02d5fa6511ea070e6df3a0bee61cf37e38940f7eb9d",
+            "mode": 420
+          },
+          "scripts/smoke-test/__main__.py": {
+            "bytes": 1677,
+            "sha256": "add60c305f0e27c41296093b089eecfaa82fdd8c5f282f8d9542099608b3532f",
+            "mode": 420
+          },
+          "scripts/sync-python-version-constants.py": {
+            "bytes": 4261,
+            "sha256": "8efe10239cc0e24d02c2831cdd90e6062cf32f22d3208a8a94b4d57ebb541b07",
+            "mode": 420
+          },
+          "scripts/transform_readme.py": {
+            "bytes": 4577,
+            "sha256": "5e2667b59cd363c887fbcae04d14db51e12995a053478e7c40ce50e506d3fcdc",
+            "mode": 420
+          },
+          "scripts/update-latest-changelog-section.py": {
+            "bytes": 788,
+            "sha256": "75bc34ae6d30bca52fed737caad4b2c7a6328ff78759aa6712f20ef4d3d41687",
+            "mode": 420
+          },
+          "scripts/update_schemastore.py": {
+            "bytes": 3523,
+            "sha256": "4f77810d534ec4960ba008d43090ccc4f1fe4104627ed33f6a9f2a27730a8228",
+            "mode": 420
+          },
+          "scripts/uv-run-remote-script-test.py": {
+            "bytes": 297,
+            "sha256": "a479935e4c75c1b31dcd4805b50464ffa8a37e7240acb7c6457a2e4033ae21b0",
+            "mode": 420
+          },
+          "scripts/vendor-packaging.py": {
+            "bytes": 5077,
+            "sha256": "06375b1a2d8cdf676523e1435055e7805816dc0636eef2bb1fa4301d52b7fa47",
+            "mode": 420
+          }
+        }
+      },
+      "changed": {
+        "cpython": [
+          "scripts/benchmark/src/benchmark/resolver.py"
+        ]
+      },
+      "measurements": []
+    },
+    "cpython": {
+      "outputs": {
+        "cpython": {
+          "Lib/asyncio/__init__.py": {
+            "bytes": 2310,
+            "sha256": "a80148c491fd5411cd6105fad73332b21ae2c9b87897361269c6021852d2058b",
+            "mode": 420
+          },
+          "Lib/asyncio/__main__.py": {
+            "bytes": 7755,
+            "sha256": "c543a6ce979fdfa02fcf95c2280ae5ffdf6680e78ee80e065564a6e49c2534af",
+            "mode": 420
+          },
+          "Lib/asyncio/base_events.py": {
+            "bytes": 82181,
+            "sha256": "ee76b11d218ee85067b926f88ccee89c11df46c22b8dc9ea6e0b6bd06d674339",
+            "mode": 420
+          },
+          "Lib/asyncio/base_futures.py": {
+            "bytes": 1926,
+            "sha256": "01468943947a92fb780f2f807e9eaf4c4e140353407416f1e41e6e8dea63a3a2",
+            "mode": 420
+          },
+          "Lib/asyncio/base_subprocess.py": {
+            "bytes": 10451,
+            "sha256": "5b1826c5c1346b8865d06dc8eca35a39520e1958fb06abc564eb59c241b1d210",
+            "mode": 420
+          },
+          "Lib/asyncio/base_tasks.py": {
+            "bytes": 2672,
+            "sha256": "9b82e737014d528e942305be4c360ec93d179a7cad245db547a2c3c2140c3bc7",
+            "mode": 420
+          },
+          "Lib/asyncio/constants.py": {
+            "bytes": 1414,
+            "sha256": "f7475c182b3e96bc35d1a14a43ecb5c1b397035e6795fa10736ccf11930d091e",
+            "mode": 420
+          },
+          "Lib/asyncio/coroutines.py": {
+            "bytes": 3605,
+            "sha256": "02782c7affffcca852a0aec4c16b9915e86abe3bb94590466ea152587a559f3a",
+            "mode": 420
+          },
+          "Lib/asyncio/events.py": {
+            "bytes": 29578,
+            "sha256": "bb78d26b1d54e1af1b4e68ce32ed0fe6323b88dc0786fd94a229ac5c7239c233",
+            "mode": 420
+          },
+          "Lib/asyncio/exceptions.py": {
+            "bytes": 1748,
+            "sha256": "361aba95f31dc1e50fce8b4434ad43d12e13d81fcfb797b7e84b9176a2005c46",
+            "mode": 420
+          },
+          "Lib/asyncio/format_helpers.py": {
+            "bytes": 2645,
+            "sha256": "141ba41f2b2541700a0e7b7ccdb61a1ead9cb06ce8eb67bec33c82447c6e8e61",
+            "mode": 420
+          },
+          "Lib/asyncio/futures.py": {
+            "bytes": 16667,
+            "sha256": "fb4d76669208a7d92374c93a7ee0e95e1147f2d2758eb34574df40c9fded09d5",
+            "mode": 420
+          },
+          "Lib/asyncio/graph.py": {
+            "bytes": 8568,
+            "sha256": "fb25c997425456db2c751bd635688a3c8ec24995232c2e9b7b08ae2e759aaf94",
+            "mode": 420
+          },
+          "Lib/asyncio/locks.py": {
+            "bytes": 20544,
+            "sha256": "89bf6e6550d9c51b9d2e7d78fcce16b68929d73497bb70799a52e18532cf3769",
+            "mode": 420
+          },
+          "Lib/asyncio/log.py": {
+            "bytes": 123,
+            "sha256": "bda3160be619f6d1f8b13b077d6246150b8e8de45be0367637955ebcd0e9575e",
+            "mode": 420
+          },
+          "Lib/asyncio/mixins.py": {
+            "bytes": 481,
+            "sha256": "156d351cb61014c589032e01c0d11523b88c15730a12a3dfb849e85bb52547c6",
+            "mode": 420
+          },
+          "Lib/asyncio/proactor_events.py": {
+            "bytes": 32924,
+            "sha256": "da86a6364c46819520142615062fe75d11c22ca614fb6429116205cf84bc042d",
+            "mode": 420
+          },
+          "Lib/asyncio/protocols.py": {
+            "bytes": 6969,
+            "sha256": "4546825762bfdfdbc6095fe3d2bd3dcfe3748ef06ea5dbe14c3c1756c7e45cea",
+            "mode": 420
+          },
+          "Lib/asyncio/queues.py": {
+            "bytes": 10140,
+            "sha256": "2dec15b5335e3a38e4aedc2bf5e7316cdd9c74b84d5d553b9fe210c97f274988",
+            "mode": 420
+          },
+          "Lib/asyncio/runners.py": {
+            "bytes": 7584,
+            "sha256": "d7d8373cb3688f1eb72af14ded8b407f3dbf49abe6bd6a860c5329b0ab6069ee",
+            "mode": 420
+          },
+          "Lib/asyncio/selector_events.py": {
+            "bytes": 48773,
+            "sha256": "e0568c964ad526a4f6045c903765ce84dff82e1a251f6c1ad0d32162eff1dc7b",
+            "mode": 420
+          },
+          "Lib/asyncio/sslproto.py": {
+            "bytes": 31901,
+            "sha256": "1900902c4a0f8429a707e58bdd8741eb5213ad2cd533eb6698be01f618b3ac45",
+            "mode": 420
+          },
+          "Lib/asyncio/staggered.py": {
+            "bytes": 7354,
+            "sha256": "7e259d706337fe08084b698dfa1a85a10ce62b86375625b9665d0f9b0fb964ab",
+            "mode": 420
+          },
+          "Lib/asyncio/streams.py": {
+            "bytes": 28432,
+            "sha256": "e64cc73800c92fe841a78feb160c04f198ecdc11a8f6891af8cc7be2b82899ce",
+            "mode": 420
+          },
+          "Lib/asyncio/subprocess.py": {
+            "bytes": 7368,
+            "sha256": "8c47d49f9457866b91561f47cb304b943a9814907b7ce960190767241050ed42",
+            "mode": 420
+          },
+          "Lib/asyncio/taskgroups.py": {
+            "bytes": 10041,
+            "sha256": "a00901c5a8d9c8d05733b13d54e962253344ad1373c673ce402852de0a32c5f0",
+            "mode": 420
+          },
+          "Lib/asyncio/tasks.py": {
+            "bytes": 40267,
+            "sha256": "01409f699981d105d40c80ece65fb8613fff298c311ebf1db8a030f8c7038792",
+            "mode": 420
+          },
+          "Lib/asyncio/threads.py": {
+            "bytes": 791,
+            "sha256": "8196a9fe65fbf789f758d536b269aa3ecb3827549897256263c027c2e80a7d48",
+            "mode": 420
+          },
+          "Lib/asyncio/timeouts.py": {
+            "bytes": 5980,
+            "sha256": "b5997b35631ea98c8a140507cdb1e9d7e8147fa66af2cde7f480b5f5df21385f",
+            "mode": 420
+          },
+          "Lib/asyncio/tools.py": {
+            "bytes": 10198,
+            "sha256": "04a0ec49732d7d5435c10b930339732062f765e628cf743aa4482ad9336179bc",
+            "mode": 420
+          },
+          "Lib/asyncio/transports.py": {
+            "bytes": 10905,
+            "sha256": "3e76526acfae7f08d09aab9818d8364ffbea6f8907f68ca90bede1a3cfb74202",
+            "mode": 420
+          },
+          "Lib/asyncio/trsock.py": {
+            "bytes": 2448,
+            "sha256": "0a7d30bf1d34fb650ba1b74177498b5720df19a84d1e56eb40a81c8b6c461584",
+            "mode": 420
+          },
+          "Lib/asyncio/unix_events.py": {
+            "bytes": 35728,
+            "sha256": "aeccd0fd99121469bb8bbe8ef6bc8bb3d7a081ffbeed823e28de2d15d9a55eb0",
+            "mode": 420
+          },
+          "Lib/asyncio/windows_events.py": {
+            "bytes": 32896,
+            "sha256": "0f548c8db264aca0b9546b64fb7b74c9daeae0cb6f13675088ed768bc9bfc293",
+            "mode": 420
+          },
+          "Lib/asyncio/windows_utils.py": {
+            "bytes": 5714,
+            "sha256": "2b1745e97201a2661f2d6e742a42cca25c1f078c59ea9c67dc68df3a2f985aed",
+            "mode": 420
+          },
+          "Lib/collections/__init__.py": {
+            "bytes": 52747,
+            "sha256": "c26cf737e63858cfc3d744eeb41bc490887b93cafa5adaf90e2746392559caeb",
+            "mode": 420
+          },
+          "Lib/json/__init__.py": {
+            "bytes": 14546,
+            "sha256": "7e7146e5c23a068876edc799e9d1d891efded71660ae95b37dd89ca267b280b9",
+            "mode": 420
+          },
+          "Lib/json/__main__.py": {
+            "bytes": 421,
+            "sha256": "ac7746057e6ca1b6e127bf6a2061bfa755e2d761761ebb5ec5f030ef9aa03180",
+            "mode": 420
+          },
+          "Lib/json/decoder.py": {
+            "bytes": 13042,
+            "sha256": "4922aeacee056bdcb665f9ed531bb0e3931d94d4e0b9523957069705f1631ada",
+            "mode": 420
+          },
+          "Lib/json/encoder.py": {
+            "bytes": 17340,
+            "sha256": "ac13371839902be3d9fe324e4ee632a57f6580572af8bc476a32c8e57b5e1d8f",
+            "mode": 420
+          },
+          "Lib/json/scanner.py": {
+            "bytes": 2546,
+            "sha256": "e45f3750b327376fd01b4a7afc412bfa45a474f7c6ba45ddc49b3e62916e9afe",
+            "mode": 420
+          },
+          "Lib/json/tool.py": {
+            "bytes": 4629,
+            "sha256": "3fd315909e19d86496e1bdb32eaf2e0d0b17bc838c1c1299120d491d04e3f471",
+            "mode": 420
+          },
+          "Lib/unittest/__init__.py": {
+            "bytes": 3291,
+            "sha256": "0c0f20f0d5ee1a9285a541ea1cefdf668b71c7124dd29724848d8f6abb0153e9",
+            "mode": 420
+          },
+          "Lib/unittest/__main__.py": {
+            "bytes": 474,
+            "sha256": "5a5be99f3fe8fc093b045247d0c9ae6b7eaa2c40cc315e36608c011d633f7e04",
+            "mode": 420
+          },
+          "Lib/unittest/_log.py": {
+            "bytes": 2700,
+            "sha256": "76eae4bdc204efc88212c7d143234282f0ca904b0464efff82da14f5da0d9692",
+            "mode": 420
+          },
+          "Lib/unittest/async_case.py": {
+            "bytes": 6057,
+            "sha256": "3c5bbd07e78bf60a1634943bcfb6e7b2da6f6b738966fddcc7403876df5081ae",
+            "mode": 420
+          },
+          "Lib/unittest/case.py": {
+            "bytes": 64641,
+            "sha256": "7ba740f6266b7b0fe785046bcf8e7c247d4fd5226c17f6278fb1f4db1ea2a392",
+            "mode": 420
+          },
+          "Lib/unittest/loader.py": {
+            "bytes": 21048,
+            "sha256": "6192d2ae5abfb47b5137cf11fb0f717f8c5727421d1a20dca65637536f2630a8",
+            "mode": 420
+          },
+          "Lib/unittest/main.py": {
+            "bytes": 11764,
+            "sha256": "9f71d3c4915ffcb497f74b722996aa2796a51595615fc69d7864981bbdd21ddf",
+            "mode": 420
+          },
+          "Lib/unittest/mock.py": {
+            "bytes": 112720,
+            "sha256": "68bd5750ca3d4358a77ac6f6879ede05f45b4560d63b787c1b4a3c99cac034f6",
+            "mode": 420
+          },
+          "Lib/unittest/result.py": {
+            "bytes": 9281,
+            "sha256": "638af97ac6864d91c228017fcda44263fc8d4559c186730b3191fb8272cdc34d",
+            "mode": 420
+          },
+          "Lib/unittest/runner.py": {
+            "bytes": 11361,
+            "sha256": "529d8b8611966a2a6e1d0ac75cd54f37ff4a1cc9e2b313bcf2a1750c531f3cef",
+            "mode": 420
+          },
+          "Lib/unittest/signals.py": {
+            "bytes": 2427,
+            "sha256": "a15f79a62ef3c91b8f7164d81724ed6c74b20b57013f435850b058d159574d64",
+            "mode": 420
+          },
+          "Lib/unittest/suite.py": {
+            "bytes": 12836,
+            "sha256": "3145b3e4d5b800e3496ec093d2d3dfe327967bedb6d7d88072fe5e5599e1478b",
+            "mode": 420
+          },
+          "Lib/unittest/util.py": {
+            "bytes": 5211,
+            "sha256": "badd230e12f57970328a342e911b0981c46b9844b792d4e780e095cd25deb927",
+            "mode": 420
+          },
+          "Lib/urllib/__init__.py": {
+            "bytes": 0,
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "mode": 420
+          },
+          "Lib/urllib/error.py": {
+            "bytes": 2420,
+            "sha256": "c228230080576ee556a6f598e7ab995c052bced7a56082c581591eff9bcf6d7a",
+            "mode": 420
+          },
+          "Lib/urllib/parse.py": {
+            "bytes": 46887,
+            "sha256": "183d58c5ab128263fe7478bafe7aadd75ba355b72b84a47624da8c8ee2032f41",
+            "mode": 420
+          },
+          "Lib/urllib/request.py": {
+            "bytes": 76930,
+            "sha256": "7227e9985ad2c2d3c9c70194d7161f3e575081e1637cc271e8f0d1d15bac05f4",
+            "mode": 420
+          },
+          "Lib/urllib/response.py": {
+            "bytes": 2362,
+            "sha256": "9da97b214a732d694433abf4025b4994b7a15c6750a70430d9a424c333a07712",
+            "mode": 420
+          },
+          "Lib/urllib/robotparser.py": {
+            "bytes": 12289,
+            "sha256": "d58cef2d7f3c950fb03608bb0a85c9fc02018f7b94596f8ddc6ea0d07a2f9c28",
+            "mode": 420
+          }
+        }
+      },
+      "changed": {
+        "cpython": [
+          "Lib/asyncio/__init__.py",
+          "Lib/asyncio/__main__.py",
+          "Lib/asyncio/base_events.py",
+          "Lib/asyncio/base_futures.py",
+          "Lib/asyncio/base_subprocess.py",
+          "Lib/asyncio/base_tasks.py",
+          "Lib/asyncio/constants.py",
+          "Lib/asyncio/coroutines.py",
+          "Lib/asyncio/events.py",
+          "Lib/asyncio/exceptions.py",
+          "Lib/asyncio/format_helpers.py",
+          "Lib/asyncio/futures.py",
+          "Lib/asyncio/graph.py",
+          "Lib/asyncio/locks.py",
+          "Lib/asyncio/log.py",
+          "Lib/asyncio/mixins.py",
+          "Lib/asyncio/proactor_events.py",
+          "Lib/asyncio/protocols.py",
+          "Lib/asyncio/queues.py",
+          "Lib/asyncio/runners.py",
+          "Lib/asyncio/selector_events.py",
+          "Lib/asyncio/sslproto.py",
+          "Lib/asyncio/staggered.py",
+          "Lib/asyncio/streams.py",
+          "Lib/asyncio/subprocess.py",
+          "Lib/asyncio/taskgroups.py",
+          "Lib/asyncio/tasks.py",
+          "Lib/asyncio/threads.py",
+          "Lib/asyncio/timeouts.py",
+          "Lib/asyncio/tools.py",
+          "Lib/asyncio/transports.py",
+          "Lib/asyncio/trsock.py",
+          "Lib/asyncio/unix_events.py",
+          "Lib/asyncio/windows_events.py",
+          "Lib/asyncio/windows_utils.py",
+          "Lib/collections/__init__.py",
+          "Lib/json/__init__.py",
+          "Lib/json/__main__.py",
+          "Lib/json/decoder.py",
+          "Lib/json/encoder.py",
+          "Lib/json/scanner.py",
+          "Lib/json/tool.py",
+          "Lib/unittest/__init__.py",
+          "Lib/unittest/__main__.py",
+          "Lib/unittest/_log.py",
+          "Lib/unittest/async_case.py",
+          "Lib/unittest/case.py",
+          "Lib/unittest/loader.py",
+          "Lib/unittest/main.py",
+          "Lib/unittest/mock.py",
+          "Lib/unittest/result.py",
+          "Lib/unittest/runner.py",
+          "Lib/unittest/signals.py",
+          "Lib/unittest/suite.py",
+          "Lib/unittest/util.py",
+          "Lib/urllib/error.py",
+          "Lib/urllib/parse.py",
+          "Lib/urllib/request.py",
+          "Lib/urllib/response.py",
+          "Lib/urllib/robotparser.py"
+        ]
+      },
+      "measurements": []
+    }
+  },
+  "site": "5bb4c74647c99d24df68288ddfc9f05c716d4046d699f19459274b77e320ed9e",
+  "entry": "9a881e038a3dcede30fae7cabda42348486d4a042470c54b2bd0a1bdd079c07f"
+}

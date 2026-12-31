@@ -1,0 +1,263 @@
+//! Prove construction-order ownership or describe closed record cycles.
+use super::*;
+use ruff_python_ast::visitor::{walk_comprehension, walk_expr, walk_stmt};
+
+/// Compute the strongly connected component containing the reported
+/// cycle in the full storage graph, before construction-order exemptions.
+/// Only concrete, compiler-described owner words may close a traced cycle.
+/// In particular, accepting one direct back edge must never hide a path
+/// through e.g. a tuple or an iterator alongside that edge.
+pub(super) fn trace_component(info: &ClassInfo<'_>, cycle: &[Type]) -> Option<Vec<(usize, usize)>> {
+    let root = *cycle.iter().find(|ty| matches!(ty, Type::Class(_)))?;
+    let mut forward = HashSet::new();
+    let mut reverse = HashMap::<Type, Vec<Type>>::new();
+    let mut work = vec![root];
+    while let Some(ty) = work.pop() {
+        if !forward.insert(ty) {
+            continue;
+        }
+        let mut visit = |child| {
+            reverse.entry(child).or_default().push(ty);
+            work.push(child);
+        };
+        if let Type::Class(id) = ty {
+            info.fields[id].iter().copied().for_each(&mut visit);
+            info.types
+                .concrete_subclasses(id)
+                .iter()
+                .copied()
+                .for_each(visit);
+        } else {
+            info.types.children(ty).into_iter().for_each(visit);
+        }
+    }
+
+    let mut component = HashSet::new();
+    work.push(root);
+    while let Some(ty) = work.pop() {
+        if component.insert(ty) {
+            work.extend(reverse.remove(&ty).unwrap_or_default());
+        }
+    }
+    let mut traced = Vec::new();
+    for &ty in &component {
+        let Type::Class(id) = ty else { continue };
+        let class = &info.declarations.definitions[id];
+        if !class.fixed_slots || class.dataclass.is_some() || class.forwarder.is_some() {
+            return None;
+        }
+        for (slot, &field) in info.fields[id].iter().enumerate() {
+            if !component.contains(&field) {
+                continue;
+            }
+            let declaration = class.fields.get(slot)?;
+            if declaration.weak_proxy
+                || !matches!(declaration.ty, crate::classes::FieldType::Annotation(_))
+                || !traceable(info.types, field)
+            {
+                return None;
+            }
+            traced.push((id, slot));
+        }
+    }
+    (!traced.is_empty()).then_some(traced)
+}
+
+/// At most one mutable container separates records. Its aliases matter
+/// to the collector, so it is a graph vertex in its own right. Restrict
+/// dictionary keys to layouts which cannot themselves own a record.
+fn traceable(types: &Types, field: Type) -> bool {
+    let record = |ty| {
+        let ty = types.payload(ty).unwrap_or(ty);
+        matches!(ty, Type::Class(_))
+            || types.members(ty).is_some_and(|arms| {
+                arms.iter()
+                    .all(|arm| matches!(arm, Type::Class(_) | Type::None))
+            })
+    };
+    let ty = types.payload(field).unwrap_or(field);
+    record(ty)
+        || types.element(ty).is_some_and(record)
+        || types
+            .plain_dict(ty)
+            .is_some_and(|(key, value)| matches!(key, Type::Int | Type::Str) && record(value))
+}
+
+pub(super) struct Children {
+    pub(super) slot: usize,
+    pub(super) target: TextRange,
+    element: usize,
+}
+
+impl Children {
+    pub(super) fn candidate(
+        owner: usize,
+        declarations: &Classes<'_>,
+        fields: &[Vec<Type>],
+        types: &Types,
+    ) -> Option<Self> {
+        let class = &declarations.definitions[owner];
+        if class.dataclass.is_some()
+            || class.generated_initializer
+            || class.forwarder.is_some()
+            || !class.can_instantiate()
+            || !types.concrete_subclasses(owner).is_empty()
+        {
+            return None;
+        }
+        let index = class.initializer?;
+        if class.method_origins[index] != class.definition {
+            return None;
+        }
+        let init = &class.methods[index];
+        let first = init.body.iter().find(|stmt| {
+            !matches!(stmt,
+            ast::Stmt::Expr(s) if s.value.is_string_literal_expr())
+        })?;
+        let ([target], rhs) = crate::classes::initializer_assignment(init, first)? else {
+            return None;
+        };
+        let receiver = init
+            .parameters
+            .iter_non_variadic_params()
+            .next()?
+            .name()
+            .as_str();
+        let name = crate::classes::receiver_field(target, receiver)?;
+        let slot = class.fields.iter().position(|f| f.name == name)?;
+        let field = &class.fields[slot];
+        let Type::Class(element) = types.sequence_union_element(*fields[owner].get(slot)?)? else {
+            return None;
+        };
+        // An inherited slot could be assigned through an upcast. A borrowed
+        // list or an initializer publishing the receiver could already alias
+        // another object. A comprehension allocates a private result.
+        if (element != owner && !class.bases.contains(&element))
+            || class
+                .storage_base
+                .is_some_and(|base| slot < fields[base].len())
+            || field.default.is_some()
+            || field.weak_proxy
+            || !matches!(field.ty, crate::classes::FieldType::Annotation(_))
+            || !matches!(rhs, ast::Expr::ListComp(_))
+            || ast::helpers::any_over_expr(rhs, |e| {
+                matches!(e,
+                ast::Expr::Name(n) if n.id.as_str() == receiver)
+            })
+        {
+            return None;
+        }
+        Some(Self {
+            slot,
+            target: target.range(),
+            element,
+        })
+    }
+
+    /// A child can be an earlier instance of this very class, or a
+    /// different layout admitted by the annotated element type. Check
+    /// every such layout for a second retaining path back to the owner.
+    /// Recompute this proof after inferred fields acquire their types.
+    pub(super) fn acyclic(&self, owner: usize, fields: &[Vec<Type>], types: &Types) -> bool {
+        let mut pending = Vec::new();
+        for ty in std::iter::once(&Type::Class(self.element))
+            .chain(types.concrete_subclasses(self.element).iter())
+        {
+            let &Type::Class(id) = ty else { return false };
+            for (slot, &field) in fields[id].iter().enumerate() {
+                if id != owner || slot != self.slot {
+                    pending.push(field);
+                }
+            }
+        }
+        let mut seen = HashSet::new();
+        while let Some(ty) = pending.pop() {
+            if !seen.insert(ty) {
+                continue;
+            }
+            if let Type::Class(id) = ty {
+                if id == owner {
+                    return false;
+                }
+                pending.extend(fields[id].iter().copied());
+                pending.extend(types.concrete_subclasses(id).iter().copied());
+            } else {
+                pending.extend(types.children(ty));
+            }
+        }
+        true
+    }
+}
+
+impl ClassInfo<'_> {
+    pub(super) fn children_slot(&self, class: usize, field: usize) -> bool {
+        self.child_sequences
+            .get(&class)
+            .is_some_and(|entry| entry.slot == field)
+    }
+}
+
+/// Record source expressions that consume a list without exposing it as
+/// a first-class value. Resolve len and zip at their actual use sites so
+/// a shadowed callable cannot capture the list.
+pub(super) fn reads(graph: &SourceGraph) -> HashSet<(ModuleId, TextRange)> {
+    struct Consumers<'g> {
+        graph: &'g SourceGraph,
+        module: ModuleId,
+        sites: HashSet<(ModuleId, TextRange)>,
+    }
+    impl Consumers<'_> {
+        fn allow(&mut self, expr: &ast::Expr) {
+            if let ast::Expr::Attribute(attr) = expr {
+                self.sites.insert((self.module, attr.range()));
+            }
+        }
+    }
+    impl<'a> Visitor<'a> for Consumers<'_> {
+        fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
+            if let ast::Stmt::For(loop_) = stmt
+                && !loop_.is_async
+            {
+                self.allow(&loop_.iter);
+            }
+            walk_stmt(self, stmt);
+        }
+        fn visit_comprehension(&mut self, clause: &'a ast::Comprehension) {
+            if !clause.is_async {
+                self.allow(&clause.iter);
+            }
+            walk_comprehension(self, clause);
+        }
+        fn visit_expr(&mut self, expr: &'a ast::Expr) {
+            match expr {
+                ast::Expr::Subscript(sub)
+                    if sub.ctx == ast::ExprContext::Load
+                        && !matches!(&*sub.slice, ast::Expr::Slice(_)) =>
+                {
+                    self.allow(&sub.value)
+                }
+                ast::Expr::Call(call)
+                    if call.arguments.args.iter().any(ast::Expr::is_attribute_expr)
+                        && (self.graph.reads_builtin(self.module, &call.func, "len")
+                            || self.graph.reads_builtin(self.module, &call.func, "zip")) =>
+                {
+                    for arg in &call.arguments.args {
+                        self.allow(arg);
+                    }
+                }
+                _ => {}
+            }
+            walk_expr(self, expr);
+        }
+    }
+    let mut visitor = Consumers {
+        graph,
+        module: graph.entry,
+        sites: HashSet::new(),
+    };
+    for (module, source) in graph.modules.iter().enumerate() {
+        visitor.module = module;
+        visitor.visit_body(source.parsed.suite());
+    }
+    visitor.sites
+}

@@ -9,7 +9,7 @@ type Pair = [Expr; 2];
 
 /// No implicit operation may use an aggregate (for example a closure capture,
 /// an iterator target or a deletion). The lexical slot has no run-time value.
-pub(super) fn finish(module: &mut ir::Module) -> StdResult<(), Diagnostic> {
+pub(super) fn finish(module: &mut ir::Module) -> StdResult<(), Report> {
     for function in module.functions.iter_mut().chain([&mut module.entry]) {
         if !function.locals.contains(&Type::PrivateComplex) {
             continue;
@@ -18,7 +18,7 @@ pub(super) fn finish(module: &mut ir::Module) -> StdResult<(), Diagnostic> {
         for (slot, ty) in function.locals.iter_mut().enumerate() {
             if *ty == Type::PrivateComplex {
                 if reads[slot] != 0 || writes[slot] != 0 {
-                    return Err(Diagnostic::from("a private complex value cannot escape"));
+                    return Err(Report::from("a private complex value cannot escape"));
                 }
                 *ty = Type::None;
             }

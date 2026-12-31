@@ -107,7 +107,7 @@ pub(super) fn check_updates(
     function: &ir::Function,
     graph: &SourceGraph,
     module: ModuleId,
-) -> StdResult<(), Diagnostic> {
+) -> StdResult<(), Report> {
     if !function.locals.contains(&Type::JsonRoot) {
         return Ok(());
     }
@@ -156,11 +156,18 @@ pub(super) fn check_updates(
             continue;
         };
         return Err(
-            Diagnostic::at(&graph.modules[module].source, &site, message.to_owned())
-                .in_module(graph, module),
+            Report::at(&graph.modules[module].source, &site, message).in_module(graph, module)
         );
     }
     Ok(())
+}
+
+fn unique_string_keys(dict: &ast::ExprDict) -> bool {
+    let mut keys = HashSet::new();
+    dict.items.iter().all(|entry| {
+        matches!(&entry.key,
+        Some(ast::Expr::StringLiteral(key)) if keys.insert(key.value.to_str()))
+    })
 }
 
 impl Checker<'_> {
@@ -172,6 +179,7 @@ impl Checker<'_> {
         struct Table {
             init: TextRange,
             encoded: bool,
+            record: bool,
             rows: Vec<TextRange>,
         }
         struct Uses<'a, 'b> {
@@ -201,6 +209,7 @@ impl Checker<'_> {
                         .get(name.id.as_str())
                         .is_some_and(|t| t.init == a.value.range())
                 {
+                    self.visit_expr(&a.value);
                     return;
                 }
                 if let ast::Stmt::Assign(a) = stmt
@@ -209,6 +218,7 @@ impl Checker<'_> {
                     && let ast::Expr::Dict(row) = &*a.value
                     && self.checker.json_record_display(row)
                     && let Some(table) = self.tables.get_mut(name.id.as_str())
+                    && !table.record
                 {
                     table.rows.push(row.range());
                     self.visit_expr(&at.slice);
@@ -266,12 +276,15 @@ impl Checker<'_> {
         for stmt in &function.body {
             if let ast::Stmt::Assign(a) = stmt
                 && let [ast::Expr::Name(name)] = a.targets.as_slice()
-                && matches!(&*a.value, ast::Expr::Dict(d) if d.items.is_empty())
+                && let ast::Expr::Dict(dict) = &*a.value
+                && !self.names.contains_key(name.id.as_str())
+                && unique_string_keys(dict)
             {
                 uses.tables.insert(
                     name.id.to_string(),
                     Table {
                         init: a.value.range(),
+                        record: !dict.items.is_empty(),
                         ..Table::default()
                     },
                 );
@@ -282,7 +295,7 @@ impl Checker<'_> {
         }
         uses.tables
             .into_values()
-            .filter(|t| t.encoded && !t.rows.is_empty())
+            .filter(|t| t.encoded && (t.record || !t.rows.is_empty()))
             .flat_map(|t| t.rows.into_iter().chain([t.init]))
             .collect()
     }
@@ -305,6 +318,9 @@ impl Checker<'_> {
                 kind: ExprKind::Dict(vec![]),
             });
         }
+        if !self.json_record_display(row) {
+            return self.json_object(row);
+        }
         let mut entries = Vec::new();
         for item in &row.items {
             let key = self.expr(item.key.as_ref().unwrap())?;
@@ -317,6 +333,35 @@ impl Checker<'_> {
         Ok(Expr {
             ty: self.types.dict(Type::Str, documents::ANY),
             kind: ExprKind::Dict(entries),
+        })
+    }
+
+    /// A dictionary used exclusively for serialization can keep each field's
+    /// exact layout. Tuples retain references until encoding, including fields
+    /// whose contents change while later values are evaluated.
+    fn json_object(&mut self, row: &ast::ExprDict) -> Result<Expr, String> {
+        let mut keys = Vec::with_capacity(row.items.len());
+        let mut values = Vec::with_capacity(row.items.len());
+        for item in &row.items {
+            let Some(ast::Expr::StringLiteral(key)) = &item.key else {
+                unreachable!()
+            };
+            keys.push(key.value.to_str().to_owned());
+            let value = match &item.value {
+                ast::Expr::Dict(nested)
+                    if unique_string_keys(nested) && !nested.items.is_empty() =>
+                {
+                    self.json_object(nested)?
+                }
+                other => self.expr(other)?,
+            };
+            values.push(value);
+        }
+        Ok(Expr {
+            ty: self
+                .types
+                .json_row(keys, values.iter().map(|v| v.ty).collect()),
+            kind: ExprKind::Tuple(values),
         })
     }
 
@@ -494,7 +539,7 @@ pub(super) fn add(left: Expr, right: Expr) -> Expr {
 pub(super) fn compare(
     values: Vec<Expr>,
     ops: &[ast::CmpOp],
-    source: &str,
+    source: &phase::Source,
     node: &ast::Expr,
 ) -> Result<Expr, String> {
     let invalid = || {
@@ -603,7 +648,7 @@ impl Checker<'_> {
             comprehensions::Helper {
                 module: self.module,
                 calls: HashSet::new(),
-                class_reads: HashSet::new(),
+                binding_reads: HashSet::new(),
                 source_frame: false,
                 function: ir::Function {
                     params: (0..locals.len()).collect(),
@@ -620,26 +665,6 @@ impl Checker<'_> {
                 receiver: context.map(Box::new),
             },
         })
-    }
-
-    /// Nested array projections may be shared by independent document views.
-    /// Only the original root list exposes the existing mutable Python list.
-    pub(super) fn json_mutation_receiver(
-        &self,
-        value: Expr,
-        node: &impl Ranged,
-    ) -> Result<Expr, String> {
-        if self.types.element(value.ty) == Some(Type::JsonObject) {
-            return Err(error(
-                self.source,
-                node,
-                "lists of read-only document object views cannot be mutated",
-            ));
-        }
-        if value.ty == Type::JsonRoot {
-            return Ok(select(value, self.types.list(Type::JsonValue), None, None));
-        }
-        Ok(value)
     }
 
     pub(super) fn json_get(

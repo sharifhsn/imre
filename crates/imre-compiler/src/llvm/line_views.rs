@@ -209,7 +209,13 @@ impl Emitter<'_, '_> {
         (data, len)
     }
 
-    pub(super) fn unpack_split_ints(&mut self, input: &Expr, length: usize, items: &[usize]) {
+    pub(super) fn unpack_split_ints(
+        &mut self,
+        input: &Expr,
+        length: usize,
+        items: &[usize],
+        mapped_origin: Option<&ir::FixedOrigin>,
+    ) {
         let ExprKind::Builtin(op, args) = &input.kind else {
             unreachable!("checked integer conversion")
         };
@@ -217,7 +223,7 @@ impl Emitter<'_, '_> {
         let output = self.entry_alloca(format!("[{count} x i64]"));
         let (name, tail) = match op {
             Builtin::SplitIntList { sep, strip, .. } => (
-                "unpack_split_ints",
+                "unpack_ints",
                 format!(
                     "i32 {sep}, i32 {}, ptr {output}, i64 {count}",
                     strip.map_or(-1, i32::from)
@@ -242,7 +248,12 @@ impl Emitter<'_, '_> {
                 Some(source),
             )
         };
-        let operand = self.at_builtin_origin(op, |e| e.checked_int_word(call));
+        let operand = if let Some(target) = mapped_origin {
+            let origin = CheckedFaultOrigin::Single(target.clone());
+            self.at_fault_origin(Some(origin), |e| e.checked_int_word(call))
+        } else {
+            self.at_builtin_origin(op, |e| e.checked_int_word(call))
+        };
         if let Some(source) = owner {
             self.release_operand(&source);
         }
@@ -375,7 +386,7 @@ impl Emitter<'_, '_> {
             return Some(Value {
                 ty: Type::ListInt,
                 operand: self.checked_pointer(format!(
-                    "call ptr @imre_span_split_int_list(ptr {data}, i64 {len}, i32 {sep}, i32 {})",
+                    "call ptr @imre_span_parse_int_list(ptr {data}, i64 {len}, i32 {sep}, i32 {})",
                     strip.map_or(-1, i32::from)
                 )),
                 small_integer: false,

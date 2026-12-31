@@ -255,6 +255,7 @@ impl Checker<'_> {
         at: &ast::Expr,
         syscall: Option<(&str, &str)>,
     ) -> Result<Expr, String> {
+        self.require_protocol(id, "__fspath__", at)?;
         let Some(method) = self.classes.methods[id].get("__fspath__").cloned() else {
             return Ok(self.fspath_type_error(receiver, None, syscall));
         };

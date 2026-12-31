@@ -33,9 +33,7 @@ REJECTED = {
     "slice_existing_type_change": "original: list[int] = [1]\nvalues: list[int | None] = original[:]\n",
     "slice_dictionary": "values = {0: 1}[:]\n",
     "slice_wrong_element": "values: list[int] = [1, 2]\nvalues[:] = [True]\n",
-    "slice_deletion": "values = [1, 2]\ndel values[:]\n",
     "slice_augmented_assignment": "values = [1, 2]\nvalues[:] += [3]\n",
-    "string_iterator_escape": 'iterator = iter("abc")\n',
     "string_loop_uninitialized_target": 'for character in "":\n    pass\nprint(character)\n',
 }
 

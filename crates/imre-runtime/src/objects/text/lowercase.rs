@@ -136,13 +136,18 @@ pub(crate) fn case_map(source: &str, case: Case) -> super::Result<Str> {
 /// # Safety
 /// The caller roots the immutable string storage for this call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_str_case_map(source: *const Str, title: u32) -> *const Str {
+pub unsafe extern "C" fn imre_str_case_map(source: *const Str, operation: u32) -> *const Str {
     // SAFETY: the caller keeps the immutable Str alive for this borrow.
     let source = unsafe { &*source };
     let result = if source.is_empty() {
         super::try_owned_string("")
     } else {
-        let case = if title != 0 { Case::Title } else { Case::Swap };
+        let case = match operation {
+            0 => Case::Swap,
+            1 => Case::Title,
+            2 => Case::Fold,
+            _ => unreachable!("checked case mapping selector"),
+        };
         case_map(source, case)
             .and_then(|value| StrOwner::try_new(value).map_err(|_| Error::allocation()))
     };

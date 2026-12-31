@@ -2,7 +2,15 @@ from builtins import print as output
 
 import library
 
-print("entry before")
+
+def initialize() -> int:
+    def on_error() -> None:
+        print("unused")
+
+    return 1
+
+
+print("entry before", initialize())
 
 
 def print(label: str) -> None:

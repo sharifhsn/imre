@@ -13,13 +13,14 @@ fn nullable_return(checker: &Checker<'_>, rhs: &ast::Expr) -> Option<Type> {
 }
 
 /// A plain-store cache must not remove the runtime flags required by conditional
-/// loop stores. Nested function and class bodies belong to another scope.
-fn contains_loop(statements: &[ast::Stmt]) -> bool {
+/// loop and protected stores. Stop at nested scopes.
+fn contains_guarded_region(statements: &[ast::Stmt]) -> bool {
     #[derive(Default)]
     struct Scan(bool);
     impl<'a> Visitor<'a> for Scan {
         fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
             match stmt {
+                ast::Stmt::Try(t) if !t.handlers.is_empty() => self.0 = true,
                 ast::Stmt::For(_) | ast::Stmt::While(_) => self.0 = true,
                 ast::Stmt::FunctionDef(_) | ast::Stmt::ClassDef(_) => {}
                 _ if !self.0 => walk_stmt(self, stmt),
@@ -60,7 +61,7 @@ pub(super) fn local_assignments(
                     }
                     Some(())
                 });
-        if plain.is_some() && !contains_loop(statements) {
+        if plain.is_some() && !contains_guarded_region(statements) {
             return (HashSet::new(), nullable);
         }
     }
@@ -84,7 +85,9 @@ pub(super) fn local_assignments(
                     }
                     if !self.inside_match
                         && (self.inside_loop
-                            || (self.checker.interactive_names && self.inside)
+                            // A handler can run before a plain local store.
+                            // Share the checked read used for annotated stores.
+                            || self.inside
                             || self.checker.mapping_class_import(name.as_str()))
                     {
                         self.guarded.insert(name.to_string());
@@ -210,28 +213,6 @@ pub(super) fn remove_unread_flags(body: &mut Vec<Statement>, flags: &HashMap<Str
             }
         });
     });
-}
-
-#[cfg(test)]
-mod tests {
-    use crate::{CompileOptions, compile};
-
-    #[test]
-    fn conditional_loop_store_uses_a_checked_native_read() {
-        let llvm = compile(
-            "def find(values: list[int]) -> int:\n    for value in values:\n        if value > 0:\n            found = value\n            break\n    return found\n",
-            &CompileOptions::default(),
-        )
-        .unwrap();
-        let encoded =
-            "cannot access local variable 'found' where it is not associated with a value"
-                .bytes()
-                .map(|byte| format!("\\{byte:02X}"))
-                .collect::<String>();
-        assert!(llvm.contains(&encoded));
-        assert!(llvm.contains("call void @imre_exception_raise("));
-        assert!(!llvm.contains("@imre_dyn_register"));
-    }
 }
 
 /// The flag is set after the RHS and store succeed; a failure leaves the previous
@@ -407,6 +388,71 @@ pub(super) fn module_name_failure(name: &str) -> Statement {
 }
 
 impl Checker<'_> {
+    /// A fresh module-level loop temporary is local to the initializer.
+    /// Its zero-initialized flag is set at each successful binding, even
+    /// when the target occurs in more than one nested loop.
+    pub(super) fn module_loop_flag(&mut self, item: &ast::StmtFor) -> Option<usize> {
+        if !self.module_scope || item.is_async {
+            return None;
+        }
+        let name = item.target.as_name_expr()?.id.as_str();
+        let module = &self.graph.modules[self.module];
+        if module.bindings.contains_key(name) || name.starts_with("__") {
+            return None;
+        }
+        let suite = module.parsed.suite();
+        let parent = suite
+            .partition_point(|s| s.start() <= item.start())
+            .checked_sub(1)?;
+        let [ast::Stmt::For(root), ast::Stmt::Delete(del), ..] = &suite[parent..] else {
+            return None;
+        };
+        if del
+            .targets
+            .iter()
+            .filter(|t| t.as_name_expr().is_some_and(|n| n.id == name))
+            .count()
+            != 1
+        {
+            return None;
+        }
+        if let Some(&(site, slot)) = self.module_loop_flags.get(name) {
+            return (site == del.range()).then_some(slot);
+        }
+        if self.names.contains_key(name) {
+            return None;
+        }
+        fn simple_writes(loop_: &ast::StmtFor, name: &str) -> bool {
+            !loop_.is_async
+                && loop_.target.is_name_expr()
+                && !narrowing::expression_assignments(&loop_.iter).contains(name)
+                && loop_
+                    .body
+                    .iter()
+                    .chain(&loop_.orelse)
+                    .all(|stmt| match stmt {
+                        ast::Stmt::For(inner) => simple_writes(inner, name),
+                        stmt => {
+                            let mut other = false;
+                            let deletion = narrowing::visit_assignments(
+                                std::slice::from_ref(stmt),
+                                &mut |n, _| {
+                                    other |= n == name;
+                                },
+                            );
+                            !other && !deletion
+                        }
+                    })
+        }
+        if !simple_writes(root, name) {
+            return None;
+        }
+        let flag = self.hidden(Type::Bool);
+        self.module_loop_flags
+            .insert(name.to_owned(), (del.range(), flag));
+        Some(flag)
+    }
+
     /// Read the first operand of a call, subscription or attribute before any arguments.
     pub(super) fn unbound_assert_root<'a>(&self, expr: &'a ast::Expr) -> Option<&'a str> {
         if self.omitted_assert_locals.is_empty() && self.omitted_assert_free.is_empty() {
@@ -469,5 +515,27 @@ impl Checker<'_> {
                 clear: vec![],
             },
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{CompileOptions, compile};
+
+    #[test]
+    fn conditional_loop_store_uses_a_checked_native_read() {
+        let llvm = compile(
+            "def find(values: list[int]) -> int:\n    for value in values:\n        if value > 0:\n            found = value\n            break\n    return found\n",
+            &CompileOptions::default(),
+        )
+        .unwrap();
+        let encoded =
+            "cannot access local variable 'found' where it is not associated with a value"
+                .bytes()
+                .map(|byte| format!("\\{byte:02X}"))
+                .collect::<String>();
+        assert!(llvm.contains(&encoded));
+        assert!(llvm.contains("call void @imre_exception_raise("));
+        assert!(!llvm.contains("@imre_dyn_register"));
     }
 }

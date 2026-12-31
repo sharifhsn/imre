@@ -179,6 +179,7 @@ impl Checker<'_> {
         let Type::Class(class) = other.ty else {
             return Ok(None);
         };
+        self.require_protocol(class, "stat", at)?;
         let call = fspath::protocol_call(at, "stat");
         let attribute = call.func.as_attribute_expr().unwrap();
         let result = self.types.stat_result();
@@ -310,6 +311,7 @@ impl Checker<'_> {
         }
         let name = crate::types::STAT_SEQUENCE_FIELDS[index];
         if let Type::Class(id) = stat.ty {
+            self.require_protocol(id, name, at)?;
             let item = &self.classes.declarations.definitions[id];
             let attribute = fspath::protocol_call(at, name);
             let attribute = attribute.func.as_attribute_expr().unwrap();

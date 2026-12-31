@@ -37,6 +37,82 @@ impl Emitter<'_, '_> {
                     small_integer: true,
                 };
             }
+            FdOperation::PathExists | FdOperation::PathIsFile | FdOperation::PathIsDir => {
+                let test = match op {
+                    FdOperation::PathExists => 0,
+                    FdOperation::PathIsFile => 1,
+                    FdOperation::PathIsDir => 2,
+                    _ => unreachable!(),
+                };
+                let got = self.checked_instruction(format!(
+                    "call i32 @imre_os_path_test(i64 {}, i32 {test})",
+                    args[0].value.operand
+                ));
+                return Value {
+                    ty: Type::Bool,
+                    operand: self.instruction(format!("icmp ne i32 {got}, 0")),
+                    small_integer: false,
+                };
+            }
+            FdOperation::Access => {
+                let got = self.checked_instruction(format!(
+                    "call i32 @imre_os_access(i64 {}, i64 {}, i64 {}, i1 {}, i1 {})",
+                    args[0].value.operand,
+                    args[1].value.operand,
+                    args[2].value.operand,
+                    args[3].value.operand,
+                    args[4].value.operand
+                ));
+                return Value {
+                    ty: Type::Bool,
+                    operand: self.instruction(format!("icmp ne i32 {got}, 0")),
+                    small_integer: false,
+                };
+            }
+            FdOperation::Stat | FdOperation::Lstat => {
+                let path = &args[0].value;
+                let tag = u32::from(path.ty == Type::Bytes);
+                let follow = if op == FdOperation::Stat {
+                    self.instruction(format!("zext i1 {} to i32", args[1].value.operand))
+                } else {
+                    "0".to_string()
+                };
+                let layout = self.output.record_layout(returns);
+                let operand = self.checked_instruction(format!(
+                    "call ptr @imre_os_stat(ptr {}, i32 {tag}, i32 {follow}, i32 {}, ptr @{layout})",
+                    path.operand, u32::from(op == FdOperation::Lstat)
+                ));
+                return self.owned(Value {
+                    ty: returns,
+                    operand,
+                    small_integer: false,
+                });
+            }
+            FdOperation::Chmod => {
+                let [path, mode, dir] = args else {
+                    unreachable!()
+                };
+                self.checked_line(format!(
+                    "call void @imre_os_chmod(ptr {}, i32 {}, i64 {}, i64 {})",
+                    path.value.operand,
+                    u32::from(path.value.ty == Type::Bytes),
+                    mode.value.operand,
+                    dir.value.operand
+                ));
+                return none();
+            }
+            FdOperation::Rename | FdOperation::Replace => {
+                let [src, dst, src_dir, dst_dir] = args else {
+                    unreachable!()
+                };
+                self.checked_line(format!(
+                    "call void @imre_os_rename(ptr {}, i32 {}, ptr {}, i32 {}, i64 {}, i64 {}, i1 {})",
+                    src.value.operand, u32::from(src.value.ty == Type::Bytes),
+                    dst.value.operand, u32::from(dst.value.ty == Type::Bytes),
+                    src_dir.value.operand, dst_dir.value.operand, u32::from(op == FdOperation::Replace)
+                ));
+                return none();
+            }
             FdOperation::Chdir => {
                 let bytes = u32::from(args[0].value.ty == Type::Bytes);
                 self.checked_line(format!(

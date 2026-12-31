@@ -10,6 +10,18 @@ from assignments import main
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "unpacking"
 
 REJECTED = {
+    "slice_wrong_list": "def f(v: list[str]) -> None:\n    v[:] = [7]\n",
+    "slice_wrong_bound": "def f(v: list[str]) -> None:\n    v[\"1\":] = [\"x\"]\n",
+    "slice_wrong_step": "def f(v: list[int]) -> None:\n    v[::1.5] = [1]\n",
+    "slice_scalar": "def f(v: list[int]) -> None:\n    v[:] = 123\n",
+    "slice_bad_reverse": "def f(v: list[str], other: list[int]) -> None:\n    v[:] = reversed(other)\n",
+    "slice_bad_arity": "def f(v: list[str]) -> None:\n    v[:] = reversed(v, v)\n",
+    "slice_immutable": "def f(v: tuple[str, ...]) -> None:\n    v[:] = [\"x\"]\n",
+    "slice_readonly": "from typing import Sequence\ndef f(v: Sequence[int]) -> None:\n    v[:] = [1]\n",
+    "slice_lost_count": "def f(v: list[int]) -> tuple[int]:\n    if len(v) != 1: raise ValueError('length')\n    v[1:] = [2]\n    return tuple(v)\n",
+    "slice_alias_count": "def f(v: list[int]) -> tuple[int]:\n    w = v\n    if len(v) != 1: raise ValueError('length')\n    w[:] = reversed(w[:0])\n    return tuple(v)\n",
+    "slice_wrong_elements": "def f(v: list[list[int]], words: list[list[str]]) -> None:\n    v[:] = words\n",
+    "slice_self_cycle": "def f(v: list[int]) -> None:\n    v[:] = [v]\n",
     "tuple_after_resize": "def bad(xs: list[int]) -> tuple[int]:\n    if len(xs) != 1:\n        raise ValueError('length')\n    xs.append(2)\n    return tuple(xs)\n",
     "tuple_alias_resize": "def change(xs: list[int]) -> int:\n    xs.append(2)\n    return 7\ndef bad(xs: list[int]) -> tuple[int]:\n    if len(xs) != 1:\n        raise ValueError('length')\n    xs[0] = change(xs)\n    return tuple(xs)\n",
     "tuple_untrusted_cast": 'from typing import cast\ndef bad(xs: list[int]) -> tuple[int]:\n    return cast("tuple[int]", tuple(xs))\n',
@@ -43,7 +55,6 @@ REJECTED = {
     "dictionary_expansion_wrong_value": 'values: dict[str, int] = {**{"a": "wrong"}}\n',
     "call_argument_expansion": "def add(first: int, second: int) -> int:\n    return first + second\nprint(add(*[1, 2]))\n",
     "constructor_duplicate_chained_field": "class Item:\n    value: int\n    def __init__(self) -> None:\n        self.value = self.value = 1\n",
-    "constructor_missing_chained_field": "class Item:\n    first: int\n    second: int\n    third: int\n    def __init__(self) -> None:\n        self.first = self.second = 1\n",
     "constructor_undeclared_starred_field": "class Item:\n    first: int\n    def __init__(self, values: list[int]) -> None:\n        self.first, *self.rest = values\n",
     "constructor_chained_rhs_reads_self": "class Item:\n    first: int\n    second: int\n    def __init__(self) -> None:\n        self.first = self.second = self.first\n",
     "constructor_nested_rhs_reads_self": "class Item:\n    first: int\n    second: int\n    def __init__(self) -> None:\n        self.first, (self.second,) = (1, (self.first,))\n",

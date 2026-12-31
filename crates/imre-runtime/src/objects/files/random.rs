@@ -1,13 +1,13 @@
 //! Buffered read/write windows on seekable binary files.
 
-use std::fs::File;
+use super::device::Device;
 use std::io::{self, BufRead, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
 
 use super::super::exceptions::Result;
-use super::{Bytes, Error, FileState, Kind, Stream, close_file, errno_error};
+use super::{Error, FileState, Kind, Stream, errno_error};
 
-pub(crate) struct Random<F = File> {
+pub(crate) struct Random<F = Device> {
     file: F,
     pub(crate) buffer: Vec<u8>,
     // Kernel and Python positions relative to the same window. The descriptor
@@ -178,7 +178,7 @@ impl<F: Read + Write + Seek> Random<F> {
         Ok(())
     }
 
-    pub(crate) fn read_bytes(&mut self, limit: Option<usize>) -> Result<Bytes> {
+    pub(crate) fn read_bytes(&mut self, limit: Option<usize>) -> Result<Vec<u8>> {
         let mut result = Vec::new();
         if let Some(size) = limit {
             if size > crate::MAX_BYTES_LEN {
@@ -212,17 +212,26 @@ impl<F: Read + Write + Seek> Random<F> {
         Ok(offset)
     }
 
-    pub(super) fn readline(&mut self) -> Result<Bytes> {
+    pub(super) fn readline(&mut self) -> Result<Vec<u8>> {
         let mut result = Vec::new();
         self.read_until(b'\n', &mut result).map_err(errno_error)?;
         Ok(result)
     }
 }
 
-impl Random<File> {
+impl Random<Device> {
+    pub(super) fn read_once(&mut self, limit: Option<usize>) -> Result<Vec<u8>> {
+        let n = limit.unwrap_or(self.buffer.len());
+        if self.pos < self.read_end || n == 0 {
+            return self.read_bytes(Some(n.min(self.read_end.saturating_sub(self.pos))));
+        }
+        self.flush().map_err(errno_error)?;
+        super::read_one_chunk(&mut self.file, n)
+    }
+
     pub(super) fn close(mut self) -> io::Result<()> {
         let flushed = self.flush();
-        close_file(self.file).and(flushed)
+        self.file.close().and(flushed)
     }
 }
 

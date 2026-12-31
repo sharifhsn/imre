@@ -35,3 +35,9 @@ try:
     print(0**-1)
 except ZeroDivisionError as error:
     print(str(error))
+
+# Exercise offsets at both ends of the signed range, inside and outside
+# the range of a two-word integer.
+for n in [0, 1, -1, 2**63, 2**64 - 1, -(2**127), 2**127 - 1, 2**256]:
+    print(n - 2**63, n + 9223372036854775807, n + 2**63)
+print(0**0, (-2)**63, (-2)**64)

@@ -103,3 +103,17 @@ try:
     repeat_quality("ignored", "bad", events)
 except ValueError:
     print(events)
+
+
+def concatenate(values: tuple[str, ...]) -> str:
+    return "".join(x for x in values)
+
+
+def segment_identity(text: str, empty: str, log: list[str]) -> None:
+    print(concatenate((text,)) is text, concatenate((empty, text)) is text)
+    print("".join([x for x in [text]]) is text, "".join(map(str, [empty, text])) is text)
+    print(item(log, ":").join(x for x in [item(log, text), item(log, "last")]))
+    print(":".join(x for x in (text, empty, text) if item(log, x)), log)
+
+
+segment_identity("word", "", [])

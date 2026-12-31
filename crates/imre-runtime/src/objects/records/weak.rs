@@ -12,15 +12,27 @@ const ANCHOR: usize = 2;
 struct Anchor {
     layout: *const RecordDescriptor,
     payload: *const Word,
-    observers: RefCell<Vec<Weak<dyn Fn()>>>,
+    observers: Subscriptions,
     proxy: RefCell<crate::shared::Weak<Object>>,
 }
 
-impl Drop for Anchor {
+/// Registrations are weak so overwriting or dropping a dictionary entry
+/// cancels its notification. File identities can share this same protocol.
+#[derive(Default)]
+pub(in crate::objects) struct Subscriptions(RefCell<Vec<Weak<dyn Fn()>>>);
+
+impl Subscriptions {
+    pub(in crate::objects) fn subscribe(&self, notify: &Rc<dyn Fn()>) {
+        let mut observers = self.0.borrow_mut();
+        observers.retain(|observer| observer.strong_count() != 0);
+        observers.push(Rc::downgrade(notify));
+    }
+}
+
+impl Drop for Subscriptions {
     fn drop(&mut self) {
-        // Notify live observers newest first, after upgrading the record has
-        // become impossible. Dropping an observer before its record cancels it.
-        for observer in self.observers.get_mut().drain(..).rev() {
+        // Notify newest first, after upgrading the key has become impossible.
+        for observer in self.0.get_mut().drain(..).rev() {
             if let Some(notify) = observer.upgrade() {
                 notify();
             }
@@ -49,7 +61,7 @@ impl WeakRecord {
         let anchor = Rc::new(Anchor {
             layout,
             payload,
-            observers: RefCell::default(),
+            observers: Subscriptions::default(),
             proxy: RefCell::default(),
         });
         let observer = Self(Rc::downgrade(&anchor));
@@ -78,9 +90,7 @@ impl WeakRecord {
     /// drops the dictionary entry, including on replacement of the same key.
     pub(in crate::objects) fn notify_on_drop(&self, notify: &Rc<dyn Fn()>) {
         if let Some(anchor) = self.0.upgrade() {
-            let mut observers = anchor.observers.borrow_mut();
-            observers.retain(|observer| observer.strong_count() != 0);
-            observers.push(Rc::downgrade(notify));
+            anchor.observers.subscribe(notify);
         }
     }
 }

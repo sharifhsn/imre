@@ -162,7 +162,7 @@ impl Archive {
     }
 
     /// Reopen the archive to read one exact resource from this cached directory.
-    pub(crate) fn import_data(&self, name: &Str) -> Result<Bytes> {
+    pub(crate) fn import_data(&self, name: &Str) -> Result<Vec<u8>> {
         if let Some(entry) = self.by_name.get(name) {
             let path = self.filename.as_ref().ok_or_else(|| {
                 Error::new(Kind::ValueError, "zipimport requires a path-backed archive")
@@ -170,7 +170,7 @@ impl Archive {
             return member::read_import_data(path, &entry.zip_info());
         }
         if self.contains_import(name) {
-            return Ok(Bytes::new());
+            return Ok(Vec::new());
         }
         Err(Error::from_errno(
             Kind::OSError,
@@ -308,8 +308,7 @@ impl Archive {
 fn opened(result: Result<Archive>) -> *const Object {
     finish(
         result.and_then(|archive| {
-            let archive =
-                allocator_api2::boxed::Box::try_new(archive).map_err(|_| Error::allocation())?;
+            let archive = crate::fallible_box::try_box(archive).map_err(|_| Error::allocation())?;
             store(Storage::ZipFile(archive)).map(ObjectOwner::into_raw)
         }),
         std::ptr::null(),
@@ -366,7 +365,7 @@ pub unsafe extern "C" fn imre_zip_open_file(file: *const Object) -> *const Objec
     // SAFETY: a caller-supplied BinaryIO transfers a new owner to the archive.
     let file: ObjectOwner = unsafe { ObjectOwner::acquire_word(file as Word) };
     // SAFETY: our new file owner keeps the sealed state live while its name is cloned.
-    let name = unsafe { file.0.with(|s| s.file().name.clone()) };
+    let name = unsafe { file.0.with(|s| s.file().text_name()) };
     opened(Archive::open(Source::Borrowed(file), name))
 }
 

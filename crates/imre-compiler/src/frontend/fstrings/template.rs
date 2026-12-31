@@ -126,11 +126,18 @@ impl Checker<'_> {
                 }
             };
             let mut value = Self::string_value(values[index].clone());
-            if !value.ty.is_format_scalar() {
+            if self.types.format_sequence(value.ty)
+                && row.conversion.is_none()
+                && row.spec.as_ref().is_none_or(|s| s.is_empty())
+            {
+                value = self.field_conversion(value, 's', call)?;
+            } else if !value.ty.is_format_scalar()
+                && !(self.types.format_sequence(value.ty) && row.conversion.is_some())
+            {
                 return Err(error(
                     self.source,
                     call,
-                    "literal str.format fields require str, int, bool, float, or bytes",
+                    "literal str.format fields require scalar values or supported sequence conversions",
                 ));
             }
             if let Some(flag) = row.conversion {

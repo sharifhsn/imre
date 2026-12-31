@@ -199,6 +199,31 @@ pub(super) fn signed_number(node: &ast::Expr, accepts: impl FnOnce(Type) -> bool
     })
 }
 
+/// Use the parser's canonical integer magnitude. A leading minus is
+/// syntax rather than a second domain value for zero. No machine-width
+/// conversion is involved, even for constants outside the tagged range.
+pub(crate) fn integer_text(expression: &ast::Expr) -> Option<String> {
+    let (number, negative) = match expression {
+        ast::Expr::NumberLiteral(n) => (n, false),
+        ast::Expr::UnaryOp(unary)
+            if matches!(unary.op, ast::UnaryOp::USub | ast::UnaryOp::UAdd) =>
+        {
+            (
+                unary.operand.as_number_literal_expr()?,
+                unary.op == ast::UnaryOp::USub,
+            )
+        }
+        _ => return None,
+    };
+    let ast::Number::Int(_) = &number.value else {
+        return None;
+    };
+    let ExprKind::Int(text) = number_literal(&number.value, negative)? else {
+        return None;
+    };
+    Some(text)
+}
+
 pub(super) fn annotation(slice: &ast::Expr, types: &Types, source: &str) -> Result<Type, String> {
     let arguments = match slice {
         ast::Expr::Tuple(tuple) => tuple.elts.as_slice(),
@@ -208,8 +233,15 @@ pub(super) fn annotation(slice: &ast::Expr, types: &Types, source: &str) -> Resu
         return Err(diagnostic_message(
             source,
             slice,
-            "Literal requires at least one string",
+            "Literal requires at least one constant",
         ));
+    }
+    if let Some(integers) = arguments
+        .iter()
+        .map(integer_text)
+        .collect::<Option<Vec<_>>>()
+    {
+        return Ok(types.integer_literal(integers));
     }
     let mut values = Vec::with_capacity(arguments.len());
     for argument in arguments {
@@ -217,7 +249,7 @@ pub(super) fn annotation(slice: &ast::Expr, types: &Types, source: &str) -> Resu
             return Err(diagnostic_message(
                 source,
                 argument,
-                "Literal requires fixed string values",
+                "Literal requires fixed string values or fixed integer values",
             ));
         };
         check_string(string, source)?;
@@ -227,8 +259,24 @@ pub(super) fn annotation(slice: &ast::Expr, types: &Types, source: &str) -> Resu
 }
 
 /// A literal may flow to a wider declared domain only when every possible
-/// value is accepted. Unconstrained strings never acquire this proof.
+/// value is accepted. Unconstrained strings and integers need a proof.
 pub(super) fn accepts(types: &Types, expected: Type, value: &Expr) -> bool {
+    if let Some(choices) = types.literal_integers(expected) {
+        match &value.kind {
+            ExprKind::Int(text) => return choices.binary_search(text).is_ok(),
+            ExprKind::Unary(op @ (ast::UnaryOp::USub | ast::UnaryOp::UAdd), inner) => {
+                if let ExprKind::Int(text) = &inner.kind {
+                    let signed = if text == "0" || *op == ast::UnaryOp::UAdd {
+                        text.clone()
+                    } else {
+                        format!("-{text}")
+                    };
+                    return choices.binary_search(&signed).is_ok();
+                }
+            }
+            _ => {}
+        }
+    }
     if let ExprKind::Str(text) = &value.kind
         && let Some(choices) = types.literal_strings(expected)
     {
@@ -238,6 +286,14 @@ pub(super) fn accepts(types: &Types, expected: Type, value: &Expr) -> bool {
 }
 
 pub(super) fn domain_fits(types: &Types, actual: Type, expected: Type) -> bool {
+    if let Some(integers) = types.literal_integers(actual) {
+        return expected == Type::Int
+            || types.literal_integers(expected).is_some_and(|choices| {
+                integers
+                    .iter()
+                    .all(|value| choices.binary_search(value).is_ok())
+            });
+    }
     let Some(actual) = types.literal_strings(actual) else {
         return false;
     };
@@ -252,12 +308,86 @@ pub(super) fn domain_fits(types: &Types, actual: Type, expected: Type) -> bool {
 pub(super) fn view(value: Expr, ty: Type) -> Expr {
     Expr {
         ty,
-        kind: ExprKind::Builtin(Builtin::LiteralStringView, vec![value]),
+        kind: ExprKind::Builtin(Builtin::LiteralView, vec![value]),
     }
 }
 
 impl Checker<'_> {
-    /// Equality with a constant proves the value of an exact string local.
+    /// Bound compile-time work on literal input. Splitting on CR and LF
+    /// separately and retaining the trailing field can only add an empty
+    /// string to this domain. The real iteration, including CRLF handling,
+    /// always runs. Nothing here implies a specific number of iterations.
+    pub(super) fn line_domain(&self, input: &Iteration) -> Option<Type> {
+        let Iteration::Container {
+            iterable:
+                Expr {
+                    kind: ExprKind::Builtin(Builtin::SplitLines, args),
+                    ..
+                },
+            items: false,
+        } = input
+        else {
+            return None;
+        };
+        let [text] = args.as_slice() else { return None };
+        let contents = self.globals.string_constant(text).or_else(|| {
+            let ValueSource::LiteralStrings(domain) = self.value_source(text)? else {
+                return None;
+            };
+            let values = self.types.literal_strings(domain)?;
+            let [literal] = &*values else { return None };
+            Some(literal.clone())
+        })?;
+        if contents.len() > 65536 {
+            return None;
+        }
+        let lines: Vec<_> = contents
+            .split(|c: char| imre_ast::strings::is_line_boundary(c as u32))
+            .take(129)
+            .map(str::to_owned)
+            .collect();
+        (lines.len() <= 128).then(|| self.types.string_literal(lines))
+    }
+
+    /// Fixed unpacking stores its targets only after both arity checks.
+    /// A line with the wrong width can still raise, but cannot contribute
+    /// a value to any target on the successful path.
+    pub(super) fn split_domains(&self, value: &Expr, width: usize) -> Option<Vec<Type>> {
+        let ExprKind::Builtin(Builtin::Split, args) = &value.kind else {
+            return None;
+        };
+        let [text] = args.as_slice() else { return None };
+        if !(1..=16).contains(&width) {
+            return None;
+        }
+        let ValueSource::LiteralStrings(domain) = self.value_source(text)? else {
+            return None;
+        };
+        let mut columns = vec![Vec::new(); width];
+        for line in self.types.literal_strings(domain)?.iter() {
+            let words: Vec<_> = line
+                .split(imre_ast::strings::python_whitespace)
+                .filter(|word| !word.is_empty())
+                .take(width + 1)
+                .collect();
+            if words.len() == width {
+                for (column, word) in columns.iter_mut().zip(words) {
+                    column.push(word.to_owned());
+                }
+            }
+        }
+        if columns[0].is_empty() {
+            return None;
+        }
+        Some(
+            columns
+                .into_iter()
+                .map(|values| self.types.string_literal(values))
+                .collect(),
+        )
+    }
+
+    /// Equality with a constant proves the value of an exact scalar local.
     /// Field reads and comparisons with other expressions can observe mutation.
     pub(super) fn apply_literal_fact(&mut self, test: &ast::Expr, truth: bool) {
         let ast::Expr::Compare(compare) = test else {
@@ -268,6 +398,19 @@ impl Checker<'_> {
             ([ast::CmpOp::Eq], true) | ([ast::CmpOp::NotEq], false)
         ) {
             return;
+        }
+        if let [left, right] = compare.operands.as_ref() {
+            for (name, constant) in [(left, right), (right, left)] {
+                if let Some(name) = name.as_name_expr()
+                    && let Some(&slot) = self.names.get(name.id.as_str())
+                    && matches!(self.locals[slot], Type::Int | Type::IntLiteral(_))
+                    && let Some(text) = integer_text(constant)
+                {
+                    self.narrowed
+                        .insert_mut(slot, self.types.integer_literal(vec![text]));
+                    return;
+                }
+            }
         }
         let (name, text) = match compare.operands.as_ref() {
             [ast::Expr::Attribute(attr), ast::Expr::StringLiteral(text)]

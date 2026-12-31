@@ -19,6 +19,7 @@ print(unpack("<qQ", pack("<qQ", -9223372036854775808, 18446744073709551615)))
 print(struct.pack(">fdc", -0.0, 1.5, b"x").hex())
 print(struct.unpack(">fdc", pack(">fdc", -2.0, 0.125, b"y")))
 print(calcsize("b0l"), calcsize("=b0l"), calcsize("<2h 10xI"))
+print(calcsize("P"), calcsize("@b2P"))
 print(pack("@bL", -1, 1234).hex(), pack("=bL", True, 1234).hex())
 print(unpack("0s", b""), pack("3x"), unpack("?", b"\x80"))
 

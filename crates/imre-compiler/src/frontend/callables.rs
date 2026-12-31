@@ -1,7 +1,90 @@
-//! Exact function values carry no captured local environment. Indirect calls
-//! retain their callee before evaluating arguments and keep a closed target set.
+//! Exact function values can own a fixed context. Indirect calls retain
+//! their callee before evaluating arguments and keep a closed target set.
 
 use super::*;
+
+/// Projecting a function whose annotation omitted its arguments is safe
+/// only when every function that entered that storage has exactly the
+/// requested ABI. There is no change to the record or its code pointer.
+#[derive(Default)]
+pub(super) struct FunctionViews {
+    pub(super) stored: HashSet<Type>,
+    required: HashSet<Type>,
+    boxed: HashSet<Type>,
+}
+
+impl FunctionViews {
+    pub(super) fn record(&mut self, value: &Expr) {
+        if let ExprKind::Builtin(Builtin::BoxValue, args) = &value.kind
+            && let [source] = args.as_slice()
+            && matches!(source.ty, Type::Callable(_))
+        {
+            self.boxed.insert(source.ty);
+        }
+        if let ExprKind::Builtin(Builtin::RecordView, args) = &value.kind
+            && let [operand] = args.as_slice()
+        {
+            match (operand.ty, value.ty) {
+                (source @ Type::Callable(_), Type::FunctionValue) => {
+                    self.stored.insert(source);
+                }
+                (Type::FunctionValue, target @ Type::Callable(_)) => {
+                    self.required.insert(target);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    pub(super) fn verify(
+        &self,
+        targets: &crate::callables::TargetCollector,
+        source: impl Fn(usize) -> bool,
+        positional: impl Fn(usize) -> bool,
+    ) -> StdResult<(), String> {
+        if self
+            .boxed
+            .iter()
+            .any(|&ty| !targets.plain_sources(ty, &source))
+        {
+            return Err("erased callable values require plain synchronous source functions".into());
+        }
+        if self
+            .stored
+            .iter()
+            .any(|&ty| !targets.plain_sources(ty, &source))
+        {
+            return Err(
+                "Callable[..., Any] storage requires plain synchronous source functions".into(),
+            );
+        }
+        // A variadic pack or keyword-only slot can have the same word
+        // layout as a positional parameter. It still needs source binding.
+        if !self.required.is_empty()
+            && self.stored.iter().any(|&ty| {
+                targets
+                    .stored_targets(ty)
+                    .any(|target| !positional(target.function))
+            })
+        {
+            return Err(
+                "an erased variadic or keyword-only source requires argument binding".into(),
+            );
+        }
+        if !self.required.is_empty() && (self.stored.len() != 1 || self.required != self.stored) {
+            return Err(
+                "Callable[..., Any] needs one proven matching signature before a call".into(),
+            );
+        }
+        Ok(())
+    }
+}
+
+pub(super) enum FixedLen {
+    Builtin,
+    /// Keep the global read so initializer ordering is checked.
+    Global,
+}
 
 impl Signature {
     pub(super) fn positional_declaration(
@@ -71,8 +154,8 @@ impl Checker<'_> {
     }
 }
 
-/// A callable signature is not a storage edge, but a callable value may own a
-/// bound receiver. Such values cannot enter heap aggregates in this milestone.
+/// A callable signature is not a storage edge. A bound receiver can be one,
+/// so writable storage needs a separate proof over the constructed targets.
 pub(super) fn contains_callable(mut ty: Type, types: &Types) -> bool {
     let mut pending = Vec::new();
     let mut seen = HashSet::new();
@@ -103,7 +186,8 @@ pub(super) fn invalid_aggregate(ty: Type, types: &Types) -> bool {
     if matches!(
         ty,
         Type::Callable(_) | Type::ForwardRef(_) | Type::AnnotationValue(_) | Type::CmpKey(..)
-    ) || types.is_partial_frame(ty)
+    ) || types.record_or_callback(ty)
+        || types.is_partial_frame(ty)
         || types.is_dispatch_registry(ty)
     {
         false
@@ -125,12 +209,30 @@ pub(super) fn invalid_aggregate(ty: Type, types: &Types) -> bool {
     }
 }
 
-/// Ordinary dictionary values use the synchronous positional callable ABI.
+/// Fixed slots may hold a positional function directly, behind an optional
+/// guard, or in a homogeneous list. Defer the no-receiver proof until all
+/// adapters and bound methods have been seen, including writes through aliases.
+pub(super) fn field_signature(ty: Type, types: &Types) -> Option<Type> {
+    let item = types
+        .payload(ty)
+        .or_else(|| types.element(ty))
+        .unwrap_or(ty);
+    types
+        .value_callback(ty)
+        .or_else(|| types.is_synchronous_callback(item).then_some(item))
+}
+
+pub(super) fn list_signature(ty: Type, types: &Types) -> Option<Type> {
+    let item = types.element(ty)?;
+    types.is_synchronous_callback(item).then_some(item)
+}
+
+/// An ordinary dictionary and its read-only Mapping view share the
+/// same storage. Validate writes to the owner even when it has aliases.
 pub(super) fn handler_signature(ty: Type, types: &Types) -> Option<Type> {
-    let (key, item) = types.mapping(ty)?;
-    if !matches!(item, Type::Callable(_)) || ty != types.dict(key, item) {
-        return None;
-    }
+    let (_, item) = types
+        .plain_dict(ty)
+        .or_else(|| types.read_only_entries(ty))?;
     types.is_synchronous_callback(item).then_some(item)
 }
 
@@ -145,18 +247,32 @@ pub(super) fn validate_storage(
     function: &ir::Function,
     types: &Types,
     dictionaries: &mut HashMap<Type, DictionaryWrites>,
+    stored_callbacks: &mut HashSet<Type>,
     mut visit: impl FnMut(&Expr),
 ) -> std::result::Result<(), String> {
-    let unsupported = |ty| invalid_aggregate(ty, types) && handler_signature(ty, types).is_none();
+    let mut unsupported = |ty| {
+        if let Some(item) = list_signature(ty, types).or_else(|| types.value_callback(ty)) {
+            stored_callbacks.insert(item);
+            return false;
+        }
+        invalid_aggregate(ty, types) && handler_signature(ty, types).is_none()
+    };
     // The declared return layout alone stores no value. Actual returned values
     // are visited below; a function that only raises need not allocate that layout.
-    let mut invalid = function.locals.iter().copied().any(unsupported);
+    let mut invalid = function.locals.iter().copied().any(&mut unsupported);
     let signature =
         |dict| handler_signature(dict, types).filter(|&item| !types.is_plain_callback(item));
     // A source singleton has no bound receiver. A cached adapter owns extra
     // context even when coerced to the same positional signature.
     let fixed = |value: &Expr| {
-        matches!(value.kind, ExprKind::Builtin(Builtin::StaticFunction(id), _)
+        let entry = match &value.kind {
+            ExprKind::Builtin(
+                Builtin::DefaultCallable(_) | Builtin::BoxedResultCallable(_),
+                args,
+            ) => &args[0],
+            _ => value,
+        };
+        matches!(entry.kind, ExprKind::Builtin(Builtin::StaticFunction(id), _)
         if types.cache_adapter(id).is_none())
     };
     ir::walk_nodes(&function.body, &mut |node, parent| {
@@ -223,7 +339,7 @@ pub(super) fn validate_targets(
     functions: &[ir::Function],
     types: &Types,
     targets: &crate::callables::SourceTargets,
-) -> std::result::Result<(), Diagnostic> {
+) -> std::result::Result<(), Report> {
     // A cold callback adapter executes an async body and returns the awaited
     // result. An eager factory returns a coroutine object through a different ABI.
     for (signature, candidates) in targets {
@@ -234,7 +350,7 @@ pub(super) fn validate_targets(
                 .any(|target| functions[target.function].returns == returns)
         {
             return Err(
-                Diagnostic::from(EAGER_CALLBACK_ABI).classified(Kind::UnsupportedRepresentation)
+                Report::from(EAGER_CALLBACK_ABI).classified(Kind::UnsupportedRepresentation)
             );
         }
     }
@@ -252,6 +368,36 @@ impl Signature {
                 returns
             },
         )
+    }
+
+    /// A plain synchronous function can fill an omitted positional
+    /// suffix (and trailing keyword-only defaults) without a second
+    /// evaluation of a Python expression or a captured mutable owner.
+    pub(super) fn callable_defaults(&self, used: usize) -> bool {
+        fn scalar(expr: &Expr) -> bool {
+            match &expr.kind {
+                ExprKind::Int(_)
+                | ExprKind::Bool(_)
+                | ExprKind::Str(_)
+                | ExprKind::Bytes(_)
+                | ExprKind::Float(_)
+                | ExprKind::None => true,
+                ExprKind::Present(value) | ExprKind::Absent(value) => scalar(value),
+                _ => false,
+            }
+        }
+        !self.asynchronous
+            && self.method.is_none()
+            && used < self.params.len()
+            && self.params[..used]
+                .iter()
+                .all(|p| p.kind.accepts_positional() && !p.sign_only)
+            && self.params[used..].iter().all(|p| {
+                !matches!(p.kind, ParameterKind::Variadic | ParameterKind::KeywordRest)
+                    && p.default
+                        .as_ref()
+                        .is_some_and(|d| scalar(d) && d.ty == p.ty)
+            })
     }
 
     fn has_defaults_after_receiver(&self) -> bool {
@@ -343,11 +489,191 @@ impl<'a> Checker<'a> {
                     body: vec![Statement::Return(result)],
                 },
                 calls,
-                class_reads: HashSet::new(),
+                binding_reads: HashSet::new(),
                 source_frame: false,
             },
         );
         id
+    }
+
+    /// Keep a plain source singleton when erasing a nullary function
+    /// with a concrete result. Only its invocation view needs to box
+    /// that result. An unknown callable or an owned receiver has no
+    /// source entry here and cannot be adapted by guessing a target.
+    pub(super) fn boxed_result_adapter(&self, value: &Expr) -> Option<usize> {
+        let ExprKind::Builtin(Builtin::StaticFunction(function), _) = value.kind else {
+            return None;
+        };
+        let (params, result) = self.types.signature(value.ty)?;
+        if !params.is_empty()
+            || !self.object_value_supported(result)
+            || self.types.function_site(function).is_none()
+            || self.types.cache_adapter(function).is_some()
+            || self.types.constructor_base(value.ty).is_some()
+            || self.types.dispatcher(value.ty).is_some()
+        {
+            return None;
+        }
+        let called = Expr {
+            ty: result,
+            kind: ExprKind::Call(function, ir::CallArgs::positional(Vec::new())),
+        };
+        Some(self.returning_adapter(
+            Vec::new(),
+            Type::ObjectValue,
+            called.into_object_value(),
+            HashSet::from([function]),
+        ))
+    }
+
+    /// A saved __next__ pulls the original cursor, including after a separate
+    /// next(cursor) call. Keep it rooted in the same capture ABI as readline.
+    pub(super) fn bound_cursor_next(&self, cursor: Expr, element: Type) -> Expr {
+        let context = self.types.tuple(vec![cursor.ty]);
+        let receiver = Expr {
+            ty: cursor.ty,
+            kind: ExprKind::Field(Box::new(Expr::local(0, context)), 0),
+        };
+        let mut locals = vec![context];
+        let pull = pipelines::Prepared::pull_cursor(
+            receiver,
+            element,
+            ir::IterNextKind::Generic,
+            |ty, _| {
+                locals.push(ty);
+                locals.len() - 1
+            },
+        );
+        let mut body = pull.evaluate;
+        body.extend(pull.acquire);
+        body.extend(pull.next);
+        body.push(Statement::If(
+            Expr::local(pull.ready, Type::Bool),
+            vec![Statement::Return(Expr::local(pull.value, element))],
+            vec![Statement::raise(Expr {
+                ty: Type::Exception,
+                kind: ExprKind::Exception {
+                    kind: exception_kind("StopIteration").unwrap(),
+                    message: None,
+                },
+            })],
+        ));
+        let function = self.helpers.reserve();
+        self.helpers.finish(
+            function,
+            comprehensions::Helper {
+                module: self.module,
+                function: ir::Function {
+                    params: vec![0],
+                    returns: element,
+                    locals,
+                    body,
+                },
+                calls: HashSet::new(),
+                binding_reads: HashSet::new(),
+                source_frame: false,
+            },
+        );
+        Expr {
+            ty: self.types.callable(vec![], element),
+            kind: ExprKind::Callable {
+                function,
+                receiver: Some(Box::new(Expr {
+                    ty: context,
+                    kind: ExprKind::Tuple(vec![cursor]),
+                })),
+            },
+        }
+    }
+
+    /// The callable owns a record whose field retains the original stream.
+    /// Read the current position on each invocation, including after a seek.
+    pub(super) fn readline_value(
+        &self,
+        stream: Expr,
+        site: &ast::ExprAttribute,
+    ) -> Result<Expr, String> {
+        let ty = stream.ty;
+        let result = match ty {
+            Type::StringIO | Type::TextWrapper | Type::TextIO => Type::Str,
+            Type::BinaryIO | Type::BytesIO => Type::Bytes,
+            _ => unreachable!("readline requires a stream"),
+        };
+        let context = self.types.tuple(vec![ty]);
+        let receiver = Expr {
+            ty,
+            kind: ExprKind::Field(Box::new(Expr::local(0, context)), 0),
+        };
+        let kind = if ty == Type::StringIO {
+            let size = self.coerce(Expr::none(), self.types.optional(Type::Int), site)?;
+            ExprKind::Builtin(
+                Builtin::StringIo(ir::StringIoOperation::Read),
+                vec![receiver, size, Expr::boolean(true)],
+            )
+        } else {
+            ExprKind::Builtin(Builtin::FileReadline, vec![receiver])
+        };
+        let line = Expr { ty: result, kind };
+        Ok(self.bind_stream_method(stream, context, line, vec![], result == Type::Bytes))
+    }
+
+    /// Store the stream in a record. The ordinary bound-method ABI
+    /// requires a rooted record even when a file itself is an Object.
+    fn bind_stream_method(
+        &self,
+        stream: Expr,
+        context: Type,
+        body: Expr,
+        parameters: Vec<Type>,
+        binary_reader: bool,
+    ) -> Expr {
+        let result = body.ty;
+        let mut locals = vec![context];
+        locals.extend_from_slice(&parameters);
+        let function = self.returning_adapter(locals, result, body, HashSet::new());
+        if binary_reader {
+            self.types.mark_binary_reader(function);
+        }
+        Expr {
+            ty: self.types.callable(parameters, result),
+            kind: ExprKind::Callable {
+                function,
+                receiver: Some(Box::new(Expr {
+                    ty: context,
+                    kind: ExprKind::Tuple(vec![stream]),
+                })),
+            },
+        }
+    }
+
+    pub(super) fn binary_read_once_value(&self, stream: Expr) -> Expr {
+        let context = self.types.tuple(vec![stream.ty]);
+        let receiver = Expr {
+            ty: stream.ty,
+            kind: ExprKind::Field(Box::new(Expr::local(0, context)), 0),
+        };
+        let body = Expr {
+            ty: Type::Bytes,
+            kind: ExprKind::Builtin(
+                Builtin::BinaryReadOnce,
+                vec![receiver, Expr::local(1, Type::Int)],
+            ),
+        };
+        self.bind_stream_method(stream, context, body, vec![Type::Int], false)
+    }
+
+    /// A bound capability query reads the live stream at invocation.
+    pub(super) fn stream_query_value(&self, stream: Expr, query: ir::FileQuery) -> Expr {
+        let context = self.types.tuple(vec![stream.ty]);
+        let receiver = Expr {
+            ty: stream.ty,
+            kind: ExprKind::Field(Box::new(Expr::local(0, context)), 0),
+        };
+        let body = Expr {
+            ty: Type::Bool,
+            kind: ExprKind::Builtin(Builtin::FileQuery(query), vec![receiver]),
+        };
+        self.bind_stream_method(stream, context, body, vec![], false)
     }
 
     /// Expose str.join or a bound string's join as an exact native callback.
@@ -395,6 +721,13 @@ impl<'a> Checker<'a> {
         expected: Option<Type>,
         node: &impl Ranged,
     ) -> Result<Expr, String> {
+        if self.classes.contexts.contains_key(&signature.id) {
+            return Err(error(
+                self.source,
+                node,
+                "context manager factories require a direct call",
+            ));
+        }
         if self.classes.producer_items.contains_key(&signature.id) {
             return Err(error(
                 self.source,
@@ -407,12 +740,30 @@ impl<'a> Checker<'a> {
             self.types
                 .set_coroutine_target(signature.id, crate::types::CoroutineTarget::Coroutine);
         }
-        if signature.params[skip..].iter().any(|parameter| {
-            matches!(
-                parameter.kind,
-                ParameterKind::KeywordOnly | ParameterKind::Variadic | ParameterKind::KeywordRest
-            )
-        }) {
+        let shortened = expected
+            .and_then(|ty| self.types.signature(ty))
+            .filter(|(params, _)| {
+                skip == 0
+                    && signature.callable_defaults(params.len())
+                    && !self.classes.cached.contains_key(&signature.id)
+            });
+        let erase_source = expected == Some(Type::FunctionValue)
+            && receiver.is_none()
+            && signature.method.is_none()
+            && !signature.asynchronous
+            && signature.keyword_entry.is_none()
+            && !self.classes.cached.contains_key(&signature.id);
+        if shortened.is_none()
+            && !erase_source
+            && signature.params[skip..].iter().any(|parameter| {
+                matches!(
+                    parameter.kind,
+                    ParameterKind::KeywordOnly
+                        | ParameterKind::Variadic
+                        | ParameterKind::KeywordRest
+                )
+            })
+        {
             if expected.is_none() && receiver.is_none() {
                 return Err(self.classified_error(
                     Kind::UnsupportedRepresentation,
@@ -565,10 +916,50 @@ impl<'a> Checker<'a> {
                     kind: ExprKind::Builtin(Builtin::RecordView, vec![value]),
                 }
             };
-            Ok(Expr {
+            let original = Expr {
                 ty,
                 kind: ExprKind::Builtin(Builtin::StaticFunction(function), vec![value]),
-            })
+            };
+            if let Some((inputs, returns)) = shortened {
+                let used = inputs.len();
+                if !signature.callable_defaults(used)
+                    || !signature.params[..used]
+                        .iter()
+                        .map(|p| p.ty)
+                        .eq(inputs.iter().copied())
+                    || self.published_return(&signature) != returns
+                {
+                    return Err(error(
+                        self.source,
+                        node,
+                        "function defaults require a matching Callable prefix and result",
+                    ));
+                }
+                let mut args: Vec<_> = inputs
+                    .iter()
+                    .enumerate()
+                    .map(|(slot, &ty)| Expr::local(slot, ty))
+                    .collect();
+                for (index, param) in signature.params.iter().enumerate().skip(used) {
+                    let default = param.default.as_ref().unwrap();
+                    self.record_default_read(default, Some((function, 0)), index);
+                    args.push(default.clone());
+                }
+                let ty = self.types.callable(inputs.clone(), returns);
+                let call = Expr {
+                    ty: returns,
+                    kind: ExprKind::Call(function, ir::CallArgs::positional(args)),
+                };
+                let adapter =
+                    self.returning_adapter(inputs, returns, call, HashSet::from([function]));
+                // Keep the original singleton. The shortened signature
+                // changes the entry used at invocation, never its identity.
+                return Ok(Expr {
+                    ty,
+                    kind: ExprKind::Builtin(Builtin::DefaultCallable(adapter), vec![original]),
+                });
+            }
+            Ok(original)
         } else if let Some(expected) = expected {
             self.coerce(value, expected, node)
         } else {
@@ -758,6 +1149,10 @@ impl<'a> Checker<'a> {
         let body = helper.finish_region(result)?;
         let returns = body.ty;
         let body = vec![Statement::Return(body)];
+        self.outlined.insert(lambda.range());
+        if self.inference.is_none() {
+            helper.source_reads().visit_expr(&lambda.body);
+        }
         self.helpers.finish(
             id,
             comprehensions::Helper {
@@ -769,7 +1164,7 @@ impl<'a> Checker<'a> {
                     body,
                 },
                 calls: helper.calls,
-                class_reads: helper.class_reads.into_inner(),
+                binding_reads: helper.binding_reads.into_inner(),
                 source_frame: true,
             },
         );
@@ -789,19 +1184,48 @@ impl<'a> Checker<'a> {
         })
     }
 
+    pub(super) fn fixed_len(&self, value: &Expr) -> Option<FixedLen> {
+        if self.graph.mutable_builtin_len {
+            return None;
+        }
+        if matches!(value.kind, ExprKind::Builtin(Builtin::BuiltinsLen, _)) {
+            return Some(FixedLen::Builtin);
+        }
+        (self.globals.value_origin(value) == Some(ValueSource::BuiltinLen))
+            .then_some(FixedLen::Global)
+    }
+
     /// Callable types contain positional types, not parameter names or defaults.
     pub(super) fn invoke(&mut self, call: &ast::ExprCall, callable: Expr) -> Result<Expr, String> {
+        if let Some(binding) = self.fixed_len(&callable) {
+            let result = self.named_builtin_call(call, "len")?;
+            return Ok(match binding {
+                FixedLen::Builtin => result,
+                FixedLen::Global => partials::after(callable, result),
+            });
+        }
         if callable.ty == Type::Unrepresented {
             return Err(self.unsupported_call(call));
+        }
+        if callable.ty == Type::FunctionValue {
+            return Err(error(
+                self.source,
+                call,
+                "an indirect call through Callable[..., Any] needs an exact signature",
+            ));
         }
         if let Type::WeakProxy(class) = callable.ty {
             return self.weak_proxy_call(call, callable, class);
         }
         if let Type::Class(class) = callable.ty
-            && self.classes.methods[class].contains_key("__call__")
+            && self.classes.declares_call(class)
         {
+            self.require_call_slots(class, call)?;
             return self.dispatch_record(class, callable, call, |checker, layout, receiver| {
-                let signature = checker.classes.methods[layout]["__call__"].clone();
+                let signature = checker.classes.methods[layout]
+                    .get("__call__")
+                    .ok_or_else(|| error(checker.source, call, "record is not callable"))?
+                    .clone();
                 checker.source_call(call, &signature, Some(receiver), 1)
             });
         }
@@ -882,6 +1306,50 @@ impl<'a> Checker<'a> {
         if let Some(result) = self.invoke_bound_unittest(call, &callable)? {
             return Ok(result);
         }
+        if let Some(base) = self.types.constructor_base(callable.ty) {
+            let signature = self.classes.methods[base].get("__init__").ok_or_else(|| {
+                error(
+                    self.source,
+                    call,
+                    "class factory requires a known initializer",
+                )
+            })?;
+            // The adapter takes all arguments in formal order, including
+            // the keyword-rest dictionary. Resolve the callee before operands.
+            let mut scope = calls::ArgumentScope::default();
+            let target = scope.hold(self, callable);
+            let signature = signature.clone();
+            let args = self
+                .bind_eager_arguments(
+                    call,
+                    calls::CallParameters::Constructor(
+                        &signature,
+                        base,
+                        &self.class_object_view(target.clone()),
+                    ),
+                    None,
+                    Some(&mut scope),
+                    None,
+                    &mut |checker, index, supplied| {
+                        let p = &signature.params[index + 1];
+                        supplied.checked(
+                            checker,
+                            p.ty,
+                            p.sign_only,
+                            signature.parameter_declaration(index + 1),
+                        )
+                    },
+                )?
+                .continue_value()
+                .expect("the saved constructor owns its receiver");
+            return Ok(scope.finish(Expr {
+                ty: Type::Class(base),
+                kind: ExprKind::Invoke {
+                    callable: Box::new(target),
+                    args,
+                },
+            }));
+        }
         if let Some((signature, receiver)) = self.saved_method(callable.ty) {
             // A required positional instance call already has its receiver-bound ABI.
             let bind_declaration = receiver.is_none_or(|ty| ty == Type::BuiltinClass)
@@ -905,14 +1373,26 @@ impl<'a> Checker<'a> {
                 });
             }
         }
-        let (params, returns) = self.types.signature(callable.ty).ok_or_else(|| {
-            error(
-                self.source,
-                call,
-                "an indirect call requires a nonoptional exact Callable value",
-            )
-        })?;
-        self.positional_invoke(call, callable, params, returns)
+        let optional = self
+            .types
+            .payload(callable.ty)
+            .filter(|&ty| self.types.is_synchronous_callback(ty));
+        let (params, returns) = self
+            .types
+            .signature(optional.unwrap_or(callable.ty))
+            .ok_or_else(|| {
+                error(
+                    self.source,
+                    call,
+                    "an indirect call requires an exact Callable signature",
+                )
+            })?;
+        let value = self.positional_invoke(call, callable, params, returns, optional)?;
+        // This includes a checked argument that terminates before invocation.
+        if optional.is_some() {
+            self.graph.checked_noncallable(self.module, call.range());
+        }
+        Ok(value)
     }
 
     fn positional_invoke(
@@ -921,6 +1401,7 @@ impl<'a> Checker<'a> {
         callable: Expr,
         params: Vec<Type>,
         returns: Type,
+        optional: Option<Type>,
     ) -> Result<Expr, String> {
         let needs_cell_default = call.arguments.args.len() < params.len()
             && matches!(callable.kind, ExprKind::Local(slot)
@@ -1096,6 +1577,40 @@ impl<'a> Checker<'a> {
         if cold_frame {
             return Ok(self.indirect_coroutine(callable, values, returns));
         }
+        if let Some(signature) = optional {
+            // A field can change through an alias after a None guard. Retain
+            // the object actually loaded before evaluating any arguments.
+            // Even a missing target raises only after all operands have run.
+            let mut scope = calls::ArgumentScope::default();
+            let target = scope.hold(self, callable);
+            let values = values
+                .into_iter()
+                .map(|value| scope.hold(self, value))
+                .collect();
+            let missing = Expr {
+                ty: Type::Bool,
+                kind: ExprKind::Builtin(Builtin::IsNone, vec![target.clone()]),
+            };
+            let absent = calls::type_error(
+                returns,
+                Vec::new(),
+                "'NoneType' object is not callable".into(),
+            );
+            let present = Expr {
+                ty: returns,
+                kind: ExprKind::Invoke {
+                    callable: Box::new(Expr {
+                        ty: signature,
+                        kind: ExprKind::Unwrap(Box::new(target)),
+                    }),
+                    args: ir::CallArgs::positional(values),
+                },
+            };
+            return Ok(scope.finish(Expr {
+                ty: returns,
+                kind: ExprKind::Conditional(Box::new(missing), Box::new(absent), Box::new(present)),
+            }));
+        }
         let mut args = ir::CallArgs::positional(values);
         if let Some(id) = saved {
             if self.module_scope {
@@ -1191,7 +1706,7 @@ mod tests {
         let diagnostic = lower_with_caller_cache(&mut graph, None).err().unwrap();
         assert_eq!(diagnostic.kind, Kind::UnsupportedRepresentation);
         assert_eq!(
-            diagnostic.to_string(),
+            diagnostic.to_string().lines().next().unwrap(),
             format!(
                 "{}:2:1: Imre: this callable needs a fixed signature. Annotate its parameters and return type or call it directly",
                 provider.canonicalize().unwrap().display()

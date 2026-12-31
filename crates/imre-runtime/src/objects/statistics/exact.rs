@@ -96,7 +96,7 @@ fn short_moment(xs: &[Word], op: Statistic) -> Option<f64> {
     }
     if op == Mean {
         // Both operands of the binary64 division must be exact.
-        return (sum.unsigned_abs() <= 1 << 53).then(|| sum as f64 / (xs.len() as f64 * SCALE));
+        return (sum.unsigned_abs() <= 1 << 53).then_some(sum as f64 / (xs.len() as f64 * SCALE));
     }
     let count = xs.len();
     let n = (squares * count as i128 - i128::from(sum).pow(2)) as u128;

@@ -1,0 +1,7 @@
+shape,density,engine,passes,exit,allocations,frees,requested_bytes,definitely_lost_bytes,definitely_lost_blocks,indirectly_lost_bytes,indirectly_lost_blocks,possibly_lost_bytes,possibly_lost_blocks,still_reachable_bytes,still_reachable_blocks,suppressed_bytes,suppressed_blocks,errors,contexts
+control,100,old-O3,1,40,2616166,2616161,302979331,0,0,0,0,64,1,132109,4,0,0,1,1
+control,100,new-O3,1,40,2616166,2616161,302979331,0,0,0,0,64,1,132109,4,0,0,1,1
+tracked,0,new-O3,1,40,2616100,2616095,305407051,0,0,0,0,64,1,132109,4,0,0,1,1
+tracked,25,new-O3,1,40,2638586,2638581,323833363,0,0,0,0,64,1,132109,4,0,0,1,1
+tracked,100,new-O3,1,40,2705674,2705669,396541471,0,0,0,0,64,1,132109,4,0,0,1,1
+tracked,100,new-O3,3,40,8108696,8108691,1178218599,0,0,0,0,64,1,132109,4,0,0,1,1

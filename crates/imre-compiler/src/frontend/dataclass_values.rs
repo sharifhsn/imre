@@ -14,9 +14,12 @@ impl Checker<'_> {
         decl.generated_initializer
             && decl
                 .dataclass
-                .is_some_and(|d| !d.value_struct && d.slots && d.eq && d.repr)
+                .is_some_and(|d| !d.value_struct && (d.slots || decl.fixed_slots) && d.eq && d.repr)
             && !decl.fields.iter().any(|f| special_name(&f.name))
-            && !decl.static_bindings.keys().any(|name| special_name(name))
+            && !decl
+                .static_bindings
+                .keys()
+                .any(|name| special_name(name) && !(decl.fixed_slots && name == "__slots__"))
             && decl.bases.is_empty()
             && !all.iter().any(|child| child.bases.contains(&class))
             && !decl.node.body.iter().any(|stmt| {
@@ -36,6 +39,7 @@ impl Checker<'_> {
         // descriptor whose final release would have observable filesystem effects.
         match ty {
             Type::Exception
+            | Type::ByteArray
             | Type::BytesIO
             | Type::StringIO
             | Type::Float
@@ -58,12 +62,27 @@ impl Checker<'_> {
             Type::Class(class) => {
                 let decl = &self.classes.declarations.definitions[class];
                 // A plain instance without protocol overrides keeps its concrete
-                // descriptor and identity when stored in a Python dictionary.
-                self.boxed_dataclass(class) || (decl.dataclass.is_none()
-                    && decl.bases.is_empty()
-                    && !self.classes.has_concrete_subclasses(class)
-                    && decl.node.body.iter().all(|stmt| !matches!(stmt,
-                        ast::Stmt::FunctionDef(f) if f.name.starts_with("__") && f.name.ends_with("__"))))
+                // descriptor and identity in an erased slot. A source initializer
+                // has already run. Its presence alone cannot affect later reads.
+                let special = |name: &str| name.starts_with("__") && name.ends_with("__");
+                self.boxed_dataclass(class)
+                    || (decl.dataclass.is_none()
+                        && decl.bases.is_empty()
+                        && !self.classes.has_concrete_subclasses(class)
+                        && decl.node.body.iter().all(|stmt| match stmt {
+                            ast::Stmt::FunctionDef(f) if special(f.name.as_str()) => {
+                                f.name.as_str() == "__init__"
+                                    && decl.can_instantiate()
+                                    && self.classes.uses_object_equality(class)
+                                    && decl.static_bindings.keys().all(|name| {
+                                        !special(name) || (decl.fixed_slots && name == "__slots__")
+                                    })
+                                    && self.classes.fields[class]
+                                        .iter()
+                                        .all(|ty| self.boxable_value(*ty))
+                            }
+                            _ => true,
+                        }))
             }
             _ => false,
         }
@@ -122,6 +141,8 @@ pub(super) fn repr_supported(ty: Type, types: &Types) -> bool {
         }
         Type::SysImplementation => true,
         Type::Exception
+        | Type::ExceptionClass
+        | Type::ExceptionTraceback
         | Type::CmpKey(..)
         | Type::NamedException(_)
         | Type::StringKeys
@@ -131,7 +152,10 @@ pub(super) fn repr_supported(ty: Type, types: &Types) -> bool {
         | Type::Coroutine(_)
         | Type::Task(_)
         | Type::TaskGroup
+        | Type::NullContext(_)
         | Type::GeneratorContext
+        | Type::YieldingContext { .. }
+        | Type::ExitStack
         | Type::DirectoryContext(_)
         | Type::Semaphore
         | Type::Popen(..)
@@ -163,6 +187,7 @@ pub(super) fn repr_supported(ty: Type, types: &Types) -> bool {
         | Type::RegexPattern
         | Type::RegexMatch
         | Type::ObjectValue
+        | Type::RedirectStdout { .. }
         | Type::TextIO
         | Type::StringIO
         | Type::HandlerLock
@@ -170,6 +195,7 @@ pub(super) fn repr_supported(ty: Type, types: &Types) -> bool {
         | Type::BinaryIO
         | Type::Iterator
         | Type::Range
+        | Type::FunctionValue
         | Type::Callable(_) => false,
         Type::Class(_) => true,
         _ => types
@@ -246,6 +272,14 @@ pub(super) fn validate(
         let Some(options) = &declaration.dataclass else {
             continue;
         };
+        if let Some(method) = declaration.custom_eq.as_deref()
+            && !field_equality(classes, graph, types, class, method)
+        {
+            return Err(graph.modules[declaration.definition.module].error(
+                method,
+                "unsupported __eq__ on a fixed-layout class: expected generated dataclass equality",
+            ));
+        }
         for (field, &ty) in declaration.fields.iter().zip(&classes.fields[class]) {
             let module = &graph.modules[field.module];
             if options.eq && field.compare && types.contains_module_spec(ty) {
@@ -283,6 +317,120 @@ pub(super) fn validate(
         }
     }
     Ok(())
+}
+
+/// A sealed dataclass can spell out the generated comparison. Require the same
+/// type guard, short-circuit order and reflexive fields.
+fn field_equality(
+    classes: &ClassInfo,
+    graph: &SourceGraph,
+    types: &Types,
+    class: usize,
+    method: &ast::StmtFunctionDef,
+) -> bool {
+    let decl = &classes.declarations.definitions[class];
+    let [left, right] = method.parameters.args.as_slice() else {
+        return false;
+    };
+    let [ast::Stmt::If(guard), ast::Stmt::Return(ret)] = method.body.as_slice() else {
+        return false;
+    };
+    let (lhs, rhs) = (left.name().as_str(), right.name().as_str());
+    if !decl.generated_initializer
+        || !decl.bases.is_empty()
+        || classes.has_concrete_subclasses(class)
+        || method.is_async
+        || !method.decorator_list.is_empty()
+        || method.parameters.len() != 2
+        || left.default.is_some()
+        || right.default.is_some()
+        || !equality_guard(graph, decl, guard, rhs)
+    {
+        return false;
+    }
+    let tests: &[ast::Expr] = match ret.value.as_deref() {
+        Some(ast::Expr::BoolOp(op)) if op.op == ast::BoolOp::And => &op.values,
+        Some(test) => std::slice::from_ref(test),
+        None => return false,
+    };
+    let mut tests = tests.iter();
+    for (field, &ty) in decl.fields.iter().zip(&classes.fields[class]) {
+        if field.compare
+            && (field.weak_proxy
+                || !reflexive(types.payload(ty).unwrap_or(ty), classes)
+                || !tests
+                    .next()
+                    .is_some_and(|test| compares_field(test, &field.name, lhs, rhs)))
+        {
+            return false;
+        }
+    }
+    tests.next().is_none()
+}
+
+/// if not isinstance(other, ThisClass): return NotImplemented
+fn equality_guard(
+    graph: &SourceGraph,
+    decl: &crate::classes::Class,
+    guard: &ast::StmtIf,
+    other: &str,
+) -> bool {
+    let [ast::Stmt::Return(ret)] = guard.body.as_slice() else {
+        return false;
+    };
+    let ast::Expr::UnaryOp(test) = &*guard.test else {
+        return false;
+    };
+    let ast::Expr::Call(check) = &*test.operand else {
+        return false;
+    };
+    let [ast::Expr::Name(arg), target @ ast::Expr::Name(name)] = check.arguments.args.as_slice()
+    else {
+        return false;
+    };
+    let class = decl.definition;
+    guard.elif_else_clauses.is_empty()
+        && test.op == ast::UnaryOp::Not
+        && graph.reads_builtin(class.module, &check.func, "isinstance")
+        && check.arguments.keywords.is_empty()
+        && arg.id == other
+        && name.id == decl.node.name.as_str()
+        && !name.id.starts_with("__")
+        && graph.resolve(class.module, target) == Some(Binding::Definition(class))
+        && ret
+            .value
+            .as_deref()
+            .is_some_and(|v| graph.reads_builtin(class.module, v, "NotImplemented"))
+}
+
+fn compares_field(test: &ast::Expr, field: &str, lhs: &str, rhs: &str) -> bool {
+    let ast::Expr::Compare(cmp) = test else {
+        return false;
+    };
+    let member = |expr: &ast::Expr, receiver: &str| {
+        matches!(expr,
+        ast::Expr::Attribute(attr) if attr.attr.as_str() == field
+            && attr.value.as_name_expr().is_some_and(|n| n.id == receiver))
+    };
+    matches!(cmp.ops.as_ref(), [ast::CmpOp::Eq])
+        && matches!(cmp.operands.as_ref(), [a,b] if member(a,lhs) && member(b,rhs))
+}
+
+/// Generated equality short-circuits on identity. A scalar NaN would change
+/// the answer for self == self. Nested generated records already have their
+/// own identity shortcut and their field comparisons are validated separately.
+fn reflexive(ty: Type, classes: &ClassInfo) -> bool {
+    match ty {
+        Type::None | Type::Str | Type::Bytes | Type::Int | Type::Bool => true,
+        Type::Class(id) => {
+            let nested = &classes.declarations.definitions[id];
+            nested.dataclass.is_some_and(|d| d.eq && !d.value_struct)
+                && nested.generated_initializer
+                && nested.bases.is_empty()
+                && !classes.has_concrete_subclasses(id)
+        }
+        _ => false,
+    }
 }
 
 fn contains_opaque(ty: Type, types: &Types) -> bool {
@@ -331,10 +479,16 @@ pub(super) fn metadata(classes: &ClassInfo, graph: &SourceGraph) -> Vec<ir::Clas
         .enumerate()
         .map(|(id, class)| ir::ClassMetadata {
             name: class.name.clone(),
+            tuple_type: classes.declarations.tuples.get(&id).map(|layout| layout.ty),
             plain_enum: class
                 .enum_members
                 .as_ref()
                 .is_some_and(|members| members.plain),
+            enum_object_values: class.enum_members.as_ref().is_some_and(|m| m.object_values),
+            enum_qualified_repr: class
+                .enum_members
+                .as_ref()
+                .is_some_and(|m| m.qualified_repr),
             enum_members: class
                 .enum_members
                 .as_ref()
@@ -389,8 +543,10 @@ pub(super) fn metadata(classes: &ClassInfo, graph: &SourceGraph) -> Vec<ir::Clas
             fields: class
                 .fields
                 .iter()
-                .map(|field| ir::ClassFieldMetadata {
+                .enumerate()
+                .map(|(slot, field)| ir::ClassFieldMetadata {
                     name: field.name.clone(),
+                    traced: classes.traced.contains(&(id, slot)),
                     compare: field.compare,
                     repr: field.repr,
                 })

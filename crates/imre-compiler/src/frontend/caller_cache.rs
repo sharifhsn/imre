@@ -378,6 +378,32 @@ mod tests {
     }
 
     #[test]
+    fn moving_only_the_call_rechecks_availability() {
+        let dir = tempdir().unwrap();
+        let entry = dir.path().join("main.py");
+        let write = |tail: &str| {
+            fs::write(
+                &entry,
+                format!("def read() -> str:\n    return tag\n{tail}"),
+            )
+            .unwrap();
+        };
+        let mut compiler = IncrementalCompiler::default();
+        let valid = "tag = 'ready'\nprint(read())\n";
+        write(valid);
+        compile(&mut compiler, &entry, dir.path());
+        write("print(read())\ntag = 'ready'\n");
+        let error = compiler
+            .compile_file_units(&entry, Some(dir.path()), &CompileOptions::default())
+            .err()
+            .expect("the call precedes the store");
+        assert!(error.contains("main.py:3:1"), "{error}");
+        assert!(error.contains("may read \"tag\""), "{error}");
+        write(valid);
+        compile(&mut compiler, &entry, dir.path());
+    }
+
+    #[test]
     fn adding_an_import_rejects_its_unsupported_body_after_a_caller_edit() {
         let dir = tempdir().unwrap();
         let entry = dir.path().join("main.py");

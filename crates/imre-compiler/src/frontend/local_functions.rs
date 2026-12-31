@@ -13,6 +13,9 @@ pub(super) struct Function {
     pub definition: Rc<ast::StmtFunctionDef>,
     captures: Vec<usize>,
     bound_capture: bool,
+    // Immutable context tuple and an adapter unpacking its fields into
+    // the ordinary lifted function's trailing parameters.
+    frame_capture: Option<(Type, usize)>,
 }
 
 #[derive(Clone)]
@@ -107,6 +110,50 @@ pub(super) fn reads_function_value(
     read.observed
 }
 
+/// A direct write to a resolved text stream requires a string. Use the
+/// constraint only on simple local definitions. The lifted body and each
+/// caller still pass through the ordinary type and capture checks.
+fn writes_text(def: &ast::StmtFunctionDef, graph: &SourceGraph, module: ModuleId) -> bool {
+    if def.is_async || !def.decorator_list.is_empty() || def.parameters.len() != 1 {
+        return false;
+    }
+    let Some(arg) = def.parameters.iter_non_variadic_params().next() else {
+        return false;
+    };
+    if arg.annotation().is_some() || arg.default.is_some() {
+        return false;
+    }
+    let mut used = false;
+    for stmt in &def.body {
+        let ast::Stmt::Expr(s) = stmt else {
+            return false;
+        };
+        let Some(call) = s.value.as_call_expr() else {
+            return false;
+        };
+        let Some(method) = call.func.as_attribute_expr() else {
+            return false;
+        };
+        if method.attr.as_str() != "write"
+            || !call.arguments.keywords.is_empty()
+            || !matches!(
+                graph.resolve(module, &method.value),
+                Some(crate::modules::Binding::Intrinsic(
+                    Intrinsic::Stderr | Intrinsic::OriginalStdout
+                ))
+            )
+        {
+            return false;
+        }
+        match call.arguments.args.as_slice() {
+            [ast::Expr::Name(n)] if n.id.as_str() == arg.name().as_str() => used = true,
+            [ast::Expr::StringLiteral(_)] => {}
+            _ => return false,
+        }
+    }
+    used
+}
+
 /// Admit independent call-site layouts when every read has a supported operation.
 fn callback_parameter(def: &ast::StmtFunctionDef) -> bool {
     let mut params = def.parameters.iter_non_variadic_params();
@@ -195,7 +242,7 @@ impl Function {
         if self.signature.asynchronous {
             types.set_coroutine_target(self.signature.id, crate::types::CoroutineTarget::Coroutine);
         }
-        if (!self.captures.is_empty() && !self.bound_capture)
+        if (!self.captures.is_empty() && !self.bound_capture && self.frame_capture.is_none())
             || self.signature.params.iter().any(|p| {
                 matches!(
                     p.kind,
@@ -206,7 +253,7 @@ impl Function {
             return Err(diagnostic_message(
                 checker.source,
                 node,
-                "local callbacks must be noncapturing and have positional parameters",
+                "local callbacks require stable captures and positional parameters",
             ));
         }
         Ok(Expr {
@@ -219,18 +266,85 @@ impl Function {
                 },
             ),
             kind: ExprKind::Callable {
-                function: self.signature.id,
-                receiver: self
-                    .bound_capture
-                    .then(|| Box::new(checker.local(self.captures[0]))),
+                function: self.frame_capture.map_or(self.signature.id, |(_, id)| id),
+                receiver: if let Some((ty, _)) = self.frame_capture {
+                    Some(Box::new(Expr {
+                        ty,
+                        kind: ExprKind::Tuple(
+                            self.captures
+                                .iter()
+                                .map(|&slot| checker.local(slot))
+                                .collect(),
+                        ),
+                    }))
+                } else {
+                    self.bound_capture
+                        .then(|| Box::new(checker.local(self.captures[0])))
+                },
             },
         })
     }
 }
 
 impl Checker<'_> {
+    /// Local signatures are published only after checking the body. A float
+    /// annotation may receive an exact integer, including in a tuple field.
+    /// Fix the ABI on the first return and check subsequent returns against it.
+    pub(super) fn local_numeric_result(&self, value: &ast::Expr) -> Type {
+        let field = |expected: Type, expr: &ast::Expr| {
+            if expected == Type::Float
+                && (expr
+                    .as_name_expr()
+                    .and_then(|name| self.names.get(name.id.as_str()))
+                    .is_some_and(|&slot| match self.locals[slot] {
+                        Type::Int | Type::IntLiteral(_) => true,
+                        ty @ Type::Union(_) => ty == self.types.int_or_float(),
+                        _ => false,
+                    })
+                    || self.graph.session.scalar_type(self.module, expr) == Some(Type::Int))
+            {
+                self.types.int_or_float()
+            } else {
+                expected
+            }
+        };
+        if let ast::Expr::Tuple(tuple) = value
+            && self.types.is_plain_tuple(self.returns)
+            && let Some(fields) = self.types.fields(self.returns)
+            && fields.len() == tuple.elts.len()
+            && !tuple.elts.iter().any(|v| v.is_starred_expr())
+        {
+            return self.types.tuple(
+                fields
+                    .into_iter()
+                    .zip(&tuple.elts)
+                    .map(|(ty, expr)| field(ty, expr))
+                    .collect(),
+            );
+        }
+        field(self.returns, value)
+    }
+
     pub(super) fn local_function_binding(&self, value: &ast::Expr) -> Option<&Binding> {
         self.local_functions.get(value.as_name_expr()?.id.as_str())
+    }
+
+    /// A direct lifted helper uses the ordinary argument binder. One
+    /// mapping can supply its rest dictionary when none of those keys
+    /// could bind a fixed parameter. Keep wrappers and dispatchers out
+    /// of this path. The binder still checks the mapping and copies it.
+    pub(super) fn local_rest_mapping(&self, call: &ast::ExprCall) -> bool {
+        self.local_function_binding(&call.func)
+            .is_some_and(|binding| {
+                binding.value_slot.is_none()
+                    && !binding.overload_stub
+                    && binding.generic.is_none()
+                    && binding.function.as_ref().is_some_and(|function| {
+                        calls::rest_keywords(call, &function.signature.params)
+                            .1
+                            .is_some()
+                    })
+            })
     }
 
     pub(super) fn local_cached_value(&self, expression: &ast::Expr) -> Option<Expr> {
@@ -352,6 +466,136 @@ impl Checker<'_> {
         Ok(())
     }
 
+    /// Infer constrained parameters of synchronous local helpers. The
+    /// inferred signature is still checked at every call and in the body.
+    fn local_operand_types(&self, def: &ast::StmtFunctionDef) -> Option<Vec<Type>> {
+        let params = &def.parameters;
+        if def.is_async
+            || !def.decorator_list.is_empty()
+            || def.type_params.is_some()
+            || params.len() != params.args.len()
+            || params.args.iter().any(|p| p.annotation().is_some())
+        {
+            return None;
+        }
+        match params.args.as_ref() {
+            [data, codec] if data.default.is_none() && codec.default.is_none() => {
+                // The native decode method constrains both its receiver
+                // and its encoding even when enclosed in an error handler.
+                for statement in &def.body {
+                    let body = match statement {
+                        ast::Stmt::Try(t) => t.body.as_slice(),
+                        s => std::slice::from_ref(s),
+                    };
+                    for stmt in body {
+                        if let ast::Stmt::Expr(e) = stmt
+                            && let ast::Expr::Call(call) = e.value.as_ref()
+                            && let ast::Expr::Attribute(attr) = call.func.as_ref()
+                            && attr.attr.as_str() == "decode"
+                            && let ast::Expr::Name(base) = attr.value.as_ref()
+                            && base.id.as_str() == data.name().as_str()
+                            && call.arguments.keywords.is_empty()
+                            && let [ast::Expr::Name(enc)] = call.arguments.args.as_ref()
+                            && enc.id.as_str() == codec.name().as_str()
+                        {
+                            return Some(vec![Type::Bytes, Type::Str]);
+                        }
+                    }
+                }
+                None
+            }
+            [arg] if arg.default.is_none() => {
+                // Resolve the actual compiled pattern, never a method name alone.
+                let ast::Stmt::Assign(bind) = def.body.first()? else {
+                    return None;
+                };
+                let call = bind.value.as_call_expr()?;
+                let method = call.func.as_attribute_expr()?;
+                let [ast::Expr::Name(item)] = call.arguments.args.as_ref() else {
+                    return None;
+                };
+                if item.id.as_str() != arg.name().as_str()
+                    || !call.arguments.keywords.is_empty()
+                    || !matches!(method.attr.as_str(), "match" | "search" | "fullmatch")
+                {
+                    return None;
+                }
+                let crate::modules::Binding::Value(pattern) = self.resolve(&method.value)? else {
+                    return None;
+                };
+                let slot = self.globals.slot(pattern, 0)?;
+                match self.globals.slot_value(slot).ty {
+                    Type::RegexBytesPattern => Some(vec![Type::Bytes]),
+                    Type::RegexPattern => Some(vec![Type::Str]),
+                    _ => None,
+                }
+            }
+            [value, label, pair]
+                if value.default.is_none()
+                    && label.default.as_ref()?.is_none_literal_expr()
+                    && pair.default.as_ref()?.is_none_literal_expr() =>
+            {
+                // A guarded pair between two singleton tuples obtains its
+                // width and field types from the adjacent format operation.
+                let ast::Stmt::If(test) = def.body.first()? else {
+                    return None;
+                };
+                if test.test.as_name_expr()?.id.as_str() != pair.name().as_str() {
+                    return None;
+                }
+                let [ast::Stmt::Assign(bind), ast::Stmt::Expr(use_)] = test.body.as_slice() else {
+                    return None;
+                };
+                let [ast::Expr::Name(row)] = bind.targets.as_slice() else {
+                    return None;
+                };
+                let outer = bind.value.as_bin_op_expr()?;
+                let inner = outer.left.as_bin_op_expr()?;
+                let [ast::Expr::Name(first)] = inner.left.as_tuple_expr()?.elts.as_slice() else {
+                    return None;
+                };
+                let [ast::Expr::Name(last)] = outer.right.as_tuple_expr()?.elts.as_slice() else {
+                    return None;
+                };
+                if outer.op != ast::Operator::Add
+                    || inner.op != ast::Operator::Add
+                    || first.id.as_str() != label.name().as_str()
+                    || last.id.as_str() != value.name().as_str()
+                    || inner.right.as_name_expr()?.id.as_str() != pair.name().as_str()
+                {
+                    return None;
+                }
+                let call = use_.value.as_call_expr()?;
+                let [ast::Expr::BinOp(fmt)] = call.arguments.args.as_ref() else {
+                    return None;
+                };
+                if fmt.op != ast::Operator::Mod || fmt.right.as_name_expr()?.id != row.id {
+                    return None;
+                }
+                let format = fmt.left.as_string_literal_expr()?;
+                let codes = format
+                    .value
+                    .to_str()
+                    .split('%')
+                    .skip(1)
+                    .map(|s| s.chars().next())
+                    .collect::<Option<Vec<_>>>()?;
+                if codes != ['s', 'd', 'd', 's'] {
+                    return None;
+                }
+                // A diagnostic may originate from boxed exception fields.
+                // The percent formatter checks each numeric conversion.
+                let pair = self.types.tuple(vec![Type::ObjectValue; 2]);
+                Some(vec![
+                    Type::ObjectValue,
+                    self.types.optional(Type::Str),
+                    self.types.optional(pair),
+                ])
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn define_local_function(
         &mut self,
         definition: &ast::StmtFunctionDef,
@@ -423,7 +667,15 @@ impl Checker<'_> {
             return Ok(None);
         }
         let callback = callback_parameter(definition);
+        let text = writes_text(definition, self.graph, self.module);
+        let operands = if site.value_read {
+            None
+        } else {
+            self.local_operand_types(definition)
+        };
         if !callback
+            && !text
+            && operands.is_none()
             && definition.type_params.is_none()
             && definition
                 .parameters
@@ -481,8 +733,34 @@ impl Checker<'_> {
             None,
             &inference::Inference::default(),
         )?;
+        if site.value_read
+            && !signature.asynchronous
+            && signature.params.is_empty()
+            && self
+                .types
+                .payload(signature.returns)
+                .unwrap_or(signature.returns)
+                == Type::TextIO
+            && let Some(payload) = self.types.stream_callback_payload(self.returns)
+        {
+            signature.returns = if self.types.payload(signature.returns).is_some() {
+                self.types.optional(payload)
+            } else {
+                payload
+            };
+            signature.plain_source_signature = false;
+        }
         if callback {
             signature.params[0].ty = self.types.callback_argument();
+        } else if text {
+            signature.params[0].ty = Type::Str;
+        } else if let Some(layouts) = operands {
+            for (param, ty) in signature.params.iter_mut().zip(layouts) {
+                if let Some(value) = param.default.take() {
+                    param.default = Some(self.coerce(value, ty, definition)?);
+                }
+                param.ty = ty;
+            }
         }
         let function = self.lift_local(
             implementation,
@@ -600,6 +878,8 @@ impl Checker<'_> {
             parameter_declarations: Arc::default(),
             id: 0,
             plain_source_signature: false,
+            keyword_entry: None,
+            can_borrow_pack: false,
             asynchronous: false,
             method: None,
             returns: Type::None,
@@ -675,6 +955,8 @@ impl Checker<'_> {
                 parameter_declarations: Arc::default(),
                 id: 0,
                 plain_source_signature: false,
+                keyword_entry: None,
+                can_borrow_pack: false,
                 asynchronous: true,
                 method: None,
                 returns: result,
@@ -703,6 +985,13 @@ impl Checker<'_> {
         mut signature: Signature,
         materialize: bool,
     ) -> Result<Function, String> {
+        let box_none = materialize
+            && keyword_forwarding::callbacks::adapt_local(
+                self.classes,
+                self.module,
+                definition,
+                &mut signature,
+            );
         signature.id = self.helpers.reserve();
         self.types.bind_function_site(
             self.module,
@@ -723,6 +1012,20 @@ impl Checker<'_> {
         helper.omitted_assert_free = omitted_free;
         helper.inference = self.inference;
         helper.returns = signature.returns;
+        helper.refine_local_result = !signature.asynchronous
+            && (signature.returns == Type::Float || self.types.float_priority(signature.returns));
+        if helper.refine_local_result && self.graph.modules[self.module].is_program_source() {
+            // Preserve the annotation span for the same checked-return evidence
+            // as an ordinary function, including a narrowed integer tuple field.
+            helper.return_declaration =
+                definition
+                    .returns
+                    .as_deref()
+                    .map(|annotation| phase::TypeDeclaration {
+                        module: self.module,
+                        annotation: annotation.range(),
+                    });
+        }
         helper.inferred_returns = (definition
             .returns
             .as_deref()
@@ -756,7 +1059,7 @@ impl Checker<'_> {
             .flat_map(|binding| &binding.later_writes)
             .filter_map(|name| self.names.get(name).copied())
             .collect();
-        let mut stable_callbacks = HashSet::new();
+        let mut stable_captures = HashSet::new();
         let mut capture = |outer: usize, helper: &mut Checker<'_>| -> usize {
             *slots.entry(outer).or_insert_with(|| {
                 let inner = helper.hidden(self.locals[outer]);
@@ -779,17 +1082,74 @@ impl Checker<'_> {
         for read in reads {
             if let Some(&outer) = self.names.get(&read) {
                 let inner = capture(outer, &mut helper);
+                // Keep the frame at the original storage type. A stable
+                // read can use a present payload or an exact member of
+                // an optional tagged union, which may itself be absent.
+                let refinement = self.narrowed.get(&outer).copied().filter(|&ty| {
+                    self.types.optional_union_member(self.locals[outer], ty)
+                        || (self.types.payload(self.locals[outer]) == Some(ty)
+                            && matches!(
+                                ty,
+                                Type::Class(_)
+                                    | Type::Callable(_)
+                                    | Type::Str
+                                    | Type::Bytes
+                                    | Type::Int
+                                    | Type::Float
+                                    | Type::Bool
+                            ))
+                });
+                let pack = self
+                    .classes
+                    .forwarded_packs
+                    .get(&(self.module, definition.name.range()));
+                let synthetic = pack.is_some_and(|p| p.synthetic(&read, self.locals[outer]));
+                let rest = pack.is_some_and(|p| p.carries(&read, self.locals[outer]));
                 if self.loop_breaks.is_empty()
-                    && matches!(self.locals[outer], Type::Callable(_))
+                    && (refinement.is_some()
+                        || synthetic
+                        || rest
+                        || self.types.var_tuple_element(self.locals[outer]) == Some(Type::Str)
+                        || self.types.element(self.locals[outer]).is_some_and(|item| {
+                            matches!(
+                                item,
+                                Type::Str
+                                    | Type::Bytes
+                                    | Type::Int
+                                    | Type::Float
+                                    | Type::Bool
+                                    | Type::Class(_)
+                            )
+                        })
+                        || matches!(
+                            self.locals[outer],
+                            Type::Callable(_)
+                            // Retain the table, never an extra strong key.
+                            | Type::WeakKeyDict(_)
+                            // Retain the same record in the frame. Rebinding
+                            // its name is still excluded by the checks below.
+                            | Type::Class(_)
+                            | Type::Str
+                            | Type::Bytes
+                            | Type::Int
+                            | Type::Float
+                            | Type::Bool
+                            | Type::None
+                        ))
                     && self.assigned.contains(&outer)
                     && !rebound.contains(&outer)
-                    && self
-                        .graph
-                        .session
-                        .stable_enclosing_binding(self.module, definition, &read)
+                    && (synthetic
+                        || self.graph.session.stable_enclosing_binding(
+                            self.module,
+                            definition,
+                            &read,
+                            refinement.is_some(),
+                        ))
                 {
-                    stable_callbacks.insert(outer);
-                    if let Some(&ty) = self.narrowed.get(&outer)
+                    stable_captures.insert(outer);
+                    if let Some(ty) = refinement {
+                        helper.narrowed.insert_mut(inner, ty);
+                    } else if let Some(&ty) = self.narrowed.get(&outer)
                         && self.types.method_signature(ty) == Some(self.locals[outer])
                     {
                         helper.narrowed.insert_mut(inner, ty);
@@ -849,7 +1209,12 @@ impl Checker<'_> {
             ));
         }
         let capture = match captures.as_slice() {
-            [slot] if materialize && !signature.asynchronous && stable_callbacks.contains(slot) => {
+            [slot]
+                if materialize
+                    && !signature.asynchronous
+                    && stable_captures.contains(slot)
+                    && matches!(self.locals[*slot], Type::Callable(_)) =>
+            {
                 Some(*slot)
             }
             _ => None,
@@ -857,17 +1222,77 @@ impl Checker<'_> {
         let bound_capture = capture.is_some() && self.unrepresented.borrow().is_none();
         let mut body = self.inference.is_none().then(Vec::new);
         let falls = helper.function_body(definition, &definition.body, body.as_mut())?;
+        signature.returns = helper.returns;
         if let Some(mut returns) = helper.inferred_returns.take() {
             if falls || returns.is_empty() {
-                returns.push(Type::None);
+                returns.push((Type::None, definition.name.range()));
             }
-            let result = returns[0];
-            if !returns.iter().all(|&ty| ty == result) {
+            let result = returns[0].0;
+            if returns.iter().all(|&(ty, _)| ty == result) {
+                signature.returns = result;
+            } else if !signature.asynchronous
+                && definition.returns.is_none()
+                && returns.iter().any(|&(ty, _)| ty == Type::None)
+                && let Some(payload) = returns
+                    .iter()
+                    .map(|&(ty, _)| ty)
+                    .find(|ty| matches!(ty, Type::Str | Type::Bytes))
+                && returns
+                    .iter()
+                    .all(|&(ty, _)| ty == payload || ty == Type::None)
+            {
+                // Lower both explicit exits to one optional ABI, preserving
+                // expression effects even for an absent return. Implicit
+                // fallthrough uses the same conversion below.
+                signature.returns = self.types.optional(payload);
+                if let Some(body) = &mut body {
+                    let mut failed = false;
+                    ir::rewrite_statements(body, &mut |stmt| {
+                        if let Statement::Return(value) = stmt {
+                            let current = std::mem::replace(value, Expr::none());
+                            let kind = if current.ty == Type::None {
+                                ExprKind::Absent(Box::new(current))
+                            } else if current.ty == payload {
+                                ExprKind::Present(Box::new(current))
+                            } else {
+                                failed = true;
+                                return;
+                            };
+                            *value = Expr {
+                                ty: signature.returns,
+                                kind,
+                            };
+                        }
+                    });
+                    if failed {
+                        return Err(
+                            self.unsupported_builtin("local function return storage", definition)
+                        );
+                    }
+                }
+            } else {
                 return Err(self.unsupported_builtin("local function return storage", definition));
             }
-            signature.returns = result;
         }
-        if falls && self.types.payload(signature.returns).is_some() {
+        if box_none {
+            // Check the source's return contract before representing each
+            // normal exit at the destination ABI. Never evaluate a test
+            // at the caller or discard the operand of an explicit return.
+            if !captures.is_empty() || signature.returns != Type::None {
+                return Err(self.unsupported_builtin("forwarded callback storage", definition));
+            }
+            signature.returns = Type::ObjectValue;
+            if let Some(body) = &mut body {
+                ir::rewrite_statements(body, &mut |stmt| {
+                    if let Statement::Return(value) = stmt {
+                        *value = std::mem::replace(value, Expr::none()).into_object_value();
+                    }
+                });
+                if falls {
+                    body.push(Statement::Return(Expr::none().into_object_value()));
+                }
+            }
+        } else if falls && self.types.payload(signature.returns).is_some() {
             let value = helper.coerce(Expr::none(), signature.returns, definition)?;
             if let Some(body) = &mut body {
                 body.push(Statement::Return(value));
@@ -881,6 +1306,21 @@ impl Checker<'_> {
         }
         helper.finish_region(Ok(()))?;
         if let Some(body) = body {
+            self.outlined.insert(definition.range());
+            if materialize
+                && captures.is_empty()
+                && !signature.asynchronous
+                && definition.decorator_list.is_empty()
+                && signature
+                    .params
+                    .iter()
+                    .all(|p| p.kind.accepts_positional() && p.default.is_none())
+            {
+                self.helpers
+                    .unbound_locals
+                    .borrow_mut()
+                    .insert(signature.id);
+            }
             if bound_capture {
                 params.rotate_right(1);
             }
@@ -895,15 +1335,55 @@ impl Checker<'_> {
                         body,
                     },
                     calls: helper.calls,
-                    class_reads: helper.class_reads.into_inner(),
+                    binding_reads: helper.binding_reads.into_inner(),
                     source_frame: true,
                 },
             );
         }
+        // The frame retains each value, including a shared list or record.
+        // Mutations stay visible. Rebinding, deletion and nonlocal writes
+        // require a shared cell and are excluded by the stability check.
+        let frame_capture = if materialize
+            && !bound_capture
+            && !signature.asynchronous
+            && !captures.is_empty()
+            && captures.iter().all(|slot| stable_captures.contains(slot))
+            && self.unrepresented.borrow().is_none()
+        {
+            let frame = self
+                .types
+                .partial_frame(captures.iter().map(|&slot| self.locals[slot]).collect());
+            let mut locals = vec![frame];
+            let mut args = Vec::new();
+            for p in &signature.params {
+                args.push(Expr::local(locals.len(), p.ty));
+                locals.push(p.ty);
+            }
+            for (i, &slot) in captures.iter().enumerate() {
+                args.push(Expr {
+                    ty: self.locals[slot],
+                    kind: ExprKind::Field(Box::new(Expr::local(0, frame)), i),
+                });
+            }
+            let call = Expr {
+                ty: signature.returns,
+                kind: ExprKind::Call(signature.id, ir::CallArgs::positional(args)),
+            };
+            let adapter = self.returning_adapter(
+                locals,
+                signature.returns,
+                call,
+                HashSet::from([signature.id]),
+            );
+            Some((frame, adapter))
+        } else {
+            None
+        };
         Ok(Function {
             signature,
             captures,
             bound_capture,
+            frame_capture,
             definition: Rc::new(definition.clone()),
         })
     }

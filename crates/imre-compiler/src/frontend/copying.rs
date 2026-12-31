@@ -19,6 +19,57 @@ fn atomic(ty: Type) -> bool {
 }
 
 impl Checker<'_> {
+    /// Match copy.replace(obj, /, **changes) on sealed source records.
+    /// The unbound method comes from the concrete class. An object's
+    /// instance dictionary is not involved in the lookup. Preserve the
+    /// original written keyword nodes and bind the receiver exactly once.
+    pub(super) fn copy_replace(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+        let [source] = call.arguments.args.as_ref() else {
+            return Err(error(
+                self.source,
+                call,
+                "copy.replace requires one positional object",
+            ));
+        };
+        if source.is_starred_expr() || calls::unpacked_keywords(call) {
+            return Err(error(
+                self.source,
+                call,
+                "copy.replace requires a known keyword set",
+            ));
+        }
+        let receiver = self.expr(source)?;
+        let Type::Class(base) = receiver.ty else {
+            return Err(error(
+                self.source,
+                source,
+                "copy.replace requires a source record with __replace__",
+            ));
+        };
+        let mut changes = call.clone();
+        changes.arguments.args.clear();
+        self.dispatch_record(base, receiver, call, |checker, class, obj| {
+            checker.require_protocol(class, "__replace__", call)?;
+            let Some(signature) = checker.classes.methods[class].get("__replace__").cloned() else {
+                return Err(error(
+                    checker.source,
+                    call,
+                    "copy.replace requires an explicit __replace__ method",
+                ));
+            };
+            if !signature.method.is_some_and(|method| {
+                method.kind(checker.classes.declarations) == crate::classes::MethodKind::Instance
+            }) {
+                return Err(error(
+                    checker.source,
+                    call,
+                    "copy.replace needs a plain instance __replace__ method",
+                ));
+            }
+            checker.source_call(&changes, &signature, Some(obj), 1)
+        })
+    }
+
     pub(super) fn shallow_copy(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
         let source = match (
             call.arguments.args.as_ref(),
@@ -104,6 +155,27 @@ impl Checker<'_> {
         if atomic(source.ty) {
             return Ok(source);
         }
+        if let Type::Class(class) = source.ty
+            && !self.types.is_value_struct(source.ty)
+        {
+            return self.dispatch_record(class, source, call, |checker, layout, receiver| {
+                checker.require_protocol(layout, "__deepcopy__", call)?;
+                if !checker.classes.methods[layout].contains_key("__deepcopy__") {
+                    return Err(error(
+                        checker.source,
+                        call,
+                        "deep copying a native record requires an explicit __deepcopy__ method",
+                    ));
+                }
+                // No memo access or escape is permitted by the method proof.
+                // Construct a fresh empty dict with no materialized values.
+                let memo = Expr {
+                    ty: checker.types.dict(Type::Int, Type::Int),
+                    kind: ExprKind::Dict(Vec::new()),
+                };
+                checker.record_slot(layout, receiver, "__deepcopy__", &[memo], call)
+            });
+        }
         if !self.deep_copy_shape(source.ty) {
             return Err(error(
                 self.source,
@@ -153,6 +225,7 @@ impl Checker<'_> {
         receiver: Expr,
         call: &ast::ExprCall,
     ) -> Result<Expr, String> {
+        self.require_protocol(class, "__copy__", call)?;
         let Some(signature) = self.classes.methods[class].get("__copy__") else {
             let declarations = &self.classes.declarations.definitions;
             if self

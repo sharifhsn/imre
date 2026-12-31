@@ -2,6 +2,23 @@ use super::Emitter;
 use crate::ir::{Binary, Builtin, DictEntry, Expr, ExprKind, ItemOrder, Statement, Type};
 use crate::llvm::{Value, representation_kind};
 
+/// Bare locals keep the dictionary and key stable between adjacent operations.
+struct GuardedEntry {
+    table: usize,
+    key: usize,
+    item: Type,
+}
+
+impl GuardedEntry {
+    fn matches(&self, table: &Expr, key: &Expr) -> bool {
+        (local(table), local(key)) == (Some(self.table), Some(self.key))
+    }
+
+    fn reads(&self, read: &Expr) -> bool {
+        read.ty == self.item && read.subscripted_dict_locals() == Some((self.table, self.key))
+    }
+}
+
 impl Emitter<'_, '_> {
     /// All reads of this local belong to adjacent lookup/store pairs
     /// with their own definition. Evaluate each fragment once, then load the bound
@@ -137,12 +154,39 @@ impl Emitter<'_, '_> {
         None
     }
 
+    fn guarded_entry(&self, test: &Expr) -> Option<GuardedEntry> {
+        let ExprKind::Builtin(Builtin::DictContains, probes) = &test.kind else {
+            return None;
+        };
+        let [key, table] = probes.as_slice() else {
+            return None;
+        };
+        let (key_type, item) = self.module.types.mapping(table.ty)?;
+        let slot = local(key)?;
+        // These keys have infallible hash and equality. A borrowed line
+        // span does not carry the string handle needed for a lookup.
+        (matches!(key.ty, Type::Str | Type::Int | Type::Bytes)
+            && key.ty == key_type
+            && !self.line_slots[slot])
+            .then_some(GuardedEntry {
+                table: local(table)?,
+                key: slot,
+                item,
+            })
+    }
+
     /// A successful membership test can lend the object to an immediate
     /// read. The caller must finish consuming it before any Python effects.
     pub(super) fn guarded_bucket(&mut self, test: &Expr, read: &Expr) -> Option<Value> {
-        let (d, k) = self.guarded_set_slots(test, read)?;
-        let key = self.borrow_slot(k);
-        let dict = self.borrow_slot(d);
+        let entry = self.guarded_entry(test)?;
+        if self.locals[entry.key] != Type::Int
+            || !matches!(entry.item, Type::Set(_))
+            || !entry.reads(read)
+        {
+            return None;
+        }
+        let key = self.borrow_slot(entry.key);
+        let dict = self.borrow_slot(entry.table);
         let operand = self.instruction(format!(
             "call ptr @imre_dict_probe_object(ptr {}, i64 {})",
             dict.operand, key.operand
@@ -152,6 +196,121 @@ impl Emitter<'_, '_> {
             operand,
             small_integer: false,
         })
+    }
+
+    /// For an immediate assignment, take one owned word on the hit edge.
+    /// Presence is separate from the value (including zero and None).
+    pub(super) fn guarded_read(
+        &mut self,
+        test: &Expr,
+        yes: &[Statement],
+        no: &[Statement],
+    ) -> bool {
+        let Some(entry) = self.guarded_entry(test) else {
+            return false;
+        };
+        let [Statement::Assign(slot, read), rest @ ..] = yes else {
+            return false;
+        };
+        if !entry.reads(read)
+            || self.locals[*slot] != entry.item
+            || self.borrowed_locals[*slot]
+            || self.struct_locals[*slot]
+            || self.line_slots[*slot]
+            || self.forward_cursors.contains_key(slot)
+        {
+            return false;
+        }
+        let key = self.borrow_slot(entry.key);
+        let dict = self.borrow_slot(entry.table);
+        let word = self.key_word(&key);
+        self.mapping_words = self.mapping_words.max(1);
+        let hit = self.instruction(format!(
+            "call i32 @imre_dict_try_get(ptr {}, i64 {word}, ptr %mapping_key_word)",
+            dict.operand
+        ));
+        let bit = self.instruction(format!("icmp ne i32 {hit}, 0"));
+        super::join::choose(
+            self,
+            Self::body,
+            [(Some(bit), true), (None, false)],
+            |code, bit, t, f| code.branch(&bit, t, f),
+            |code, found| {
+                if found {
+                    let word = code.instruction("load i64, ptr %mapping_key_word");
+                    let value = code.unpack_word(word, entry.item);
+                    code.assign_native(*slot, value, false);
+                    code.emit_block(rest);
+                } else {
+                    code.emit_block(no);
+                }
+            },
+        );
+        true
+    }
+
+    /// Share membership, insertion and update only when intervening operands
+    /// cannot call Python, mutate the table or raise after initialization.
+    pub(super) fn guarded_dict_update(&mut self, guard: &Statement, update: &Statement) -> bool {
+        let Statement::If(test, yes, no) = guard else {
+            return false;
+        };
+        let ExprKind::Unary(ruff_python_ast::UnaryOp::Not, test) = &test.kind else {
+            return false;
+        };
+        let [Statement::SetItem(ItemOrder::Assignment, table, index, default)] = yes.as_slice()
+        else {
+            return false;
+        };
+        let Some(entry) = self.guarded_entry(test) else {
+            return false;
+        };
+        if !no.is_empty() || !entry.matches(table, index) || default.ty != entry.item {
+            return false;
+        }
+        let inert_float = |e: &Expr| {
+            e.ty == Type::Float && matches!(e.kind, ExprKind::Local(_) | ExprKind::Float(_))
+        };
+        if let Statement::AugmentItem(table, index, Binary::Add, delta) = update
+            && self.locals[entry.key] == Type::Str
+            && entry.matches(table, index)
+            && inert_float(default)
+            && inert_float(delta)
+        {
+            let key = self.borrow_slot(entry.key);
+            let dict = self.borrow_slot(entry.table);
+            let word = self.key_word(&key);
+            let initial = self.expr(default);
+            let amount = self.expr(delta);
+            self.checked_status(format!(
+                "call i32 @imre_dict_add_float_default(ptr {}, i64 {word}, double {}, double {})",
+                dict.operand, initial.operand, amount.operand
+            ));
+            return true;
+        }
+        if self.locals[entry.key] == Type::Int
+            && let ExprKind::Set { element, values } = &default.kind
+            && values.is_empty()
+            && matches!(element, Type::Int | Type::Str | Type::Bytes)
+            && let Statement::Expr(add) = update
+            && let ExprKind::Builtin(Builtin::SetAdd, args) = &add.kind
+            && let [bucket, item] = args.as_slice()
+            && entry.reads(bucket)
+            && let Some(v) = local(item)
+            && item.ty == *element
+        {
+            let key = self.borrow_slot(entry.key);
+            let dict = self.borrow_slot(entry.table);
+            let item = self.borrow_slot(v);
+            let word = self.key_word(&item);
+            let kind = representation_kind(*element, &self.module.types);
+            self.checked_status(format!(
+                "call i32 @imre_dict_set_add(ptr {}, i64 {}, i32 {kind}, i64 {word})",
+                dict.operand, key.operand
+            ));
+            return true;
+        }
+        false
     }
 
     /// Share the membership, insertion and read of an integer-keyed bucket.
@@ -608,6 +767,70 @@ def update(d: dict[str, int], n: int) -> None:
                 fused,
                 "{program}"
             );
+        }
+    }
+
+    #[test]
+    fn take_an_owned_word_only_for_an_immediate_matching_guarded_read() {
+        let src = "def check(d: dict[str, tuple[str, str]], k: str, other: str) -> None:\n    if k in d:\n        v = d[k]\n        print(v[0], v[1])\n    else:\n        print(other)\n";
+        for (source, plain_native, fused) in [
+            (src.to_owned(), false, true),
+            (src.to_owned(), true, false),
+            (src.replace("v = d[k]", "v = d[other]"), false, false),
+            (
+                src.replace("v = d[k]", "d.clear()\n        v = d[k]"),
+                false,
+                false,
+            ),
+        ] {
+            let opts = crate::CompileOptions {
+                plain_native,
+                ..Default::default()
+            };
+            let llvm = crate::compile(&source, &opts).unwrap();
+            assert_eq!(
+                llvm.contains("call i32 @imre_dict_try_get("),
+                fused,
+                "{source}"
+            );
+            if fused {
+                assert!(!llvm.contains("call i32 @imre_dict_contains("));
+                assert!(!llvm.contains("call i64 @imre_dict_get("));
+            }
+        }
+    }
+
+    #[test]
+    fn combine_only_matching_pure_float_updates() {
+        let src = "def add(d: dict[str, float], k: str, other: str, v: float) -> None:\n    if k not in d:\n        d[k] = 0.0\n    d[k] += v\n";
+        for (source, plain_native, fused) in [
+            (src.to_owned(), false, true),
+            (
+                src.replace("0.0", "v").replace("+= v", "+= 1.0"),
+                false,
+                true,
+            ),
+            (src.to_owned(), true, false),
+            (src.replace("d[k] =", "d[other] ="), false, false),
+            (src.replace("d[k] +=", "d[other] +="), false, false),
+            (src.replace("+= v", "+= 1.0 / v"), false, false),
+            (src.replace("0.0", "1.0 / v"), false, false),
+        ] {
+            let opts = crate::CompileOptions {
+                plain_native,
+                ..Default::default()
+            };
+            let llvm = crate::compile(&source, &opts).unwrap();
+            assert_eq!(
+                llvm.contains("call i32 @imre_dict_add_float_default("),
+                fused,
+                "{source}"
+            );
+            if fused {
+                assert!(!llvm.contains("call i32 @imre_dict_contains("));
+                assert!(!llvm.contains("call i64 @imre_dict_get("));
+                assert!(!llvm.contains("call i32 @imre_dict_set("));
+            }
         }
     }
 

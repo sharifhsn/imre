@@ -15,6 +15,10 @@ class ClassName:
         return 'class'
 
 
+class InheritedName(ClassName):
+    pass
+
+
 class DefaultName:
     def __fspath__(self, value: str = 'positional', *, suffix: str = 'keyword') -> str:
         return value + suffix
@@ -93,6 +97,7 @@ class NotCallable:
 
 
 print(str(Path(StaticName(), ClassName(), DefaultName())))
+print(os.fspath(InheritedName()))
 print(str(PureWindowsPath('root').joinpath(MethodProperty())))
 try:
     os.fspath(Child())

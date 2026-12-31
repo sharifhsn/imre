@@ -1,0 +1,25 @@
+{
+  "annotate": [
+    "--auto=no",
+    "--threshold=100",
+    "--show-percs=yes"
+  ],
+  "annotator_sha256": "23adee94ece6ea8a25f5b797e8a1f8663cd3642a50080a7c8f587758783998ce",
+  "build": "152bad569178541e0675c5b90e1a373290fc3bc2efa2b299be6313884d09284f",
+  "memcheck": [
+    "--leak-check=full",
+    "--show-leak-kinds=all",
+    "--errors-for-leak-kinds=definite,indirect,possible",
+    "--error-exitcode=40"
+  ],
+  "nonzero_diagnostics": [
+    "memcheck-control-100-old-O3-1",
+    "memcheck-control-100-new-O3-1",
+    "memcheck-tracked-0-new-O3-1",
+    "memcheck-tracked-25-new-O3-1",
+    "memcheck-tracked-100-new-O3-1",
+    "memcheck-tracked-100-new-O3-3"
+  ],
+  "valgrind": "valgrind-3.24.0",
+  "valgrind_sha256": "4652774bd116cb49951ef74115ad4237cad5021b2bd4d80002f09d986ec438b9"
+}

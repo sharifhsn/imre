@@ -15,7 +15,7 @@ use super::{Bytes, Int, List, Object, Str, deferred_diff::Deferred, fail, record
 
 pub(super) const NULLABLE: u32 = 256;
 
-type RowOwner = allocator_api2::boxed::Box<super::structs::Rows>;
+type RowOwner = Box<super::structs::Rows>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(transparent)]
@@ -247,14 +247,11 @@ impl Words {
     /// An inline buffer can never have a saturated length. Reserve its unused
     /// header value for an owned plan, keeping the ordinary sequence layout.
     pub(super) fn deferred(plan: Deferred) -> Result<Self, super::Error> {
-        let owner =
-            allocator_api2::boxed::Box::try_new(plan).map_err(|_| super::Error::memory_error())?;
+        let owner = crate::fallible_box::try_box(plan).map_err(|_| super::Error::memory_error())?;
         let mut words = Self::new(3);
         words.header = u32::MAX;
         words.kind = WordKind::DEFERRED;
-        words
-            .values
-            .push(allocator_api2::boxed::Box::into_raw(owner) as Word);
+        words.values.push(Box::into_raw(owner) as Word);
         Ok(words)
     }
 
@@ -263,7 +260,7 @@ impl Words {
     }
 
     pub(super) fn try_from_rows(rows: super::structs::Rows) -> super::exceptions::Result<Self> {
-        RowOwner::try_new(rows)
+        crate::fallible_box::try_box(rows)
             .map(Self::with_rows)
             .map_err(|_| super::Error::memory_error())
     }
@@ -332,7 +329,7 @@ impl Words {
     #[inline(never)]
     fn resolve_mut_view(&mut self) -> Result<(), super::exceptions::Error> {
         if let Some(rows) = self.rows_mut() {
-            *self = rows.take_boxed();
+            *self = rows.take_boxed()?;
         } else if let Some(plan) = self.plan() {
             *self = Self::copy_strings([plan.ordered()?])?;
         }
@@ -638,7 +635,7 @@ impl Drop for Words {
         }
         if self.kind == WordKind::DEFERRED {
             // SAFETY: the deferred header owns exactly this one boxed plan.
-            drop(unsafe { allocator_api2::boxed::Box::from_raw(self.values[0] as *mut Deferred) });
+            drop(unsafe { Box::from_raw(self.values[0] as *mut Deferred) });
             return;
         }
         if self.kind.is_bitwise_copy() {

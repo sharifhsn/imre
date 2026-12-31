@@ -1,4 +1,4 @@
-//! Single-probe arithmetic on exact integer dictionary values.
+//! Single-probe arithmetic on exact numeric dictionary values.
 use super::*;
 use crate::Word;
 
@@ -16,6 +16,39 @@ fn immediate_result(left: Word, right: Word, operation: u32) -> Option<Word> {
         _ => None,
     }
     .map(|sum| sum as Word)
+}
+
+/// Add to an existing float or insert `default + delta`.
+///
+/// # Safety
+/// The caller roots an exact dict[str, float] and string key. Both operands
+/// are evaluated without side effects, so the intermediate default is unobservable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_dict_add_float_default(
+    value: *const Object,
+    key: usize,
+    default: f64,
+    delta: f64,
+) -> u32 {
+    // SAFETY: the exact inputs stay rooted and float addition cannot reenter Python.
+    let result = unsafe {
+        let key = StrOwner::borrow(key);
+        object(value).0.with_mut(|storage| {
+            let mapping = storage.dictionary_mut();
+            let Tables::Str(table) = &mut mapping.tables else {
+                unreachable!()
+            };
+            let add = move |left: f64| (left + delta).to_bits() as usize;
+            let (_, inserted) = table.store_hashed(&key, add(default), move |slot, _| {
+                *slot = add(f64::from_bits(*slot as u64));
+            })?;
+            if inserted {
+                mapping.keys_changed();
+            }
+            Ok(1)
+        })
+    };
+    crate::finish(result, 0)
 }
 
 /// Return the new stored word and transfer any displaced integer to the caller.
@@ -361,7 +394,7 @@ unsafe fn ordered_batch(
         previous = next;
     }
     table.reserve(words.len()).ok()?;
-    let deferred = allocator_api2::boxed::Box::try_new(DeferredIndex {
+    let deferred = crate::fallible_box::try_box(DeferredIndex {
         reserved: Cell::new(HashTable::new()),
         ready: OnceCell::new(),
     })

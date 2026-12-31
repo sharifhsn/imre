@@ -1,0 +1,63 @@
+{
+  "prior": {
+    "commit": "ec238654687d0dec4f8216b8183bb168df39c17b",
+    "tree": "e616ab6a4b4cce84eec66354b93a78b63c16c62f",
+    "files": 768,
+    "mismatches": 0,
+    "extra": 0,
+    "missing": []
+  },
+  "current": {
+    "commit": "30a57041e4f3df2d6eda0175a22f242f9ce757d5",
+    "tree": "5bb1cd785f902203dbc5fe41ac41750ca0f1fb89",
+    "files": 769,
+    "mismatches": 0,
+    "extra": 0,
+    "missing": []
+  },
+  "verified_paths": [
+    "Cargo.toml",
+    "Cargo.lock",
+    "rust-toolchain.toml",
+    "crates/**"
+  ],
+  "source_verification": "Compared Git blob IDs and path sets in isolated build trees against the corresponding private integration trees.",
+  "host": {
+    "system": "Debian 13 x86_64",
+    "memory_kib": 10206448,
+    "swap_kib": 0,
+    "allowed_cpus": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8
+    ],
+    "affinity_cpu": 2,
+    "page_size_bytes": 4096
+  },
+  "rustc": "1.100.1 (20ddd0171 2026-11-25)",
+  "cargo": "1.100.1 (3acc79c0c 2026-11-05)",
+  "repo_toolchain": "1.98.1",
+  "RUSTUP_TOOLCHAIN": "1.100.1",
+  "CARGO_PROFILE_DEV_DEBUG": 0,
+  "runtime_command": "CARGO_INCREMENTAL=0 MALLOC_ARENA_MAX=2 cargo build --release --locked --offline -p imre-runtime -j 1",
+  "compiler_current": "CARGO_INCREMENTAL=1 MALLOC_ARENA_MAX=2 cargo build -j 1 --workspace --locked --offline",
+  "compiler_prior": "CARGO_INCREMENTAL=1 MALLOC_ARENA_MAX=2 cargo build --locked --offline -j 1 -p imre-compiler",
+  "bootstrap_wall": {
+    "current_workspace_incremental": "1m06s",
+    "current_runtime_fresh": "11m44s",
+    "prior_runtime_reused_dependencies": "4m27s",
+    "prior_compiler_reused_dependencies": "1m40s"
+  },
+  "bootstrap_comparability": "Dependencies were reused differently. These are build log observations and are excluded from the Python build comparisons.",
+  "prior_check": {
+    "command": "imre check {shape}/report.py --reachable-only --stdlib-dir stdlib --site-packages components",
+    "control": "accepted",
+    "tracked": "tracked/report.py:30:13: Imre: cyclic heap types are unsupported (ownership path Finding.parent -> Batch.index -> Finding.parent)"
+  }
+}

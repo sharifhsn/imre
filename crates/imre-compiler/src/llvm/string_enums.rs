@@ -60,9 +60,43 @@ impl Emitter<'_, '_> {
         self.enum_bases[class] + member
     }
 
+    /// One qualified class name per canonical tag, emitted only when
+    /// dynamic type() queries need it. The display table keeps short names.
+    pub(super) fn prepare_enum_classes(&mut self) {
+        if self.enum_class_names.is_empty() {
+            let module = self.module;
+            for class in &module.class_metadata {
+                if !class.enum_members.is_empty() {
+                    let id = self.intern_literal(class.qualified_name.as_bytes(), Type::Str);
+                    self.enum_class_names
+                        .extend(std::iter::repeat_n(id, class.enum_members.len()));
+                }
+            }
+            debug_assert_eq!(self.enum_class_names.len(), self.enum_members.len());
+        }
+    }
+
     pub(super) fn enum_table(&mut self) {
         if self.enum_members.is_empty() {
             return;
+        }
+        if !self.enum_class_names.is_empty() {
+            let names = self
+                .enum_class_names
+                .iter()
+                .map(|&id| format!("ptr @{}", self.output.string_name(id, "literal")))
+                .collect::<Vec<_>>();
+            writeln!(
+                self.output.global(
+                    self.output.entry,
+                    "enum_class_names",
+                    "constant",
+                    format_args!("[{} x ptr]", names.len())
+                ),
+                "[{}]",
+                names.join(", ")
+            )
+            .unwrap();
         }
         let styles = self
             .module
@@ -70,7 +104,12 @@ impl Emitter<'_, '_> {
             .iter()
             .flat_map(|class| {
                 std::iter::repeat_n(
-                    if class.plain_enum { "i8 1" } else { "i8 0" },
+                    format!(
+                        "i8 {}",
+                        u8::from(class.plain_enum)
+                            | (u8::from(class.enum_object_values) << 1)
+                            | (u8::from(class.enum_qualified_repr) << 2)
+                    ),
                     class.enum_members.len(),
                 )
             })

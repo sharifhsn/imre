@@ -190,6 +190,59 @@ impl<'a, T: Copy + Eq + Hash> Matcher<'a, T> {
     }
 }
 
+/// Default get_close_matches. The query is sequence B, so it determines
+/// popular elements and the direction of longest-block tie breaking.
+///
+/// # Safety
+/// The compiler roots an immutable string and an exact list of string owners.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_get_close_matches(
+    word: *const Str,
+    items: *const super::Object,
+) -> *const super::Object {
+    let select = |storage: &super::Storage| -> Result<_, Error> {
+        let source = storage.sequence()?;
+        // SAFETY: all arguments remain rooted and no user code runs during selection.
+        let (query, lines) = unsafe { (characters((&*word).as_str())?, Line::from_words(source)) };
+        let matcher = Matcher::new(&query, |_| false)?;
+        let mut best = buffer::<(f64, Line<'_>)>(4)?;
+        for &item in lines {
+            let candidate = characters(item.text())?;
+            let total = candidate.len() + query.len();
+            let score = if total == 0 {
+                1.0
+            } else {
+                let matched: usize = matcher.blocks(&candidate)?.iter().map(|b| b.len).sum();
+                2.0 * matched as f64 / total as f64
+            };
+            if score >= 0.6 {
+                // Descending (ratio, text), keeping equal objects in input order.
+                let pos = best.partition_point(|&(ratio, previous)| {
+                    ratio > score || (ratio == score && previous.text() >= item.text())
+                });
+                if pos < 3 {
+                    best.insert(pos, (score, item));
+                    best.truncate(3);
+                }
+            }
+        }
+        let mut result = Words::new(3);
+        allocation(result.values.try_reserve_exact(best.len()))?;
+        for (_, item) in best {
+            // SAFETY: retain the original, independently of later list mutations.
+            result
+                .values
+                .push(unsafe { source.kind.acquire(item.0) }.into_word());
+        }
+        Ok(crate::ObjectOwner::into_raw(result.into_object()))
+    };
+    // SAFETY: only read the rooted source until all result owners are acquired.
+    crate::finish(
+        unsafe { super::object(items).0.with(select) },
+        std::ptr::null(),
+    )
+}
+
 fn char_junk(value: char) -> bool {
     matches!(value, ' ' | '\t')
 }

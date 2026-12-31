@@ -119,6 +119,7 @@ impl Checker<'_> {
     }
 
     fn exact_index(&mut self, id: usize, receiver: Expr, at: &ast::Expr) -> Result<Expr, String> {
+        self.require_protocol(id, "__index__", at)?;
         let Some(method) = self.classes.methods[id].get("__index__") else {
             return self.index_type_error(receiver, at, false);
         };

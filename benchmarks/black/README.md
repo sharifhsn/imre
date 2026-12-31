@@ -1,0 +1,151 @@
+# Unmodified Black on Imre
+
+The question is whether Imre can compile the original `black/__main__.py`,
+run the formatter safely, and produce the same files as CPython Black.
+[The CLI suite](../../docs/real-cli.md) checks diagnostics, exit status,
+stdin, file changes and errors. This experiment adds complete source
+directories from four projects. The files [listed here](inputs.json) are
+inputs for the formatter. The formatter itself comes from the pinned pure
+Python wheel, including when it formats its own code.
+
+## Recorded reference
+
+[python.json](python.json) contains **CPython results only**. Black 26.12.0
+on CPython 3.14.5 completed all four invocations and a second `--check`
+pass on each result. The input comprised 2,283,701 bytes. Black rewrote
+78 of 166 files. No native success or speed ratio follows from this run.
+
+| Project | Source directories | Python files | Rewritten |
+| --- | --- | ---: | ---: |
+| [Black 26.12.0](https://pypi.org/project/black/26.12.0/#files) | Source distribution, `src` | 43 | 10 |
+| [Ruff](https://github.com/astral-sh/ruff/tree/091d4521d657eaf85659b8f20830507f99bb532c/scripts) | `scripts` | 29 | 7 |
+| [uv](https://github.com/astral-sh/uv/tree/6b2d39dcc390293d51c9c0d2bbcd650f4bcbfdce/scripts) | `scripts` | 33 | 1 |
+| [CPython](https://github.com/python/cpython/tree/5607950ef232dad16d75c0cf53101d9649d89115/Lib) | `Lib/{asyncio,collections,json,unittest,urllib}` | 61 | 60 |
+
+To audit the checked-in report, run these commands in this directory.
+
+```sh
+python3.14 -BS verify.py
+python3.14 -BS -m unittest -v test_compare.py
+```
+
+## Rebuild the inputs
+
+Use Linux with a UTF-8 locale, Git, curl, GNU tar, CPython 3.14.5 with pip
+and a fresh scratch directory outside the checkout. The default mask
+below also fixes the permissions of the extracted wheels. The Black source
+archive includes a generated version file. A Git checkout alone would
+omit it.
+
+```bash
+set -euo pipefail
+umask 077
+work=$(mktemp -d)
+mkdir -p "$work"/{inputs/black,wheels,stdlib}
+python3.14 -m pip download --only-binary=:all: --platform any --abi none \
+    --dest "$work/wheels" black==26.12.0 click==8.5.1 mypy-extensions==1.2.0 \
+    packaging==26.4 pathspec==1.1.1 platformdirs==4.16.0 pytokens==0.4.1
+curl -fsSL https://files.pythonhosted.org/packages/source/b/black/black-26.12.0.tar.gz \
+    -o "$work/black.tar.gz"
+echo "2b60cd9e63f3d3e792766392fcefc6319a5d061d087a923e4d794df908c53824  $work/black.tar.gz" | sha256sum -c -
+tar -xzf "$work/black.tar.gz" --strip-components=1 -C "$work/inputs/black" black-26.12.0/src
+
+python3.14 -BS - "$work" <<'PY'
+import subprocess
+import sys
+import sysconfig
+from pathlib import Path
+from corpus import PROJECTS, digest
+
+work = Path(sys.argv[1])
+for name, project in PROJECTS.items():
+    if name == "black":
+        continue
+    folder = work / "inputs" / name
+    folder.mkdir()
+    def git(*args):
+        subprocess.run(["git", *args], cwd=folder, check=True)
+    git("init", "-q")
+    git("remote", "add", "origin", f"https://github.com/{project['repository']}.git")
+    git("fetch", "--depth=1", "--filter=blob:none", "origin", project["revision"])
+    git("sparse-checkout", "init", "--cone")
+    git("sparse-checkout", "set", *project["paths"])
+    git("checkout", "--detach", project["revision"])
+
+for name, expected in {
+    "token.py": "61d4270311099c8a0c0b2e45fb363fd1c4e347a720bcc25f682b63dc28c34234",
+    "tokenize.py": "65ba1bacdc42e768382208ff27f3001ee77d9d61aafba686c67652d22b84b330",
+}.items():
+    source = Path(sysconfig.get_path("stdlib")) / name
+    if digest(source) != expected:
+        raise ValueError(f"expected CPython 3.14.5 source for {name}")
+    (work / "stdlib" / name).write_bytes(source.read_bytes())
+PY
+python3.14 -BS corpus.py "$work/inputs"
+```
+
+The runner compares the inventory and SHA-256 of every input, checks all
+seven wheel hashes before use and extracts each distribution to one fresh
+directory. It rechecks the original wheel files, the inputs and the
+executables after running. The standard library directory matches the
+one used by [real_cli.py](../../tests/real_cli.py).
+
+## Reproduce correctness checks
+
+In the same shell, choose one available CPU. The checked-in reference used
+CPU 4. This flag sets affinity for the compiler and its children too.
+
+```bash
+cpu=$(python3.14 -IS -c 'import os; print(min(os.sched_getaffinity(0)))')
+common=(--inputs "$work/inputs" --wheels "$work/wheels" --cpu "$cpu")
+python3.14 -BSu compare.py "${common[@]}" --python-only --output "$work/reference.json"
+python3.14 -BS verify.py "$work/reference.json"
+```
+
+For the native run, build the compiler and runtime together from the same
+checkout. The benchmark uses the Imre default reachable build at O3 with
+an empty executable cache. A compile failure leaves an incomplete report
+with the diagnostic and exits unsuccessfully. Always check the verifier
+exit status. Each run needs a new output path.
+
+```bash
+(cd ../.. && cargo build --locked --release --workspace)
+native=(--compiler ../../target/release/imre --runtime ../../target/release/libimre_runtime.a
+        --clang "$(command -v clang-18)" --stdlib "$work/stdlib")
+python3.14 -BSu compare.py "${common[@]}" "${native[@]}" --output "$work/native.json"
+python3.14 -BS verify.py --native "$work/native.json"
+```
+
+## Measure formatter performance
+
+After the native correctness check, use an otherwise idle CPU and a pinned
+Ruff build. The report includes the executable hashes and Ruff version.
+Record the Imre revision, CPU model, power settings and competing load
+alongside each performance report. For Ruff 0.16.1 installed in a dedicated
+environment, use the following commands.
+
+```bash
+python3.14 -m venv "$work/ruff"
+"$work/ruff/bin/python" -m pip install --only-binary=:all: ruff==0.16.1
+python3.14 -BSu compare.py "${common[@]}" "${native[@]}" \
+    --ruff "$work/ruff/bin/ruff" --samples 12 --output "$work/timed.json"
+python3.14 -BS verify.py --native --timed "$work/timed.json"
+```
+
+Each project runs in a fresh directory with every input explicitly named,
+a clean home and cache, and mode 0644. Both Black runs use safe formatting,
+one worker, no cache and a line length of 88. Ruff runs `format` with
+one Rayon thread, isolated configuration, no cache, line length 88 and
+target Python 3.14. Ruff can format differently. Each such path appears
+in `ruff_differs_from_black`. CPython Black determines the required bytes
+and file modes for Imre.
+
+Each engine must first format successfully and pass an untimed idempotence
+check. An invocation must exit zero, produce no output in quiet mode and
+leave the full file inventory intact. Each timed round starts from the
+original inputs. Six rounds cover all six execution orders once. The timer
+includes process startup, file reads, formatting and writes. Compilation,
+input staging, idempotence checks and hashing fall outside the timer.
+The verifier checks every round and recomputes the median wall times
+from the raw nanosecond samples. An Imre / Ruff ratio above one means
+Imre took longer.

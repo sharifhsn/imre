@@ -8,6 +8,8 @@ mod exact_calls;
 #[cfg(test)]
 mod incremental_tests;
 mod inferred_shapes;
+mod name_collisions;
+mod name_lookup;
 mod scalar_contracts;
 mod stores;
 mod tuple_displays;
@@ -17,7 +19,13 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use ruff_db::diagnostic::{Diagnostic, DiagnosticId, DisplayDiagnosticConfig, Severity};
+use crate::frontend::phase::{self, render};
+pub(crate) use bindings::ModuleMember;
+pub(crate) use name_lookup::{NameLookup, is_builtin_name};
+use ruff_db::diagnostic::{
+    Annotation, Diagnostic, DiagnosticId, DisplayDiagnosticConfig, DummyFileResolver, Severity,
+    Span,
+};
 use ruff_db::files::{File, Files, system_path_to_file};
 use ruff_db::parsed::ParsedModuleRef;
 use ruff_db::system::{InMemorySystem, MemoryFileSystem, System, SystemPath, SystemPathBuf};
@@ -28,6 +36,7 @@ use ruff_python_ast::{Expr, ExprCall, ExprRef, Stmt};
 use ruff_python_parser::{Mode, lexer::lex};
 use ruff_text_size::{Ranged, TextRange, TextSize};
 use salsa::Setter;
+use scalar_contracts::type_declaration;
 use ty_python_core::program::ProgramSettings;
 use ty_python_core::scope::FileScopeId;
 use ty_python_core::{Program, ProgramFile};
@@ -38,6 +47,18 @@ use ty_python_semantic::{
     AnalysisSettings, Db, HasType, SemanticModel, check_file_unwrap, default_lint_registry,
 };
 use ty_site_packages::PythonVersionWithSource;
+
+#[salsa::input(singleton)]
+struct ProgramConfig {
+    settings: ProgramSettings,
+}
+
+// Reuse the resolver environment and file identity across expression lookups.
+// Source edits invalidate the parsed module and semantic index separately.
+#[salsa::tracked(returns(copy))]
+fn program_file(db: &dyn Db, file: File) -> ProgramFile<'_> {
+    Program::from_settings(db, ProgramConfig::get(db).settings(db)).program_file(db, file)
+}
 
 #[salsa::input(singleton)]
 struct DiagnosticRules {
@@ -60,7 +81,6 @@ struct Database {
     files: Files,
     system: InMemorySystem,
     vendored: VendoredFileSystem,
-    settings: ProgramSettings,
     analysis: Arc<AnalysisSettings>,
 }
 
@@ -90,6 +110,14 @@ pub(crate) struct Session {
     pub(crate) root: PathBuf,
     extension_roots: Vec<PathBuf>,
     hint_reads: Cell<usize>,
+    limited_hints_at: Cell<Option<salsa::Revision>>,
+}
+
+/// The value at a read with one reaching store.
+pub(crate) enum StoredValue<'a> {
+    Parameter,
+    Expression(&'a Expr),
+    IterationItem(&'a Expr),
 }
 
 /// Diagnostic inputs from lowering. Only a selected graph can consume these
@@ -148,7 +176,7 @@ impl SourceContract {
     pub(crate) fn check_source(
         &self,
         graph: &crate::modules::SourceGraph,
-        native: Option<&crate::frontend::phase::Diagnostic>,
+        native: Option<&crate::frontend::phase::Report>,
     ) -> Result<(), String> {
         let owner = self.owner(graph);
         let roots =
@@ -173,7 +201,6 @@ struct ClosedFileRole {
 pub(crate) struct ClosedFileRoot<'a> {
     file: File,
     role: ClosedFileRole,
-    diagnostic_path: Option<&'a Path>,
     original: Option<(usize, &'a Path)>,
     skipped: &'a [TextRange],
     overloads: &'a [CheckedDiagnostic],
@@ -194,12 +221,6 @@ enum ScalarMatch {
 impl<'session> OperandTypes<'session> {
     pub(crate) fn parsed(self) -> ParsedModuleRef {
         self.session.parsed(self.session.files[self.module])
-    }
-
-    /// A forwarded operand can retain a source index while naming a different value.
-    pub(crate) fn is_original_operand(self, operand: &Expr) -> bool {
-        self.original_operand(&self.parsed(), operand.into())
-            .is_some()
     }
 
     pub(crate) fn scalar_type(self, operand: &Expr) -> Option<crate::ir::Type> {
@@ -245,6 +266,15 @@ impl<'session> OperandTypes<'session> {
         })
     }
 
+    /// Resolve a class-valued operand to its defining source declaration.
+    /// This also handles deferred reads and imported aliases.
+    pub(crate) fn class_literal_declaration(
+        self,
+        operand: &Expr,
+    ) -> Option<crate::modules::DefinitionId> {
+        self.linked_declaration(operand, |ty| ty.is_class_literal())
+    }
+
     fn linked_declaration(
         self,
         operand: &Expr,
@@ -268,7 +298,7 @@ impl<'session> OperandTypes<'session> {
         let body = parsed.suite();
         let statement = body.partition_point(|stmt| stmt.end() <= name.range().start());
         let declared = match (ty, body.get(statement)?) {
-            (Type::NominalInstance(_), Stmt::ClassDef(c)) => &c.name,
+            (Type::NominalInstance(_) | Type::ClassLiteral(_), Stmt::ClassDef(c)) => &c.name,
             (Type::FunctionLiteral(_), Stmt::FunctionDef(f)) => &f.name,
             _ => return None,
         };
@@ -343,41 +373,6 @@ impl<'session> OperandTypes<'session> {
             .inferred_scalar_layout(self.module, original, rule)
     }
 
-    /// Resolve a deferred physical name read to the binding in its module frame.
-    pub(crate) fn reads_deferred_global(self, expression: &Expr) -> bool {
-        let parsed = self.parsed();
-        let Some((Expr::Name(name), scope, _)) = self.original_operand(&parsed, expression.into())
-        else {
-            return false;
-        };
-        let session = self.session;
-        let file = session.files[self.module];
-        *deferred_global(&session.db, file, scope, name.id.clone())
-    }
-
-    /// A nested function can publish a name that has no assignment in the module body.
-    pub(crate) fn reads_nested_module_binding(self, expression: &Expr) -> bool {
-        let parsed = self.parsed();
-        let Some((original, scope, file)) = self.original_operand(&parsed, expression.into())
-        else {
-            return false;
-        };
-        if !scope.is_global() {
-            return false;
-        }
-        let db = &self.session.db;
-        let index = ty_python_core::semantic_index(db, file);
-        let Some(usage) = index.try_expression_use_id(original.into()) else {
-            return false;
-        };
-        index.use_def_map(db, scope).bindings_at_use(usage).any(|binding| {
-            binding.binding.definition().is_some_and(|definition| {
-                matches!(definition.kind(db), ty_python_core::definition::DefinitionKind::NestedBindings(bindings)
-                    if bindings.visible_binding_sources(db, index, scope).next().is_some())
-            })
-        })
-    }
-
     fn original_operand<'p>(
         self,
         parsed: &'p ParsedModuleRef,
@@ -403,27 +398,6 @@ impl<'session> OperandTypes<'session> {
         }
         Some((original, scope, file))
     }
-}
-
-#[salsa::tracked]
-fn deferred_global(
-    db: &dyn Db,
-    file: File,
-    scope: FileScopeId,
-    name: ruff_python_ast::name::Name,
-) -> bool {
-    let index = ty_python_core::semantic_index(db, db.program_file(file));
-    let Some(symbol) = index.place_table(scope).symbol_id(name.as_str()) else {
-        return false;
-    };
-    index.symbol_resolves_to_global_scope(symbol, scope)
-        && index
-            .place_table(FileScopeId::global())
-            .symbol_by_name(name.as_str())
-            .is_some_and(|symbol| symbol.is_bound())
-        && index
-            .ancestor_scopes(scope)
-            .any(|(_, scope)| !scope.is_eager())
 }
 
 impl Session {
@@ -617,13 +591,15 @@ impl Session {
             .any(|item| item.declaration.definition().is_some())
     }
 
-    /// A single definition in the enclosing scope can be captured by value
-    /// when no nested function can write the binding through a nonlocal cell.
+    /// A capture needs a stable binding. A flow fact that has already
+    /// been proven at the definition site may also follow initialization
+    /// with several earlier stores, but never a later rebinding or deletion.
     pub(crate) fn stable_enclosing_binding(
         &self,
         module: usize,
         function: &ruff_python_ast::StmtFunctionDef,
         name: &str,
+        initialized: bool,
     ) -> bool {
         use ty_python_core::scope::NodeWithScopeRef;
 
@@ -639,21 +615,54 @@ impl Session {
         let Some(symbol) = places.symbol_id(name) else {
             return false;
         };
-        places.symbol(symbol).is_local()
-            && index
-                .use_def_map(&self.db, outer)
-                .definitions_with_usage()
-                .filter(|(_, def, _)| def.place(&self.db).as_symbol() == Some(symbol))
-                .count()
-                == 1
-            && !index.scope_ids().any(|scope| {
-                let scope = scope.file_scope_id(&self.db);
-                index
-                    .place_table(scope)
-                    .symbol_by_name(name)
-                    .is_some_and(|s| s.is_nonlocal() && s.is_bound())
-                    && index.ancestor_scopes(scope).any(|(id, _)| id == outer)
-            })
+        if !places.symbol(symbol).is_local() {
+            return false;
+        }
+        let mut definitions = index
+            .use_def_map(&self.db, outer)
+            .definitions_with_usage()
+            .filter(|(_, def, _)| def.place(&self.db).as_symbol() == Some(symbol))
+            .peekable();
+        if initialized {
+            // Only a direct statement in the parent suite has a source-order
+            // cutoff. A loop backedge or a surrounding finally could otherwise
+            // write the cell again. Check semantic stores (including imports)
+            // and syntax, since del need not introduce a definition.
+            let Some(parent) = index.scope(outer).node().as_function() else {
+                return false;
+            };
+            let parsed = self.parsed(self.files[module]);
+            let body = &parent.node(&parsed).body;
+            let Some(site) = body.iter().position(
+                |stmt| matches!(stmt, Stmt::FunctionDef(def) if def.range() == function.range()),
+            ) else {
+                return false;
+            };
+            let mut written = false;
+            let may_delete =
+                crate::narrowing::visit_assignments(&body[site + 1..], &mut |target, _| {
+                    written |= target == name
+                });
+            if written
+                || may_delete
+                || definitions.peek().is_none()
+                || definitions.any(|(_, def, _)| {
+                    def.kind(&self.db).target_range(&parsed).end() > function.start()
+                })
+            {
+                return false;
+            }
+        } else if definitions.count() != 1 {
+            return false;
+        }
+        !index.scope_ids().any(|scope| {
+            let scope = scope.file_scope_id(&self.db);
+            index
+                .place_table(scope)
+                .symbol_by_name(name)
+                .is_some_and(|s| s.is_nonlocal() && (initialized || s.is_bound()))
+                && index.ancestor_scopes(scope).any(|(id, _)| id == outer)
+        })
     }
 
     /// Visit the ordinary source functions that read one of these module bindings.
@@ -770,11 +779,11 @@ impl Session {
     }
 
     /// Query the already indexed declarations in this physical scope.
-    pub(crate) fn has_annotated_empty_list(
+    pub(crate) fn has_annotated_display(
         &self,
         module: usize,
         function: Option<&ruff_python_ast::StmtFunctionDef>,
-        matches_annotation: impl Fn(&Expr) -> bool,
+        matches_display: impl Fn(&Expr, &Expr) -> bool,
     ) -> bool {
         use ty_python_core::definition::DefinitionKind;
         use ty_python_core::scope::NodeWithScopeRef;
@@ -802,8 +811,7 @@ impl Session {
                     .filter_map(|item| item.declaration.definition())
                     .any(|def| {
                         matches!(def.kind(&self.db), DefinitionKind::AnnotatedAssignment(a)
-                    if matches!(a.value(&parsed), Some(Expr::List(list)) if list.elts.is_empty())
-                        && matches_annotation(a.annotation(&parsed)))
+                    if a.value(&parsed).is_some_and(|value| matches_display(a.annotation(&parsed), value)))
                     })
             })
     }
@@ -987,26 +995,37 @@ impl Session {
                 include_str!("stubs/subprocess.pyi"),
             ),
             (
-                provider_stub("tomli.pyi"),
-                "from tomllib import load as load, loads as loads\n",
-            ),
-            (
                 provider_stub("unittest/mock.pyi"),
                 include_str!("../stdlib/unittest/mock.pyi"),
-            ),
-            (
-                provider_stub("unidiff.pyi"),
-                include_str!("analysis/unidiff.pyi"),
-            ),
-            (
-                provider_stub("tomli_w.pyi"),
-                "from typing import Any, BinaryIO\ndef dumps(obj: dict[str, Any]) -> str: ...\ndef dump(obj: dict[str, Any], fp: BinaryIO) -> None: ...\n",
             ),
         ] {
             system
                 .fs()
                 .write_file_all(path, stub)
                 .map_err(|error| error.to_string())?;
+        }
+        // Keep ty resolution aligned with the runtime provider selection.
+        // A stand-in .pyi in the project would hide the installed source.
+        if extension_roots.is_empty() {
+            for (path, stub) in [
+                (
+                    provider_stub("tomli.pyi"),
+                    "from tomllib import load as load, loads as loads\n",
+                ),
+                (
+                    provider_stub("unidiff.pyi"),
+                    include_str!("analysis/unidiff.pyi"),
+                ),
+                (
+                    provider_stub("tomli_w.pyi"),
+                    "from typing import Any, BinaryIO\ndef dumps(obj: dict[str, Any]) -> str: ...\ndef dump(obj: dict[str, Any], fp: BinaryIO) -> None: ...\n",
+                ),
+            ] {
+                system
+                    .fs()
+                    .write_file_all(path, stub)
+                    .map_err(|error| error.to_string())?;
+            }
         }
         system
             .fs()
@@ -1105,13 +1124,13 @@ impl Session {
             files: Files::default(),
             system,
             vendored,
-            settings,
             analysis: Arc::new(AnalysisSettings {
                 respect_type_ignore_comments: false,
                 ..AnalysisSettings::default()
             }),
         };
-        db.settings.search_paths.try_register_static_roots(&db);
+        settings.search_paths.try_register_static_roots(&db);
+        ProgramConfig::new(&db, settings);
         // Lowering queries types with lints disabled. Tracking the rules invalidates
         // these cached queries when the full check enables diagnostics.
         DiagnosticRules::new(&db, Arc::default(), Arc::default());
@@ -1124,6 +1143,7 @@ impl Session {
             root: PathBuf::from(root),
             extension_roots: extension_roots.to_vec(),
             hint_reads: Cell::new(0),
+            limited_hints_at: Cell::new(None),
         })
     }
 
@@ -1185,11 +1205,26 @@ impl Session {
         input: &imre_ast::indentation::Source<'_>,
         kind: crate::SourceKind,
     ) -> Result<(ParsedModuleRef, HashMap<TextSize, usize>), String> {
+        let file = || Span::from(ruff_source_file::SourceFileBuilder::new(path, source).finish());
+
         if let Some(issue) = input.first_issue(parsed.errors().first()) {
-            return Err(format!("{path}: {issue}"));
+            let end = TextSize::try_from(issue.offset).unwrap();
+            let start = source[..issue.offset].rfind('\n').map_or(0, |i| i + 1);
+            let indent = TextRange::new(TextSize::try_from(start).unwrap(), end);
+            let mut diagnostic = phase::at(
+                file().with_range(indent),
+                format!("{}: {}", issue.kind, issue.message),
+            );
+            if issue.kind == "TabError" {
+                diagnostic.help("replace leading tabs with spaces throughout this block");
+            }
+            return Err(render(&diagnostic, &DummyFileResolver));
         }
         if let Some(error) = parsed.errors().first() {
-            return Err(format!("{path}: {error}"));
+            return Err(render(
+                &syntax_error(file(), parsed.tokens(db), error),
+                &DummyFileResolver,
+            ));
         }
         check_scope_syntax(source, parsed.syntax(), None)
             .map_err(|error| format!("{path}:{error}"))?;
@@ -1597,27 +1632,6 @@ impl Session {
         candidates.into_iter().map(|(_, range)| range).collect()
     }
 
-    /// Only an assignment through an explicit global can replace the module's binding.
-    pub(crate) fn nested_global_writes(
-        &self,
-        module: usize,
-        tokens: &Tokens,
-    ) -> std::collections::HashSet<String> {
-        if !tokens.iter().any(|token| token.kind() == TokenKind::Global) {
-            return Default::default();
-        }
-        let index =
-            ty_python_core::semantic_index(&self.db, self.db.program_file(self.files[module]));
-        index
-            .scope_ids()
-            .map(|scope| scope.file_scope_id(&self.db))
-            .filter(|scope| !scope.is_global())
-            .flat_map(|scope| index.place_table(scope).symbols())
-            .filter(|symbol| symbol.is_global() && symbol.is_bound())
-            .map(|symbol| symbol.name().to_string())
-            .collect()
-    }
-
     /// An unused declaration in a top-level function cannot change a closure's binding.
     pub(crate) fn unused_global_declaration(
         &self,
@@ -1684,23 +1698,29 @@ impl Session {
             .is_some()
     }
 
-    /// The call that supplies a name at this particular use.
-    pub(crate) fn assigned_call<'a>(
+    pub(crate) fn stored_value<'a>(
         &self,
         module: usize,
-        expression: &Expr,
+        name: &Expr,
         parsed: &'a ParsedModuleRef,
-    ) -> Option<&'a ruff_python_ast::ExprCall> {
-        expression.as_name_expr()?;
-        let def = self.sole_binding(module, expression)?;
-        let ty_python_core::definition::DefinitionKind::Assignment(assign) = def.kind(&self.db)
-        else {
-            return None;
-        };
-        if assign.unpack().is_some() {
-            return None;
+    ) -> Option<StoredValue<'a>> {
+        use ty_python_core::definition::{DefinitionKind, TargetKind};
+        name.as_name_expr()?;
+        let def = self.sole_binding(module, name)?;
+        match def.kind(&self.db) {
+            DefinitionKind::Parameter(_) | DefinitionKind::LambdaParameter(_) => {
+                Some(StoredValue::Parameter)
+            }
+            DefinitionKind::Assignment(assign) if assign.unpack().is_none() => {
+                Some(StoredValue::Expression(assign.value(parsed)))
+            }
+            DefinitionKind::For(binding)
+                if !binding.is_async() && matches!(binding.target_kind(), TargetKind::Single) =>
+            {
+                Some(StoredValue::IterationItem(binding.iterable(parsed)))
+            }
+            _ => None,
         }
-        assign.value(parsed).as_call_expr()
     }
 
     /// The read must reach one assignment in this method's defining class.
@@ -2170,19 +2190,6 @@ impl Session {
         )
     }
 
-    /// A nominal instance here, instead of its declared optional union, records
-    /// a source-level narrowing. The backend must still guard mutable rereads.
-    pub(crate) fn narrowed_instance(&self, module: usize, expression: &Expr) -> bool {
-        use ty_python_semantic::types::{KnownClass, ProgramEnvironment, Type as Ty};
-        self.hint_reads.set(self.hint_reads.get() + 1);
-        let program = self.db.program_file(self.files[module]);
-        let model = SemanticModel::new(&self.db, program);
-        let Some(ty @ Ty::NominalInstance(_)) = expression.inferred_type(&model) else {
-            return false;
-        };
-        ty != KnownClass::NoneType.to_instance(&self.db, &ProgramEnvironment::from_file(program))
-    }
-
     fn inferred_layout_type(
         &self,
         module: usize,
@@ -2212,8 +2219,23 @@ impl Session {
         READING_LAYOUT_HINT.set(previous);
         match inferred {
             Ok(ty) => ty,
-            Err(payload) if payload.is::<LayoutHintLimit>() => None,
-            Err(payload) => std::panic::resume_unwind(payload),
+            Err(payload) => {
+                let revision = salsa::plumbing::current_revision(&self.db);
+                if payload.is::<LayoutHintLimit>() {
+                    self.limited_hints_at.set(Some(revision));
+                    None
+                } else if self.limited_hints_at.get() == Some(revision)
+                    && matches!(
+                        payload.downcast_ref(),
+                        Some(salsa::Cancelled::PropagatedPanic)
+                    )
+                {
+                    // A second hint can depend on the same cycle we just abandoned.
+                    None
+                } else {
+                    std::panic::resume_unwind(payload)
+                }
+            }
         }
     }
 
@@ -2289,19 +2311,63 @@ impl Session {
         .map(|(_, ty)| ty)
     }
 
-    /// A fixed field needs every possible result to fit its storage. Adding a proven
-    /// string subtype to `str` leaves `str`, including a truth-narrowed intersection.
-    pub(crate) fn has_string_layout(&self, module: usize, value: &Expr) -> bool {
+    /// A candidate element layout for a fresh **kwargs dictionary whose
+    /// only writes have all been enumerated. This is a storage hint: every
+    /// lowered assignment must still check against the selected layout.
+    pub(crate) fn keyword_store_layout(
+        &self,
+        module: usize,
+        writes: &[&Expr],
+    ) -> Option<(crate::ir::Type, bool)> {
+        use crate::ir::Type;
+        use ty_python_semantic::types::{ProgramEnvironment, Type as Ty};
+        let db = &self.db;
+        let env = ProgramEnvironment::from_file(db.program_file(self.files[module]));
+        let mut payload = None;
+        let mut nullable = false;
+        for value in writes {
+            let inferred = self.inferred_layout_type(module, value)?;
+            let arms = match inferred {
+                Ty::Union(union) => union.elements(db),
+                _ => std::slice::from_ref(&inferred),
+            };
+            for &arm in arms {
+                if arm.is_none(db) {
+                    nullable = true;
+                    continue;
+                }
+                let ty = match arm {
+                    Ty::LiteralValue(literal) if !literal.is_enum() => {
+                        Self::scalar_layout(db, &env, arm, ScalarMatch::Assignable)
+                    }
+                    _ => Self::scalar_layout(db, &env, arm, ScalarMatch::Exact),
+                }?;
+                // Never choose a numeric representation that might widen
+                // an integer or erase a bool/int distinction.
+                if !matches!(ty, Type::Bool | Type::Int | Type::Str | Type::Bytes)
+                    || payload.replace(ty).is_some_and(|prior| prior != ty)
+                {
+                    return None;
+                }
+            }
+        }
+        Some((payload?, nullable))
+    }
+
+    pub(crate) fn insertion_scalar(&self, module: usize, value: &Expr) -> Option<crate::ir::Type> {
         use ty_python_semantic::types::{KnownClass, ProgramEnvironment, Type as Ty, UnionType};
-        let Some(ty) = self.inferred_layout_type(module, value) else {
-            return false;
-        };
+        let ty = self.inferred_layout_type(module, value)?;
         if matches!(ty, Ty::Never | Ty::Divergent(_)) {
-            return false;
+            return None;
         }
         let env = ProgramEnvironment::from_file(self.db.program_file(self.files[module]));
+        if let Some(ty) = Self::scalar_layout(&self.db, &env, ty, ScalarMatch::Assignable) {
+            return Some(ty);
+        }
+        // Truth-narrowed intersections can also have a fixed string layout.
         let text = KnownClass::Str.to_instance(&self.db, &env);
-        ty == text || UnionType::from_two_elements(&self.db, &env, ty, text) == text
+        (UnionType::from_two_elements(&self.db, &env, ty, text) == text)
+            .then_some(crate::ir::Type::Str)
     }
 
     /// Recognize the canonical tuple[str, ...] type across calls, attributes and names.
@@ -2447,9 +2513,8 @@ impl Session {
     fn dormant_call_errors(
         &self,
         file: File,
-        path: &Path,
         declarations: DeclaredSignatures<'_>,
-        errors: &mut Vec<(TextSize, String)>,
+        errors: &mut Vec<(TextSize, Diagnostic)>,
     ) {
         use ty_python_semantic::types::ide_support::unreachable_ranges;
         let db = &self.db;
@@ -2495,10 +2560,17 @@ impl Session {
                     )
                     && let Some(expected) = param.inferred_type(&owner_model)
                     && let Some(actual) = value.inferred_type(&model)
-                    && let Some(error) =
+                    && let Some(mut error) =
                         Self::scalar_contract_error(&model, expected, value, actual, || false)
                 {
-                    errors.push((value.start(), error.with_path(path).to_string()));
+                    if let Some(annotation) = param.annotation() {
+                        error.annotate(type_declaration(
+                            owner,
+                            annotation,
+                            "parameter type declared here",
+                        ));
+                    }
+                    errors.push((value.start(), error));
                 }
             }
             Some(())
@@ -2532,19 +2604,15 @@ impl Session {
             .zip(&self.files)
             .enumerate()
             .map(|(id, (module, &file))| {
-                let project = module
-                    .checks_source_contracts()
-                    .then_some(module.path.as_path());
-                let diagnostic_path =
-                    project.filter(|path| path.extension().is_none_or(|ext| ext != "pyi"));
+                let project = module.is_program_source().then_some(module.path.as_path());
                 ClosedFileRoot {
                     file,
                     role: ClosedFileRole {
                         supplies_declarations: !module.bundled && !module.is_namespace(),
                         first_party: project.is_some(),
-                        program: diagnostic_path.is_some(),
+                        program: project
+                            .is_some_and(|path| path.extension().is_none_or(|ext| ext != "pyi")),
                     },
-                    diagnostic_path,
                     original: project.map(|path| (id, path)),
                     skipped: skipped.map_or(&[], |ranges| ranges[id].as_slice()),
                     overloads: overloads.get(id).map_or(&[], Vec::as_slice),
@@ -2556,7 +2624,7 @@ impl Session {
     pub(crate) fn closed_program_errors(
         &self,
         roots: &[ClosedFileRoot<'_>],
-        native: Option<&crate::frontend::phase::Diagnostic>,
+        native: Option<&crate::frontend::phase::Report>,
     ) -> Result<(), String> {
         use ty_python_core::definition::DefinitionKind;
 
@@ -2604,7 +2672,7 @@ impl Session {
                         result_scopes.entry(file).or_default().push(scope);
                         if written_return.is_none()
                             && let Some((module, path)) = root.original
-                            && path.extension().is_none_or(|ext| ext != "pyi")
+                            && root.role.program
                             && let Some((operand, report)) = native
                                 .and_then(|r| r.declared_return(module, path, annotation.range()))
                             && !root.skipped.iter().any(|r| r.contains_range(operand))
@@ -2624,8 +2692,7 @@ impl Session {
                         parameters.push((file, parameter.range()));
                         // A default is a declaration-time value even if no call
                         // ever supplies the parameter. ty accepts scalar subtypes.
-                        let Some((path, value)) = root.diagnostic_path.zip(parameter.default())
-                        else {
+                        let Some(value) = parameter.default().filter(|_| root.role.program) else {
                             continue;
                         };
                         let model = SemanticModel::new(&self.db, source);
@@ -2638,7 +2705,7 @@ impl Session {
                                 expected,
                             )
                             && !Self::written_scalar_union_accepts(&model, annotation, actual)
-                            && let Some(error) =
+                            && let Some(mut error) =
                                 Self::scalar_contract_error(&model, expected, value, actual, || {
                                     true
                                 })
@@ -2650,10 +2717,15 @@ impl Session {
                                 .iter()
                                 .any(|r| r.range.contains_range(value.range()))
                         {
+                            error.annotate(type_declaration(
+                                file,
+                                annotation,
+                                "parameter type declared here",
+                            ));
                             defaults
                                 .entry(file)
                                 .or_default()
-                                .push((value.start(), error.with_path(path).to_string()));
+                                .push((value.start(), error));
                         }
                     }
                     if root.role.program
@@ -2699,11 +2771,9 @@ impl Session {
                 .filter_map(|root| Some((root.original?.0, root.file)))
                 .collect::<Vec<_>>(),
         );
-        let project_files = roots
-            .iter()
-            .filter_map(|root| root.diagnostic_path.map(|path| (root, path)));
+        let project_files = roots.iter().filter(|root| root.role.program);
         let mut errors = Vec::new();
-        for (root, path) in project_files.clone() {
+        for root in project_files.clone() {
             let file = root.file;
             if !has_shared_contracts {
                 let index = ty_python_core::semantic_index(&self.db, self.db.program_file(file));
@@ -2720,7 +2790,7 @@ impl Session {
             }
             let mut dormant = defaults.remove(&file).unwrap_or_default();
             if !declarations.parameters(&self.db).is_empty() {
-                self.dormant_call_errors(file, path, declarations, &mut dormant);
+                self.dormant_call_errors(file, declarations, &mut dormant);
             }
             // The default body check covers ty's declaration rules on the same bindings.
             let checked = CheckedFile::new(
@@ -2739,7 +2809,6 @@ impl Session {
             let returns = result_scopes.get(&file).map_or(&[][..], Vec::as_slice);
             self.exact_operands(
                 root,
-                path,
                 declarations.program_files(&self.db),
                 returns,
                 ty_errors,
@@ -2748,17 +2817,13 @@ impl Session {
             // Merge source diagnostics in operand order, including cached ty-clean bodies.
             let mut dormant: Vec<_> = dormant
                 .into_iter()
-                .map(|(start, message)| (start, message, false))
-                .chain(
-                    exact
-                        .into_iter()
-                        .map(|(start, message)| (start, message, true)),
-                )
+                .map(|(start, error)| (start, error, false))
+                .chain(exact.into_iter().map(|(start, error)| (start, error, true)))
                 .collect();
             dormant.sort_by_key(|(start, _, _)| *start);
             let mut dormant = dormant.into_iter().peekable();
             for error in ty_errors {
-                while let Some((_, message, _)) = dormant.next_if(|(start, _, exact_call)| {
+                while let Some((_, diagnostic, _)) = dormant.next_if(|(start, _, exact_call)| {
                     error.range.is_none_or(|r| {
                         *start <= r.start()
                             || *exact_call
@@ -2766,7 +2831,7 @@ impl Session {
                                 && r.contains(*start)
                     })
                 }) {
-                    errors.push(message);
+                    errors.push(render(&diagnostic, &self.db));
                 }
                 let original = native.and_then(|report| {
                     let (owner, _) = error.declaration?;
@@ -2775,7 +2840,7 @@ impl Session {
                 });
                 errors.push(original.map_or_else(|| error.rendered.clone(), ToString::to_string));
             }
-            errors.extend(dormant.map(|(_, message, _)| message));
+            errors.extend(dormant.map(|(_, diagnostic, _)| render(&diagnostic, &self.db)));
         }
         if !errors.is_empty() {
             return Err(errors.join("\n"));
@@ -2787,11 +2852,22 @@ impl Session {
         if let Some(report) = written_return {
             return Err(report.to_string());
         }
-        for (root, _) in project_files {
+        for root in project_files {
             let file = root.file;
             if let Some(scopes) = result_scopes.get(&file)
-                && let Some(error) =
-                    dormant_returns(&self.db, file, scopes.clone(), root.skipped.to_vec())
+                && let Some(error) = dormant_returns(
+                    &self.db,
+                    file,
+                    scopes.clone(),
+                    root.skipped.to_vec(),
+                    root.overloads
+                        .iter()
+                        .filter_map(|check| match check {
+                            CheckedDiagnostic::EqualityDecline(range) => Some(*range),
+                            _ => None,
+                        })
+                        .collect(),
+                )
             {
                 return Err(error.clone());
             }
@@ -2804,8 +2880,8 @@ impl Session {
         error: &CheckedError,
         declaration: Option<(usize, &Path)>,
         operand: Option<(usize, &Path)>,
-        report: &'a crate::frontend::phase::Diagnostic,
-    ) -> Option<&'a crate::frontend::phase::Diagnostic> {
+        report: &'a crate::frontend::phase::Report,
+    ) -> Option<&'a crate::frontend::phase::Report> {
         let (_, annotation) = error.declaration?;
         let (declaration, _) = declaration?;
         let (_, path) = operand?;
@@ -3108,6 +3184,7 @@ pub(crate) enum CheckedDiagnostic {
     Call(TextRange),
     NonCallable(TextRange),
     InertReturn(TextRange),
+    EqualityDecline(TextRange),
     PartialSignature(TextRange),
     /// A concrete native operand matched this written parameter or store.
     NativeOperand {
@@ -3122,13 +3199,17 @@ pub(crate) enum CheckedDiagnostic {
     Keyword(TextRange),
     CheckedIndexRead(TextRange),
     MissingArgument(TextRange),
+    /// A failed lookup with a proven ModuleNotFoundError handler.
+    CaughtImport(TextRange),
+    /// Implicit module metadata bound by the source loader.
+    SpecName(TextRange),
     BuiltinImport(TextRange),
     BuiltinAttribute(TextRange),
     ExcessArgument(TextRange),
     PositionalKeyword(TextRange),
     ArgumentType(TextRange),
     RepeatedKeyword(TextRange),
-    NonIterableSpread(TextRange),
+    CheckedIteration(TextRange),
     CallableKey(TextRange),
 }
 
@@ -3145,15 +3226,18 @@ impl CheckedDiagnostic {
             Self::CheckedIndexRead(range) => (range, 3),
             Self::RepeatedKeyword(range) => (range, 11),
             Self::MissingArgument(range) => (range, 4),
+            Self::SpecName(range) => (range, 21),
+            Self::CaughtImport(range) => (range, 19),
             Self::BuiltinImport(range) => (range, 5),
             Self::BuiltinAttribute(range) => (range, 14),
             Self::ExcessArgument(range) => (range, 6),
             Self::InertReturn(range) => (range, 13),
+            Self::EqualityDecline(range) => (range, 22),
             Self::PartialSignature(range) => (range, 18),
             Self::PositionalKeyword(range) => (range, 7),
             Self::DictDeletion(range) => (range, 8),
             Self::DeferredNames(range) => (range, 9),
-            Self::NonIterableSpread(range) => (range, 10),
+            Self::CheckedIteration(range) => (range, 10),
             Self::RuntimeOverload(range) => (range, 12),
             Self::CallableKey(range) => (range, 16),
             Self::ArgumentType(range) => (range, 15),
@@ -3168,13 +3252,16 @@ impl CheckedDiagnostic {
             Self::AbstractClassCall(call) | Self::CallableKey(call) => {
                 diagnostic == "call-non-callable" && call == range
             }
-            Self::UnboundLocalRead(read) => diagnostic == "unresolved-reference" && read == range,
+            Self::UnboundLocalRead(read) | Self::SpecName(read) => {
+                diagnostic == "unresolved-reference" && read == range
+            }
             Self::Decorator(decorator) => {
                 diagnostic == "no-matching-overload" && decorator.contains_range(range)
             }
             Self::Call(call) => diagnostic == "no-matching-overload" && call == range,
             Self::NonCallable(call) => diagnostic == "call-non-callable" && call == range,
             Self::InertReturn(annotation) => diagnostic == "empty-body" && annotation == range,
+            Self::EqualityDecline(expr) => diagnostic == "invalid-return-type" && expr == range,
             Self::NativeReturn(_) => false,
             Self::NativeOperand { .. } => false, // Requires a matching declaration as well.
             Self::PartialSignature(operand) => {
@@ -3197,9 +3284,11 @@ impl CheckedDiagnostic {
                 diagnostic == "positional-only-parameter-as-kwarg" && keyword == range
             }
             Self::CheckedIndexRead(read) => diagnostic == "not-subscriptable" && read == range,
-            Self::NonIterableSpread(value) => diagnostic == "not-iterable" && value == range,
+            Self::CheckedIteration(value) => diagnostic == "not-iterable" && value == range,
             Self::MissingArgument(call) => diagnostic == "missing-argument" && call == range,
-            Self::BuiltinImport(name) => diagnostic == "unresolved-import" && name == range,
+            Self::BuiltinImport(name) | Self::CaughtImport(name) => {
+                diagnostic == "unresolved-import" && name == range
+            }
             Self::ArgumentType(arg) => diagnostic == "invalid-argument-type" && arg == range,
             Self::BuiltinAttribute(name) => diagnostic == "unresolved-attribute" && name == range,
             Self::ExcessArgument(arg) => {
@@ -3249,6 +3338,7 @@ fn dormant_returns(
     file: File,
     scopes: Vec<FileScopeId>,
     skipped: Vec<TextRange>,
+    declines: Vec<TextRange>,
 ) -> Option<String> {
     let source = db.program_file(file);
     let index = ty_python_core::semantic_index(db, source);
@@ -3279,7 +3369,8 @@ fn dormant_returns(
         if dead.is_empty() {
             return None;
         }
-        let expected = annotation_type(db, &model, function.returns.as_deref()?);
+        let annotation = function.returns.as_deref()?;
+        let expected = annotation_type(db, &model, annotation);
         explicit_returns(function).into_iter().find_map(|ret| {
             let site = ret.range();
             if !dead.iter().any(|r| r.range.contains_range(site))
@@ -3290,17 +3381,24 @@ fn dormant_returns(
             }
             let value = ret.value.as_deref();
             let operand = value.map_or(site, Ranged::range);
+            // The nominal second operand can make a checked NotImplemented
+            // branch unreachable. Use the same expression proof as exact
+            // return checking. Other dormant returns still own their errors.
+            if declines.contains(&operand) {
+                return None;
+            }
             let actual = match value {
                 Some(value) => value.inferred_type(&model)?,
                 None => ty_python_semantic::types::Type::none(db, &model.program_environment()),
             };
-            Session::scalar_contract_error(&model, expected?, &operand, actual, || false).map(
-                |error| {
-                    error
-                        .with_path(Path::new(file.path(db).as_str()))
-                        .to_string()
-                },
-            )
+            let mut error =
+                Session::scalar_contract_error(&model, expected?, &operand, actual, || false)?;
+            error.annotate(type_declaration(
+                file,
+                annotation,
+                "return type declared here",
+            ));
+            Some(render(&error, &(db as &dyn ruff_db::Db)))
         })
     })
 }
@@ -3369,7 +3467,12 @@ fn file_errors<'db>(db: &'db dyn Db, checked: CheckedFile<'db>) -> Vec<CheckedEr
     source_diagnostics(db, file)
         .iter()
         .filter(|diagnostic| {
-            let rule = legacy_rule(diagnostic.id().as_str());
+            // Python must be able to compile the entire module, including
+            // function bodies and profile branches we won't lower.
+            if diagnostic.id() == DiagnosticId::InvalidSyntax {
+                return checks == FileChecks::Full;
+            }
+                    let rule = legacy_rule(diagnostic.id().as_str());
             // ty 1.x also reports a parameter repeated through a `**` mapping spread.
             // CPython raises TypeError when the call binds; ty 0.0.15 never reported it.
             if rule == "parameter-already-assigned"
@@ -4819,6 +4922,56 @@ pub(crate) fn check_source_complexity(source: &str) -> Result<(), &'static str> 
     }
 }
 
+fn syntax_error(file: Span, tokens: &Tokens, error: &ruff_python_parser::ParseError) -> Diagnostic {
+    use TokenKind::{Lbrace, Lpar, Lsqb, Rbrace, Rpar, Rsqb};
+    use ruff_python_parser::{LexicalErrorType, ParseErrorType};
+
+    let message = format!("SyntaxError: {}", error.error);
+    match error.error {
+        ParseErrorType::ExpectedToken {
+            expected: TokenKind::Colon,
+            found: TokenKind::Newline | TokenKind::EndOfFile,
+        } => {
+            // Insert before trailing whitespace or a comment, not at the newline.
+            if let Some(last) = tokens.iter().rev().find(|t| {
+                t.end() <= error.location.start() && !t.kind().is_trivia() && !t.range().is_empty()
+            }) {
+                return phase::diagnostic(
+                    message,
+                    Annotation::primary(file.with_range(TextRange::empty(last.end())))
+                        .message("insert `:` here"),
+                );
+            }
+        }
+        ParseErrorType::Lexical(LexicalErrorType::Eof) => {
+            // The lexer reports EOF on an empty line. Point to the unmatched opener.
+            let mut depth = 0;
+            for token in tokens.iter().rev() {
+                let close = match token.kind() {
+                    Rbrace | Rpar | Rsqb => {
+                        depth += 1;
+                        continue;
+                    }
+                    Lbrace => Rbrace,
+                    Lpar => Rpar,
+                    Lsqb => Rsqb,
+                    _ => continue,
+                };
+                if depth == 0 {
+                    return phase::diagnostic(
+                        format!("SyntaxError: unclosed {}", token.kind()),
+                        Annotation::primary(file.with_range(token.range()))
+                            .message(format!("missing closing {close}")),
+                    );
+                }
+                depth -= 1;
+            }
+        }
+        _ => {}
+    }
+    phase::at(file.with_range(error.location), message)
+}
+
 /// ty retains a snapshot of the scope's flow state for every handler in a try.
 fn check_handler_count(tokens: &Tokens) -> Result<(), &'static str> {
     let mut outer = Vec::new();
@@ -4914,7 +5067,7 @@ impl Db for Database {
     }
 
     fn program_file(&self, file: File) -> ProgramFile<'_> {
-        Program::from_settings(self, &self.settings).program_file(self, file)
+        program_file(self, file)
     }
 
     /// ty only reads this as pytest's conftest cutoff. Keep the previous pin's
@@ -4923,7 +5076,8 @@ impl Db for Database {
     fn project_root(&self, file: File) -> &SystemPath {
         let path = file.path(self).as_system_path();
         path.and_then(|path| {
-            self.settings
+            ProgramConfig::get(self)
+                .settings(self)
                 .search_paths
                 .first_party_roots()
                 .filter(|root| path.starts_with(*root))
@@ -4934,7 +5088,7 @@ impl Db for Database {
     }
 
     fn python_version_with_source(&self, _file: File) -> &PythonVersionWithSource {
-        &self.settings.python_version
+        &ProgramConfig::get(self).settings(self).python_version
     }
 
     fn rule_selection(&self, _file: File) -> &RuleSelection {
@@ -4969,32 +5123,6 @@ impl Db for Database {
 #[cfg(test)]
 mod diagnostic_mode_tests {
     use super::*;
-
-    #[test]
-    fn deferred_global_checks_physical_reads_and_refreshes_after_edits() {
-        let root = Path::new("/project");
-        let mut session = Session::new(root, &[]).unwrap();
-        let source = "def read():\n    left\n    right\nleft = 1\nright = 2\n";
-        let path = root.join("main.py");
-        let parsed = session.add(&path, source, crate::SourceKind::File).unwrap();
-        let body = &parsed.suite()[0].as_function_def_stmt().unwrap().body;
-        let left = body[0].as_expr_stmt().unwrap().value.as_ref();
-        let right = body[1].as_expr_stmt().unwrap().value.as_ref();
-        let reads = session.operand_types(0);
-        assert!(reads.reads_deferred_global(left));
-        assert!(reads.reads_deferred_global(right));
-
-        let mut forwarded = left.as_name_expr().unwrap().clone();
-        forwarded.id = right.as_name_expr().unwrap().id.clone();
-        assert!(!reads.reads_deferred_global(&Expr::Name(forwarded)));
-
-        session
-            .write_file(path.to_str().unwrap(), &source.replace("left = 1\n", ""))
-            .unwrap();
-        let reads = session.operand_types(0);
-        assert!(!reads.reads_deferred_global(left));
-        assert!(reads.reads_deferred_global(right));
-    }
 
     #[test]
     fn adding_a_package_child_refreshes_an_earlier_import_lookup() {

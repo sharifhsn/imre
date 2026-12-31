@@ -60,6 +60,9 @@ pub(super) fn fixed_instance_type(binding: Option<Binding>) -> Option<Type> {
         Intrinsic::Named("sqlite3.Connection") => Type::SqliteConnection,
         Intrinsic::BytesIo => Type::BytesIO,
         Intrinsic::StringIo => Type::StringIO,
+        Intrinsic::Named("io.TextIOWrapper") => Type::TextWrapper,
+        Intrinsic::Named("contextlib.ExitStack") => Type::ExitStack,
+        Intrinsic::NominalClass("traceback") => Type::ExceptionTraceback,
         Intrinsic::Context => Type::Context,
         Intrinsic::ClockTime => Type::ClockTime,
         Intrinsic::Path => Type::Path,
@@ -68,7 +71,45 @@ pub(super) fn fixed_instance_type(binding: Option<Binding>) -> Option<Type> {
     })
 }
 
-/// Both annotations describe the same item interface; their class values differ.
+/// Preserve a unique concrete path implementation without executing it
+/// when crossing an annotation boundary. Exclude subclass overrides.
+pub(super) fn path_record(graph: &SourceGraph, classes: &Classes, result: &str) -> Option<Type> {
+    let mut records = classes
+        .definitions
+        .iter()
+        .enumerate()
+        .filter_map(|(id, class)| {
+            let index = class
+                .methods
+                .iter()
+                .position(|method| method.name.as_str() == "__fspath__")?;
+            let method = &class.methods[index];
+            (class.can_instantiate()
+                && class.method_kinds[index] == crate::classes::MethodKind::Instance
+                && method.parameters.len() == 1
+                && !method.is_async
+                && method.returns.as_deref().is_some_and(|ret| {
+                    graph.reads_builtin(class.method_origins[index].module, ret, result)
+                })
+                && classes.concrete_layouts(id).all(|layout| layout == id))
+            .then_some(Type::Class(id))
+        });
+    let record = records.next()?;
+    records.next().is_none().then_some(record)
+}
+
+pub(super) fn path_parameter<'a>(
+    graph: &SourceGraph,
+    module: ModuleId,
+    expression: &'a ast::Expr,
+) -> Option<&'a ast::Expr> {
+    let sub = expression.as_subscript_expr()?;
+    (graph.resolve_type(module, &sub.value)
+        == Some(Binding::Intrinsic(Intrinsic::NominalClass("os.PathLike"))))
+    .then_some(&sub.slice)
+}
+
+/// Both annotations describe the same item interface. Their class values differ.
 pub(super) fn sequence_annotation(binding: Option<Binding>) -> bool {
     matches!(
         binding,
@@ -79,6 +120,34 @@ pub(super) fn sequence_annotation(binding: Option<Binding>) -> bool {
 }
 
 impl Checker<'_> {
+    /// A static builtin class still evaluates its operand. For an erased
+    /// value the runtime projects the concrete owner and uses its class
+    /// metadata without inspecting any instance attributes.
+    pub(super) fn value_class(&self, operand: Expr) -> Option<Expr> {
+        let class = match operand.ty {
+            Type::IntLiteral(_) => "int",
+            Type::StrLiteral(_) => "str",
+            Type::ByteArray => "bytearray",
+            Type::None => "NoneType",
+            Type::PlainObject => "object",
+            Type::ListInt | Type::List(_) => "list",
+            Type::VarTuple(_) => "tuple",
+            ty if self.types.is_plain_tuple(ty) => "tuple",
+            ty if let Some(name) = ty.builtin_scalar_name() => name,
+            ty if ty == Type::ObjectValue || self.object_value_supported(ty) => {
+                return Some(Expr {
+                    ty: Type::BuiltinClass,
+                    kind: ExprKind::Builtin(
+                        Builtin::ObjectClass,
+                        vec![operand.into_object_value()],
+                    ),
+                });
+            }
+            _ => return None,
+        };
+        Some(partials::after(operand, class_value(class)))
+    }
+
     pub(super) fn collection_class_name(binding: Option<Binding>) -> Option<&'static str> {
         match binding {
             Some(Binding::Intrinsic(Intrinsic::NominalClass(name))) => Some(name),

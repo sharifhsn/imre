@@ -149,6 +149,7 @@ task = "Generate NEON Base64 decoding lookup tables."
 blocker = "integer formatting"
 
 [[script]]
+workload = "systemd-dns-gperf"
 source = "systemd/systemd/781d9d0789379d1ea1f2ecefb804d41e9c8b6c38/src/resolve/generate-dns_type-gperf.py"
 sha256 = "be8c929678e9f7d5bf2fc2a52820fc00c50582a427a3b8cea06943c09b2cc056"
 task = "Generate gperf lookup tables for DNS type names."
@@ -181,6 +182,7 @@ task = "Convert the V8 embedded assembly file into inline assembly for Windows C
 blocker = "type inference"
 
 [[script]]
+workload = "vcflib-bed"
 source = "vcflib/vcflib/b6f022c3980b754bb901d1a70766dd3d6e3cf990/scripts/vcf2bed.py"
 sha256 = "2b6560c0c35e1679190871be76121e6f05c4fe7c43573e4ada6831e8289bb86c"
 task = "Convert VCF variants on standard input to BED intervals."
@@ -193,6 +195,7 @@ task = "Collect registration routines into generated C source."
 blocker = "str.format"
 
 [[script]]
+workload = "wireshark-rdps"
 source = "wireshark/wireshark/009a163470b581c7d3ee66d89c819cef1f9e50fe/tools/rdps.py"
 sha256 = "4770973fa9d0539a48110d52a7db9fb66ded1584ea39f6d456c3f820fc3b3075"
 task = "Embed a PostScript template in C source."

@@ -238,6 +238,12 @@ pub(super) fn specialize(f: &mut Function, reads: &[usize], writes: &[usize], re
             *op = Builtin::SplitTextSource {
                 fields,
                 byte,
+                // A split with one field can return the stripped owner itself.
+                strip: if reusable {
+                    args[0].take_ascii_strip()
+                } else {
+                    None
+                },
                 count_all: uses_by_slot[*slot].length > fields,
             };
             value.ty = Type::Str;

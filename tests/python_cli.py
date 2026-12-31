@@ -8,6 +8,52 @@ import sys
 import tempfile
 
 
+def check_command_path(root, ok, refused):
+    first = root / "query's modules λ"
+    package = first / "reports"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("")
+    (package / "values.py").write_text("answer = 42\n")
+    (package / "query.py").write_text(
+        "import sys\nfrom .values import answer\n"
+        "def main() -> None:\n    print(sys.path[0], answer)\n"
+    )
+    other = root / "other"
+    other.mkdir()
+    (other / "reports.py").write_text("answer = 0\n")
+    (root / "reports.py").write_text("answer = -1\n")
+    (root / "only_local.py").write_text("answer = -1\n")
+    (other / "only_env.py").write_text("answer = 0\n")
+    decoded = f'__import__("os").fsdecode({os.fsencode(first)!r})'
+    prefix = f"import sys; sys.path = [{decoded}] + sys.path; "
+    query = "from reports.query import main; main()"
+    ok("-I", "-B", "-c", prefix + query, expected=f"{first} 42\n".encode())
+    ok("-I", "-c",
+       f"import os as fs, sys; sys.path = [fs.fsdecode({os.fsencode(root)!r})"
+       f" + {('/' + first.name)!r}] + sys.path; " + query,
+       expected=f"{first} 42\n".encode())
+    ok("-I", "-c",
+       "from os import fsdecode as decode; import sys; "
+       f"sys.path = [decode(filename={os.fsencode(first)!r})] + sys.path; " + query,
+       expected=f"{first} 42\n".encode())
+    ok("-S", "-c",
+       f"import sys as s\ns.path = [{str(first)!r}, {str(other)!r}] + s.path\n"
+       f"{query}\nprint(s.path[1:][0], s.path[2] == '')",
+       expected=f"{first} 42\n{other} True\n".encode())
+    for name in ("only_local", "only_env"):
+        refused("-I", "-B", "-c", prefix + f"import {name}", message=name.encode(),
+                extra={"PYTHONPATH": str(other)})
+    refused("-I", "-c", "import sys; sys.path = ['.'] + sys.path", message=b"absolute")
+    refused("-I", "-c", "import sys; sys.path = [sys.argv[1]] + sys.path", first,
+            message=b"literal")
+    refused("-I", "-c", f"import sys as __import__; __import__.path = [{decoded}] + __import__.path",
+            message=b"literal")
+    refused("-I", "-c", prefix.replace('"os"', "sys.argv[1]") + query, "os", message=b"literal")
+    refused("-I", "-c", prefix.replace(decoded, r"__import__('os').fsdecode(b'/\xff')") + query,
+            message=b"UTF-8")
+    refused("-I", "-c", "print(0); " + prefix + query, message=b"imports must precede")
+
+
 def check_io_compaction_allocation(imre, root, run):
     fixture = Path(__file__).with_name("fixtures") / "refuse_io_compaction.c"
     wrapper = root / "refuse_io_compaction.o"
@@ -156,6 +202,51 @@ def check_python_process_identity(imre, root, env):
                     pass
 
 
+def check_installation_paths(imre, root, run):
+    venv = root.resolve() / "venv"
+    python = venv / "bin" / "python"
+    python.parent.mkdir(parents=True)
+    python.symlink_to(imre)
+    packages = Path("lib/imre3.14/site-packages")
+    (venv / packages).mkdir(parents=True)
+    source = """
+import importlib.machinery
+import site
+import sys
+import sysconfig
+
+current = sysconfig.get_paths()
+relative = sysconfig.get_paths("venv", vars={"base": "", "platbase": ""})
+assert sysconfig.get_config_var("EXT_SUFFIX") == importlib.machinery.EXTENSION_SUFFIXES[0]
+assert sysconfig.get_path("scripts", scheme="venv", expand=False) == "{base}/bin"
+print(sys.executable, getattr(sys, "_base_executable", None))
+print(sys.prefix, sys.exec_prefix, sys.base_prefix, sys.base_exec_prefix)
+print(sysconfig.get_path("stdlib"), sysconfig.get_config_var("prefix"))
+print(current["scripts"], current["purelib"], current["data"])
+print(relative["scripts"], relative["platlib"], relative["data"] == "")
+print(sys.path, site.getsitepackages(), importlib.machinery.EXTENSION_SUFFIXES)
+"""
+    # Changing the venv's home must also invalidate a cached command when
+    # neither base installation has any directories on the search path.
+    for name, include_base in (("base", False), ("relocated", True)):
+        base = root / name
+        (venv / "pyvenv.cfg").write_text(
+            f"home = {base}/bin\ninclude-system-site-packages = {include_base}\n"
+        )
+        paths = [str(venv / packages)]
+        sites = paths + ([str(base / packages)] if include_base else [])
+        result = run(python, "-I", "-c", source)
+        expected = (
+            f"{python} {imre}\n"
+            f"{venv} {venv} {base} {base}\n"
+            f"{base}/lib/imre3.14 {base}\n"
+            f"{venv}/bin {venv / packages} {venv}\n"
+            f"bin {packages} True\n"
+            f"{paths} {sites} ['.imre1.a', '.imre.a']\n"
+        )
+        assert (result.returncode, result.stdout, result.stderr) == (0, expected.encode(), b""), result
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--compiler", type=Path, required=True)
@@ -189,6 +280,25 @@ def main():
             assert result.returncode != 0 and result.stdout == b"", result
             assert message in result.stderr, result
 
+        check_installation_paths(imre, root, run)
+        refused("-c", "import sysconfig, sys; print(sysconfig.get_path(sys.argv[1]))",
+                "stdlib", message=b"sysconfig requires a literal name")
+        for write in ("sys.path.append('.')", "p[0] = '.'", "p += ['.']", "list.reverse(p)",
+                      "p.sort()", "other = p; other.append('.')"):
+            refused("-c", "import sys; p = sys.path; " + write, message=b"mutation of sys.path")
+        refused("-c", "from importlib.machinery import EXTENSION_SUFFIXES; "
+                "suffixes = EXTENSION_SUFFIXES; suffixes.clear()",
+                message=b"mutation of importlib.machinery.EXTENSION_SUFFIXES")
+        ok("-S", "-c", """
+import sys
+p = sys.path
+paths = list(p)
+paths.append("extra")
+sliced = p[:]
+sliced.append("extra")
+print(p is sys.path, paths == sliced == p + ["extra"], "extra" in sys.path)
+""", expected=b"True True False\n")
+
         # After -c or the file, option-like tokens are program arguments.
         source = "import sys; print(sys.orig_argv[1], sys.argv[0], sys.argv[1]); print(input())"
         ok("-B", "-c", source, "-m", stdin="λ\n".encode(), expected="-B -c -m\nλ\n".encode())
@@ -211,6 +321,8 @@ def main():
            "sys.flags.safe_path, sys.flags.utf8_mode, sys.flags.warn_default_encoding)",
            expected=b"1 1 True 1 1\n", extra={"PYTHONTRACEMALLOC": "1"})
 
+        check_command_path(root, ok, refused)
+
         # The frozen module flag selects the source during compilation.
         (root / "__hello__.py").write_text("initialized = 73\n")
         script.write_text("from __hello__ import initialized\nprint(initialized)\n")
@@ -220,10 +332,14 @@ def main():
         # Search explicit directories without running site hooks or executable .pth files.
         site = root / "packages"
         site.mkdir()
-        (site / "helper.py").write_text("def value(n: int) -> int: return n + 1\n")
+        (site / "helper.py").write_text(
+            "import math\ndef value(n: int) -> int: return n + 1\n"
+            "def unused() -> int: return math.Missing()\n"
+        )
         script.write_text("from helper import value\nprint(value(41))\n")
         search = {"PYTHONPATH": str(site)}
         ok(script, extra=search, expected=b"42\n")
+        refused(script, extra=search | {"IMREFLAGS": "--all-definitions"}, message=b"Missing")
         refused("-I", script, extra=search, message=b"helper")
         marker = root / "executed"
         (site / "sitecustomize.py").write_text(f"open({str(marker)!r}, 'w').close()\n")

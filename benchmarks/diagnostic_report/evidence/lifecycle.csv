@@ -1,0 +1,4 @@
+density,expected_cyclic,python_before_gc,python_after_gc,observed,peak_keys,effective_periodic_calls,periodic_drops,before_force,after_force
+0,0,0,0,105600,7281,0,0,0,0
+25,26400,26400,0,105600,12292,18,19569,6831,0
+100,105600,105600,0,105600,19486,47,92466,13134,0

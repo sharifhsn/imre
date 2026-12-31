@@ -1,7 +1,62 @@
-//! Render a decimal join into a private collector without materializing the row.
-use super::{Builtin, Emitter, Expr, ExprKind, Type, concat_leaves};
+//! Lower decimal joins without materializing a sequence of formatted strings.
+use super::{Builtin, Emitter, Expr, ExprKind, Operand, Type, Value, concat_leaves};
+use crate::ir;
 
 impl Emitter<'_, '_> {
+    pub(super) fn join_ints(&mut self, args: &[Operand], sites: &ir::JoinOrigins) -> Value {
+        let call = match args {
+            [separator, list] => format!(
+                "call ptr @imre_str_join_ints(ptr {}, ptr {})",
+                separator.value.operand, list.value.operand
+            ),
+            [separator, start, stop, step] => format!(
+                "call ptr @imre_str_join_int_range(ptr {}, i64 {}, i64 {}, i64 {})",
+                separator.value.operand,
+                start.value.operand,
+                stop.value.operand,
+                step.value.operand
+            ),
+            _ => unreachable!("checked integer join layout"),
+        };
+        let result = self.instruction(call);
+        // For map, both failures belong to the join and share one cleanup.
+        if sites.conversion.is_some() {
+            self.at_join_item(sites, |e| e.check_integer_conversion(&result));
+        }
+        let failed = self.instruction(format!("icmp ule ptr {result}, inttoptr (i64 1 to ptr)"));
+        self.check_failed(&failed);
+        self.owned(Value {
+            ty: Type::Str,
+            operand: result,
+            small_integer: false,
+        })
+    }
+
+    pub(super) fn join_fixed_row(&mut self, args: &[Operand], sites: &ir::JoinOrigins) -> Value {
+        let (separator, fields) = args.split_first().expect("checked row separator");
+        let count = 2 * fields.len() - 1;
+        let scratch = self.entry_alloca(format!("[{count} x {{ ptr, i64 }}]"));
+        let mut owners = Vec::new();
+        for (i, field) in fields.iter().enumerate() {
+            self.check_interrupt();
+            if i != 0 {
+                let part = self.part_slot(&scratch, 2 * i - 1);
+                self.store_string_part(&part, &separator.value.operand, "-1");
+            }
+            let part = self.part_slot(&scratch, 2 * i);
+            let field = &field.value;
+            if field.ty == Type::Int {
+                owners.extend(self.at_join_item(sites, |e| {
+                    e.write_integer_part(field, &Builtin::Str(None), &part)
+                }));
+            } else {
+                self.store_string_part(&part, &field.operand, "-1");
+            }
+        }
+        self.check_interrupt(); // Exhaustion is also an iterator pull.
+        self.finish_concat(scratch, count, owners)
+    }
+
     pub(super) fn append_decimal_row(&mut self, collector: &Expr, row: &Expr) -> bool {
         let parts = concat_leaves(self, row);
         let empty = Expr {

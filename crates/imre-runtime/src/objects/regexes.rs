@@ -1,7 +1,7 @@
 //! Fixed string patterns and immutable snapshots of participating capture spans.
 use crate::Word;
 
-use crate::StrOwner;
+use crate::{ObjectOwner, StrOwner};
 mod captures;
 
 use captures::AnchoredCaptures;
@@ -32,8 +32,9 @@ pub(super) struct Pattern {
     slots: Vec<Option<NonMaxUsize>>,
     required: Vec<(Finder<'static>, Option<Vec<u8>>)>,
     anchored: Option<AnchoredCaptures>,
-    final_newline_slot: Option<usize>,
+    suffix_slot: Option<usize>,
     named_groups: Vec<(usize, StrOwner)>,
+    unconditional_empty: bool,
 }
 
 /// An end assertion participates in branch selection for fullmatch. Build
@@ -75,20 +76,24 @@ fn leading_literal(hir: &Hir) -> Option<&[u8]> {
 impl Pattern {
     #[cfg(test)]
     fn new(source: &str) -> Self {
-        Self::from_text(source, source, false)
-    }
-
-    fn from_text(source: &str, spelling: &str, verbose: bool) -> Self {
         Self::from_literal(LiteralPattern {
             bytes: false,
             supplied_flags: 0,
-            verbose,
+            verbose: false,
             source,
-            spelling: spelling.as_bytes(),
+            spelling: source.as_bytes(),
         })
     }
 
     fn from_literal(literal: LiteralPattern<'_>) -> Self {
+        let multiline = i64::from(literal.supplied_flags) & flags::MULTILINE != 0;
+        let hir = imre_regex::fixed_hir(literal.source, literal.bytes, multiline)
+            .expect("validated fixed regex");
+        let regex = imre_regex::build_engine(&hir, literal.bytes).expect("validated fixed regex");
+        Self::from_engine(literal, hir, regex)
+    }
+
+    fn from_engine(literal: LiteralPattern<'_>, hir: Hir, regex: Regex) -> Self {
         let spelling = if literal.bytes {
             Spelling::Bytes(super::bytes::copied_bytes(literal.spelling))
         } else {
@@ -104,13 +109,6 @@ impl Pattern {
             flags |= flags::UNICODE;
         }
         let text = !literal.bytes;
-        let hir =
-            imre_regex::fixed_hir(literal.source, literal.bytes, flags & flags::MULTILINE != 0)
-                .expect("validated fixed regex");
-        let regex = Regex::builder()
-            .configure(Regex::config().utf8_empty(text))
-            .build_from_hir(&hir)
-            .expect("validated fixed regex");
         let cache = regex.create_cache();
         let slots = vec![None; regex.group_info().slot_len()];
         let prefixes = Extractor::new().extract(&hir);
@@ -151,16 +149,16 @@ impl Pattern {
             })
             .collect::<Option<Vec<_>>>()
             .unwrap_or_default();
-        let final_newline_slot = regex
+        let suffix_slot = regex
             .group_info()
-            .to_index(PatternID::ZERO, "imre.eol")
+            .to_index(PatternID::ZERO, imre_regex::HIDDEN_SUFFIX)
             .map(|index| index * 2);
         let named_groups = regex
             .group_info()
             .pattern_names(PatternID::ZERO)
             .enumerate()
             .filter_map(|(index, name)| {
-                name.filter(|_| final_newline_slot != Some(index * 2))
+                name.filter(|_| suffix_slot != Some(index * 2))
                     .map(|name| (index, StrOwner::new(Str::new(name))))
             })
             .collect();
@@ -173,13 +171,24 @@ impl Pattern {
             slots,
             anchored,
             required,
-            final_newline_slot,
+            suffix_slot,
             named_groups,
+            unconditional_empty: hir.properties().maximum_len() == Some(0)
+                && hir.properties().look_set().is_empty(),
         }
     }
 
-    /// Substitution and iteration require a consuming match. Check the
-    /// Python-visible endpoint after removing any synthetic final newline.
+    /// A terminal dollar or a substitution lookahead may inspect text
+    /// beyond the Python-visible end. Resume matching at that end.
+    fn restore_match_end(&mut self) {
+        if let Some(slot) = self.suffix_slot
+            && let Some(end) = self.slots[slot]
+        {
+            self.slots[1] = Some(end);
+        }
+    }
+
+    /// Substitution and iteration require a consuming match.
     fn require_progress(&self) -> Result<(), Error> {
         if self.slots[1].unwrap() <= self.slots[0].unwrap() {
             return Err(Error::new(
@@ -197,18 +206,9 @@ impl Pattern {
         text: &str,
         template: &[u8],
     ) -> Result<(Option<String>, usize), Error> {
-        let mut output = String::new();
-        let mut consumed = 0;
-        let mut count = 0;
-        let mut append = |part: &str| {
-            output
-                .try_reserve(part.len())
-                .map_err(|_| Error::allocation())?;
-            output.push_str(part);
-            Ok::<_, Error>(())
-        };
-        loop {
-            let input = Input::new(text).span(consumed..text.len());
+        let mut result = Substitution::new(text, template);
+        while result.consumed < text.len() {
+            let input = Input::new(text).span(result.consumed..text.len());
             if self
                 .regex
                 .search_slots_with(&mut self.cache, &input, &mut self.slots)
@@ -216,42 +216,15 @@ impl Pattern {
             {
                 break;
             }
-            let start = self.slots[0].unwrap().get();
-            if let Some(slot) = self.final_newline_slot
-                && let Some(nl) = self.slots[slot]
-            {
-                self.slots[1] = Some(nl);
-            }
+            self.restore_match_end();
             self.require_progress()?;
-            append(&text[consumed..start])?;
-            let mut program = template;
-            while !program.is_empty() {
-                let (tag, rest) = program.split_at(4);
-                let tag = u32::from_le_bytes(tag.try_into().unwrap());
-                if tag & (1 << 31) == 0 {
-                    let (literal, rest) = rest.split_at(tag as usize);
-                    append(str::from_utf8(literal).expect("validated replacement literal"))?;
-                    program = rest;
-                } else {
-                    let i = ((tag & !(1 << 31)) as usize) * 2;
-                    if let Some(a) = self.slots[i] {
-                        append(&text[a.get()..self.slots[i + 1].unwrap().get()])?;
-                    }
-                    program = rest;
-                }
-            }
-            count += 1;
-            consumed = self.slots[1].unwrap().get();
-            if consumed == text.len() {
-                break;
-            }
+            result.replace(
+                self.slots[0].unwrap().get(),
+                self.slots[1].unwrap().get(),
+                &self.slots,
+            )?;
         }
-        if consumed == 0 {
-            Ok((None, 0))
-        } else {
-            append(&text[consumed..])?;
-            Ok((Some(output), count))
-        }
+        result.finish()
     }
 
     fn could_match(&self, text: &[u8], at_start: bool) -> bool {
@@ -282,17 +255,37 @@ impl Pattern {
             .is_some()
     }
 
-    fn full_match(&mut self, text: &[u8]) -> Result<bool, Error> {
+    /// Keep the left context visible to anchors and boundary assertions.
+    /// The caller already truncated the right context at Python's endpos.
+    fn search_from(&mut self, text: &[u8], start: usize, anchored: bool) -> bool {
+        if start == 0 {
+            return if anchored {
+                self.match_start(text)
+            } else {
+                self.search(text)
+            };
+        }
+        let input = Input::new(text)
+            .span(start..text.len())
+            .anchored(if anchored {
+                Anchored::Yes
+            } else {
+                Anchored::No
+            });
+        self.regex
+            .search_slots_with(&mut self.cache, &input, &mut self.slots)
+            .is_some()
+    }
+
+    fn full_match(&mut self, text: &[u8], start: usize) -> Result<bool, Error> {
         // The first anchored match already settles both a miss and a complete
         // hit. A shorter hit may hide a later branch that consumes everything.
         if matches!(self.full, FullPattern::Source(_)) {
-            if !self.match_start(text) {
+            if !self.search_from(text, start, true) {
                 return Ok(false);
             }
             if self.slots[1].unwrap().get() == text.len()
-                && self
-                    .final_newline_slot
-                    .is_none_or(|i| self.slots[i].is_none())
+                && self.suffix_slot.is_none_or(|i| self.slots[i].is_none())
             {
                 return Ok(true);
             }
@@ -301,9 +294,15 @@ impl Pattern {
             let bytes = matches!(self.spelling, Spelling::Bytes(_));
             // '$' may succeed before a final newline in search or match.
             // In a full match that newline must be consumed by the pattern.
-            let source = source
-                .strip_suffix(imre_regex::FINAL_NEWLINE_ANCHOR)
-                .unwrap_or(source);
+            // The sentinel can also occur just inside the last group.
+            // Preserve its position without consuming a hidden newline.
+            let full;
+            let source = if self.suffix_slot.is_some() {
+                full = source.replace(imre_regex::FINAL_NEWLINE_ANCHOR, r"\z");
+                full.as_str()
+            } else {
+                source.as_ref()
+            };
             let unsupported = |reason| {
                 Error::new(
                     Kind::NotImplementedError,
@@ -324,29 +323,26 @@ impl Pattern {
             unreachable!()
         };
         // A previous search may have populated the hidden newline slot.
-        if let Some(slot) = self.final_newline_slot {
+        if let Some(slot) = self.suffix_slot {
             self.slots[slot] = None;
         }
-        let input = Input::new(text).anchored(Anchored::Yes);
+        let input = Input::new(text)
+            .span(start..text.len())
+            .anchored(Anchored::Yes);
         Ok(engine
             .0
             .search_slots_with(&mut engine.1, &input, &mut self.slots)
             .is_some())
     }
 
-    /// Hide the matcher's synthetic final-newline group and restore Python's visible endpoint.
+    /// Exclude the synthetic suffix from Python's capture groups.
     fn visible_spans<const POSITIONED: bool>(
         &mut self,
         text_len: usize,
         char_start: usize,
     ) -> Spans {
-        let mut visible = self.slots.len();
-        if let Some(slot) = self.final_newline_slot {
-            if let Some(start) = self.slots[slot] {
-                self.slots[1] = Some(start);
-            }
-            visible = slot;
-        }
+        self.restore_match_end();
+        let visible = self.suffix_slot.unwrap_or(self.slots.len());
         Spans::new::<POSITIONED>(&self.slots[..visible], text_len, char_start)
     }
 
@@ -969,6 +965,21 @@ pub unsafe extern "C" fn imre_regex_flags(pattern: *const Object) -> Word {
     }
 }
 
+fn dynamic_pattern(spelling: &str, verbose: bool) -> Result<ObjectOwner, String> {
+    let (checked, hir, engine) = imre_regex::compile_text(spelling, verbose)?;
+    let literal = LiteralPattern {
+        bytes: false,
+        supplied_flags: 0,
+        verbose: checked.verbose,
+        source: &checked.source,
+        spelling: spelling.as_bytes(),
+    };
+    let compiled = Pattern::from_engine(literal, hir, engine);
+    Ok(ObjectOwner::new(Object(StorageCell::new(
+        Storage::RegexPattern(Box::new(compiled)),
+    ))))
+}
+
 /// Compile an exception assertion's runtime string with the same translator as
 /// fixed literals. Never reinterpret an unsupported pattern as literal text.
 ///
@@ -978,12 +989,8 @@ pub unsafe extern "C" fn imre_regex_flags(pattern: *const Object) -> Word {
 pub unsafe extern "C" fn imre_unittest_compile_pattern(spelling: *const Str) -> *const Object {
     // SAFETY: the caller retains its string for this call.
     let spelling = unsafe { &*spelling };
-    match imre_regex::translate(spelling, false) {
-        Ok(pattern) => handle(Storage::RegexPattern(Box::new(Pattern::from_text(
-            &pattern.source,
-            spelling,
-            pattern.verbose,
-        )))),
+    match dynamic_pattern(spelling, false) {
+        Ok(pattern) => ObjectOwner::into_raw(pattern),
         Err(reason) => {
             Error::new(
                 Kind::NotImplementedError,
@@ -1008,8 +1015,8 @@ pub unsafe extern "C" fn imre_regex_search_text(
 ) -> *const Object {
     // SAFETY: the caller retains the string for the full call.
     let spelling = unsafe { &*spelling };
-    let compiled = match imre_regex::translate(spelling, verbose) {
-        Ok(pattern) => Pattern::from_text(&pattern.source, spelling, pattern.verbose),
+    let pattern = match dynamic_pattern(spelling, verbose) {
+        Ok(pattern) => pattern,
         Err(reason) => {
             Error::new(
                 Kind::NotImplementedError,
@@ -1019,9 +1026,6 @@ pub unsafe extern "C" fn imre_regex_search_text(
             return ptr::null();
         }
     };
-    let pattern = crate::ObjectOwner::new(Object(StorageCell::new(Storage::RegexPattern(
-        Box::new(compiled),
-    ))));
     // SAFETY: the local owner and caller respectively root the pattern and text.
     unsafe {
         imre_regex_execute(
@@ -1031,6 +1035,106 @@ pub unsafe extern "C" fn imre_regex_search_text(
             u32::from(anchored),
         )
     }
+}
+
+/// Both engine matches and escaped literals use the same checked template
+/// and retain the original subject if nothing matched.
+struct Substitution<'a> {
+    text: &'a str,
+    template: &'a [u8],
+    output: String,
+    consumed: usize,
+    count: usize,
+}
+
+impl<'a> Substitution<'a> {
+    fn new(text: &'a str, template: &'a [u8]) -> Self {
+        Self {
+            text,
+            template,
+            output: String::new(),
+            consumed: 0,
+            count: 0,
+        }
+    }
+
+    fn append(&mut self, part: &str) -> Result<(), Error> {
+        self.output
+            .try_reserve(part.len())
+            .map_err(|_| Error::allocation())?;
+        self.output.push_str(part);
+        Ok(())
+    }
+
+    fn replace(
+        &mut self,
+        start: usize,
+        end: usize,
+        slots: &[Option<NonMaxUsize>],
+    ) -> Result<(), Error> {
+        self.append(&self.text[self.consumed..start])?;
+        let mut program = self.template;
+        while !program.is_empty() {
+            let (tag, rest) = program.split_at(4);
+            let tag = u32::from_le_bytes(tag.try_into().unwrap());
+            if tag & (1 << 31) == 0 {
+                let (literal, rest) = rest.split_at(tag as usize);
+                self.append(str::from_utf8(literal).expect("validated replacement literal"))?;
+                program = rest;
+            } else {
+                let i = ((tag & !(1 << 31)) as usize) * 2;
+                if i == 0 {
+                    self.append(&self.text[start..end])?;
+                } else if let Some(a) = slots[i] {
+                    self.append(&self.text[a.get()..slots[i + 1].unwrap().get()])?;
+                }
+                program = rest;
+            }
+        }
+        self.count += 1;
+        self.consumed = end;
+        Ok(())
+    }
+
+    fn finish(mut self) -> Result<(Option<String>, usize), Error> {
+        if self.count == 0 {
+            return Ok((None, 0));
+        }
+        self.append(&self.text[self.consumed..])?;
+        Ok((Some(self.output), self.count))
+    }
+}
+
+fn literal_substitution(
+    needle: &str,
+    text: &str,
+    template: &[u8],
+    edges: imre_regex::LiteralEdges,
+) -> Result<(Option<String>, usize), Error> {
+    let mut result = Substitution::new(text, template);
+    let word = |c: char| c == '_' || super::text::python_alnum(c.encode_utf8(&mut [0; 4]));
+    let mut cursor = 0;
+    while let Some(offset) = text[cursor..].find(needle) {
+        let start = cursor + offset;
+        let end = start + needle.len();
+        if edges.accepts(
+            text[..start].chars().next_back().map(word),
+            text[end..].chars().next().map(word),
+        ) {
+            result.replace(start, end, &[])?;
+            if end > start {
+                cursor = end;
+                continue;
+            }
+        }
+        // A rejected candidate can overlap the next one. For an empty
+        // literal, try each Unicode boundary exactly once, including EOF.
+        let Some(ch) = text[start..].chars().next() else {
+            break;
+        };
+        cursor = start + ch.len_utf8();
+    }
+    result.finish()
 }
 
 /// Substitute all matches; a miss retains the original string.
@@ -1057,6 +1161,38 @@ pub unsafe extern "C" fn imre_regex_replace(
             };
             compiled.substitute(&*text, template)
         });
+        substitution_result(result, text, layout)
+    }
+}
+
+/// # Safety
+/// The caller roots both strings. The static template may contain only
+/// literal runs and references to group zero. The layout is as for imre_regex_replace.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_regex_replace_literal(
+    needle: *const Str,
+    text: *const Str,
+    template: *const u8,
+    len: usize,
+    layout: *const super::records::RecordDescriptor,
+    edges: u32,
+) -> *const c_void {
+    // SAFETY: the compiler checked the template and retains both strings.
+    unsafe {
+        let template = std::slice::from_raw_parts(template, len);
+        let result =
+            literal_substitution(&*needle, &*text, template, imre_regex::LiteralEdges(edges));
+        substitution_result(result, text, layout)
+    }
+}
+
+unsafe fn substitution_result(
+    result: Result<(Option<String>, usize), Error>,
+    text: *const Str,
+    layout: *const super::records::RecordDescriptor,
+) -> *const c_void {
+    // SAFETY: text is rooted, layout is null or describes a (str, int) tuple.
+    unsafe {
         match result {
             Ok((output, count)) => {
                 let result = output.map_or_else(
@@ -1089,10 +1225,42 @@ pub unsafe extern "C" fn imre_regex_execute(
     subject_bytes: u32,
     anchored: u32,
 ) -> *const Object {
+    // SAFETY: the original handles stay rooted and both bounds are omitted.
+    unsafe { imre_regex_execute_region(pattern, subject, subject_bytes, anchored, 0, 0) }
+}
+
+/// # Safety
+/// The same handles as imre_regex_execute, plus two rooted integer words.
+/// A zero word denotes an omitted bound, distinct from Python integer zero.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_regex_execute_region(
+    pattern: *const Object,
+    subject: *const c_void,
+    subject_bytes: u32,
+    anchored: u32,
+    pos: usize,
+    endpos: usize,
+) -> *const Object {
     // SAFETY: matching cannot reenter the pattern. Validate the subject kind before
     // borrowing its representation, then retain that same typed owner on a hit.
     let result = unsafe {
         object(pattern).0.with_mut(|storage| {
+            let bound = |word, default| {
+                if word == 0 {
+                    return Ok(default);
+                }
+                crate::signed_index(&Int::borrow(word))
+                    .map(|n| n.max(0))
+                    .ok_or_else(|| {
+                        Error::new(
+                            Kind::OverflowError,
+                            "Python int too large to convert to C ssize_t",
+                        )
+                    })
+            };
+            // CPython parses both indices before checking the subject kind.
+            let pos = bound(pos, 0)?;
+            let endpos = bound(endpos, isize::MAX)?;
             let Storage::RegexPattern(compiled) = storage else {
                 unreachable!()
             };
@@ -1112,12 +1280,26 @@ pub unsafe extern "C" fn imre_regex_execute(
             } else {
                 (&*subject.cast::<Str>()).as_bytes()
             };
+            let offset = |index: isize| {
+                let n = index as usize;
+                if bytes || n == 0 || n >= input.len() {
+                    return n.min(input.len());
+                }
+                let text = std::mem::ManuallyDrop::new(StrOwner::from_raw(subject.cast()));
+                crate::string_cursor::region(&text, 0, index).len()
+            };
+            let (start, end) = (offset(pos), offset(endpos));
+            // A bare empty pattern (including empty captures) can succeed
+            // at pos even with endpos < pos for match alone. Never give
+            // the regex engine an inverted span.
+            if start > end && !(anchored == 1 && compiled.unconditional_empty) {
+                return Ok(ptr::null());
+            }
+            let input = &input[..end.max(start)];
             let found = if anchored == 2 {
-                compiled.full_match(input)?
-            } else if anchored != 0 {
-                compiled.match_start(input)
+                compiled.full_match(input, start)?
             } else {
-                compiled.search(input)
+                compiled.search_from(input, start, anchored != 0)
             };
             if !found {
                 return Ok(ptr::null());
@@ -1489,6 +1671,25 @@ pub unsafe extern "C" fn imre_regex_bound(
 mod tests {
     use super::*;
     use crate::objects::exceptions::{imre_error_pending, imre_error_take, imre_exception_matches};
+
+    #[test]
+    fn dynamic_patterns_preserve_flags_anchors_and_named_captures() {
+        let spelling = Str::new("a (?P<suffix>b)$");
+        let text = StrOwner::new(Str::new("ab\n"));
+        // SAFETY: the input strings and the owned match stay rooted through the group read.
+        unsafe {
+            let subject = StrOwner::as_ptr(&text);
+            assert!(imre_regex_search_text(&spelling, subject, true, false).is_null());
+            let m = imre_regex_search_text(&spelling, subject, true, true);
+            assert!(!m.is_null());
+            let found = ObjectOwner::from_raw(m);
+            let name = Str::new("suffix");
+            let suffix =
+                imre_regex_group(ObjectOwner::as_ptr(&found), &name as *const Str as usize, 1);
+            assert!(!suffix.is_null());
+            assert_eq!(StrOwner::from_raw(suffix.cast()).as_str(), "b");
+        }
+    }
 
     #[test]
     fn ascii_fullmatch_observes_both_bounds_and_rejects_multibyte_text() {

@@ -27,7 +27,7 @@ const fn digits(alphabet: &[u8; 32]) -> [u8; 256] {
 }
 const DIGITS: [[u8; 256]; 2] = [digits(&ALPHABETS[0]), digits(&ALPHABETS[1])];
 
-pub(crate) fn encode(data: &[u8], hex: bool) -> Result<Bytes> {
+pub(crate) fn encode(data: &[u8], hex: bool) -> Result<Vec<u8>> {
     let alphabet = &ALPHABETS[usize::from(hex)];
     let size = data
         .len()
@@ -58,7 +58,7 @@ pub(crate) fn encode(data: &[u8], hex: bool) -> Result<Bytes> {
     Ok(output)
 }
 
-pub(crate) fn decode(input: &[u8], hex: bool, casefold: bool) -> Result<Bytes> {
+pub(crate) fn decode(input: &[u8], hex: bool, casefold: bool) -> Result<Vec<u8>> {
     let bad_padding = || Error::new(Kind::BinasciiError, "Incorrect padding");
     if !input.len().is_multiple_of(8) {
         return Err(bad_padding());
@@ -96,7 +96,7 @@ pub(crate) fn decode(input: &[u8], hex: bool, casefold: bool) -> Result<Bytes> {
     Ok(output)
 }
 
-fn result(bytes: Result<Bytes>) -> *const Bytes {
+fn result(bytes: Result<Vec<u8>>) -> *const Bytes {
     finish(
         bytes.map(|b| BytesOwner::into_raw(BytesOwner::new(b))),
         std::ptr::null(),

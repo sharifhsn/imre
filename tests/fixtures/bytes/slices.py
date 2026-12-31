@@ -41,6 +41,7 @@ print(data[::-1])
 print(data[:-1:-1])
 print(data[:])
 print(data[None:None:None])
+print(data[1:2] is data[1:2:1], data[2:2] is data[:0], data[:] is data)
 events: list[int] = []
 print(source(events)[bound(events, 1) : bound(events, 5) : bound(events, 2)])
 for event in events:

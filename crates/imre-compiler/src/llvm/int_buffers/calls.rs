@@ -164,7 +164,6 @@ impl Emitter<'_, '_> {
         let mut all = inputs.to_vec();
         all.extend(extra.iter());
         let origin = args.site.fixed();
-        self.warning_position(origin);
         let name = self.output.function_name(id);
         Some(self.call_with_effect(
             &format!("@{name}.views"),

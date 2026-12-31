@@ -58,7 +58,16 @@ pub(super) fn root(value: &Expr, types: &Types) -> Option<usize> {
 /// A closed cycle is safe exactly when none of its reachable instructions
 /// can break the protected edges. Propagating *failures* over reverse call
 /// edges reaches the fixed point even for mutually recursive functions.
-pub(super) fn stable(module: &Module) -> Option<Vec<bool>> {
+/// An append keeps existing elements alive but may move their buffer.
+/// Propagate the weaker guarantee to every caller, including recursive SCCs.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Stability {
+    Unknown,
+    Owners,
+    Storage,
+}
+
+pub(super) fn stable(module: &Module) -> Option<Vec<Stability>> {
     let types = &module.types;
     if !module
         .class_fields
@@ -74,6 +83,7 @@ pub(super) fn stable(module: &Module) -> Option<Vec<bool>> {
     let mut failed = Vec::new();
     for (id, function) in module.functions.iter().chain([&module.entry]).enumerate() {
         let mut safe = true;
+        let mut storage = true;
         ir::walk_nodes(&function.body, &mut |node, _| {
             if !safe {
                 return;
@@ -111,24 +121,36 @@ pub(super) fn stable(module: &Module) -> Option<Vec<bool>> {
                             Some(Type::Int | Type::Bool | Type::Float)
                         ),
                         Builtin::ExtensionImport(_) | Builtin::ExtensionCall { .. } => false,
-                        _ => op.contract(args).preserves_owners(),
+                        _ => {
+                            let contract = op.contract(args);
+                            storage &= contract.preserves_list_storage()
+                                || (matches!(op, Builtin::Append | Builtin::ListReserveRange)
+                                    && args.first().is_some_and(|arg| arg.ty == Type::ListInt));
+                            contract.preserves_owners()
+                        }
                     },
                     _ => true,
                 },
             }
         });
-        if !safe {
+        if !safe || !storage {
             failed.push(id);
         }
-        stable.push(safe);
+        stable.push(if !safe {
+            Stability::Unknown
+        } else if storage {
+            Stability::Storage
+        } else {
+            Stability::Owners
+        });
     }
     while let Some(id) = failed.pop() {
         let Some(edges) = callers.get(id) else {
             continue;
         };
         for &caller in edges {
-            if stable[caller] {
-                stable[caller] = false;
+            if stable[caller] > stable[id] {
+                stable[caller] = stable[id];
                 failed.push(caller);
             }
         }

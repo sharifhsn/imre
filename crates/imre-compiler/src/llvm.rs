@@ -611,6 +611,7 @@ fn emit_program(
         affine_literal_lengths: Vec::new(),
         filtered_lists: Vec::new(),
         cached_string_lengths: BTreeSet::new(),
+        stable_record_buffers: false,
         length_roots: Vec::new(),
         length_snapshots: Vec::new(),
         guarded_integer_lists: Vec::new(),
@@ -965,6 +966,7 @@ struct Emitter<'a, 'units> {
     affine_literal_lengths: Vec<(usize, i32)>,
     filtered_lists: Vec<bool>,
     cached_string_lengths: BTreeSet<usize>,
+    stable_record_buffers: bool,
     length_roots: Vec<Option<usize>>,
     length_snapshots: Vec<Option<LengthSnapshot>>,
     guarded_integer_lists: Vec<(usize, String, String)>,
@@ -2056,7 +2058,12 @@ impl Emitter<'_, '_> {
                 if let Some(root) = self.length_roots[slot] {
                     roots[root].0 = true;
                     roots[root].1 |= !matches!(operation, Builtin::Len);
-                } else if matches!(operation, Builtin::ListGetBoundedInBounds { .. })
+                } else if (matches!(operation, Builtin::ListGetBoundedInBounds { .. })
+                    || (self.stable_record_buffers
+                        && matches!(operation, Builtin::SequenceGetInBounds)
+                        && matches!(args[0].ty, Type::List(_))
+                        && matches!(expression.ty, Type::Class(_))
+                        && !self.module.types.is_value_struct(expression.ty)))
                     && let ExprKind::Local(cursor) = args[1].kind
                     && let Statement::While(test, ..) = statement
                     && test.tests_index_before_len(slot, cursor)
@@ -2071,7 +2078,11 @@ impl Emitter<'_, '_> {
             let region = std::slice::from_ref(statement);
             let mut stable = true;
             crate::ir::walk_writes(region, |written, _| stable &= written != slot);
-            if stable && crate::list_bounds::block_readonly(region) {
+            // The test itself reads this exact local on every entry. A
+            // write anywhere in the loop invalidates the snapshot, even
+            // when all reachable calls preserve the original list.
+            let records = self.stable_record_buffers && matches!(self.locals[slot], Type::List(_));
+            if stable && (records || crate::list_bounds::block_readonly(region)) {
                 roots[slot] = (true, true);
             }
         }
@@ -2547,6 +2558,7 @@ impl Emitter<'_, '_> {
     fn prepare_local_storage(&mut self, function: &Function, borrows: Option<&FunctionBorrows>) {
         self.locals = function.locals.clone();
         let slots = function.locals.len();
+        self.stable_record_buffers = borrows.is_some_and(|facts| facts.stable_record_buffers);
         self.length_snapshots = vec![None; slots];
         self.int_buffers.clear();
         self.int_field_buffers.clear();

@@ -14,6 +14,8 @@ pub(crate) struct FunctionBorrows {
     /// The transitive call cannot replace an incoming record's list field.
     /// This says nothing about the elements or the backing allocation.
     pub preserves_list_fields: bool,
+    /// No record list is resized, reordered or replaced across any reachable call.
+    pub stable_record_buffers: bool,
     /// Includes stable incoming parameters and their proven local projections.
     pub rooted: Vec<bool>,
     /// These local slots carry borrowed words, never independent owners.
@@ -48,6 +50,7 @@ pub(crate) fn analyze(module: &Module, targets: &Targets) -> Vec<FunctionBorrows
         } else {
             FunctionBorrows {
                 preserves_list_fields: false,
+                stable_record_buffers: false,
                 rooted: vec![false; function.locals.len()],
                 locals: vec![false; function.locals.len()],
                 length_roots: vec![None; function.locals.len()],
@@ -59,12 +62,14 @@ pub(crate) fn analyze(module: &Module, targets: &Targets) -> Vec<FunctionBorrows
         // This weaker proof protects only the selected local words.
         // In particular it cannot authorize further projections into
         // mutable record fields, or aliases of a list's backing storage.
-        if stable_lists.as_ref().is_some_and(|stable| stable[id])
+        if let Some(stable) = &stable_lists
+            && stable[id] != record_lists::Stability::Unknown
             && function
                 .params
                 .iter()
                 .any(|&slot| record_lists::path_type(&module.types, function.locals[slot]))
         {
+            facts.stable_record_buffers = stable[id] == record_lists::Stability::Storage;
             let paths = local_roots(function, module, &writes[id], Paths::RecordLists);
             for (borrowed, selected) in facts.locals.iter_mut().zip(paths.locals) {
                 *borrowed |= selected;
@@ -446,6 +451,7 @@ fn local_roots(
     FunctionBorrows {
         // Only functions with the settled row-preservation proof reach here.
         preserves_list_fields: true,
+        stable_record_buffers: false,
         rooted: roots,
         locals: candidates,
         length_roots: vec![None; function.locals.len()],
@@ -1183,6 +1189,18 @@ def total(rows: list[Row], fail: bool) -> int:
         );
         assert!(!result[0].rooted.iter().any(|&x| x));
         assert!(!result[0].preserves_list_fields);
+        assert!(result[0].stable_record_buffers);
+        module.functions[1].body.push(Statement::Expr(Expr {
+            ty: Type::None,
+            kind: ExprKind::Builtin(
+                Builtin::Append,
+                vec![field(0, rows), Expr::local(0, record)],
+            ),
+        }));
+        let appended = analyze(&module);
+        assert_eq!(result[0].locals, appended[0].locals);
+        assert!(!appended[0].stable_record_buffers);
+        module.functions[1].body.pop();
         for mutation in [
             Statement::SetField(Expr::local(0, record), 0, field(0, rows)),
             Statement::SetItem(
@@ -1196,6 +1214,7 @@ def total(rows: list[Row], fail: bool) -> int:
             module.functions[1].body.push(mutation);
             let result = analyze(&module);
             assert!(!result[0].locals.iter().any(|&x| x));
+            assert!(!result[0].stable_record_buffers);
             module.functions[1].body.pop();
         }
     }

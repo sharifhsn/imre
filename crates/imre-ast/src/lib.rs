@@ -65,6 +65,7 @@ pub mod markup;
 pub mod numbers;
 pub mod posixpath;
 pub mod providers;
+pub mod python_ast;
 pub mod source_arguments;
 pub mod source_encoding;
 pub mod sqlite;

@@ -62,6 +62,8 @@ pub(crate) enum Type {
     Int,
     Float,
     Bool,
+    /// A boolean singleton contract. Its storage is identical to bool.
+    BoolLiteral(bool),
     /// A builtin class object. Its name is interned; the handle is never a Python string.
     BuiltinClass,
     /// An immutable annotation reference with a known layout for its owner.
@@ -434,6 +436,10 @@ impl Type {
         .then_some(sequence)
     }
 
+    pub(crate) fn is_bool(self) -> bool {
+        matches!(self, Self::Bool | Self::BoolLiteral(_))
+    }
+
     pub(crate) fn is_posix_path(self) -> bool {
         matches!(self, Self::Path | Self::PurePath(PathFlavor::Posix))
     }
@@ -444,7 +450,7 @@ impl Type {
 
     pub(crate) fn builtin_scalar_name(self) -> Option<&'static str> {
         Some(match self {
-            Self::Bool => "bool",
+            Self::Bool | Self::BoolLiteral(_) => "bool",
             Self::Int => "int",
             Self::Float => "float",
             Self::Str => "str",
@@ -464,6 +470,13 @@ impl std::fmt::Display for Type {
             return write!(f, "class#{id}");
         }
         match self {
+            Self::BoolLiteral(value) => {
+                return f.write_str(if *value {
+                    "Literal[True]"
+                } else {
+                    "Literal[False]"
+                });
+            }
             Self::IntLiteral(id) => return write!(f, "integer-literal#{id}"),
             Self::StrLiteral(id) => return write!(f, "string-literal#{id}"),
             Self::IntEnum(id) => return write!(f, "integer-enum#{id}"),
@@ -485,7 +498,7 @@ impl std::fmt::Display for Type {
         f.write_str(match self {
             Self::Int => "int",
             Self::Float => "float",
-            Self::Bool => "bool",
+            Self::Bool | Self::BoolLiteral(_) => "bool",
             Self::BuiltinClass => "type",
             Self::ForwardRef(_) => "annotationlib.ForwardRef",
             Self::AnnotationValue(_) => "annotation value",
@@ -3715,7 +3728,8 @@ impl InstanceType {
             Self::Exact(Type::CompletedProcess(..)) => matches!(ty, Type::CompletedProcess(..)),
             Self::ContextVar => matches!(ty, Type::ContextVar(_)),
             Self::ContextToken => matches!(ty, Type::ContextToken(_)),
-            Self::Exact(Type::Int) => matches!(ty, Type::Int | Type::Bool | Type::IntEnum(_)),
+            Self::Exact(Type::Bool) => ty.is_bool(),
+            Self::Exact(Type::Int) => ty.is_bool() || matches!(ty, Type::Int | Type::IntEnum(_)),
             Self::ExactText => matches!(ty, Type::Str | Type::StrLiteral(_)),
             Self::Exact(Type::Str) => {
                 matches!(ty, Type::Str | Type::StrLiteral(_) | Type::StrEnum(_))

@@ -236,6 +236,24 @@ pub(super) fn annotation(slice: &ast::Expr, types: &Types, source: &str) -> Resu
             "Literal requires at least one constant",
         ));
     }
+    // bool is a distinct literal domain even though False == 0 in
+    // Python. A domain containing both singletons is simply bool.
+    if let ast::Expr::BooleanLiteral(first) = &arguments[0]
+        && arguments
+            .iter()
+            .all(|e| matches!(e, ast::Expr::BooleanLiteral(_)))
+    {
+        return Ok(
+            if arguments
+                .iter()
+                .all(|e| matches!(e, ast::Expr::BooleanLiteral(b) if b.value == first.value))
+            {
+                Type::BoolLiteral(first.value)
+            } else {
+                Type::Bool
+            },
+        );
+    }
     if let Some(integers) = arguments
         .iter()
         .map(integer_text)
@@ -261,6 +279,9 @@ pub(super) fn annotation(slice: &ast::Expr, types: &Types, source: &str) -> Resu
 /// A literal may flow to a wider declared domain only when every possible
 /// value is accepted. Unconstrained strings and integers need a proof.
 pub(super) fn accepts(types: &Types, expected: Type, value: &Expr) -> bool {
+    if let Type::BoolLiteral(required) = expected {
+        return value.ty == expected || matches!(&value.kind, ExprKind::Bool(b) if *b == required);
+    }
     if let Some(choices) = types.literal_integers(expected) {
         match &value.kind {
             ExprKind::Int(text) => return choices.binary_search(text).is_ok(),
@@ -286,6 +307,9 @@ pub(super) fn accepts(types: &Types, expected: Type, value: &Expr) -> bool {
 }
 
 pub(super) fn domain_fits(types: &Types, actual: Type, expected: Type) -> bool {
+    if let Type::BoolLiteral(_) = actual {
+        return expected == Type::Bool || expected == actual;
+    }
     if let Some(integers) = types.literal_integers(actual) {
         return expected == Type::Int
             || types.literal_integers(expected).is_some_and(|choices| {
@@ -303,6 +327,19 @@ pub(super) fn domain_fits(types: &Types, actual: Type, expected: Type) -> bool {
                 .iter()
                 .all(|text| choices.binary_search(text).is_ok())
         })
+}
+
+/// Select a singleton member only from an actual boolean constant.
+/// The runtime uses the ordinary bool union encoding in either case.
+pub(super) fn bool_member(types: &Types, expected: Type, value: &Expr) -> Option<Type> {
+    let ExprKind::Bool(b) = &value.kind else {
+        return None;
+    };
+    let literal = Type::BoolLiteral(*b);
+    types
+        .members(expected)?
+        .contains(&literal)
+        .then_some(literal)
 }
 
 pub(super) fn view(value: Expr, ty: Type) -> Expr {

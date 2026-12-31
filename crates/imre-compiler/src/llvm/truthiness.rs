@@ -15,7 +15,9 @@ impl Emitter<'_, '_> {
                 Type::Int | Type::IntLiteral(_) => {
                     self.instruction(format!("icmp ugt i64 {}, 1", value.operand))
                 }
-                Type::Bool => self.instruction(format!("icmp eq i64 {}, 2", value.operand)),
+                Type::Bool | Type::BoolLiteral(_) => {
+                    self.instruction(format!("icmp eq i64 {}, 2", value.operand))
+                }
                 _ => {
                     let present = self.instruction(format!("icmp ne i64 {}, 0", value.operand));
                     if self.module.types.truthiness(payload) == Some(true) {
@@ -70,7 +72,7 @@ impl Emitter<'_, '_> {
                         None => "true".to_owned(),
                     }
                 }
-                Type::Bool => value.operand.clone(),
+                Type::Bool | Type::BoolLiteral(_) => value.operand.clone(),
                 Type::Range => {
                     let [start, stop, step] = [0, 1, 2].map(|i| {
                         let pointer = self.field_pointer(value, i);

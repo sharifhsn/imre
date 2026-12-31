@@ -62,7 +62,7 @@ impl Emitter<'_, '_> {
         let source = self.module.types.payload(value.ty).unwrap_or(value.ty);
         // Words 1 and 2 are not tagged live addresses. Reuse optional bool's
         // encoding so widening bool | None preserves absence as well.
-        if source == Type::Bool {
+        if source.is_bool() {
             self.forget(&value);
             let operand = if value.ty == source {
                 let word = self.word(&value);
@@ -128,9 +128,15 @@ impl Emitter<'_, '_> {
     /// Local flow proves the member before projection. An integer may need to
     /// recover its immediate representation; other owners transfer unchanged.
     pub(super) fn union_project(&mut self, value: Value, returns: Type) -> Value {
-        if returns == Type::Bool || self.module.types.payload(returns) == Some(Type::Bool) {
+        if self
+            .module
+            .types
+            .payload(returns)
+            .unwrap_or(returns)
+            .is_bool()
+        {
             self.forget(&value);
-            let operand = if returns == Type::Bool {
+            let operand = if returns.is_bool() {
                 self.instruction(format!("icmp eq i64 {}, 2", value.operand))
             } else {
                 value.operand
@@ -482,7 +488,7 @@ impl Emitter<'_, '_> {
                                 )
                             });
                     for selected in members.into_iter().filter(|&ty| accepts_tag(ty)) {
-                        let found = if selected == Type::Bool {
+                        let found = if selected.is_bool() {
                             // Exclude zero (None) and every tagged integer owner.
                             let offset = self.instruction(format!("sub i64 {}, 1", value.operand));
                             self.instruction(format!("icmp ult i64 {offset}, 2"))

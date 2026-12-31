@@ -5489,6 +5489,9 @@ impl<'a> Checker<'a> {
                 "passing a StrEnum as plain str requires str(member) or member.value",
             ));
         }
+        if let Some(member) = literals::bool_member(self.types, expected, &value) {
+            return self.coerce(literals::view(value, member), expected, node);
+        }
         if literals::accepts(self.types, expected, &value) {
             return Ok(literals::view(value, expected));
         }
@@ -5496,6 +5499,7 @@ impl<'a> Checker<'a> {
         let scalar = match payload {
             Type::StrLiteral(_) => Some(Type::Str),
             Type::IntLiteral(_) => Some(Type::Int),
+            Type::BoolLiteral(_) => Some(Type::Bool),
             _ => None,
         };
         if let Some(scalar) = scalar
@@ -10829,6 +10833,9 @@ impl<'a> Checker<'a> {
 
     fn expr(&mut self, expression: &ast::Expr) -> Result<Expr, String> {
         let value = self.typed_expr(expression)?;
+        if matches!(value.ty, Type::BoolLiteral(_)) {
+            return Ok(literals::view(value, Type::Bool));
+        }
         if matches!(value.ty, Type::IntLiteral(_)) {
             return Ok(literals::view(value, Type::Int));
         }

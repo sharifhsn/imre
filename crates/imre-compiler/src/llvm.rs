@@ -121,7 +121,7 @@ impl Type {
                 unreachable!("unrepresented type in executable IR")
             }
             Self::None => WordKind::None,
-            Self::Bool => WordKind::Bool,
+            Self::Bool | Self::BoolLiteral(_) => WordKind::Bool,
             Self::Int | Self::IntLiteral(_) => WordKind::Int,
             Self::Float => WordKind::Float,
             Self::Str | Self::StrLiteral(_) => WordKind::Str,
@@ -1256,7 +1256,12 @@ impl Emitter<'_, '_> {
             && ty != Type::Float
             && !matches!(
                 self.module.types.payload(ty).unwrap_or(ty),
-                Type::Bool | Type::None | Type::IntEnum(_) | Type::StrEnum(_) | Type::Enum(_)
+                Type::Bool
+                    | Type::BoolLiteral(_)
+                    | Type::None
+                    | Type::IntEnum(_)
+                    | Type::StrEnum(_)
+                    | Type::Enum(_)
             )
     }
 
@@ -1668,7 +1673,7 @@ impl Emitter<'_, '_> {
                 let word = self.word(&value);
                 Value {
                     ty: expression.ty,
-                    operand: if value.ty == Type::Bool {
+                    operand: if value.ty.is_bool() {
                         self.instruction(format!("add i64 {word}, 1"))
                     } else {
                         word
@@ -1678,7 +1683,7 @@ impl Emitter<'_, '_> {
             }
             ExprKind::Unwrap(inner) => {
                 let value = self.borrow_projection(inner);
-                let word = if expression.ty == Type::Bool {
+                let word = if expression.ty.is_bool() {
                     self.instruction(format!("sub i64 {}, 1", value.operand))
                 } else {
                     value.operand
@@ -11216,7 +11221,7 @@ impl Emitter<'_, '_> {
             };
         }
         let word = self.word(&value);
-        let operand = if value.ty == Type::Bool {
+        let operand = if value.ty.is_bool() {
             self.instruction(format!("add i64 {word}, 1"))
         } else {
             word
@@ -11239,7 +11244,7 @@ impl Emitter<'_, '_> {
         }
         let receiver = self.own_operand(receiver);
         self.forget(&receiver);
-        let word = if ty == Type::Bool {
+        let word = if ty.is_bool() {
             self.instruction(format!("sub i64 {}, 1", receiver.operand))
         } else {
             receiver.operand

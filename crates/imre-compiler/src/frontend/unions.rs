@@ -116,8 +116,9 @@ impl Checker<'_> {
         let current = self.narrowed.get(&slot).copied().unwrap_or(storage);
         let payload = self.types.payload(current).unwrap_or(current);
         let members = self.types.members(payload)?;
-        let other = match members.as_slice() {
-            [Type::Bool, other] | [other, Type::Bool] => *other,
+        let (boolean, other) = match members.as_slice() {
+            [a, b] if a.is_bool() => (*a, *b),
+            [a, b] if b.is_bool() => (*b, *a),
             _ => return None,
         };
         let ty = match cases.possible {
@@ -126,7 +127,7 @@ impl Checker<'_> {
             BoolCases::OTHER if self.types.optional_union_member(storage, other) => {
                 self.types.optional(other)
             }
-            value if value & BoolCases::OTHER == 0 => Type::Bool,
+            value if value & BoolCases::OTHER == 0 => boolean,
             _ => return Some(cases),
         };
         self.narrowed.insert_mut(slot, ty);

@@ -493,6 +493,7 @@ impl Types {
             | Type::FunctionValue
             | Type::BuiltinClass
             | Type::Bool
+            | Type::BoolLiteral(_)
             | Type::Str
             | Type::Bytes
             | Type::ListInt
@@ -1261,6 +1262,7 @@ impl Types {
                 });
                 Type::Union(self.intern(Shape::Union(ordered)))
             }
+            [a, b] if a.is_bool() && b.is_bool() => Type::Bool,
             [Type::Bool, Type::Int] | [Type::Int, Type::Bool] => {
                 Type::Union(self.intern(Shape::Union(vec![Type::Bool, Type::Int])))
             }
@@ -1384,7 +1386,12 @@ impl Types {
             [Type::Str, other] | [other, Type::Str]
                 if matches!(
                     other,
-                    Type::Bool | Type::Bytes | Type::Path | Type::FrozenStrings | Type::Enum(_)
+                    Type::Bool
+                        | Type::BoolLiteral(_)
+                        | Type::Bytes
+                        | Type::Path
+                        | Type::FrozenStrings
+                        | Type::Enum(_)
                 ) || self.element(*other) == Some(Type::Str) =>
             {
                 Type::Union(self.intern(Shape::Union(vec![Type::Str, *other])))
@@ -3118,6 +3125,7 @@ impl Types {
                 | Type::Int
                 | Type::Float
                 | Type::Bool
+                | Type::BoolLiteral(_)
         ) && self
             .members(union)
             .is_some_and(|members| members.contains(&member))

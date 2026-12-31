@@ -3906,10 +3906,11 @@ mod tests {
     fn guarded_sequence_annotations_use_the_same_layouts_as_eager_imports() {
         let dir = tempfile::tempdir().unwrap();
         let entry = dir.path().join("main.py");
-        let guarded = include_str!("../../../../tests/fixtures/iterables/guarded_rows.py");
+        let guarded = include_str!("../../../../tests/fixtures/iterables/guarded_rows.py")
+            .replace("\r\n", "\n");
         let eager = guarded.replace("if TYPE_CHECKING:\n    from", "from");
         assert_ne!(guarded, eager);
-        for source in [guarded, &eager] {
+        for source in [&guarded, &eager] {
             std::fs::write(&entry, source).unwrap();
             for plain_native in [false, true] {
                 let options = crate::CompileOptions {

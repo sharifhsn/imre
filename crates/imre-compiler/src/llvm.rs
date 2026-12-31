@@ -12096,6 +12096,19 @@ fn read_only_field_operand(expression: &Expr) -> bool {
     }
 }
 
+/// A guarded integer read uses either a separate readiness bit or
+/// the null niche of its own storage. In both cases check every operand
+/// before borrowing the array across the load and its missing-field arm.
+fn read_only_present_field(flag: &Expr, value: &Expr) -> bool {
+    let direct = |e: &Expr| matches!(e.kind, ExprKind::Field(..)) && read_only_field_operand(e);
+    if direct(flag) {
+        return direct(value);
+    }
+    matches!((&flag.kind, &value.kind), (ExprKind::Unary(UnaryOp::Not, test), ExprKind::Unwrap(payload))
+        if matches!(&test.kind, ExprKind::Builtin(Builtin::IsNone, args)
+            if matches!(args.as_slice(), [raw] if direct(raw))) && direct(payload))
+}
+
 /// Evaluation cannot mutate a list, rebind a global or invoke user code.
 /// Allocation, arithmetic errors and bounds checks stay in their original order.
 fn read_only_integer(expression: &Expr) -> bool {
@@ -12114,14 +12127,12 @@ fn read_only_integer(expression: &Expr) -> bool {
             matches!(body.as_slice(), [Statement::If(flag, yes, no)]
                 if yes.is_empty()
                     && flag.ty == Type::Bool
-                    && matches!(flag.kind, ExprKind::Field(..))
-                    && read_only_field_operand(flag)
+                    && value.ty == Type::Int
+                    && read_only_present_field(flag, value)
                     && matches!(no.as_slice(), [Statement::Raise(Some(raised))]
                         if raised.cause.is_none()
                             && matches!(&raised.exception.kind, ExprKind::Exception {message: Some(message), ..}
                                 if matches!(message.kind, ExprKind::Str(_)))))
-                && matches!(value.kind, ExprKind::Field(..))
-                && read_only_field_operand(value)
         }
         // Exact integer operators cannot dispatch user code, including bitwise
         // expressions commonly used to mask an index.

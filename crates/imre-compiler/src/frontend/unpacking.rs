@@ -1429,6 +1429,7 @@ impl Checker<'_> {
                 if let Some(field) = self.setup_field(receiver.ty, attribute.attr.as_str()) {
                     break 'place self.store_setup_field(receiver, value, attribute, field)?;
                 }
+                self.infer_indexed_attribute(receiver.ty, attribute, value.ty)?;
                 if let Type::Class(id) = receiver.ty
                     && let class = &self.classes.declarations.definitions[id]
                     && self.classes.declarations.has_empty_slots(id)

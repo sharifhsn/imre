@@ -1571,6 +1571,7 @@ pub(super) struct Inference {
     sequence_parameters: RefCell<HashMap<(usize, usize), SequenceParameter>>,
     argument_conflicts: RefCell<HashMap<(usize, usize), (ModuleId, Failure)>>,
     field_updates: RefCell<HashMap<(usize, usize), Type>>,
+    list_slots: RefCell<std::collections::BTreeMap<(usize, String), Type>>,
     revision: Cell<usize>,
     widened: Cell<bool>,
     mapping_displays: Cell<bool>,

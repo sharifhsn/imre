@@ -88,6 +88,17 @@ pub(super) fn collect(
         {
             continue;
         }
+        let available = |name: &str| {
+            !(name.starts_with("__")
+                || class.static_bindings.contains_key(name)
+                || class.concrete_methods.contains(name)
+                || class.fields.iter().any(|field| field.name == name)
+                || class
+                    .methods
+                    .iter()
+                    .any(|method| method.name.as_str() == name))
+        };
+        let mut indexed = HashSet::new();
         let mut names = BTreeMap::new();
         let mut fresh_lists = HashSet::new();
         let mut insertions = Vec::new();
@@ -111,9 +122,15 @@ pub(super) fn collect(
                 receiver: first.parameter.name.as_str(),
                 assignments: Vec::new(),
                 appends: Vec::new(),
+                indexed: Vec::new(),
             };
             for stmt in &method.body {
                 writes.visit_stmt(stmt);
+            }
+            for name in writes.indexed {
+                if available(name) {
+                    indexed.insert(name.to_owned());
+                }
             }
             for (name, item) in writes.appends {
                 let mut same_value = None;
@@ -145,15 +162,7 @@ pub(super) fn collect(
                 insertions.push((name, hint, same_value));
             }
             for (name, value) in writes.assignments {
-                if name.starts_with("__")
-                    || class.static_bindings.contains_key(name)
-                    || class.concrete_methods.contains(name)
-                    || class.fields.iter().any(|field| field.name == name)
-                    || class
-                        .methods
-                        .iter()
-                        .any(|method| method.name.as_str() == name)
-                {
+                if !available(name) {
                     continue;
                 }
                 if value
@@ -207,6 +216,11 @@ pub(super) fn collect(
                     .or_insert(Some(ty));
             }
         }
+        // A caller can install a list returned by a different object.
+        // Indexed assignments in a method identify candidate attributes
+        // only. Reserve no storage until an actual checked store supplies
+        // a concrete list layout, which may be in a different function.
+        classes.definitions[id].pending_slots.extend(indexed);
         for (name, ty) in names {
             let Some(ty) = ty else { continue };
             let ready = fields[id].len();

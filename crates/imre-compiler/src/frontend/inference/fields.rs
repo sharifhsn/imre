@@ -169,14 +169,29 @@ impl Inference {
         graph: &SourceGraph,
     ) -> StdResult<(), Report> {
         let updates = self.field_updates.take();
+        let lists = self.list_slots.take();
         // A wider signature invalidates provisional fields along with returns.
         // For example a call supplying a None default's payload also changes
         // derived fields such as a list containing that optional value.
         let revisit = self.widened.get();
-        if updates.is_empty() && !revisit {
+        if updates.is_empty() && lists.is_empty() && !revisit {
             return Ok(());
         }
         let mut changed = false;
+        for ((id, name), ty) in lists {
+            let ready = classes.fields[id].len();
+            classes.fields[id].extend([Type::Bool, ty]);
+            classes.setup_fields[id].insert(
+                name,
+                unittest_setup::Field {
+                    ready,
+                    value: ready + 1,
+                    ty,
+                    shared: None,
+                },
+            );
+            changed = true;
+        }
         for (class, declaration) in classes.declarations.definitions.iter().enumerate() {
             for (field, source) in declaration.fields.iter().enumerate() {
                 let ty = if revisit && matches!(source.ty, FieldType::InitialStore(_)) {
@@ -333,6 +348,44 @@ fn returns_field(function: &ast::StmtFunctionDef, name: &str) -> bool {
 }
 
 impl Checker<'_> {
+    /// Private storage on a single ordinary dictionary layout. A later
+    /// round rechecks each store through the standard presence protocol.
+    /// Lists of records need an ownership proof and are excluded here.
+    pub(in crate::frontend) fn infer_indexed_attribute(
+        &self,
+        receiver: Type,
+        attribute: &ast::ExprAttribute,
+        ty: Type,
+    ) -> Result<(), String> {
+        let (Some(inference), Type::Class(id)) = (self.inference, receiver) else {
+            return Ok(());
+        };
+        let name = attribute.attr.as_str();
+        let class = &self.classes.declarations.definitions[id];
+        let Some(item @ (Type::Int | Type::Str | Type::Bool | Type::Float | Type::Bytes)) =
+            self.types.element(ty)
+        else {
+            return Ok(());
+        };
+        if class.fixed_slots
+            || !class.pending_slots.contains(name)
+            || class.fields.iter().any(|field| field.name == name)
+            || self.types.list(item) != ty
+        {
+            return Ok(());
+        }
+        inference
+            .list_slots
+            .borrow_mut()
+            .entry((id, name.to_owned()))
+            .or_insert(ty);
+        Err(Failure::Pending {
+            dependency: Dependency::Field,
+            module: self.module,
+            range: attribute.range(),
+        })
+    }
+
     pub(in crate::frontend) fn read_field_type(
         &self,
         class: usize,

@@ -23,6 +23,7 @@ struct Writes<'a> {
     receiver: &'a str,
     assignments: Vec<(&'a str, &'a ast::Expr)>,
     appends: Vec<(&'a str, &'a ast::Expr)>,
+    indexed: Vec<&'a str>,
 }
 
 impl<'a> Visitor<'a> for Writes<'a> {
@@ -32,6 +33,11 @@ impl<'a> Visitor<'a> for Writes<'a> {
         }
         if let ast::Stmt::Assign(assign) = stmt {
             for target in &assign.targets {
+                if let ast::Expr::Subscript(sub) = target
+                    && let Some(name) = crate::classes::receiver_field(&sub.value, self.receiver)
+                {
+                    self.indexed.push(name);
+                }
                 if let ast::Expr::Attribute(attr) = target
                     && attr
                         .value
@@ -234,6 +240,7 @@ pub(super) fn slots(
                 receiver: arg.parameter.name.as_str(),
                 assignments: vec![],
                 appends: Vec::new(),
+                indexed: Vec::new(),
             };
             for stmt in &setup.body {
                 writes.visit_stmt(stmt);

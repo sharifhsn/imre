@@ -38,20 +38,17 @@ impl<'a> Visitor<'a> for Yields {
                 self.unsupported |= self.protected;
                 self.visit_expr(&y.value);
             }
-            // A protected read may skip a missing item. No handler, cleanup
-            // or exception binding spans a suspension in this shape.
-            ast::Stmt::Try(block)
-                if !self.protected
-                    && !block.is_star
-                    && block.finalbody.is_empty()
-                    && block.orelse.is_empty()
-                    && matches!(block.body.as_slice(), [ast::Stmt::Expr(expr)] if expr.value.is_yield_expr())
-                    && block.handlers.iter().all(|handler| {
-                        let ast::ExceptHandler::ExceptHandler(h) = handler;
-                        h.name.is_none() && matches!(h.body.as_slice(), [ast::Stmt::Pass(_)])
-                    }) =>
-            {
-                walk_stmt(self, stmt);
+            // No handler is active in a try body or its else suite. The
+            // checker separately verifies that a close cannot be caught.
+            ast::Stmt::Try(block) if !block.is_star && block.finalbody.is_empty() => {
+                self.visit_body(&block.body);
+                self.visit_body(&block.orelse);
+                let old = self.protected;
+                self.protected = true;
+                for handler in &block.handlers {
+                    self.visit_except_handler(handler);
+                }
+                self.protected = old;
             }
             ast::Stmt::Try(_) | ast::Stmt::With(_) => {
                 // Early close is a return. No handler can inspect GeneratorExit,
@@ -71,6 +68,15 @@ impl<'a> Visitor<'a> for Yields {
             _ => walk_expr(self, expr),
         }
     }
+}
+
+pub(super) fn suspends_in(body: &[ast::Stmt]) -> bool {
+    let mut sites = Yields {
+        delegates: true,
+        ..Default::default()
+    };
+    sites.visit_body(body);
+    sites.found
 }
 
 /// Terminal yield from of an ordinary container has a separate
@@ -782,6 +788,22 @@ impl Checker<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn close_unwinds_past_only_handlers_that_cannot_match_generator_exit() {
+        for handler in [
+            "",
+            " BaseException",
+            " GeneratorExit",
+            " (ValueError, GeneratorExit)",
+        ] {
+            let source = format!(
+                "from collections.abc import Iterator\ndef rows() -> Iterator[int]:\n    try:\n        yield 1\n    except{handler}:\n        pass\nprint(list(rows()))\n"
+            );
+            let error = crate::check(&source).unwrap_err();
+            assert!(error.contains("GeneratorExit"), "{error}");
+        }
+    }
 
     #[test]
     fn fused_file_producer_needs_no_context_but_callbacks_keep_theirs() {

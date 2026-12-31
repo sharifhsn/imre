@@ -10138,6 +10138,7 @@ impl<'a> Checker<'a> {
                 handler_assigned.set_type_source(*slot, self.declared_slots.get(slot).copied());
             }
         }
+        let suspended = self.generator_item.is_some() && native_generators::suspends_in(&try_.body);
         let mut handlers = Vec::new();
         for (index, handler) in try_.handlers.iter().enumerate() {
             let ast::ExceptHandler::ExceptHandler(handler) = handler;
@@ -10193,6 +10194,25 @@ impl<'a> Checker<'a> {
                 }
                 ir::ExceptionMatcher::Any
             };
+            // Native producers implement close as an early return. Check
+            // resolved categories here, so aliases cannot hide a catch-all.
+            if suspended {
+                use imre_ast::exceptions::Kind;
+                let catches_close = match &matcher {
+                    ir::ExceptionMatcher::Any => true,
+                    ir::ExceptionMatcher::Categories(kinds) => kinds.iter().any(|&kind| {
+                        Kind::try_from_raw(kind)
+                            .is_some_and(|expected| Kind::GeneratorExit.matches(expected))
+                    }),
+                };
+                if catches_close {
+                    return Err(error(
+                        self.source,
+                        handler,
+                        "a suspended generator cannot intercept GeneratorExit",
+                    ));
+                }
+            }
             let fresh_target = !self.module_scope
                 && self.block_depth == 1
                 && handler

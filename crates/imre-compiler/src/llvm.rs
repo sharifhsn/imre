@@ -3072,6 +3072,7 @@ impl Emitter<'_, '_> {
                 .iter()
                 .any(|c| !c.traced_slots.is_empty())
                 || self.module.types.has_function_lists()
+                || self.module.types.has_recursive_lists()
             {
                 self.line("call void @imre_record_collect_cycles(i1 true)");
             }
@@ -11438,6 +11439,7 @@ impl Emitter<'_, '_> {
         let operand = if !self.loops.is_empty()
             && matches!(ty, Type::Tuple(_))
             && self.module.types.tuple_origin(ty).is_none()
+            && !self.module.types.recursive_tuple(ty)
             && self
                 .module
                 .types
@@ -11481,6 +11483,9 @@ impl Emitter<'_, '_> {
                 if self.module.types.is_plain_or_declared_tuple(ty)
                     || self.module.types.tuple_metadata(ty).is_none() =>
             {
+                if self.module.types.recursive_tuple(ty) {
+                    self.line("call void @imre_record_collect_cycles(i1 false)");
+                }
                 self.module.types.fields(ty).unwrap().len()
             }
             _ => {

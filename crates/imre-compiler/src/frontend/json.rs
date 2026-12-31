@@ -1173,6 +1173,9 @@ fn needs_document(display: &ast::Expr) -> bool {
 }
 
 fn check_standard_encoding(ty: Type, types: &Types) -> std::result::Result<(), &'static str> {
+    if types.recursive_list(ty) {
+        return Err("json.dumps needs a finite encoding schema");
+    }
     if let Some(child) = types.payload(ty).or_else(|| types.element(ty)) {
         return check_standard_encoding(child, types);
     }
@@ -1347,6 +1350,9 @@ fn check_type(
     types: &Types,
     pending: &mut Vec<usize>,
 ) -> std::result::Result<(), &'static str> {
+    if types.recursive_list(ty) {
+        return Err("JSON schemas cannot contain a recursive list alias");
+    }
     if types.is_default_sequence_dict(ty) || types.is_counter(ty) || types.is_ordered_dict(ty) {
         return Err("JSON schemas require ordinary dictionaries");
     }

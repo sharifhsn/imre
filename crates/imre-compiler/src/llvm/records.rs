@@ -211,7 +211,21 @@ pub(super) fn semantics(
                 module.types.tuple_origin(ty) == Some(crate::types::TupleOrigin::HashedRecord);
             let flags =
                 3 | (u32::from(exact) << 5) | (u32::from(leaf) << 6) | (u32::from(hashed) << 16);
-            (1, flags, "", "", "null".to_owned())
+            if let Some(edges) = module.types.recursive_slots(ty) {
+                // Trace only the tuple slots closing recursive list aliases.
+                // Indirect owners in lists, maps and union arms can keep a
+                // tuple alive independently of the graph's original root.
+                let layout = (0..fields.len()).map(|i| ("", u32::from(edges.contains(&i)) << 3));
+                (
+                    1,
+                    flags | (1 << 13) | (1 << 14),
+                    "",
+                    "",
+                    field_metadata(output, name, layout),
+                )
+            } else {
+                (1, flags, "", "", "null".to_owned())
+            }
         }
         _ => unreachable!("only public record layouts have value behavior"),
     };

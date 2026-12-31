@@ -3556,6 +3556,29 @@ fn annotation_with_aliases(
     if let Some(Binding::TypeAlias(origin, index)) = binding {
         let module = &graph.modules[origin];
         if let Some(value) = module.aliases[index].annotation_value(module) {
+            if let ast::Expr::Subscript(list) = value
+                && (matches!(&*list.value, ast::Expr::Name(name) if name.id == "list")
+                    || graph.resolve_type(origin, &list.value)
+                        == Some(Binding::Intrinsic(Intrinsic::Named("typing.List"))))
+                && graph.resolve_type(origin, &list.slice)
+                    != Some(Binding::Intrinsic(Intrinsic::Any))
+            {
+                return types
+                    .list_alias((origin, index), || {
+                        annotation_with_aliases(
+                            &list.slice,
+                            graph,
+                            (origin, &module.source),
+                            classes,
+                            types,
+                            owner,
+                            alias_depth + 1,
+                        )
+                    })?
+                    .ok_or_else(|| {
+                        invalid("recursive list aliases require fixed tuple back references")
+                    });
+            }
             return annotation_with_aliases(
                 value,
                 graph,

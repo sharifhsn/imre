@@ -1,4 +1,4 @@
-//! Trial deletion for slotted classes, method captures and function attributes.
+//! Trial deletion for slotted classes, traced tuples, captures and function attributes.
 //!
 //! The compiler marks only fields that belong to a strongly connected
 //! component. A registry borrows live record addresses without retaining
@@ -33,7 +33,7 @@ thread_local! {
 pub(super) fn tracked(layout: &RecordDescriptor) -> bool {
     typing::owned_list_slot(layout).is_some()
         || layout
-            .class_semantics()
+            .display_semantics()
             .is_some_and(|s| s.flags & TRACED_CLASS != 0)
 }
 
@@ -183,7 +183,7 @@ impl Graph {
                 let layout = unsafe { descriptor(record) };
                 let lists = typing::owned_list_slot(layout);
                 let traced = layout
-                    .class_semantics()
+                    .display_semantics()
                     .filter(|meta| meta.flags & TRACED_CLASS != 0);
                 for index in 0..layout.length {
                     // SAFETY: marked classes have metadata at every physical
@@ -257,7 +257,7 @@ impl Graph {
             // direct back edge from the class to itself.
             self.follow_owners |= typing::owned_list_slot(layout).is_some()
                 || layout
-                    .class_semantics()
+                    .display_semantics()
                     .is_some_and(|s| s.flags & TRACED_CAPTURES != 0);
             self.insert(record as usize, Target::Record(record), count)?;
         }

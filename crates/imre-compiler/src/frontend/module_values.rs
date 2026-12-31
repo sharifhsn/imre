@@ -1289,6 +1289,9 @@ impl Checker<'_> {
 }
 
 fn class_data_type(ty: Type, types: &Types, classes: &ClassInfo<'_>) -> bool {
+    if types.recursive_list(ty) {
+        return false;
+    }
     match ty {
         Type::None
         | Type::Bool

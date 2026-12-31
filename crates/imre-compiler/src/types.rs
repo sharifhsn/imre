@@ -4,6 +4,8 @@ use std::cell::{Ref, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::{self, Write};
 
+mod recursive;
+
 use crate::ir::{CalendarType, Type};
 use crate::modules::DefinitionId;
 use imre_ast::python_ast::AstType;
@@ -46,6 +48,7 @@ enum Shape {
     IntegerLiterals(Vec<String>),
     Cursor(Type),
     List(Type),
+    RecursiveList((usize, usize)),
     /// A module's single read-only list. Aliases retain its identity, copies do not.
     StaticStrings(&'static str),
     Dict(Type, Type),
@@ -179,6 +182,7 @@ pub(crate) enum CoroutineTarget {
 }
 #[derive(Default)]
 struct Storage {
+    recursive: recursive::Lists,
     // One homogeneous table layout per source allocation, shared by aliases.
     weak_sites: HashMap<(usize, u32), usize>,
     weak_keys: HashMap<usize, Type>,
@@ -414,7 +418,7 @@ impl Types {
             Type::Cursor(id) => matches!(storage.shapes.get(id), Some(Shape::Cursor(_))),
             Type::List(id) => matches!(
                 storage.shapes.get(id),
-                Some(Shape::List(_) | Shape::StaticStrings(_))
+                Some(Shape::List(_) | Shape::RecursiveList(_) | Shape::StaticStrings(_))
             ),
             Type::ReadOnlyMapping(id) => matches!(storage.shapes.get(id), Some(Shape::Dict(..))),
             Type::CacheState(id) => matches!(storage.shapes.get(id), Some(Shape::Dict(..))),
@@ -607,6 +611,13 @@ impl Types {
         for (id, shape) in storage.shapes.iter().enumerate() {
             let children: Vec<Type> = match shape {
                 Shape::StringLiterals(_) | Shape::IntegerLiterals(_) | Shape::StaticStrings(_) => {
+                    Vec::new()
+                }
+                Shape::RecursiveList(_) => {
+                    let item = self
+                        .recursive_element(id)
+                        .ok_or_else(|| format!("unbound recursive list #{id}"))?;
+                    self.verify_type(item, classes)?;
                     Vec::new()
                 }
                 Shape::LenFrame(prefix) => prefix.clone(),
@@ -1368,6 +1379,9 @@ impl Types {
                 self.int_or_float()
             }
             [Type::Str, Type::Int] | [Type::Int, Type::Str] if declared => self.string_or_int(),
+            [Type::Int, tuple] | [tuple, Type::Int] if declared && self.is_plain_tuple(*tuple) => {
+                Type::Union(self.intern(Shape::Union(vec![Type::Int, *tuple])))
+            }
             choices @ [_, _, ..]
                 if declared
                     && choices
@@ -3241,6 +3255,7 @@ impl Types {
             Type::ListInt => Some(Type::Int),
             Type::List(id) => match self.0.borrow().shapes[id] {
                 Shape::List(element) => Some(element),
+                Shape::RecursiveList(_) => self.recursive_element(id),
                 Shape::StaticStrings(_) => Some(Type::Str),
                 _ => unreachable!("list type identity has a list shape"),
             },
@@ -3433,6 +3448,10 @@ impl Types {
 
     /// Enumerates stored types for the class-field acyclicity check.
     pub(crate) fn children(&self, ty: Type) -> Vec<Type> {
+        // Like a class, a nominal list is a leaf of the structural DAG.
+        if self.recursive_list(ty) {
+            return vec![];
+        }
         if let Type::ForwardRef(id)
         | Type::AnnotationValue(id)
         | Type::CmpKey(id, _)
@@ -3628,6 +3647,7 @@ impl TypeDescription<'_> {
                 self.write_str("Iterator[")?;
                 self.write_type(*element)?;
             }
+            Shape::RecursiveList(_) => return self.write_str("list[...]"),
             Shape::StaticStrings(name) => return write!(self, "read-only {name}"),
             Shape::List(element) | Shape::Set(element) => {
                 self.write_str(if matches!(shape, Shape::List(_)) {

@@ -2098,6 +2098,32 @@ fn lower_graph(
         },
         owners,
     );
+    // Acyclic siblings of a recursive call tree never share its stack.
+    // The ordinary default-limit proof still applies to those functions.
+    // Preserve the full stack for observers, a changed limit, generators
+    // or any callback that can reenter outside the direct call graph.
+    if !graph.plain_native
+        && !names
+        && !count
+        && generator_sites == 0
+        && source_functions <= 1000
+        && !lowered.0.recursive_functions.is_empty()
+        && callable_targets.constructed.is_empty()
+        && graph.modules.iter().all(|m| m.archive.is_none())
+        && lowered
+            .0
+            .class_metadata
+            .iter()
+            .all(|m| m.repr_method.is_none())
+    {
+        let required = recursive_stack_members(&call_graph, &lowered.0.recursive_functions);
+        // The module entry, after the last source function, remains counted.
+        for (frame, keep) in lowered.0.source_frames.iter_mut().zip(required) {
+            if !keep {
+                *frame = None;
+            }
+        }
+    }
     complex::finish(&mut lowered.0)?;
     Ok(Some(crate::FixedProgram {
         ir: lowered,
@@ -3015,6 +3041,35 @@ annotation_in_class(value, graph,module,classes,types,owner)
         returns: returns.unwrap_or(Type::None),
         method,
     })
+}
+
+/// Any stack that can repeat a function contains a back-edge target.
+/// A live frame on such a stack is a caller of one of those targets or
+/// reachable from one. Keep the two traversals independent so a sibling
+/// reached from a common ancestor does not inherit an unrelated cycle.
+fn recursive_stack_members(graph: &[HashSet<usize>], entries: &HashSet<usize>) -> Vec<bool> {
+    let mut callers = vec![Vec::new(); graph.len()];
+    for (caller, callees) in graph.iter().enumerate() {
+        for &callee in callees {
+            callers[callee].push(caller);
+        }
+    }
+    let mut required = vec![false; graph.len()];
+    let mut pending: Vec<_> = entries.iter().copied().collect();
+    while let Some(id) = pending.pop() {
+        if !std::mem::replace(&mut required[id], true) {
+            pending.extend(&graph[id]);
+        }
+    }
+    let mut seen = vec![false; graph.len()];
+    pending.extend(entries);
+    while let Some(id) = pending.pop() {
+        if !std::mem::replace(&mut seen[id], true) {
+            required[id] = true;
+            pending.extend(&callers[id]);
+        }
+    }
+    required
 }
 
 fn recursive_call_entries(graph: &[HashSet<usize>]) -> HashSet<usize> {
@@ -19163,6 +19218,14 @@ impl<'a> Checker<'a> {
                     Type::Int,
                 )
             }
+            "int" | "float"
+                if args.len() == 1
+                    && matches!(args[0].ty, Type::Union(_))
+                    && args[0].ty == self.types.int_or_float() =>
+            {
+                let target = if name == "int" { Type::Int } else { Type::Float };
+                return Ok(self.convert_number(args.into_iter().next().unwrap(), target, call));
+            }
             "int"
                 if args.len() == 1
                     && matches!(args[0].ty, Type::Union(_))
@@ -19808,6 +19871,26 @@ print(choose("x"))
             error.contains("expected bytes, got str")
                 && error.contains("separate variable for the new value of `prefix`"),
             "{error}"
+        );
+    }
+
+    #[test]
+    fn recursive_depth_counts_ancestors_and_descendants_but_not_siblings() {
+        use std::collections::HashSet;
+        // 0 -> 1 <-> 2 -> 3, plus 0 -> 4 -> 5 and 6 -> 3.
+        let graph = [
+            HashSet::from([1, 4]),
+            HashSet::from([2]),
+            HashSet::from([1, 3]),
+            HashSet::new(),
+            HashSet::from([5]),
+            HashSet::new(),
+            HashSet::from([3]),
+        ];
+        let entries = super::recursive_call_entries(&graph);
+        assert_eq!(
+            super::recursive_stack_members(&graph, &entries),
+            [true, true, true, true, false, false, false],
         );
     }
 

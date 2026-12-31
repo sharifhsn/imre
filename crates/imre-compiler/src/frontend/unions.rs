@@ -311,6 +311,40 @@ impl Checker<'_> {
         })
     }
 
+    /// Evaluate the union once and convert only the arm with a different
+    /// representation. The integer arm may not be representable as a double.
+    pub(super) fn convert_number(
+        &mut self,
+        value: Expr,
+        target: Type,
+        call: &ast::ExprCall,
+    ) -> Expr {
+        let mut scope = calls::ArgumentScope::default();
+        let number = scope.hold(self, value);
+        let (test, integer, real) = self.protocol_members(&number, Type::Int, Type::Float);
+        let mut convert = |arm: Expr| {
+            let args = vec![arm];
+            let op = if target == Type::Int {
+                self.checked_builtin_call(Builtin::Int, call, &args)
+            } else {
+                self.checked_builtin_call(Builtin::Float, call, &args)
+            };
+            Expr {
+                ty: target,
+                kind: ExprKind::Builtin(op, args),
+            }
+        };
+        let (yes, no) = if target == Type::Int {
+            (integer, convert(real))
+        } else {
+            (convert(integer), real)
+        };
+        scope.finish(Expr {
+            ty: target,
+            kind: ExprKind::Conditional(Box::new(test), Box::new(yes), Box::new(no)),
+        })
+    }
+
     /// int() on a closed string/integer value preserves the integer or parses the
     /// string. Keep the original value alive and evaluate it only once.
     pub(super) fn integer_from_text_or_int(&mut self, value: Expr, call: &ast::ExprCall) -> Expr {

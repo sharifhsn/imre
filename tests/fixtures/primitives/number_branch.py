@@ -33,3 +33,28 @@ run(3, -0.5)
 run(-0.5, 3)
 run(-0.5, -0.5)
 run(9007199254740993, 2)
+
+
+
+def convert(value: int | float) -> None:
+    print(int(mark("integer", value)), float(mark("real", value)))
+    print(int(value * 2))
+
+
+convert(-3.75)
+convert(9007199254740993)
+convert(1 << 90)
+convert(-0.0)
+
+
+def invalid(value: int | float) -> None:
+    try:
+        print(int(value))
+    except ValueError:
+        print("not a number")
+    except OverflowError:
+        print("infinite")
+
+
+invalid(float("nan"))
+invalid(float("inf"))

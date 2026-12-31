@@ -14183,6 +14183,34 @@ mod tests {
     }
 
     #[test]
+    fn recursion_on_a_separate_path_does_not_count_bounded_leaf_frames() {
+        let program = "def sibling(x: int) -> int:\n    return x + 7\ndef end(x: int) -> int:\n    return x + 3\ndef visit(n: int) -> int:\n    if n:\n        return visit(n - 1)\n    return end(n)\nprint(sibling(visit(5)))\n";
+        let options = CompileOptions::default();
+        let depth = |llvm: &str, id: usize| {
+            let marker = format!("define internal i64 @fn_{id}(");
+            let body = llvm
+                .split_once(&marker)
+                .unwrap()
+                .1
+                .split_once("\n}")
+                .unwrap()
+                .0;
+            assert_eq!(
+                body.contains("@imre_recursion_enter("),
+                body.contains("@imre_recursion_leave(")
+            );
+            body.contains("@imre_recursion_enter(")
+        };
+        let llvm = compile(program, &options).unwrap();
+        assert!(!depth(&llvm, 0));
+        assert!(depth(&llvm, 1));
+        let changed = format!("import sys\nsys.setrecursionlimit(50)\n{program}");
+        let llvm = compile(&changed, &options).unwrap();
+        assert!(depth(&llvm, 0));
+        assert!(depth(&llvm, 1));
+    }
+
+    #[test]
     fn recursive_entry_passes_the_checked_signature_to_one_python_frame() {
         let llvm = compile(
             "def copy(text: str) -> str:\n    return text\ndef choose(n: int, x: float, b: bool, text: str) -> str:\n    if n:\n        return choose(n - 1, x, b, text)\n    return copy(text)\nprint(choose(2, 1.0, True, 'ok'))\n",

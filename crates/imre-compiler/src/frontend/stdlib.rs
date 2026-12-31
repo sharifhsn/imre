@@ -1275,7 +1275,17 @@ impl Checker<'_> {
         if let Some(text) = self.patch_builtin("str", &value) {
             return Ok(text);
         }
-        if matches!(self.types.payload(ty), Some(Type::Str | Type::Class(_))) {
+        if matches!(
+            self.types.payload(ty),
+            Some(
+                Type::Str
+                    | Type::Class(_)
+                    | Type::Exception
+                    | Type::NamedException(_)
+                    | Type::ImportException
+                    | Type::TimeoutExpired
+            )
+        ) {
             return self.optional_text(value, at);
         }
         if self.builtin_path_display(ty) {

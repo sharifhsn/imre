@@ -87,6 +87,28 @@ def build_before_import(arguments: str) -> dict[str, str]:
 
 
 REJECTED = {
+    "generic_none_union": ({
+        "main.py": "from api import Marker\nfrom entries import Entry\n\n\nclass Tagged(Marker[Entry]):\n    pass\n\n\nclass Empty(Marker[None | None]):\n    pass\n\n\nprint(Tagged().code(), Empty().code(), Entry(7).value)\n",
+        "api.py": "from typing import Generic, TypeVar\n\n\nT = TypeVar(\"T\")\n\n\nclass Marker(Generic[T]):\n    def code(self) -> int:\n        return 40\n",
+        "entries.py": "from dataclasses import dataclass\n\n\n@dataclass\nclass Entry:\n    value: int\n",
+    }, "the base must be a known fixed-layout class"),
+    "generic_replacement_class": ({
+        "main.py": "from api import Marker\nfrom entries import Entry\n\n\nclass Tagged(Marker[Entry]):\n    pass\n\n\nclass Empty(Marker[None]):\n    pass\n\n\nprint(Tagged().code(), Empty().code(), Entry(7).value)\n",
+        "api.py": "from typing import Generic, TypeVar\n\n\nT = TypeVar(\"T\")\n\n\nclass Marker(Generic[T]):\n    def code(self) -> int:\n        return 40\n",
+        "entries.py": "from dataclasses import dataclass\n\n\n@dataclass(slots=True)\nclass Entry:\n    value: int\n",
+    }, "the base must be a known fixed-layout class"),
+    "exception_import_outside_handler": ({
+        "main.py": "from parcel.faults import Missing\nfrom parcel.loader import load\n\nprint(load(False))\ntry:\n    print(load(True))\nexcept Missing as error:\n    print(str(error), str(error.__cause__))\n",
+        "parcel/__init__.py": "",
+        "parcel/faults.py": "print(\"loading exceptions\")\n\n\nclass Missing(ValueError):\n    pass\n",
+        "parcel/loader.py": "def load(fail: bool) -> int:\n    try:\n        if fail:\n            raise OSError(\"cause\")\n    except OSError as exc:\n        from .faults import Missing as Problem\n        raise Problem(\"missing\") from exc\n    raise Problem(\"outside\")\n",
+    }, "Problem has no fixed native implementation"),
+    "exception_import_in_protected": ({
+        "main.py": "from parcel.faults import Missing\nfrom parcel.loader import load\n\nprint(load(False))\ntry:\n    print(load(True))\nexcept Missing as error:\n    print(str(error), str(error.__cause__))\n",
+        "parcel/__init__.py": "",
+        "parcel/faults.py": "print(\"loading exceptions\")\n\n\nclass Missing(ValueError):\n    pass\n",
+        "parcel/loader.py": "def load(fail: bool) -> int:\n    try:\n        from .faults import Missing as Problem\n        if fail:\n            raise Problem(\"missing\")\n    except ImportError:\n        return 0\n    return 19\n",
+    }, "unsupported statement"),
     "listdir_fd": ({
         "main.py": "import os as fs\nfs.listdir(3)\n",
     }, "File descriptors are unsupported"),

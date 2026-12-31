@@ -221,7 +221,8 @@ impl Checker<'_> {
         }))
     }
 
-    /// Evaluate a nullable text operand once and use the present class's normal str method.
+    /// Keep the optional value rooted through the selected conversion. A cause
+    /// lookup, for example, must run exactly once even when it returns None.
     pub(super) fn optional_text(
         &mut self,
         value: Expr,
@@ -238,10 +239,10 @@ impl Checker<'_> {
             ty: payload,
             kind: ExprKind::Unwrap(Box::new(local)),
         };
-        let present = if matches!(payload, Type::Class(_)) {
-            self.record_text(present, at)?
-        } else {
-            present
+        let present = match payload {
+            Type::Str => present,
+            Type::Class(_) => self.record_text(present, at)?,
+            _ => self.checked_string(present, at)?,
         };
         Ok(scope.finish(Expr {
             ty: Type::Str,

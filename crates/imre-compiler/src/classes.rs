@@ -2096,7 +2096,9 @@ fn collect_class<'syntax>(
                     && !unary_protocol
                     && !context_method(name)
                     && name != "__contains__"
-                    && !(name == "__post_init__" && dataclass.is_some())
+                    // Only a generated dataclass initializer calls this
+                    // hook implicitly. An ordinary class may call it itself.
+                    && !(name == "__post_init__" && (dataclass.is_some() || (!is_enum && !exception_layout)))
                 {
                     return Err(module.diagnostic(
                         method,
@@ -2565,6 +2567,9 @@ fn collect_class<'syntax>(
     if constructor_fields && let Some(init) = initializer {
         let infer = fields.len() == inherited_fields.len();
         inheritance::annotated_fields(graph, definition.module, &methods[init], &mut fields);
+        if !exception_layout {
+            inheritance::hook_annotations(definition.module, &methods[init], &methods, &mut fields);
+        }
         if infer {
             init_mappings::infer(graph, definition.module, init, &mut methods, &mut fields);
             inheritance::reserve_fields(definition.module, &methods[init], &mut fields);
@@ -3673,6 +3678,16 @@ fn check_initializer(
             continue;
         }
         let (written_targets, value) = match statement {
+            // With a plain receiver, a bare attribute annotation evaluates
+            // only the receiver. It neither reads nor initializes the field.
+            ast::Stmt::AnnAssign(a)
+                if constructor_fields
+                    && !exception_layout
+                    && a.value.is_none()
+                    && receiver_field(&a.target, receiver).is_some() =>
+            {
+                continue;
+            }
             ast::Stmt::If(branch) if !exception_layout => {
                 if called_super && initialized_base_update(branch, receiver, inherited) {
                     let mut use_self = SelfUse(receiver, None, &initialized);

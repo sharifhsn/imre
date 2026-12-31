@@ -9,6 +9,7 @@ mod iteration;
 mod join;
 mod list_parts;
 mod modular;
+mod nested_walk;
 mod sequences;
 mod sift;
 
@@ -525,8 +526,11 @@ impl Emitter<'_, '_> {
         self.private_float_records(function);
         self.float_row_sweeps(function);
         self.enter_integer_fields(function);
+        if self.nested_integer_walk(function) {
+            return;
+        }
         let mut statements = function.body.as_slice();
-        let list_views = self.int_buffer_region(function);
+        let list_views = self.int_buffer_region(function, statements);
         if let Some((start, slots)) = list_views {
             self.emit_block(&statements[..start]);
             if self.body.terminated {

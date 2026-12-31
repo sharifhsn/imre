@@ -951,6 +951,58 @@ pub(super) fn annotated_fields(
     }
 }
 
+/// Reserve explicitly annotated slots that are written by a later hook.
+/// This supplies a layout only. The initializer checker still has to prove
+/// that the hook initializes the slot exactly once, including in overrides.
+pub(super) fn hook_annotations(
+    module: usize,
+    init: &ast::StmtFunctionDef,
+    methods: &[ClassMethod],
+    fields: &mut Vec<Field>,
+) {
+    let Some(receiver) = init.parameters.iter_non_variadic_params().next() else {
+        return;
+    };
+    let receiver = receiver.name().as_str();
+    for (index, stmt) in init.body.iter().enumerate() {
+        let ast::Stmt::AnnAssign(field) = stmt else {
+            continue;
+        };
+        let Some(name) = receiver_field(&field.target, receiver) else {
+            continue;
+        };
+        if field.value.is_some() || fields.iter().any(|f| f.name == name) {
+            continue;
+        }
+        let assigned = init.body[index + 1..]
+            .iter()
+            .filter_map(|s| init_hooks::called_method(s, receiver))
+            .filter(|&method| method != "__init__")
+            .filter_map(|method| methods.iter().find(|m| m.name.as_str() == method))
+            .any(|method| {
+                let Some(this) = method.parameters.iter_non_variadic_params().next() else {
+                    return false;
+                };
+                method.body.iter().any(|s| {
+                    matches!(imre_ast::assignment_parts(s), Some(([target], _))
+                        if receiver_field(target, this.name().as_str()) == Some(name))
+                })
+            });
+        if assigned {
+            fields.push(Field {
+                module,
+                name: name.to_owned(),
+                ty: field.annotation.as_ref().clone().into(),
+                weak_proxy: false,
+                default: None,
+                kw_only: false,
+                repr: true,
+                compare: true,
+            });
+        }
+    }
+}
+
 /// A deferred annotation is not a store. Track only plain class-scope
 /// declarations without a default or any matching attribute target.
 /// Match conservatively by attribute name so a receiver alias or an

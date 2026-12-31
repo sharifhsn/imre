@@ -858,6 +858,38 @@ pub unsafe extern "C" fn imre_path_is_absolute(path: *const Object) -> u32 {
     }
 }
 
+/// # Safety
+/// The caller holds a concrete path. A successful result owns one reference,
+/// including when pathlib returns the original object.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_path_expanduser(path: *const Object) -> *const Object {
+    // SAFETY: keep the caller's path live while reading its immutable components.
+    let result = unsafe {
+        object(path).0.with(|storage| {
+            let parts = storage.path_value().components();
+            if !parts.starts_with('~') {
+                crate::ObjectOwner::increment_strong_count(path);
+                return Ok(path);
+            }
+            let (user, tail) = parts.split_once('/').unwrap_or((parts, ""));
+            let directory = super::posixpath::home_text(user)?
+                .filter(|dir| !dir.starts_with('~'))
+                .ok_or_else(|| {
+                    Error::new(Kind::RuntimeError, "Could not determine home directory.")
+                })?;
+            let mut result = normalize(&directory);
+            if !tail.is_empty() {
+                if result == "." {
+                    result.clear();
+                }
+                append_components(&mut result, tail);
+            }
+            Ok(new_path(result))
+        })
+    };
+    finish(result, std::ptr::null())
+}
+
 /// Anchors a relative path to the working directory, preserving symlinks and `..`.
 ///
 /// # Safety

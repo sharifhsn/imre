@@ -293,6 +293,7 @@ impl Builtin {
                     | PathOperation::Readlink
                     | PathOperation::Link(_)
                     | PathOperation::Absolute
+                    | PathOperation::ExpandUser
                     | PathOperation::Drive
                     | PathOperation::Root
                     | PathOperation::Anchor
@@ -2150,6 +2151,7 @@ pub(crate) fn runtime_call_may_raise(name: &str) -> bool {
                 | "imre_path_link"
                 | "imre_path_replace"
                 | "imre_path_absolute"
+                | "imre_path_expanduser"
                 | "imre_path_with_name"
                 | "imre_path_change_extension"
                 | "imre_path_relative_to"

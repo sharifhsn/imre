@@ -132,6 +132,13 @@ fn account_home(name: Option<&[u8]>) -> Result<Option<Vec<u8>>> {
     }
 }
 
+/// Pathlib expands only the first component. Lookup and filesystem decoding
+/// must agree with os.path.expanduser, including changes to HOME.
+pub(in crate::objects) fn home_text(component: &str) -> Result<Option<String>> {
+    Ok(home(component.as_bytes(), false)?
+        .map(|text| String::from_utf8(text).expect("decoded text home is UTF-8")))
+}
+
 fn home(path: &[u8], bytes: bool) -> Result<Option<Vec<u8>>> {
     if !path.starts_with(b"~") {
         return Ok(None);

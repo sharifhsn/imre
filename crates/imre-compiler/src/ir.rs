@@ -3167,6 +3167,7 @@ pub(crate) enum PathOperation {
     Parent,
     IsAbsolute,
     Absolute,
+    ExpandUser,
     Resolve,
     Info,
     InfoRepr,

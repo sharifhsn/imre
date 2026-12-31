@@ -668,6 +668,7 @@ impl Checker<'_> {
         }
         let (kind, ty, arity) = match name {
             "absolute" => (PathOperation::Absolute, Type::Path, 0),
+            "expanduser" => (PathOperation::ExpandUser, Type::Path, 0),
             "as_posix" => (PathOperation::AsPosix, Type::Str, 0),
             "is_absolute" => (PathOperation::IsAbsolute, Type::Bool, 0),
             "read_bytes" => (PathOperation::ReadBytes, Type::Bytes, 0),

@@ -1247,9 +1247,14 @@ impl Checker<'_> {
     ) -> Result<Expr, String> {
         let mut scope = calls::ArgumentScope::default();
         let a = scope.hold(self, left);
-        let b = scope.hold(self, right);
+        // Preserve a known exponent's sign for integer power selection.
+        let b = if op == ast::Operator::Pow && right.tagged_integer_literal().is_some() {
+            right
+        } else {
+            scope.hold(self, right)
+        };
         let number = self.types.int_or_float();
-        let ty = if a.ty == Type::Float || b.ty == Type::Float {
+        let ty = if a.ty == Type::Float || b.ty == Type::Float || op == ast::Operator::Div {
             Type::Float
         } else {
             number

@@ -2004,6 +2004,18 @@ impl Inference {
                         default.ty = *ty;
                     }
                 }
+                // A scalar default is an actual argument on omission, not
+                // a constraint that silently converts every supplied value.
+                if matches!(ty, Type::Union(_))
+                    && let Some(default) = &mut parameter.default
+                    && matches!(default.ty, Type::Int | Type::Float)
+                {
+                    signature.plain_source_signature = false;
+                    *default = Expr {
+                        ty: *ty,
+                        kind: ExprKind::Builtin(Builtin::UnionInject, vec![default.clone()]),
+                    };
+                }
                 parameter.ty = *ty;
                 if *ty == documents::ANY
                     && let Some(default) = &mut parameter.default
@@ -3775,6 +3787,20 @@ impl Checker<'_> {
                                     return Err(checker.classified_error(
                                         Kind::UnsupportedRepresentation, site, "the inferred list return requires distinct consumer storage",
                                     ));
+                                }
+                                // This is an unannotated parameter with a scalar
+                                // default. Widen only after observing a second
+                                // numeric type. A single-type function keeps its ABI.
+                                if matches!(expected, Type::Int | Type::Float)
+                                    && expected != value.ty
+                                    && (matches!(value.ty, Type::Int | Type::Float)
+                                        || value.ty == checker.types.int_or_float())
+                                    && parameter.default.as_ref().is_some_and(|d| d.ty == expected)
+                                    && matches!(signature.parameter_declarations.get(index), Some(ParameterOrigin::Inferred))
+                                {
+                                    let layout = checker.types.int_or_float();
+                                    inference.widen_parameter(signature.id, index, layout);
+                                    return direct_value(checker, value, layout, site);
                                 }
                                 if let Some(layout) = nullable(expected, value.ty) {
                                     inference.widen_parameter(signature.id, index, layout);

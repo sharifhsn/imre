@@ -646,6 +646,7 @@ fn native_field(types: &Types, root: Type) -> bool {
             | Type::IntEnum(_)
             | Type::StrEnum(_)
             | Type::ListInt => {}
+            Type::Union(_) if ty == types.int_or_float() => {}
             Type::List(_) | Type::Tuple(_) | Type::Dict(_) | Type::Set(_) | Type::Optional(_) => {
                 if seen.insert(ty) {
                     todo.extend(types.children(ty));

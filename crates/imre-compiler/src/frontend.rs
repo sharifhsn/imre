@@ -11085,6 +11085,12 @@ impl<'a> Checker<'a> {
             });
         }
         if op == ast::Operator::Pow {
+            if matches!(left.ty, Type::Union(_))
+                && left.ty == self.types.int_or_float()
+                && right.tagged_integer_literal().is_some_and(|n| n >= 0)
+            {
+                return self.number_arithmetic(op, left, right, node);
+            }
             let (operation, ty) = self.power_operation(&left, &right, false, &node)?;
             if let Some(literal) = powers::constant_integer_power(&left, &right) {
                 return Ok(literal);
@@ -11108,7 +11114,7 @@ impl<'a> Checker<'a> {
         let right = self.integer_operand(op, right, left.ty);
         if matches!(
             op,
-            ast::Operator::Add | ast::Operator::Sub | ast::Operator::Mult
+            ast::Operator::Add | ast::Operator::Sub | ast::Operator::Mult | ast::Operator::Div
         ) && (matches!(left.ty, Type::Union(_)) || matches!(right.ty, Type::Union(_)))
             && [left.ty, right.ty]
                 .into_iter()

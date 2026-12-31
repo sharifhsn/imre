@@ -9159,6 +9159,10 @@ impl<'a> Checker<'a> {
                     }
                     if let ast::Expr::Attribute(attr) = target {
                         let receiver = self.expr(&attr.value)?;
+                        if matches!(receiver.ty, Type::PythonAst(_)) {
+                            statements.push(python_ast::delete(receiver, attr.attr.as_str()));
+                            continue;
+                        }
                         if let Some(delete) =
                             self.delete_late_attribute(&receiver, attr.attr.as_str())
                         {
@@ -19478,16 +19482,8 @@ impl<'a> Checker<'a> {
         {
             return Ok(value);
         }
-        if matches!(name, "getattr" | "hasattr")
-            && args.len() == 2
-            && matches!(args[0].ty, Type::PythonAst(_))
-            && args[1].ty == Type::Str
-        {
-            let (op, ty) = if name == "getattr" {
-                (imre_ast::python_ast::AstOp::Get, python_ast::FIELD)
-            } else {
-                (imre_ast::python_ast::AstOp::Has, Type::Bool)
-            };
+        if let Some((op, ty)) = python_ast::reflection(name, &args) {
+            self.reject_builtin_keywords(call)?;
             return Ok(python_ast::operation(op, ty, args));
         }
         if name == "repr" && args.len() == 1 && matches!(args[0].ty, Type::PythonAst(_)) {

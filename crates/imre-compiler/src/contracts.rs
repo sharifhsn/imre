@@ -1129,7 +1129,16 @@ impl Builtin {
                     }
                     Op::Get => receiver(&[Type::Str]) && result == field,
                     Op::Has => receiver(&[Type::Str]) && result == Type::Bool,
-                    Op::ClearText => receiver(&[Type::Str]) && result == Type::None,
+                    Op::Delete => receiver(&[Type::Str]) && result == Type::None,
+                    Op::GetDefaultNone => receiver(&[Type::Str, Type::None]) && result == field,
+                    Op::GetDefaultText => receiver(&[Type::Str, Type::Str]) && result == field,
+                    Op::GetDefaultInt => receiver(&[Type::Str, Type::Int]) && result == field,
+                    Op::SetNone => receiver(&[Type::Str, Type::None]) && result == Type::None,
+                    Op::SetText => receiver(&[Type::Str, Type::Str]) && result == Type::None,
+                    Op::SetInt => receiver(&[Type::Str, Type::Int]) && result == Type::None,
+                    Op::ReadOptionalInt | Op::OptionalPosition => {
+                        receiver(&[Type::Int]) && types.payload(result) == Some(Type::Int)
+                    }
                     Op::ReadInt | Op::Position => receiver(&[Type::Int]) && result == Type::Int,
                     Op::ReadNode => {
                         receiver(&[Type::Int]) && node(types.payload(result).unwrap_or(result))

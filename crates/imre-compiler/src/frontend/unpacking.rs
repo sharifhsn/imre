@@ -1424,12 +1424,16 @@ impl Checker<'_> {
                 {
                     break 'place self.set_module_spec_location(attribute, receiver, value)?;
                 }
-                if matches!(receiver.ty, Type::PythonAst(_)) && matches!(value.kind, ExprKind::None)
+                if matches!(receiver.ty, Type::PythonAst(_))
+                    && let Some(op) = super::python_ast::assignment(value.ty)
                 {
-                    break 'place Statement::Expr(super::python_ast::clear(
-                        receiver,
-                        attribute.attr.as_str(),
-                    ));
+                    let mut scope = super::calls::ArgumentScope::default();
+                    let rhs = scope.hold(self, value);
+                    break 'place Statement::Expr(scope.finish(super::python_ast::operation(
+                        op,
+                        Type::None,
+                        vec![receiver, string(attribute.attr.as_str()), rhs],
+                    )));
                 }
                 if receiver.ty == Type::LogRecord {
                     let value = self.check_record_value(value, target)?;

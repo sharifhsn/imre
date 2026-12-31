@@ -5,7 +5,9 @@ use ruff_text_size::TextRange;
 use std::num::NonZeroU32;
 
 mod attributes;
+mod edits;
 pub use attributes::{Attribute, Metadata, location_index};
+pub use edits::{Edit, EditError};
 mod lower;
 mod operations;
 pub use lower::{Mode, Options, ParseError, parse};
@@ -135,6 +137,7 @@ pub struct Arena {
     ends: Vec<u32>,
     literals: Vec<Literal>,
     lines: Vec<u32>,
+    changes: Option<Box<edits::Changes>>,
 }
 
 #[derive(Clone, Copy)]
@@ -184,6 +187,7 @@ impl Arena {
             ends: vec![0],
             literals: Vec::new(),
             lines,
+            changes: None,
         }
     }
 
@@ -238,27 +242,6 @@ impl Arena {
             self.extra[row.words[0] as usize + index]
         }
     }
-
-    /// Clear an optional text field in place. Sibling handles share the
-    /// mutation. An absent string and an empty string have distinct IDs.
-    pub fn clear_text(&mut self, id: NodeId, name: &str) -> bool {
-        let Some(row) = self.rows.get_mut(id.index()) else {
-            return false;
-        };
-        let Some(Attribute::Field(index)) = row.kind.attribute(name) else {
-            return false;
-        };
-        let fields = row.kind.schema().fields;
-        if !fields[index].optional || fields[index].layout != Layout::Text {
-            return false;
-        }
-        if fields.len() <= row.words.len() {
-            row.words[index] = 0;
-        } else {
-            self.extra[row.words[0] as usize + index] = 0;
-        }
-        true
-    }
 }
 
 impl<'a> Node<'a> {
@@ -285,6 +268,12 @@ impl<'a> Node<'a> {
         self.at(self.kind().field_index(name)?)
     }
     pub fn at(self, index: usize) -> Option<Value<'a>> {
+        self.select(Attribute::Field(index))
+    }
+
+    /// Access the parsed payload of a previously captured constant or list.
+    /// Normal attribute reads, including iteration, use the current value.
+    pub fn parsed_at(self, index: usize) -> Option<Value<'a>> {
         let row = &self.arena.rows[self.id.index()];
         let layout = row.kind.schema().fields.get(index)?.layout;
         let word = self.arena.word(row, index);
@@ -299,13 +288,13 @@ impl<'a> Node<'a> {
             Layout::Text => Value::Text(self.arena.string(word)),
         })
     }
-    pub fn fields(self) -> impl ExactSizeIterator<Item = (&'static str, Value<'a>)> {
+    pub fn fields(self) -> impl Iterator<Item = (&'static str, Value<'a>)> {
         self.kind()
             .schema()
             .fields
             .iter()
             .enumerate()
-            .map(move |(i, f)| (f.name, self.at(i).expect("schema index")))
+            .filter_map(move |(i, f)| Some((f.name, self.at(i)?)))
     }
 }
 

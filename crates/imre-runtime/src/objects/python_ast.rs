@@ -24,6 +24,7 @@ enum Slot {
     Field(u8),
     Item(u8, u32),
     Integer(i64),
+    Large(Shared<Literal>),
     Names(ast::Metadata),
     Absent,
     // An optional attribute can be cleared after a read. Its old string
@@ -46,6 +47,15 @@ fn missing(field: &str) -> Error {
 }
 fn wrong(message: &'static str) -> Error {
     Error::new(Kind::TypeError, message)
+}
+
+fn integer_field(value: Value<'_>, optional: bool) -> Result<Word> {
+    match value {
+        Value::Integer(n) => Ok(Int::from(n).into_raw()),
+        Value::Literal(Literal::BigInteger(n)) => Ok(Int::new((**n).clone()).into_raw()),
+        Value::None if optional => Ok(0),
+        _ => Err(wrong("expected integer field")),
+    }
 }
 
 fn owned_text(text: impl Into<Str>) -> Result<StrOwner> {
@@ -172,6 +182,9 @@ impl View {
             Value::Node(node) => return self.node_word(node),
             Value::Text(s) => Slot::Text(owned_text(s)?),
             Value::Integer(n) => Slot::Integer(n),
+            Value::Literal(Literal::BigInteger(n)) => Slot::Large(
+                Shared::try_new(Literal::BigInteger(n.clone())).map_err(|_| Error::allocation())?,
+            ),
             Value::Names(_, key) => Slot::Names(key),
             Value::None => Slot::Absent,
             _ => path,
@@ -189,11 +202,12 @@ impl View {
         match &self.slot {
             Slot::Node => Value::Node(node),
             Slot::Integer(n) => Value::Integer(*n),
+            Slot::Large(value) => Value::Literal(value),
             Slot::Names(key) => Value::Names(node.kind(), *key),
             Slot::Absent => Value::None,
-            Slot::Field(i) => node.at(*i as usize).expect("checked field"),
+            Slot::Field(i) => node.parsed_at(*i as usize).expect("checked field"),
             Slot::Item(i, j) => {
-                let Some(Value::List(list)) = node.at(*i as usize) else {
+                let Some(Value::List(list)) = node.parsed_at(*i as usize) else {
                     unreachable!("checked list")
                 };
                 list.get(*j as usize).expect("checked list index")
@@ -317,7 +331,10 @@ fn render(value: Value<'_>, depth: u8, abbreviate: bool) -> Result<Str> {
                 result.push_str("(...)");
             } else {
                 result.push('(');
-                for (i, (name, field)) in node.fields().enumerate() {
+                // repr requests every declared field. ast.iter_fields, in
+                // contrast, skips required fields deleted from the instance.
+                for (i, &name) in node.kind().schema().field_names.iter().enumerate() {
+                    let field = node.at(i).ok_or_else(|| missing_on(node.kind(), name))?;
                     if i != 0 {
                         result.push_str(", ");
                     }
@@ -397,14 +414,35 @@ unsafe fn execute(op: Op, a: Word, b: Word, c: Word, d: Word, e: Word) -> Result
                     && Shared::ptr_eq(&view.file, &other.file),
             ));
         }
-        if op == Op::ClearText {
-            let name = string(b);
-            if !matches!(view.slot, Slot::Node)
-                || !view.file.borrow_mut().clear_text(view.node, name)
-            {
-                return Err(missing(name));
+        if matches!(op, Op::SetNone | Op::SetText | Op::SetInt | Op::Delete) {
+            if !matches!(view.slot, Slot::Node) {
+                return Err(wrong("expected an AST node"));
             }
-            return Ok(0);
+            let name = string(b);
+            let edit = match op {
+                Op::SetText => ast::Edit::Text(string(c).into()),
+                Op::SetInt => {
+                    let number = Int::borrow(c);
+                    if let Some(n) = number.to_i64() {
+                        ast::Edit::Integer(n)
+                    } else {
+                        ast::Edit::BigInteger(Box::new(number.big().into_owned()))
+                    }
+                }
+                Op::SetNone => ast::Edit::None,
+                Op::Delete => ast::Edit::Delete,
+                _ => unreachable!(),
+            };
+            let mut file = view.file.borrow_mut();
+            return match file.edit(view.node, name, edit) {
+                Ok(()) => Ok(0),
+                Err(ast::EditError::Missing) => Err(missing_on(
+                    file.view(view.node.get()).expect("live node").kind(),
+                    name,
+                )),
+                Err(ast::EditError::Incompatible) => Err(wrong("incompatible AST field type")),
+                Err(ast::EditError::Capacity) => Err(Error::allocation()),
+            };
         }
         let file = view.file.borrow();
         let value = view.resolve(&file);
@@ -415,18 +453,45 @@ unsafe fn execute(op: Op, a: Word, b: Word, c: Word, d: Word, e: Word) -> Result
                 Err(wrong("expected an AST node"))
             }
         };
-        let field = || node()?.at(int(b)? as usize).ok_or_else(|| missing("field"));
+        let field = || {
+            let node = node()?;
+            let index = int(b)? as usize;
+            let name = node
+                .kind()
+                .schema()
+                .field_names
+                .get(index)
+                .ok_or_else(|| missing("field"))?;
+            node.at(index).ok_or_else(|| missing_on(node.kind(), name))
+        };
         match op {
             Op::ClassName => text(class_name(value)),
             Op::Fields => names(node()?.kind(), ast::Metadata::Fields),
             Op::Attributes => names(node()?.kind(), ast::Metadata::Attributes),
-            Op::Has => Ok(Word::from(node()?.kind().attribute(string(b)).is_some())),
-            Op::Get => {
+            Op::Has => Ok(Word::from(node()?.attribute(string(b)).is_some())),
+            Op::Get | Op::GetDefaultNone | Op::GetDefaultText | Op::GetDefaultInt => {
                 let name = string(b);
                 let node = node()?;
-                let (attribute, selected) = node
-                    .lookup(name)
-                    .ok_or_else(|| missing_on(node.kind(), name))?;
+                let Some((attribute, selected)) = node.lookup(name) else {
+                    // All three arguments have already run. The default
+                    // applies only to absence, never a stored or inherited None.
+                    let large;
+                    let fallback = match op {
+                        Op::GetDefaultNone => Value::None,
+                        Op::GetDefaultText => Value::Text(string(c)),
+                        Op::GetDefaultInt => {
+                            let number = Int::borrow(c);
+                            if let Some(n) = number.to_i64() {
+                                Value::Integer(n)
+                            } else {
+                                large = Literal::BigInteger(Box::new(number.big().into_owned()));
+                                Value::Literal(&large)
+                            }
+                        }
+                        _ => return Err(missing_on(node.kind(), name)),
+                    };
+                    return view.select(fallback, Slot::Absent);
+                };
                 let path = match attribute {
                     ast::Attribute::Field(index) => Slot::Field(index as u8),
                     // Metadata and positions are captured by value.
@@ -434,15 +499,16 @@ unsafe fn execute(op: Op, a: Word, b: Word, c: Word, d: Word, e: Word) -> Result
                 };
                 view.select(selected, path)
             }
-            Op::Position => {
+            Op::Position | Op::OptionalPosition => {
                 let name = ast::LOCATION_NAMES
                     .get(int(b)? as usize)
                     .ok_or_else(|| missing("location"))?;
                 let node = node()?;
-                let Some(Value::Integer(n)) = node.attribute(name) else {
-                    return Err(missing_on(node.kind(), name));
-                };
-                Ok(Int::from(n).into_raw())
+                integer_field(
+                    node.attribute(name)
+                        .ok_or_else(|| missing_on(node.kind(), name))?,
+                    op == Op::OptionalPosition,
+                )
             }
             Op::ReadNode => match field()? {
                 Value::Node(child) => view.node_word(child),
@@ -478,10 +544,7 @@ unsafe fn execute(op: Op, a: Word, b: Word, c: Word, d: Word, e: Word) -> Result
                 Value::None if op == Op::ReadOptionalText => Ok(0),
                 _ => Err(wrong("expected text field")),
             },
-            Op::ReadInt => match field()? {
-                Value::Integer(n) => Ok(Int::from(n).into_raw()),
-                _ => Err(wrong("expected integer field")),
-            },
+            Op::ReadInt | Op::ReadOptionalInt => integer_field(field()?, op == Op::ReadOptionalInt),
             Op::IsNode => {
                 let base = ast::Kind::ALL[int(b)? as usize];
                 Ok(Word::from(
@@ -514,7 +577,14 @@ unsafe fn execute(op: Op, a: Word, b: Word, c: Word, d: Word, e: Word) -> Result
             Op::Elements => view.elements(value),
             Op::AsObject => view.materialize(value),
             Op::Repr => text(repr(value)?),
-            Op::Parse | Op::Version | Op::AsNode | Op::Same | Op::ClearText => unreachable!(),
+            Op::Parse
+            | Op::Version
+            | Op::AsNode
+            | Op::Same
+            | Op::SetText
+            | Op::SetInt
+            | Op::SetNone
+            | Op::Delete => unreachable!(),
         }
     }
 }

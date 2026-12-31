@@ -4,7 +4,7 @@
 
 use super::{Kind, LOCATION_NAMES, Node, Value};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum Metadata {
     Fields,
     Attributes,
@@ -28,7 +28,7 @@ impl Metadata {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum Attribute {
     Field(usize),
     Location(usize),
@@ -64,8 +64,17 @@ impl<'a> Node<'a> {
 
     pub fn lookup(self, name: &str) -> Option<(Attribute, Value<'a>)> {
         let selector = self.kind().attribute(name)?;
+        Some((selector, self.select(selector)?))
+    }
+
+    pub(super) fn select(self, selector: Attribute) -> Option<Value<'a>> {
+        if let Some(changes) = &self.arena.changes
+            && let Some(replacement) = changes.get(self.id, selector, self.kind())
+        {
+            return replacement;
+        }
         let value = match selector {
-            Attribute::Field(index) => self.at(index)?,
+            Attribute::Field(index) => self.parsed_at(index)?,
             Attribute::Location(index) => {
                 let (start, end) = self.locations()?;
                 let value = [start.line, start.column, end.line, end.column][index];
@@ -73,6 +82,6 @@ impl<'a> Node<'a> {
             }
             Attribute::Metadata(key) => Value::Names(self.kind(), key),
         };
-        Some((selector, value))
+        Some(value)
     }
 }

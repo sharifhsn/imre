@@ -57,9 +57,15 @@ fn optional_values_are_not_empty_strings_or_missing_attributes() {
         matches!(constant.field("value"),Some(Value::Literal(Literal::Text(s))) if s.is_empty())
     );
     let id = constant.id();
-    assert!(!arena.clear_text(name, "id"));
-    assert!(!arena.clear_text(id, "value"));
-    assert!(arena.clear_text(id, "kind"));
+    assert_eq!(
+        arena.edit(name, "id", Edit::None),
+        Err(EditError::Incompatible)
+    );
+    assert_eq!(
+        arena.edit(id, "value", Edit::None),
+        Err(EditError::Incompatible)
+    );
+    arena.edit(id, "kind", Edit::None).unwrap();
     let through_parent = node(child(arena.root(), "body", 0), "value");
     assert!(matches!(through_parent.field("kind"), Some(Value::None)));
     assert!(through_parent.field("unknown").is_none());
@@ -201,4 +207,76 @@ fn real_tokens_control_type_comments_and_feature_gates() {
         child(node(formatted, "format_spec"), "values", 1).kind(),
         Kind::FormattedValue
     );
+}
+
+#[test]
+fn edits_share_node_identity_but_never_change_the_parsed_spans() {
+    let mut arena = parse(
+        "x = 1\n# type: ignore[x]\n",
+        Options {
+            type_comments: true,
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let stmt = child(arena.root(), "body", 0);
+    let span = stmt.range();
+    let id = stmt.id();
+    let note = child(arena.root(), "type_ignores", 0).id();
+    assert!(arena.changes.is_none());
+    assert_eq!(
+        arena.edit(id, "missing", Edit::Delete),
+        Err(EditError::Missing)
+    );
+    assert_eq!(
+        arena.edit(id, "value", Edit::None),
+        Err(EditError::Incompatible)
+    );
+    assert!(arena.changes.is_none());
+    arena.edit(id, "lineno", Edit::Integer(61)).unwrap();
+    arena.edit(note, "lineno", Edit::Integer(9)).unwrap();
+    let stmt = child(arena.root(), "body", 0);
+    assert_eq!(stmt.range(), span);
+    assert!(matches!(stmt.attribute("lineno"), Some(Value::Integer(61))));
+    let tag = arena.view(note.get()).unwrap();
+    assert!(matches!(tag.at(0), Some(Value::Integer(9))));
+    assert!(matches!(tag.attribute("lineno"), Some(Value::Integer(9))));
+    assert!(matches!(tag.parsed_at(0), Some(Value::Integer(2))));
+    assert!(tag.locations().is_none());
+    for (node, name) in [
+        (id, "lineno"),
+        (note, "lineno"),
+        (note, "tag"),
+        (id, "targets"),
+    ] {
+        arena.edit(node, name, Edit::Delete).unwrap();
+        assert!(arena.view(node.get()).unwrap().attribute(name).is_none());
+        assert_eq!(
+            arena.edit(node, name, Edit::Delete),
+            Err(EditError::Missing)
+        );
+    }
+    for name in ["end_lineno", "end_col_offset", "type_comment"] {
+        arena.edit(id, name, Edit::Delete).unwrap();
+        assert!(matches!(
+            arena.view(id.get()).unwrap().attribute(name),
+            Some(Value::None)
+        ));
+        assert_eq!(arena.edit(id, name, Edit::Delete), Err(EditError::Missing));
+        arena.edit(id, name, Edit::None).unwrap();
+        arena.edit(id, name, Edit::Delete).unwrap();
+    }
+    let stmt = arena.view(id.get()).unwrap();
+    assert_eq!(
+        stmt.fields().map(|(n, _)| n).collect::<Vec<_>>(),
+        ["value", "type_comment"]
+    );
+    assert!(matches!(stmt.parsed_at(0), Some(Value::List(_))));
+    arena
+        .edit(note, "tag", Edit::Text("restored".into()))
+        .unwrap();
+    assert!(matches!(
+        child(arena.root(), "type_ignores", 0).field("tag"),
+        Some(Value::Text("restored"))
+    ));
 }

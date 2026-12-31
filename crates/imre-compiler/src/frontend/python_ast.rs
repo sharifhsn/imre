@@ -22,12 +22,48 @@ pub(super) fn class_name(value: Expr) -> Expr {
     operation(Op::ClassName, Type::Str, vec![value])
 }
 
-pub(super) fn clear(value: Expr, name: &str) -> Expr {
-    operation(
-        Op::ClearText,
+/// Direct writes hold their RHS before the receiver. Reflective calls
+/// already evaluate receiver, name and value in that order.
+pub(super) fn assignment(ty: Type) -> Option<Op> {
+    Some(match ty {
+        Type::Str => Op::SetText,
+        Type::Int => Op::SetInt,
+        Type::None => Op::SetNone,
+        _ => return None,
+    })
+}
+
+pub(super) fn reflection(name: &str, args: &[Expr]) -> Option<(Op, Type)> {
+    let [receiver, key, rest @ ..] = args else {
+        return None;
+    };
+    if !matches!(receiver.ty, Type::PythonAst(_)) || key.ty != Type::Str {
+        return None;
+    }
+    Some(match (name, rest) {
+        ("getattr", []) => (Op::Get, FIELD),
+        ("getattr", [fallback]) => (
+            match fallback.ty {
+                Type::None => Op::GetDefaultNone,
+                Type::Str => Op::GetDefaultText,
+                Type::Int => Op::GetDefaultInt,
+                _ => return None,
+            },
+            FIELD,
+        ),
+        ("hasattr", []) => (Op::Has, Type::Bool),
+        ("delattr", []) => (Op::Delete, Type::None),
+        ("setattr", [value]) => (assignment(value.ty)?, Type::None),
+        _ => return None,
+    })
+}
+
+pub(super) fn delete(receiver: Expr, name: &str) -> Statement {
+    Statement::Expr(operation(
+        Op::Delete,
         Type::None,
-        vec![value, unpacking::string(name)],
-    )
+        vec![receiver, unpacking::string(name)],
+    ))
 }
 
 pub(super) fn coerce(value: &Expr, expected: Type, types: &Types) -> Option<Expr> {
@@ -182,11 +218,12 @@ impl Checker<'_> {
         if let Some(position) = location_index(field)
             && !matches!(shape, Shape::Node(kind) if matches!(kind.attribute(field), Some(Attribute::Field(_))))
         {
-            return Ok(operation(
-                Op::Position,
-                Type::Int,
-                vec![value, Expr::integer(position)],
-            ));
+            let (op, ty) = if position >= 2 {
+                (Op::OptionalPosition, self.types.optional(Type::Int))
+            } else {
+                (Op::Position, Type::Int)
+            };
+            return Ok(operation(op, ty, vec![value, Expr::integer(position)]));
         }
         if let Shape::Node(kind) = shape
             && let Some(Attribute::Field(index)) = kind.attribute(field)
@@ -196,6 +233,7 @@ impl Checker<'_> {
                 Layout::Node(base) => (Op::ReadNode, tree(base)),
                 Layout::Text if spec.optional => (Op::ReadOptionalText, Type::Str),
                 Layout::Text => (Op::ReadText, Type::Str),
+                Layout::Integer if spec.optional => (Op::ReadOptionalInt, Type::Int),
                 Layout::Integer => (Op::ReadInt, Type::Int),
                 Layout::Nodes(base)
                     if !matches!(
@@ -214,7 +252,7 @@ impl Checker<'_> {
                     ));
                 }
             };
-            let ty = if spec.optional && op != Op::ReadInt {
+            let ty = if spec.optional {
                 self.types.optional(ty)
             } else {
                 ty

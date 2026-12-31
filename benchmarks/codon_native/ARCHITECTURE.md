@@ -629,6 +629,27 @@ The [regression](../../tests/fixtures/primitives/tagged_equality.py) covers both
 ends of the tagged interval, independently allocated equal numbers, cancellation
 back into the interval, and short-circuiting across mixed comparisons.
 
+## Passing integer-list storage through helper calls
+
+Codon's [capture analysis](https://github.com/exaloop/codon/commit/01840deb)
+distinguishes changing a value from keeping it alive after a call. In
+Imre a local integer list can survive many calls to a scalar helper
+without ever moving. The [call analysis](../../crates/imre-compiler/src/llvm/int_buffers/calls.rs)
+counts uses of each written parameter and allows only indexed reads
+and replacements. A helper may finish by calling another function if
+that call gets none of the selected parameters and no path reads the
+views afterwards.
+
+For an eligible direct call, forward the current storage pointer and
+length beside each ordinary list argument. The caller still owns the
+list. Load each element where the source reads it, even when two
+arguments refer to one list. The original entry remains callable and
+obtains current views when the caller cannot supply them. Check indices
+at each access and acquire replacement owners before releasing old ones.
+The [differential case](../../tests/fixtures/primitives/fixed_list_calls.py)
+covers aliases, reordered arguments, partial stores on failure, inline
+and spilled storage, and integers beyond the immediate range.
+
 ## Integer scans and exact division
 
 [Codon's factorial table](https://github.com/exaloop/codon/commit/30152fba)

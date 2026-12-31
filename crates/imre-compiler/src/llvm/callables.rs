@@ -485,6 +485,17 @@ impl Emitter<'_, '_> {
             {
                 self.private_label_call(*id, &inputs, args, returns)
             }
+            (NativeCallTarget::Function(id), _, _) if self.list_call_plans.contains_key(id) => {
+                self.fixed_list_call(*id, args, &inputs).unwrap_or_else(|| {
+                    self.user_call(
+                        *id,
+                        returns,
+                        &inputs,
+                        args.exhaustive_enum_match,
+                        args.site.fixed(),
+                    )
+                })
+            }
             (NativeCallTarget::Function(id), _, _)
             | (_, ir::CallSite::SavedFunction(_, id), _)
             | (_, _, Some(id)) => {

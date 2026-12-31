@@ -30,6 +30,33 @@ optional text field updates its slot in place. Source locations use 1-based
 lines and 0-based UTF-8 byte offsets. Type comment recognition reads real
 comment tokens and allocates a side table only when requested.
 
+## Compiling the Python interface
+
+The frontend resolves `ast` classes against the generated class hierarchy.
+A known node kind and a field selected at runtime have separate static
+types. A fixed field such as `Tuple.elts` lowers to a typed access. A
+dynamic `getattr` receives a tagged view. Tests such as `isinstance(x,
+ast.Tuple)` narrow that view to a node kind, so subsequent operations use
+the known layout. The operation table in
+[`operations.rs`](../crates/imre-ast/src/python_ast/operations.rs) generates
+both the compiler declarations and the runtime exports.
+
+The runtime retains the arena once per live handle. A field or item view
+records its parent ID and schema index. Node identity compares the arena
+and node ID. Access to list fields currently materializes a list of handles.
+Strings that would otherwise alias a mutable text slot are snapshots.
+Clearing an optional text field is visible to other views of the node.
+General attribute assignment and mutation through a list snapshot are
+outside this subset.
+
+The compiler builds CPython's Python implementations of `iter_fields`,
+`iter_child_nodes` and `walk` as native functions. The extraction script
+checks the hash of CPython 3.14.5's `Lib/ast.py`, adds static annotations
+and moves the local deque import to module scope. The bodies still use
+ordinary generators and a deque. The generated source and PSF license are
+checked in. [The parser comparison](../benchmarks/black/README.md#compile-the-parser-entry-points)
+exercises these functions through native code.
+
 ## Reproduction
 
 Use CPython 3.14.5 and the repository checkouts described in
@@ -37,6 +64,8 @@ Use CPython 3.14.5 and the repository checkouts described in
 
 ```sh
 python3.14 -IB tools/ast_schema.py
+python3.14 -IB tools/ast_traversal.py
+git diff --exit-code -- crates/imre-compiler/stdlib/ast_traversal.py
 git diff --exit-code -- crates/imre-ast/src/python_ast/generated.rs
 cargo test --locked -p imre-ast --lib python_ast
 cargo build --locked -p imre-ast --example python_tree

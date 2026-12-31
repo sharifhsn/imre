@@ -139,6 +139,43 @@ python3.14 -BS verify_ast.py --inputs "$work/inputs" --wheels "$work/wheels" \
 cmp ast.json "$work/ast.json"
 ```
 
+## Compile the parser entry points
+
+[This comparison](bridge.json) runs the same source through CPython 3.14.5
+and Imre. The harness checks the wheel and source hashes, then copies the
+imports and both `_parse_single_version` and `parse_ast` directly from
+`black/parsing.py`. It appends a driver that prints the breadth-first
+sequence of node classes, field names, list sizes, child classes and
+scalar types and representations. Each process reads one file. We compare
+every byte before hashing the outputs in sorted relative-path order.
+Nonzero exits, stderr and timeouts are failures.
+
+On 31 December 2026 the compiler at
+[`db8bd3b49`](https://github.com/sharifhsn/imre/commit/db8bd3b49e1294c555a54967eb7493cce6a5cd72)
+matched all **846,707 lines** in 166 files from the four repositories in
+optimized and AddressSanitizer builds. Seven
+additional probes exercise syntax rejection, the type-comment retry path,
+type parameters and Unicode. This comparison isolates the two functions
+from the rest of Black. The formatter and its semantic checks require
+separate tests.
+
+With the inputs and wheels prepared above and the matching release
+compiler and runtime, run from this directory.
+
+```bash
+parser=(python3.14 -BS verify_bridge.py --wheels "$work/wheels")
+"${parser[@]}" --prepare "$work/reader.py"
+../../target/release/imre build --opt-level 3 --no-cache \
+    --runtime ../../target/release/libimre_runtime.a --clang "$(command -v clang-18)" \
+    -o "$work/reader" "$work/reader.py"
+"${parser[@]}" --inputs "$work/inputs" --program "$work/reader" --output "$work/bridge.json"
+cmp bridge.json "$work/bridge.json"
+```
+
+For an ownership check, rebuild with `--sanitize` and the system allocator
+runtime, then rerun the comparison with
+`ASAN_OPTIONS=detect_leaks=1:halt_on_error=1`.
+
 ## Measure formatter performance
 
 After the native correctness check, use an otherwise idle CPU and a pinned

@@ -213,7 +213,7 @@ impl View {
             // Nodes keep their arena identity. These literals have no
             // independent machine word in the scalar ABI.
             Value::Node(_) | Value::Literal(Literal::Imaginary(_) | Literal::Ellipsis) => {
-                return self.clone().word();
+                (5, self.clone().word()?)
             }
         };
         // SAFETY: each arm transfers one fresh owned word of the stated

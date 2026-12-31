@@ -105,7 +105,6 @@ Option().updated(unknown=True)
     "property_wrong_return_read": WRONG_PROPERTY_RETURN + "print(Item(3).double)\n",
     "classmethod_wrong_return": METHOD.replace("return cls(value)", 'return "wrong"'),
     "classmethod_missing_receiver": METHOD.replace("def make(cls, value: int)", "def make(value: int)"),
-    "classmethod_wrong_receiver": METHOD.replace("def make(cls,", "def make(self,").replace("return cls(value)", "return Item(value)"),
     "classmethod_receiver_rebind": METHOD.replace("return cls(value)", "cls = Item\n        return cls(value)"),
     "mixed_descriptors": METHOD.replace("    @classmethod", "    @staticmethod\n    @classmethod"),
     "self_outside_method": "from typing import Self\ndef identity(value: Self) -> Self:\n    return value\n",

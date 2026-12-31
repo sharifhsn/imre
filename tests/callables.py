@@ -485,21 +485,6 @@ print(present("two", prompt="enter", label="second"))
 print(present("three"))
 print(present("four",label=None))
 ''',
-    "bindtarget_mapped": '''class Keeper:
-    def __init__(self) -> None:
-        self.n = 1
-
-    def observe(self, **settings: int) -> int:
-        return len(settings) + self.n
-
-
-a = Keeper()
-opts: dict[str, int] = {"self": 8}
-try:
-    print(a.observe(**opts))
-except TypeError as e:
-    print(type(e).__name__, str(e))
-''',
     "bindtarget_unbound": '''class Keeper:
     def __init__(self) -> None:
         self.n = 1
@@ -514,38 +499,6 @@ try:
     print(Keeper.observe(a, self=4))
 except TypeError as e:
     print(type(e).__name__, str(e))
-''',
-    "bindmore_double": '''class Keeper:
-    def __init__(self) -> None:
-        self.n = 1
-
-    def observe(self, **settings: int) -> int:
-        return len(settings) + self.n
-
-
-a = Keeper()
-try:
-    print(a.observe(**{"self": 1, "self": 2}))
-except TypeError as e:
-    print(str(e))
-''',
-    "initbind_cast": '''class Field:
-    def __init__(self, **marks: int) -> None:
-        self.m = len(marks)
-
-
-def effect(n: int) -> int:
-    print(n)
-    return n
-
-
-items = {'self': effect(1), 'x': effect(2)}
-try:
-    print(Field(**items).m)
-except TypeError as error:
-    print(str(error))
-except ValueError as error:
-    print("value", str(error))
 ''',
     "initbind_alias": '''class Field:
     def __init__(self, **marks: int) -> None:

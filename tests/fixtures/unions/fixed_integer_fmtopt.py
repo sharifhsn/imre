@@ -1,0 +1,5 @@
+def f(fmt: str, x: tuple[int, int] | int | str | None) -> None: print(fmt.format(x=x))
+f("{x}", None)
+f("{x}", (1, -5))
+f("{x!r}", 42)
+f("{x}", "text")

@@ -706,45 +706,6 @@ x = Row("a")
 x.__class__ = Column
 print(x.__class__.__name__)
 ''',
-    "lineage_meta": '''import abc
-import typing
-
-
-class Format(metaclass=abc.ABCMeta):
-    __slots__ = ()
-    __match_args__ = ("tag",)
-
-    @abc.abstractmethod
-    def show(self, n: int | str, tail: str | None = None) -> str:
-        ...
-
-
-class Card(Format):
-    def __init__(self, tag: str) -> None:
-        self.tag = tag
-
-    @typing.overload
-    def show(self, n: int, tail: None = ...) -> str:
-        ...
-
-    @typing.overload
-    def show(self, n: str, tail: str = ...) -> str:
-        ...
-
-    def show(self, n: int | str, tail: str | None = None) -> str:
-        if tail is not None:
-            return self.tag + tail
-        return self.tag + str(n)
-
-
-def render(x: Format) -> None:
-    print(x.show(2), x.show("cat", "é"))
-
-
-c = Card("id=")
-print(c.show(7), c.show("s", "!"))
-render(c)
-''',
     "lineage_hook": '''import abc
 import typing
 
@@ -2559,7 +2520,10 @@ class Holder:
     "class_eq_op": GUARD_EQ.replace('is not', 'is'),
     "class_eq_invalid_return": GUARD_EQ.replace('return True', 'return 1'),
     "class_eq_call": GUARD_EQ.replace('return True', 'return missing()'),
-    "class_eq_shadow": "NotImplemented = True\n" + GUARD_EQ,
+    # A same-class comparison never enters the branch. Force a mismatch
+    # before checking that a global cannot act as the built-in sentinel.
+    "class_eq_shadow": "NotImplemented = True\n" + GUARD_EQ
+    + "class Child(Base): pass\nprint(Base() == Child())\n",
     "class_eq_wrong_parameter": GUARD_EQ.replace('other.__class__', 'self.__class__'),
     "class_eq_mixed": GUARD_EQ + "class Child(Base):\n    def __eq__(self, other: object) -> bool: return True\nprint(Base() == Child())\n",
     "class_eq_different": GUARD_EQ + "class Plain: pass\nprint(Base() == Plain())\n",

@@ -1730,6 +1730,11 @@ impl Checker<'_> {
             ));
         };
         let value = self.expr(value)?;
+        if matches!(value.ty, Type::PythonAst(_))
+            && let Some(test) = self.python_ast_instance(value.clone(), classes)
+        {
+            return Ok(test);
+        }
         if let Some(test) = self.unittest_failure_isinstance(&value, classes)? {
             return Ok(test);
         }

@@ -74,6 +74,7 @@ mod patchset;
 mod paths;
 pub(crate) mod posixpath;
 mod processes;
+mod python_ast;
 mod random;
 pub(crate) mod readiness;
 pub(crate) mod records;
@@ -274,6 +275,7 @@ enum Storage {
     LogFormatter(Box<logging::formatter::Formatter>),
     RegexMatch(regexes::Match),
     RegexBytesMatch(regexes::Match<crate::BytesOwner>),
+    Syntax(python_ast::View),
     Json(json::readonly::View),
     JsonPredicate(bool),
     JsonEncoder {

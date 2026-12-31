@@ -56,6 +56,7 @@ pub(crate) enum NumericOp {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Type {
+    PythonAst(imre_ast::python_ast::AstType),
     Document(DocumentShape),
     /// Read-only nodes from the sealed unified-diff parser.
     Patch(PatchKind),
@@ -548,6 +549,8 @@ impl std::fmt::Display for Type {
             Self::SourceModule => "module",
             Self::Path => "pathlib.Path",
             Self::Range => "range",
+            Self::PythonAst(imre_ast::python_ast::AstType::Node(kind)) => kind.schema().name,
+            Self::PythonAst(imre_ast::python_ast::AstType::Field) => "AST field",
             Self::PathInfo => "pathlib.types.PathInfo",
             Self::PurePath(PathFlavor::Posix) => "pathlib.PurePosixPath",
             Self::PurePath(PathFlavor::Windows) => "pathlib.PureWindowsPath",
@@ -1806,6 +1809,7 @@ pub(crate) enum Builtin {
     BuiltinsDeleteLast,
     DirectoryContextView,
     TextStreamView,
+    PythonAst(imre_ast::python_ast::AstOp),
     Document(DocumentOp),
     /// Runs the static archive's module initializer in ordinary import order.
     ExtensionImport(String),

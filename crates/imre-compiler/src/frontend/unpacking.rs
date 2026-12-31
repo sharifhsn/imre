@@ -1393,6 +1393,13 @@ impl Checker<'_> {
                 {
                     break 'place self.set_module_spec_location(attribute, receiver, value)?;
                 }
+                if matches!(receiver.ty, Type::PythonAst(_)) && matches!(value.kind, ExprKind::None)
+                {
+                    break 'place Statement::Expr(super::python_ast::clear(
+                        receiver,
+                        attribute.attr.as_str(),
+                    ));
+                }
                 if receiver.ty == Type::LogRecord {
                     let value = self.check_record_value(value, target)?;
                     break 'place Statement::Expr(logging_records::op(

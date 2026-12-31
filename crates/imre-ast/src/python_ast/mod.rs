@@ -5,7 +5,9 @@ use ruff_text_size::TextRange;
 use std::num::NonZeroU32;
 
 mod lower;
+mod operations;
 pub use lower::{Mode, Options, ParseError, parse};
+pub use operations::{AstOp, AstType};
 
 /// Layouts of CPython fields. The only polymorphic scalar is a literal.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

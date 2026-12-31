@@ -141,6 +141,7 @@ mod prefix_wrappers;
 mod processes;
 mod projected_equality;
 mod properties;
+mod python_ast;
 mod random;
 mod read_only_mappings;
 mod reader_names;
@@ -5372,6 +5373,11 @@ impl<'a> Checker<'a> {
     /// Optional and finite-union promotions are explicit; containers stay invariant.
     fn coerce(&self, value: Expr, expected: Type, node: &impl Ranged) -> Result<Expr, String> {
         self.keep_module_list_layout(&value);
+        if matches!(value.ty, Type::PythonAst(_))
+            && let Some(view) = python_ast::coerce(&value, expected)
+        {
+            return Ok(view);
+        }
         if value.ty == Type::JsonObject && documents::object_dict(self.types, expected) {
             self.require_writable_map(&value);
         }
@@ -13705,6 +13711,11 @@ impl<'a> Checker<'a> {
                     && owner.attr.as_str() == "__class__"
                 {
                     let receiver = self.expr(&owner.value)?;
+                    if matches!(receiver.ty, Type::PythonAst(_))
+                        && attribute.attr.as_str() == "__name__"
+                    {
+                        return Ok(python_ast::class_name(receiver));
+                    }
                     if self.types.is_line_stream(receiver.ty) {
                         return Ok(self
                             .stream_class_text(receiver, attribute.attr.as_str() == "__module__"));
@@ -14265,6 +14276,9 @@ impl<'a> Checker<'a> {
                 }
                 if receiver.ty == Type::LogRecord {
                     return self.log_record_field(receiver, attribute);
+                }
+                if let Type::PythonAst(shape) = receiver.ty {
+                    return self.python_ast_attribute(shape, receiver, attribute);
                 }
                 if let Type::Patch(kind) = receiver.ty {
                     return self.patch_attribute(kind, receiver, attribute);
@@ -16542,6 +16556,12 @@ impl<'a> Checker<'a> {
             Some(Binding::Intrinsic(Intrinsic::MakeLogRecord)) => {
                 return self.make_log_record(call);
             }
+            Some(Binding::Intrinsic(Intrinsic::Named("ast.parse"))) => {
+                return self.python_ast_parse(call);
+            }
+            Some(Binding::Intrinsic(Intrinsic::Named(
+                name @ ("ast.walk" | "ast.iter_child_nodes"),
+            ))) => return self.python_ast_iterator(call, name == "ast.walk"),
             Some(Binding::Intrinsic(Intrinsic::LogRecord)) => return self.log_record(call),
             Some(Binding::Intrinsic(Intrinsic::GetLogger)) => return self.get_logger(call),
             Some(Binding::Intrinsic(Intrinsic::Logger)) => return self.new_logger(call),
@@ -19176,6 +19196,25 @@ impl<'a> Checker<'a> {
             && let Some(value) = self.source_metadata(field, args.clone())
         {
             return Ok(value);
+        }
+        if matches!(name, "getattr" | "hasattr")
+            && args.len() == 2
+            && matches!(args[0].ty, Type::PythonAst(_))
+            && args[1].ty == Type::Str
+        {
+            let (op, ty) = if name == "getattr" {
+                (imre_ast::python_ast::AstOp::Get, python_ast::FIELD)
+            } else {
+                (imre_ast::python_ast::AstOp::Has, Type::Bool)
+            };
+            return Ok(python_ast::operation(op, ty, args));
+        }
+        if name == "repr" && args.len() == 1 && args[0].ty == python_ast::FIELD {
+            return Ok(python_ast::operation(
+                imre_ast::python_ast::AstOp::Repr,
+                Type::Str,
+                args,
+            ));
         }
         if name == "getattr"
             && let Some(value) = self.source_getattr(&args, call, field_names)?

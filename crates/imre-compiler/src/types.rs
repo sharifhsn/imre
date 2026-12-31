@@ -558,6 +558,7 @@ impl Types {
             | Type::FunctionRef
             | Type::OverloadStub
             | Type::PlainObject
+            | Type::PythonAst(_)
             | Type::PathInfo
             | Type::CodecInfo
             | Type::Poll
@@ -1938,6 +1939,7 @@ impl Types {
             | Type::FunctionRef
             | Type::OverloadStub
             | Type::PlainObject
+            | Type::PythonAst(_)
             | Type::PathInfo
             | Type::CodecInfo
             | Type::Poll

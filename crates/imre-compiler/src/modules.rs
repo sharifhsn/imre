@@ -377,6 +377,7 @@ pub(crate) enum IntrinsicModule {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Intrinsic {
+    AstClass(imre_ast::python_ast::Kind),
     Context,
     ContextVar,
     ContextToken,
@@ -1099,6 +1100,11 @@ impl IntrinsicModule {
     }
 
     pub(crate) fn symbol(self, name: &str) -> Option<Binding> {
+        if self == Self::Ast
+            && let Some(kind) = imre_ast::python_ast::Kind::named(name)
+        {
+            return Some(Binding::Intrinsic(Intrinsic::AstClass(kind)));
+        }
         if self == Self::Statistics {
             let symbol = match name {
                 "StatisticsError" => Intrinsic::StatisticsError,

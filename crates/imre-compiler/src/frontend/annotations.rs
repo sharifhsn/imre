@@ -66,6 +66,7 @@ pub(super) fn fixed_instance_type(binding: Option<Binding>) -> Option<Type> {
         Intrinsic::Context => Type::Context,
         Intrinsic::ClockTime => Type::ClockTime,
         Intrinsic::Path => Type::Path,
+        Intrinsic::AstClass(kind) => super::python_ast::tree(kind),
         Intrinsic::LogRecord => Type::LogRecord,
         _ => return None,
     })

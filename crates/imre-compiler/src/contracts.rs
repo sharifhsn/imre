@@ -517,6 +517,7 @@ impl Builtin {
                 | ProcessOperation::TimeoutField(_) => Contract::new(true, PreservesLists),
             },
             Self::RegexCapture { known, .. } => Contract::new(!known, PreservesLists),
+            Self::PythonAst(_) => Contract::new(true, PreservesLists),
             Self::Document(_) => Contract::new(true, Unknown),
             Self::Numeric(_) => Contract::new(true, PreservesOwners),
             Self::ByteArrayReverse => Contract::new(false, PreservesLists),

@@ -206,6 +206,7 @@ impl Type {
             | Self::OverloadStub
             | Self::PlainObject
             | Self::SimpleNamespace(_)
+            | Self::PythonAst(_)
             | Self::PathInfo
             | Self::CodecInfo
             | Self::Poll
@@ -4608,6 +4609,7 @@ impl Emitter<'_, '_> {
                 | Type::FunctionValue
                 | Type::OverloadStub
                 | Type::PlainObject
+                | Type::PythonAst(_)
                 | Type::PathInfo
                 | Type::CodecInfo
                 | Type::Poll
@@ -6341,6 +6343,19 @@ impl Emitter<'_, '_> {
                 self.call("imre_monotonic_time_ns", Type::Int, &[])
             }
             Builtin::JsonEmptyObject => self.call("imre_json_empty_object", returns, &[]),
+            Builtin::PythonAst(operation) => {
+                let mut words = std::array::from_fn::<_, 5, _>(|_| "0".to_owned());
+                assert!(args.len() <= words.len());
+                for (word, arg) in words.iter_mut().zip(&args) {
+                    *word = self.word(&arg.value);
+                }
+                let [a, b, c, d, e] = words;
+                let word = self.checked_instruction(format!(
+                    "call i64 @{}(i64 {a}, i64 {b}, i64 {c}, i64 {d}, i64 {e})",
+                    operation.symbol()
+                ));
+                self.unpack_word(word, returns)
+            }
             Builtin::Document(operation) => {
                 let mut words = ["0".to_owned(), "0".to_owned(), "0".to_owned()];
                 for (word, arg) in words.iter_mut().zip(&args) {
@@ -12341,6 +12356,14 @@ fn none() -> Value {
 // Declare every runtime entry here, including those used by optional templates,
 // so tests/runtime_abi.py can check the full interface from one emitted module.
 fn write_declarations(output: &mut String) {
+    for op in imre_ast::python_ast::AstOp::ALL {
+        writeln!(
+            output,
+            "declare i64 @{}(i64, i64, i64, i64, i64)",
+            op.symbol()
+        )
+        .unwrap();
+    }
     for op in crate::ir::DocumentOp::ALL {
         writeln!(output, "declare i64 @{}(i64, i64, i64)", op.symbol()).unwrap();
     }

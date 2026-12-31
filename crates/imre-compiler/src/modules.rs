@@ -5790,6 +5790,7 @@ impl<'a> Loader<'a> {
                         | "typing.Collection"
                         | "collections.abc.Collection"
                         | "typing.Never"
+                        | "typing.TypeGuard"
                         | "typing.NoReturn"
                         | "typing.TypedDict"
                 ) | Intrinsic::Override
@@ -5980,7 +5981,7 @@ impl<'a> Loader<'a> {
                                 // decorator semantics. Runtime use is separate.
                                 || matches!(
                                     binding,
-                                    Binding::Intrinsic(Intrinsic::Declaration("typing.NoReturn" | "typing.Never" | "typing.TypedDict" | "typing.AnyStr" | "typing.Collection" | "collections.abc.Collection" | "warnings.deprecated"))
+                                    Binding::Intrinsic(Intrinsic::Declaration("typing.NoReturn" | "typing.Never" | "typing.TypeGuard" | "typing.TypedDict" | "typing.AnyStr" | "typing.Collection" | "collections.abc.Collection" | "warnings.deprecated"))
                                 )
                                 || !matches!(
                                     binding,

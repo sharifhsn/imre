@@ -11605,7 +11605,7 @@ impl Emitter<'_, '_> {
     /// the caller keeps both operands rooted throughout either operation.
     fn set_member(&mut self, set: &Value, value: &Value, insert: bool) {
         debug_assert!(matches!(set.ty, Type::Set(_)));
-        debug_assert!(self.module.types.hashable_key(value.ty));
+        debug_assert!(self.module.types.table_key(value.ty));
         let word = self.key_word(value);
         let operation = if insert { "add" } else { "discard" };
         self.line(format!(

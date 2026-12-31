@@ -126,13 +126,13 @@ impl Hash for ObjectKey {
     }
 }
 
-/// An immutable tuple or dataclass key roots its concrete record without
-/// copying its fields into a second allocation.
+/// A record key roots its concrete allocation. Structural keys have
+/// immutable comparison fields. Identity keys never inspect their fields.
 struct TupleKey(*const Word);
 
 impl Clone for TupleKey {
     fn clone(&self) -> Self {
-        // SAFETY: this key roots one immutable, initialized tuple record.
+        // SAFETY: this key roots one initialized record.
         unsafe { super::records::imre_record_retain(self.0) };
         Self(self.0)
     }
@@ -144,7 +144,7 @@ impl Drop for TupleKey {
     }
 }
 /// # Safety
-/// The rooted tuple has only exact immutable scalar, optional, or tuple fields.
+/// The rooted record has immutable comparison fields or identity semantics.
 unsafe fn hash_tuple<H: Hasher>(value: *const Word, state: &mut H) -> Result<(), Error> {
     let mut pending = smallvec::SmallVec::<[_; 2]>::new();
     let mut current = (value, 0);
@@ -153,11 +153,16 @@ unsafe fn hash_tuple<H: Hasher>(value: *const Word, state: &mut H) -> Result<(),
         // SAFETY: the root owns every tuple in the traversal and its descriptor.
         let layout = unsafe { super::records::descriptor(value) };
         let length = layout.len();
-        if layout.has_toml_hash() {
-            // SAFETY: the key boundary prepares this frozen record's cached hash.
-            let cached = unsafe { *value.add(length) };
-            debug_assert_ne!(cached, 0);
-            cached.hash(state);
+        if layout.identity_key() || layout.has_toml_hash() {
+            if layout.identity_key() {
+                // The table pins a nonmoving record for as long as it is a key.
+                value.hash(state);
+            } else {
+                // SAFETY: the key boundary prepares this frozen record's cached hash.
+                let cached = unsafe { *value.add(length) };
+                debug_assert_ne!(cached, 0);
+                cached.hash(state);
+            }
             let Some(next) = pending.pop() else {
                 return Ok(());
             };
@@ -361,13 +366,13 @@ impl TableKey for TupleKey {
 
     fn try_hash(&self) -> Result<u64, Self::Error> {
         let mut state = word_hasher();
-        // SAFETY: the key roots an immutable checked tuple throughout hashing.
+        // SAFETY: the key keeps its checked record live throughout hashing.
         unsafe { hash_tuple(self.0, &mut state) }?;
         Ok(state.finish())
     }
 
     fn try_eq(&self, other: &Self) -> Result<bool, Self::Error> {
-        // SAFETY: both keys root immutable records of the checked key type.
+        // SAFETY: both keys root checked records. Identity ignores all fields.
         unsafe { super::values::try_equal(self.0 as Word, other.0 as Word, WordKind::new(6)) }
     }
 }
@@ -5107,6 +5112,50 @@ mod tests {
                 assert_eq!(text, expected);
             })
         };
+    }
+
+    #[test]
+    fn mutable_record_keys_compare_and_hash_by_their_allocation() {
+        use crate::objects::records::{
+            RecordDescriptor, RecordField, RecordSemantics, imre_record_new,
+        };
+
+        let field = RecordField {
+            name: b"x".as_ptr(),
+            name_len: 1,
+            flags: 1,
+        };
+        let semantics = RecordSemantics {
+            kind: 0,
+            flags: 1 << 15,
+            name: std::ptr::null(),
+            name_len: 0,
+            qualified_name: std::ptr::null(),
+            qualified_name_len: 0,
+            fields: &field,
+        };
+        let kinds = [2];
+        let layout = RecordDescriptor {
+            length: 1,
+            kinds: kinds.as_ptr(),
+            semantics: &semantics,
+        };
+        // SAFETY: two independent, rooted allocations containing immediate
+        // integers. Both key owners drop before their immutable metadata.
+        unsafe {
+            let a = TupleKey(imre_record_new(&layout));
+            let b = TupleKey(imre_record_new(&layout));
+            a.0.cast_mut().write(integer(3));
+            b.0.cast_mut().write(integer(3));
+            let saved = a.clone();
+            assert!(matches!(a.try_eq(&b), Ok(false)));
+            let Ok(hash) = a.try_hash() else {
+                panic!("identity hashing failed")
+            };
+            a.0.cast_mut().write(integer(9));
+            assert!(matches!(saved.try_hash(), Ok(after) if after == hash));
+            assert!(matches!(a.try_eq(&saved), Ok(true)));
+        }
     }
 
     #[test]

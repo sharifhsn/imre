@@ -99,6 +99,7 @@ pub(super) fn semantics(
                 | (u32::from(scalar_fields) << 6)
                 | display
                 | (u32::from(metadata.async_str) << 11)
+                | (u32::from(module.types.identity_key(ty)) << 15)
                 | (u32::from(metadata.fields.iter().any(|field| field.traced)) << 13)
                 | (u32::from(metadata.fields.iter().zip(&module.class_fields[class]).any(
                     |(field, &ty)| {

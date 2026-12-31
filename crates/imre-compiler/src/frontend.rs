@@ -345,11 +345,33 @@ impl<'a> ClassInfo<'a> {
                 .collect(),
         );
         let mut exact_record_arms = HashSet::new();
+        let mut identity_keys = HashSet::new();
         let mut custom_truth = HashSet::new();
         let mut truth_dispatch = HashSet::new();
         let mut equality_dispatch = HashSet::new();
         let mut inequality_dispatch = HashSet::new();
         for (id, class) in declarations.definitions.iter().enumerate() {
+            // Ordinary object identity is stable even for mutable records.
+            // Exclude inherited protocols, decorators, custom slots, and
+            // explicit __hash__ = None. A subclass can change either slot.
+            if class.can_instantiate()
+                && !graph.modules[class.definition.module].bundled
+                && class.node.decorator_list.is_empty()
+                && class.node.arguments.as_ref().is_none_or(|a| a.is_empty())
+                && class.bases.is_empty()
+                && class.dataclass.is_none()
+                && class.enum_members.is_none()
+                && class.custom_eq.is_none()
+                && !class.mapping
+                && !class.toml_hash
+                && !class.is_uuid(graph)
+                && ["__eq__", "__hash__"].iter().all(|&name| {
+                    !class.concrete_methods.contains(name)
+                        && !class.static_bindings.contains_key(name)
+                })
+            {
+                identity_keys.insert(id);
+            }
             if class.dataclass.is_none()
                 && !graph.modules[class.definition.module].bundled
                 && class.concrete_methods.contains("__eq__")
@@ -387,6 +409,12 @@ impl<'a> ClassInfo<'a> {
                 }
             }
         }
+        for class in &declarations.definitions {
+            for base in &class.bases {
+                identity_keys.remove(base);
+            }
+        }
+        types.set_identity_keys(identity_keys);
         types.set_exact_record_arms(exact_record_arms);
         types.set_custom_truth(custom_truth);
         // Permit forward references while reading field annotations. Refine
@@ -786,7 +814,7 @@ impl<'a> ClassInfo<'a> {
                         .mapping(ty)
                         .map(|(key, _)| key)
                         .or_else(|| self.types.set_element(ty));
-                    if key.is_some_and(|key| !self.types.hashable_key(key)) {
+                    if key.is_some_and(|key| !self.types.table_key(key)) {
                         return Err(graph.modules[field.module].diagnostic(&field.ty, "record keys require a frozen dataclass with immutable comparison fields"));
                     }
                     pending.extend(self.types.children(ty));
@@ -3625,7 +3653,7 @@ fn annotation_with_aliases(
                 return Err(invalid("MutableMapping requires a key and value type"));
             };
             let key = nested(key)?;
-            if !types.hashable_key(key) {
+            if !types.table_key(key) {
                 return Err(invalid(
                     "MutableMapping needs a supported immutable key type",
                 ));
@@ -3889,7 +3917,7 @@ fn annotation_with_aliases(
                 == Some(Binding::Intrinsic(Intrinsic::Counter)) =>
             {
                 let key = nested(&value.slice)?;
-                if !types.hashable_key(key) {
+                if !types.table_key(key) {
                     return Err(invalid_at(
                         &value.slice,
                         "Counter requires an immutable key type",
@@ -3931,7 +3959,7 @@ fn annotation_with_aliases(
                         == Some(Binding::Intrinsic(Intrinsic::Named("typing.Set"))) =>
             {
                 let element = nested(&value.slice)?;
-                if !types.hashable_key(element) {
+                if !types.table_key(element) {
                     return Err(invalid_at(
                         &value.slice,
                         "set elements must be int, str, bytes, Path, or immutable scalar tuples",
@@ -3966,7 +3994,7 @@ fn annotation_with_aliases(
                 {
                     return Ok(Type::JsonObject);
                 }
-                if !types.hashable_key(key_type) {
+                if !types.table_key(key_type) {
                     return Err(invalid_at(
                         key,
                         "dictionary keys must be int, str, bytes, Path, or immutable scalar tuples",
@@ -7000,7 +7028,7 @@ impl<'a> Checker<'a> {
                 )
             } else {
                 let key_value = self.expr(key)?;
-                if !self.types.hashable_key(key_value.ty) {
+                if !self.types.table_key(key_value.ty) {
                     if key_value.ty == Type::Unrepresented {
                         return Err(self.unsupported_builtin("dictionary key hashing", key));
                     }
@@ -7062,7 +7090,7 @@ impl<'a> Checker<'a> {
             } else {
                 self.expr(value)?
             };
-            if !self.types.hashable_key(checked.ty) {
+            if !self.types.table_key(checked.ty) {
                 return Err(error(
                     self.source,
                     value,

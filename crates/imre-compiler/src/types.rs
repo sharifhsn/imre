@@ -200,6 +200,7 @@ struct Storage {
     exceptions: Vec<NamedException>,
     ids: HashMap<Shape, usize>,
     hashable_records: HashSet<usize>,
+    identity_keys: HashSet<usize>,
     value_structs: HashSet<usize>,
     custom_truth: HashSet<usize>,
     exact_record_arms: HashSet<usize>,
@@ -807,6 +808,21 @@ impl Types {
 
     pub(crate) fn is_value_struct(&self, ty: Type) -> bool {
         matches!(ty, Type::Class(id) if self.0.borrow().value_structs.contains(&id))
+    }
+
+    pub(crate) fn set_identity_keys(&self, keys: HashSet<usize>) {
+        self.0.borrow_mut().identity_keys = keys;
+    }
+
+    pub(crate) fn identity_key(&self, ty: Type) -> bool {
+        matches!(ty, Type::Class(id) if self.0.borrow().identity_keys.contains(&id))
+    }
+
+    /// Mutating the fields of a plain identity key cannot change its hash.
+    /// This does not make those fields immutable for folding, memoization,
+    /// or inclusion in a structural key.
+    pub(crate) fn table_key(&self, ty: Type) -> bool {
+        self.hashable_key(ty) || self.identity_key(ty)
     }
 
     pub(crate) fn set_hashable_records(&self, records: HashSet<usize>) {

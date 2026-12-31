@@ -245,7 +245,7 @@ impl Checker<'_> {
         self.hint_empty_iteration(&input, shape.map(|(k, v)| self.types.tuple(vec![k, v])));
         let pair = self.dictionary_pair_types(&input, source)?;
         let result = shape.unwrap_or(pair);
-        if !self.types.hashable_key(result.0) {
+        if !self.types.table_key(result.0) {
             return Err(error(
                 self.source,
                 source,
@@ -777,13 +777,13 @@ impl Checker<'_> {
             ast::Expr::Set(_) | ast::Expr::SetComp(_) => {
                 let element = self.types.payload(element).unwrap_or(element);
                 self.types
-                    .hashable_key(element)
+                    .table_key(element)
                     .then(|| self.types.set(element))
             }
             ast::Expr::Dict(dict) if dict.items.is_empty() => {
                 let element = self.types.payload(element).unwrap_or(element);
                 self.types
-                    .hashable_key(element)
+                    .table_key(element)
                     .then(|| self.types.dict(element, Type::None))
             }
             ast::Expr::Call(call)
@@ -794,13 +794,13 @@ impl Checker<'_> {
                     ast::Expr::Name(name) if name.id == "set" => {
                         let element = self.types.payload(element).unwrap_or(element);
                         self.types
-                            .hashable_key(element)
+                            .table_key(element)
                             .then(|| self.types.set(element))
                     }
                     ast::Expr::Name(name) if name.id == "dict" => {
                         let element = self.types.payload(element).unwrap_or(element);
                         self.types
-                            .hashable_key(element)
+                            .table_key(element)
                             .then(|| self.types.dict(element, Type::None))
                     }
                     _ => None,
@@ -875,7 +875,7 @@ impl Checker<'_> {
                 let fields =
                     element.and_then(|ty| self.types.fields(self.types.payload(ty).unwrap_or(ty)));
                 let hint = fields.as_deref().and_then(|fields| match fields {
-                    [key, value] if self.types.hashable_key(*key) => {
+                    [key, value] if self.types.table_key(*key) => {
                         Some(self.types.dict(*key, *value))
                     }
                     _ => None,
@@ -1041,7 +1041,7 @@ impl Checker<'_> {
         node: &impl Ranged,
     ) -> Result<Vec<Statement>, String> {
         let ty = *element.get_or_insert(value.ty);
-        if is_set && !self.types.hashable_key(ty) {
+        if is_set && !self.types.table_key(ty) {
             return Err(error(
                 self.source,
                 node,
@@ -1149,7 +1149,7 @@ impl Checker<'_> {
                 "an empty set requires a concrete set[T] context",
             )
         })?;
-        if is_set && !self.types.hashable_key(element) {
+        if is_set && !self.types.table_key(element) {
             return Err(error(
                 self.source,
                 node,
@@ -1287,7 +1287,7 @@ impl Checker<'_> {
                 } else {
                     self.expr(key)?
                 };
-                if !self.types.hashable_key(key_expr.ty) {
+                if !self.types.table_key(key_expr.ty) {
                     return Err(error(
                         self.source,
                         key,

@@ -626,7 +626,7 @@ impl Checker<'_> {
                 (!fields.elts.is_empty() && fields.elts.iter().all(|e| self.text_insertion_hint(e)))
                     .then_some(Type::Str)
             })?;
-            return self.types.hashable_key(ty).then(|| self.types.set(ty));
+            return self.types.table_key(ty).then(|| self.types.set(ty));
         }
         None
     }
@@ -721,7 +721,7 @@ impl Checker<'_> {
                 (self.module_scope && self.text_insertion_hint(expr)).then_some(Type::Str)
             })
         };
-        let hashable = |expr| item(expr).filter(|&ty| self.types.hashable_key(ty));
+        let hashable = |expr| item(expr).filter(|&ty| self.types.table_key(ty));
         let key = hashable(key)?;
         let value = if self.empty_constructor(value, "set") {
             self.types.set(hashable(uses.added?)?)
@@ -800,7 +800,7 @@ impl Checker<'_> {
         };
         let bucket = self.types.list(scalar(insertion.value)?);
         if default_list {
-            let key = scalar(insertion.index?).filter(|&ty| self.types.hashable_key(ty))?;
+            let key = scalar(insertion.index?).filter(|&ty| self.types.table_key(ty))?;
             Some(self.types.default_sequence_dict(key, bucket))
         } else {
             Some(self.types.list(bucket))

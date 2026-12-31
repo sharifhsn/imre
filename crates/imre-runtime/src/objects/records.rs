@@ -183,6 +183,13 @@ impl RecordDescriptor {
         unsafe { self.semantics.as_ref().is_some_and(|s| s.flags & 4 != 0) }
     }
 
+    /// A closed class with object.__eq__ and object.__hash__. The
+    /// descriptor is immutable, even while a key's fields are edited.
+    pub(super) fn identity_key(&self) -> bool {
+        // SAFETY: generated semantics are static or null.
+        unsafe { self.semantics.as_ref() }.is_some_and(|s| s.kind == 0 && s.flags & (1 << 15) != 0)
+    }
+
     pub(super) fn has_time_zone(&self) -> bool {
         // SAFETY: generated record semantics outlive the descriptor.
         unsafe { self.semantics.as_ref() }.is_some_and(|s| s.kind == 1 && s.flags & 16 != 0)

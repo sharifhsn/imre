@@ -3068,6 +3068,24 @@ class Child(Base):
     "int_literal_nested": "from typing import Literal\ndef f(i: Literal[1, -1] | None) -> int:\n    return 0\nprint(f(0))\n",
     "int_literal_wrong_sign": "from typing import Literal\ndef f(i: Literal[-1]) -> int:\n    return i\nprint(f(1))\n",
     "int_literal_computed": "from typing import Literal\ndef f(i: Literal[1 + 2]) -> int:\n    return i\nprint(f(3))\n",
+    "identity_key_equality": """class Item:
+    def __init__(self, x: int):
+        self.x = x
+    def __eq__(self, other: object) -> bool:
+        return True
+key = Item(2)
+items: dict[Item, int] = {key: 5}
+print(items[key])
+""",
+    "identity_key_subclass": """class Item:
+    def __init__(self, x: int):
+        self.x = x
+class Child(Item):
+    __hash__ = None
+def index(key: Item) -> int:
+    return len({key: 2})
+print(index(Child(3)))
+""",
     "int_literal_wrong_bool": "from typing import Literal\ndef f(i: Literal[False]) -> bool:\n    return i\nprint(f(True))\n",
     "int_literal_wrong_flag": "from typing import Literal\ndef f(i: str | Literal[True] | None) -> str:\n    return 'ok'\nprint(f(False))\n",
     "int_literal_zero_flag": "from typing import Literal\ndef f(i: Literal[False]) -> bool:\n    return i\nprint(f(0))\n",

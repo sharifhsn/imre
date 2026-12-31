@@ -2,9 +2,13 @@
 //!
 //! Facts describe values at their evaluation points, not mutable heap locations.
 //! Calls cannot rebind a caller's integer locals, but every field, list item, and
-//! user-function result starts unknown. Container lengths have a storage-size
+//! user-function result starts unknown. A final native pass can use a
+//! closed proof covering every writer of a particular field and argument.
+//! Container lengths have a storage-size
 //! bound, but no relationship to a container's later length is retained. Indexed
 //! accesses must keep checking current bounds, including after alias mutation.
+
+mod native;
 
 use ruff_python_ast::CmpOp;
 use ruff_python_ast::UnaryOp;
@@ -174,9 +178,42 @@ impl RangeFacts<'_> {
 /// Computes facts after ownership-preserving IR rewrites have finished. Loop
 /// bodies are recorded only after their entry invariant reaches a fixed point.
 pub(crate) fn analyze(module: &Module) -> RangeFacts<'_> {
+    with_inputs(
+        module.functions.iter().chain([&module.entry]),
+        global_bounds(module),
+        native::Bounds::default(),
+    )
+}
+
+/// Run only on the final, closed module. A rewrite that moved or synthesized
+/// a call could otherwise invalidate the set of proven incoming operands.
+pub(crate) fn analyze_native(module: &Module) -> RangeFacts<'_> {
+    let local = analyze(module);
+    if !module
+        .class_fields
+        .iter()
+        .flatten()
+        .any(|&ty| ty == Type::Int || module.types.payload(ty) == Some(Type::Int))
+        || module.has_threads()
+    {
+        return local;
+    }
+    let bounds = native::infer(module, &local);
+    if bounds.is_empty() {
+        return local;
+    }
+    drop(local);
+    with_inputs(
+        module.functions.iter().chain([&module.entry]),
+        global_bounds(module),
+        bounds,
+    )
+}
+
+fn global_bounds(module: &Module) -> Vec<Interval> {
     let functions = module.functions.iter().chain([&module.entry]);
     if !module.globals.contains(&Type::Int) {
-        return analyze_functions(functions);
+        return Vec::new();
     }
     // A module slot is zero before initialization and again during teardown.
     // Include every writer, even in callbacks, dead branches and nested scopes.
@@ -204,13 +241,13 @@ pub(crate) fn analyze(module: &Module) -> RangeFacts<'_> {
             }
         });
     }
-    with_globals(functions, globals)
+    globals
 }
 
 pub(crate) fn analyze_functions<'ir>(
     functions: impl Iterator<Item = &'ir Function>,
 ) -> RangeFacts<'ir> {
-    with_globals(functions, Vec::new())
+    with_inputs(functions, Vec::new(), native::Bounds::default())
 }
 
 fn literal(value: &str) -> Interval {
@@ -220,16 +257,18 @@ fn literal(value: &str) -> Interval {
         .unwrap_or(Interval::UNKNOWN)
 }
 
-fn with_globals<'ir>(
+fn with_inputs<'ir>(
     functions: impl Iterator<Item = &'ir Function>,
     globals: Vec<Interval>,
+    bounds: native::Bounds,
 ) -> RangeFacts<'ir> {
     let mut analyzer = Analyzer {
         globals,
+        bounds,
         ..Analyzer::default()
     };
-    for function in functions {
-        analyzer.function(function);
+    for (id, function) in functions.enumerate() {
+        analyzer.function(function, id);
     }
     RangeFacts {
         intervals: IntegerFacts(analyzer.intervals),
@@ -242,7 +281,7 @@ fn with_globals<'ir>(
 /// A rewrite can query these bounds until it moves or replaces the original expressions.
 pub(crate) fn integer_bounds(function: &Function) -> IntegerFacts {
     let mut analyzer = Analyzer::default();
-    analyzer.function(function);
+    analyzer.function(function, 0);
     IntegerFacts(analyzer.intervals)
 }
 
@@ -539,6 +578,7 @@ impl Flow {
 
 #[derive(Default)]
 struct Analyzer {
+    bounds: native::Bounds,
     globals: Vec<Interval>,
     intervals: HashMap<*const Expr, Interval>,
     cursors: HashMap<*const Statement, Interval>,
@@ -547,7 +587,7 @@ struct Analyzer {
 }
 
 impl Analyzer {
-    fn function(&mut self, function: &Function) {
+    fn function(&mut self, function: &Function, id: usize) {
         // Named bindings can change source locals during comparison operands.
         // Compiler-owned scopes use explicit state transfers, but user binding
         // expressions retain the conservative generic integer path.
@@ -569,7 +609,7 @@ impl Analyzer {
             .collect();
         let mut entry = State(self.cleared.clone());
         for &slot in &function.params {
-            entry.0[slot] = Interval::UNKNOWN;
+            entry.0[slot] = self.bounds.param(id, slot);
         }
         self.block(&function.body, entry, true);
     }
@@ -1135,11 +1175,26 @@ impl Analyzer {
                 }
                 Interval::UNKNOWN
             }
+            ExprKind::Field(owner, index) => {
+                self.expression(owner, state, record);
+                if expression.ty == Type::Int {
+                    self.bounds.field_value(owner.ty, *index)
+                } else {
+                    Interval::UNKNOWN
+                }
+            }
+            ExprKind::Unwrap(value) if expression.ty == Type::Int => {
+                self.expression(value, state, record);
+                if let ExprKind::Field(owner, index) = &value.kind {
+                    self.bounds.field_value(owner.ty, *index)
+                } else {
+                    Interval::UNKNOWN
+                }
+            }
             ExprKind::Present(value)
             | ExprKind::Absent(value)
             | ExprKind::Unwrap(value)
-            | ExprKind::Unary(UnaryOp::Not, value)
-            | ExprKind::Field(value, _) => {
+            | ExprKind::Unary(UnaryOp::Not, value) => {
                 self.expression(value, state, record);
                 Interval::UNKNOWN
             }
@@ -1649,6 +1704,108 @@ mod tests {
         let mut output = Vec::new();
         crate::ir::walk_expressions(&function.body, &mut |expression| output.push(expression));
         output
+    }
+
+    #[test]
+    fn native_inputs_follow_formal_order_and_all_record_writers() {
+        use crate::ir::CallArgs;
+        let mut program = module("print(0)\n");
+        let class = Type::Class(0);
+        let owner = || Expr::local(0, class);
+        let field = |index| Expr {
+            ty: Type::Int,
+            kind: ExprKind::Field(Box::new(owner()), index),
+        };
+        program.class_fields = vec![vec![Type::Int; 2]];
+        program.functions = vec![Function {
+            params: vec![0, 1],
+            returns: Type::None,
+            locals: vec![class, Type::Int],
+            body: vec![Statement::SetField(owner(), 1, Expr::local(1, Type::Int))],
+        }];
+        let mut args = CallArgs::positional(vec![field(0), owner()]);
+        args.order = vec![1, 0];
+        program.entry.locals = vec![class];
+        program.entry.body = vec![
+            Statement::SetField(owner(), 0, Expr::integer(5)),
+            Statement::Expr(Expr {
+                ty: Type::None,
+                kind: ExprKind::Call(0, args),
+            }),
+            Statement::Expr(field(1)),
+        ];
+        let read = |program: &Module| {
+            let Statement::Expr(value) = &program.entry.body[2] else {
+                panic!()
+            };
+            assert_eq!(analyze(program).integer(value), None);
+            analyze_native(program).integer(value)
+        };
+        assert_eq!(read(&program), Some(IntRange { min: 0, max: 5 }));
+        for stmt in [
+            Statement::SetField(owner(), 0, Expr::integer(1_u128 << 100)),
+            Statement::AugmentField(owner(), 1, Binary::Add, Expr::integer(1)),
+            Statement::SetField(owner(), 0, field(1)),
+            Statement::Expr(Expr {
+                ty: Type::Callable(0),
+                kind: ExprKind::Callable {
+                    function: 0,
+                    receiver: None,
+                },
+            }),
+            Statement::Expr(Expr {
+                ty: class,
+                kind: ExprKind::Builtin(Builtin::RecordView, vec![owner()]),
+            }),
+        ] {
+            program.entry.body.push(stmt);
+            assert_eq!(read(&program), None);
+            program.entry.body.pop();
+        }
+        program.functions[0]
+            .body
+            .insert(0, Statement::Assign(1, Expr::integer(1_u128 << 90)));
+        assert_eq!(read(&program), None);
+        program.functions[0].body.remove(0);
+        program.class_fields.push(vec![Type::Int; 2]);
+        program.types.add_concrete_subclass(1, &[0]);
+        assert_eq!(read(&program), None);
+    }
+
+    #[test]
+    fn native_optional_field_proves_only_the_unwrapped_payload() {
+        let mut program = module("print(0)\n");
+        let class = Type::Class(0);
+        let ty = program.types.optional(Type::Int);
+        let owner = || Expr::local(0, class);
+        program.class_fields = vec![vec![ty]];
+        program.entry.locals = vec![class];
+        program.entry.body = vec![
+            Statement::SetField(
+                owner(),
+                0,
+                Expr {
+                    ty,
+                    kind: ExprKind::Present(Box::new(Expr::integer(7))),
+                },
+            ),
+            Statement::Expr(Expr {
+                ty: Type::Int,
+                kind: ExprKind::Unwrap(Box::new(Expr {
+                    ty,
+                    kind: ExprKind::Field(Box::new(owner()), 0),
+                })),
+            }),
+        ];
+        let Statement::Expr(value) = &program.entry.body[1] else {
+            panic!()
+        };
+        let ExprKind::Unwrap(field) = &value.kind else {
+            panic!()
+        };
+        let facts = analyze_native(&program);
+        assert_eq!(facts.integer(value), Some(IntRange { min: 0, max: 7 }));
+        assert_eq!(facts.integer(field), None);
     }
 
     #[test]

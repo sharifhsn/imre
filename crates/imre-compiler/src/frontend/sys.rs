@@ -449,6 +449,11 @@ impl Checker<'_> {
                 kind: ExprKind::Builtin(Builtin::BuiltinsHasLast, vec![]),
             }));
         }
+        if self.unshadowed_builtin(&call.func, "getattr")
+            && let Some(value) = crate::modules::frozen_default(call, |expr| self.resolve(expr))
+        {
+            return Ok(Some(Expr::boolean(value)));
+        }
         if hasattr && crate::modules::has_sys_attribute(call, |expr| self.resolve(expr)) {
             return Ok(Some(Expr::boolean(true)));
         }

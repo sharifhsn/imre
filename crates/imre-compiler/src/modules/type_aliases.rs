@@ -128,7 +128,9 @@ impl SourceGraph {
                 }
                 "bound" | "default" if self.closed_generic_argument(module, &keyword.value, 0) => {}
                 "bound"
-                    if self.callback_bound(module, &keyword.value).is_some()
+                    if self.reads_builtin(module, &keyword.value, "Exception")
+                        || self.reads_builtin(module, &keyword.value, "BaseException")
+                        || self.callback_bound(module, &keyword.value).is_some()
                         || self.quoted_class_bound(module, &keyword.value).is_some() => {}
                 _ => return None,
             }
@@ -1059,6 +1061,12 @@ impl SourceGraph {
                 }
                 "bound" if self.reads_builtin(parameter.module, &option.value, "float") => {
                     ty = types.int_or_float();
+                }
+                "bound"
+                    if self.reads_builtin(parameter.module, &option.value, "Exception")
+                        || self.reads_builtin(parameter.module, &option.value, "BaseException") =>
+                {
+                    ty = Type::Exception;
                 }
                 "bound" if self.reads_builtin(parameter.module, &option.value, "str") => {
                     ty = Type::Str

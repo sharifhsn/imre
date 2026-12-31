@@ -433,6 +433,9 @@ impl SourceGraph {
     /// Only fold tests whose operands are fixed by the resolved native modules.
     fn target_condition(&self, module: ModuleId, expr: &ast::Expr) -> Option<bool> {
         match expr {
+            ast::Expr::Call(call) if self.reads_builtin(module, &call.func, "getattr") => {
+                super::frozen_default(call, |expr| self.resolve(module, expr))
+            }
             ast::Expr::Call(call)
                 if self.reads_builtin(module, &call.func, "hasattr")
                     && call.arguments.keywords.is_empty()
@@ -2565,6 +2568,38 @@ print(Reader(1).offset)
         reachable(source).unwrap();
         let other = source.replace("@staticmethod", "@classmethod");
         assert!(reachable(&other).is_err());
+    }
+
+    #[test]
+    fn a_freezer_guard_requires_the_resolved_sys_module_and_literal_default() {
+        let source = r#"
+import sys as host
+
+def other() -> None:
+    print(globals())
+
+def run() -> None:
+    if getattr(host, "frozen", False):
+        other()
+    print(getattr(host, "frozen", True))
+
+run()
+"#;
+        reachable(source).unwrap();
+        for live in [
+            source.replace("False", "True"),
+            source.replace("False", "bool(0)"),
+            source.replace("def run()", "def run(host)"),
+            source.replace("def run()", "def run(getattr)"),
+            source.replace("frozen", "not_frozen"),
+        ] {
+            let graph = super::SourceGraph::single_with_mode(&live, true).unwrap();
+            let other = super::DefinitionId {
+                module: graph.entry,
+                statement: 1,
+            };
+            assert!(graph.includes(other), "pruned {live}");
+        }
     }
 
     #[test]

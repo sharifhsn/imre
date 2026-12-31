@@ -898,6 +898,26 @@ pub(crate) enum Adapter {
     StarMap,
 }
 
+/// Native executables have no freezer overlay. Only replace a literal
+/// default, since Python evaluates even an unused getattr argument.
+pub(crate) fn frozen_default(
+    call: &ast::ExprCall,
+    resolve: impl FnOnce(&ast::Expr) -> Option<Binding>,
+) -> Option<bool> {
+    let [
+        owner,
+        ast::Expr::StringLiteral(key),
+        ast::Expr::BooleanLiteral(default),
+    ] = call.arguments.args.as_slice()
+    else {
+        return None;
+    };
+    (key.value.to_str() == "frozen"
+        && call.arguments.keywords.is_empty()
+        && resolve(owner) == Some(Binding::IntrinsicModule(IntrinsicModule::Sys)))
+    .then_some(default.value)
+}
+
 /// A literal attribute query on these sealed names is constant.
 pub(crate) fn has_sys_attribute(
     call: &ast::ExprCall,

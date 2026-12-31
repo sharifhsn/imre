@@ -16,6 +16,7 @@ use crate::modules::{
     Binding, DefinitionId, Intrinsic, IntrinsicModule, SourceGraph, SourceModule,
 };
 
+mod captures;
 mod constants;
 mod dataclasses;
 mod enums;
@@ -274,6 +275,8 @@ pub(crate) struct Class<'syntax> {
     pub(crate) methods: Vec<ClassMethod>,
     /// Field writes required of every override called during construction.
     pub(crate) init_hooks: init_hooks::Hooks,
+    /// Immutable proof of which inferred fields may retain a bound method.
+    pub(crate) callback_fields: HashSet<String>,
     /// Class attributes and methods read before the derived layout is complete.
     pub(crate) value_hooks: HashMap<String, init_hooks::ReadHook>,
     /// A base initializer that passes self to Python needs the entire derived layout ready.
@@ -2563,6 +2566,13 @@ fn collect_class<'syntax>(
             }
         }
     }
+    let mut captures = captures::Captures::default();
+    if base.is_some_and(|(_, parent)| !parent.callback_fields.is_empty()) {
+        return Err(module.diagnostic(
+            node,
+            "a bound initializer callback requires a sealed receiver",
+        ));
+    }
     let constructor_fields = !is_enum && dataclass.is_none();
     if constructor_fields && let Some(init) = initializer {
         let infer = fields.len() == inherited_fields.len();
@@ -2573,6 +2583,41 @@ fn collect_class<'syntax>(
         if infer {
             init_mappings::infer(graph, definition.module, init, &mut methods, &mut fields);
             inheritance::reserve_fields(definition.module, &methods[init], &mut fields);
+            if !exception_layout
+                && fixed_slots.is_none()
+                && !value_struct
+                && !abc
+                && node.decorator_list.is_empty()
+                && method_origins[init] == definition
+                && let Some(plan) = captures::Captures::discover(
+                    graph,
+                    definition,
+                    &methods[init],
+                    &methods,
+                    &method_kinds,
+                    &method_origins,
+                )
+                && plan.slots.keys().all(|name| {
+                    !class_bindings.contains(name) && !fields.iter().any(|f| &f.name == name)
+                })
+            {
+                // The field order belongs to the program, never to hash iteration.
+                let mut slots: Vec<_> = plan.slots.iter().collect();
+                slots.sort_by_key(|(_, range)| range.start());
+                for (name, &range) in slots {
+                    fields.push(Field {
+                        module: definition.module,
+                        name: name.clone(),
+                        ty: FieldType::InitialStore(range),
+                        weak_proxy: false,
+                        default: None,
+                        kw_only: false,
+                        repr: true,
+                        compare: true,
+                    });
+                }
+                captures = plan;
+            }
             if let Some(slots) = &fixed_slots {
                 inheritance::branch_slots(definition.module, &methods[init], slots, &mut fields);
             }
@@ -2891,7 +2936,15 @@ fn collect_class<'syntax>(
         .map(|(_, parent)| parent.init_hooks.clone())
         .unwrap_or_default();
     let hook_writes = |name: &str, site: init_hooks::Site<'_>| {
-        init_hooks::method_writes(graph, &methods, &method_kinds, &method_origins, name, site)
+        init_hooks::method_writes(
+            graph,
+            &methods,
+            &method_kinds,
+            &method_origins,
+            name,
+            site,
+            &captures,
+        )
     };
     for (name, expected) in &init_hooks {
         if names.contains(name) {
@@ -3168,6 +3221,7 @@ fn collect_class<'syntax>(
         name: node.name.as_str().to_owned(),
         value_hooks,
         init_hooks,
+        callback_fields: captures.slots.into_keys().collect(),
         init_exposes_self,
         pending_slots,
         node: source.clone(),
@@ -4284,6 +4338,36 @@ impl<'a> Visitor<'a> for SelfUse<'a, '_> {
 #[cfg(test)]
 mod fixed_slot_tests {
     use super::*;
+
+    #[test]
+    fn creating_a_bound_method_in_a_hook_does_not_authorize_calls_or_leaks() {
+        for body in [
+            "self.alias = self.show\n        later = self.alias()",
+            "v = self.show\n        later = v()\n        self.alias = self.show",
+            "v = self.show\n        leaked = publish(v)\n        self.alias = self.show",
+            "self.alias = self.show\n        more = self",
+            "self.alias = self.show\n        later = self.missing",
+            "self.alias = self.show\n        self.alias = self.show",
+        ] {
+            let source = format!(
+                "class Reader:\n    def __init__(self) -> None:\n        self.configure()\n    def show(self) -> int:\n        return 1\n    def configure(self) -> None:\n        {body}\n"
+            );
+            let graph = SourceGraph::single(&source).unwrap();
+            assert!(Classes::collect(&graph).is_err(), "accepted {body}");
+        }
+    }
+
+    #[test]
+    fn a_saved_method_in_a_hook_has_a_distinct_slot() {
+        let graph = SourceGraph::single(
+            "class Reader:\n    def __init__(self) -> None:\n        self.configure()\n    def show(self) -> int:\n        return 1\n    def configure(self) -> None:\n        self.alias = self.show\n",
+        ).unwrap();
+        let classes = Classes::collect(&graph).unwrap();
+        let class = &classes.definitions[0];
+        assert_eq!(class.callback_fields, HashSet::from(["alias".to_owned()]));
+        assert_eq!(class.fields.len(), 1);
+        assert_eq!(class.fields[0].name, "alias");
+    }
 
     #[test]
     fn population_loops_cannot_initialize_slots_or_rebind_the_receiver() {

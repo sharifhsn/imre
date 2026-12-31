@@ -442,7 +442,14 @@ impl Checker<'_> {
             } else {
                 value
             };
-            if native_field(self.types, ty) {
+            let record = &self.classes.declarations.definitions[class];
+            let callback = record.callback_fields.contains(&record.fields[field].name);
+            let supported = if callback {
+                matches!(ty, Type::Callable(_)) && self.types.signature(ty).is_some()
+            } else {
+                native_field(self.types, ty)
+            };
+            if supported {
                 inference
                     .field_updates
                     .borrow_mut()

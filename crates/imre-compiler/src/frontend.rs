@@ -666,6 +666,22 @@ impl<'a> ClassInfo<'a> {
         // Each omitted recursive edge strictly decreases in construction
         // order. Keep indirect paths through mutable containers.
         let mut ownership = std::borrow::Cow::Borrowed(&self.fields);
+        // A callback owns its receiver through the callable or partial
+        // record. Its function signature alone does not describe these
+        // edges. The collector walks their descriptors at a safe point.
+        for (id, class) in self.declarations.definitions.iter().enumerate() {
+            if class.callback_fields.is_empty() {
+                continue;
+            }
+            for (slot, field) in class.fields.iter().enumerate() {
+                if class.callback_fields.contains(&field.name)
+                    && matches!(self.fields[id][slot], Type::Callable(_))
+                {
+                    self.traced.insert((id, slot));
+                    ownership.to_mut()[id][slot] = Type::None;
+                }
+            }
+        }
         for (&owner, &(field, _)) in &self.parent_links {
             ownership.to_mut()[owner][field] = Type::None;
         }
@@ -1759,12 +1775,17 @@ fn lower_graph(
         let mut dictionaries = HashMap::new();
         let mut observes_reader_name = false;
         let mut function_views = callables::FunctionViews::default();
-        let mut stored_callbacks: HashSet<_> = classes
-            .fields
-            .iter()
-            .flatten()
-            .filter_map(|&ty| callables::field_signature(ty, &types))
-            .collect();
+        let mut stored_callbacks = HashSet::new();
+        for (id, fields) in classes.fields.iter().enumerate() {
+            for (slot, &ty) in fields.iter().enumerate() {
+                // The receiver-local hook proof and runtime tracing cover
+                // only the direct slot. Every other storage check remains.
+                if matches!(ty, Type::Callable(_)) && classes.traced.contains(&(id, slot)) {
+                    continue;
+                }
+                stored_callbacks.extend(callables::field_signature(ty, &types));
+            }
+        }
         // A checked direct call supplies every formal. An uncalled declaration
         // cannot establish a container's callback ABI merely by naming the type.
         let mut uncalled = functions

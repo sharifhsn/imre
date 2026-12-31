@@ -99,7 +99,14 @@ pub(super) fn semantics(
                 | (u32::from(scalar_fields) << 6)
                 | display
                 | (u32::from(metadata.async_str) << 11)
-                | (u32::from(metadata.fields.iter().any(|field| field.traced)) << 13);
+                | (u32::from(metadata.fields.iter().any(|field| field.traced)) << 13)
+                | (u32::from(
+                    metadata
+                        .fields
+                        .iter()
+                        .zip(&module.class_fields[class])
+                        .any(|(field, ty)| field.traced && matches!(ty, Type::Callable(_))),
+                ) << 14);
             // The runtime walks the physical layout. Hidden cache and shadow fields
             // own their payloads, but have no public name, equality, or repr role.
             let layout = (0..module.class_fields[class].len()).map(|index| {

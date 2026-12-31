@@ -908,6 +908,7 @@ fn namespace_class(
         positional_payload: false,
         value_hooks: Default::default(),
         init_hooks: Default::default(),
+        callback_fields: Default::default(),
         init_exposes_self: false,
         pending_slots: HashSet::new(),
         exception_aliases: Default::default(),

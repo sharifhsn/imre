@@ -1,0 +1,87 @@
+{
+  "python": "3.14.5",
+  "module_sha256": "ccc528ed0abe14e185fd3b42da408ca6bd5512ef95097e3352f73f281de37920",
+  "driver_sha256": "e0da0a76f9d084dfd081f35aee4c67a0d54e2ac1a1783512be563a69a4c8658f",
+  "cases": {
+    "empty": {
+      "source": "",
+      "output": "no cell\n"
+    },
+    "ordinary": {
+      "source": "def f(x):\n    return x + 1\n",
+      "output": "no cell\n"
+    },
+    "cell": {
+      "source": "get_ipython().run_cell_magic('time', '', 'f()')",
+      "output": "cell '%%time' 'f()'\n"
+    },
+    "nested": {
+      "source": "def f():\n    get_ipython().run_cell_magic('cmd', 'π', 'a\\nb')",
+      "output": "cell '%%cmd π' 'a\\nb'\n"
+    },
+    "wrong_receiver": {
+      "source": "factory().run_cell_magic('cmd', '', '42')",
+      "output": "no cell\n"
+    },
+    "non_string": {
+      "source": "get_ipython().run_cell_magic('cmd', '', 42)",
+      "output": "no cell\n"
+    },
+    "keyword": {
+      "source": "get_ipython().system(cmd='true')",
+      "output": "no cell\n"
+    },
+    "missing": {
+      "source": "get_ipython().getoutput()",
+      "output": "no cell\n"
+    },
+    "unpack": {
+      "source": "get_ipython().system(*args)",
+      "output": "no cell\n"
+    },
+    "line": {
+      "source": "get_ipython().run_line_magic('time', 'foo()')",
+      "output": "no cell\n1 0 '%time foo()'\n"
+    },
+    "query": {
+      "source": "get_ipython().run_line_magic('pinfo', 'name')",
+      "output": "no cell\n1 0 '?name'\n"
+    },
+    "double_query": {
+      "source": "get_ipython().run_line_magic('pinfo2', 'f')",
+      "output": "no cell\n1 0 '??f'\n"
+    },
+    "bare": {
+      "source": "get_ipython().run_line_magic('ls', '')",
+      "output": "no cell\n1 0 '%ls'\n"
+    },
+    "shell": {
+      "source": "get_ipython().system('ls')",
+      "output": "no cell\n1 0 '!ls'\n"
+    },
+    "output": {
+      "source": "get_ipython().getoutput('ls')",
+      "output": "no cell\n1 0 '!!ls'\n"
+    },
+    "assignment": {
+      "source": "x = get_ipython().getoutput('ls')",
+      "output": "no cell\n1 4 '!ls'\n"
+    },
+    "annotated": {
+      "source": "π: str = get_ipython().getoutput('wc -c')",
+      "output": "no cell\n1 10 '!wc -c'\n"
+    },
+    "uninitialized": {
+      "source": "x: str",
+      "output": "no cell\n"
+    },
+    "several": {
+      "source": "α = get_ipython().getoutput('a'); get_ipython().system('b')",
+      "output": "no cell\n1 5 '!a'\n1 35 '!b'\n"
+    },
+    "block": {
+      "source": "if x:\n    files = get_ipython().getoutput('ls')\n    info = get_ipython().run_line_magic('env', 'HOME')\nelse:\n    get_ipython().system('true')",
+      "output": "no cell\n2 12 '!ls'\n3 11 '%env HOME'\n5 4 '!true'\n"
+    }
+  }
+}

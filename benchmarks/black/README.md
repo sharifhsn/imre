@@ -211,6 +211,32 @@ ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 python3.14 -BS verify_ast.py \
 cmp strings.json "$work/strings.json"
 ```
 
+## Validate notebook syntax visitors
+
+[The visitor comparison](visitors.json) checks the unmodified
+`CellMagicFinder` and `MagicFinder` classes, their result records,
+and both guard helpers from Black's `handle_ipynb_magics.py`. The driver
+parses Python source in the form produced by IPython's input transformer.
+It prints the selected cell header and body and the command text, line
+and UTF-8 column for each entry in traversal order. Both visitors share
+the parsed tree. This test covers syntax analysis after input transformation.
+
+[Imre 1432c460f](https://github.com/sharifhsn/imre/commit/1432c460fde2fe93aff692585726f33547f237c4)
+matched CPython 3.14.5 on 20 cases in optimized and AddressSanitizer
+builds. The inputs include nested calls, multiple commands on a line,
+Unicode columns, annotated assignments and similar calls that must be ignored.
+
+```bash
+visitors=(python3.14 -BS verify_visitors.py --wheels "$work/wheels")
+"${visitors[@]}" --prepare "$work/visitors.py"
+../../target/release/imre build --opt-level 3 --no-cache --sanitize \
+    --runtime ../../target/release/libimre_runtime.a --clang "$(command -v clang-18)" \
+    -o "$work/visitors" "$work/visitors.py"
+ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 "${visitors[@]}" \
+    --program "$work/visitors" --output "$work/visitors.json"
+cmp visitors.json "$work/visitors.json"
+```
+
 ## Measure formatter performance
 
 After the native correctness check, use an otherwise idle CPU and a pinned

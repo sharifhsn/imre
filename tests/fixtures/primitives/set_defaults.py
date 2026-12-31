@@ -29,3 +29,12 @@ print(count())
 print(remember("violet", BLUE), remember("violet"), remember("violet"))
 print(count())
 print(visit(3), visit(4), visit(8, seen={0}), visit(0))
+
+
+def mark(key: int, seen: set[int] = {1}) -> bool:
+    known = key in seen
+    seen.add(key)
+    return known
+
+
+print(mark(1), mark(2), mark(2), mark(2, {3}), mark(3))

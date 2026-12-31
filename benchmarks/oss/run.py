@@ -66,9 +66,10 @@ class Cache:
     def __init__(self, path, offline):
         self.path = path
         self.offline = offline
+        self.prefer_mirror = False
         path.mkdir(exist_ok=True, parents=True)
 
-    def fetch(self, url, digest):
+    def fetch(self, url, digest, *, mirror=None):
         if not re.fullmatch("[0-9a-f]{64}", digest):
             raise ValueError(f"Invalid SHA-256 for {url}")
         dst = self.path / digest
@@ -77,15 +78,24 @@ class Cache:
                 raise FileNotFoundError(f"Missing cached file {digest} for {url}")
             with tempfile.TemporaryDirectory(dir=self.path) as tmp:
                 path = Path(tmp) / "download"
+                primary = url
+                if self.prefer_mirror and mirror:
+                    primary, mirror = mirror, url
                 try:
-                    _download(url, path)
+                    _download(primary, path)
                 except subprocess.CalledProcessError as error:
-                    # Shared runners can exhaust Maven Central's HTTP quota.
-                    # Retry only a failed HTTP response for the same JAR.
-                    if error.returncode != 22 or not url.startswith(MAVEN_CENTRAL):
+                    # Shared runners can exhaust a host's HTTP quota. Only an
+                    # HTTP error permits trying the same pin on another host.
+                    if error.returncode != 22:
+                        raise
+                    if url.startswith(MAVEN_CENTRAL):
+                        mirror = MAVEN_MIRROR + url.removeprefix(MAVEN_CENTRAL)
+                    elif mirror:
+                        self.prefer_mirror = not self.prefer_mirror
+                    else:
                         raise
                     path.unlink(missing_ok=True)
-                    _download(MAVEN_MIRROR + url.removeprefix(MAVEN_CENTRAL), path)
+                    _download(mirror, path)
                 if sha256(path) != digest:
                     raise ValueError(f"Download checksum mismatch for {url}")
                 path.replace(dst)
@@ -99,7 +109,12 @@ class Cache:
             or ".." in Path(source).parts
         ):
             raise ValueError(f"Invalid GitHub pin {source}")
-        return self.fetch(f"https://raw.githubusercontent.com/{source}", digest)
+        owner, project, ref, path = source.split("/", 3)
+        return self.fetch(
+            f"https://raw.githubusercontent.com/{source}",
+            digest,
+            mirror=f"https://cdn.jsdelivr.net/gh/{owner}/{project}@{ref}/{path}",
+        )
 
 
 def environment(work):

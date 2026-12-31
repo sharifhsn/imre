@@ -155,7 +155,28 @@ class CacheTests(unittest.TestCase):
         self.cache.offline = True
         with self.assertRaises(FileNotFoundError):
             self.cache.raw(self.source, self.digest)
-        run.assert_called_once()
+        self.assertEqual(run.call_count, 2)
+
+    @patch("run.subprocess.run")
+    def test_raw_mirror_retains_commit_and_checksums(self, run):
+        primary = "https://raw.githubusercontent.com/" + self.source
+        mirror = f"https://cdn.jsdelivr.net/gh/example/repo@{'a' * 40}/script.py"
+
+        def download(command, *, check):
+            path = command[command.index("-o") + 1]
+            if command[-1] == primary:
+                path.write_bytes(b"partial")
+                raise subprocess.CalledProcessError(22, command)
+            self.assertEqual(command[-1], mirror)
+            self.assertFalse(path.exists())
+            path.write_bytes(self.data)
+
+        run.side_effect = download
+        with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+            self.cache.raw(self.source, "0" * 64)
+        self.assertEqual(list(self.cache.path.iterdir()), [])
+        self.assertEqual(self.cache.raw(self.source, self.digest).read_bytes(), self.data)
+        self.assertEqual(run.call_count, 3)
 
 
 class EngineOrderTests(unittest.TestCase):

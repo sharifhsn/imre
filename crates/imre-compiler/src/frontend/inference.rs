@@ -841,6 +841,39 @@ impl Checker<'_> {
         self.iterated_layout(ty)
     }
 
+    /// Recover scalar fields that the Python checker could not infer in an
+    /// unannotated generator. Only a direct, unmodified range cursor supplies
+    /// an int here. Reads and appends still go through normal checking.
+    fn appended_tuple(&self, insertion: &Insertion<'_>) -> Option<Type> {
+        let ast::Expr::Tuple(fields) = insertion.value else {
+            return None;
+        };
+        let fields = fields
+            .elts
+            .iter()
+            .map(|e| {
+                if let Some(ty) = self.graph.session.scalar_type(self.module, e) {
+                    return Some(ty);
+                }
+                if let Some(loop_) = insertion.for_loop
+                    && let Some(target) = loop_.target.as_name_expr()
+                    && e.as_name_expr().is_some_and(|name| name.id == target.id)
+                    && !loop_.is_async
+                    && loop_
+                        .iter
+                        .as_call_expr()
+                        .is_some_and(|call| self.unshadowed_builtin(&call.func, "range"))
+                    && !narrowing::assigned_names(&loop_.body).contains(target.id.as_str())
+                {
+                    return Some(Type::Int);
+                }
+                self.known_storage(e)
+                    .filter(|ty| ty.builtin_scalar_name().is_some())
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(self.types.tuple(fields))
+    }
+
     fn single_insertion(&self, name: &str, set: bool, later: &[ast::Stmt]) -> Option<Type> {
         // A fresh list replaced by the result of a text read has no append
         // sites. The subsequent checked assignment still validates the layout.
@@ -876,6 +909,7 @@ impl Checker<'_> {
         if !set {
             return self
                 .insertion_value_layout(insertion.value)
+                .or_else(|| self.appended_tuple(&insertion))
                 .or_else(|| self.appended_groups(insertion.value, insertion.for_loop?));
         }
         if let Some(ty) = self.graph.session.scalar_type(self.module, insertion.value) {
@@ -883,40 +917,6 @@ impl Checker<'_> {
         }
         if let Some(element) = self.intersection_element(name, later) {
             return Some(element);
-        }
-        if !set && let ast::Expr::List(items) = insertion.value {
-            let (first, rest) = items.elts.split_first()?;
-            let ty = self.graph.session.scalar_type(self.module, first)?;
-            if rest
-                .iter()
-                .all(|item| self.graph.session.scalar_type(self.module, item) == Some(ty))
-            {
-                return Some(self.types.list(ty));
-            }
-        }
-        if !set && let ast::Expr::Tuple(fields) = insertion.value {
-            let fields = fields
-                .elts
-                .iter()
-                .map(|e| {
-                    if let Some(ty) = self.graph.session.scalar_type(self.module, e) {
-                        return Some(ty);
-                    }
-                    // The Python type checker may not have an annotation
-                    // for an input of an inferred generator. Its native
-                    // signature and a range cursor supply exact scalars.
-                    if let Some(loop_) = insertion.for_loop
-                        && loop_.target.as_name_expr()?.id == e.as_name_expr()?.id
-                        && !loop_.is_async
-                        && self.unshadowed_builtin(&loop_.iter.as_call_expr()?.func, "range")
-                    {
-                        return Some(Type::Int);
-                    }
-                    self.known_storage(e)
-                        .filter(|ty| ty.builtin_scalar_name().is_some())
-                })
-                .collect::<Option<Vec<_>>>()?;
-            return Some(self.types.tuple(fields));
         }
         let for_loop = insertion.for_loop?;
         if self.returns == Type::Unrepresented {

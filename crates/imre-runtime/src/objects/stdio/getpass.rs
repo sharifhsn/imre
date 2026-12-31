@@ -43,7 +43,12 @@ impl Terminal {
 
     fn set(&self, attrs: &libc::termios) -> io::Result<()> {
         #[cfg(target_os = "macos")]
-        let action = libc::TCSAFLUSH | libc::TCSASOFT;
+        let action = {
+            // Darwin's <sys/termios.h> defines this flag to leave hardware
+            // state unchanged. The Rust libc bindings omit it on macOS.
+            const TCSASOFT: libc::c_int = 0x10;
+            libc::TCSAFLUSH | TCSASOFT
+        };
         #[cfg(not(target_os = "macos"))]
         let action = libc::TCSAFLUSH;
         loop {

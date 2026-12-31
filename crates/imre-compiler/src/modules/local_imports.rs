@@ -59,6 +59,15 @@ impl Loader<'_> {
                 }
                 continue;
             }
+            if let ast::Stmt::Try(block) = stmt {
+                // A local name from an exception handler only dominates
+                // subsequent uses in the same handler. Keep the protected
+                // suite opaque since import failure there can be caught.
+                for ast::ExceptHandler::ExceptHandler(handler) in &block.handlers {
+                    self.local_definitions(id, f, &handler.body, eager)?;
+                }
+                continue;
+            }
             let ast::Stmt::ImportFrom(import) = stmt else {
                 continue;
             };
@@ -106,7 +115,7 @@ impl Loader<'_> {
         Ok(())
     }
 
-    /// A function defined directly by an already scheduled source module
+    /// A function or class defined by an already scheduled source module
     /// can have a stable identity even when other statements in the module
     /// have effects. Do not move or eliminate those statements. The
     /// consumer must prove publication at every possible initializer call.
@@ -131,12 +140,19 @@ impl Loader<'_> {
         {
             return None;
         }
-        let f = source
-            .parsed
-            .suite()
-            .get(def.statement)?
-            .as_function_def_stmt()?;
-        (f.name.as_str() == symbol && plain_function(f, None)).then_some(def)
+        let direct = match source.parsed.suite().get(def.statement)? {
+            ast::Stmt::FunctionDef(f) => f.name.as_str() == symbol && plain_function(f, None),
+            ast::Stmt::ClassDef(c) => {
+                c.name.as_str() == symbol
+                    && c.decorator_list.is_empty()
+                    && c.type_params.is_none()
+                    && c.arguments.as_ref().is_none_or(|args| {
+                        args.keywords.is_empty() && args.args.iter().all(ast::Expr::is_name_expr)
+                    })
+            }
+            _ => false,
+        };
+        direct.then_some(def)
     }
 
     /// Select the first physical provider under the owning package. Read its

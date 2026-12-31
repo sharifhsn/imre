@@ -228,7 +228,11 @@ impl SourceGraph {
         let Some((owner, class)) = self.declared_class(module, item) else {
             return false;
         };
-        if !self.identity_class_decorators(owner, class)
+        // A regular dataclass decorator updates the existing class in place.
+        // slots=True can return a different class, so keep rejecting it here.
+        if (!self.identity_class_decorators(owner, class)
+            && !matches!(crate::classes::dataclass_options(self, owner, class),
+                Ok(Some(options)) if !options.value_struct && !options.slots))
             || class.type_params.is_some()
             || self.has_generic_hook(owner, class)
         {
@@ -462,7 +466,9 @@ impl SourceGraph {
         let mut remaining = HashSet::new();
         let mut needed = 0;
         for item in provided {
-            if self.closed_generic_argument(module, item, 0) {
+            // typing accepts a direct None argument as type(None). This
+            // conversion does not apply to expressions like None | None.
+            if item.is_none_literal_expr() || self.closed_generic_argument(module, item, 0) {
                 continue;
             }
             let (var, default) = self.type_parameter(module, class, item)?;

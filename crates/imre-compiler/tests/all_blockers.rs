@@ -73,7 +73,12 @@ fn the_ordinary_check_still_stops_at_the_first_diagnostic() {
     assert!(output.stdout.is_empty());
     assert_eq!(
         relative(&output.stderr),
-        "main.py:20:9: Imre: del cannot release a local of this type\n"
+        concat!(
+            "main.py:20:9: Imre: del cannot release a local of this type\n",
+            "   |\n",
+            "20 |     del side\n",
+            "   |         ^^^^\n",
+        )
     );
 }
 
@@ -162,7 +167,18 @@ fn a_use_of_a_class_without_a_fixed_layout_names_the_located_reason() {
         .replace(&format!("{}/", directory.display()), "");
     assert_eq!(
         stderr,
-        "main.py:1:1: Imre: use a pass-only body or a fixed initializer with one call to super().__init__()\n"
+        concat!(
+            "main.py:1:1: Imre: use a pass-only body or a fixed initializer with one call to super().__init__()\n",
+            "  |\n",
+            "1 | / class LookupFailed(Exception):\n",
+            "2 | |     def __init__(self, key: str, strict: bool) -> None:\n",
+            "3 | |         if strict:\n",
+            "4 | |             self.key = key\n",
+            "5 | |         else:\n",
+            "6 | |             self.key = \"\"\n",
+            "7 | |         super().__init__(key)\n",
+            "  | |_____________________________^\n",
+        )
     );
     listed("all_blockers_layout", &[]);
 }

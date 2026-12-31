@@ -3842,6 +3842,9 @@ pub(crate) enum Statement {
     /// whitespace split mapped through int. Check arity before binding.
     UnpackSplitInts {
         input: Expr,
+        /// A lazy map converts at the unpack target. Eager conversions
+        /// carry their own location on the input expression.
+        mapped_origin: Option<Box<FixedOrigin>>,
         length: usize,
         items: Vec<usize>,
     },

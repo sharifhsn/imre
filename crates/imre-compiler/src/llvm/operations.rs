@@ -435,8 +435,9 @@ impl Emitter<'_, '_> {
                 input,
                 length,
                 items,
+                mapped_origin,
             } => {
-                self.unpack_split_ints(input, *length, items);
+                self.unpack_split_ints(input, *length, items, mapped_origin.as_deref());
             }
             Statement::AugmentItem(receiver, key, op, rhs) => {
                 self.augment_item(receiver, key, *op, rhs)

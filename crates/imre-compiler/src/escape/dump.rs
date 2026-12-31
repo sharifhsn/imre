@@ -95,6 +95,7 @@ fn stmt(s: &Statement, d: usize, out: &mut String) {
             input,
             length,
             items,
+            ..
         } => {
             let _ = writeln!(
                 out,

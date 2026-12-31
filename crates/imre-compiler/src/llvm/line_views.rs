@@ -209,7 +209,13 @@ impl Emitter<'_, '_> {
         (data, len)
     }
 
-    pub(super) fn unpack_split_ints(&mut self, input: &Expr, length: usize, items: &[usize]) {
+    pub(super) fn unpack_split_ints(
+        &mut self,
+        input: &Expr,
+        length: usize,
+        items: &[usize],
+        mapped_origin: Option<&ir::FixedOrigin>,
+    ) {
         let ExprKind::Builtin(op, args) = &input.kind else {
             unreachable!("checked integer conversion")
         };
@@ -242,7 +248,12 @@ impl Emitter<'_, '_> {
                 Some(source),
             )
         };
-        let operand = self.at_builtin_origin(op, |e| e.checked_int_word(call));
+        let operand = if let Some(target) = mapped_origin {
+            let origin = CheckedFaultOrigin::Single(target.clone());
+            self.at_fault_origin(Some(origin), |e| e.checked_int_word(call))
+        } else {
+            self.at_builtin_origin(op, |e| e.checked_int_word(call))
+        };
         if let Some(source) = owner {
             self.release_operand(&source);
         }

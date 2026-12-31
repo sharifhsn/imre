@@ -203,6 +203,7 @@ impl Analysis<'_> {
                     input,
                     length,
                     items,
+                    ..
                 } => {
                     self.expression(input, state);
                     state[*length] = None;

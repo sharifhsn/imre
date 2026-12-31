@@ -237,11 +237,13 @@ impl Verifier<'_> {
                 input,
                 length,
                 items,
+                mapped_origin,
             } => {
                 require(
                     matches!(
-                        input.kind,
-                        ExprKind::Builtin(Builtin::SplitIntList { .. } | Builtin::Split, _)
+                        (&input.kind, mapped_origin),
+                        (ExprKind::Builtin(Builtin::SplitIntList { .. }, _), None)
+                            | (ExprKind::Builtin(Builtin::Split, _), Some(_))
                     ),
                     "integer unpack requires an eager or mapped split conversion",
                 )?;

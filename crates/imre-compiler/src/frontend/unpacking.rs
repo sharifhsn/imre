@@ -1861,6 +1861,8 @@ impl PatternBinder for Checker<'_> {
             clear.extend_from_slice(&items);
             let mut body = vec![Statement::UnpackSplitInts {
                 input: value,
+                mapped_origin: matches!(row, Some(Row::MappedSplit))
+                    .then(|| Box::new(self.fixed_origin(target.range(), None))),
                 length,
                 items,
             }];

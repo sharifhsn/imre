@@ -148,6 +148,33 @@ impl Generator {
         word
     }
 
+    // Match the Python word stream exactly. A partial word contributes its
+    // high bits, after any complete lower word. Zero bits consume no draw.
+    #[inline]
+    fn bits64(&mut self, count: u32) -> u64 {
+        match count {
+            0 => 0,
+            1..=32 => u64::from(self.word() >> (32 - count)),
+            33..=64 => {
+                let low = u64::from(self.word());
+                let high = u64::from(self.word() >> (64 - count));
+                low | (high << 32)
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    fn below64(&mut self, stop: u64) -> u64 {
+        debug_assert_ne!(stop, 0);
+        let width = stop.ilog2() + 1;
+        loop {
+            let value = self.bits64(width);
+            if value < stop {
+                return value;
+            }
+        }
+    }
+
     fn bits(&mut self, count: u64) -> Result<BigUint> {
         if count == 0 {
             return Ok(BigUint::zero());
@@ -307,6 +334,10 @@ fn integer_result(result: Result<BigInt>) -> Word {
 pub unsafe extern "C" fn imre_random_bits(count: Word) -> Word {
     // SAFETY: the compiler roots this Python integer for the call.
     let count = unsafe { Int::borrow(count) };
+    if let Some(bits @ 0..=64) = count.as_small() {
+        return crate::prefix_words::scalar(with_generator(|rng| rng.bits64(bits as u32)))
+            .into_raw();
+    }
     integer_result(random_bits(&count))
 }
 
@@ -349,6 +380,12 @@ fn sequence_index(length: &BigUint, secure: bool) -> Result<BigUint> {
 pub unsafe extern "C" fn imre_random_choice_index(length: Word) -> Word {
     // SAFETY: the compiler roots the result of len().
     let length = unsafe { Int::borrow(length) };
+    if let Some(n) = length.as_small()
+        && n > 0
+        && isize::try_from(n).is_ok()
+    {
+        return Int::from(with_generator(|rng| rng.below64(n as u64)) as i64).into_raw();
+    }
     integer_result(choice_index(&length, false))
 }
 
@@ -429,6 +466,43 @@ pub(crate) fn randint(start: &BigInt, stop: &BigInt) -> Result<BigInt> {
 
 /// Select from an arithmetic progression without materializing it. A range used
 /// as a sequence must fit len(); randrange and randint admit arbitrary widths.
+/// Use a native word for ordinary Python ranges. Finish all validation
+/// before drawing, so a slow path never consumes part of a random sample.
+fn native_progression(start: &Int, stop: &Int, step: &Int, mode: u32) -> Option<Int> {
+    if mode > 3 {
+        return None;
+    }
+    let start = start.as_i128()?;
+    let stop = stop.as_i128()?;
+    let step = if mode == 1 { 1 } else { step.as_i128()? };
+    if step == 0 || (mode == 3 && step != 1) {
+        return None;
+    }
+    let count = if mode == 1 {
+        stop.checked_sub(start)?.checked_add(1)?
+    } else {
+        let width = if step > 0 {
+            stop.checked_sub(start)?
+        } else {
+            start.checked_sub(stop)?
+        };
+        if width <= 0 {
+            return None;
+        }
+        (width - 1) / step.checked_abs()? + 1
+    };
+    let count = u64::try_from(count).ok()?;
+    if count == 0 || (mode == 2 && isize::try_from(count).is_err()) {
+        return None;
+    }
+    // The displacement fits in the checked width. The endpoint is bounded
+    // by start and stop, so the multiplication and addition cannot overflow.
+    let index = with_generator(|rng| rng.below64(count));
+    Some(crate::prefix_words::scalar(
+        start + step * i128::from(index),
+    ))
+}
+
 fn progression(start: &BigInt, stop: &BigInt, step: &BigInt, mode: u32) -> Result<BigInt> {
     if mode == 3 && *step != BigInt::from(1u32) {
         return Err(Error::new(
@@ -491,12 +565,39 @@ pub unsafe extern "C" fn imre_random_progression(
 ) -> Word {
     // SAFETY: the compiler roots the three integer operands in source order.
     let (start, stop, step) = unsafe { (Int::borrow(start), Int::borrow(stop), Int::borrow(step)) };
+    if let Some(value) = native_progression(&start, &stop, &step, mode) {
+        return value.into_raw();
+    }
     integer_result(progression(&start.big(), &stop.big(), &step.big(), mode))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scalar_and_multiword_draws_share_limb_order_and_rejection_counts() {
+        let mut actual = Generator::from_key(&[123, 456]);
+        let mut expected = Generator::from_key(&[123, 456]);
+        for _ in 0..24 {
+            for bits in 0..=64 {
+                let Ok(value) = expected.bits(bits.into()) else {
+                    panic!("word draw failed")
+                };
+                assert_eq!(actual.bits64(bits), value.to_u64().unwrap());
+            }
+            for width in 0..64 {
+                let power = 1u64 << width;
+                for stop in [(power - 1).max(1), power, power + 1, u64::MAX] {
+                    let Ok(value) = expected.below(&stop.into()) else {
+                        panic!("bounded draw failed")
+                    };
+                    assert_eq!(actual.below64(stop), value.to_u64().unwrap());
+                }
+            }
+            assert_eq!(actual.random().to_bits(), expected.random().to_bits());
+        }
+    }
 
     #[test]
     fn module_draws_share_state_across_entry_points() {

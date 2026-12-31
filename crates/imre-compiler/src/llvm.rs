@@ -9735,6 +9735,20 @@ impl Emitter<'_, '_> {
                     small_integer: false,
                 }
             }
+            Builtin::RecordCursor => {
+                let element = self.module.types.cursor_element(returns).unwrap();
+                let kind = representation_kind(element, &self.module.types);
+                let operand = self.checked_pointer(format!(
+                    "call ptr @imre_record_cursor(ptr {}, i32 {kind})", args[0].value.operand
+                ));
+                Value { ty: returns, operand, small_integer: false }
+            }
+            Builtin::RequiredCursorNext => {
+                let word = self.checked_instruction(format!(
+                    "call i64 @imre_cursor_next_required(ptr {})", args[0].value.operand
+                ));
+                self.decode_word(word, returns)
+            }
             Builtin::GeneratorCursor => {
                 debug_assert_eq!(args[0].value.ty, Type::GeneratorContext);
                 self.call("imre_generator_cursor", returns, &[&args[0].value])
@@ -11313,7 +11327,17 @@ impl Emitter<'_, '_> {
     /// Only is and id() consume these addresses. All storage and lifetime
     /// operations continue to use the original rooted record.
     fn identity_operand<'v>(&mut self, value: &'v Value) -> std::borrow::Cow<'v, Value> {
-        if matches!(value.ty, Type::VarTuple(_)) || self.module.types.is_plain_tuple(value.ty) {
+        if matches!(value.ty, Type::Cursor(_)) {
+            std::borrow::Cow::Owned(Value {
+                operand: self.instruction(format!(
+                    "call ptr @imre_cursor_identity_address(ptr {})",
+                    value.operand
+                )),
+                ..*value
+            })
+        } else if matches!(value.ty, Type::VarTuple(_))
+            || self.module.types.is_plain_tuple(value.ty)
+        {
             std::borrow::Cow::Owned(Value {
                 operand: self.instruction(format!(
                     "call ptr @imre_tuple_identity_address(ptr {})",
@@ -13935,6 +13959,9 @@ declare ptr @imre_combinatorial(i32, i64, ptr, ptr, i64)
 declare i64 @imre_cursor_length_hint(ptr, i64)
 declare ptr @imre_generator_cursor(ptr)
 declare ptr @imre_tokenizer(ptr, ptr, i32, i32)
+declare ptr @imre_record_cursor(ptr, i32)
+declare ptr @imre_cursor_identity_address(ptr)
+declare i64 @imre_cursor_next_required(ptr)
 declare ptr @imre_bytes_until(ptr, ptr)
 declare ptr @imre_repeat(i32, i64, i64)
 declare ptr @imre_formatter_parser(ptr, ptr)

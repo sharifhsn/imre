@@ -1766,6 +1766,10 @@ pub(crate) enum Builtin {
     Random(RandomOperation),
     Linecache(LinecacheOperation, Type, bool),
     GeneratorCursor,
+    /// Capture an exact record's bound __next__ for a first-class cursor.
+    RecordCursor,
+    /// A next() without a default preserves the exception from __next__.
+    RequiredCursorNext,
     Tokenizer,
     BytesUntil,
     Repeat,

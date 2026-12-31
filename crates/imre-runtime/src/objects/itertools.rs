@@ -91,6 +91,7 @@ mod tokenizer;
 pub(crate) use count::CountValue;
 mod counter_elements;
 mod heap;
+mod record;
 mod sources;
 mod tee;
 use std::cell::{Cell, RefCell};
@@ -98,6 +99,7 @@ use std::cell::{Cell, RefCell};
 pub(super) enum Adapter {
     ListChain(ListChain),
     Producer(Rc<contexts::Manager>),
+    Record(record::RecordNext),
     Tokenizer(RefCell<Option<Box<tokenizer::Cursor>>>),
     BytesUntil(RefCell<Option<(OwnedWord, OwnedWord)>>),
     CounterElements(RefCell<counter_elements::Elements>),
@@ -192,6 +194,7 @@ impl Adapter {
             Self::HeapMerge(_) => return write!(output, "<generator object merge at {owner:p}>"),
             Self::CounterElements(_) | Self::ListChain(_) => "itertools.chain",
             Self::Producer(_) => "generator",
+            Self::Record(record) => return record.write_repr(output),
             Self::Tokenizer(_) => "_tokenize.TokenizerIter",
             Self::BytesUntil(_) => "callable_iterator",
             Self::Sequence(_) | Self::Erased(_) => "iterator",
@@ -269,6 +272,7 @@ impl Adapter {
             Self::HeapMerge(cursor) => cursor.borrow_mut().next(),
             Self::CounterElements(elements) => elements.borrow_mut().next(),
             Self::Producer(owner) => owner.pull(),
+            Self::Record(record) => record.pull(false),
             Self::Tokenizer(state) => tokenizer::pull(state),
             Self::BytesUntil(state) => next_bytes(state),
             Self::Sequence(seq) => seq.next(),

@@ -992,6 +992,7 @@ impl Builtin {
             | Self::TextFlush
             | Self::TextOpen(_)
             | Self::TextRead
+            | Self::RequiredCursorNext
             | Self::TextReadlines
             | Self::TextWrite
             | Self::TomlKeys => Contract::new(true, Unknown),
@@ -1000,6 +1001,7 @@ impl Builtin {
             }
             Self::Heap(..) => Contract::new(true, Unknown),
             Self::BytesUntil
+            | Self::RecordCursor
             | Self::GeneratorCursor
             | Self::Tokenizer
             | Self::Repeat
@@ -1589,6 +1591,15 @@ impl Builtin {
             }
             Self::CacheClear => {
                 matches!(args, [state] if state.ty.cache_table().is_some()) && result == Type::None
+            }
+            Self::RecordCursor => {
+                matches!(args, [callback]
+                    if matches!(types.source_method_site(callback.ty), Some((_, _, Some(Type::Class(_)))))
+                    && types.signature(callback.ty).is_some_and(|(params, ret)|
+                        params.is_empty() && types.cursor_element(result) == Some(ret)))
+            }
+            Self::RequiredCursorNext => {
+                matches!(args, [cursor] if types.cursor_element(cursor.ty) == Some(result))
             }
             Self::FindIntAttribute | Self::SetIntAttribute | Self::DeleteIntAttribute => {
                 matches!(args, [receiver, name, tail @ ..]
@@ -2240,6 +2251,9 @@ pub(crate) fn runtime_call_may_raise(name: &str) -> bool {
                 | "imre_seq_slice"
                 | "imre_str_list_copy"
                 | "imre_record_shallow_copy"
+                | "imre_record_set_int_attribute"
+                | "imre_record_delete_int_attribute"
+                | "imre_cursor_next_required"
                 | "imre_dict_copy"
                 | "imre_dict_fromkeys_target"
                 | "imre_dict_get"

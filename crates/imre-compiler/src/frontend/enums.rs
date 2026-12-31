@@ -969,7 +969,10 @@ impl Checker<'_> {
                     .all(|ty| matches!(ty, Type::ContextMissing | Type::ObjectValue)))
             || types == [Type::LogRecord; 2]
             || types.iter().all(|ty| matches!(ty, Type::NullContext(_)))
-            || types.iter().all(|ty| matches!(ty, Type::Cursor(_)))
+            || (types.iter().any(|ty| matches!(ty, Type::Cursor(_)))
+                && types
+                    .iter()
+                    .all(|ty| matches!(ty, Type::Cursor(_) | Type::Class(_))))
             || (types
                 .iter()
                 .any(|&ty| self.types.cursor_element(ty) == Some(Type::ObjectValue))

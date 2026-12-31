@@ -411,6 +411,7 @@ impl Checker<'_> {
         } else {
             if !terminates {
                 let expected = self.returns;
+                value = self.record_cursor_return(value, expected, &origin)?;
                 let actual = value.ty;
                 let checked = self.coerce(value, expected, &origin);
                 value = checked.map_err(|failure| {

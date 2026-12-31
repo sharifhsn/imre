@@ -2611,7 +2611,7 @@ fn signature(
                             function,
                             parameter.name().as_str(),
                             empty_sequence,
-                            method.filter(|_| parameter.default.is_none()).map(|context| (context, classes)),
+                            (method.filter(|_| parameter.default.is_none()), classes),
                             graph,
                             module,
                             source,
@@ -15550,6 +15550,19 @@ impl<'a> Checker<'a> {
                     return self.typed_expr(value);
                 }
                 self.reject_builtin_keywords(call)?;
+                if let [ast::Expr::Subscript(target), value] = call.arguments.args.as_ref()
+                    && annotations::sequence_annotation(self.resolve(&target.value))
+                    && let Some(element) = target.slice.as_name_expr()
+                    && (matches!(self.resolve(&target.slice), Some(Binding::Definition(id))
+                            if self.classes.declarations.ids.contains_key(&id))
+                        || (annotations::is_builtin_type(element.id.as_str())
+                            && self.unshadowed_builtin(&target.slice, element.id.as_str())))
+                {
+                    // Resolving the static class declarations above accounts
+                    // for their reads. The asserted type supplies no evidence
+                    // about the actual element layout.
+                    return self.typed_expr(value);
+                }
                 if let [ast::Expr::Subscript(target), value] = call.arguments.args.as_ref()
                     && self.resolve(&target.value) == Some(Binding::Intrinsic(Intrinsic::TYPING_IO))
                     && self.resolve(&target.slice) == Some(Binding::Intrinsic(Intrinsic::Any))

@@ -256,7 +256,14 @@ pub(super) fn local(
 ) -> Option<Signature> {
     types.prefix_target(output)?;
     let (params, result) = types.signature(output)?;
-    if params.len() != inner.parameters.args.len() {
+    if params.len() != inner.parameters.args.len()
+        || params.len() != inner.parameters.len()
+        || inner
+            .parameters
+            .args
+            .iter()
+            .any(|p| !p.name().as_str().starts_with("$forward"))
+    {
         return None;
     }
     let params = inner

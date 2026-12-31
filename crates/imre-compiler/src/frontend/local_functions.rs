@@ -690,8 +690,12 @@ impl Checker<'_> {
         } else {
             self.local_operand_types(definition)
         };
+        // A closed forwarding pack has exact native types supplied by the
+        // application site, even though its synthetic formals lack annotations.
+        let forwarding = prefix_wrappers::local(self.types, self.returns, definition);
         if !callback
             && !text
+            && forwarding.is_none()
             && operands.is_none()
             && definition.type_params.is_none()
             && definition
@@ -741,20 +745,19 @@ impl Checker<'_> {
         if infer_tuple {
             declaration.to_mut().returns = None;
         }
-        let mut signature =
-            if let Some(sig) = prefix_wrappers::local(self.types, self.returns, &declaration) {
-                sig
-            } else {
-                signature(
-                    &declaration,
-                    decorators,
-                    self.graph,
-                    keyword_forwarding::Defaults::local(self.module),
-                    self.classes,
-                    None,
-                    &inference::Inference::default(),
-                )?
-            };
+        let mut signature = if let Some(sig) = forwarding {
+            sig
+        } else {
+            signature(
+                &declaration,
+                decorators,
+                self.graph,
+                keyword_forwarding::Defaults::local(self.module),
+                self.classes,
+                None,
+                &inference::Inference::default(),
+            )?
+        };
         if site.value_read
             && !signature.asynchronous
             && signature.params.is_empty()

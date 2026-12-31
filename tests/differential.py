@@ -63,6 +63,7 @@ SPECIALIZATIONS = (
     "primitives/item_groups.py",
     "primitives/copies_and_draws.py",
     "primitives/repeated_queries.py",
+    "primitives/counted_series.py",
     "primitives/list_copy.py",
     "primitives/captured_links.py",
     "primitives/loop_powers.py",

@@ -334,7 +334,7 @@ fn class_data_mixin(graph: &SourceGraph, left: &Class, right: &Class) -> bool {
                         graph.reads_builtin(right.definition.module, &d.expression, "staticmethod")
                             && !right.static_bindings.contains_key("staticmethod")
                             && !node.body.iter().any(|stmt| {
-                                matches!(stmt, ast::Stmt::FunctionDef(f) if f.name == "staticmethod")
+                                matches!(stmt, ast::Stmt::FunctionDef(f) if f.name.as_str() == "staticmethod")
                             })
                     }
                     _ => false,

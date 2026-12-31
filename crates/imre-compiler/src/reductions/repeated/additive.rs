@@ -124,8 +124,12 @@ fn scale(statement: &mut Statement) {
             None,
         ),
     };
+    finish(*target, body, count);
+}
+
+pub(super) fn finish(target: usize, body: &mut Vec<Statement>, count: Expr) {
     body.push(Statement::Assign(
-        *target,
+        target,
         Expr {
             ty: Type::Int,
             kind: ExprKind::Binary(
@@ -152,12 +156,6 @@ pub(super) fn specialize(module: &mut Module) {
         if found {
             functions.push(index);
         }
-    }
-    if functions.is_empty()
-        || module.has_threads()
-        || !crate::split_fields::no_identity_observers(module)
-    {
-        return;
     }
     for index in functions {
         ir::rewrite_statements(&mut module.functions[index].body, &mut |statement| {

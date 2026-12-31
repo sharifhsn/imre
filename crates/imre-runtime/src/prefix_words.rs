@@ -100,7 +100,7 @@ pub(super) fn short(n: &Int) -> Option<i128> {
         [low] => Some(i128::from(low as i64)),
         // All rows share a stride. A much larger neighbour can leave
         // redundant sign words above a perfectly representable value.
-        [low, high, rest @ ..] if rest.iter().all(|&w| w == sign_extension(high)) => {
+        [low, high, ref rest @ ..] if rest.iter().all(|&w| w == sign_extension(high)) => {
             Some((i128::from(high) << 64) | i128::from(low))
         }
         _ => None,

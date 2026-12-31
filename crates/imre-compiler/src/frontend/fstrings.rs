@@ -244,6 +244,9 @@ impl Checker<'_> {
     ) -> Result<Expr, String> {
         let op = match flag {
             's' if value.ty == Type::Str => return Ok(value),
+            'r' | 'a' if value.ty == python_ast::FIELD => {
+                Builtin::PythonAst(imre_ast::python_ast::AstOp::Repr)
+            }
             's' if value.ty.is_format_scalar()
                 || matches!(value.ty, Type::StrLiteral(_) | Type::None) =>
             {

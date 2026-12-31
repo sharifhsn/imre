@@ -22,6 +22,29 @@ def inspect_constant(node: ast.Constant) -> None:
     print(node.kind is None, repr(saved))
 
 
+def reflect(node: ast.AST) -> None:
+    for name in node._fields:
+        value: object = getattr(node, name)
+        if isinstance(value, list):
+            for item in value:
+                if isinstance(item, ast.AST):
+                    print(item.__class__.__name__)
+        elif isinstance(value, ast.AST):
+            print(value.__class__.__name__)
+        elif isinstance(value, str):
+            print(value.rstrip())
+        else:
+            print(f"{value!r}", value is None)
+
+
+def visit(node: ast.AST) -> None:
+    if isinstance(node, ast.Constant):
+        alias = node
+        inspect_constant(node)
+        print(alias is node, alias.kind is None)
+        reflect(node)
+
+
 def check() -> None:
     statement = first("π = 'é'  # type: str\n")
     describe(statement)
@@ -32,6 +55,9 @@ def check() -> None:
     print(len(tree.body), len(tree.type_ignores))
     for item in ast.walk(tree):
         print(item.__class__.__name__)
+    reflect(statement)
+    for item in ast.walk(ast.parse("u'\u03bb'; None; 1024; 5.5; b'abc'; 1j; ...")):
+        visit(item)
     for item in ast.iter_child_nodes(statement):
         print(item.__class__.__name__)
     try:

@@ -1044,6 +1044,17 @@ impl Checker<'_> {
             return Expr::local(slot, ty);
         }
         let storage = self.types.payload(value.ty).unwrap_or(value.ty);
+        if matches!(storage, Type::PythonAst(_)) {
+            let view = if storage == value.ty {
+                value
+            } else {
+                Expr {
+                    ty: storage,
+                    kind: ExprKind::Unwrap(Box::new(value)),
+                }
+            };
+            return python_ast::project(view, ty, self.types);
+        }
         if storage == Type::Calendar(CalendarType::Date)
             && ty == Type::Calendar(CalendarType::DateTime)
             || matches!((storage, ty), (Type::Class(parent), Type::Class(child))
@@ -1464,6 +1475,9 @@ impl Checker<'_> {
         expression: &ast::Expr,
     ) -> Result<Vec<InstanceType>, String> {
         use InstanceType::{Deque, Exact, List, Tuple};
+        if let Some(Binding::Intrinsic(Intrinsic::AstClass(kind))) = self.resolve(expression) {
+            return Ok(vec![Exact(python_ast::tree(kind))]);
+        }
 
         let classinfo = expression
             .as_subscript_expr()
@@ -2698,6 +2712,16 @@ impl Checker<'_> {
                     self.narrowed.insert_mut(slot, narrowed);
                     continue;
                 }
+            }
+            let payload = self.types.payload(current).unwrap_or(current);
+            if matches!(payload, Type::PythonAst(_)) {
+                for (classes, positive) in &constraints {
+                    if *positive && let Some(ty) = python_ast::refine(payload, classes, self.types)
+                    {
+                        self.narrowed.insert_mut(slot, ty);
+                    }
+                }
+                continue;
             }
             if matches!(current, Type::Document(_)) {
                 for (classes, truth) in &constraints {

@@ -1,5 +1,6 @@
 //! Static binding and field selection for Python's sealed ast module.
 use super::*;
+use crate::ir::InstanceType;
 use imre_ast::python_ast::{AstOp as Op, AstType as Shape, Kind, Layout};
 
 pub(super) const FIELD: Type = Type::PythonAst(Shape::Field);
@@ -42,6 +43,36 @@ pub(super) fn coerce(value: &Expr, expected: Type) -> Option<Expr> {
         _ => return None,
     };
     Some(operation(op, expected, vec![value.clone()]))
+}
+
+// Reuse the ordinary control-flow facts. A dynamic field still carries
+// its arena and selector until an individual read needs a concrete value.
+pub(super) fn refine(storage: Type, classes: &[InstanceType], types: &Types) -> Option<Type> {
+    match (storage, classes) {
+        (FIELD, [InstanceType::List]) => Some(types.list(FIELD)),
+        (FIELD, [InstanceType::Exact(Type::Str)]) => Some(Type::Str),
+        (FIELD, [InstanceType::Exact(ty @ Type::PythonAst(Shape::Node(_)))]) => Some(*ty),
+        (
+            Type::PythonAst(Shape::Node(parent)),
+            [InstanceType::Exact(Type::PythonAst(Shape::Node(child)))],
+        ) if child.is_a(parent) => Some(tree(*child)),
+        _ => None,
+    }
+}
+
+pub(super) fn project(view: Expr, ty: Type, types: &Types) -> Expr {
+    if ty == view.ty {
+        return view;
+    }
+    let op = if types.element(ty) == Some(FIELD) {
+        Op::Elements
+    } else if ty == Type::Str {
+        Op::AsText
+    } else {
+        debug_assert!(matches!(ty, Type::PythonAst(Shape::Node(_))));
+        Op::AsNode
+    };
+    operation(op, ty, vec![view])
 }
 
 impl Checker<'_> {
@@ -93,7 +124,7 @@ impl Checker<'_> {
                             Expr::integer(-1)
                         }
                         Type::Int => version,
-                        ty if self.types.tuple_pair(ty) == Some([Type::Int; 2]) => {
+                        ty if self.types.fields(ty).as_deref() == Some(&[Type::Int; 2]) => {
                             let pair = scope.hold(self, version);
                             let part = |i| Expr {
                                 ty: Type::Int,

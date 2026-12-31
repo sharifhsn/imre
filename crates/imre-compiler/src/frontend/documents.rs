@@ -303,7 +303,9 @@ impl Checker<'_> {
             actual == document || actual == ANY || document == ANY && matches!(actual, LIST | MAP)
         };
         let value = self.expr_expected_if(rhs, ordinary, |checker, ty| {
-            retained(ty) || writable && object_dict(checker.types, ty)
+            retained(ty)
+                || writable && object_dict(checker.types, ty)
+                || ordinary == Type::ObjectValue && matches!(ty, Type::PythonAst(_))
         })?;
         if retained(value.ty) {
             self.document_coerce(value, document, rhs)

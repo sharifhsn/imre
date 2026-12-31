@@ -374,7 +374,9 @@ impl Loader<'_> {
         let (path, site) = match statement {
             ast::Stmt::Import(s) if !s.is_lazy => {
                 let Some(first) = s.names.first() else { return };
-                (first.name.as_str(), first.name.range())
+                // Match the exact alias checked by the diagnostic engine,
+                // including any local spelling, not the entire statement.
+                (first.name.as_str(), first.range())
             }
             ast::Stmt::ImportFrom(s) if s.level == 0 && !s.is_lazy => {
                 let Some(parent) = &s.module else { return };

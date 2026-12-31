@@ -17,7 +17,7 @@ def transform(value: int) -> Union[int, "optional.Widget"]:
 
 def handle() -> None:
     try:
-        import missing_local_widget_173
+        import missing_local_widget_173 as provider
     except ModuleNotFoundError as error:
         print(str(error), error.name)
     finally:

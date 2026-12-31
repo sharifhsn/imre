@@ -4694,7 +4694,8 @@ impl<'a> Loader<'a> {
                                 });
                             let local = alias.asname.as_ref().map_or(name, |id| id.as_str());
                             if found.is_none() {
-                                self.absent_type_provider(id, full, local, alias.name.range());
+                                // The unresolved-import span includes the as-clause.
+                                self.absent_type_provider(id, full, local, alias.range());
                             }
                             if let Some(binding) = found {
                                 self.modules[id]

@@ -4,15 +4,22 @@ use std::ops::ControlFlow;
 
 use super::*;
 
-/// Native set expressions capture an identity, including an anonymous
-/// temporary from a binary operation. The initializer owns that identity.
-pub(super) fn captured_set(value: &ast::Expr) -> bool {
-    matches!(value, ast::Expr::Set(_) | ast::Expr::Name(_))
-        || matches!(value, ast::Expr::BinOp(op)
-            if matches!(op.op, ast::Operator::BitOr | ast::Operator::BitAnd | ast::Operator::Sub))
+/// A container literal or set operation has a definition-time identity,
+/// including when its members come from imported names. Store one result
+/// and borrow it from every call site that omits the argument.
+pub(super) fn captured_default(ty: Type, value: &ast::Expr) -> bool {
+    match ty {
+        Type::Set(_) => {
+            matches!(value, ast::Expr::Set(_) | ast::Expr::Name(_))
+                || matches!(value, ast::Expr::BinOp(op)
+                if matches!(op.op, ast::Operator::BitOr | ast::Operator::BitAnd | ast::Operator::Sub))
+        }
+        Type::Tuple(_) | Type::VarTuple(_) => matches!(value, ast::Expr::Tuple(_)),
+        _ => false,
+    }
 }
 
-pub(super) fn set_defaults<'a>(
+pub(super) fn stored_defaults<'a>(
     function: &'a ast::StmtFunctionDef,
     signature: &'a Signature,
 ) -> impl Iterator<Item = (usize, Type, &'a ast::Expr)> {
@@ -25,8 +32,7 @@ pub(super) fn set_defaults<'a>(
             let expr = param.default.as_deref()?;
             (function.decorator_list.is_empty()
                 && param.annotation().is_some()
-                && matches!(native.ty, Type::Set(_))
-                && captured_set(expr))
+                && captured_default(native.ty, expr))
             .then_some((i, native.ty, expr))
         })
 }
@@ -36,12 +42,17 @@ pub(super) fn has_entry_defaults(
     signatures: &HashMap<DefinitionId, Signature>,
 ) -> bool {
     signatures.iter().any(|(id, sig)| {
-        if id.module != graph.entry || !sig.params.iter().any(|p| matches!(p.ty, Type::Set(_))) {
+        if id.module != graph.entry
+            || !sig
+                .params
+                .iter()
+                .any(|p| matches!(p.ty, Type::Set(_) | Type::Tuple(_) | Type::VarTuple(_)))
+        {
             return false;
         }
         let body = &graph.modules[id.module].parsed.syntax().body;
         matches!(body.get(id.statement), Some(ast::Stmt::FunctionDef(def))
-            if set_defaults(def, sig).next().is_some())
+            if stored_defaults(def, sig).next().is_some())
     })
 }
 

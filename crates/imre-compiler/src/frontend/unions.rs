@@ -969,6 +969,14 @@ impl Checker<'_> {
         }))
     }
 
+    pub(super) fn collection_members(&self, source: &Expr, item: Type) -> (Expr, Expr, Expr) {
+        self.protocol_members(
+            source,
+            self.types.set(item),
+            self.types.sequence_union(self.types.list(item)),
+        )
+    }
+
     /// The source and optional index are rooted by the caller. Both arms read the
     /// same item contract, using the selected container's own bounds and errors.
     pub(super) fn sequence_read(
@@ -977,6 +985,19 @@ impl Checker<'_> {
         item: Type,
         index: Option<(&Expr, Option<Box<ir::FixedOrigin>>)>,
     ) -> Expr {
+        if let Some(item) = self.types.set_collection_item(source.ty) {
+            debug_assert!(index.is_none());
+            let (test, set, sequence) = self.collection_members(source, item);
+            let size = Expr {
+                ty: Type::Int,
+                kind: ExprKind::Builtin(Builtin::Len, vec![set]),
+            };
+            let rest = self.sequence_read(&sequence, item, None);
+            return Expr {
+                ty: Type::Int,
+                kind: ExprKind::Conditional(Box::new(test), Box::new(size), Box::new(rest)),
+            };
+        }
         let field = self
             .types
             .sequence_tuple_element(source.ty)

@@ -1861,6 +1861,39 @@ impl Types {
     /// A checked read-only initializer can iterate class objects from
     /// their original tuple or tagged selectors from the declared list.
     /// Each alternative describes its actual storage, including the tuple.
+    pub(crate) fn collection(&self, item: Type) -> Type {
+        let list = self.list(item);
+        if self.hashable_key(item) {
+            Type::Union(self.intern(Shape::Union(vec![
+                list,
+                self.var_tuple(item),
+                self.set(item),
+            ])))
+        } else {
+            self.sequence_union(list)
+        }
+    }
+
+    /// A set has no positional reads. Keep it out of sequence-only operations.
+    pub(crate) fn set_collection_item(&self, ty: Type) -> Option<Type> {
+        let Type::Union(id) = ty else { return None };
+        let shapes = self.0.borrow();
+        let Shape::Union(arms) = &shapes.shapes[id] else {
+            return None;
+        };
+        let &[list, tuple, set] = arms.as_slice() else {
+            return None;
+        };
+        let item = self.set_element(set)?;
+        (self.element(list) == Some(item) && self.var_tuple_element(tuple) == Some(item))
+            .then_some(item)
+    }
+
+    pub(crate) fn collection_item(&self, ty: Type) -> Option<Type> {
+        self.sequence_union_element(ty)
+            .or_else(|| self.set_collection_item(ty))
+    }
+
     pub(crate) fn class_sequence(&self, list: Type) -> Type {
         debug_assert!(self.element(list).is_some_and(|t| self.class_selector(t)));
         let tuple = self.var_tuple(Type::BuiltinClass);
@@ -1892,7 +1925,7 @@ impl Types {
     /// Physical tuple item type for an already validated read-only sequence.
     pub(crate) fn sequence_tuple_element(&self, ty: Type) -> Option<Type> {
         let members = self.members(ty)?;
-        let [_, tuple] = members.as_slice() else {
+        let ([_, tuple] | [_, tuple, Type::Set(_)]) = members.as_slice() else {
             return None;
         };
         self.var_tuple_element(*tuple)
@@ -3143,6 +3176,7 @@ impl Types {
         self.indexed_element(ty)
             .or_else(|| self.var_tuple_element(ty))
             .or_else(|| self.readable_set_element(ty))
+            .or_else(|| self.collection_item(ty))
             .or((ty == Type::Str).then_some(Type::Str))
             .or(matches!(ty, Type::Bytes | Type::ByteArray).then_some(Type::Int))
             .or_else(|| {

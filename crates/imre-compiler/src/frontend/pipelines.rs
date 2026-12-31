@@ -2013,9 +2013,23 @@ impl<'s> Checker<'s> {
             unreachable!()
         };
         let items = self.iteration_method_call(call, attr, class, record)?;
-        let mut a = self.prepare_container(dict, true, call, false)?;
-        let mut b = self.prepare_container(items, false, call, false)?;
+        let a = self.prepare_container(dict, true, call, false)?;
+        let b = self.prepare_container(items, false, call, false)?;
         self.expect(self.locals[a.value], self.locals[b.value], call)?;
+        Ok(self.select_container(receiver, slot, test, a, b))
+    }
+
+    /// Evaluate one receiver, acquire only the selected cursor and retain
+    /// that choice across pulls. This keeps mutations visible to the iterator.
+    fn select_container(
+        &mut self,
+        receiver: Expr,
+        slot: usize,
+        test: Expr,
+        mut a: Prepared,
+        mut b: Prepared,
+    ) -> Prepared {
+        debug_assert_eq!(self.locals[a.value], self.locals[b.value]);
         let value = self.hidden(self.locals[a.value]);
         let ready = self.hidden(Type::Bool);
         let selected = self.hidden(Type::Bool);
@@ -2033,7 +2047,7 @@ impl<'s> Checker<'s> {
         a.clear.extend(b.clear);
         a.clear.extend([slot, selected, ready, value]);
         a.writes.extend(b.writes);
-        Ok(Prepared {
+        Prepared {
             evaluate: vec![
                 Statement::Assign(slot, receiver),
                 Statement::Assign(selected, test),
@@ -2047,7 +2061,7 @@ impl<'s> Checker<'s> {
             eager_list: None,
             writes: a.writes,
             clear: a.clear,
-        })
+        }
     }
 
     /// Adapts existing concrete iteration without introducing a public iterator
@@ -2309,6 +2323,16 @@ impl<'s> Checker<'s> {
         } else {
             self.json_iteration(iterable)
         };
+        if !reverse
+            && !items
+            && let Some(item) = self.types.set_collection_item(iterable.ty)
+        {
+            let slot = self.hidden(iterable.ty);
+            let (test, set, sequence) = self.collection_members(&self.local(slot), item);
+            let a = self.prepare_container(set, false, node, false)?;
+            let b = self.prepare_container(sequence, false, node, false)?;
+            return Ok(self.select_container(iterable, slot, test, a, b));
+        }
         if !reverse && !items && iterable.ty == Type::ObjectValue {
             return Ok(self.prepare_cursor(self.erased_cursor(iterable), Type::ObjectValue));
         }

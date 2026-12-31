@@ -3994,7 +3994,7 @@ fn annotation_with_aliases(
             // Preserve the concrete owner and item order. A different kind
             // of collection, such as a set or mapping, cannot coerce to
             // either member just because its items have the same type.
-            Ok(types.sequence_union(types.list(item)))
+            Ok(types.collection(item))
         }
         ast::Expr::Subscript(value)
             if annotations::sequence_annotation(graph.resolve_type(module, &value.value))
@@ -5703,7 +5703,7 @@ impl<'a> Checker<'a> {
         if self.types.is_plain_tuple(value.ty)
             && let Some(item) = self
                 .types
-                .sequence_union_element(expected)
+                .collection_item(expected)
                 .and_then(|_| self.types.sequence_tuple_element(expected))
                 .or_else(|| self.types.text_or_sequence(expected).then_some(Type::Str))
         {
@@ -6106,13 +6106,18 @@ impl<'a> Checker<'a> {
         let target = self.types.payload(expected).unwrap_or(expected);
         let mut concrete = self.types.sequence_layout(target);
         if expression.is_list_expr()
-            && let Some(item) = self.types.sequence_union_element(target)
+            && let Some(item) = self.types.collection_item(target)
         {
             // A list display already tells us which tag to construct, even
             // when there are no items from which to infer a storage layout.
             concrete = self.types.list(item);
         }
 
+        if expression.is_set_expr()
+            && let Some(item) = self.types.set_collection_item(target)
+        {
+            concrete = self.types.set(item);
+        }
         if declaration.is_some()
             && let Some(value) = self.tomllib_expression(expression, Some(concrete))?
         {
@@ -7815,7 +7820,7 @@ impl<'a> Checker<'a> {
         if written.is_none()
             && !items
             && (matches!(iterable.ty, Type::Tuple(_))
-                || self.types.sequence_union_element(iterable.ty).is_some())
+                || self.types.collection_item(iterable.ty).is_some())
         {
             let input = self.prepare_container(iterable, false, target, false)?;
             return self.lower_prepared_iteration(
@@ -15604,7 +15609,7 @@ impl<'a> Checker<'a> {
             if matches!(
                 source.ty,
                 Type::ListInt | Type::List(_) | Type::VarTuple(_) | Type::Str | Type::Bytes
-            ) || self.types.sequence_union_element(source.ty).is_some()
+            ) || self.types.collection_item(source.ty).is_some()
                 || self
                     .types
                     .homogeneous_tuple_element(source.ty)
@@ -19557,7 +19562,7 @@ impl<'a> Checker<'a> {
             }
             "len"
                 if let [arg] = args.as_slice()
-                    && let Some(item) = self.types.sequence_union_element(arg.ty) =>
+                    && let Some(item) = self.types.collection_item(arg.ty) =>
             {
                 let mut scope = calls::ArgumentScope::default();
                 let source = scope.hold(self, args.pop().unwrap());

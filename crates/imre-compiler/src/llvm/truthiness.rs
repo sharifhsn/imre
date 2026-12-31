@@ -141,7 +141,15 @@ impl Emitter<'_, '_> {
                     } else {
                         "imre_union_truthy"
                     };
-                    let call = format!("call i32 @{truth}(i64 {})", value.operand);
+                    // The closed collection tags are list=2, set=3, tuple=4.
+                    // For truth testing both mutable containers use the native
+                    // storage length protocol (2). No other union needs a mask.
+                    let word = if self.module.types.set_collection_item(value.ty).is_some() {
+                        self.instruction(format!("and i64 {}, -2", value.operand))
+                    } else {
+                        value.operand.clone()
+                    };
+                    let call = format!("call i32 @{truth}(i64 {word})");
                     let byte = if self.module.types.truth_may_materialize(value.ty) {
                         self.checked_instruction(call)
                     } else {

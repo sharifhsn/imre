@@ -1110,6 +1110,7 @@ impl Builtin {
                     }
                     Op::Version => signature(&[Type::Int, Type::Int], Type::Int),
                     Op::AsNode => receiver(&[]) && node(result),
+                    Op::AsObject => receiver(&[]) && result == Type::ObjectValue,
                     Op::ClassName => receiver(&[]) && result == Type::Str,
                     Op::Fields => {
                         receiver(&[]) && types.var_tuple_element(result) == Some(Type::Str)

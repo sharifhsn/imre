@@ -85,7 +85,7 @@ pub(super) fn executable_method<'a>(
     let origin = classes.definitions[context.class].method_origins[context.index].module;
     let returns_iterator = !contexts::decorated(&method, graph, origin)
         && matches!(method.returns.as_deref(), Some(ast::Expr::Subscript(annotation))
-            if graph.resolve(origin, &annotation.value) == Some(Binding::Intrinsic(Intrinsic::Iterator)));
+            if graph.resolve_type(origin, &annotation.value) == Some(Binding::Intrinsic(Intrinsic::Iterator)));
     // Python calls an ordinary iterator method immediately. Only a
     // generator function defers its body until the first pull.
     // Ordinary bound methods can use the same suspended frame as a

@@ -207,7 +207,7 @@ pub(super) fn list_copies(
         .filter_map(|param| {
             let sub = param.annotation()?.as_subscript_expr()?;
             if param.default.is_some()
-                || !annotations::sequence_annotation(graph.resolve(module, &sub.value))
+                || !annotations::sequence_annotation(graph.resolve_type(module, &sub.value))
             {
                 return None;
             }
@@ -665,7 +665,7 @@ impl Reads<'_, '_> {
             let Some(ast::Expr::Subscript(annotation)) = param.annotation() else {
                 return false;
             };
-            let kind = self.graph.resolve(def.module, &annotation.value);
+            let kind = self.graph.resolve_type(def.module, &annotation.value);
             param.default.is_none()
                 && (annotations::sequence_annotation(kind)
                     || kind == Some(Binding::Intrinsic(Intrinsic::Iterable)))

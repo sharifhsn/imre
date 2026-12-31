@@ -119,7 +119,7 @@ pub(super) fn method_item(
     let Some(ast::Expr::Subscript(result)) = method.returns.as_deref() else {
         return Ok(None);
     };
-    if graph.resolve(module, &result.value) != Some(Binding::Intrinsic(Intrinsic::Iterator))
+    if graph.resolve_type(module, &result.value) != Some(Binding::Intrinsic(Intrinsic::Iterator))
         || !resumable_method(method, context.kind(classes.declarations))
     {
         return Ok(None);
@@ -528,7 +528,7 @@ pub(super) fn item_type(
     }
     let result = match function.returns.as_deref() {
         Some(ast::Expr::Subscript(result))
-            if graph.resolve(module, &result.value)
+            if graph.resolve_type(module, &result.value)
                 == Some(Binding::Intrinsic(Intrinsic::Iterator)) =>
         {
             Some(result)

@@ -2594,7 +2594,7 @@ fn signature(
             .unwrap_or(module);
         let source = origin.map_or(source, |id| &graph.modules[id].source);
         let sequence = parameter.annotation().is_some_and(|value|
-            matches!(value, ast::Expr::Subscript(subscript) if annotations::sequence_annotation(graph.resolve(module, &subscript.value))));
+            matches!(value, ast::Expr::Subscript(subscript) if annotations::sequence_annotation(graph.resolve_type(module, &subscript.value))));
         let empty_sequence = sequence
             && matches!(parameter.default.as_deref(), Some(ast::Expr::Tuple(tuple)) if tuple.elts.is_empty());
         let default = parameter.default.as_deref().map(|value| {
@@ -2712,9 +2712,9 @@ fn signature(
         } else {
             annotation.map(|value| {
                     if let ast::Expr::Subscript(sequence) = value
-                        && (annotations::sequence_annotation(graph.resolve(module, &sequence.value))
+                        && (annotations::sequence_annotation(graph.resolve_type(module, &sequence.value))
                             || (method.is_none() && parameter.default.is_none()
-                                && graph.resolve(module, &sequence.value)==Some(Binding::Intrinsic(Intrinsic::Iterable))
+                                && graph.resolve_type(module, &sequence.value)==Some(Binding::Intrinsic(Intrinsic::Iterable))
                                 && sequences::iteration_only(function, parameter.name().as_str())))
                     {
                         let tuple_reads = sequences::check_reads(
@@ -3093,7 +3093,7 @@ annotation_in_class(value, graph,module,classes,types,owner)
                 annotation_in_class(&subscript.slice, graph, module, classes, types, owner)
                     .map(|_| Type::Bool)
             } else if let ast::Expr::Subscript(subscript) = value
-                && graph.resolve(module, &subscript.value)
+                && graph.resolve_type(module, &subscript.value)
                     == Some(Binding::Intrinsic(Intrinsic::Iterator))
                 && !imre_ast::code_flags::is_generator(method.map_or(&function.body, |context| {
                     &classes.definitions[context.class].methods[context.index].body
@@ -3111,7 +3111,7 @@ annotation_in_class(value, graph,module,classes,types,owner)
                         .map(|element| types.cursor(element))
                 }
             } else if let ast::Expr::Subscript(subscript) = value
-                && annotations::sequence_annotation(graph.resolve(module, &subscript.value))
+                && annotations::sequence_annotation(graph.resolve_type(module, &subscript.value))
             {
                 annotation_in_class(&subscript.slice, graph, module, classes, types, owner).map(
                     |element| {
@@ -4164,7 +4164,7 @@ fn annotation_with_aliases(
                 }
             }
             item if matches!(
-                graph.resolve(module, item),
+                graph.resolve_type(module, item),
                 Some(Binding::Intrinsic(
                     Intrinsic::Iterable | Intrinsic::Iterator
                 ))
@@ -4173,7 +4173,8 @@ fn annotation_with_aliases(
                 let element = nested(&value.slice)?;
                 if owner.is_some_and(|id| classes.definitions[id].dataclass.is_some())
                     && element == Type::Str
-                    && graph.resolve(module, item) == Some(Binding::Intrinsic(Intrinsic::Iterable))
+                    && graph.resolve_type(module, item)
+                        == Some(Binding::Intrinsic(Intrinsic::Iterable))
                 {
                     Ok(Type::StringIterable)
                 } else {

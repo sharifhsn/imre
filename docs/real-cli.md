@@ -2,6 +2,10 @@
 
 ## Acceptance gates
 
+The [Black repository benchmark](../benchmarks/black/README.md) adds
+166 source files to the CLI checks below. It includes the CPython output
+hashes, a separate native verification step and a paired timing protocol.
+
 Use CPython 3.14.5, Clang 18 and a compiler and runtime built together.
 Use the [Rust 1.101.0 pin and locked dependencies](iteration/rust-1.101.md).
 The private feature baseline used an explicit Rust 1.100.1 override.

@@ -22,6 +22,9 @@ def run() -> None:
     print(visit(None), visit(Path("a/b")), visit(Path("a/./b")))
     print(visit(None), visit(Path("c")), visit(Path("a/b")))
     print(visit.cache_info())
+    for path in [Path("a/b"), None]:
+        print(path, end="|")
+        print(str(path))
     print(scale(None, 3), scale(0, 3), scale(0, 4), scale(None, 3))
     power = 2**100
     print(scale(power, 5), scale(power - 1 + 1, 5))

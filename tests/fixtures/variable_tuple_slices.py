@@ -32,5 +32,21 @@ integers(())
 integers((2**90,))
 integers((1, 2**100, 3, 4, 5))
 print(objects((("x", "y"), (), ("β",))))
+
+
+def check_alias(data: tuple[tuple[str, ...], ...]) -> None:
+    reverse = data[::-1]
+    print(reverse, data[:] is data, reverse[0] is data[-1])
+
+
+def select(data: tuple[str, ...], step: int) -> tuple[str, ...]:
+    return data[::step]
+
+
+check_alias((("nested",), ("kept", "alive")))
+try:
+    print(select(("text",), 0))
+except ValueError as error:
+    print("caught", str(error))
 names(Path("../d/f.py"))
 names(Path("leaf"))

@@ -2137,6 +2137,44 @@ impl Types {
         Type::VarTuple(self.intern(Shape::VarTuple(element)))
     }
 
+    /// Plain tuples and variable tuples share record ownership and per-field
+    /// descriptors. Viewing nested immutable records need not rebuild either
+    /// the outer tuple or any of its elements. Never widen mutable children.
+    pub(crate) fn variable_tuple_view(&self, source: Type, element: Type) -> bool {
+        let Some(fields) = self.fields(source) else {
+            return false;
+        };
+        if fields.iter().all(|&ty| ty == element) {
+            return true;
+        }
+        if !self.is_plain_tuple(source) || self.var_tuple_element(element).is_none() {
+            return false;
+        }
+        let mut pending = vec![(source, element)];
+        let mut seen = HashSet::new();
+        while let Some((tuple, item)) = pending.pop() {
+            if !seen.insert((tuple, item)) {
+                continue;
+            }
+            let fields = if self.is_plain_tuple(tuple) {
+                self.fields(tuple).unwrap()
+            } else if let Some(source) = self.var_tuple_element(tuple) {
+                vec![source]
+            } else {
+                return false;
+            };
+            for field in fields {
+                if field != item {
+                    let Some(nested) = self.var_tuple_element(item) else {
+                        return false;
+                    };
+                    pending.push((field, nested));
+                }
+            }
+        }
+        true
+    }
+
     pub(crate) fn var_tuple_element(&self, ty: Type) -> Option<Type> {
         let Type::VarTuple(id) = ty else { return None };
         match &self.0.borrow().shapes[id] {

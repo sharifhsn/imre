@@ -5767,10 +5767,7 @@ impl<'a> Checker<'a> {
             return self.coerce(tuple, expected, node);
         }
         if let Some(element) = self.types.var_tuple_element(expected)
-            && self
-                .types
-                .fields(value.ty)
-                .is_some_and(|fields| fields.iter().all(|&ty| ty == element))
+            && self.types.variable_tuple_view(value.ty, element)
         {
             return Ok(Expr {
                 ty: expected,
@@ -18605,8 +18602,8 @@ impl<'a> Checker<'a> {
             let mut values = Vec::new();
             for arg in &call.arguments.args {
                 let mut value = self.evaluated_argument(arg)?;
-                if self.builtin_path_display(value.ty) {
-                    value = self.path_text(value, arg)?;
+                if self.printed_path(value.ty) {
+                    value = self.checked_string(value, call)?;
                 }
                 if !matches!(
                     value.ty,
@@ -18866,8 +18863,8 @@ impl<'a> Checker<'a> {
             {
                 field_names = Some(domain);
             }
-            args.push(if name == "print" && self.builtin_path_display(value.ty) {
-                self.path_text(value, arg)?
+            args.push(if name == "print" && self.printed_path(value.ty) {
+                self.checked_string(value, call)?
             } else {
                 value
             });

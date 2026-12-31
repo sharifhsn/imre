@@ -1285,7 +1285,11 @@ impl Checker<'_> {
                     | Type::ImportException
                     | Type::TimeoutExpired
             )
-        ) {
+        ) || self
+            .types
+            .payload(ty)
+            .is_some_and(|payload| self.builtin_path_display(payload))
+        {
             return self.optional_text(value, at);
         }
         if self.builtin_path_display(ty) {

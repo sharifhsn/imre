@@ -240,6 +240,12 @@ impl Checker<'_> {
                 .is_some_and(|items| items == [Type::Str, Type::Path])
     }
 
+    /// Only display admits an absent path. Filesystem operations still
+    /// require a present string or path.
+    pub(super) fn printed_path(&self, ty: Type) -> bool {
+        self.builtin_path_display(self.types.payload(ty).unwrap_or(ty))
+    }
+
     pub(super) fn path_text(&self, value: Expr, node: &impl Ranged) -> Result<Expr, String> {
         match value.ty {
             Type::Str => Ok(value),

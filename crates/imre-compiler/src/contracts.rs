@@ -2251,6 +2251,7 @@ pub(crate) fn runtime_call_may_raise(name: &str) -> bool {
                 | "imre_seq_repeat"
                 | "imre_str_repeat"
                 | "imre_seq_slice"
+                | "imre_tuple_slice"
                 | "imre_str_list_copy"
                 | "imre_record_shallow_copy"
                 | "imre_record_set_int_attribute"

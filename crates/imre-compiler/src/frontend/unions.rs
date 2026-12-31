@@ -1259,6 +1259,32 @@ impl Checker<'_> {
 
     /// Evaluate the original operands in order once. Only unbox the
     /// selected members, and keep the exact integer result on int/int.
+    pub(super) fn number_sign(&mut self, op: ast::UnaryOp, value: Expr) -> Expr {
+        if op == ast::UnaryOp::UAdd {
+            return value;
+        }
+        debug_assert_eq!(op, ast::UnaryOp::USub);
+        let ty = value.ty;
+        let mut scope = calls::ArgumentScope::default();
+        let input = scope.hold(self, value);
+        let (test, integer, real) = self.protocol_members(&input, Type::Int, Type::Float);
+        let negate = |arm: Expr| {
+            let scalar = arm.ty;
+            Expr {
+                ty,
+                kind: ExprKind::Builtin(Builtin::UnionInject, vec![Expr::unary(op, arm, scalar)]),
+            }
+        };
+        scope.finish(Expr {
+            ty,
+            kind: ExprKind::Conditional(
+                Box::new(test),
+                Box::new(negate(integer)),
+                Box::new(negate(real)),
+            ),
+        })
+    }
+
     pub(super) fn number_arithmetic(
         &mut self,
         op: ast::Operator,

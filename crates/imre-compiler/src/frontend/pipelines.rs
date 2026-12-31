@@ -3764,6 +3764,7 @@ impl<'s> Checker<'s> {
         let primitive = |t| matches!(t, Type::Int | Type::Str | Type::Bytes | Type::Bool);
         primitive(ty)
             || ty == Type::Float
+            || (matches!(ty, Type::Union(_)) && ty == self.types.int_or_float())
             || ty.is_posix_path()
             || self.types.var_tuple_element(ty).is_some_and(primitive)
             || (self.types.is_plain_tuple(ty)
@@ -3773,7 +3774,12 @@ impl<'s> Checker<'s> {
                     .is_some_and(|fields| fields.into_iter().all(primitive)))
     }
 
-    fn improves(order: Compare, candidate: Expr, best: Expr) -> Expr {
+    fn improves(&mut self, order: Compare, candidate: Expr, best: Expr) -> Expr {
+        if matches!(candidate.ty, Type::Union(_)) && candidate.ty == self.types.int_or_float() {
+            return self
+                .number_comparison(&[candidate, best], &[order.operator()])
+                .expect("orderable number union");
+        }
         if candidate.ty != Type::Bool {
             return compare(order, candidate, best);
         }
@@ -3860,7 +3866,7 @@ impl<'s> Checker<'s> {
         let candidate = self.hidden(ty);
         let winning_key = self.hidden(ty);
         input.clear.extend([candidate, winning_key]);
-        let improves = Self::improves(order, self.local(candidate), self.local(winning_key));
+        let improves = self.improves(order, self.local(candidate), self.local(winning_key));
         input.next.extend([
             Prepared::exhaust_if_empty(self.local(input.ready)),
             Statement::Assign(candidate, key),
@@ -4019,7 +4025,7 @@ impl<'s> Checker<'s> {
                     false,
                     vec![
                         checker.local(empty),
-                        Self::improves(order, item.clone(), checker.local(best)),
+                        checker.improves(order, item.clone(), checker.local(best)),
                     ],
                 ),
             };

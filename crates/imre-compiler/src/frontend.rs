@@ -12414,6 +12414,11 @@ impl<'a> Checker<'a> {
                         Type::Int
                     }
                     ast::UnaryOp::USub | ast::UnaryOp::UAdd => {
+                        if matches!(value.ty, Type::Union(_))
+                            && value.ty == self.types.int_or_float()
+                        {
+                            return Ok(self.number_sign(unary.op, value));
+                        }
                         if value.ty == Type::Calendar(ir::CalendarType::Delta)
                             && unary.op == ast::UnaryOp::USub
                         {

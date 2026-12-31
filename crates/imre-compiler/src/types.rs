@@ -2338,6 +2338,7 @@ impl Types {
                                 .all(|t| matches!(t, Type::Int | Type::Str | Type::Bool))
                         }))
                         || self.payload(field) == Some(Type::Str)
+                        || (matches!(field, Type::Union(_)) && field == self.int_or_float())
                         || self
                             .members(field)
                             .is_some_and(|members| members == [Type::Str, Type::Bytes])

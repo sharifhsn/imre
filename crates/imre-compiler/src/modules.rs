@@ -4909,8 +4909,9 @@ impl<'a> Loader<'a> {
             }
             match statement {
                 ast::Stmt::If(guard)
-                    if resolve_binding(&self.modules, id, &guard.test)
+                    if (resolve_binding(&self.modules, id, &guard.test)
                         == Some(Binding::Intrinsic(Intrinsic::TypeChecking))
+                        || local_type_checking_guard(&suite[..index], guard))
                         && guard.elif_else_clauses.is_empty()
                         && guard.body.iter().all(|statement| {
                             type_aliases::type_statement(statement)
@@ -7207,6 +7208,19 @@ fn conditional_imports<'a>(
         && value_name(fallback) == Some(name)
         && module_value(fallback).is_some_and(literal_export))
     .then(|| vec![(name, &guard.body[0])])
+}
+
+/// Some packages avoid importing typing at run time by assigning a local
+/// false sentinel. Only the adjacent straight-line store proves this test
+/// false. The assignment remains observable and later reads are ordinary
+/// module reads. Never treat a spelling alone as a type-only guard.
+fn local_type_checking_guard(before: &[ast::Stmt], guard: &ast::StmtIf) -> bool {
+    let Some(ast::Stmt::Assign(assign)) = before.last() else {
+        return false;
+    };
+    matches!(assign.targets.as_slice(), [ast::Expr::Name(target)] if target.id.as_str() == "TYPE_CHECKING")
+        && matches!(&*assign.value, ast::Expr::BooleanLiteral(b) if !b.value)
+        && matches!(&*guard.test, ast::Expr::Name(test) if test.id.as_str() == "TYPE_CHECKING")
 }
 
 /// Allow an identity check with a closed builtin raise before importing a dependency.

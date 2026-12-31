@@ -43,7 +43,12 @@ def counted(size: int) -> None:
 def aliases(row: tuple[list[int], ...]) -> None:
     first, *others = row
     first.append(300)
-    print(others, row)
+    print(len(others), len(row))
+    print(first, others[0], others[1], row[0], row[1], row[2])
+    others[1].append(400)
+    print(first, others[0], row[2])
+    others.pop()
+    print(len(others), len(row))
 
 
 pairs([("x", "y"), ("z", "")], 2)

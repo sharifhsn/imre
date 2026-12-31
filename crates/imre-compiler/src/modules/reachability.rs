@@ -890,7 +890,7 @@ impl Reachable {
                     ast::Stmt::Try(_)
                         if matches!(
                             source.snapshots.get(&statement),
-                            Some(super::ImportSnapshot::Absent { .. })
+                            Some(super::ModuleSnapshot::Absent { .. })
                         ) => {}
                     // The only erased try statement is a verified declaration
                     // import. Its fallback has no reachable references.

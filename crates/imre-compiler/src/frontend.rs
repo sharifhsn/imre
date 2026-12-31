@@ -4318,7 +4318,7 @@ impl<'a> Checker<'a> {
         bound && ty == Type::Unrepresented && !self.module_scope && self.names.contains_key(name)
             || self.mapping_class_import(name)
             || match self.graph.modules[self.module].bindings.get(name) {
-                Some(Binding::Value(_) | Binding::ImportedValue(..) | Binding::TypeAlias(..)) => {
+                Some(Binding::Value(_) | Binding::MemberValue(..) | Binding::TypeAlias(..)) => {
                     bound && !self.module_scope
                 }
                 Some(Binding::Definition(id)) => {
@@ -11294,7 +11294,7 @@ impl<'a> Checker<'a> {
 
                 return Ok(value);
             }
-            Some(Binding::ImportedValue(definition, member)) => {
+            Some(Binding::MemberValue(definition, member)) => {
                 return self.read_module_value(definition, Some(member), expression);
             }
             _ => {}
@@ -16481,7 +16481,7 @@ impl<'a> Checker<'a> {
             if matches!(
                 binding,
                 Binding::Value(_)
-                    | Binding::ImportedValue(..)
+                    | Binding::MemberValue(..)
                     | Binding::ConditionalValue
                     | Binding::Intrinsic(Intrinsic::DefaultDict | Intrinsic::FutureFeature)
             ) {

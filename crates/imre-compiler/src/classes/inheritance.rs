@@ -545,7 +545,7 @@ pub(super) fn deprecated_forward(
 /// Dead stores must not reserve slots inherited by other classes.
 pub(super) fn trim_failed_init(graph: &SourceGraph, module: usize, init: &mut MethodSource) {
     use crate::analysis::NameLookup;
-    use crate::modules::{AbsentValue, ImportSnapshot};
+    use crate::modules::{AbsentValue, ModuleSnapshot};
 
     if !graph.reachable_only() || init.is_async || !init.decorator_list.is_empty() {
         return;
@@ -564,11 +564,11 @@ pub(super) fn trim_failed_init(graph: &SourceGraph, module: usize, init: &mut Me
         if graph.name_lookup(module, expr, name.id.as_str()) != Some(NameLookup::Global) {
             return None;
         }
-        let Binding::ImportedValue(id, member) = graph.resolve(module, expr)? else {
+        let Binding::MemberValue(id, member) = graph.resolve(module, expr)? else {
             return None;
         };
         let source = &graph.modules[id.module];
-        let ImportSnapshot::Absent { values, .. } = source.snapshots.get(&id.statement)? else {
+        let ModuleSnapshot::Absent { values, .. } = source.snapshots.get(&id.statement)? else {
             return None;
         };
         if source.rebound_values.contains(&id.statement) {

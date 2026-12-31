@@ -747,6 +747,33 @@ impl Session {
             .copied()
     }
 
+    /// A member slot is immutable. Verify the leaf target itself against
+    /// the full semantic store list, including imports and nested globals.
+    pub(crate) fn fixed_module_member(&self, module: usize, target: &Expr) -> bool {
+        let Some(name) = target.as_name_expr() else {
+            return false;
+        };
+        let name = name.id.as_str();
+        if is_builtin_name(name)
+            || self.needs_mutable_slot(module, name)
+            || !self.unannotated_module_store(module, target)
+        {
+            return false;
+        }
+        let file = self.files[module];
+        let index = ty_python_core::semantic_index(&self.db, self.db.program_file(file));
+        let scope = FileScopeId::global();
+        let Some(symbol) = index.place_table(scope).symbol_id(name) else {
+            return false;
+        };
+        let parsed = self.parsed(file);
+        unique(
+            source_bindings(&self.db, index, scope)
+                .filter_map(|(s, kind)| (s == symbol).then_some(kind)),
+        )
+        .is_some_and(|kind| kind.target_range(&parsed) == target.range())
+    }
+
     /// Determine if an entry assignment needs storage visible to later calls.
     pub(crate) fn needs_module_slot(&self, module: usize, name: &str) -> bool {
         module_uses(&self.db, self.files[module])

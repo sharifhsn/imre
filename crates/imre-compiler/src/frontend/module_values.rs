@@ -883,11 +883,11 @@ impl Checker<'_> {
         definition: DefinitionId,
         mut body: Option<&mut Vec<Statement>>,
     ) -> Result<(), String> {
-        use crate::modules::ImportSnapshot;
+        use crate::modules::ModuleSnapshot;
         let snapshot = self.graph.modules[self.module]
             .snapshots
             .get(&definition.statement);
-        if let Some(ImportSnapshot::Absent {
+        if let Some(ModuleSnapshot::Absent {
             values: fallback, ..
         }) = snapshot
         {
@@ -910,7 +910,24 @@ impl Checker<'_> {
             }
             return Ok(());
         }
-        if let Some(ImportSnapshot::Values(sources)) = snapshot {
+        if let Some(ModuleSnapshot::Tuple(_)) = snapshot {
+            let (_, items) = crate::modules::literal_members(statement)
+                .expect("module member initializer was checked during binding");
+            // Type every member before publishing any slots. A failed
+            // inference round must not expose an incomplete assignment.
+            let values = items
+                .iter()
+                .map(|item| self.expr(item))
+                .collect::<Result<Vec<_>, _>>()?;
+            for (member, value) in values.into_iter().enumerate() {
+                let slot = self.globals.insert_fixed(definition, member, value.ty);
+                if let Some(body) = body.as_deref_mut() {
+                    body.push(Statement::store_global(slot, value));
+                }
+            }
+            return Ok(());
+        }
+        if let Some(ModuleSnapshot::Values(sources)) = snapshot {
             // Read every source before allocating slots: inference can retry a pending initializer.
             let values = sources
                 .iter()
@@ -951,7 +968,7 @@ impl Checker<'_> {
         let exact_parser = parser.is_some();
         let mut value = if let Some((_, value)) = parser {
             value
-        } else if let Some(ImportSnapshot::Intrinsic(symbol)) = snapshot {
+        } else if let Some(ModuleSnapshot::Intrinsic(symbol)) = snapshot {
             self.import_sys_value(*symbol)
         } else if let ast::Stmt::Assign(assign) = statement
             && matches!(&*assign.value, ast::Expr::DictComp(_))
@@ -1440,9 +1457,10 @@ impl ModuleBlock {
             return Ok(());
         }
         if module.snapshots.contains_key(&index) || module.value_name_at(definition).is_some() {
-            let captured = match module.snapshots.get(&index) {
-                Some(crate::modules::ImportSnapshot::Values(sources)) => Some(sources),
-                _ => None,
+            let members = match module.snapshots.get(&index) {
+                Some(crate::modules::ModuleSnapshot::Values(sources)) => sources.len(),
+                Some(crate::modules::ModuleSnapshot::Tuple(len)) => *len,
+                _ => 1,
             };
             match checker.initialize_global(statement, definition, emit.then_some(body)) {
                 Ok(()) => {}
@@ -1458,7 +1476,7 @@ impl ModuleBlock {
                 // Preserve a real use-before-initialization error for unreached stores.
                 Err(error) if checker.missing_operation(&error) => {
                     if checker.globals.slot(definition, 0).is_none() {
-                        for member in 0..captured.map_or(1, Vec::len) {
+                        for member in 0..members {
                             checker
                                 .globals
                                 .insert_fixed(definition, member, Type::Unrepresented);

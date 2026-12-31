@@ -3410,7 +3410,7 @@ impl Checker<'_> {
     /// The caller needs the return layout only after evaluating its arguments.
     pub(super) fn enter_source_call(
         &mut self,
-        call: &ast::ExprCall,
+        call: &impl Ranged,
         signature: &Signature,
     ) -> Result<Type, String> {
         let returned = match self.inference {

@@ -8885,6 +8885,29 @@ impl<'a> Checker<'a> {
                             true,
                         ));
                     }
+                    if matches!(ty, Type::Union(_)) && ty == self.types.int_or_float() {
+                        // Hold the receiver until the store. The ordinary numeric
+                        // union operation captures the old value before the RHS,
+                        // even if the latter writes through another alias.
+                        let slot = self.hidden(receiver.ty);
+                        let old = Expr {
+                            ty,
+                            kind: ExprKind::Field(Box::new(self.local(slot)), field),
+                        };
+                        let rhs = self.expr(&assign.value)?;
+                        let result = self.binary_expr(assign.op, old, rhs, statement)?;
+                        let value = self.coerce(result, ty, statement)?;
+                        return Ok((
+                            vec![Statement::Scope {
+                                body: vec![
+                                    Statement::Assign(slot, receiver),
+                                    Statement::set_field(self.local(slot), field, value),
+                                ],
+                                clear: vec![slot],
+                            }],
+                            true,
+                        ));
+                    }
                     if !matches!(ty, Type::Int | Type::Float) {
                         return Err(error(
                             self.source,

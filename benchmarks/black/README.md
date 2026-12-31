@@ -48,7 +48,8 @@ python3.14 -m pip download --only-binary=:all: --platform any --abi none \
 curl -fsSL https://files.pythonhosted.org/packages/source/b/black/black-26.12.0.tar.gz \
     -o "$work/black.tar.gz"
 echo "2b60cd9e63f3d3e792766392fcefc6319a5d061d087a923e4d794df908c53824  $work/black.tar.gz" | sha256sum -c -
-tar -xzf "$work/black.tar.gz" --strip-components=1 -C "$work/inputs/black" black-26.12.0/src
+tar -xzf "$work/black.tar.gz" --strip-components=1 -C "$work/inputs/black" \
+    black-26.12.0/src black-26.12.0/pyproject.toml
 
 python3.14 -BS - "$work" <<'PY'
 import subprocess
@@ -284,6 +285,44 @@ counts and digests match the constructor check. The driver digest and
 entry name differ. To reproduce, repeat the commands above with
 `--iterator` removed, replace `$work/iter` with a fresh `$work/public`
 directory throughout, and compare each report with `tokens.json`.
+
+## Check project discovery
+
+[Imre 756a3d08](https://github.com/sharifhsn/imre/commit/756a3d08f32e66d7146e26adbd09378056b19770)
+matched Black 26.12.0 on all 80 root and reason pairs in each of three
+builds. The [report](roots.json) covers all eight input directories across
+the four repositories and eight additional layouts, including a Git file,
+nested markers, invalid TOML and missing markers. Each directory gets a
+fresh process. Five calls exercise paths, strings, stdin substitution,
+multiple sources, empty input and cache reuse. Output bytes are compared
+before stripping the temporary directory prefix.
+
+The CPython reference imports the whole wheel. The native driver copies
+four functions verbatim from the verified `black/files.py`, including
+decorators, and supplies their imports. This measures a component of source
+discovery. Running the CLI, filtering files and formatting them remain
+separate checks. Use a temporary directory with no ancestor project markers.
+The script needs the three pinned root configuration files as well as the
+source files in the corpus.
+
+```bash
+roots=(python3.14 -BS verify_roots.py --wheels "$work/wheels")
+"${roots[@]}" --prepare "$work/roots"
+for mode in opt plain asan; do
+    case "$mode" in
+        opt)   flags=(--opt-level 3) ;;
+        plain) flags=(--opt-level 0 --plain-native) ;;
+        asan)  flags=(--opt-level 3 --sanitize) ;;
+    esac
+    ../../target/release/imre build "$work/roots/driver.py" --no-cache --reachable-only \
+        --site-packages "$work/roots/site" --stdlib-dir "$work/stdlib" \
+        --runtime ../../target/release/libimre_runtime.a --clang "$(command -v clang-18)" \
+        "${flags[@]}" -o "$work/roots/$mode"
+    ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 "${roots[@]}" --inputs "$work/inputs" \
+        --program "$work/roots/$mode" --output "$work/roots/$mode.json"
+    cmp roots.json "$work/roots/$mode.json"
+done
+```
 
 ## Measure formatter performance
 

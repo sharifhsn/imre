@@ -1133,6 +1133,17 @@ impl Builtin {
                     Op::GetDefaultNone => receiver(&[Type::Str, Type::None]) && result == field,
                     Op::GetDefaultText => receiver(&[Type::Str, Type::Str]) && result == field,
                     Op::GetDefaultInt => receiver(&[Type::Str, Type::Int]) && result == field,
+                    Op::PositionOrInt | Op::OptionalPositionOrInt => {
+                        receiver(&[Type::Str, Type::Int])
+                            && matches!(&args[1].kind, ExprKind::Str(name)
+                            if imre_ast::python_ast::location_index(name).is_some_and(|index| {
+                                if index >= 2 {
+                                    *op == Op::OptionalPositionOrInt && types.payload(result) == Some(Type::Int)
+                                } else {
+                                    *op == Op::PositionOrInt && result == Type::Int
+                                }
+                            }))
+                    }
                     Op::SetNone => receiver(&[Type::Str, Type::None]) && result == Type::None,
                     Op::SetText => receiver(&[Type::Str, Type::Str]) && result == Type::None,
                     Op::SetInt => receiver(&[Type::Str, Type::Int]) && result == Type::None,

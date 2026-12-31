@@ -2,7 +2,7 @@
 # Copyright (c) 2001-2026 Python Software Foundation. See licenses/CPython.txt.
 # Added static annotations and moved the deque import to module scope.
 # The compiler supplies a statically bound visit method to generic_visit.
-from ast import AST
+from ast import AST, TypeIgnore
 from collections import deque
 from typing import Callable, Iterator
 
@@ -44,6 +44,29 @@ def walk(node: AST) -> Iterator[AST]:
         node = todo.popleft()
         todo.extend(iter_child_nodes(node))
         yield node
+
+
+def increment_lineno(node: AST, n: int = 1) -> AST:
+    """
+    Increment the line number and end line number of each node in the tree
+    starting at *node* by *n*. This is useful to "move code" to a different
+    location in a file.
+    """
+    for child in walk(node):
+        # TypeIgnore is a special case where lineno is not an attribute
+        # but rather a field of the node itself.
+        if isinstance(child, TypeIgnore):
+            child.lineno = getattr(child, 'lineno', 0) + n
+            continue
+
+        if 'lineno' in child._attributes:
+            child.lineno = getattr(child, 'lineno', 0) + n
+        if (
+            "end_lineno" in child._attributes
+            and (end_lineno := getattr(child, "end_lineno", 0)) is not None
+        ):
+            child.end_lineno = end_lineno + n
+    return node
 
 
 def generic_visit(node: AST, visit: Callable[[AST], None]) -> None:

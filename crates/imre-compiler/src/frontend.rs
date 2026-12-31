@@ -19482,7 +19482,7 @@ impl<'a> Checker<'a> {
         {
             return Ok(value);
         }
-        if let Some((op, ty)) = python_ast::reflection(name, &args) {
+        if let Some((op, ty)) = python_ast::reflection(name, &args, self.types) {
             self.reject_builtin_keywords(call)?;
             return Ok(python_ast::operation(op, ty, args));
         }

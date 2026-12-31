@@ -18,6 +18,7 @@ macro_rules! python_ast_operations {
         $crate::python_ast_operations!(@names $consumer;
             Parse, Version, AsNode, ClassName, Fields, Attributes, Get, Has, GetDefaultNone, GetDefaultText, GetDefaultInt,
             SetNone, SetText, SetInt, Delete, Position, OptionalPosition, ReadOptionalInt,
+            PositionOrInt, OptionalPositionOrInt,
             ReadNode, ReadNodes, ReadText, ReadTexts, ReadInt, ReadOptionalText,
             IsNode, IsList, IsNone, IsStr, IsInt, IsBool, IsFloat, IsBytes,
             AsText, AsInt, Elements, Repr, Same, AsObject,

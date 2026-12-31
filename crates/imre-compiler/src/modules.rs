@@ -4342,7 +4342,10 @@ enum StdlibMiss {
 fn checked_stdlib_owner(module: IntrinsicModule, name: &str) -> Option<&'static str> {
     match (module, name) {
         (IntrinsicModule::Inspect, "cleandoc") => Some("inspect"),
-        (IntrinsicModule::Ast, "walk" | "iter_child_nodes" | "iter_fields") => Some(AST_TRAVERSAL),
+        (
+            IntrinsicModule::Ast,
+            "walk" | "iter_child_nodes" | "iter_fields" | "increment_lineno",
+        ) => Some(AST_TRAVERSAL),
         _ => None,
     }
 }

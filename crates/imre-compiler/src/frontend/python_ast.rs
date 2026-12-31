@@ -33,12 +33,27 @@ pub(super) fn assignment(ty: Type) -> Option<Op> {
     })
 }
 
-pub(super) fn reflection(name: &str, args: &[Expr]) -> Option<(Op, Type)> {
+pub(super) fn reflection(name: &str, args: &[Expr], types: &Types) -> Option<(Op, Type)> {
     let [receiver, key, rest @ ..] = args else {
         return None;
     };
     if !matches!(receiver.ty, Type::PythonAst(_)) || key.ty != Type::Str {
         return None;
+    }
+    // Every schema uses integer line and column numbers. With a known
+    // name and integer default the checked result can keep that type.
+    // Supplying a default does not replace an inherited None.
+    if name == "getattr"
+        && let [fallback] = rest
+        && fallback.ty == Type::Int
+        && let ExprKind::Str(name) = &key.kind
+        && let Some(index) = location_index(name)
+    {
+        return Some(if index >= 2 {
+            (Op::OptionalPositionOrInt, types.optional(Type::Int))
+        } else {
+            (Op::PositionOrInt, Type::Int)
+        });
     }
     Some(match (name, rest) {
         ("getattr", []) => (Op::Get, FIELD),

@@ -499,6 +499,13 @@ unsafe fn execute(op: Op, a: Word, b: Word, c: Word, d: Word, e: Word) -> Result
                 };
                 view.select(selected, path)
             }
+            Op::PositionOrInt | Op::OptionalPositionOrInt => {
+                if let Some(value) = node()?.attribute(string(b)) {
+                    integer_field(value, op == Op::OptionalPositionOrInt)
+                } else {
+                    Ok((*Int::borrow(c)).clone().into_raw())
+                }
+            }
             Op::Position | Op::OptionalPosition => {
                 let name = ast::LOCATION_NAMES
                     .get(int(b)? as usize)

@@ -85,8 +85,8 @@ impl Loader<'_> {
                 continue;
             };
             let symbol = alias.name.as_str();
-            let binding = if let Some(def) = self.eager_definition(&name, symbol, eager) {
-                LocalProvider::Published(def)
+            let binding = if let Some(binding) = self.eager_binding(&name, symbol, eager) {
+                binding
             } else {
                 let Some(provider) = self.local_provider(&name, symbol)? else {
                     continue;
@@ -115,11 +115,11 @@ impl Loader<'_> {
         Ok(())
     }
 
-    /// A function or class defined by an already scheduled source module
+    /// A definition or a value in an already scheduled source module
     /// can have a stable identity even when other statements in the module
     /// have effects. Do not move or eliminate those statements. The
     /// consumer must prove publication at every possible initializer call.
-    fn eager_definition(&self, name: &str, symbol: &str, eager: usize) -> Option<DefinitionId> {
+    fn eager_binding(&self, name: &str, symbol: &str, eager: usize) -> Option<LocalProvider> {
         let &id = self.by_name.get(name)?;
         let source = &self.modules[id];
         if id >= eager
@@ -130,7 +130,8 @@ impl Loader<'_> {
         {
             return None;
         }
-        let Binding::Definition(def) = source.export(symbol)? else {
+        let binding = source.export(symbol)?;
+        let (Binding::Definition(def) | Binding::Value(def)) = binding else {
             return None;
         };
         if def.module != id
@@ -140,7 +141,17 @@ impl Loader<'_> {
         {
             return None;
         }
-        let direct = match source.parsed.suite().get(def.statement)? {
+        let statement = source.parsed.suite().get(def.statement)?;
+        if matches!(binding, Binding::Value(_)) {
+            // A local import snapshots the binding, not the contents. An
+            // unchanged provider slot may still hold a mutable mapping.
+            // Never treat a re-export or an annotation as the initial store.
+            return (value_name(statement) == Some(symbol)
+                && module_value(statement).is_some()
+                && !self.session.needs_mutable_slot(id, symbol))
+            .then_some(LocalProvider::PublishedValue(def));
+        }
+        let direct = match statement {
             ast::Stmt::FunctionDef(f) => f.name.as_str() == symbol && plain_function(f, None),
             ast::Stmt::ClassDef(c) => {
                 c.name.as_str() == symbol
@@ -152,7 +163,7 @@ impl Loader<'_> {
             }
             _ => false,
         };
-        direct.then_some(def)
+        direct.then_some(LocalProvider::Published(def))
     }
 
     /// Select the first physical provider under the owning package. Read its

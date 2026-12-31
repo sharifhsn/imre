@@ -4045,6 +4045,9 @@ impl SourceGraph {
             LocalProvider::Definition(id) | LocalProvider::Published(id) => {
                 return attribute.is_none().then_some(Binding::Definition(id));
             }
+            LocalProvider::PublishedValue(id) => {
+                return attribute.is_none().then_some(Binding::Value(id));
+            }
             LocalProvider::Sealed(name) => IntrinsicModule::named(name)?,
         };
         match (&import.symbol, attribute) {
@@ -4065,7 +4068,8 @@ impl SourceGraph {
         let Some(import) = self.modules[module].static_import(stmt) else {
             return false;
         };
-        if let LocalProvider::Published(def) = import.provider {
+        if let LocalProvider::Published(def) | LocalProvider::PublishedValue(def) = import.provider
+        {
             // Import itself observes publication, even if the alias is
             // never loaded. InitializationOrder assigns this extra index
             // only when the module body has completed.
@@ -4098,6 +4102,7 @@ enum LocalProvider {
     Sealed(&'static str),
     Definition(DefinitionId),
     Published(DefinitionId),
+    PublishedValue(DefinitionId),
 }
 
 struct LocalStaticImport {
@@ -4849,7 +4854,9 @@ impl<'a> Loader<'a> {
                 .iter()
                 .filter_map(|import| match import.provider {
                     LocalProvider::Sealed(name) => Some(name),
-                    LocalProvider::Definition(_) | LocalProvider::Published(_) => None,
+                    LocalProvider::Definition(_)
+                    | LocalProvider::Published(_)
+                    | LocalProvider::PublishedValue(_) => None,
                 })
                 .collect::<std::collections::BTreeSet<_>>()
             {

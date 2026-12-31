@@ -1145,6 +1145,27 @@ def compute(n: int) -> int:
     output = b"provider\nentry\n5 0\n"
     package = {"lib/__init__": init, "lib/client": client, "lib/worker": worker}
     yield "local-loaded", package, entry, output, None, True
+    # The imported name is stable. Updates inside the original dictionary
+    # must still be visible, and its initializer must run just once.
+    tables = {
+        "lib/__init__": "from .client import run\nfrom .worker import labels\n",
+        "lib/client": """def run(index: int) -> str:
+    if index >= 0:
+        from .worker import labels as names
+        return names.get(index, "other")
+    return "negative"
+""",
+        "lib/worker": """from typing import Final
+
+print("provider")
+labels: Final[dict[int, str]] = {}
+labels[3] = "three"
+""",
+    }
+    use_table = 'from lib import run\nprint("entry")\nprint(run(3), run(0), run(-1))\n'
+    yield "local-loaded-table", tables, use_table, b"provider\nentry\nthree other negative\n", None, True
+    early_table = "from .client import run\nprint(run(3))\n" + tables["lib/worker"]
+    yield "local-table-too-early", tables | {"lib/worker": early_table}, use_table, b"", "ImportError", False
     branched = client.replace("if n > 0:", "if n == 1:\n        return 1\n    elif n > 0:")
     yield "local-loaded-elif", package | {"lib/client": branched}, entry, output, None, True
     ignored = package | {"lib/client": unused}

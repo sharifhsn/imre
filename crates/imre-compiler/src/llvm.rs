@@ -1614,7 +1614,7 @@ impl Emitter<'_, '_> {
         if self.plain_native {
             return None;
         }
-        Some(match &expression.kind {
+        let mut value = match &expression.kind {
             ExprKind::Local(slot) => self.borrow_slot(*slot),
             ExprKind::Call(..) => self.selected_list_field(expression)?,
             // A successful presence check cannot detach the local root.
@@ -1658,7 +1658,13 @@ impl Emitter<'_, '_> {
                 self.field_value(&pointer, expression.ty)
             }
             _ => return None,
-        })
+        };
+        // The proof belongs to this read, independent of how we keep its
+        // receiver alive. Never transfer the fact to an old owner at a store.
+        if value.ty == Type::Int {
+            value.small_integer |= self.ranges.integer(expression).is_some();
+        }
+        Some(value)
     }
 
     /// Select a field address before loading its list. The receiver is a local

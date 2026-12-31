@@ -204,6 +204,15 @@ impl<'a> Visitor<'a> for References<'_> {
         }
         if let ast::Expr::Call(call) = expr
             && let Some(method) = call.func.as_attribute_expr()
+            && matches!(method.attr.as_str(), "visit" | "generic_visit")
+            && let Some(def) = self
+                .graph
+                .bundled_definition(super::AST_TRAVERSAL, "generic_visit")
+        {
+            self.found.definitions.insert(def);
+        }
+        if let ast::Expr::Call(call) = expr
+            && let Some(method) = call.func.as_attribute_expr()
             && matches!(
                 method.attr.as_str(),
                 "loadTestsFromModule" | "loadTestsFromTestCase"

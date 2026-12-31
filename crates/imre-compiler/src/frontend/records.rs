@@ -1997,8 +1997,12 @@ impl Checker<'_> {
             }),
             ast::Expr::Call(constructor) => self.class_reference(&constructor.func),
             _ => None,
-        }
-        .ok_or_else(|| fail(self.source))?;
+        };
+        let generic = attribute.attr.as_str() == "generic_visit";
+        let Some(node) = node.filter(|_| !generic) else {
+            let value = self.expr(argument)?;
+            return self.visit_syntax(call, class, receiver, value, generic);
+        };
         let definitions = &self.classes.declarations.definitions;
         let visited = &definitions[node];
         let visitor = &definitions[class];
@@ -2075,7 +2079,7 @@ impl Checker<'_> {
                 "private native mock operations cannot be accessed directly",
             ));
         }
-        if attribute.attr.as_str() == "visit"
+        if matches!(attribute.attr.as_str(), "visit" | "generic_visit")
             && let Some(value) = &receiver
             && let declarations = &self.classes.declarations.definitions
             && std::iter::once(&class)
@@ -2089,8 +2093,9 @@ impl Checker<'_> {
                     })
                 })
         {
-            self.require_protocol(class, "visit", attribute)?;
-            if self.classes.source_method(class, "visit").is_none() {
+            let method = attribute.attr.as_str();
+            self.require_protocol(class, method, attribute)?;
+            if self.classes.source_method(class, method).is_none() {
                 return self.visit_record(call, attribute, class, value.clone());
             }
         }

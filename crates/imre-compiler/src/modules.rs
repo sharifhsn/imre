@@ -4304,7 +4304,7 @@ pub(crate) const LOGGING_CLASSES: &str = "__imre_logging_classes__";
 const LOGGING_HANDLER_CLASSES: &str = "__imre_logging_handler_classes__";
 const METADATA_VERSION: &str = "__imre_metadata_version__";
 const INSPECT_FUNCTIONS: &str = "__imre_inspect_functions__";
-const AST_TRAVERSAL: &str = "__imre_ast_traversal__";
+pub(crate) const AST_TRAVERSAL: &str = "__imre_ast_traversal__";
 const TEMPFILE_SPOOL: &str = "__imre_tempfile_spool__";
 const URLLIB_OPEN: &str = "__imre_urllib_open__";
 
@@ -6288,7 +6288,9 @@ impl<'a> Loader<'a> {
             (module == Some(IntrinsicModule::Ast)
                 && imports.is_none_or(|names| {
                     names.iter().any(|alias| {
-                        checked_stdlib_owner(IntrinsicModule::Ast, alias.name.as_str()).is_some()
+                        alias.name.as_str() == "NodeVisitor"
+                            || checked_stdlib_owner(IntrinsicModule::Ast, alias.name.as_str())
+                                .is_some()
                     })
                 }))
             .then_some((AST_TRAVERSAL, include_str!("../stdlib/ast_traversal.py"))),

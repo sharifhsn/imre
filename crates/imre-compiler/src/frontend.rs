@@ -118,6 +118,7 @@ pub(crate) mod statistics;
 mod tensor;
 mod threads;
 
+mod ast_visitors;
 mod module_specs;
 mod module_values;
 mod named_generators;

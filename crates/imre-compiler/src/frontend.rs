@@ -6242,7 +6242,7 @@ impl<'a> Checker<'a> {
             }
             if let Some(class) = self.class_reference(expression)
                 && let Some((params, result @ Type::Class(base))) = self.types.signature(concrete)
-                && self.types.callable(params, result) == concrete
+                && self.types.callable(params.clone(), result) == concrete
             {
                 let value = self.positional_factory(class, base, concrete, params, expression)?;
                 return coerce(self, value, expected, expression);

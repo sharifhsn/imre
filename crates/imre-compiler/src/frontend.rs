@@ -7070,13 +7070,18 @@ impl<'a> Checker<'a> {
         }
         if !matches!(
             receiver.ty,
-            Type::Str | Type::Bytes | Type::ByteArray | Type::JsonRoot | Type::JsonValue
+            Type::Str
+                | Type::Bytes
+                | Type::ByteArray
+                | Type::JsonRoot
+                | Type::JsonValue
+                | Type::VarTuple(_)
         ) && self.types.element(receiver.ty).is_none()
         {
             return Err(error(
                 self.source,
                 slice,
-                "slicing requires a concrete list, string, or bytes",
+                "slicing requires a concrete list, tuple, string, or bytes",
             ));
         }
         let ty = self.types.sequence_layout(receiver.ty);

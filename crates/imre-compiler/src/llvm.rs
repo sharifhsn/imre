@@ -9891,6 +9891,7 @@ impl Emitter<'_, '_> {
                         Type::ByteArray => "imre_bytearray_slice",
                         Type::ListInt => "imre_list_slice",
                         Type::List(_) => "imre_seq_slice",
+                        Type::VarTuple(_) => "imre_tuple_slice",
                         _ => unreachable!("slice receiver was checked"),
                     },
                     returns,
@@ -13943,6 +13944,7 @@ declare ptr @imre_tee(i32, i64, ptr)
 declare ptr @imre_islice(i32, i64, i64, i64, i64)
 declare i64 @imre_tuple_len(ptr)
 declare i64 @imre_tuple_get(ptr, i64)
+declare ptr @imre_tuple_slice(ptr, i64, i64, i64)
 declare ptr @imre_tuple_repeat(ptr, i64)
 declare ptr @imre_tuple_concat(ptr, ptr)
 declare ptr @imre_tuple_buffer_new()

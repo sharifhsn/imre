@@ -246,6 +246,51 @@ pub unsafe extern "C" fn imre_tuple_repeat(tuple: *const usize, count: usize) ->
     out.finish().into_word() as *const usize
 }
 
+/// Borrow immutable contents while normalizing bounds. As in CPython a
+/// full forward slice of an exact tuple preserves its identity. A partial
+/// slice owns only the selected fields, including nested tuple handles.
+///
+/// # Safety
+/// The caller roots an initialized tuple and three optional integer bounds.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_tuple_slice(
+    tuple: *const Word,
+    start: Word,
+    stop: Word,
+    step: Word,
+) -> *const Word {
+    use crate::objects::sequences::SliceIndices;
+
+    // SAFETY: the immutable descriptor and bounds remain live throughout.
+    let desc = unsafe { descriptor(tuple) };
+    // SAFETY: native tuple lengths fit isize and the operands are rooted.
+    let indices = match unsafe { SliceIndices::new(desc.length, start, stop, step) } {
+        Ok(indices) => indices,
+        Err(err) => return err.returning(std::ptr::null()),
+    };
+    if indices.contiguous_range() == Some(0..desc.length)
+        // SAFETY: the input tuple owns its descriptor.
+        && unsafe { imre_record_is_exact_tuple(tuple) }
+    {
+        // SAFETY: transfer a fresh reference to the rooted immutable input.
+        unsafe { imre_record_retain(tuple) };
+        return tuple;
+    }
+    let mut out = match TupleBuilder::new(indices.len()) {
+        Ok(builder) => builder,
+        Err(err) => return err.returning(std::ptr::null()),
+    };
+    for i in indices {
+        // SAFETY: normalized indices select live fields of the rooted tuple.
+        // The new layout contains the kind of each independently acquired field.
+        unsafe {
+            let kind = WordKind::new(*desc.kinds.add(i));
+            out.push(kind.acquire(kind.read_record_field(tuple.add(i))));
+        }
+    }
+    out.finish().into_word() as *const Word
+}
+
 /// # Safety
 /// The caller roots two initialized native tuples until the result is returned.
 #[unsafe(no_mangle)]

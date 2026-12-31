@@ -1628,6 +1628,47 @@ impl Checker<'_> {
         }))
     }
 
+    /// Only a destructuring assignment may adapt the fields of an already
+    /// constructed tuple this way. Its identity cannot escape. Capture
+    /// each selected source once, before any destination is evaluated.
+    fn optional_tuple_arm(
+        &mut self,
+        source: &ast::Expr,
+        targets: &[Type],
+        layout: Type,
+    ) -> Result<Expr, String> {
+        let tuple = self.expr(source)?;
+        if tuple.ty == layout || !self.types.is_plain_tuple(tuple.ty) {
+            return Ok(tuple);
+        }
+        let fields = self.types.fields(tuple.ty).unwrap();
+        if fields.len() != targets.len()
+            || !fields.iter().zip(targets).all(|(&item, &target)| {
+                item == target
+                    || self
+                        .types
+                        .payload(target)
+                        .is_some_and(|payload| item == payload || item == Type::None)
+            })
+        {
+            return Ok(tuple);
+        }
+        let mut scope = calls::ArgumentScope::default();
+        let owner = scope.hold(self, tuple);
+        let mut items = Vec::with_capacity(fields.len());
+        for (index, ty) in fields.into_iter().enumerate() {
+            let item = Expr {
+                ty,
+                kind: ExprKind::Field(Box::new(owner.clone()), index),
+            };
+            items.push(self.coerce(item, targets[index], source)?);
+        }
+        Ok(scope.finish(Expr {
+            ty: layout,
+            kind: ExprKind::Tuple(items),
+        }))
+    }
+
     fn unpacking_value(&mut self, target: &ast::Expr, value: &ast::Expr) -> Result<Expr, String> {
         if let Some(targets) = pattern_elements(target) {
             let star = targets
@@ -1637,6 +1678,19 @@ impl Checker<'_> {
                 && let Some(pair) = self.exception_pair(value)?
             {
                 return Ok(pair);
+            }
+            if star.is_none()
+                && let ast::Expr::If(choice) = value
+                && let Some(fields) = targets
+                    .iter()
+                    .map(|dest| self.target_context(dest, None))
+                    .collect::<Option<Vec<_>>>()
+                && fields.iter().any(|&ty| self.types.payload(ty).is_some())
+            {
+                let layout = self.types.tuple(fields.clone());
+                return self.conditional_with(choice, false, |checker, arm| {
+                    checker.optional_tuple_arm(arm, &fields, layout)
+                });
             }
             let fixed = targets.len() - usize::from(star.is_some());
             let literal = match value {

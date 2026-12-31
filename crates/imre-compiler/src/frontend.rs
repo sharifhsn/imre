@@ -1297,7 +1297,7 @@ fn lower_graph(
                         if signature.asynchronous
                             || function.returns.is_none()
                             || !signature.params.iter().all(|p| {
-                                (types.hashable_key(p.ty)
+                                (function_caches::key_supported(&types, p.ty)
                                     || function_caches::record_key(&classes, p.ty)
                                     || signature.params.len() > 1 && p.ty == Type::Bool)
                                     && p.default.is_none()
@@ -4503,7 +4503,7 @@ struct Checker<'a> {
     document_list_sites: HashMap<usize, u32>,
     nullable_assignments: HashMap<String, Type>,
     /// Fresh store whose only handler assigns None to the same local.
-    optional_text_store: Option<TextRange>,
+    optional_handler_store: Option<TextRange>,
     /// Private module loop names that have an adjacent explicit deletion.
     module_loop_flags: HashMap<String, (TextRange, usize)>,
     bound_flags: HashMap<String, usize>,
@@ -4662,7 +4662,7 @@ impl<'a> Checker<'a> {
             unstored_targets: HashSet::new(),
             document_list_sites: HashMap::new(),
             nullable_assignments: HashMap::new(),
-            optional_text_store: None,
+            optional_handler_store: None,
             module_loop_flags: HashMap::new(),
             bound_flags: HashMap::new(),
             omitted_assert_locals: HashMap::new(),
@@ -8330,7 +8330,11 @@ impl<'a> Checker<'a> {
                     ast::Stmt::For(_) => false,
                     ast::Stmt::If(_) | ast::Stmt::Assert(_) => {
                         statements.get(index + 1).is_some_and(|next| {
-                            next.is_return_stmt() || next.is_if_stmt() || length_guard.is_some()
+                            next.is_return_stmt()
+                                || next.is_if_stmt()
+                                || next.is_for_stmt()
+                                || next.is_expr_stmt()
+                                || length_guard.is_some()
                         })
                     }
                     _ => true,
@@ -10102,12 +10106,8 @@ impl<'a> Checker<'a> {
 
     /// Plan storage for one fresh local. Do not declare or initialize it before
     /// checking the RHS, which can raise before the first store takes place.
-    fn optional_text_target(&self, stmt: &ast::StmtTry) -> Option<TextRange> {
-        if self.module_scope
-            || self.block_depth != 1
-            || !stmt.orelse.is_empty()
-            || !stmt.finalbody.is_empty()
-        {
+    fn optional_handler_target(&self, stmt: &ast::StmtTry) -> Option<TextRange> {
+        if self.module_scope || !stmt.orelse.is_empty() || !stmt.finalbody.is_empty() {
             return None;
         }
         let [ast::Stmt::Assign(store)] = stmt.body.as_slice() else {
@@ -10127,8 +10127,7 @@ impl<'a> Checker<'a> {
             || !matches!(fallback.targets.as_slice(), [ast::Expr::Name(n)] if n.id == name.id)
             || self.names.contains_key(name.id.as_str())
             || self.nullable_assignments.contains_key(name.id.as_str())
-            || self.exception_category(handler.type_.as_deref()?)?
-                != exception_kind("AttributeError")?
+            || self.exception_category(handler.type_.as_deref()?).is_none()
         {
             return None;
         }
@@ -10166,10 +10165,10 @@ impl<'a> Checker<'a> {
             self.take_breaks()
         };
         let outer_body = std::mem::replace(&mut self.in_try_body, true);
-        let hint = self.optional_text_target(try_);
-        let previous = std::mem::replace(&mut self.optional_text_store, hint);
+        let hint = self.optional_handler_target(try_);
+        let previous = std::mem::replace(&mut self.optional_handler_store, hint);
         let protected = self.block(&try_.body);
-        self.optional_text_store = previous;
+        self.optional_handler_store = previous;
         self.in_try_body = outer_body;
         let (body, body_falls) = protected?;
         let reachable = self.reachable;
@@ -10829,7 +10828,9 @@ impl<'a> Checker<'a> {
                 .numeric_accumulator(self.module, target.start().to_u32())
         {
             self.coerce(value, self.types.int_or_float(), target)?
-        } else if value.ty == Type::Str && self.optional_text_store == Some(target.range()) {
+        } else if matches!(value.ty, Type::Str | Type::Class(_))
+            && self.optional_handler_store == Some(target.range())
+        {
             self.coerce(value, self.types.optional(Type::Str), target)?
         } else if let Some(&nullable) = self.nullable_assignments.get(name.id.as_str())
             && (value.ty == Type::None || self.types.payload(nullable) == Some(value.ty))
@@ -12744,8 +12745,16 @@ impl<'a> Checker<'a> {
                             ty => ty,
                         };
                         if !fields.is_empty()
-                            && (!matches!(scalar, Type::Str | Type::Int | Type::Bool | Type::Bytes)
-                                || fields.iter().any(|&field| field != scalar))
+                            && (!matches!(
+                                scalar,
+                                Type::Str
+                                    | Type::Int
+                                    | Type::Bool
+                                    | Type::Bytes
+                                    | Type::IntEnum(_)
+                                    | Type::StrEnum(_)
+                                    | Type::Enum(_)
+                            ) || fields.iter().any(|&field| field != scalar))
                         {
                             self.defer_layout_error(compare);
                         }

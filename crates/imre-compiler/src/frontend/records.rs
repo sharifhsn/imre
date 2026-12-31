@@ -786,6 +786,22 @@ impl Checker<'_> {
             })
     }
 
+    /// Comparisons between an exact local string and a string literal
+    /// cannot call Python or rebind a field. A short-circuit prefix of
+    /// those comparisons can precede the first guarded read.
+    fn inert_text_test(&self, value: &ast::Expr) -> bool {
+        match value {
+            ast::Expr::Compare(test)
+                if matches!(test.ops.as_ref(), [ast::CmpOp::Eq | ast::CmpOp::NotEq]) =>
+            {
+                matches!(test.operands.as_ref(), [ast::Expr::Name(name), ast::Expr::StringLiteral(_)]
+                    if self.stored_name(name.id.as_str()).is_some_and(|slot| self.locals[slot] == Type::Str))
+            }
+            ast::Expr::BoolOp(op) => op.values.iter().all(|part| self.inert_text_test(part)),
+            _ => false,
+        }
+    }
+
     /// Follow only the first eagerly evaluated operand. A later
     /// argument, property or index can run arbitrary code, including a
     /// write through a different reference to the guarded receiver.
@@ -799,6 +815,9 @@ impl Checker<'_> {
                 ast::Expr::Attribute(read) => &read.value,
                 ast::Expr::Subscript(subscript) => &subscript.value,
                 ast::Expr::BinOp(binary) => &binary.left,
+                ast::Expr::BoolOp(op) => {
+                    op.values.iter().find(|part| !self.inert_text_test(part))?
+                }
                 ast::Expr::Compare(compare) => match compare.operands.first()? {
                     // Only a literal can be skipped. Neither its evaluation
                     // nor an earlier comparison can invoke a callback.
@@ -853,6 +872,73 @@ impl Checker<'_> {
         }
     }
 
+    /// A direct read through a local, exact record cannot run a getter.
+    /// Used only to follow guards across other such reads, never calls.
+    fn plain_field(&self, expr: &ast::Expr) -> Option<((usize, usize), Type)> {
+        let attr = expr.as_attribute_expr()?;
+        let name = attr.attr.as_str();
+        let owner = self.stored_name(attr.value.as_name_expr()?.id.as_str())?;
+        let Type::Class(id) = self.locals[owner] else {
+            return None;
+        };
+        let class = &self.classes.declarations.definitions[id];
+        if self.classes.has_concrete_subclasses(id)
+            || self.has_property(id, name)
+            || class.attribute_delegate.is_some()
+            || class.concrete_methods.contains("__getattribute__")
+            || self.setup_field(Type::Class(id), name).is_some()
+        {
+            return None;
+        }
+        let (field, ty) = self.declared_field(id, name)?;
+        (!class.fields[field].weak_proxy).then_some(((owner, field), ty))
+    }
+
+    /// Match the precise use in a tuple display. A successful assertion of
+    /// another field's presence does not change the first field. A call,
+    /// descriptor or computed index anywhere in the prefix stops the proof.
+    fn guarded_display(
+        &self,
+        mut body: &[ast::Stmt],
+        field: (usize, usize),
+    ) -> Option<PresentField> {
+        while let [ast::Stmt::Assert(check), rest @ ..] = body {
+            let ast::Expr::Compare(test) = &*check.test else {
+                return None;
+            };
+            let [left, ast::Expr::NoneLiteral(_)] = test.operands.as_ref() else {
+                return None;
+            };
+            if !matches!(test.ops.as_ref(), [ast::CmpOp::IsNot]) {
+                return None;
+            }
+            self.plain_field(left)?;
+            body = rest;
+        }
+        let value = match body.first()? {
+            ast::Stmt::Expr(stmt) => &*stmt.value,
+            ast::Stmt::Return(stmt) => stmt.value.as_deref()?,
+            ast::Stmt::Assign(stmt) => &*stmt.value,
+            _ => return None,
+        };
+        let packed = if let ast::Expr::Call(call) = value {
+            let method = call.func.as_attribute_expr()?;
+            let (_, owner) = self.plain_field(&method.value)?;
+            if self.types.element(owner).is_none() || !call.arguments.keywords.is_empty() {
+                return None;
+            }
+            call.arguments.args.first()?
+        } else {
+            value
+        };
+        for item in &packed.as_tuple_expr()?.elts {
+            if self.plain_field(item)?.0 == field {
+                return Some(PresentField::Read(field, item.range()));
+            }
+        }
+        None
+    }
+
     /// Carry the proof into a single direct read. An assignment to one
     /// name evaluates its RHS first. A second statement could instead
     /// observe a write through an alias or a callback.
@@ -861,7 +947,9 @@ impl Checker<'_> {
         body: &[ast::Stmt],
         field: Option<(usize, usize)>,
     ) {
-        if let Some(value) = self.immediate_field_operand(body) {
+        if let Some(proof) = field.and_then(|owner| self.guarded_display(body, owner)) {
+            self.present_fields.push(proof);
+        } else if let Some(value) = self.immediate_field_operand(body) {
             self.guard_field_read(value, field);
         }
     }
@@ -872,12 +960,18 @@ impl Checker<'_> {
         test: &Expr,
         truth: bool,
     ) -> Option<PresentField> {
+        if let Some(proof) = present_field(self.types, test, truth)
+            .and_then(|owner| self.guarded_display(body, owner))
+        {
+            return Some(proof);
+        }
         self.projected_field(test, truth, self.immediate_field_operand(body)?)
     }
 
     fn immediate_field_operand<'a>(&self, body: &'a [ast::Stmt]) -> Option<&'a ast::Expr> {
         match body.first() {
             Some(ast::Stmt::Return(ret)) => ret.value.as_deref(),
+            Some(ast::Stmt::For(loop_)) if !loop_.is_async => Some(&loop_.iter),
             Some(ast::Stmt::Assign(store))
                 if matches!(store.targets.as_slice(), [ast::Expr::Name(_)]) =>
             {

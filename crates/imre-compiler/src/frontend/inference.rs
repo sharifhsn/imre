@@ -2674,7 +2674,8 @@ impl Inference {
                 }
             }
             let before = self.revision.get();
-            let class_globals = classes.declarations.has_class_values(graph.entry);
+            let class_globals = classes.declarations.has_class_values(graph.entry)
+                || calls::has_entry_defaults(graph, signatures);
             let helpers = Helpers::new(self.len() + graph.initializer_helpers(class_globals));
             let globals = ModuleValues::default();
             let mut errors = Vec::new();

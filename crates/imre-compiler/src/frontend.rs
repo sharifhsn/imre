@@ -1694,6 +1694,7 @@ fn lower_graph(
         }
     }
     let entry_declarations = classes.declarations.has_class_values(graph.entry)
+        || calls::has_entry_defaults(graph, &signatures)
         || graph.modules[graph.entry].parsed.syntax().body.iter().any(|stmt| {
             matches!(stmt, ast::Stmt::FunctionDef(def) if inspect::marks_function(graph, graph.entry, def))
         });
@@ -2821,6 +2822,14 @@ annotation_in_class(value, graph,module,classes,types,owner)
         let kind = ParameterKind::fixed(&function.parameters, index);
         let default = default
             .filter(|_| module_list.is_none())
+            .filter(|value| {
+                !(method.is_none()
+                    && origin.is_none()
+                    && parameter.annotation().is_some()
+                    && function.decorator_list.is_empty()
+                    && matches!(ty, Type::Set(_))
+                    && calls::captured_set(value))
+            })
             .map(|value| {
                 if let Some((key, field)) = types.read_only_entries(types.payload(ty).unwrap_or(ty))
                     && matches!(value, ast::Expr::Dict(d) if d.items.is_empty())

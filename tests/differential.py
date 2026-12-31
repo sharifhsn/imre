@@ -47,6 +47,7 @@ SPECIALIZATIONS = (
     "primitives/invariant_unpack.py",
     "primitives/borrowed_rows.py",
     "primitives/module_defaults.py",
+    "primitives/set_defaults.py",
     "primitives/sliced_moments.py",
     "primitives/guarded_float.py",
     "primitives/private_reduction.py",

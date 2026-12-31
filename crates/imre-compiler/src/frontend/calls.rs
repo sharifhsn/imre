@@ -4,6 +4,47 @@ use std::ops::ControlFlow;
 
 use super::*;
 
+/// Native set expressions capture an identity, including an anonymous
+/// temporary from a binary operation. The initializer owns that identity.
+pub(super) fn captured_set(value: &ast::Expr) -> bool {
+    matches!(value, ast::Expr::Set(_) | ast::Expr::Name(_))
+        || matches!(value, ast::Expr::BinOp(op)
+            if matches!(op.op, ast::Operator::BitOr | ast::Operator::BitAnd | ast::Operator::Sub))
+}
+
+pub(super) fn set_defaults<'a>(
+    function: &'a ast::StmtFunctionDef,
+    signature: &'a Signature,
+) -> impl Iterator<Item = (usize, Type, &'a ast::Expr)> {
+    function
+        .parameters
+        .iter_non_variadic_params()
+        .zip(&signature.params)
+        .enumerate()
+        .filter_map(|(i, (param, native))| {
+            let expr = param.default.as_deref()?;
+            (function.decorator_list.is_empty()
+                && param.annotation().is_some()
+                && matches!(native.ty, Type::Set(_))
+                && captured_set(expr))
+            .then_some((i, native.ty, expr))
+        })
+}
+
+pub(super) fn has_entry_defaults(
+    graph: &SourceGraph,
+    signatures: &HashMap<DefinitionId, Signature>,
+) -> bool {
+    signatures.iter().any(|(id, sig)| {
+        if id.module != graph.entry || !sig.params.iter().any(|p| matches!(p.ty, Type::Set(_))) {
+            return false;
+        }
+        let body = &graph.modules[id.module].parsed.syntax().body;
+        matches!(body.get(id.statement), Some(ast::Stmt::FunctionDef(def))
+            if set_defaults(def, sig).next().is_some())
+    })
+}
+
 /// Loading a default from module storage is valid only when the name
 /// still denotes the exact object captured at definition time. Mutations
 /// of that object are visible through the default on every later call.
@@ -899,6 +940,13 @@ impl Checker<'_> {
         // the existing borrowed signature and allocates no arguments here.
         let mut resolved = Cow::Borrowed(params);
         if let Some((signature, skip)) = source_signature {
+            if let Some(slots) = self.globals.captured_defaults.borrow().get(&signature.id) {
+                for &(i, slot) in slots {
+                    if let Some(index) = i.checked_sub(skip) {
+                        resolved.to_mut()[index].default = Some(self.globals.slot_value(slot));
+                    }
+                }
+            }
             for (i, owner) in signature.module_lists() {
                 let Some(index) = i.checked_sub(skip) else {
                     continue;

@@ -68,3 +68,14 @@ try:
     print(min([3, 0, 7], key=quotient))
 except ZeroDivisionError:
     print("failed key")
+
+
+def latest(errors: dict[tuple[int, int], str]) -> str:
+    return errors[max(errors)]
+
+
+print(latest({(3, 9): "a", (3, 12): "b", (2, 13): "c"}))
+print(min(["Z", "a", "β"]), max(["a", "β", "Z"]))
+print(min([True, False]), max([False, True]))
+print(max([b"a", b"zz", b"b"]))
+print(max([4, 1, 3], key=lambda n: n == 1))

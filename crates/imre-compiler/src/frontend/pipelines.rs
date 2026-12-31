@@ -3708,6 +3708,37 @@ impl<'s> Checker<'s> {
         }
     }
 
+    /// Limit native comparisons to layouts with Python-compatible ordering.
+    /// In particular an enum's storage word need not describe its value order.
+    fn extremum_ordered(&self, ty: Type) -> bool {
+        let primitive = |t| matches!(t, Type::Int | Type::Str | Type::Bytes | Type::Bool);
+        primitive(ty)
+            || ty == Type::Float
+            || ty.is_posix_path()
+            || self.types.var_tuple_element(ty).is_some_and(primitive)
+            || (self.types.is_plain_tuple(ty)
+                && self
+                    .types
+                    .fields(ty)
+                    .is_some_and(|fields| fields.into_iter().all(primitive)))
+    }
+
+    fn improves(order: Compare, candidate: Expr, best: Expr) -> Expr {
+        if candidate.ty != Type::Bool {
+            return compare(order, candidate, best);
+        }
+        // A signed one-bit comparison would reverse the Python order.
+        let (first, second) = if matches!(order, Compare::Less) {
+            (best, candidate)
+        } else {
+            (candidate, best)
+        };
+        Expr {
+            ty: Type::Bool,
+            kind: ExprKind::Boolean(true, vec![first, not(second)]),
+        }
+    }
+
     /// Keep the original item and its key separately. A key can observe
     /// mutation, raise, or return an owner unrelated to the selected item.
     fn keyed_extremum(
@@ -3769,17 +3800,7 @@ impl<'s> Checker<'s> {
         self.forget_pull_writes(&input);
         let key = key.expect("key selected by extremum_call");
         let ty = key.ty;
-        let primitive = |t| matches!(t, Type::Int | Type::Str | Type::Bytes | Type::Bool);
-        if !(primitive(ty)
-            || ty == Type::Float
-            || ty.is_posix_path()
-            || self.types.var_tuple_element(ty).is_some_and(primitive)
-            || (self.types.is_plain_tuple(ty)
-                && self
-                    .types
-                    .fields(ty)
-                    .is_some_and(|fields| fields.into_iter().all(primitive))))
-        {
+        if !self.extremum_ordered(ty) {
             return Err(error(
                 self.source,
                 call,
@@ -3789,19 +3810,7 @@ impl<'s> Checker<'s> {
         let candidate = self.hidden(ty);
         let winning_key = self.hidden(ty);
         input.clear.extend([candidate, winning_key]);
-        let improves = if ty == Type::Bool {
-            let (first, second) = if matches!(order, Compare::Less) {
-                (winning_key, candidate)
-            } else {
-                (candidate, winning_key)
-            };
-            Expr {
-                ty: Type::Bool,
-                kind: ExprKind::Boolean(true, vec![self.local(first), not(self.local(second))]),
-            }
-        } else {
-            compare(order, self.local(candidate), self.local(winning_key))
-        };
+        let improves = Self::improves(order, self.local(candidate), self.local(winning_key));
         input.next.extend([
             Prepared::exhaust_if_empty(self.local(input.ready)),
             Statement::Assign(candidate, key),
@@ -3903,8 +3912,8 @@ impl<'s> Checker<'s> {
             {
                 let iterable = self.expr(source)?;
                 let value = self.expr(&keyword.value)?;
-                if matches!(value.ty, Type::Int | Type::Float | Type::Str)
-                    && self.types.element(iterable.ty) == Some(value.ty)
+                if self.extremum_ordered(value.ty)
+                    && self.types.iteration_element(iterable.ty, false) == Some(value.ty)
                 {
                     default = Some(value);
                     Some(self.iteration_value(iterable, false, source)?)
@@ -3937,11 +3946,8 @@ impl<'s> Checker<'s> {
                     }),
             };
             // Empty tuples never yield. All actual items are checked below.
-            if item == Some(Type::Float) {
-                Type::Float
-            } else {
-                Type::Int
-            }
+            item.filter(|&ty| self.extremum_ordered(ty))
+                .unwrap_or(Type::Int)
         };
         let best = self.hidden(element);
         let empty = self.hidden(Type::Bool);
@@ -3963,7 +3969,7 @@ impl<'s> Checker<'s> {
                     false,
                     vec![
                         checker.local(empty),
-                        compare(order, item.clone(), checker.local(best)),
+                        Self::improves(order, item.clone(), checker.local(best)),
                     ],
                 ),
             };

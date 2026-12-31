@@ -50,6 +50,7 @@ mod posixpath;
 mod processes;
 mod projections;
 mod records;
+mod recursive_entry;
 mod runtime;
 mod scalar_scans;
 mod socket;
@@ -691,12 +692,29 @@ fn emit_program(
             .output
             .include_integers(std::mem::take(&mut emitter.body.integers));
         if !entry {
+            let returning_arm = if stack_layout.is_some()
+                && matches!(frame, Some(ir::SourceFrame::Depth))
+                && !plain_native
+                && !emitter.uses_threads
+                && !emitter.has_extensions
+            {
+                recursive_entry::returning_arm(module, function)
+            } else {
+                None
+            };
+            if returning_arm.is_some() {
+                emitter
+                    .output
+                    .local_helper("shared_record", include_str!("llvm/shared_record.ll"));
+            }
             emitter.output.finish_function(
                 id,
                 function,
                 attrs,
                 &emitter.body.code,
-                stack_layout.as_deref(),
+                stack_layout
+                    .as_deref()
+                    .map(|layout| (layout, returning_arm.as_deref().unwrap_or_default())),
                 emitter
                     .list_call_plans
                     .get(&id)

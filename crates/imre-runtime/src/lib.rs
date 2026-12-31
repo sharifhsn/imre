@@ -274,6 +274,8 @@ impl Int {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         if let (Some(x), Some(y)) = (self.as_small(), other.as_small()) {
             x.cmp(&y)
+        } else if let (Some(x), Some(y)) = (self.as_i128(), other.as_i128()) {
+            x.cmp(&y)
         } else {
             self.big().cmp(&other.big())
         }
@@ -1232,6 +1234,23 @@ fn integer_binary(a: &Int, b: &Int, op: u32) -> Result<Int> {
         };
         if let Some(value) = result.and_then(Int::small) {
             return Ok(value);
+        }
+    }
+    // Wide handles include packed signed rows. Keep the operands in
+    // registers when possible, including operations that narrow back to
+    // an immediate. An overflowing signed result still needs BigInt.
+    if let (Some(x), Some(y)) = (a.as_i128(), b.as_i128()) {
+        let value = match op {
+            1 => x.checked_sub(y),
+            2 => x.checked_mul(y),
+            3 | 4 if (x, y) != (i128::MIN, -1) => Some(floor_division_result(&x, &y, op)?),
+            5 => Some(x & y),
+            6 => Some(x | y),
+            7 => Some(x ^ y),
+            _ => None,
+        };
+        if let Some(value) = value {
+            return Ok(prefix_words::scalar(value));
         }
     }
     let (a, b) = (a.big(), b.big());

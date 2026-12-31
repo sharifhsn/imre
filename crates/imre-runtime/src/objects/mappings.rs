@@ -38,7 +38,7 @@ impl PartialEq for IntKey {
         self.word() == other.word()
             || (self.0.as_small().is_none()
                 && other.0.as_small().is_none()
-                && self.0.big() == other.0.big())
+                && self.0.cmp(&other.0).is_eq())
     }
 }
 impl Eq for IntKey {}
@@ -282,6 +282,12 @@ impl InfallibleKey for IntKey {
         // instead of a tag byte and an unaligned payload.
         if self.0.as_small().is_some() {
             word_hasher().hash(&self.word().to_le_bytes())
+        } else if let Some(n) = self.0.as_i128().and_then(|v| i64::try_from(v).ok()) {
+            // Canonical boxed i64s have different top two bits. Dropping
+            // the sign is reversible within this range and leaves an even
+            // word, disjoint from every odd immediate. Packed rows and
+            // standalone digits use exactly the same keyed hash.
+            word_hasher().hash(&(n << 1).to_le_bytes())
         } else {
             HASHER.hash_one(self)
         }
@@ -5089,6 +5095,37 @@ mod tests {
 
     fn integer(value: i64) -> Word {
         Int::small(value).unwrap().into_raw()
+    }
+
+    #[test]
+    fn wide_integer_keys_agree_across_storage_and_row_widths() {
+        use crate::prefix_words;
+        for n in [
+            i128::MIN,
+            i128::from(i64::MIN),
+            -(1 << 62) - 1,
+            -(1 << 62),
+            (1 << 62) - 1,
+            1 << 62,
+            i128::from(i64::MAX),
+            1 << 63,
+            i128::MAX,
+        ] {
+            let key = IntKey(Int::new(BigInt::from(n)));
+            let extra = Int::new(BigInt::from(1) << 250);
+            let mut rows = vec![Int::from(0)];
+            prefix_words::extend(&mut rows, &[key.0.clone(), extra])
+                .ok()
+                .unwrap();
+            assert!(rows[2].as_i128().is_none());
+            for value in [prefix_words::scalar(n), rows[1].clone()] {
+                assert_eq!(value.as_i128(), Some(n));
+                let other = IntKey(value);
+                assert!(key == other);
+                assert_eq!(key.table_hash(), other.table_hash());
+                assert_eq!(HASHER.hash_one(&key), HASHER.hash_one(&other));
+            }
+        }
     }
 
     #[test]

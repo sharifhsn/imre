@@ -98,7 +98,11 @@ pub(super) fn scalar(value: impl Into<i128>) -> Int {
 pub(super) fn short(n: &Int) -> Option<i128> {
     match *row(n, &mut MaybeUninit::uninit()) {
         [low] => Some(i128::from(low as i64)),
-        [low, high] => Some((i128::from(high) << 64) | i128::from(low)),
+        // All rows share a stride. A much larger neighbour can leave
+        // redundant sign words above a perfectly representable value.
+        [low, high, rest @ ..] if rest.iter().all(|&w| w == sign_extension(high)) => {
+            Some((i128::from(high) << 64) | i128::from(low))
+        }
         _ => None,
     }
 }

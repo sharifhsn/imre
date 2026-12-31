@@ -334,7 +334,7 @@ pub(super) fn field_default(
         }
         ContainerFactory::Dict
             if types.mapping(concrete).is_some()
-                && !types.is_default_list_dict(concrete)
+                && !types.is_default_sequence_dict(concrete)
                 && !types.is_counter(concrete) =>
         {
             ExprKind::Dict(Vec::new())

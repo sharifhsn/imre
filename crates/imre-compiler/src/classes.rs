@@ -671,7 +671,7 @@ impl<'syntax> Classes<'syntax> {
                         // A scalar default on a plain root, like a ClassVar,
                         // is initialized once in the class namespace. Never
                         // turn an inherited instance slot into a class binding.
-                        if (node.decorator_list.is_empty()
+                        if (record.decorator_list.is_empty()
                             || ordering_decorator(graph, module_id, node))
                             && let ast::Stmt::AnnAssign(field) = statement
                             && let Some(value) = &field.value

@@ -741,7 +741,9 @@ impl Checker<'_> {
             Type::PlainObject => "object",
             Type::List(_) | Type::ListInt | Type::ByteOutput => "list",
             Type::Set(_) => "set",
-            Type::Dict(_) if !self.types.is_counter(ty) && !self.types.is_default_list_dict(ty) => {
+            Type::Dict(_)
+                if !self.types.is_counter(ty) && !self.types.is_default_sequence_dict(ty) =>
+            {
                 "dict"
             }
             Type::Tuple(_) if self.types.namedtuple_definition(ty).is_none() => "tuple",

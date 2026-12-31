@@ -9985,8 +9985,8 @@ impl Emitter<'_, '_> {
             }
             Builtin::DefaultFactorySet { enabled } => {
                 let receiver = &args[0].value;
-                let (_, list) = self.module.types.mapping(receiver.ty).unwrap();
-                let element = self.module.types.element(list).unwrap();
+                let (_, value) = self.module.types.mapping(receiver.ty).unwrap();
+                let element = self.module.types.element(value).or_else(|| self.module.types.var_tuple_element(value)).unwrap();
                 self.line(format!(
                     "call void @imre_defaultdict_set_factory(ptr {}, i32 {}, i32 {})",
                     receiver.operand,
@@ -9995,18 +9995,17 @@ impl Emitter<'_, '_> {
                 ));
                 none()
             }
-            Builtin::DefaultListDict => {
-                let (key, list) = self.module.types.mapping(returns).unwrap();
-                let element = self.module.types.element(list).unwrap();
-                Value {
-                    ty: returns,
-                    operand: self.instruction(format!(
-                        "call ptr @imre_default_list_dict_new(i32 {}, i32 {})",
-                        representation_kind(key, &self.module.types),
-                        representation_kind(element, &self.module.types)
-                    )),
-                    small_integer: false,
-                }
+            Builtin::DefaultSequenceDict => {
+                let (key, value) = self.module.types.mapping(returns).unwrap();
+                let key_kind = representation_kind(key, &self.module.types);
+                let call = if let Some(element) = self.module.types.element(value) {
+                    format!("call ptr @imre_default_list_dict_new(i32 {key_kind}, i32 {})",
+                        representation_kind(element, &self.module.types))
+                } else {
+                    debug_assert!(self.module.types.var_tuple_element(value).is_some());
+                    format!("call ptr @imre_default_tuple_dict_new(i32 {key_kind})")
+                };
+                Value {ty: returns, operand: self.instruction(call), small_integer: false}
             }
             Builtin::DictSumValues => self.call(
                 "imre_dict_sum_values",
@@ -13139,6 +13138,7 @@ declare ptr @imre_ordered_dict(ptr)
 declare i64 @imre_deep_copy(i64, i32)
 declare ptr @imre_record_shallow_copy(ptr)
 declare ptr @imre_default_list_dict_new(i32, i32)
+declare ptr @imre_default_tuple_dict_new(i32)
 declare ptr @imre_deque_new(i32, i64)
 declare void @imre_deque_reset(ptr, i64)
 declare void @imre_deque_append(ptr, i64, i32, i32)

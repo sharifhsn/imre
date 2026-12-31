@@ -68,7 +68,9 @@ impl Checker<'_> {
         else {
             return false;
         };
-        if stored != key || self.types.is_counter(source) || self.types.is_default_list_dict(source)
+        if stored != key
+            || self.types.is_counter(source)
+            || self.types.is_default_sequence_dict(source)
         {
             return false;
         }

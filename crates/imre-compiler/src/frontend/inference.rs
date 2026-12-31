@@ -802,7 +802,7 @@ impl Checker<'_> {
         let bucket = self.types.list(scalar(insertion.value)?);
         if default_list {
             let key = scalar(insertion.index?).filter(|&ty| self.types.hashable_key(ty))?;
-            Some(self.types.default_list_dict(key, bucket))
+            Some(self.types.default_sequence_dict(key, bucket))
         } else {
             Some(self.types.list(bucket))
         }

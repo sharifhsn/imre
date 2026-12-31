@@ -1411,19 +1411,19 @@ impl<K: ScalarKey> Table<K, Word> {
             // SAFETY: the table roots the stored value of the declared kind.
             return Ok(Some(unsafe { kind.acquire(value) }));
         }
-        let element = match missing {
+        let value = match missing {
             Missing::Raise | Missing::NoFactory => return Ok(None),
             Missing::Zero => {
                 // SAFETY: a Counter has exact integer values. Zero is immediate.
                 return Ok(Some(unsafe { kind.acquire(Int::small(0).unwrap().0) }));
             }
-            Missing::List(element) => element,
+            Missing::List(element) => default_list(element),
+            Missing::Tuple => super::records::tuples::tuple_from_words(std::iter::empty())?,
         };
-        let list = default_list(element);
-        debug_assert_eq!(list.kind, kind);
-        self.insert_absent(hash, (*key).clone(), list.word)?;
+        debug_assert_eq!(value.kind, kind);
+        self.insert_absent(hash, (*key).clone(), value.word)?;
         // SAFETY: the table now roots the published value.
-        Ok(Some(unsafe { kind.acquire(list.into_word()) }))
+        Ok(Some(unsafe { kind.acquire(value.into_word()) }))
     }
 }
 
@@ -1718,6 +1718,7 @@ enum Missing {
     Raise,
     NoFactory,
     List(WordKind),
+    Tuple,
     Zero,
 }
 
@@ -1796,6 +1797,7 @@ impl Mapping {
         }
         match self.missing {
             Missing::List(_) => "defaultdict(<class 'list'>, {...})",
+            Missing::Tuple => "defaultdict(<class 'tuple'>, {...})",
             Missing::NoFactory => "defaultdict(None, {...})",
             _ => "{...}",
         }
@@ -2149,6 +2151,7 @@ impl Mapping {
             }
             match self.missing {
                 Missing::List(_) => output.write_str("defaultdict(<class 'list'>, ")?,
+                Missing::Tuple => output.write_str("defaultdict(<class 'tuple'>, ")?,
                 Missing::NoFactory => output.write_str("defaultdict(None, ")?,
                 _ => {}
             }
@@ -2157,7 +2160,10 @@ impl Mapping {
         let Some((next, key, value)) = self.tables.next(position) else {
             output.write_char('}')?;
             if self.order_version.is_some()
-                || matches!(self.missing, Missing::List(_) | Missing::NoFactory)
+                || matches!(
+                    self.missing,
+                    Missing::List(_) | Missing::Tuple | Missing::NoFactory
+                )
             {
                 output.write_char(')')?;
             }
@@ -2792,7 +2798,7 @@ impl Storage {
             }
             Self::Dictionary(mapping) => match mapping.missing {
                 Missing::Raise => "dict",
-                Missing::List(_) | Missing::NoFactory => "collections.defaultdict",
+                Missing::List(_) | Missing::Tuple | Missing::NoFactory => "collections.defaultdict",
                 Missing::Zero => "collections.Counter",
             },
             // Inline integer sets are always mutable. A frozen set owns
@@ -3204,7 +3210,7 @@ pub unsafe extern "C" fn imre_dict_fromkeys_target(
             )
             .returning(std::ptr::null());
         }
-        Missing::List(_) | Missing::NoFactory => Missing::NoFactory,
+        Missing::List(_) | Missing::Tuple | Missing::NoFactory => Missing::NoFactory,
         Missing::Raise => Missing::Raise,
     };
     // SAFETY: the target is still private; the result needs its own strong reference.
@@ -3402,36 +3408,49 @@ pub extern "C" fn imre_default_list_dict_new(key_kind: u32, element_kind: u32) -
     ))))
 }
 
+/// Tuple buckets use the record representation even when their element is int.
+#[unsafe(no_mangle)]
+pub extern "C" fn imre_default_tuple_dict_new(key_kind: u32) -> *const Object {
+    let mut mapping = Mapping::new(key_kind, 6);
+    mapping.missing = Missing::Tuple;
+    crate::ObjectOwner::into_raw(crate::ObjectOwner::new(Object(StorageCell::new(
+        Storage::Dictionary(TableOwner::new(mapping)),
+    ))))
+}
+
 /// # Safety
-/// The caller roots a closed list-valued defaultdict.
+/// The caller roots a closed sequence-valued defaultdict.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_defaultdict_has_factory(value: *const Object) -> u32 {
     // SAFETY: only a flag leaves this immutable storage borrow.
     u32::from(unsafe {
         object(value)
             .0
-            .with(|s| matches!(s.dictionary().missing, Missing::List(_)))
+            .with(|s| matches!(s.dictionary().missing, Missing::List(_) | Missing::Tuple))
     })
 }
 
 /// # Safety
-/// The caller roots a defaultdict with the given list element kind.
+/// The caller roots a list or tuple defaultdict with the given element kind.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_defaultdict_set_factory(
     value: *const Object,
     element: u32,
     enabled: u32,
 ) {
-    let policy = if enabled == 0 {
-        Missing::NoFactory
-    } else {
-        Missing::List(WordKind::new(element))
-    };
-    // SAFETY: a factory change preserves both the table's representations and its entries.
+    // SAFETY: changing the factory preserves the exact storage kind. Even
+    // through an alias, a record-valued table cannot become list-valued.
     unsafe {
-        object(value)
-            .0
-            .with_mut(|s| s.dictionary_mut().missing = policy)
+        object(value).0.with_mut(|s| {
+            let mapping = s.dictionary_mut();
+            mapping.missing = if enabled == 0 {
+                Missing::NoFactory
+            } else if mapping.value_kind.raw() == 6 {
+                Missing::Tuple
+            } else {
+                Missing::List(WordKind::new(element))
+            };
+        })
     };
 }
 
@@ -3447,6 +3466,14 @@ pub unsafe extern "C" fn imre_defaultdict_missing(value: *const Object, key: Wor
         Missing::NoFactory => {
             // SAFETY: the key remains rooted until the exception owns it.
             unsafe { missing_key(value, key) }.returning(0)
+        }
+        Missing::Tuple => {
+            let tuple = match super::records::tuples::tuple_from_words(std::iter::empty()) {
+                Ok(tuple) => tuple,
+                Err(error) => return error.returning(0),
+            };
+            // SAFETY: the table and the new owner both contain exact records.
+            unsafe { imre_dict_setdefault(value, key, tuple.word) }
         }
         Missing::List(element) => {
             let list = default_list(element);

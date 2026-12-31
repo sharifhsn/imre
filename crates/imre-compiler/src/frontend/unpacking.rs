@@ -683,11 +683,24 @@ impl Checker<'_> {
         }
         if let Some(attribute) = fixed_field
             && attribute.attr.as_str() == "default_factory"
-            && (matches!(rhs, ast::Expr::NoneLiteral(_)) || self.unshadowed_builtin(rhs, "list"))
+            && (matches!(rhs, ast::Expr::NoneLiteral(_))
+                || self.unshadowed_builtin(rhs, "list")
+                || self.unshadowed_builtin(rhs, "tuple"))
         {
             let receiver = self.expr(&attribute.value)?;
-            if self.types.is_default_list_dict(receiver.ty) {
+            if self.types.is_default_sequence_dict(receiver.ty) {
                 let enabled = !matches!(rhs, ast::Expr::NoneLiteral(_));
+                let (_, value) = self.types.mapping(receiver.ty).unwrap();
+                if enabled
+                    && (self.types.var_tuple_element(value).is_some()
+                        != self.unshadowed_builtin(rhs, "tuple"))
+                {
+                    return Err(error(
+                        self.source,
+                        rhs,
+                        "factory must match the defaultdict value type",
+                    ));
+                }
                 output.push(Statement::Expr(Expr {
                     ty: Type::None,
                     kind: ExprKind::Builtin(Builtin::DefaultFactorySet { enabled }, vec![receiver]),

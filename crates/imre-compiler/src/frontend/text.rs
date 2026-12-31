@@ -619,7 +619,7 @@ impl Checker<'_> {
             };
             let member = self.types.payload(member).unwrap_or(member);
             if self.types.is_counter(value.ty)
-                || self.types.is_default_list_dict(value.ty)
+                || self.types.is_default_sequence_dict(value.ty)
                 || !matches!(key, Type::Int | Type::Str | Type::Bytes | Type::Tuple(_))
                 || matches!(member, Type::StrEnum(_))
             {

@@ -50,7 +50,7 @@ enum Shape {
     Dict(Type, Type),
     TypedDict(Rc<DictionaryFields>),
     OrderedDict(Type, Type),
-    DefaultListDict(Type, Type),
+    DefaultSequenceDict(Type, Type),
     Counter(Type),
     Set(Type),
     Deque(Type),
@@ -415,7 +415,7 @@ impl Types {
                     Shape::Dict(..)
                         | Shape::TypedDict(_)
                         | Shape::OrderedDict(..)
-                        | Shape::DefaultListDict(..)
+                        | Shape::DefaultSequenceDict(..)
                         | Shape::Counter(_)
                         | Shape::DispatchRegistry(_)
                 )
@@ -616,7 +616,7 @@ impl Types {
                 Shape::TypedDict(fields) => vec![Type::Str, fields.storage],
                 Shape::Dict(key, value)
                 | Shape::OrderedDict(key, value)
-                | Shape::DefaultListDict(key, value) => vec![*key, *value],
+                | Shape::DefaultSequenceDict(key, value) => vec![*key, *value],
                 Shape::Tuple(fields)
                 | Shape::JsonRow(_, fields)
                 | Shape::ModuleSpec(fields)
@@ -2869,13 +2869,13 @@ impl Types {
     }
 
     /// The factory is part of the source contract; storage is still a dictionary.
-    pub(crate) fn default_list_dict(&self, key: Type, value: Type) -> Type {
-        debug_assert!(self.element(value).is_some());
-        Type::Dict(self.intern(Shape::DefaultListDict(key, value)))
+    pub(crate) fn default_sequence_dict(&self, key: Type, value: Type) -> Type {
+        debug_assert!(self.element(value).is_some() || self.var_tuple_element(value).is_some());
+        Type::Dict(self.intern(Shape::DefaultSequenceDict(key, value)))
     }
 
-    pub(crate) fn is_default_list_dict(&self, ty: Type) -> bool {
-        matches!(ty, Type::Dict(id) if matches!(self.0.borrow().shapes[id], Shape::DefaultListDict(..)))
+    pub(crate) fn is_default_sequence_dict(&self, ty: Type) -> bool {
+        matches!(ty, Type::Dict(id) if matches!(self.0.borrow().shapes[id], Shape::DefaultSequenceDict(..)))
     }
 
     pub(crate) fn deque(&self, element: Type) -> Type {
@@ -3113,7 +3113,7 @@ impl Types {
             Shape::DispatchRegistry(target) => Some((Type::Str, target)),
             Shape::Dict(key, value)
             | Shape::OrderedDict(key, value)
-            | Shape::DefaultListDict(key, value) => Some((key, value)),
+            | Shape::DefaultSequenceDict(key, value) => Some((key, value)),
             _ => unreachable!("dictionary type identity has a dictionary shape"),
         }
     }
@@ -3401,7 +3401,7 @@ impl TypeDescription<'_> {
             }
             Shape::Dict(key, value)
             | Shape::OrderedDict(key, value)
-            | Shape::DefaultListDict(key, value) => {
+            | Shape::DefaultSequenceDict(key, value) => {
                 self.write_str(match shape {
                     _ if matches!(ty, Type::ChainMap(_)) => "ChainMap[",
                     _ if matches!(ty, Type::ReadOnlyMapping(_)) => "Mapping[",

@@ -3899,10 +3899,15 @@ fn annotation_with_aliases(
                 if graph.resolve_type(module, receiver)
                     == Some(Binding::Intrinsic(Intrinsic::DefaultDict))
                 {
-                    if types.element(value_type).is_none() {
-                        return Err(invalid_at(value, "defaultdict requires a typed list value"));
+                    if types.element(value_type).is_none()
+                        && types.var_tuple_element(value_type).is_none()
+                    {
+                        return Err(invalid_at(
+                            value,
+                            "defaultdict requires a typed list or variable tuple value",
+                        ));
                     }
-                    Ok(types.default_list_dict(key_type, value_type))
+                    Ok(types.default_sequence_dict(key_type, value_type))
                 } else if graph.resolve_type(module, receiver)
                     == Some(Binding::Intrinsic(Intrinsic::OrderedDict))
                 {
@@ -5418,10 +5423,10 @@ impl<'a> Checker<'a> {
         {
             return Ok(json::select(value, expected, None, None));
         }
-        if (self.types.is_default_list_dict(value.ty)
+        if (self.types.is_default_sequence_dict(value.ty)
             || self.types.is_counter(value.ty)
             || self.types.is_ordered_dict(value.ty))
-            && !self.types.is_default_list_dict(expected)
+            && !self.types.is_default_sequence_dict(expected)
             && !self.types.is_counter(expected)
             && !self.types.is_ordered_dict(expected)
             && self.types.mapping(value.ty) == self.types.mapping(expected)
@@ -6085,16 +6090,20 @@ impl<'a> Checker<'a> {
                 if let Some((key, value)) = self.types.mapping(concrete)
                     && self.is_defaultdict_constructor(&call.func) =>
             {
-                if self.types.element(value).is_none() || !self.default_list_factory(call) {
+                let list = self.types.element(value).is_some() && self.default_list_factory(call);
+                let tuple = self.types.var_tuple_element(value).is_some()
+                    && matches!(call.arguments.args.as_slice(), [factory] if self.unshadowed_builtin(factory, "tuple"))
+                    && call.arguments.keywords.is_empty();
+                if !list && !tuple {
                     return Err(error(
                         self.source,
                         call,
-                        "only defaultdict(list) with a typed list value is supported",
+                        "defaultdict requires a list or tuple factory matching its declared value type",
                     ));
                 }
                 Expr {
-                    ty: self.types.default_list_dict(key, value),
-                    kind: ExprKind::Builtin(Builtin::DefaultListDict, Vec::new()),
+                    ty: self.types.default_sequence_dict(key, value),
+                    kind: ExprKind::Builtin(Builtin::DefaultSequenceDict, Vec::new()),
                 }
             }
             ast::Expr::Call(call)
@@ -13501,7 +13510,7 @@ impl<'a> Checker<'a> {
                     return Ok(field);
                 }
                 if attribute.attr.as_str() == "default_factory"
-                    && self.types.is_default_list_dict(receiver.ty)
+                    && self.types.is_default_sequence_dict(receiver.ty)
                 {
                     return self.default_factory(receiver, attribute);
                 }
@@ -14582,7 +14591,7 @@ impl<'a> Checker<'a> {
         // Reading an ordinary enum-keyed dictionary may probe with an equal integer.
         // A default factory can insert the supplied key, which changes its stored type.
         let integer = (matches!(key, Type::IntEnum(_))
-            && !self.types.is_default_list_dict(mapping.ty)
+            && !self.types.is_default_sequence_dict(mapping.ty)
             && !self.types.is_counter(mapping.ty))
         .then_some(Type::Int);
         let key = self.expr_expected_or(index, key, integer)?;
@@ -17173,7 +17182,7 @@ impl<'a> Checker<'a> {
                 }
             }
             if attribute.attr.as_str() == "__missing__"
-                && self.types.is_default_list_dict(receiver.ty)
+                && self.types.is_default_sequence_dict(receiver.ty)
             {
                 return self.defaultdict_missing(call, receiver, &call.arguments.args);
             }

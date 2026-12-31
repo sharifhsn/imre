@@ -1347,7 +1347,7 @@ fn check_type(
     types: &Types,
     pending: &mut Vec<usize>,
 ) -> std::result::Result<(), &'static str> {
-    if types.is_default_list_dict(ty) || types.is_counter(ty) || types.is_ordered_dict(ty) {
+    if types.is_default_sequence_dict(ty) || types.is_counter(ty) || types.is_ordered_dict(ty) {
         return Err("JSON schemas require ordinary dictionaries");
     }
     if let Some(inner) = types.payload(ty).or_else(|| types.element(ty)) {

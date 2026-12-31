@@ -2621,7 +2621,7 @@ pub(crate) enum Builtin {
     DeepCopy,
     RecordCopy,
     /// Creates a dictionary whose missing subscription stores a fresh typed list.
-    DefaultListDict,
+    DefaultSequenceDict,
     DefaultDictMissing,
     DefaultFactoryEnabled,
     DefaultFactorySet {

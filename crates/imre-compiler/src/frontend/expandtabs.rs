@@ -148,7 +148,9 @@ impl Checker<'_> {
             Type::Bytes => "bytes",
             Type::ListInt | Type::List(_) => "list",
             Type::Dict(_) if self.types.is_counter(value.ty) => "Counter",
-            Type::Dict(_) if self.types.is_default_list_dict(value.ty) => "collections.defaultdict",
+            Type::Dict(_) if self.types.is_default_sequence_dict(value.ty) => {
+                "collections.defaultdict"
+            }
             Type::Dict(_) => "dict",
             Type::Set(_) => "set",
             Type::Tuple(_) if !self.types.is_partial_frame(value.ty) => {

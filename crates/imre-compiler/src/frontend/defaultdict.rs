@@ -1,4 +1,4 @@
-//! Explicit missing-key calls and the factory on a closed list-valued defaultdict.
+//! Explicit missing-key calls and the factory on a closed sequence-valued defaultdict.
 
 use super::*;
 
@@ -38,16 +38,22 @@ impl Checker<'_> {
         receiver: Expr,
         attr: &ast::ExprAttribute,
     ) -> Result<Expr, String> {
+        let (_, value) = self.types.mapping(receiver.ty).unwrap();
+        let factory = if self.types.var_tuple_element(value).is_some() {
+            "tuple"
+        } else {
+            "list"
+        };
         let ty = self.types.optional(Type::BuiltinClass);
         let enabled = Expr {
             ty: Type::Bool,
             kind: ExprKind::Builtin(Builtin::DefaultFactoryEnabled, vec![receiver]),
         };
-        let list = self.coerce(annotations::builtin_type("list").unwrap(), ty, attr)?;
+        let active = self.coerce(annotations::builtin_type(factory).unwrap(), ty, attr)?;
         let absent = self.coerce(Expr::none(), ty, attr)?;
         Ok(Expr {
             ty,
-            kind: ExprKind::Conditional(Box::new(enabled), Box::new(list), Box::new(absent)),
+            kind: ExprKind::Conditional(Box::new(enabled), Box::new(active), Box::new(absent)),
         })
     }
 }

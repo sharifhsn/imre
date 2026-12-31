@@ -612,8 +612,34 @@ impl Checker<'_> {
                             "nested scopes in a class initializer are unsupported",
                         ));
                     }
-                    let value = self.expr(expression)?;
-                    if value.ty != Type::BuiltinClass && !class_data_type(value.ty, self.types) {
+                    // ClassVar normalization preserves the source ordinal. Read
+                    // its payload type when an empty constructor needs context.
+                    let value = if let ast::Expr::Call(call) = expression
+                        && self.is_defaultdict_constructor(&call.func)
+                        && let Some(ast::Stmt::ClassDef(source_class)) = self.graph.modules
+                            [definition.module]
+                            .parsed
+                            .suite()
+                            .get(definition.statement)
+                        && let Some(ast::Stmt::AnnAssign(field)) = source_class.body.get(ordinal)
+                        && let ast::Expr::Subscript(outer) = &*field.annotation
+                        && self.graph.resolve_type(definition.module, &outer.value)
+                            == Some(Binding::Intrinsic(Intrinsic::ClassVar))
+                    {
+                        let expected = annotation(
+                            &outer.slice,
+                            self.graph,
+                            self.module,
+                            self.classes.declarations,
+                            self.types,
+                        )?;
+                        self.expr_expected(expression, expected)?
+                    } else {
+                        self.expr(expression)?
+                    };
+                    if value.ty != Type::BuiltinClass
+                        && !class_data_type(value.ty, self.types, self.classes)
+                    {
                         // Report the operation that failed before diagnosing
                         // whether its result fits in a class attribute.
                         self.finish_region(Ok(()))?;
@@ -1072,7 +1098,7 @@ impl Checker<'_> {
         if rebindable {
             if statement.is_expr_stmt() {
                 value = self.coerce(value, Type::ObjectValue, statement)?;
-            } else if !class_data_type(value.ty, self.types)
+            } else if !class_data_type(value.ty, self.types, self.classes)
                 && !matches!(
                     self.types.payload(value.ty).unwrap_or(value.ty),
                     Type::Class(_) | Type::SourceModule
@@ -1144,7 +1170,7 @@ impl Checker<'_> {
     }
 }
 
-fn class_data_type(ty: Type, types: &Types) -> bool {
+fn class_data_type(ty: Type, types: &Types, classes: &ClassInfo<'_>) -> bool {
     match ty {
         Type::None
         | Type::Bool
@@ -1159,17 +1185,24 @@ fn class_data_type(ty: Type, types: &Types) -> bool {
         | Type::FrozenInts
         | Type::ListInt => true,
         Type::Class(_) => types.hashable_key(ty),
-        Type::List(_) => types.element(ty).is_some_and(|t| class_data_type(t, types)),
+        Type::List(_) => types.element(ty).is_some_and(|t| class_data_type(t, types, classes)),
         Type::Set(_) => types
             .set_element(ty)
-            .is_some_and(|t| class_data_type(t, types)),
+            .is_some_and(|t| class_data_type(t, types, classes)),
+        Type::VarTuple(_) => types.var_tuple_element(ty).is_some_and(|item| {
+            // An immutable tuple of scalar records cannot point back to the
+            // shared container. Do not permit an open, recursive layout here.
+            class_data_type(item, types, classes)
+                || matches!(item, Type::Class(id) if !classes.has_concrete_subclasses(id)
+                    && classes.fields[id].iter().all(|field| matches!(field, Type::None | Type::Bool | Type::Int | Type::Float | Type::Str | Type::Bytes)))
+        }),
         Type::Tuple(_) => types
             .fields(ty)
-            .is_some_and(|fields| fields.into_iter().all(|t| class_data_type(t, types))),
-        Type::Optional(_) => types.payload(ty).is_some_and(|t| class_data_type(t, types)),
+            .is_some_and(|fields| fields.into_iter().all(|t| class_data_type(t, types, classes))),
+        Type::Optional(_) => types.payload(ty).is_some_and(|t| class_data_type(t, types, classes)),
         Type::Dict(_) => types
             .mapping(ty)
-            .is_some_and(|(k, v)| class_data_type(k, types) && class_data_type(v, types)),
+            .is_some_and(|(k, v)| class_data_type(k, types, classes) && class_data_type(v, types, classes)),
         _ => false,
     }
 }

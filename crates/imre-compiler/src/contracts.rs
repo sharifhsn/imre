@@ -1016,7 +1016,7 @@ impl Builtin {
             | Self::Islice
             | Self::Cycle
             | Self::AccumulateCursor => Contract::new(true, PreservesLists),
-            Self::DefaultListDict
+            Self::DefaultSequenceDict
             | Self::DefaultFactorySet { .. }
             | Self::DequeMaxlen
             | Self::DequeIter { .. }

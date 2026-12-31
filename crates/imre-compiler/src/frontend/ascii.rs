@@ -81,7 +81,7 @@ impl Checker<'_> {
             | Type::ListInt => true,
             Type::Optional(_) | Type::List(_) | Type::Dict(_) | Type::Tuple(_)
                 if !self.types.is_counter(ty)
-                    && !self.types.is_default_list_dict(ty)
+                    && !self.types.is_default_sequence_dict(ty)
                     && !self.types.is_partial_frame(ty)
                     && self.types.tuple_metadata(ty).is_none() =>
             {

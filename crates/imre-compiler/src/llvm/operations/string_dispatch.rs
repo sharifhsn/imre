@@ -73,7 +73,7 @@ impl Emitter<'_, '_> {
                 }
                 let literal = self.frame_string(arms[index].0);
                 let order = self.instruction(format!(
-                    "call i32 @memcmp(ptr {bytes}, ptr {literal}, i64 {size})"
+                    "call i32 @memcmp(ptr {bytes}, ptr @{literal}, i64 {size})"
                 ));
                 let equal = self.instruction(format!("icmp eq i32 {order}, 0"));
                 let next = bucket.get(i + 1).map_or(&fallback, |&j| &tests[j]);
@@ -111,7 +111,10 @@ mod tests {
         let source = include_str!("../../../../../tests/fixtures/primitives/string_dispatch.py");
         let llvm = compile(source, &CompileOptions::default()).unwrap();
         assert!(llvm.contains("label %string_fallback"));
-        assert!(llvm.contains("call i32 @memcmp(ptr"));
+        assert!(
+            llvm.lines()
+                .any(|line| line.contains("call i32 @memcmp(ptr") && line.contains(", ptr @str_"))
+        );
         let shorter = source
             .replace("elif \"east\" == key:", "elif probe(key):")
             .replace("elif key == \"x\\0\":", "elif probe(key):");

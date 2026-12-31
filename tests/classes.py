@@ -2852,6 +2852,18 @@ def odd() -> Iterator[None]:
     "recursive_children_indirect": TREE.replace("node = Node([])", "        self.others: list[Node] = []\nnode = Node([])"),
     "recursive_children_nonleaf": TREE.replace("node = Node([])", "class Branch(Node): pass\nnode = Node([])"),
     "recursive_children_again": TREE + "node.__init__([node])\n",
+    "recursive_link_dataclass_alias": """from __future__ import annotations
+from dataclasses import dataclass
+
+@dataclass
+class Node:
+    value: int
+    previous: Node | None = None
+
+node = Node(2)
+alias = node
+alias.previous = node
+""",
     "recursive_link_reassign": LINK + "node = Node()\nnode.parent = node\n",
     "recursive_link_alias": LINK + "node = Node()\nother = node\nother.parent = Node(node)\n",
     "recursive_link_method": LINK + "    def update(self, obj: Node) -> None:\n        self.parent = obj\n",
@@ -3190,7 +3202,7 @@ EXPECTED_DIAGNOSTICS = {
     "hash_method_frozen": "custom __hash__ is unsupported",
     "hash_method_derived": "inheriting an explicit dataclass hash is unsupported",
     **dict.fromkeys(
-        ("recursive_link_reassign", "recursive_link_alias", "recursive_link_method"),
+        ("recursive_link_reassign", "recursive_link_alias", "recursive_link_method", "recursive_link_dataclass_alias"),
         "a recursive parent link is writable only in its first constructor assignment",
     ),
     "recursive_link_reinit": "special methods cannot be called directly",

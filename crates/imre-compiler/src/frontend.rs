@@ -610,8 +610,9 @@ impl<'a> ClassInfo<'a> {
     }
 
     /// A direct optional link to an older instance cannot close a cycle.
-    /// Require the very first executable store to copy a constructor
-    /// parameter into the new receiver. A second write is rejected at the
+    /// In a handwritten initializer require the first executable store
+    /// to copy a constructor parameter into the new receiver. Generated
+    /// dataclass stores can only copy arguments. Reject later writes at the
     /// same point as every other explicit field store. Ordinary special
     /// methods cannot be called explicitly or acquired as function values.
     fn parent_link(
@@ -620,14 +621,42 @@ impl<'a> ClassInfo<'a> {
         layout: &[Type],
         types: &Types,
     ) -> Option<(usize, TextRange)> {
-        if record.dataclass.is_some()
-            || !record.bases.is_empty()
+        if !record.bases.is_empty()
             || !types.concrete_subclasses(class).is_empty()
-            || record.generated_initializer
             || record.forwarder.is_some()
             || !record.can_instantiate()
         {
             return None;
+        }
+        if let Some(options) = record.dataclass {
+            // The generated initializer copies fields in declaration order,
+            // giving each store its annotation range. No store publishes
+            // the receiver. Restrict the link to an input (or None) and
+            // keep checking every other field in the ownership graph.
+            if !record.generated_initializer
+                || options.value_struct
+                || record
+                    .methods
+                    .iter()
+                    .any(|m| m.name.as_str() == "__post_init__")
+            {
+                return None;
+            }
+            let field = layout
+                .iter()
+                .position(|&ty| types.payload(ty) == Some(Type::Class(class)))?;
+            let declared = record.fields.get(field)?;
+            if declared.weak_proxy
+                || !matches!(
+                    &declared.default,
+                    None | Some(crate::classes::FieldDefault::Scalar(
+                        ast::Expr::NoneLiteral(_)
+                    ))
+                )
+            {
+                return None;
+            }
+            return Some((field, declared.ty.range()));
         }
         let index = record.initializer?;
         if record.method_origins[index] != record.definition {

@@ -448,17 +448,31 @@ def write(xs: list[int], size: int) -> int:
 
 print(write([2, 4], 2))
 "#;
-        let llvm = compile(source, &CompileOptions::default()).unwrap();
-        let body = llvm
-            .split_once("define internal i64 @fn_0(")
-            .unwrap()
-            .1
-            .split_once("\n}")
-            .unwrap()
-            .0;
-        assert!(body.contains("walk.return:"));
-        assert!(!body.contains("call i32 @imre_list_set("));
-        assert_eq!(body.matches("call void @imre_recursion_leave()").count(), 1);
+        // Acyclic programs can omit depth tracking. Making the limit observable
+        // must send the immediate and cleanup paths through one shared leave.
+        for (prefix, depth) in [("", 0), ("import sys\nsys.setrecursionlimit(50)\n", 1)] {
+            let llvm = compile(&format!("{prefix}{source}"), &CompileOptions::default()).unwrap();
+            let body = llvm
+                .split_once("define internal i64 @fn_0(")
+                .unwrap()
+                .1
+                .split_once("\n}")
+                .unwrap()
+                .0;
+            let (before, exit) = body.split_once("walk.return:").unwrap();
+            assert!(before.contains("br label %walk.return"));
+            assert!(!body.contains("call i32 @imre_list_set("));
+            assert_eq!(
+                before.matches("call void @imre_recursion_enter()").count(),
+                depth
+            );
+            assert!(!before.contains("call void @imre_recursion_leave()"));
+            assert_eq!(
+                exit.matches("call void @imre_recursion_leave()").count(),
+                depth
+            );
+            assert_eq!(exit.matches("ret i64 ").count(), 1);
+        }
     }
 
     #[test]

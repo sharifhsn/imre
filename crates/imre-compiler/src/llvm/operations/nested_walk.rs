@@ -115,24 +115,45 @@ impl Emitter<'_, '_> {
         if self.plain_native
             || self.uses_threads
             || self.has_extensions
-            || self.int_buffers.is_empty()
+            || !self.int_buffers.is_empty()
+            || !f.locals.contains(&Type::ListInt)
             || f.locals
                 .iter()
                 .any(|ty| !matches!(ty, Type::Bool | Type::Int | Type::ListInt))
         {
             return false;
         }
+        // A later call, resize or complex return expression cannot affect
+        // a region that has already finished. Neither version is allowed
+        // to keep a borrowed address across that boundary.
+        let Some(last) = f
+            .body
+            .iter()
+            .rposition(|s| matches!(s, Statement::While(..)))
+        else {
+            return false;
+        };
+        let (prefix, tail) = f.body.split_at(last + 1);
+        let Some((0, slots)) = self.int_buffer_region(f, prefix) else {
+            return false;
+        };
         let mut plan = Plan {
             steps: vec![Step::Done],
             nested: false,
             writes: false,
         };
-        let Some(first) = plan.block(&f.body, 0, None) else {
+        let Some(first) = plan.block(prefix, 0, None) else {
             return false;
         };
         if !plan.nested || !plan.writes {
             return false;
         }
+        debug_assert!(
+            slots
+                .iter()
+                .all(|&slot| self.borrowed_params[slot] && !self.fixed_int_lists[slot])
+        );
+        self.enter_int_buffer_region(slots.clone());
         let fast: Vec<_> = plan
             .steps
             .iter()
@@ -197,7 +218,9 @@ impl Emitter<'_, '_> {
         for (index, step) in plan.steps.into_iter().enumerate().rev() {
             self.start(&slow[index]);
             match step {
-                Step::Done => self.jump(&self.return_exit.clone()),
+                // Step zero is emitted last. Normal exits of both copies
+                // join here with the same locals and cleanup obligations.
+                Step::Done => debug_assert_eq!(index, 0),
                 Step::Operation(stmt, next) => {
                     self.emit_statement(stmt);
                     self.jump_open(&slow[next]);
@@ -215,6 +238,11 @@ impl Emitter<'_, '_> {
                 }
             }
         }
+        for slot in slots {
+            self.int_buffers.remove(&slot);
+            self.fixed_int_lists[slot] = false;
+        }
+        self.emit_block(tail);
         true
     }
 
@@ -363,6 +391,28 @@ mod tests {
         )
         .unwrap();
         assert!(!plain.contains("label %walk."));
+    }
+
+    #[test]
+    fn a_resize_after_the_walk_never_reads_the_old_buffer() {
+        let source = r#"
+def finish(xs: list[int], size: int) -> int:
+    i = 0
+    while i < size:
+        j = 0
+        while j < size:
+            xs[j] = xs[j] + i
+            j += 1
+        i += 1
+    xs.append(xs[0])
+    return xs[size]
+
+print(finish([2, 4], 2))
+"#;
+        let llvm = compile(source, &CompileOptions::default()).unwrap();
+        assert!(llvm.contains("label %walk."));
+        let after = llvm.split_once("call i32 @imre_list_append(").unwrap().1;
+        assert!(after.contains("call i64 @imre_list_get"));
     }
 
     #[test]

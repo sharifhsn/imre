@@ -37,8 +37,26 @@ def update(data: list[int], limit: int, value: int) -> int:
     return value
 
 
+def finish(data: list[int], width: int) -> int:
+    i = 0
+    total = 0
+    while i < width:
+        j = 0
+        while j <= i:
+            data[j] = data[j] + 1
+            total += data[j]
+            j += 1
+        i += 1
+    data.append(total)
+    return data[-1]
+
+
 def exercise() -> None:
     large = 1 << 87
+    for value in [0, (1 << 62) - 1, large, -large]:
+        for size in [0, 1, 4, 8, 12]:
+            row = [value] * size
+            print(finish(row, size), row)
     for bias in [0, 3, -5, 1 << 61, -(1 << 62), large, -large]:
         for last in [0, -1, -4, -5, 4, 5, large, -large]:
             for old in [1, 17, (1 << 62) - 1, -(1 << 62), large, -large]:

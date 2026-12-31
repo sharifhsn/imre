@@ -526,17 +526,17 @@ impl Emitter<'_, '_> {
         self.private_float_records(function);
         self.float_row_sweeps(function);
         self.enter_integer_fields(function);
+        if self.nested_integer_walk(function) {
+            return;
+        }
         let mut statements = function.body.as_slice();
-        let list_views = self.int_buffer_region(function);
+        let list_views = self.int_buffer_region(function, statements);
         if let Some((start, slots)) = list_views {
             self.emit_block(&statements[..start]);
             if self.body.terminated {
                 return;
             }
             self.enter_int_buffer_region(slots);
-            if start == 0 && self.nested_integer_walk(function) {
-                return;
-            }
             statements = &statements[start..];
         }
         self.emit_block(statements);

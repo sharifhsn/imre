@@ -284,7 +284,7 @@ pub(super) fn check_reads(
             if empty_tuple_default {
                 "a Sequence parameter with an empty tuple default supports iteration, map(str, ...), and len"
             } else {
-                "a Sequence parameter supports iteration, truth tests, map(str, ...), len, read-only indexing, and forwarding to checked initializers or iteration-only parameters"
+                "a Sequence parameter supports iteration, truth tests, map(str, ...), len, set, sorted, read-only indexing, and forwarding to checked initializers or iteration-only parameters"
             },
         ))
     } else {
@@ -789,7 +789,9 @@ impl<'ast> Visitor<'ast> for Reads<'_, 'ast> {
             }
             ast::Expr::Call(call)
                 if matches!(self.access, Access::Sequence)
-                    && self.graph.reads_builtin(self.module, &call.func, "sorted")
+                    && (self.graph.reads_builtin(self.module, &call.func, "sorted")
+                        || (self.graph.reads_builtin(self.module, &call.func, "set")
+                            && call.arguments.keywords.is_empty()))
                     && let [input] = call.arguments.args.as_ref() =>
             {
                 self.allow(input);

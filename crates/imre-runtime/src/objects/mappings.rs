@@ -4788,6 +4788,43 @@ pub unsafe extern "C" fn imre_set_clear(value: *const Object) -> u32 {
     )
 }
 
+/// Test containment without materializing a table for inline integer
+/// keys, copying owners, or creating an observable iteration cursor.
+///
+/// # Safety
+/// Both sets have the same checked key type. The caller roots both
+/// owners and all of their keys until this read-only operation returns.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_set_subset(
+    left: *const Object,
+    right: *const Object,
+    strict: u32,
+) -> u32 {
+    if left == right {
+        return u32::from(strict == 0);
+    }
+    // SAFETY: exact-kind lookups do not call Python code or mutate
+    // either table. A compact set contains canonical immediate integers.
+    u32::from(unsafe {
+        object(left).0.with(|a| {
+            object(right).0.with(|b| {
+                let (a, b) = (a.set(), b.set());
+                if a.len() > b.len() || (strict != 0 && a.len() == b.len()) {
+                    return false;
+                }
+                debug_assert_eq!(a.key_kind(), b.key_kind());
+                match (a.table.get(), b.table.get()) {
+                    (Some(x), Some(y)) => x.tables.all(|key, ()| y.tables.lookup(key).is_some()),
+                    (None, Some(y)) => a.integers().all(|key| y.tables.lookup(key.0).is_some()),
+                    (_, None) => a
+                        .integers()
+                        .all(|key| b.integers().any(|other| key.0 == other.0)),
+                }
+            })
+        })
+    })
+}
+
 /// # Safety
 /// Both sets must remain rooted and have the same exact key kind.
 #[unsafe(no_mangle)]

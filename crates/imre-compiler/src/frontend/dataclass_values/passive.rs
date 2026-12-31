@@ -125,12 +125,26 @@ mod tests {
                 .unwrap_err()
                 .contains(FLOAT_EQUALITY)
         );
-        for usage in ["a == b", "a != b", "a in [b]", "[a] == [b]"] {
+        // Membership and list equality can already fail before the closed-world
+        // escape check. Also exercise a well-typed nested use that reaches it.
+        for (usage, reason) in [
+            ("a == b", FLOAT_EQUALITY),
+            ("a != b", FLOAT_EQUALITY),
+            ("len([a])", FLOAT_EQUALITY),
+            (
+                "a in [b]",
+                "membership requires a concrete dictionary or set",
+            ),
+            (
+                "[a] == [b]",
+                "container and optional value comparisons are unsupported",
+            ),
+        ] {
             let error = check(&format!(
                 "x = float('nan')\na = Data([x])\nb = Data([x])\nprint({usage})\n"
             ))
             .unwrap_err();
-            assert!(error.contains(FLOAT_EQUALITY), "{usage}: {error}");
+            assert!(error.contains(reason), "{usage}: {error}");
         }
     }
 }

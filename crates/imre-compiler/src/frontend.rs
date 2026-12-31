@@ -8675,6 +8675,22 @@ impl<'a> Checker<'a> {
                         && (left.ty != Type::Bytes || right.ty != Type::Bytes)
                     {
                         self.buffer_iadd(left, right)
+                    } else if assign.op == ast::Operator::BitOr
+                        && matches!(left.ty, Type::Set(_))
+                        && left.ty == right.ty
+                    {
+                        // Hold the original target across evaluation of the
+                        // RHS. Mutate that set and store the same owner back.
+                        let mut scope = calls::ArgumentScope::default();
+                        let target = scope.hold(self, left);
+                        scope.body.push(Statement::Expr(Expr {
+                            ty: Type::None,
+                            kind: ExprKind::Builtin(
+                                Builtin::SetUpdate,
+                                vec![target.clone(), right],
+                            ),
+                        }));
+                        scope.finish(target)
                     } else if self.types.is_counter(left.ty) {
                         self.counter_math(assign.op, left, right, true, statement)?
                     } else if assign.op == ast::Operator::Div
@@ -12891,6 +12907,13 @@ impl<'a> Checker<'a> {
                             kind: ExprKind::Compare(values, vec![op]),
                         });
                     }
+                    // Set order is containment, not iteration order.
+                    if ty == right
+                        && matches!(ty, Type::Set(_))
+                        && matches!(op, CmpOp::Lt | CmpOp::LtE | CmpOp::Gt | CmpOp::GtE)
+                    {
+                        continue;
+                    }
                     // Counters compare counts even when their key representations differ.
                     if self.types.is_counter(ty)
                         && self.types.is_counter(right)
@@ -15293,10 +15316,11 @@ impl<'a> Checker<'a> {
             if matches!(
                 source.ty,
                 Type::ListInt | Type::List(_) | Type::VarTuple(_) | Type::Str | Type::Bytes
-            ) || self
-                .types
-                .homogeneous_tuple_element(source.ty)
-                .is_some_and(|ty| self.types.hashable_key(ty))
+            ) || self.types.sequence_union_element(source.ty).is_some()
+                || self
+                    .types
+                    .homogeneous_tuple_element(source.ty)
+                    .is_some_and(|ty| self.types.hashable_key(ty))
             {
                 return self
                     .prepare_container(source, false, input, false)

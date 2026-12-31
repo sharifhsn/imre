@@ -43,10 +43,26 @@ pub(super) fn adapters(emitter: &mut Emitter<'_, '_>) {
             "ptr %frame",
             attrs,
             |output| {
-                let callable = load_arg(output, frame, 0, Type::Callable(id), true);
+                let ty = Type::Callable(id);
+                let (params, returns) = emitter.module.types.signature(ty).unwrap();
+                // Only cold coroutine adapters consume the callable record.
+                // A thread or executor uses the ordinary indirect-call ABI.
+                // The frame owns the callable throughout the call, so a bound
+                // method may borrow the receiver stored in its second word.
+                let cold = matches!(returns, Type::Coroutine(_));
+                let callable = load_arg(output, frame, 0, ty, cold);
                 writeln!(output, "  %target = load ptr, {callable}").unwrap();
-                let mut args = vec![callable];
-                let (params, _) = emitter.module.types.signature(Type::Callable(id)).unwrap();
+                let first = if cold {
+                    callable
+                } else {
+                    output.push_str(
+                        "  %slot = getelementptr ptr, ptr %word0, i64 1
+  %context = load ptr, ptr %slot
+",
+                    );
+                    "ptr %context".to_owned()
+                };
+                let mut args = vec![first];
                 args.extend(params.iter().enumerate().map(|(index, &ty)| {
                     load_arg(output, frame, index + 1, ty, resource_types.contains(&ty))
                 }));

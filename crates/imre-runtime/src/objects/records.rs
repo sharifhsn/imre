@@ -234,7 +234,9 @@ struct Header {
     descriptor: Cell<*const RecordDescriptor>,
 }
 
+// Keep the reference-count slot used by llvm/shared_record.ll at payload[-2].
 const _: () = assert!(size_of::<Header>() == 16 && align_of::<Header>() == 8);
+const _: () = assert!(std::mem::offset_of!(Header, references) == 0);
 
 /// # Safety
 /// `payload` is a rooted native record or a live read-only tuple probe.

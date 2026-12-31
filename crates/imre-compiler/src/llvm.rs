@@ -1236,7 +1236,23 @@ impl Emitter<'_, '_> {
             WordKind::None | WordKind::Bool | WordKind::Enum => return,
             WordKind::Nullable => unreachable!("optional types are flattened"),
         };
-        let name = if matches!(value.ty, Type::Int | Type::IntLiteral(_)) {
+        let name = if !self.plain_native
+            && !self.uses_threads
+            && !self.has_extensions
+            && let Type::Class(id) = ty
+            && self
+                .module
+                .class_metadata
+                .get(id)
+                .is_some_and(|class| !class.traced_slots.is_empty())
+        {
+            // Graph walks often copy a node while its neighbours still own
+            // it. Keep those balanced updates visible to LLVM. A drop that
+            // might run cleanup always goes through the runtime.
+            self.output
+                .local_helper("shared_record", include_str!("llvm/shared_record.ll"));
+            format!("record_{operation}_shared")
+        } else if matches!(value.ty, Type::Int | Type::IntLiteral(_)) {
             format!("{operation}_int_nonzero")
         } else if matches!(ty, Type::Int | Type::IntLiteral(_)) {
             format!("{operation}_int")
@@ -4396,9 +4412,17 @@ impl Emitter<'_, '_> {
                     };
                     self.instruction(format!("icmp {predicate} i32 {equal}, 0"))
                 }
-                Type::Dict(_) if !matches!(op, Compare::Equal | Compare::NotEqual) => {
-                    debug_assert!(self.module.types.is_counter(left.ty));
-                    debug_assert!(self.module.types.is_counter(right.ty));
+                Type::Dict(_) | Type::Set(_)
+                    if !matches!(op, Compare::Equal | Compare::NotEqual) =>
+                {
+                    let operation = if matches!(left.ty, Type::Set(_)) {
+                        debug_assert_eq!(left.ty, right.ty);
+                        "imre_set_subset"
+                    } else {
+                        debug_assert!(self.module.types.is_counter(left.ty));
+                        debug_assert!(self.module.types.is_counter(right.ty));
+                        "imre_counter_subset"
+                    };
                     let (subset, superset) =
                         if matches!(op, Compare::Greater | Compare::GreaterEqual) {
                             (right, left)
@@ -4407,7 +4431,7 @@ impl Emitter<'_, '_> {
                         };
                     let strict = u32::from(matches!(op, Compare::Less | Compare::Greater));
                     let result = self.checked_instruction(format!(
-                        "call i32 @imre_counter_subset(ptr {}, ptr {}, i32 {strict})",
+                        "call i32 @{operation}(ptr {}, ptr {}, i32 {strict})",
                         subset.operand, superset.operand
                     ));
                     self.instruction(format!("icmp ne i32 {result}, 0"))
@@ -13267,6 +13291,7 @@ declare void @imre_set_add(ptr, i64)
 declare void @imre_set_discard(ptr, i64)
 declare i32 @imre_set_clear(ptr)
 declare i32 @imre_set_update(ptr, ptr)
+declare i32 @imre_set_subset(ptr, ptr, i32)
 declare ptr @imre_set_sorted_ints(ptr)
 declare ptr @imre_set_sorted_snapshot(ptr, ptr, ptr, ptr)
 declare ptr @imre_set_iter(ptr)

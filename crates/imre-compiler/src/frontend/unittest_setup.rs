@@ -45,7 +45,7 @@ impl<'a> Visitor<'a> for Writes<'a> {
         if let ast::Stmt::Expr(statement) = stmt
             && let Some(call) = statement.value.as_call_expr()
             && let Some(method) = call.func.as_attribute_expr()
-            && method.attr == "append"
+            && method.attr.as_str() == "append"
             && call.arguments.keywords.is_empty()
             && let [item] = call.arguments.args.as_ref()
             && let Some(field) = crate::classes::receiver_field(&method.value, self.receiver)

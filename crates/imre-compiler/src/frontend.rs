@@ -5764,7 +5764,7 @@ impl<'a> Checker<'a> {
                     .find_map(|arm| self.types.var_tuple_element(arm))
             })
             && source != target
-            && self.types.text_enum_view(source, target)
+            && self.types.tuple_item_view(source, target)
         {
             let view = Expr {
                 ty: self.types.var_tuple(target),
@@ -5975,32 +5975,9 @@ impl<'a> Checker<'a> {
             };
             return Ok(Expr { ty: expected, kind });
         }
-        // Each text or enum arm has a stable tag. Widening by adding
-        // alternatives preserves every existing payload and its owner.
-        if matches!(value.ty, Type::Union(_)) && self.types.text_enum_view(value.ty, expected) {
-            return Ok(Expr {
-                ty: expected,
-                kind: ExprKind::Builtin(Builtin::RecordView, vec![value]),
-            });
-        }
         // Adding concrete stream wrappers never changes the owner or tag
         // of a previously checked stream. Dropping a record arm is unsafe.
         if self.types.stream_widens(value.ty, expected) {
-            return Ok(Expr {
-                ty: expected,
-                kind: ExprKind::Builtin(Builtin::RecordView, vec![value]),
-            });
-        }
-        // Text, buffer and path unions share the same representation for each member.
-        if let (Some(actual), Some(target)) =
-            (self.types.members(value.ty), self.types.members(expected))
-            && actual.iter().all(|ty| {
-                matches!(
-                    ty,
-                    Type::Int | Type::Str | Type::Bytes | Type::ByteArray | Type::Path
-                ) && target.contains(ty)
-            })
-        {
             return Ok(Expr {
                 ty: expected,
                 kind: ExprKind::Builtin(Builtin::RecordView, vec![value]),

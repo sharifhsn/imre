@@ -1129,12 +1129,13 @@ impl Types {
         })
     }
 
-    /// A read-only tuple may expose a wider tagged item type if all source
-    /// words are already valid at the destination. Raw text has tag zero.
-    /// A raw enum needs a shift, so it cannot cross this boundary unchanged.
-    pub(crate) fn text_enum_view(&self, source: Type, target: Type) -> bool {
-        self.text_enum_values(target)
-            && self.members(target).is_some_and(|arms| {
+    /// A read-only tuple may expose a wider item type only if all stored
+    /// words already use the destination encoding. Str has tag zero. A raw
+    /// path, enum or integer would need retagging. Never reinterpret a
+    /// mutable container's elements, even when their tags happen to agree.
+    pub(crate) fn tuple_item_view(&self, source: Type, target: Type) -> bool {
+        source == target
+            || self.members(target).is_some_and(|arms| {
                 if source == Type::Str {
                     arms.contains(&source)
                 } else {
@@ -1144,8 +1145,6 @@ impl Types {
             })
     }
 
-    /// Canonicalizes a deliberately bounded union. Mutable container layouts
-    /// remain invariant, and distinct numeric kinds keep their Python identity.
     pub(crate) fn union(&self, values: &[Type]) -> Option<Type> {
         self.canonical_union(values, false)
     }
@@ -2149,7 +2148,7 @@ impl Types {
         let Some(fields) = self.fields(source) else {
             return false;
         };
-        if fields.iter().all(|&ty| ty == element) {
+        if fields.iter().all(|&ty| self.tuple_item_view(ty, element)) {
             return true;
         }
         if !self.is_plain_tuple(source) || self.var_tuple_element(element).is_none() {
@@ -2169,7 +2168,7 @@ impl Types {
                 return false;
             };
             for field in fields {
-                if field != item {
+                if !self.tuple_item_view(field, item) {
                     let Some(nested) = self.var_tuple_element(item) else {
                         return false;
                     };
@@ -3771,6 +3770,25 @@ impl TypeDescription<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tuple_views_only_admit_words_already_in_the_target_representation() {
+        let types = Types::default();
+        let mixed = types.union(&[Type::Str, Type::Path]).unwrap();
+        let wider = types.union(&[Type::Str, Type::Path, Type::Int]).unwrap();
+        assert!(types.tuple_item_view(Type::Str, mixed));
+        assert!(types.tuple_item_view(mixed, wider));
+        assert!(!types.tuple_item_view(wider, mixed));
+        assert!(!types.tuple_item_view(Type::Path, mixed));
+        assert!(!types.tuple_item_view(Type::Int, wider));
+        assert!(!types.tuple_item_view(types.list(Type::Str), types.list(mixed)));
+        let text = types.tuple(vec![Type::Str, Type::Str]);
+        let paths = types.tuple(vec![Type::Path]);
+        assert!(types.variable_tuple_view(text, mixed));
+        assert!(!types.variable_tuple_view(paths, mixed));
+        assert!(types.variable_tuple_view(types.tuple(vec![text]), types.var_tuple(mixed)));
+        assert!(!types.variable_tuple_view(types.tuple(vec![paths]), types.var_tuple(mixed)));
+    }
 
     #[test]
     fn tuple_elements_can_own_resources_through_contexts_and_suspended_frames() {

@@ -67,7 +67,7 @@ pub(super) fn scalar(value: impl Into<i128>) -> Int {
     // Preserve the source width for specialization. An unsigned C result
     // never needs the negative or arbitrary-precision paths.
     let value = value.into();
-    if let Some(small) = i64::try_from(value).ok().and_then(Int::small) {
+    if let Some(small) = i64::try_from(value).ok().and_then(Int::immediate) {
         return small;
     }
     let high = match value >> 64 {
@@ -260,10 +260,10 @@ fn add_words<'a>(
 }
 
 fn add<'a>(result: impl Iterator<Item = (u64, &'a mut u64)>, item: &Int) {
-    if let Some(n) = item.as_small() {
+    if let Some(n) = item.as_inline() {
         let word = n as u64;
         add_words(result, std::iter::once(word), sign_extension(word), 0);
-    } else if item.0 & TAG != 0 {
+    } else if item.is_prefix() {
         let mut scratch = MaybeUninit::uninit();
         let words = row(item, &mut scratch);
         add_words(
@@ -499,6 +499,30 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn extended_scalars_retain_all_payload_bits_and_never_own_storage() {
+        let mut rows = Vec::new();
+        for n in [1_i64 << 62, (1_i64 << 62) + 1, (1_i64 << 62) + 2, i64::MAX] {
+            let item = scalar(n);
+            assert_eq!(item.0 & 3, 2);
+            assert!(!item.is_prefix());
+            assert_eq!(item.as_small(), None);
+            assert_eq!(item.as_extended(), Some(n));
+            assert_eq!(*item.big(), BigInt::from(n));
+            assert_eq!(item.bits(), 63);
+            assert_eq!(item.bit_count().to_i64(), Some(i64::from(n.count_ones())));
+            assert!(item.cmp(&Int::new(BigInt::from(n))).is_eq());
+            let copy = item.clone();
+            drop(item);
+            rows.push(copy);
+        }
+        let expected: BigInt = rows.iter().map(|v| v.big().into_owned()).sum();
+        let total = sum(rows.iter()).unwrap();
+        assert_eq!(*total.big(), expected);
+        assert!(scalar(1_i128 << 63).as_extended().is_none());
+        assert!(scalar(i64::MIN).as_extended().is_none());
     }
 
     #[test]

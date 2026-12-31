@@ -5504,17 +5504,22 @@ impl Emitter<'_, '_> {
                 let (export, cell) = export_names(module, method, kinds.len(), *result_kind as u8);
                 let export = self.output.global_ref(export);
                 let cell = self.output.global_ref(cell);
-                let mut callbacks = Vec::new();
+                let mut temporary_handles = Vec::new();
                 let words = self.mapped_argument_words(&args, |out, i, word| {
-                    out.extension_handle(word, kinds[i], &mut callbacks)
+                    out.extension_handle(word, kinds[i], &mut temporary_handles)
                 });
                 let word = self.instruction(format!(
                     "call i64 @imre_extension_invoke(ptr @{export}, ptr @{cell}, ptr {words})"
                 ));
                 // Vector construction is infallible. Release our temporary C
                 // references before branching on success or failure.
-                for handle in callbacks {
-                    self.line(format!("call void @imre_py_decref(ptr {handle})"));
+                for (handle, condition) in temporary_handles {
+                    let release = |out: &mut Self| out.line(format!("call void @imre_py_decref(ptr {handle})"));
+                    if let Some(condition) = condition {
+                        self.when(&condition, release);
+                    } else {
+                        release(self);
+                    }
                 }
                 // Every supported result except None has a nonzero native word.
                 // Invoke already checked C's return and pending exception together.
@@ -12391,6 +12396,7 @@ declare i1 @imre_extension_enter()
 declare void @imre_extension_import(ptr)
 declare void @imre_extension_clear()
 declare ptr @imre_extension_callback(i64)
+declare ptr @imre_extension_integer(i64)
 declare void @imre_py_decref(ptr)
 declare i64 @imre_extension_invoke(ptr, ptr, ptr)
 declare void @imre_byte_output_reserve_window(ptr, i64, i64, i64, i64, ptr)
@@ -14055,8 +14061,8 @@ entry:
             r#"
 define internal void @{operation}_int{suffix}(i64 %value) alwaysinline {{
 entry:
-  %tag = and i64 %value, 1
-  %small = icmp eq i64 %tag, 1
+  %tag = and i64 %value, 3
+  %small = icmp ne i64 %tag, 0
 {presence}  br i1 {immediate}, label %done, label %big, !prof !1
 big:
   call void @{operation}_int_heap(i64 %value)

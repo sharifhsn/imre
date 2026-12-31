@@ -1,10 +1,9 @@
 //! Runtime for checked Imre IR on 64-bit hosts.
 //!
-//! Integer handles are either signed 63-bit values tagged with a low one bit, or
-//! standalone or packed owners of digits outside that range. This canonical form
-//! is always nonzero and lets compiler range proofs imply representation;
-//! extension adapters must normalize incoming integers before exposing them to
-//! generated code.
+//! Signed 63-bit integers have a canonical odd encoding. Larger positive i64
+//! scalars can use the low 10 tag. Other integers have standalone or packed
+//! owners. All three encodings are nonzero. Extension adapters normalize
+//! incoming values before exposing them to generated code.
 //! String and list handles are live reference-counted pointers of
 //! their respective types. ABI arguments borrow these handles; results transfer
 //! one owned reference unless an entry point explicitly documents a borrowed
@@ -179,6 +178,30 @@ impl Int {
             .then(|| Self(((value as Word) << 1) | 1))
     }
 
+    // Odd words use the signed 63-bit ABI, including negative values.
+    // Both owner forms have two zero low bits. The spare 10 tag therefore
+    // carries exactly the remaining nonnegative i64 values, with bit 62
+    // implicit. Keep as_small() strict: callers use it to prove that
+    // shifting the *raw word* right by one gives the signed value.
+    #[inline]
+    fn immediate(value: i64) -> Option<Self> {
+        if value > MAX_SMALL {
+            Some(Self(((value as Word) << 2) | 2))
+        } else {
+            Self::small(value)
+        }
+    }
+
+    #[inline]
+    fn as_extended(&self) -> Option<i64> {
+        (self.0 & 3 == 2).then_some(((self.0 >> 2) as i64) | (1_i64 << 62))
+    }
+
+    #[inline]
+    fn as_inline(&self) -> Option<i64> {
+        self.as_small().or_else(|| self.as_extended())
+    }
+
     fn as_small(&self) -> Option<i64> {
         (self.0 & 1 == 1).then_some((self.0 as i64) >> 1)
     }
@@ -186,7 +209,7 @@ impl Int {
     /// Borrows the allocation while the owning handle remains live.
     #[inline]
     fn big(&self) -> Cow<'_, BigInt> {
-        if let Some(value) = self.as_small() {
+        if let Some(value) = self.as_inline() {
             Cow::Owned(BigInt::from(value))
         } else if self.0 & prefix_words::TAG != 0 {
             Cow::Owned(prefix_words::number(self))
@@ -197,12 +220,12 @@ impl Int {
     }
 
     fn is_prefix(&self) -> bool {
-        self.0 & (prefix_words::TAG | 1) == prefix_words::TAG
+        self.0 & (prefix_words::TAG | 3) == prefix_words::TAG
     }
 
     #[inline]
     fn as_i128(&self) -> Option<i128> {
-        if let Some(n) = self.as_small() {
+        if let Some(n) = self.as_inline() {
             Some(i128::from(n))
         } else if self.is_prefix() {
             prefix_words::short(self)
@@ -212,7 +235,7 @@ impl Int {
     }
 
     fn bits(&self) -> u64 {
-        if let Some(n) = self.as_small() {
+        if let Some(n) = self.as_inline() {
             u64::from(u64::BITS - n.unsigned_abs().leading_zeros())
         } else if self.is_prefix() {
             prefix_words::bits(self)
@@ -223,7 +246,7 @@ impl Int {
 
     /// Count the set bits in the absolute value, including for negative integers.
     fn bit_count(&self) -> Self {
-        let count = if let Some(value) = self.as_small() {
+        let count = if let Some(value) = self.as_inline() {
             u64::from(value.unsigned_abs().count_ones())
         } else {
             self.big().magnitude().count_ones()
@@ -264,7 +287,7 @@ impl Int {
     }
 
     fn to_i64(&self) -> Option<i64> {
-        self.as_small().or_else(|| self.big().to_i64())
+        self.as_inline().or_else(|| self.big().to_i64())
     }
 
     /// Convert a SystemExit integer code to the native process status.
@@ -300,7 +323,7 @@ impl From<i64> for Int {
 
 impl std::fmt::Display for Int {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if let Some(small) = self.as_small() {
+        if let Some(small) = self.as_inline() {
             small.fmt(f)
         } else {
             self.big().fmt(f)
@@ -310,7 +333,7 @@ impl std::fmt::Display for Int {
 
 impl Clone for Int {
     fn clone(&self) -> Self {
-        if self.as_small().is_none() {
+        if self.0 & 3 == 0 {
             // SAFETY: the original Int owns a live strong reference.
             unsafe {
                 if self.0 & prefix_words::TAG != 0 {
@@ -326,7 +349,7 @@ impl Clone for Int {
 
 impl Drop for Int {
     fn drop(&mut self) {
-        if self.as_small().is_none() {
+        if self.0 & 3 == 0 {
             // SAFETY: this Int owns exactly the reference being released.
             unsafe {
                 if self.0 & prefix_words::TAG != 0 {

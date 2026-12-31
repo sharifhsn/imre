@@ -1192,7 +1192,7 @@ pub(super) unsafe fn write_int_repr(output: &mut impl Write, word: Word) -> std:
 }
 
 fn write_integer(output: &mut impl Write, value: &Int, check_digits: bool) -> std::fmt::Result {
-    if let Some(small) = value.as_small() {
+    if let Some(small) = value.as_inline() {
         return output.write_str(itoa::Buffer::new().format(small));
     }
     if value.is_prefix()

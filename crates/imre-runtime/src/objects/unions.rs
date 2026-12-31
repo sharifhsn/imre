@@ -133,7 +133,7 @@ fn integer_member(word: Word) -> Word {
 
 #[inline]
 pub(super) fn integer(value: Int) -> Word {
-    if let Some(n) = value.as_small() {
+    if let Some(n) = value.as_inline() {
         if (INLINE_MIN..=INLINE_MAX).contains(&n) {
             return ((n as Word) << 4) | IMMEDIATE;
         }
@@ -400,6 +400,17 @@ mod packed_integer_tests {
                 );
                 drop(copy);
             }
+        }
+    }
+
+    #[test]
+    fn extended_scalars_do_not_collide_with_other_union_tags() {
+        for n in [1_i64 << 62, (1_i64 << 62) + 2, i64::MAX] {
+            let word = integer(crate::prefix_words::scalar(n));
+            assert_eq!(word & 15, 7);
+            // SAFETY: integer transferred one owner of this positive value.
+            let value = Int(unsafe { imre_union_into_int(word) });
+            assert_eq!(value.to_i64(), Some(n));
         }
     }
 

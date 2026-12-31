@@ -435,6 +435,7 @@ fn emit_program(
     let mut uses_builtins_last = false;
     let mut changes_stdout = false;
     let mut uses_threads = false;
+    let mut draws_floats = false;
     for function in module.functions.iter().chain([&module.entry]) {
         ir::walk_expressions(&function.body, &mut |expr| {
             let ExprKind::Builtin(builtin, args) = &expr.kind else {
@@ -446,6 +447,7 @@ fn emit_program(
                     ..
                 } => uses_regex_positions = true,
                 Builtin::RegexPurge => uses_regex_purge = true,
+                Builtin::Random(ir::RandomOperation::Float) => draws_floats = true,
                 Builtin::ExtensionImport(name) => {
                     extension_modules.insert(name.clone());
                 }
@@ -615,6 +617,7 @@ fn emit_program(
         uses_cache_paths,
         changes_stdout,
         uses_threads,
+        draws_floats,
         has_extensions: !extension_modules.is_empty(),
     };
     emitter.prepare_enum_members();
@@ -953,6 +956,7 @@ struct Emitter<'a, 'units> {
     changes_stdout: bool,
     /// Non-daemon threads are joined before module globals are released.
     uses_threads: bool,
+    draws_floats: bool,
     has_extensions: bool,
 }
 
@@ -2811,6 +2815,10 @@ impl Emitter<'_, '_> {
                 command_flags.map_or(-1, |flags| i32::from(flags.context_aware_warnings))
             ));
             self.line("call void @imre_record_error_init()");
+            if self.draws_floats && !self.uses_threads && !self.has_extensions && !self.plain_native
+            {
+                self.line("call void @imre_random_single_thread()");
+            }
             self.line(format!(
                 "call void @imre_stdio_start(i32 {}, i32 {}, i32 {})",
                 u32::from(ignore_env),
@@ -13778,6 +13786,7 @@ declare void @imre_random_seed_none()
 declare void @imre_random_seed_int(i64)
 declare void @imre_random_seed_str(ptr)
 declare void @imre_random_seed_bytes(ptr)
+declare void @imre_random_single_thread()
 declare double @imre_random_float()
 declare i64 @imre_random_bits(i64)
 declare i64 @imre_random_choice_index(i64)
@@ -14130,6 +14139,23 @@ slow:
 #[cfg(test)]
 mod tests {
     use crate::{CompileOptions, compile};
+
+    #[test]
+    fn a_single_module_random_stream_requires_a_closed_single_thread_entry() {
+        let activation = "call void @imre_random_single_thread()";
+        let simple = "import random\nprint(random.random())\n";
+        let threaded = "import random\nimport threading\ndef draw() -> None:\n    print(random.random())\nt = threading.Thread(target=draw)\nt.start()\nt.join()\n";
+        let normal = CompileOptions::default();
+        assert!(compile(simple, &normal).unwrap().contains(activation));
+        let plain = CompileOptions {
+            plain_native: true,
+            ..Default::default()
+        };
+        assert!(!compile(simple, &plain).unwrap().contains(activation));
+        let worker = compile(threaded, &normal).unwrap();
+        assert!(worker.contains("call void @imre_thread_start("));
+        assert!(!worker.contains(activation));
+    }
 
     #[test]
     fn recursive_entry_passes_the_checked_signature_to_one_python_frame() {

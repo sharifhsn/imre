@@ -3,6 +3,7 @@
 //! in licenses/MT19937.txt and licenses/CPython.txt.
 use crate::Word;
 
+use std::cell::RefCell;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -18,6 +19,7 @@ const M: usize = 397;
 
 pub(crate) struct Generator {
     state: [u32; N],
+    tempered: [u32; N],
     index: usize,
 }
 
@@ -51,7 +53,11 @@ impl Generator {
             }
         }
         state[0] = 1 << 31;
-        Self { state, index: N }
+        Self {
+            state,
+            tempered: [0; N],
+            index: N,
+        }
     }
 
     pub(crate) fn from_entropy() -> Self {
@@ -119,6 +125,16 @@ impl Generator {
             state[i] = twist(state[i], state[i + 1], state[i - (N - M)]);
         }
         state[N - 1] = twist(state[N - 1], state[0], state[M - 1]);
+        // Tempering is independent across lanes. Retain the updated
+        // recurrence for the next refill and publish results in the same
+        // word order to every consumer, including split random() pairs.
+        for (input, output) in self.state.iter().zip(self.tempered.iter_mut()) {
+            let mut y = *input;
+            y ^= y >> 11;
+            y ^= (y << 7) & 0x9d2c_5680;
+            y ^= (y << 15) & 0xefc6_0000;
+            *output = y ^ (y >> 18);
+        }
         self.index = 0;
     }
 
@@ -127,12 +143,9 @@ impl Generator {
         if self.index == N {
             self.refill();
         }
-        let mut y = self.state[self.index];
+        let word = self.tempered[self.index];
         self.index += 1;
-        y ^= y >> 11;
-        y ^= (y << 7) & 0x9d2c_5680;
-        y ^= (y << 15) & 0xefc6_0000;
-        y ^ (y >> 18)
+        word
     }
 
     fn bits(&mut self, count: u64) -> Result<BigUint> {
@@ -187,7 +200,7 @@ impl Generator {
 
 /// Draw from the module generator without imposing the sequence length limit used by choice.
 pub(crate) fn random_below(stop: &BigUint) -> Result<BigUint> {
-    shared().below(stop)
+    with_generator(|rng| rng.below(stop))
 }
 
 static STATE: OnceLock<Mutex<Generator>> = OnceLock::new();
@@ -199,8 +212,42 @@ fn shared() -> MutexGuard<'static, Generator> {
         .unwrap_or_else(|e| e.into_inner())
 }
 
+// The compiler can rule out threads and native extensions for an
+// executable. All operations must still advance exactly one module
+// stream, including integer, sequence and shuffle operations. Keep the
+// synchronized stream as the default for embedding and concurrent code.
+enum Stream {
+    Shared,
+    Local(Option<Box<Generator>>),
+}
+
+thread_local! {
+    static STREAM: RefCell<Stream> = const { RefCell::new(Stream::Shared) };
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn imre_random_single_thread() {
+    // Called at entry only. Do not touch the entropy source unless a
+    // draw actually precedes the first explicit seed.
+    STREAM.set(Stream::Local(None));
+}
+
+#[inline]
+fn with_generator<T>(draw: impl FnOnce(&mut Generator) -> T) -> T {
+    STREAM.with_borrow_mut(|stream| match stream {
+        Stream::Shared => draw(&mut shared()),
+        Stream::Local(cell) => {
+            draw(cell.get_or_insert_with(|| Box::new(Generator::from_entropy())))
+        }
+    })
+}
+
 pub(crate) fn seed_shared(generator: Generator) {
-    *shared() = generator;
+    STREAM.with_borrow_mut(|stream| match stream {
+        Stream::Shared => *shared() = generator,
+        Stream::Local(Some(cell)) => **cell = generator,
+        Stream::Local(cell) => *cell = Some(Box::new(generator)),
+    });
 }
 
 #[unsafe(no_mangle)]
@@ -235,7 +282,7 @@ pub unsafe extern "C" fn imre_random_seed_bytes(seed: *const Bytes) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn imre_random_float() -> f64 {
-    shared().random()
+    with_generator(Generator::random)
 }
 
 fn integer_result(result: Result<BigInt>) -> Word {
@@ -253,7 +300,7 @@ pub unsafe extern "C" fn imre_random_bits(count: Word) -> Word {
 
 /// Draw the requested number of bits from the same module generator as random().
 pub(crate) fn random_bits(count: &Int) -> Result<BigInt> {
-    shared().getrandbits(count)
+    with_generator(|rng| rng.getrandbits(count))
 }
 
 fn sequence_index(length: &BigUint, secure: bool) -> Result<BigUint> {
@@ -438,6 +485,27 @@ pub unsafe extern "C" fn imre_random_progression(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn module_draws_share_state_across_entry_points() {
+        std::thread::spawn(|| {
+            imre_random_single_thread();
+            for key in [7, 0, 11, 7] {
+                seed_shared(Generator::from_key(&[key]));
+                let mut expected = Generator::from_key(&[key]);
+                let stop = BigUint::from(77u32);
+                for i in 0..500 {
+                    assert_eq!(imre_random_float().to_bits(), expected.random().to_bits());
+                    assert_eq!(random_below(&stop).unwrap(), expected.below(&stop).unwrap());
+                    if i % 2 == 0 {
+                        assert_eq!(with_generator(Generator::word), expected.word());
+                    }
+                }
+            }
+        })
+        .join()
+        .unwrap();
+    }
 
     #[test]
     fn paired_draws_cross_refills_at_the_same_word_as_cpython() {

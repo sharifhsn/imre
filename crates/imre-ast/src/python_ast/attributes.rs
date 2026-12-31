@@ -1,0 +1,78 @@
+//! One class schema serves both fixed selectors and reflected names.
+//! Integer source-span attributes can coexist with a field of the same
+//! name on another node class. Rows never store redundant location data.
+
+use super::{Kind, LOCATION_NAMES, Node, Value};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Metadata {
+    Fields,
+    Attributes,
+}
+
+impl Metadata {
+    pub fn named(name: &str) -> Option<Self> {
+        match name {
+            "_fields" | "__match_args__" => Some(Self::Fields),
+            "_attributes" => Some(Self::Attributes),
+            _ => None,
+        }
+    }
+
+    pub fn names(self, kind: Kind) -> &'static [&'static str] {
+        match self {
+            Self::Fields => kind.schema().field_names,
+            Self::Attributes if kind.schema().located => &LOCATION_NAMES,
+            Self::Attributes => &[],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Attribute {
+    Field(usize),
+    Location(usize),
+    Metadata(Metadata),
+}
+
+impl Kind {
+    /// Resolve declared fields first. TypeIgnore.lineno, for example, is
+    /// the line of a comment and has no associated location column.
+    pub fn attribute(self, name: &str) -> Option<Attribute> {
+        if let Some(index) = self.field_index(name) {
+            return Some(Attribute::Field(index));
+        }
+        if self.schema().located
+            && let Some(index) = location_index(name)
+        {
+            return Some(Attribute::Location(index));
+        }
+        Metadata::named(name).map(Attribute::Metadata)
+    }
+}
+
+pub fn location_index(name: &str) -> Option<usize> {
+    LOCATION_NAMES.iter().position(|&n| n == name)
+}
+
+impl<'a> Node<'a> {
+    /// A selector belongs to its schema. Resolve by name on the receiver's
+    /// actual kind at polymorphic sites, including static base-class reads.
+    pub fn attribute(self, name: &str) -> Option<Value<'a>> {
+        self.lookup(name).map(|(_, value)| value)
+    }
+
+    pub fn lookup(self, name: &str) -> Option<(Attribute, Value<'a>)> {
+        let selector = self.kind().attribute(name)?;
+        let value = match selector {
+            Attribute::Field(index) => self.at(index)?,
+            Attribute::Location(index) => {
+                let (start, end) = self.locations()?;
+                let value = [start.line, start.column, end.line, end.column][index];
+                Value::Integer(i64::from(value))
+            }
+            Attribute::Metadata(key) => Value::Names(self.kind(), key),
+        };
+        Some((selector, value))
+    }
+}

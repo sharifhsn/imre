@@ -1,7 +1,9 @@
 //! Static binding and field selection for Python's sealed ast module.
 use super::*;
 use crate::ir::InstanceType;
-use imre_ast::python_ast::{AstOp as Op, AstType as Shape, Kind, Layout};
+use imre_ast::python_ast::{
+    AstOp as Op, AstType as Shape, Attribute, Kind, Layout, Metadata, location_index,
+};
 
 pub(super) const FIELD: Type = Type::PythonAst(Shape::Field);
 
@@ -167,16 +169,18 @@ impl Checker<'_> {
         attribute: &ast::ExprAttribute,
     ) -> Result<Expr, String> {
         let field = attribute.attr.as_str();
-        if field == "_fields" {
+        if let Some(key) = Metadata::named(field) {
             return Ok(operation(
-                Op::Fields,
+                match key {
+                    Metadata::Fields => Op::Fields,
+                    Metadata::Attributes => Op::Attributes,
+                },
                 self.types.var_tuple(Type::Str),
                 vec![value],
             ));
         }
-        if let Some(position) = ["lineno", "col_offset", "end_lineno", "end_col_offset"]
-            .iter()
-            .position(|&s| s == field)
+        if let Some(position) = location_index(field)
+            && !matches!(shape, Shape::Node(kind) if matches!(kind.attribute(field), Some(Attribute::Field(_))))
         {
             return Ok(operation(
                 Op::Position,
@@ -185,7 +189,7 @@ impl Checker<'_> {
             ));
         }
         if let Shape::Node(kind) = shape
-            && let Some(index) = kind.field_index(field)
+            && let Some(Attribute::Field(index)) = kind.attribute(field)
         {
             let spec = kind.schema().fields[index];
             let (op, ty) = match spec.layout {

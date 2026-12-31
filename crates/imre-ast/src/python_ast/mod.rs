@@ -4,6 +4,8 @@
 use ruff_text_size::TextRange;
 use std::num::NonZeroU32;
 
+mod attributes;
+pub use attributes::{Attribute, Metadata, location_index};
 mod lower;
 mod operations;
 pub use lower::{Mode, Options, ParseError, parse};
@@ -33,6 +35,7 @@ pub struct Schema {
     pub parent: Kind,
     pub located: bool,
     pub fields: &'static [Field],
+    pub field_names: &'static [&'static str],
 }
 
 macro_rules! kinds {
@@ -55,6 +58,7 @@ macro_rules! kinds {
                     name: $name,
                     parent: Kind::$base,
                     located: $located,
+                    field_names: &[$($field,)*],
                     fields: &[$(Field {
                         name: $field,
                         layout: Layout::$layout $(($item))?,
@@ -149,7 +153,8 @@ pub struct Sequence<'a> {
 #[derive(Clone, Copy)]
 pub enum Value<'a> {
     None,
-    Integer(i32),
+    Integer(i64),
+    Names(Kind, Metadata),
     Literal(&'a Literal),
     Text(&'a str),
     Node(Node<'a>),
@@ -240,7 +245,7 @@ impl Arena {
         let Some(row) = self.rows.get_mut(id.index()) else {
             return false;
         };
-        let Some(index) = row.kind.field_index(name) else {
+        let Some(Attribute::Field(index)) = row.kind.attribute(name) else {
             return false;
         };
         let fields = row.kind.schema().fields;
@@ -288,7 +293,7 @@ impl<'a> Node<'a> {
             Layout::Nodes(_) | Layout::Texts => {
                 Value::List(self.arena.sequence(word, layout == Layout::Texts))
             }
-            Layout::Integer => Value::Integer(word as i32),
+            Layout::Integer => Value::Integer(i64::from(word as i32)),
             Layout::Constant => Value::Literal(self.arena.literals.get(word as usize)?),
             Layout::Text if word == 0 => Value::None,
             Layout::Text => Value::Text(self.arena.string(word)),

@@ -16,7 +16,7 @@ pub enum AstType {
 macro_rules! python_ast_operations {
     ($consumer:ident) => {
         $crate::python_ast_operations!(@names $consumer;
-            Parse, Version, AsNode, ClassName, Fields, Get, Has, ClearText, Position,
+            Parse, Version, AsNode, ClassName, Fields, Attributes, Get, Has, ClearText, Position,
             ReadNode, ReadNodes, ReadText, ReadTexts, ReadInt, ReadOptionalText,
             IsNode, IsList, IsNone, IsStr, IsInt, IsBool, IsFloat, IsBytes,
             AsText, AsInt, Elements, Repr, Same, AsObject,

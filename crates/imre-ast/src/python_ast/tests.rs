@@ -97,6 +97,53 @@ fn preserves_field_order_list_holes_and_constant_types() {
 }
 
 #[test]
+fn schema_attributes_distinguish_stored_lines_and_source_locations() {
+    let arena = parse(
+        "π = 1\n# type: ignore[attr-defined]\n",
+        Options {
+            type_comments: true,
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let root = arena.root();
+    let stmt = child(root, "body", 0);
+    let comment = child(root, "type_ignores", 0);
+    assert!(root.attribute("lineno").is_none());
+    assert!(comment.locations().is_none());
+    assert!(matches!(
+        comment.kind().attribute("lineno"),
+        Some(Attribute::Field(0))
+    ));
+    assert!(matches!(
+        comment.attribute("lineno"),
+        Some(Value::Integer(2))
+    ));
+    assert!(comment.attribute("col_offset").is_none());
+    assert!(matches!(
+        stmt.kind().attribute("lineno"),
+        Some(Attribute::Location(0))
+    ));
+    assert!(matches!(stmt.attribute("lineno"), Some(Value::Integer(1))));
+    assert!(matches!(
+        stmt.attribute("end_col_offset"),
+        Some(Value::Integer(6))
+    ));
+    for &kind in Kind::ALL {
+        for (i, field) in kind.schema().fields.iter().enumerate() {
+            assert_eq!(kind.attribute(field.name), Some(Attribute::Field(i)));
+            assert_eq!(Metadata::Fields.names(kind)[i], field.name);
+        }
+        assert_eq!(kind.attribute("_fields"), kind.attribute("__match_args__"));
+        assert!(kind.attribute("_attributes").is_some());
+        assert!(kind.attribute("not_an_ast_attribute").is_none());
+        for (index, &name) in Metadata::Attributes.names(kind).iter().enumerate() {
+            assert_eq!(kind.attribute(name), Some(Attribute::Location(index)));
+        }
+    }
+}
+
+#[test]
 fn real_tokens_control_type_comments_and_feature_gates() {
     let src = "# type: ignore[tag]\nx = '# type: str' # type: str\n";
     let opts = Options {

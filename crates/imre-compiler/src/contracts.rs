@@ -1124,7 +1124,7 @@ impl Builtin {
                     Op::AsNode => receiver(&[]) && node(result),
                     Op::AsObject => receiver(&[]) && result == Type::ObjectValue,
                     Op::ClassName => receiver(&[]) && result == Type::Str,
-                    Op::Fields => {
+                    Op::Fields | Op::Attributes => {
                         receiver(&[]) && types.var_tuple_element(result) == Some(Type::Str)
                     }
                     Op::Get => receiver(&[Type::Str]) && result == field,

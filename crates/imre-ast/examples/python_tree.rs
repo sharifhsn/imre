@@ -32,6 +32,7 @@ fn emit(out: &mut String, value: Value<'_>) {
             }
         }
         Value::Integer(i) => writeln!(out, "i{i}").unwrap(),
+        Value::Names(..) => unreachable!("traversal visits fields, not class metadata"),
         Value::Text(s) => bytes(out, 's', s.as_bytes()),
         Value::None | Value::Literal(Literal::None) => out.push_str("-\n"),
         Value::Literal(Literal::Ellipsis) => out.push_str("...\n"),

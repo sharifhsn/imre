@@ -23,9 +23,19 @@ enum Slot {
     Node,
     Field(u8),
     Item(u8, u32),
+    Integer(i64),
+    Names(ast::Metadata),
+    Absent,
     // An optional attribute can be cleared after a read. Its old string
     // still belongs to the reader, independently of subsequent updates.
     Text(StrOwner),
+}
+
+fn missing_on(kind: ast::Kind, field: &str) -> Error {
+    Error::new(
+        Kind::AttributeError,
+        format!("'{}' object has no attribute '{field}'", kind.schema().name),
+    )
 }
 
 fn missing(field: &str) -> Error {
@@ -63,10 +73,11 @@ fn list(len: usize, kind: u32, values: impl Iterator<Item = Result<Word>>) -> Re
     Ok(ObjectOwner::into_raw(storage.into_object()) as Word)
 }
 
-fn fields(node: Node<'_>) -> Result<Word> {
-    let mut values = Vec::with_capacity(node.kind().schema().fields.len());
-    for field in node.kind().schema().fields {
-        let name = text(field.name)?;
+fn names(kind: ast::Kind, key: ast::Metadata) -> Result<Word> {
+    let names = key.names(kind);
+    let mut values = Vec::with_capacity(names.len());
+    for &field in names {
+        let name = text(field)?;
         // SAFETY: text() transferred exactly one owned string word.
         values.push(unsafe { OwnedWord::from_owned(name, WordKind::STR) });
     }
@@ -160,6 +171,9 @@ impl View {
         let slot = match value {
             Value::Node(node) => return self.node_word(node),
             Value::Text(s) => Slot::Text(owned_text(s)?),
+            Value::Integer(n) => Slot::Integer(n),
+            Value::Names(_, key) => Slot::Names(key),
+            Value::None => Slot::Absent,
             _ => path,
         };
         Self {
@@ -174,6 +188,9 @@ impl View {
         let node = file.view(self.node.get()).expect("checked arena node");
         match &self.slot {
             Slot::Node => Value::Node(node),
+            Slot::Integer(n) => Value::Integer(*n),
+            Slot::Names(key) => Value::Names(node.kind(), *key),
+            Slot::Absent => Value::None,
             Slot::Field(i) => node.at(*i as usize).expect("checked field"),
             Slot::Item(i, j) => {
                 let Some(Value::List(list)) = node.at(*i as usize) else {
@@ -198,7 +215,7 @@ impl View {
     fn materialize(&self, value: Value<'_>) -> Result<Word> {
         let (tag, word) = match value {
             Value::None | Value::Literal(Literal::None) => (0, 0),
-            Value::Integer(n) => (2, Int::from(i64::from(n)).into_raw()),
+            Value::Integer(n) => (2, Int::from(n).into_raw()),
             Value::Text(s) => (3, text(s)?),
             Value::Literal(Literal::Text(s)) => (3, text(s.as_ref())?),
             Value::Literal(Literal::Integer(n)) => (2, Int::new((*n).into()).into_raw()),
@@ -210,6 +227,7 @@ impl View {
                 crate::BytesOwner::into_raw(super::bytes::try_copied_bytes(b)?) as Word,
             ),
             Value::List(_) => (5, self.elements(value)?),
+            Value::Names(kind, key) => (6, names(kind, key)?),
             // Nodes keep their arena identity. These literals have no
             // independent machine word in the scalar ABI.
             Value::Node(_) | Value::Literal(Literal::Imaginary(_) | Literal::Ellipsis) => {
@@ -241,6 +259,7 @@ fn class_name(value: Value<'_>) -> &'static str {
     match value {
         Value::None | Value::Literal(Literal::None) => "NoneType",
         Value::List(_) => "list",
+        Value::Names(..) => "tuple",
         Value::Node(n) => n.kind().schema().name,
         Value::Text(_) | Value::Literal(Literal::Text(_)) => "str",
         Value::Integer(_) | Value::Literal(Literal::Integer(_) | Literal::BigInteger(_)) => "int",
@@ -263,6 +282,24 @@ fn render(value: Value<'_>, depth: u8, abbreviate: bool) -> Result<Str> {
         Value::None | Value::Literal(Literal::None) => Str::new("None"),
         Value::Text(s) => super::exceptions::string_repr(s),
         Value::Integer(n) => Str::from(n.to_string()),
+        Value::Names(kind, key) => {
+            // The generated schema contains only identifier spellings.
+            let names = key.names(kind);
+            let mut out = String::from("(");
+            for (i, name) in names.iter().enumerate() {
+                if i != 0 {
+                    out.push_str(", ");
+                }
+                out.push('\'');
+                out.push_str(name);
+                out.push('\'');
+            }
+            if names.len() == 1 {
+                out.push(',');
+            }
+            out.push(')');
+            Str::from(out)
+        }
         Value::Literal(lit) => match lit {
             Literal::Text(s) => super::exceptions::string_repr(s),
             Literal::Bytes(b) => super::bytes::repr(b)?,
@@ -381,29 +418,31 @@ unsafe fn execute(op: Op, a: Word, b: Word, c: Word, d: Word, e: Word) -> Result
         let field = || node()?.at(int(b)? as usize).ok_or_else(|| missing("field"));
         match op {
             Op::ClassName => text(class_name(value)),
-            Op::Fields => fields(node()?),
-            Op::Has => Ok(Word::from(node()?.kind().field_index(string(b)).is_some())),
+            Op::Fields => names(node()?.kind(), ast::Metadata::Fields),
+            Op::Attributes => names(node()?.kind(), ast::Metadata::Attributes),
+            Op::Has => Ok(Word::from(node()?.kind().attribute(string(b)).is_some())),
             Op::Get => {
                 let name = string(b);
                 let node = node()?;
-                let index = node.kind().field_index(name).ok_or_else(|| missing(name))?;
-                view.select(
-                    node.at(index).expect("schema field"),
-                    Slot::Field(index as u8),
-                )
+                let (attribute, selected) = node
+                    .lookup(name)
+                    .ok_or_else(|| missing_on(node.kind(), name))?;
+                let path = match attribute {
+                    ast::Attribute::Field(index) => Slot::Field(index as u8),
+                    // Metadata and positions are captured by value.
+                    ast::Attribute::Metadata(_) | ast::Attribute::Location(_) => Slot::Absent,
+                };
+                view.select(selected, path)
             }
             Op::Position => {
-                let Some((start, end)) = node()?.locations() else {
-                    return Err(missing("location"));
+                let name = ast::LOCATION_NAMES
+                    .get(int(b)? as usize)
+                    .ok_or_else(|| missing("location"))?;
+                let node = node()?;
+                let Some(Value::Integer(n)) = node.attribute(name) else {
+                    return Err(missing_on(node.kind(), name));
                 };
-                let n = match int(b)? {
-                    0 => start.line,
-                    1 => start.column,
-                    2 => end.line,
-                    3 => end.column,
-                    _ => unreachable!(),
-                };
-                Ok(Int::from(i64::from(n)).into_raw())
+                Ok(Int::from(n).into_raw())
             }
             Op::ReadNode => match field()? {
                 Value::Node(child) => view.node_word(child),
@@ -440,7 +479,7 @@ unsafe fn execute(op: Op, a: Word, b: Word, c: Word, d: Word, e: Word) -> Result
                 _ => Err(wrong("expected text field")),
             },
             Op::ReadInt => match field()? {
-                Value::Integer(n) => Ok(Int::from(i64::from(n)).into_raw()),
+                Value::Integer(n) => Ok(Int::from(n).into_raw()),
                 _ => Err(wrong("expected integer field")),
             },
             Op::IsNode => {
@@ -465,7 +504,7 @@ unsafe fn execute(op: Op, a: Word, b: Word, c: Word, d: Word, e: Word) -> Result
                 _ => Err(wrong("expected str")),
             },
             Op::AsInt => Ok(match value {
-                Value::Integer(n) => Int::from(i64::from(n)),
+                Value::Integer(n) => Int::from(n),
                 Value::Literal(Literal::Integer(n)) => Int::new((*n).into()),
                 Value::Literal(Literal::BigInteger(n)) => Int::new((**n).clone()),
                 Value::Literal(Literal::Boolean(v)) => Int::from(i64::from(*v)),

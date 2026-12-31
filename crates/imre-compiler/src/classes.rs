@@ -4341,6 +4341,9 @@ mod fixed_slot_tests {
 
     #[test]
     fn creating_a_bound_method_in_a_hook_does_not_authorize_calls_or_leaks() {
+        // Keep a real field pending until the end of the hook. An ordinary
+        // call on an already complete receiver is checked with its body,
+        // not during collection of the constructor's required write set.
         for body in [
             "self.alias = self.show\n        later = self.alias()",
             "v = self.show\n        later = v()\n        self.alias = self.show",
@@ -4350,7 +4353,7 @@ mod fixed_slot_tests {
             "self.alias = self.show\n        self.alias = self.show",
         ] {
             let source = format!(
-                "class Reader:\n    def __init__(self) -> None:\n        self.configure()\n    def show(self) -> int:\n        return 1\n    def configure(self) -> None:\n        {body}\n"
+                "class Reader:\n    def __init__(self) -> None:\n        self.ready: int\n        self.configure()\n    def show(self) -> int:\n        return 1\n    def configure(self) -> None:\n        {body}\n        self.ready = 1\n"
             );
             let graph = SourceGraph::single(&source).unwrap();
             assert!(Classes::collect(&graph).is_err(), "accepted {body}");

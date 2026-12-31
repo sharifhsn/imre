@@ -27,6 +27,8 @@ The fork pins [Ruff and ty](https://github.com/sharifhsn/ruff/commit/c91f079db01
 and embeds a Python 3.14 stub index. Regenerate it with
 [`tools/preindex-blob.sh`](tools/preindex-blob.sh) after changing the pin.
 Earlier benchmark reports refer to their original compiler revisions.
+The [compiler goals and acceptance criteria](docs/compiler_goals.md)
+describe the current priorities and how to verify changes.
 
 ## Installation
 

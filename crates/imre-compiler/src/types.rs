@@ -919,7 +919,7 @@ impl Types {
     pub(crate) fn fallible_key(&self, ty: Type) -> bool {
         match ty {
             Type::Class(id) => self.0.borrow().fallible_keys.contains(&id),
-            Type::Tuple(_) | Type::Optional(_) => self
+            Type::Tuple(_) | Type::VarTuple(_) | Type::Optional(_) => self
                 .children(ty)
                 .into_iter()
                 .any(|child| self.fallible_key(child)),
@@ -962,7 +962,8 @@ impl Types {
                 | Type::LogManager
                 | Type::Path
                 | Type::PurePath(_)
-        ) || matches!(ty, Type::Tuple(_) | Type::Class(_)) && self.immutable_key_field(ty)
+        ) || matches!(ty, Type::Tuple(_) | Type::VarTuple(_) | Type::Class(_))
+            && self.immutable_key_field(ty)
     }
 
     pub(crate) fn immutable_key_field(&self, ty: Type) -> bool {
@@ -992,6 +993,11 @@ impl Types {
             | Type::None => true,
             Type::Union(_) => self.is_bool_or_int(ty),
             Type::Class(id) => self.0.borrow().hashable_records.contains(&id),
+            // Variable-length displays carry a descriptor per allocation. Only
+            // homogeneous tuples whose elements have immutable semantics are keys.
+            Type::VarTuple(_) => self
+                .var_tuple_element(ty)
+                .is_some_and(|item| self.immutable_key_field(item)),
             Type::Tuple(_) if self.is_callback_storage(ty) => false,
             Type::Tuple(_) => self
                 .fields(ty)

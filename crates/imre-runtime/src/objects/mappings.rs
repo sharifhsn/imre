@@ -176,8 +176,10 @@ unsafe fn hash_tuple<H: Hasher>(value: *const Word, state: &mut H) -> Result<(),
             continue;
         }
         if position == 0 {
-            // Tuple equality requires the same descriptor. Hash it once per tuple.
-            std::ptr::from_ref(layout).hash(state);
+            // A tuple can compare equal across descriptors, including an exact
+            // display and a fresh tuple built by iteration. Frame the fields
+            // with their count instead of the address of the allocation.
+            length.hash(state);
         }
         // SAFETY: a rooted record's semantic metadata is immutable and static.
         let semantics = unsafe { layout.semantics.as_ref() };

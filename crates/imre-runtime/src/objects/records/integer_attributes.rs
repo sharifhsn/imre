@@ -29,6 +29,7 @@ unsafe fn locate(record: *mut Word, name: &str) -> Location {
         // SAFETY: every declared name is an immutable UTF-8 byte slice.
         let field = unsafe { &*info.fields.add(i) };
         if crate::usize_of(field.name_len) == name.len()
+            // SAFETY: the length check above matches the descriptor's static name.
             && unsafe { std::slice::from_raw_parts(field.name, name.len()) } == name.as_bytes()
         {
             // SAFETY: the declaration and presence indices are in bounds.

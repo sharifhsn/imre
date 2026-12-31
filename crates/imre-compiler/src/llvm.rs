@@ -11274,7 +11274,7 @@ impl Emitter<'_, '_> {
     /// Converts a typed value to the runtime's word representation without
     /// changing ownership. The slot's representation tag controls reclamation.
     fn check_key_comparison(&mut self, key: Type) {
-        if matches!(key, Type::Tuple(_) | Type::Class(_)) {
+        if matches!(key, Type::Tuple(_) | Type::VarTuple(_) | Type::Class(_)) {
             self.check_error();
         }
     }

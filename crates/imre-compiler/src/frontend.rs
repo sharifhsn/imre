@@ -1304,6 +1304,14 @@ fn lower_graph(
             }
             let (mut method, delegated_iterator) =
                 records::executable_method(method, context, classes.declarations, graph, &types)?;
+            let yielded = native_generators::method_item(
+                &mut method,
+                context,
+                graph,
+                module_id,
+                &classes,
+                &types,
+            )?;
             let manager = contexts::prepare(
                 &mut method,
                 graph,
@@ -1459,6 +1467,8 @@ fn lower_graph(
             }
             if delegated_iterator {
                 classes.generators.insert(signature.id);
+            } else if let Some(item) = yielded {
+                classes.producer_items.insert(signature.id, item);
             } else {
                 signature.plain_source_signature = plain_signature;
             }

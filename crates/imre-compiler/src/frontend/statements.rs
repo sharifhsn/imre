@@ -82,6 +82,22 @@ impl Checker<'_> {
         let ast::Expr::Call(call) = source else {
             return Err(unsupported());
         };
+        if self.class.is_some() && call.func.is_attribute_expr() {
+            // This scope must be the sole owner of the nested generator.
+            // A returned alias might also be resumed by another consumer.
+            let cursor = self.expr(source)?;
+            let mut created = &cursor;
+            while let ExprKind::Scope { value, .. } = &created.kind {
+                created = value;
+            }
+            if cursor.ty == self.types.cursor(element)
+                && matches!(created.kind, ExprKind::Builtin(Builtin::GeneratorCursor, _))
+            {
+                let input = self.prepare_cursor(cursor, element);
+                return Ok(self.forward_producer(input));
+            }
+            return Err(unsupported());
+        }
         // The ordinary Iterator annotation alone does not establish ownership.
         // Require a registered loop producer, excluding aliases and delegation cycles.
         let binding = self.resolve(&call.func);
@@ -101,20 +117,23 @@ impl Checker<'_> {
             && (matches!(child.body.last(), Some(ast::Stmt::For(_)))
                 || (child.returns.is_none()
                     && namedtuples::tokenizer_row_owner(self.graph, self.module, child).is_some()))
-            && let Some(Iteration::Prepared(mut input)) =
+            && let Some(Iteration::Prepared(input)) =
                 self.pipeline_input(source, Some(element), None, None)?
         {
-            // Setup lives here, after the header's close edge. The scope owns
-            // the child on exhaustion, exception and close while forwarding.
-            self.forget_pull_writes(&input);
-            input.next.push(pipelines::Prepared::exhaust_if_empty(
-                self.local(input.ready),
-            ));
-            input.next.push(yield_item(self.local(input.value)));
-            input.next.push(Statement::Clear(input.value));
-            return Ok(input.loop_suite(Vec::new(), Vec::new()));
+            return Ok(self.forward_producer(input));
         }
         Err(unsupported())
+    }
+
+    fn forward_producer(&mut self, mut input: pipelines::Prepared) -> Vec<Statement> {
+        // The scope owns the child on exhaustion, exception and close.
+        self.forget_pull_writes(&input);
+        input.next.push(pipelines::Prepared::exhaust_if_empty(
+            self.local(input.ready),
+        ));
+        input.next.push(yield_item(self.local(input.value)));
+        input.next.push(Statement::Clear(input.value));
+        input.loop_suite(Vec::new(), Vec::new())
     }
 
     /// Return the single completed operation. Compound lowerings write their block into `body`.

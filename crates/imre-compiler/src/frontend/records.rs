@@ -88,7 +88,12 @@ pub(super) fn executable_method<'a>(
             if graph.resolve(origin, &annotation.value) == Some(Binding::Intrinsic(Intrinsic::Iterator)));
     // Python calls an ordinary iterator method immediately. Only a
     // generator function defers its body until the first pull.
-    let delegated = returns_iterator && imre_ast::code_flags::is_generator(&method.body);
+    // Ordinary bound methods can use the same suspended frame as a
+    // standalone generator. Keep the existing iterator protocol and
+    // terminal delegation for containers with immediate consumers.
+    let delegated = returns_iterator
+        && imre_ast::code_flags::is_generator(&method.body)
+        && !native_generators::resumable_method(&method, context.kind(classes));
     if delegated {
         let Some(ast::Stmt::Expr(stmt)) = method.body.last() else {
             return Err(graph.modules[origin].error(
@@ -177,7 +182,7 @@ pub(super) fn executable_method<'a>(
 
 /// A generator's early return ends iteration and discards its value. Only a
 /// single terminal delegation can use the ordinary native function return.
-fn early_generator_exit(body: &[ast::Stmt]) -> bool {
+pub(super) fn early_generator_exit(body: &[ast::Stmt]) -> bool {
     use ruff_python_ast::visitor::{Visitor, walk_expr, walk_stmt};
     #[derive(Default)]
     struct Exits(bool);

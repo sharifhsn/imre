@@ -167,7 +167,19 @@ impl Checker<'_> {
             let values = args.values.into_iter();
             args.values = values.map(|arg| scope.hold(self, arg)).collect();
         }
-        scope.finish(self.framed_call(op, ty, args.into_formal_order()))
+        let frame = scope.finish(self.framed_call(op, ty, args.into_formal_order()));
+        // Bound methods and super() share this builder. Create the cursor
+        // after evaluating the receiver and arguments, before any pull.
+        if signature.method.is_some()
+            && let Some(&native_generators::Item::Known(item)) =
+                self.classes.producer_items.get(&signature.id)
+        {
+            return Expr {
+                ty: self.types.cursor(item),
+                kind: ExprKind::Builtin(Builtin::GeneratorCursor, vec![frame]),
+            };
+        }
+        frame
     }
 
     pub(super) fn task_await(

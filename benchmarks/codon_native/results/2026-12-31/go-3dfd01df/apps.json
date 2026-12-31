@@ -1,0 +1,300 @@
+{
+  "imre_revision": "3dfd01dfaff9c5b9c189f10dd63f03dbf2ffc4af",
+  "dirty": false,
+  "codon_revision": "e0cf82cc62ac48e70a458a2d4c6886410482be51",
+  "sha256": {
+    "/workspace/scratch/release835": "355f7939add6bee494b7f95ad038dbf90bea71a2cf1aa5f181218f45245c8d77",
+    "/workspace/scratch/jem835.a": "6b7041d99b179f530cbae368228ca048ccd6dfd3ad80404a45477c82c8ab05a1",
+    "/workspace/scratch/ci/codon-deploy-linux-x86_64/bin/codon": "4688133fdfd655e94a74a88e6715dcecfa2c4916d2fe94115e1bf02114283390",
+    "/workspace/scratch/bench835/benchmarks/codon_applications.py": "15dcde11a89e3db795d10460c925c3413f9b94d7ed2d207f87290add5bf36530",
+    "/workspace/codon/bench/refresh.py": "2b9015cc0709a23fe87431b4c0046cc4241f550de0699b47d71a79b7e19459db",
+    "/workspace/scratch/ci/codon-deploy-linux-x86_64/lib/codon/libcodonrt.so": "e4b8e15a2c9f4a87e7bdf043193b1500b3e5e276de5c963c5e4dee3d47611a91",
+    "/workspace/scratch/ci/codon-deploy-linux-x86_64/lib/codon/libcodonc.so": "ac2209750f491266364d9efce8f4bf0993e42ccda7a55c99ce6d107541644d18",
+    "/workspace/scratch/ci/codon-deploy-linux-x86_64/lib/codon/libcodon_jupyter.so": "5f52719b723194123c6443e72147b3d08baecf18ad04260c359620d9e7ee9934"
+  },
+  "affinity": [
+    1
+  ],
+  "omp_threads": 1,
+  "host": "Linux-6.18.64-x86_64-with-glibc2.41",
+  "python": "3.14.5 (main, Jun  2 2026, 22:25:17) [Clang 22.1.3 ]",
+  "samples": 12,
+  "build_only": false,
+  "quick": false,
+  "taq_as_words": false,
+  "complete": true,
+  "selected": [
+    "go"
+  ],
+  "imre_link_flags": [],
+  "cases": {
+    "go": {
+      "python_source": {
+        "original": "bench/codon/go.py",
+        "sha256": "35b9089fddc7bc85448478fcfce766fe49f3452f4f07d2fbc78a25d106295e1f",
+        "adaptations": [
+          "Uses a monotonic high-resolution wall timer.",
+          "Prints the sum of selected moves to validate observable work."
+        ]
+      },
+      "codon_source": {
+        "original": "bench/codon/go.codon",
+        "sha256": "a43841a1723f5425a32372b0785f9a6e8fdc1f6a54aabc7fde7d38d67357dc09",
+        "adaptations": [
+          "Uses a monotonic high-resolution wall timer.",
+          "Prints the sum of selected moves to validate observable work."
+        ]
+      },
+      "sources": {
+        "/workspace/scratch/measured835/apps/go/python.py": "12ace3a9a23259542b2f2bd77b55e5f5953f4bf2d19a15fdf877ae9c3764fbff",
+        "/workspace/scratch/measured835/apps/go/codon.codon": "f30105b61daa824a84f9696cbcab2c1adffa9d4d0ac2aa8959147f025a88161d"
+      },
+      "imre": {
+        "command": [
+          "/workspace/scratch/release835",
+          "build",
+          "/workspace/scratch/measured835/apps/go/python.py",
+          "--opt-level",
+          "3",
+          "--no-cache",
+          "--clang",
+          "/workspace/.imre/sys/usr/lib/llvm-18/bin/clang-18",
+          "--runtime",
+          "/workspace/scratch/jem835.a",
+          "-o",
+          "/workspace/scratch/measured835/apps/go/imre"
+        ],
+        "returncode": 0,
+        "diagnostic": [
+          " Compiling /workspace/scratch/measured835/apps/go/python.py (-O3)",
+          "   Linking 1 object compiled (python)",
+          "  Finished /workspace/scratch/measured835/apps/go/imre in 16.20 s"
+        ]
+      },
+      "codon": {
+        "command": [
+          "/workspace/scratch/ci/codon-deploy-linux-x86_64/bin/codon",
+          "build",
+          "-release",
+          "/workspace/scratch/four55/go/codon.codon",
+          "-o",
+          "/workspace/scratch/four55/go/codon"
+        ],
+        "returncode": 0,
+        "diagnostic": [],
+        "reused": true,
+        "build_sha256": "645f37dbef20438f4444fbd9c5264c964bc33c507654429e80f7703416f3937c"
+      },
+      "codon_serial": {
+        "command": [
+          "/workspace/scratch/ci/codon-deploy-linux-x86_64/bin/codon",
+          "build",
+          "-release",
+          "/workspace/scratch/four55/go/python.py",
+          "-o",
+          "/workspace/scratch/four55/go/codon_serial"
+        ],
+        "returncode": 1,
+        "diagnostic": [
+          "\u001b[1m/workspace/scratch/four55/go/python.py:40 (9-13): \u001b[1;31merror:\u001b[0m\u001b[1m 'Square[Board,int]' object has no attribute 'neighbours'\u001b[0m (see https://exaloop.io/error/0061)",
+          "\u251c\u2500 \u001b[1m/workspace/scratch/four55/go/python.py:162 (13-36): \u001b[1;31merror:\u001b[0m\u001b[1m during the realization of set_neighbours(self: Square[Board,int], Self: Square[Board,int])\u001b[0m",
+          "\u251c\u2500 \u001b[1m/workspace/scratch/four55/go/python.py:450 (17-22): \u001b[1;31merror:\u001b[0m\u001b[1m during the realization of __init__(self: Board, Self: Board)\u001b[0m"
+        ],
+        "reused": true,
+        "build_sha256": "4bec2437da8daa5006a8b9283fc6da5ab63306f6888e35da25f9735b92a5d237"
+      },
+      "binaries": {
+        "imre": "b7105377ae5c55fe65d6b52ccc6eb4b4e556c84893bcdcd02c99a9331ee25d3f",
+        "codon": "756d74c3412e2dbdc02ce71173c6fa7b7b5c3bef87cd6f03a02816017ce9a05f"
+      },
+      "arguments": [],
+      "reused_reference": true,
+      "status": "validated",
+      "stdout_sha256": "77f1eef97df6f4e1652c65c9396783635527a076d7059680c0d9d5771286aece",
+      "native_stdout_sha256": {
+        "imre": "77f1eef97df6f4e1652c65c9396783635527a076d7059680c0d9d5771286aece",
+        "codon": "77f1eef97df6f4e1652c65c9396783635527a076d7059680c0d9d5771286aece"
+      },
+      "byte_exact": {
+        "imre": true,
+        "codon": true
+      },
+      "image_sha256": null,
+      "samples_wall_execution_ns": {
+        "imre": [
+          [
+            15115551181,
+            15078929424
+          ],
+          [
+            23484403645,
+            23412065983
+          ],
+          [
+            16524993599,
+            16491653442
+          ],
+          [
+            15329470721,
+            15220246553
+          ],
+          [
+            15622367374,
+            15591291189
+          ],
+          [
+            13788398204,
+            13764033556
+          ],
+          [
+            16728382985,
+            16698069334
+          ],
+          [
+            16874361850,
+            16808321476
+          ],
+          [
+            17653029666,
+            17595463753
+          ],
+          [
+            17311150136,
+            17255758286
+          ],
+          [
+            16650845556,
+            16575100183
+          ],
+          [
+            16010909827,
+            15908499002
+          ]
+        ],
+        "codon": [
+          [
+            10533484921,
+            10424104452
+          ],
+          [
+            10028371656,
+            9831047773
+          ],
+          [
+            8501490799,
+            8317699909
+          ],
+          [
+            7265025226,
+            7101937056
+          ],
+          [
+            7292752961,
+            7236640453
+          ],
+          [
+            7187051562,
+            7089834929
+          ],
+          [
+            7140124633,
+            6987918139
+          ],
+          [
+            6878412593,
+            6732165098
+          ],
+          [
+            6923352918,
+            6813403606
+          ],
+          [
+            7967882622,
+            7846219063
+          ],
+          [
+            7810659810,
+            7679021358
+          ],
+          [
+            8579238053,
+            8489519835
+          ]
+        ]
+      },
+      "orders": [
+        [
+          "imre",
+          "codon"
+        ],
+        [
+          "codon",
+          "imre"
+        ],
+        [
+          "imre",
+          "codon"
+        ],
+        [
+          "codon",
+          "imre"
+        ],
+        [
+          "imre",
+          "codon"
+        ],
+        [
+          "codon",
+          "imre"
+        ],
+        [
+          "imre",
+          "codon"
+        ],
+        [
+          "codon",
+          "imre"
+        ],
+        [
+          "imre",
+          "codon"
+        ],
+        [
+          "codon",
+          "imre"
+        ],
+        [
+          "imre",
+          "codon"
+        ],
+        [
+          "codon",
+          "imre"
+        ]
+      ],
+      "median": {
+        "wall_ns": {
+          "imre": 16587919577.5,
+          "codon": 7551706385.5
+        },
+        "execution_ns": {
+          "imre": 16533376812.5,
+          "codon": 7457830905.5
+        }
+      }
+    }
+  },
+  "codon_builds": {
+    "compiler": "4688133fdfd655e94a74a88e6715dcecfa2c4916d2fe94115e1bf02114283390",
+    "libraries": {
+      "/workspace/scratch/ci/codon-deploy-linux-x86_64/lib/codon/libcodonrt.so": "e4b8e15a2c9f4a87e7bdf043193b1500b3e5e276de5c963c5e4dee3d47611a91",
+      "/workspace/scratch/ci/codon-deploy-linux-x86_64/lib/codon/libcodonc.so": "ac2209750f491266364d9efce8f4bf0993e42ccda7a55c99ce6d107541644d18",
+      "/workspace/scratch/ci/codon-deploy-linux-x86_64/lib/codon/libcodon_jupyter.so": "5f52719b723194123c6443e72147b3d08baecf18ad04260c359620d9e7ee9934"
+    },
+    "stdlib": "51d9260f2ab75d578f05c438b49da0be29387af2a8f14457e605ca29366d1044",
+    "machine": "x86_64",
+    "flags": [
+      "-release"
+    ]
+  }
+}

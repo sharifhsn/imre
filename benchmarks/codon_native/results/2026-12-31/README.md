@@ -108,6 +108,9 @@ compiler artifacts, source hashes, build results, order and raw samples.
 | [Go, c7cdda91](go-c7cdda91/apps.json) | 27.317 s | 11.272 s | 0/12 | 1 |
 | [Go, 9cd1c4d3](go-9cd1c4d3/apps.json) | 25.621 s | 9.965 s | 0/12 | 1 |
 | [Go, 0c1569ab](go-0c1569ab/apps.json) | 25.945 s | 11.723 s | 0/12 | 1 |
+| [Go, 36ce2a81](go-36ce2a81/apps.json) | 15.670 s | 7.918 s | 0/12 | 2 |
+| [Go, 756a3d08](go-756a3d08/apps.json) | 11.435 s | 5.851 s | 0/12 | 2 |
+| [Go, 3dfd01df](go-3dfd01df/apps.json) | 16.588 s | 7.552 s | 0/12 | 1 |
 
 For set partition, the longer run used the prepared binaries and a
 resumable log. The driver called the harness's `run` function with
@@ -124,14 +127,22 @@ is faster in every measured pair. The additional attempt to compile the
 Python source with Codon failed on the `neighbours` attribute. The reports
 retain this failure. The original 13-application run above is unchanged.
 
-The last five runs also recorded the time reported by each application.
+The last eight runs also recorded the time reported by each application.
 At `c7cdda91` the execution medians were 27.241 s and 11.114 s. Codon
 remains faster. On that build the compiler hoists the stable list data
 pointer and length in the inner neighbour loop. After reducing the record
 size, execution medians at `9cd1c4d3` were 25.574 s and 9.859 s. Restoring
 read-only list access for guarded integer fields at `0c1569ab` gave
-25.837 s and 11.564 s. Each row uses a fresh paired baseline. The host
-varied enough that the change in relative speed alone is inconclusive.
+25.837 s and 11.564 s.
+
+The next three execution medians were 15.620 s vs 7.813 s at
+`36ce2a81`, 11.389 s vs 5.759 s at `756a3d08` and 16.533 s vs 7.458 s
+at `3dfd01df`. These runs include changes to integer range analysis,
+ownership transfers on field updates and the inline XOR path. Each row
+uses a fresh paired baseline. System load varied, so these runs alone
+cannot attribute a speedup to a specific change. Even the closest of
+these pairs of wall medians leaves Imre taking 1.95 times as long.
+The benchmark remains open.
 
 To audit a row, run `python3.14 benchmarks/codon_native/score.py` on its
 linked JSON file. The scorer reports slower rows and missing variants.

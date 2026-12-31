@@ -284,8 +284,7 @@ impl Emitter<'_, '_> {
             ExprKind::Builtin(Builtin::GlobalGet(slot) | Builtin::MutableGlobalGet(slot), args)
                 if args.is_empty() =>
             {
-                let mut value = self.borrow_global(*slot, expr.ty);
-                value.small_integer |= self.ranges.integer(expr).is_some();
+                let value = self.global_read(*slot, expr);
                 self.retain(&value);
                 value
             }

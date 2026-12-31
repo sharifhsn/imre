@@ -1522,7 +1522,7 @@ impl Emitter<'_, '_> {
         if let ExprKind::Builtin(Builtin::GlobalGet(slot), _) = &expression.kind {
             // A fixed global remains rooted across calls in later operands.
             Operand {
-                value: self.borrow_global(*slot, expression.ty),
+                value: self.global_read(*slot, expression),
                 ownership: Ownership::Borrowed,
             }
         } else if let ExprKind::Local(slot) = &expression.kind
@@ -1550,6 +1550,15 @@ impl Emitter<'_, '_> {
                 ownership: Ownership::Owned,
             }
         }
+    }
+
+    // The range belongs to the read, independently of whether this
+    // operand is retained or just borrowed. A store's previous value
+    // has no read expression and must still use the generic release.
+    fn global_read(&mut self, slot: usize, expression: &Expr) -> Value {
+        let mut value = self.borrow_global(slot, expression.ty);
+        value.small_integer = self.ranges.integer(expression).is_some();
+        value
     }
 
     fn borrow_global(&mut self, slot: usize, ty: Type) -> Value {
@@ -4877,7 +4886,7 @@ impl Emitter<'_, '_> {
             && stable()
         {
             return Operand {
-                value: self.borrow_global(slot, Type::Int),
+                value: self.global_read(slot, expression),
                 ownership: Ownership::Borrowed,
             };
         }
@@ -14969,6 +14978,22 @@ print(show("x"))
             .unwrap()
             .0
             .to_owned()
+    }
+
+    #[test]
+    fn bounded_global_arithmetic_carries_borrowed_operand_facts() {
+        let source = r#"
+FACTOR = 3
+offset = 4
+def run(change: bool) -> int:
+    global offset
+    if change:
+        offset = 2
+    return FACTOR * offset + 1
+print(run(True), run(False))
+"#;
+        let llvm = compile(source, &CompileOptions::default()).unwrap();
+        assert!(!llvm.contains("call i64 @int_mul("));
     }
 
     #[test]

@@ -1743,7 +1743,10 @@ impl PatternBinder for Checker<'_> {
     ) -> StdResult<PatternSnapshot, Self::Error> {
         let fixed = targets.len() - usize::from(star.is_some());
         let fields = self.types.fields(value.ty);
-        let element = self.types.element(value.ty).or(match value.ty {
+        // Only homogeneous variable tuples have one field contract. A
+        // heterogeneous display with dynamic spreads still needs refinement.
+        let tuple = self.types.var_tuple_element(value.ty);
+        let element = self.types.element(value.ty).or(tuple).or(match value.ty {
             Type::Str => Some(Type::Str),
             Type::Bytes => Some(Type::Int),
             _ => None,
@@ -1752,7 +1755,7 @@ impl PatternBinder for Checker<'_> {
             return Err(error(
                 self.source,
                 target,
-                "unpacking requires a fixed tuple, list, string, or bytes value",
+                "unpacking requires a fixed or homogeneous tuple, list, string, or bytes value",
             ));
         }
         if let Some(fields) = &fields
@@ -1831,7 +1834,7 @@ impl PatternBinder for Checker<'_> {
             }
             if star.is_none() && !split_fits && window.is_none() {
                 let prefix = format!("too many values to unpack (expected {fixed}");
-                let message = if list {
+                let message = if list || tuple.is_some() {
                     with_length(prefix)
                 } else {
                     string(format!("{prefix})"))
@@ -1935,6 +1938,7 @@ impl PatternBinder for Checker<'_> {
                     start + index as i64
                 };
                 let kind = match self.locals[captured] {
+                    Type::VarTuple(_) => Builtin::TupleIndex,
                     Type::Str => Builtin::StringGet,
                     Type::Bytes => Builtin::BytesGet,
                     _ => Builtin::ListGet(None),
@@ -2013,6 +2017,60 @@ impl Checker<'_> {
         suffix: usize,
         target: &ast::Expr,
     ) -> Result<Expr, String> {
+        let expected = self
+            .target_context(target, None)
+            .and_then(|ty| self.types.element(self.types.payload(ty).unwrap_or(ty)))
+            .unwrap_or(element);
+        // The tuple is already held in the pattern's snapshot. Its immutable
+        // bounds were checked before any store. Copy only the middle into
+        // the fresh Python list required by a starred target.
+        if matches!(value.ty, Type::VarTuple(_)) {
+            let list = self.types.list(expected);
+            let result = self.hidden(list);
+            let index = self.hidden(Type::Int);
+            let limit = self.hidden(Type::Int);
+            let stop = pipelines::binary(
+                Binary::Subtract,
+                pipelines::collection_length(value.clone()),
+                Expr::integer(suffix as i64),
+            );
+            let item = pipelines::indexed_item(value, self.local(index), element, false);
+            let item = self.coerce(item, expected, target)?;
+            let body = vec![
+                Statement::Assign(
+                    result,
+                    Expr {
+                        ty: list,
+                        kind: ExprKind::List(Vec::new()),
+                    },
+                ),
+                Statement::Assign(index, Expr::integer(start as i64)),
+                Statement::Assign(limit, stop),
+                Statement::While(
+                    comparison(self.local(index), Compare::Less, self.local(limit)),
+                    vec![
+                        Statement::Expr(builtin(
+                            Type::None,
+                            Builtin::Append,
+                            vec![self.local(result), item],
+                        )),
+                        Statement::Assign(
+                            index,
+                            pipelines::binary(Binary::Add, self.local(index), Expr::integer(1)),
+                        ),
+                    ],
+                    Vec::new(),
+                ),
+            ];
+            return Ok(Expr {
+                ty: list,
+                kind: ExprKind::Scope {
+                    body,
+                    value: Box::new(self.local(result)),
+                    clear: vec![limit, index, result],
+                },
+            });
+        }
         let bound = |value: Option<i64>| Expr {
             ty: self.types.optional(Type::Int),
             kind: match value {
@@ -2030,10 +2088,6 @@ impl Checker<'_> {
                 bound(None),
             ],
         );
-        let expected = self
-            .target_context(target, None)
-            .and_then(|ty| self.types.element(self.types.payload(ty).unwrap_or(ty)))
-            .unwrap_or(element);
         if self.types.element(slice.ty) == Some(expected) {
             return Ok(slice);
         }

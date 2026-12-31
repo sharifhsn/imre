@@ -763,7 +763,7 @@ pub(super) fn is_pipeline_expression(checker: &Checker<'_>, expression: &ast::Ex
             if matches!(attribute.attr.as_str(), "iterdir" | "glob" | "rglob" | "walk"))
 }
 
-fn binary(operation: Binary, left: Expr, right: Expr) -> Expr {
+pub(super) fn binary(operation: Binary, left: Expr, right: Expr) -> Expr {
     Expr {
         ty: Type::Int,
         kind: ExprKind::Binary(operation, Box::new(left), Box::new(right), None),

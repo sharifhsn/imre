@@ -16,6 +16,16 @@ pub(super) fn operation(kind: PathOperation, ty: Type, args: Vec<Expr>) -> Expr 
     }
 }
 
+pub(super) fn current_directory(bytes: bool) -> Expr {
+    Expr {
+        ty: if bytes { Type::Bytes } else { Type::Str },
+        kind: ExprKind::Builtin(
+            Builtin::process(ir::ProcessOperation::GetCwd { bytes }),
+            vec![],
+        ),
+    }
+}
+
 fn joined(left: Expr, right: Expr) -> Expr {
     Expr {
         ty: left.ty,
@@ -277,6 +287,52 @@ impl Checker<'_> {
             self.types.directory_context(source),
             vec![value],
         ))
+    }
+
+    pub(super) fn path_class_directory(
+        &mut self,
+        call: &ast::ExprCall,
+        name: &str,
+    ) -> Result<Expr, String> {
+        self.arguments(call, &[], None)?;
+        let mut scope = calls::ArgumentScope::default();
+        let text = if name == "cwd" {
+            current_directory(false)
+        } else {
+            // Share the env/account lookup with os.path.expanduser. The
+            // pathlib class method reports an unresolved home explicitly.
+            let tilde = unpacking::string("~");
+            let home = scope.hold(
+                self,
+                Expr {
+                    ty: Type::Str,
+                    kind: ExprKind::Builtin(
+                        Builtin::PosixPath(ir::PosixPathOperation::ExpandUser),
+                        vec![tilde.clone()],
+                    ),
+                },
+            );
+            let missing = Expr {
+                ty: Type::Bool,
+                kind: ExprKind::Compare(vec![home.clone(), tilde], vec![CmpOp::Eq]),
+            };
+            let failure = Expr {
+                ty: Type::Exception,
+                kind: ExprKind::Exception {
+                    kind: exception_kind("RuntimeError").unwrap(),
+                    message: Some(Box::new(unpacking::string(
+                        "Could not determine home directory.",
+                    ))),
+                },
+            };
+            scope.body.push(Statement::If(
+                missing,
+                vec![Statement::raise(failure)],
+                vec![],
+            ));
+            home
+        };
+        Ok(scope.finish(operation(PathOperation::New, Type::Path, vec![text])))
     }
 
     pub(super) fn path_constructor(

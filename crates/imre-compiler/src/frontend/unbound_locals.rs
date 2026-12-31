@@ -122,6 +122,18 @@ pub(super) fn local_assignments(
                     self.visit_body(&s.orelse);
                     self.visit_body(&s.finalbody);
                 }
+                ast::Stmt::For(s) if !s.is_async && s.target.is_name_expr() => {
+                    // A successful pull binds the target. An empty iterable
+                    // leaves a previous binding (if any) untouched.
+                    let name = &s.target.as_name_expr().unwrap().id;
+                    self.guarded.insert(name.to_string());
+                    self.visit_expr(&s.iter);
+                    let before = self.inside_loop;
+                    self.inside_loop = true;
+                    self.visit_body(&s.body);
+                    self.inside_loop = before;
+                    self.visit_body(&s.orelse);
+                }
                 ast::Stmt::For(_) | ast::Stmt::While(_) => {
                     let before = self.inside_loop;
                     self.inside_loop = true;

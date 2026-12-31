@@ -7693,7 +7693,10 @@ impl<'a> Checker<'a> {
         if let Some(rows) = integer_rows {
             return self.integer_row_loop(loop_, rows, emit);
         }
-        let module_flag = self.module_loop_flag(loop_);
+        let bound_flag = self.module_loop_flag(loop_).or_else(|| {
+            let name = loop_.target.as_name_expr()?.id.as_str();
+            self.bound_flags.get(name).copied()
+        });
         self.lower_iteration_after(
             (target, index),
             input,
@@ -7701,7 +7704,7 @@ impl<'a> Checker<'a> {
             Vec::new(),
             written,
             |checker, body| {
-                if let Some(flag) = module_flag {
+                if let Some(flag) = bound_flag {
                     body.push(Statement::Assign(flag, Expr::boolean(true)));
                 }
                 if let Some(domain) = item_strings
@@ -7752,6 +7755,9 @@ impl<'a> Checker<'a> {
                         kind: ExprKind::Field(Box::new(self.local(captured)), index),
                     },
                 ));
+                if let Some(&flag) = self.bound_flags.get(target.id.as_str()) {
+                    body.push(Statement::Assign(flag, Expr::boolean(true)));
+                }
                 body
             });
             self.lower_block(&loop_.body, output)?;
@@ -16727,11 +16733,7 @@ impl<'a> Checker<'a> {
             }
             Some(Binding::Intrinsic(Intrinsic::GetCwd { bytes })) => {
                 self.arguments(call, &[], None)?;
-                let op = ir::ProcessOperation::GetCwd { bytes };
-                return Ok(Expr {
-                    ty: if bytes { Type::Bytes } else { Type::Str },
-                    kind: ExprKind::Builtin(Builtin::process(op), vec![]),
-                });
+                return Ok(paths::current_directory(bytes));
             }
             Some(Binding::Intrinsic(Intrinsic::Popen)) => return self.popen(call, None),
             Some(Binding::Intrinsic(Intrinsic::PopenCleanup)) => {
@@ -17076,6 +17078,11 @@ impl<'a> Checker<'a> {
             .as_attribute_expr()
             .map(|attr| (attr, self.resolve(&attr.value)));
         if let Some((attr, base)) = attribute {
+            if base == Some(Binding::Intrinsic(Intrinsic::Path))
+                && matches!(attr.attr.as_str(), "cwd" | "home")
+            {
+                return self.path_class_directory(call, attr.attr.as_str());
+            }
             if let Some(Binding::Intrinsic(
                 mapping @ (Intrinsic::Environ | Intrinsic::EnvironBytes),
             )) = base

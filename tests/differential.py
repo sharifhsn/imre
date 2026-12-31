@@ -155,7 +155,6 @@ REJECTED = {
     "ignored_error": 'def f() -> int:\n    return "wrong"  # type: ignore\nf()\n',
     "ty_ignored_error": 'def f() -> int:\n    return "wrong"  # ty: ignore[invalid-return-type]\nf()\n',
     "uninitialized": 'def f(flag: bool) -> int:\n    if flag:\n        x = 1\n    return x\nf(False)\n',
-    "empty_loop": 'def f() -> int:\n    for x in range(0):\n        pass\n    return x\nf()\n',
     "rebind_type": 'def f() -> None:\n    x: int = 1\n    x = "wrong"\nf()\n',
     "unbound_len": 'def f() -> int:\n    return len("abc")  # ty: ignore[unresolved-reference]\n    len = 1\nprint(f())\n',
     "unbound_capture": 'def outer():\n    def read(): return ord("B")\n    read()\n    ord = len\nouter()\n',
@@ -279,6 +278,7 @@ for layout, fields in (("list", "coords"), ("display", '["chr1", coords[0], coor
 
 ERRORS = {
     **TRACEBACK_ERRORS,
+    "empty_loop": ('def f() -> int:\n    for x in range(0):\n        pass\n    return x\nf()\n', "UnboundLocalError"),
     "division_zero": ("print(1 // 0)\n", "ZeroDivisionError"),
     "modulo_zero": ("print(-1 % 0)\n", "ZeroDivisionError"),
     "dynamic_division_zero": ('zero = int("0")\nprint(1 // zero)\n', "ZeroDivisionError"),

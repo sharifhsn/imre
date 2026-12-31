@@ -1289,6 +1289,8 @@ impl Emitter<'_, '_> {
             self.output
                 .local_helper("shared_record", include_str!("llvm/shared_record.ll"));
             format!("record_{operation}_shared")
+        } else if family == "union" && self.inline_integer_member(ty) {
+            format!("union_scalar_{operation}")
         } else if matches!(value.ty, Type::Int | Type::IntLiteral(_)) {
             format!("{operation}_int_nonzero")
         } else if matches!(ty, Type::Int | Type::IntLiteral(_)) {

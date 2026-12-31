@@ -136,7 +136,12 @@ impl Emitter<'_, '_> {
                     self.instruction(format!("icmp ne i64 {length}, 1"))
                 }
                 Type::Union(_) => {
-                    let call = format!("call i32 @imre_union_truthy(i64 {})", value.operand);
+                    let truth = if self.inline_integer_member(value.ty) {
+                        "union_scalar_truth"
+                    } else {
+                        "imre_union_truthy"
+                    };
+                    let call = format!("call i32 @{truth}(i64 {})", value.operand);
                     let byte = if self.module.types.truth_may_materialize(value.ty) {
                         self.checked_instruction(call)
                     } else {

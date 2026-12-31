@@ -176,6 +176,41 @@ For an ownership check, rebuild with `--sanitize` and the system allocator
 runtime, then rerun the comparison with
 `ASAN_OPTIONS=detect_leaks=1:halt_on_error=1`.
 
+## Validate the compiled equivalence walk
+
+[The normalization comparison](strings.json) includes the unmodified
+`parse_ast`, `stringify_ast` and helpers from the pinned wheel. Only
+the imports required by those functions and a standard input driver
+are added. The same CPython Black run as above formats the repositories,
+checks idempotence, and calls `assert_equivalent`. Imre parses each
+original and each formatted file and emits Black's complete normalized
+tree. A single byte of disagreement with CPython fails the run. A
+negative control checks that changing a literal changes the tree.
+
+On 31 December 2026, [Imre a7593c472](https://github.com/sharifhsn/imre/commit/a7593c4726b3feb82c26771d9afceac8753b3a59)
+passed all 332 comparisons across 166 pairs, including 78 changed files,
+with optimization level 3, AddressSanitizer and leak detection enabled.
+The 1,125,332 records in the report count raw syntax comparisons before
+normalization. The per-project hashes cover the matching normalized
+trees. This tests the semantic representation used by Black. The full
+CLI must still pass the separate formatter check.
+
+From this directory, with the same inputs, `python_tree` and a matching
+system allocator runtime built as described above, run
+
+```bash
+python3.14 -BS verify_bridge.py --wheels "$work/wheels" \
+    --prepare-stringifier "$work/strings.py"
+../../target/release/imre build --opt-level 3 --no-cache --sanitize \
+    --runtime ../../target/release/libimre_runtime.a --clang "$(command -v clang-18)" \
+    -o "$work/strings" "$work/strings.py"
+ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 python3.14 -BS verify_ast.py \
+    --inputs "$work/inputs" --wheels "$work/wheels" \
+    --program ../../target/debug/examples/python_tree \
+    --stringifier "$work/strings" --output "$work/strings.json"
+cmp strings.json "$work/strings.json"
+```
+
 ## Measure formatter performance
 
 After the native correctness check, use an otherwise idle CPU and a pinned

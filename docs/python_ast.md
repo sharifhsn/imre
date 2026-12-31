@@ -50,12 +50,25 @@ General attribute assignment and mutation through a list snapshot are
 outside this subset.
 
 The compiler builds CPython's Python implementations of `iter_fields`,
-`iter_child_nodes` and `walk` as native functions. The extraction script
+`iter_child_nodes`, `walk` and the loop in `NodeVisitor.generic_visit` as
+native functions. The extraction script
 checks the hash of CPython 3.14.5's `Lib/ast.py`, adds static annotations
 and moves the local deque import to module scope. The bodies still use
 ordinary generators and a deque. The generated source and PSF license are
 checked in. [The parser comparison](../benchmarks/black/README.md#compile-the-parser-entry-points)
 exercises these functions through native code.
+
+A visitor with ordinary `(self, node) -> None` methods uses a closed
+dispatch table. The compiler chooses the matching `visit_Kind` method
+or uses the generic walk with a typed callback. A union of node kinds
+uses the same one-handle representation. Tests of immutable children
+can refine their types along a path. Rebinding the root invalidates
+the corresponding facts. Visitors with custom attribute lookup are
+outside this subset.
+
+[The equivalence comparison](../benchmarks/black/README.md#validate-the-compiled-equivalence-walk)
+exercises Black's Python parser and normalization code before and after
+safe formatting and checks the native output against CPython byte for byte.
 
 ## Reproduction
 
@@ -82,5 +95,5 @@ native process failures. It does not compare error messages.
 On 2026-12-31, 374 comparisons passed with 1,126,717 matching traversal
 records. That covers 166 files from Black, Ruff, uv and CPython in both type
 comment modes plus 42 smaller probes. This measures the parser projection.
-The full Black program, its equivalence walk, and formatting performance
+The full Black program and formatting performance
 require separate end-to-end checks.

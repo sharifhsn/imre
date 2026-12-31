@@ -2019,10 +2019,14 @@ fn collect_class<'syntax>(
                         &format!("custom {name} is unsupported on a fixed-layout class"),
                     ));
                 }
-                let binary_protocol = matches!(
+                let arithmetic = matches!(
                     name,
-                    "__add__" | "__iadd__" | "__and__" | "__iand__" | "__eq__" | "__ne__"
-                ) && !paired_key
+                    "__add__" | "__sub__" | "__mul__" | "__radd__" | "__rsub__" | "__rmul__"
+                );
+                let binary_protocol = (arithmetic || matches!(
+                    name,
+                    "__iadd__" | "__and__" | "__iand__" | "__eq__" | "__ne__"
+                )) && !paired_key
                     && (name != "__ne__" || ordering_layout)
                     && !module.bundled
                     // Dataclasses may supply arithmetic slots without changing
@@ -2038,7 +2042,7 @@ fn collect_class<'syntax>(
                         .parameters
                         .iter_non_variadic_params()
                         .all(|p| p.default.is_none())
-                    && method
+                    && (arithmetic || method
                         .parameters
                         .iter_non_variadic_params()
                         .nth(1)
@@ -2057,7 +2061,7 @@ fn collect_class<'syntax>(
                             || matches!(ty, ast::Expr::Name(n) if n.id.as_str() == "bool"))
                             && (name != "__ne__"
                                 || graph.reads_builtin(definition.module, ty, "bool"))
-                    });
+                    }));
                 // A fresh implicit memo is local to one deep copy. A hook
                 // that never observes it cannot expose pending memo entries.
                 let deepcopy = name == "__deepcopy__" && !method.is_async
@@ -2082,6 +2086,7 @@ fn collect_class<'syntax>(
                         | "__copy__"
                 ) || (name == "__len__"
                     && (mapping
+                        || method.returns.is_none()
                         || matches!(
                             method.returns.as_deref(), Some(ast::Expr::Name(n)) if matches!(n.id.as_str(), "int" | "bool")
                         )));
@@ -2279,6 +2284,33 @@ fn collect_class<'syntax>(
                 methods.push(binding);
                 method_kinds.push(kind);
                 class_bindings.insert(name.to_owned());
+            }
+            // Resolve an in-class reflected slot alias to the method already
+            // bound here. No function object or runtime lookup is needed.
+            ast::Stmt::Assign(assign)
+                if let [ast::Expr::Name(name)] = assign.targets.as_slice()
+                    && let Some(rhs) = assign.value.as_name_expr()
+                    && matches!(
+                        (name.id.as_str(), rhs.id.as_str()),
+                        ("__rmul__", "__mul__") | ("__radd__", "__add__") | ("__rsub__", "__sub__")
+                    )
+                    && class_bindings.contains(rhs.id.as_str())
+                    && let Some((method, MethodKind::Instance)) = methods
+                        .iter()
+                        .zip(&method_kinds)
+                        .find(|(item, _)| item.name.as_str() == rhs.id.as_str()) =>
+            {
+                let member = name.id.to_string();
+                if !names.insert(member.clone()) {
+                    return Err(module.diagnostic(name, "duplicate reflected method"));
+                }
+                methods.push(ClassMethod {
+                    name: ast::Identifier::new(name.id.as_str(), name.range),
+                    function: method.function.clone(),
+                });
+                method_kinds.push(MethodKind::Instance);
+                concrete_methods.insert(member.clone());
+                class_bindings.insert(member);
             }
             ast::Stmt::Assign(assign)
                 if let [ast::Expr::Name(name)] = assign.targets.as_slice()

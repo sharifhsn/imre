@@ -135,6 +135,8 @@ impl ClassInfo<'_> {
         };
         let name = match (op, inplace) {
             (ast::Operator::Add, false) => "__add__",
+            (ast::Operator::Sub, false) => "__sub__",
+            (ast::Operator::Mult, false) => "__mul__",
             (ast::Operator::Add, true) => "__iadd__",
             (ast::Operator::BitAnd, false) => "__and__",
             (ast::Operator::BitAnd, true) => "__iand__",
@@ -560,7 +562,7 @@ impl Checker<'_> {
                 if matches!(slot, "__add__" | "__iadd__") {
                     "addition requires an exact receiver type"
                 } else {
-                    "bitwise intersection requires an exact receiver type"
+                    "binary operation requires an exact receiver type"
                 },
             ));
         }

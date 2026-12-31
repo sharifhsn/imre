@@ -11024,6 +11024,28 @@ impl<'a> Checker<'a> {
         if let Some((class, slot)) = self.classes.binary_slot(left.ty, op, false) {
             return self.record_binary(class, left, right, slot, &node);
         }
+        // Builtin scalar arithmetic declines a fixed record. Bind the
+        // reflected method with the right receiver, after evaluating the
+        // operands once in the original left-to-right order.
+        if matches!(left.ty, Type::Int | Type::Float)
+            && let Type::Class(class) = right.ty
+            && let Some(slot) = match op {
+                ast::Operator::Add => Some("__radd__"),
+                ast::Operator::Sub => Some("__rsub__"),
+                ast::Operator::Mult => Some("__rmul__"),
+                _ => None,
+            }
+            && self.classes.declarations.definitions[class]
+                .concrete_methods
+                .contains(slot)
+        {
+            let mut scope = calls::ArgumentScope::default();
+            let left = scope.hold(self, left);
+            let right = scope.hold(self, right);
+            let result = self.record_binary(class, right, left, slot, &node)?;
+            scope.clear.reverse();
+            return Ok(scope.finish(result));
+        }
         if matches!(op, ast::Operator::Add | ast::Operator::Mult)
             && [left.ty, right.ty]
                 .into_iter()

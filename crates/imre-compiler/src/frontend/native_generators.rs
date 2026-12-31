@@ -8,7 +8,7 @@ use std::result::Result;
 
 #[derive(Default)]
 struct Yields {
-    methods: bool,
+    delegates: bool,
     found: bool,
     protected: bool,
     unsupported: bool,
@@ -29,7 +29,7 @@ impl<'a> Visitor<'a> for Yields {
                 }
             }
             ast::Stmt::Expr(expr)
-                if self.methods
+                if self.delegates
                     && let ast::Expr::YieldFrom(y) = &*expr.value
                     && y.value.is_call_expr() =>
             {
@@ -94,7 +94,7 @@ pub(super) fn resumable_method(
         return false;
     }
     let mut sites = Yields {
-        methods: true,
+        delegates: true,
         ..Default::default()
     };
     sites.visit_body(&method.body);
@@ -536,55 +536,20 @@ pub(super) fn item_type(
         }
         _ => return Ok(None),
     };
-    if let Some(result) = result {
-        let checked_item = |value: &ast::Expr| {
-            let element = annotation(&result.slice, graph, module, classes.declarations, types)?;
-            if types.may_own_file(element, &classes.fields, true) {
-                return Err(graph.modules[module]
-                    .error(value, "a yielded element cannot own a finalizable resource"));
-            }
-            Ok(Some(Item::Known(element)))
-        };
-        // Only two suspension sites, neither protected. Resolve the fresh child
-        // after all producer signatures have been registered.
-        if let [prelude @ .., ast::Stmt::If(guard), ast::Stmt::Expr(tail)] =
-            function.body.as_slice()
-            && prelude
-                .iter()
-                .all(|stmt| matches!(stmt, ast::Stmt::Expr(_)))
-            && guard.elif_else_clauses.is_empty()
-            && let [ast::Stmt::Expr(head)] = guard.body.as_slice()
-            && let ast::Expr::Yield(y) = &*head.value
-            && let Some(value) = y.value.as_deref()
-            && let ast::Expr::YieldFrom(delegate) = &*tail.value
-            && let ast::Expr::Call(call) = &*delegate.value
-            && call.func.is_name_expr()
-        {
-            let mut other = Yields::default();
-            other.visit_body(prelude);
-            other.visit_expr(&guard.test);
-            other.visit_expr(value);
-            other.visit_expr(&delegate.value);
-            if function.is_async
-                || !function.decorator_list.is_empty()
-                || (other.found || other.unsupported)
-            {
-                return Err(graph.modules[module].error(
-                    function,
-                    "a delegated generator requires two unprotected suspension sites",
-                ));
-            }
-            return checked_item(value);
-        }
-    }
-    let mut yields = Yields::default();
+    // The full signature table is available when the body is lowered.
+    // A declared element layout lets a delegation refer to a generator
+    // defined later in this module, including through a recursive cycle.
+    let mut yields = Yields {
+        delegates: result.is_some(),
+        ..Default::default()
+    };
     yields.visit_body(&function.body);
     if yields.unsupported
         || (yields.found && (function.is_async || !function.decorator_list.is_empty()))
     {
         return Err(graph.modules[module].error(
             function,
-            "a generator requires standalone yield statements with values outside try and with",
+            "a generator requires standalone yields or typed delegation with no active cleanup",
         ));
     }
     // An Iterator annotation can also describe an ordinary function.

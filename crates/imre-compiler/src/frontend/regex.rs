@@ -645,14 +645,24 @@ impl Checker<'_> {
     /// Fold only additions of fixed text whose bindings were already
     /// resolved by the checker. The original expression remains in the
     /// initializer so binding order, exceptions and allocation are visible.
-    fn regex_spelling(&self, value: &Expr, out: &mut String) -> Option<()> {
+    fn regex_spelling(&self, syntax: &ast::Expr, value: &Expr, out: &mut String) -> Option<()> {
         if value.ty == Type::Str
+            && let ast::Expr::BinOp(add) = syntax
+            && add.op == ast::Operator::Add
             && let ExprKind::Binary(Binary::Add, left, right, ..) = &value.kind
         {
-            self.regex_spelling(left, out)?;
-            self.regex_spelling(right, out)
+            self.regex_spelling(&add.left, left, out)?;
+            self.regex_spelling(&add.right, right, out)
         } else {
-            out.push_str(&self.globals.string_constant(value)?);
+            if let Some(text) = self.globals.string_constant(value) {
+                out.push_str(&text);
+            } else if let ast::Expr::StringLiteral(text) =
+                self.local_pattern_literal(syntax, value)?
+            {
+                out.push_str(text.value.to_str());
+            } else {
+                return None;
+            }
             Some(())
         }
     }
@@ -671,7 +681,10 @@ impl Checker<'_> {
         if pattern.is_bin_op_expr() {
             let value = self.expr(pattern)?;
             let mut spelling = String::new();
-            if self.regex_spelling(&value, &mut spelling).is_some() {
+            if self
+                .regex_spelling(pattern, &value, &mut spelling)
+                .is_some()
+            {
                 let fixed = self.lower_fixed_regex(pattern, bits, false, Some(&spelling))?;
                 return Ok(Expr {
                     ty: fixed.ty,

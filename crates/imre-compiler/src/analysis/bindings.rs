@@ -220,12 +220,13 @@ impl Session {
             return None;
         }
         let def = binding_at_use(&self.db, file, name)?;
-        let DefinitionKind::Assignment(assignment) = def.kind(&self.db) else {
-            return None;
-        };
         let parsed = self.parsed(file);
-        let value = assignment.value(&parsed);
-        (assignment.unpack().is_none() && value.is_string_literal_expr()).then(|| value.clone())
+        let value = match def.kind(&self.db) {
+            DefinitionKind::Assignment(a) if a.unpack().is_none() => a.value(&parsed),
+            DefinitionKind::AnnotatedAssignment(a) => a.value(&parsed)?,
+            _ => return None,
+        };
+        value.is_string_literal_expr().then(|| value.clone())
     }
 
     pub(super) fn parameter_read(

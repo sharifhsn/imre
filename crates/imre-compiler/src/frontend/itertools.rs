@@ -780,6 +780,16 @@ impl Checker<'_> {
         {
             return Ok(cursor);
         }
+        self.builtin_container_cursor(cursor, call)
+    }
+
+    /// Acquire an independent native iterator; no user-defined close,
+    /// send or throw method can be observed on these built-in iterators.
+    pub(super) fn builtin_container_cursor(
+        &mut self,
+        cursor: Expr,
+        site: &impl ruff_text_size::Ranged,
+    ) -> Result<Expr, String> {
         if matches!(
             cursor.ty,
             Type::Str
@@ -800,7 +810,7 @@ impl Checker<'_> {
         }
         Err(error(
             self.source,
-            call,
+            site,
             &format!(
                 "iter requires a supported iterator, got {}",
                 self.type_name(cursor.ty)

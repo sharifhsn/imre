@@ -307,6 +307,20 @@ print(next(make([3])))
     "producer_send": "from collections.abc import Iterator\n\ndef bad() -> Iterator[int]:\n    value = yield 1\n    yield value\n\nprint(sum(bad()))\n",
     "producer_changed": "def numbers():\n    yield 3\n    yield 4\nitems = numbers()\nitems = 3\nfor x in items:\n    print(x)\n",
     "producer_conflict": "def mismatch(n):\n    yield n\n    yield \"not an int\"\nprint(sum(mismatch(5)))\n",
+    "delegate_wrong_element": """from collections.abc import Iterator
+def source(items: list[str]) -> Iterator[int]:
+    yield from items
+for value in source(["wrong"]):
+    print(value)
+""",
+    "delegate_aliased_iterator": """from collections.abc import Iterator
+def source(items: list[int]) -> Iterator[int]:
+    other = iter(items)
+    yield from other
+    yield next(other)
+for value in source([4]):
+    print(value)
+""",
     "producer_delegate": "def nested():\n    yield 1\n    yield from range(2)\nprint(sum(nested()))\n",
     "producer_recursive_no_seed": "def recursion(n: int):\n    for x in recursion(n - 1):\n        yield x\nprint(sum(recursion(3)))\n",
     "producer_handles": "from typing import TextIO\ndef bad():\n    yield open(\"in\", encoding=\"utf-8\")\nfor file in bad():\n    print(file.read())\n",

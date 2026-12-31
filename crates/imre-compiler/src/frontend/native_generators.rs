@@ -30,11 +30,10 @@ impl<'a> Visitor<'a> for Yields {
             }
             ast::Stmt::Expr(expr)
                 if self.delegates
-                    && let ast::Expr::YieldFrom(y) = &*expr.value
-                    && y.value.is_call_expr() =>
+                    && let ast::Expr::YieldFrom(y) = &*expr.value =>
             {
-                // Only a call creating a new, type-checked frame may
-                // delegate here. The full ownership check is in lowering.
+                // Lowering proves that the delegate is a fresh frame or
+                // an ordinary container with a newly acquired iterator.
                 self.found = true;
                 self.unsupported |= self.protected;
                 self.visit_expr(&y.value);

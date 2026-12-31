@@ -182,6 +182,7 @@ impl Builtin {
             | Self::ObjectEnumName
             | Self::ObjectProviderProject
             | Self::ObjectBufferProject
+            | Self::FindIntAttribute
             | Self::RecordFromFields => Contract::new(true, PreservesOwners),
             Self::BoxValue
             | Self::ObjectRecordProject(_)
@@ -882,6 +883,8 @@ impl Builtin {
             | Self::WeakProbeNext
             | Self::WeakProbeGet
             | Self::WeakProbeSet
+            | Self::SetIntAttribute
+            | Self::DeleteIntAttribute
             | Self::WeakDictNew
             | Self::WeakDictSet
             | Self::WeakDictContains
@@ -1586,6 +1589,15 @@ impl Builtin {
             }
             Self::CacheClear => {
                 matches!(args, [state] if state.ty.cache_table().is_some()) && result == Type::None
+            }
+            Self::FindIntAttribute | Self::SetIntAttribute | Self::DeleteIntAttribute => {
+                matches!(args, [receiver, name, tail @ ..]
+                if matches!(receiver.ty, Type::Class(_)) && name.ty == Type::Str
+                && match self {
+                    Self::FindIntAttribute => tail.is_empty() && types.payload(result) == Some(Type::Int),
+                    Self::SetIntAttribute => matches!(tail, [v] if v.ty == Type::Int) && result == Type::None,
+                    _ => tail.is_empty() && result == Type::None,
+                })
             }
             Self::TupleCacheNew => args.is_empty() && matches!(result, Type::Tuple(_)),
             Self::TupleCacheResult => matches!(args, [value]

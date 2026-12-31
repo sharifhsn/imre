@@ -699,6 +699,43 @@ impl Verifier<'_> {
                             "str.format needs one supported value per field label",
                         )?;
                     }
+                    Builtin::FindIntAttribute
+                    | Builtin::SetIntAttribute
+                    | Builtin::DeleteIntAttribute => {
+                        let Some(Type::Class(id)) = args.first().map(|arg| arg.ty) else {
+                            return Err("integer attribute receiver must be a class".into());
+                        };
+                        let types = &self.module.types;
+                        for layout in std::iter::once(Type::Class(id))
+                            .chain(types.concrete_subclasses(id).iter().copied())
+                        {
+                            let Type::Class(class) = layout else {
+                                return Err("invalid integer attribute subclass".into());
+                            };
+                            let info = self
+                                .module
+                                .class_metadata
+                                .get(class)
+                                .ok_or("missing integer attribute metadata")?;
+                            let fields = self
+                                .module
+                                .class_fields
+                                .get(class)
+                                .ok_or("missing integer attribute layout")?;
+                            let count = info.fields.len();
+                            require(
+                                info.integer_attributes
+                                    && fields.len() == 2 * count + 1
+                                    && fields[..count].iter().all(|&t| t == Type::Int)
+                                    && fields[count..2 * count].iter().all(|&t| t == Type::Bool)
+                                    && types
+                                        .payload(fields[2 * count])
+                                        .and_then(|dict| types.mapping(dict))
+                                        == Some((Type::Str, Type::Int)),
+                                "inconsistent integer attribute layout",
+                            )?;
+                        }
+                    }
                     Builtin::RecordFromFields => {
                         let layout: &[Type] = match value.ty {
                             Type::Range => &[Type::Int; 3],

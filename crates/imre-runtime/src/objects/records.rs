@@ -9,6 +9,7 @@ use std::rc::Rc;
 use super::{Object, fail, words::WordKind};
 
 mod cycles;
+mod integer_attributes;
 pub(super) mod strings;
 pub(super) mod tuples;
 pub(super) mod weak;

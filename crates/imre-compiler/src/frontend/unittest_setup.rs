@@ -191,7 +191,10 @@ fn value_type(
     })
 }
 
+mod integer_attributes;
 mod method_fields;
+
+pub(super) use integer_attributes::integer_attribute_layouts;
 
 /// Reserve the same private offsets on related cases: a base helper can read a
 /// field first written by a subclass. Existing fields and descriptors keep their

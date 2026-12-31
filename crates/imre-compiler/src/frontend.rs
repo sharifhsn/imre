@@ -303,6 +303,8 @@ struct ClassInfo<'a> {
     cached: HashMap<usize, function_caches::Policy>,
     cached_properties: cached_properties::Slots,
     setup_fields: unittest_setup::Slots,
+    /// Layouts with a variable-name store into integer attributes.
+    integer_attributes: HashSet<usize>,
     generators: HashSet<usize>,
     // Original signature and a separately checked specialization for this call site.
     delegated_rows: HashMap<(ModuleId, TextRange), (usize, Signature)>,
@@ -532,6 +534,13 @@ impl<'a> ClassInfo<'a> {
         }
         let cached_properties = cached_properties::slots(graph, types, declarations, &mut fields)?;
         let setup_fields = unittest_setup::slots(graph, types, declarations, &mut fields)?;
+        let integer_attributes = unittest_setup::integer_attribute_layouts(
+            graph,
+            types,
+            declarations,
+            &setup_fields,
+            &mut fields,
+        );
         loop {
             let before = hashable.len();
             hashable.retain(|&id| {
@@ -629,6 +638,7 @@ impl<'a> ClassInfo<'a> {
             cached: HashMap::new(),
             cached_properties,
             setup_fields,
+            integer_attributes,
             generators: HashSet::new(),
             delegated_rows: HashMap::new(),
             buffer_calls: HashMap::new(),
@@ -19349,6 +19359,11 @@ impl<'a> Checker<'a> {
         }
         if matches!(name, "getattr" | "setattr" | "delattr")
             && let Some(value) = self.late_attribute_builtin(name, &args, call)?
+        {
+            return Ok(value);
+        }
+        if matches!(name, "setattr" | "getattr" | "hasattr" | "delattr")
+            && let Some(value) = self.integer_attribute_builtin(name, &args, call)?
         {
             return Ok(value);
         }

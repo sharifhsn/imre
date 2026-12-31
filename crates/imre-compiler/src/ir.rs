@@ -775,6 +775,9 @@ pub(crate) struct ClassMetadata {
     /// Field index for each parameter of a generated, field-only initializer.
     pub initializer_fields: Option<Vec<usize>>,
     pub fields: Vec<ClassFieldMetadata>,
+    /// Integer declarations followed by one readiness word per declaration
+    /// and a nullable dictionary for undeclared integer names.
+    pub integer_attributes: bool,
     /// Physical owner slots include method-initialized attributes that
     /// are absent from the constructor and generated dataclass fields.
     pub traced_slots: Vec<usize>,
@@ -2476,6 +2479,11 @@ pub(crate) enum Builtin {
         split: bool,
     },
     ExactRecord(usize),
+    /// Read a typed attribute, returning the optional integer's zero word
+    /// for absence. No universal value or boxed attribute dictionary.
+    FindIntAttribute,
+    SetIntAttribute,
+    DeleteIntAttribute,
     CsvWriter {
         delimiter: char,
         quote: char,

@@ -3708,6 +3708,135 @@ impl<'s> Checker<'s> {
         }
     }
 
+    /// Keep the original item and its key separately. A key can observe
+    /// mutation, raise, or return an owner unrelated to the selected item.
+    fn keyed_extremum(
+        &mut self,
+        call: &ast::ExprCall,
+        source: &ast::Expr,
+        name: &str,
+        order: Compare,
+    ) -> Result<Expr, String> {
+        let iteration = self.expansion_input(source, None)?;
+        let mut input = self.prepare_iteration(iteration, source, false)?;
+        let element = self.locals[input.value];
+        let empty = self.hidden(Type::Bool);
+        let best = self.hidden(element);
+        let mut clear = vec![empty, best];
+        let mut default = None;
+        let mut key = None;
+        // Evaluate the source followed by keyword expressions in written
+        // order. Iterator acquisition and all calls to the key come later.
+        for kw in &call.arguments.keywords {
+            match kw.arg.as_deref() {
+                Some("default") if default.is_none() => {
+                    let value = self.expr_expected(&kw.value, element)?;
+                    let slot = self.hidden(element);
+                    input.evaluate.push(Statement::Assign(slot, value));
+                    clear.push(slot);
+                    default = Some(slot);
+                }
+                Some("key") if key.is_none() => {
+                    let position = input.evaluate.len();
+                    key = Some(match self.item_callback(&kw.value)? {
+                        ItemCallback::Lambda(lambda) => {
+                            self.forget_pull_writes(&input);
+                            self.immediate_lambda(lambda, vec![self.local(input.value)])?
+                        }
+                        callback => {
+                            let callback = callback.bind(self, element, None)?;
+                            if callback.ty == Type::None {
+                                input.evaluate.push(Statement::Expr(callback));
+                                self.local(input.value)
+                            } else {
+                                self.apply_item_callback(
+                                    &mut input, callback, position, name, call,
+                                )?
+                                .0
+                            }
+                        }
+                    });
+                }
+                _ => {
+                    return Err(error(
+                        self.source,
+                        kw,
+                        "expected one key and an optional default",
+                    ));
+                }
+            }
+        }
+        self.forget_pull_writes(&input);
+        let key = key.expect("key selected by extremum_call");
+        let ty = key.ty;
+        let primitive = |t| matches!(t, Type::Int | Type::Str | Type::Bytes | Type::Bool);
+        if !(primitive(ty)
+            || ty == Type::Float
+            || ty.is_posix_path()
+            || self.types.var_tuple_element(ty).is_some_and(primitive)
+            || (self.types.is_plain_tuple(ty)
+                && self
+                    .types
+                    .fields(ty)
+                    .is_some_and(|fields| fields.into_iter().all(primitive))))
+        {
+            return Err(error(
+                self.source,
+                call,
+                "min and max require an orderable key",
+            ));
+        }
+        let candidate = self.hidden(ty);
+        let winning_key = self.hidden(ty);
+        input.clear.extend([candidate, winning_key]);
+        let improves = if ty == Type::Bool {
+            let (first, second) = if matches!(order, Compare::Less) {
+                (winning_key, candidate)
+            } else {
+                (candidate, winning_key)
+            };
+            Expr {
+                ty: Type::Bool,
+                kind: ExprKind::Boolean(true, vec![self.local(first), not(self.local(second))]),
+            }
+        } else {
+            compare(order, self.local(candidate), self.local(winning_key))
+        };
+        input.next.extend([
+            Prepared::exhaust_if_empty(self.local(input.ready)),
+            Statement::Assign(candidate, key),
+            Statement::If(
+                Expr {
+                    ty: Type::Bool,
+                    kind: ExprKind::Boolean(false, vec![self.local(empty), improves]),
+                },
+                vec![
+                    Statement::Assign(winning_key, self.local(candidate)),
+                    Statement::Assign(best, self.local(input.value)),
+                    Statement::Assign(empty, Expr::boolean(false)),
+                ],
+                Vec::new(),
+            ),
+            Statement::Clear(candidate),
+            Statement::Clear(input.value),
+        ]);
+        let mut body = vec![Statement::Assign(empty, Expr::boolean(true))];
+        body.extend(input.loop_suite(Vec::new(), Vec::new()));
+        let fallback = match default {
+            Some(slot) => Statement::Assign(best, self.local(slot)),
+            None => raise_value_error(format!("{name}() iterable argument is empty")),
+        };
+        body.push(Statement::If(self.local(empty), vec![fallback], Vec::new()));
+        Ok(Expr {
+            ty: element,
+            kind: ExprKind::Scope {
+                body,
+                value: Box::new(self.local(best)),
+                clear,
+            },
+        })
+    }
+
     /// Reduce homogeneous operands in one pass, retaining the first equal item.
     pub(super) fn extremum_call(
         &mut self,
@@ -3741,6 +3870,17 @@ impl<'s> Checker<'s> {
                 ty,
                 kind: ExprKind::Builtin(operation, args),
             });
+        }
+        if let [source] = call.arguments.args.as_ref()
+            && !matches!(source, ast::Expr::Starred(_))
+            && call
+                .arguments
+                .keywords
+                .iter()
+                .any(|kw| kw.arg.as_deref() == Some("key"))
+            && self.unshadowed_builtin(&call.func, name)
+        {
+            return self.keyed_extremum(call, source, name, order);
         }
         let mut default = None;
         let input = match (

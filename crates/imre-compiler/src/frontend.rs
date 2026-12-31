@@ -10810,6 +10810,16 @@ impl<'a> Checker<'a> {
         }
         let left = self.integer_operand(op, left, right.ty);
         let right = self.integer_operand(op, right, left.ty);
+        if matches!(
+            op,
+            ast::Operator::Add | ast::Operator::Sub | ast::Operator::Mult
+        ) && (matches!(left.ty, Type::Union(_)) || matches!(right.ty, Type::Union(_)))
+            && [left.ty, right.ty]
+                .into_iter()
+                .all(|ty| matches!(ty, Type::Int | Type::Float) || ty == self.types.int_or_float())
+        {
+            return self.number_arithmetic(op, left, right, node);
+        }
         let (op, ty) = self.binary_op(op, left.ty, right.ty, node)?;
         let value = Expr {
             ty,

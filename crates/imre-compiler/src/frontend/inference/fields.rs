@@ -169,16 +169,16 @@ impl Inference {
         graph: &SourceGraph,
     ) -> StdResult<(), Report> {
         let updates = self.field_updates.take();
-        let lists = self.list_slots.take();
+        let late = self.late_slots.take();
         // A wider signature invalidates provisional fields along with returns.
         // For example a call supplying a None default's payload also changes
         // derived fields such as a list containing that optional value.
         let revisit = self.widened.get();
-        if updates.is_empty() && lists.is_empty() && !revisit {
+        if updates.is_empty() && late.is_empty() && !revisit {
             return Ok(());
         }
         let mut changed = false;
-        for ((id, name), ty) in lists {
+        for ((id, name), ty) in late {
             let ready = classes.fields[id].len();
             classes.fields[id].extend([Type::Bool, ty]);
             classes.setup_fields[id].insert(
@@ -351,7 +351,7 @@ impl Checker<'_> {
     /// Private storage on a single ordinary dictionary layout. A later
     /// round rechecks each store through the standard presence protocol.
     /// Lists of records need an ownership proof and are excluded here.
-    pub(in crate::frontend) fn infer_indexed_attribute(
+    pub(in crate::frontend) fn infer_late_attribute(
         &self,
         receiver: Type,
         attribute: &ast::ExprAttribute,
@@ -362,20 +362,28 @@ impl Checker<'_> {
         };
         let name = attribute.attr.as_str();
         let class = &self.classes.declarations.definitions[id];
-        let Some(item @ (Type::Int | Type::Str | Type::Bool | Type::Float | Type::Bytes)) =
-            self.types.element(ty)
-        else {
-            return Ok(());
-        };
         if class.fixed_slots
             || !class.pending_slots.contains(name)
             || class.fields.iter().any(|field| field.name == name)
-            || self.types.list(item) != ty
+        {
+            return Ok(());
+        }
+        let scalar = |item| {
+            matches!(
+                item,
+                Type::Int | Type::Str | Type::Bool | Type::Float | Type::Bytes
+            )
+        };
+        if !scalar(ty)
+            && !self
+                .types
+                .element(ty)
+                .is_some_and(|item| scalar(item) && self.types.list(item) == ty)
         {
             return Ok(());
         }
         inference
-            .list_slots
+            .late_slots
             .borrow_mut()
             .entry((id, name.to_owned()))
             .or_insert(ty);

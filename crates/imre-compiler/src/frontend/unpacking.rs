@@ -1426,10 +1426,21 @@ impl Checker<'_> {
                 if let Some(property) = self.writable_property(receiver.ty, attribute) {
                     break 'place self.set_property(property, attribute, receiver, value)?;
                 }
+                // The receiver of a plain field store can change during
+                // evaluation of the RHS. Re-read and check it at the point
+                // of the actual store, just as we do on attribute reads.
+                // Keep descriptor dispatch on its existing path above.
+                let receiver = if let Some(owner @ Type::Class(_)) = self.types.payload(receiver.ty)
+                    && self.writable_property(owner, attribute).is_none()
+                {
+                    self.checked_record_receiver(receiver, attribute)
+                } else {
+                    receiver
+                };
                 if let Some(field) = self.setup_field(receiver.ty, attribute.attr.as_str()) {
                     break 'place self.store_setup_field(receiver, value, attribute, field)?;
                 }
-                self.infer_indexed_attribute(receiver.ty, attribute, value.ty)?;
+                self.infer_late_attribute(receiver.ty, attribute, value.ty)?;
                 if let Type::Class(id) = receiver.ty
                     && let class = &self.classes.declarations.definitions[id]
                     && self.classes.declarations.has_empty_slots(id)

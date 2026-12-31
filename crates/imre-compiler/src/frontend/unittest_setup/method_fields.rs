@@ -55,6 +55,28 @@ fn indexed_child(
 /// Ordinary classes often initialize a group of attributes in a reset
 /// method. Limit these private offsets to a single concrete dictionary
 /// layout with no descriptor, inherited or class-level fallback.
+// A caller may copy a field to a second attribute on the very same
+// local. Collect names once per module. A name is never evidence of a
+// particular receiver, type or initialized value.
+#[derive(Default)]
+struct Copies<'a>(Vec<(&'a str, &'a str)>);
+
+impl<'a> Visitor<'a> for Copies<'a> {
+    fn visit_expr(&mut self, _: &'a ast::Expr) {}
+
+    fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
+        if let ast::Stmt::Assign(assign) = stmt
+            && let [ast::Expr::Attribute(dest)] = assign.targets.as_slice()
+            && let Some(name) = dest.value.as_name_expr()
+            && let Some(source) = crate::classes::receiver_field(&assign.value, name.id.as_str())
+            && dest.attr.as_str() != source
+        {
+            self.0.push((dest.attr.as_str(), source));
+        }
+        walk_stmt(self, stmt);
+    }
+}
+
 pub(super) fn collect(
     graph: &SourceGraph,
     types: &Types,
@@ -62,6 +84,7 @@ pub(super) fn collect(
     fields: &mut [Vec<Type>],
     slots: &mut Slots,
 ) {
+    let mut copies = HashMap::new();
     for id in 0..classes.definitions.len() {
         let class = &classes.definitions[id];
         let module = class.definition.module;
@@ -98,7 +121,7 @@ pub(super) fn collect(
                     .iter()
                     .any(|method| method.name.as_str() == name))
         };
-        let mut indexed = HashSet::new();
+        let mut candidates = HashSet::new();
         let mut names = BTreeMap::new();
         let mut fresh_lists = HashSet::new();
         let mut insertions = Vec::new();
@@ -129,7 +152,7 @@ pub(super) fn collect(
             }
             for name in writes.indexed {
                 if available(name) {
-                    indexed.insert(name.to_owned());
+                    candidates.insert(name.to_owned());
                 }
             }
             for (name, item) in writes.appends {
@@ -216,11 +239,22 @@ pub(super) fn collect(
                     .or_insert(Some(ty));
             }
         }
-        // A caller can install a list returned by a different object.
-        // Indexed assignments in a method identify candidate attributes
-        // only. Reserve no storage until an actual checked store supplies
-        // a concrete list layout, which may be in a different function.
-        classes.definitions[id].pending_slots.extend(indexed);
+        // Reserve a name only if this class has a corresponding source
+        // field. As for indexed writes, wait for a checked store to
+        // supply both the exact receiver and its storage layout.
+        let pairs = copies.entry(module).or_insert_with(|| {
+            let mut found = Copies::default();
+            found.visit_body(&graph.modules[module].parsed.syntax().body);
+            found.0
+        });
+        for &(name, source) in pairs.iter() {
+            if (names.contains_key(source) || class.fields.iter().any(|item| item.name == source))
+                && available(name)
+            {
+                candidates.insert(name.to_owned());
+            }
+        }
+        classes.definitions[id].pending_slots.extend(candidates);
         for (name, ty) in names {
             let Some(ty) = ty else { continue };
             let ready = fields[id].len();

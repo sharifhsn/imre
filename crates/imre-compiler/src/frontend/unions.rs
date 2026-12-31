@@ -1191,6 +1191,43 @@ impl Checker<'_> {
             || matches!(ty, Type::Union(_)) && ty == self.types.int_or_float()
     }
 
+    /// Evaluate the original operands in order once. Only unbox the
+    /// selected members, and keep the exact integer result on int/int.
+    pub(super) fn number_arithmetic(
+        &mut self,
+        op: ast::Operator,
+        left: Expr,
+        right: Expr,
+        node: ast::AnyNodeRef<'_>,
+    ) -> Result<Expr, String> {
+        let mut scope = calls::ArgumentScope::default();
+        let a = scope.hold(self, left);
+        let b = scope.hold(self, right);
+        let number = self.types.int_or_float();
+        let ty = if a.ty == Type::Float || b.ty == Type::Float {
+            Type::Float
+        } else {
+            number
+        };
+        let variable = if a.ty == number { &a } else { &b };
+        let (test, integer, real) = self.protocol_members(variable, Type::Int, Type::Float);
+        let mut arm = |selected: Expr| {
+            let (lhs, rhs) = if a.ty == number {
+                (selected, b.clone())
+            } else {
+                (a.clone(), selected)
+            };
+            let result = self.binary_expr(op, lhs, rhs, node)?;
+            self.coerce(result, ty, &node)
+        };
+        let yes = arm(integer)?;
+        let no = arm(real)?;
+        Ok(scope.finish(Expr {
+            ty,
+            kind: ExprKind::Conditional(Box::new(test), Box::new(yes), Box::new(no)),
+        }))
+    }
+
     /// Numeric alternatives overlap. Keep integers exact until the selected
     /// leaf so a large integer cannot compare equal to its rounded double.
     /// Only built-in numbers can reach this tree. Evaluation and ownership

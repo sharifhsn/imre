@@ -1386,6 +1386,39 @@ impl Checker<'_> {
         session.scalar_type(self.module, rhs)
     }
 
+    // An exhaustive numeric branch may require both integer and float
+    // storage. These are layout hints only. Never speculatively lower a
+    // call, run a descriptor, or assume that a checked field is present.
+    fn branch_number(&self, value: &ast::Expr) -> Option<Type> {
+        let ty = if let Some(field) = value.as_attribute_expr() {
+            let receiver = self.known_storage(&field.value)?;
+            let Type::Class(class) = receiver else {
+                return None;
+            };
+            let name = field.attr.as_str();
+            self.declared_field(class, name)
+                .map(|(_, ty)| ty)
+                .or_else(|| self.setup_field(receiver, name).map(|field| field.ty))?
+        } else if let ast::Expr::BinOp(op) = value
+            && matches!(
+                op.op,
+                ast::Operator::Add | ast::Operator::Sub | ast::Operator::Mult
+            )
+        {
+            let left = self.branch_number(&op.left)?;
+            let right = self.branch_number(&op.right)?;
+            if left == Type::Float || right == Type::Float {
+                Type::Float
+            } else {
+                Type::Int
+            }
+        } else {
+            self.known_storage(value)
+                .or_else(|| literals::scalar_hint(self.graph, self.module, value))?
+        };
+        matches!(ty, Type::Int | Type::Float).then_some(ty)
+    }
+
     /// Join direct assignments across an exhaustive conditional before its first
     /// suite fixes a local's storage. This supplies a layout for empty-list arms
     /// and nullable scalar or list arms while retaining normal definite-assignment checks.
@@ -1423,6 +1456,20 @@ impl Checker<'_> {
         for (name, (site, values, unique)) in arms {
             if !unique || values.len() != clauses.len() + 1 {
                 continue;
+            }
+            if let Some(first) = self.branch_number(values[0]) {
+                let mut mixed = false;
+                if values[1..].iter().all(|e| {
+                    let Some(ty) = self.branch_number(e) else {
+                        return false;
+                    };
+                    mixed |= ty != first;
+                    true
+                }) && mixed
+                {
+                    self.declare(name, self.types.int_or_float(), site)?;
+                    continue;
+                }
             }
             if values.iter().all(|e| matches!(e, ast::Expr::List(_)))
                 && values
@@ -1572,7 +1619,7 @@ pub(super) struct Inference {
     sequence_parameters: RefCell<HashMap<(usize, usize), SequenceParameter>>,
     argument_conflicts: RefCell<HashMap<(usize, usize), (ModuleId, Failure)>>,
     field_updates: RefCell<HashMap<(usize, usize), Type>>,
-    list_slots: RefCell<std::collections::BTreeMap<(usize, String), Type>>,
+    late_slots: RefCell<std::collections::BTreeMap<(usize, String), Type>>,
     revision: Cell<usize>,
     widened: Cell<bool>,
     mapping_displays: Cell<bool>,

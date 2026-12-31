@@ -3356,12 +3356,20 @@ owner = Owner()
     }
 
     #[test]
+    fn reachable_lengths_can_infer_their_numeric_return() {
+        reachable(
+            "class Sized:\n    def __len__(self): return 0\nprint(len(Sized()), bool(Sized()))\n",
+        )
+        .unwrap();
+    }
+
+    #[test]
     fn live_classes_cannot_hide_unsupported_protocols() {
         for method in [
             "def __eq__(self, other): return True",
             "def __del__(self): print('deleted')",
             "def __new__(cls): return None",
-            "def __len__(self): return 0",
+            "def __len__(self) -> str: return 'zero'",
             "def __getattribute__(self, name): return 1",
             "def __getattr__(self, name): return 2",
             "def __setattr__(self, name, value): pass",

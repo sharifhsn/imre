@@ -1200,6 +1200,13 @@ impl Reachable {
                                 || (name == "__hash__" && !is_dataclass(graph, id.module, class))
                                 // A class retained solely to run its definition
                                 // cannot receive an implicit length or truth call.
+                                || (matches!(name, "__mul__" | "__add__" | "__sub__")
+                                    && class.body.iter().any(|statement| {
+                                        matches!(statement, ast::Stmt::Assign(a)
+                                            if matches!(a.targets.as_slice(), [ast::Expr::Name(target)]
+                                                if matches!(target.id.as_str(), "__rmul__" | "__radd__" | "__rsub__"))
+                                            && matches!(&*a.value, ast::Expr::Name(source) if source.id.as_str() == name))
+                                    }))
                                 || (name == "__len__" && !refs.found.initialization_only.contains(&id))
                                 || (matches!(name, "__getitem__" | "__contains__")
                                     && has_base(graph, id, |module, base| {
@@ -3353,6 +3360,14 @@ owner = Owner()
         reachable(&format!(
             "class Bag:\n    def __contains__(self, n: int) -> bool: return n > 0\nprint({expression} in Bag())\n"
         )).unwrap();
+    }
+
+    #[test]
+    fn reflected_alias_keeps_the_forward_slot_with_no_explicit_attribute_read() {
+        reachable(
+            "class Scale:\n    def __mul__(self, n: int) -> int: return n * 2\n    __rmul__ = __mul__\nprint(3 * Scale())\n",
+        )
+        .unwrap();
     }
 
     #[test]

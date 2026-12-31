@@ -4,9 +4,6 @@
 @active.depth = internal global ptr null
 @active.limit = internal global ptr null
 @active.pending = internal global ptr null
-declare ptr @imre_recursion_depth_cell()
-declare ptr @imre_recursion_limit_cell()
-declare ptr @imre_error_pending_cell()
 
 define internal void @active_start() alwaysinline {
 entry:

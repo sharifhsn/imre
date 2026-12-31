@@ -116,6 +116,29 @@ python3.14 -BSu compare.py "${common[@]}" "${native[@]}" --output "$work/native.
 python3.14 -BS verify.py --native "$work/native.json"
 ```
 
+## Check the native syntax trees
+
+[The syntax comparison](ast.json) runs stock Black on CPython with safe
+formatting and a second check. It verifies the pinned output digests, calls
+Black's `assert_equivalent` on every file pair and checks the native Ruff
+projection against the tree returned by Black's own `parse_ast` before
+and after formatting. The traversal compares every node kind, field,
+literal, list and source position before Black normalizes the trees.
+
+All 166 file pairs passed on 31 December 2026 with **1,125,332 matching
+records**. Changing a literal in a control case changed the normalized
+tree. The normalization digests come from Black running on CPython.
+This test isolates the parser. It does not measure native CLI performance.
+
+After rebuilding the inputs, run these commands from this directory.
+
+```bash
+(cd ../.. && cargo build --locked -p imre-ast --example python_tree)
+python3.14 -BS verify_ast.py --inputs "$work/inputs" --wheels "$work/wheels" \
+    --program ../../target/debug/examples/python_tree --output "$work/ast.json"
+cmp ast.json "$work/ast.json"
+```
+
 ## Measure formatter performance
 
 After the native correctness check, use an otherwise idle CPU and a pinned

@@ -89,3 +89,53 @@ python3.14 benchmarks/codon_native/score.py "$work/apps.json" "$work/apps_omp.js
 
 Check the build statuses as well as the score. The harness records
 failed builds even if the validated rows are all faster.
+
+## Follow-up runs
+
+Each row below is a separate run pinned to one logical CPU on a shared
+Linux host. Compare the two executables within a row. The system load
+varied enough that the absolute times between rows cannot isolate the
+effect of a compiler change. The JSON links contain the full commit IDs,
+compiler artifacts, source hashes, build results, order and raw samples.
+
+| Application and Imre commit | Median Imre wall | Median Codon wall | Paired wins | CPU |
+| --- | ---: | ---: | ---: | ---: |
+| [Set partition, 5c3a56a1](set_partition-5c3a56a1/apps.json) | 100.533 s | 137.502 s | 19/24 | 1 |
+| [Go, 6f41b5f9](go-6f41b5f9/apps.json) | 15.191 s | 5.242 s | 0/6 | 3 |
+| [Go, c40bc6b1](go-c40bc6b1/apps.json) | 43.433 s | 12.696 s | 0/6 | 3 |
+
+For set partition, the longer run used the prepared binaries and a
+resumable log. The driver called the harness's `run` function with
+argument `15` and checked every output against CPython's `58443593`.
+It ran both warmups, then alternated starting engines on each round.
+The published report combines the original build metadata and all 48
+timed observations. Its two source hashes identify the build report and
+the timing log. Dropping any one paired round leaves a wall-time ratio
+of at least 1.343 in Imre's favor.
+
+Imre now builds Go from the adapted Python source. Both binaries returned
+CPython's move sum of `3162`. Codon used its native implementation, which
+is faster in every measured pair. The additional attempt to compile the
+Python source with Codon failed on the `neighbours` attribute. The reports
+retain this failure. The original 13-application run above is unchanged.
+
+To audit a row, run `python3.14 benchmarks/codon_native/score.py` on its
+linked JSON file. The scorer reports slower rows and missing variants.
+To repeat a row, use its revision and matching compiler and runtime, with
+the other paths defined as above. Select the matching input, CPU and
+sample count. The standard harness can run the entire sample sequence
+without a separate timing log.
+
+```bash
+case_name=set_partition
+cpu=1
+samples=24
+# For either Go row, set case_name=go, cpu=3 and samples=6.
+work=$(mktemp -d)
+taskset -c "$cpu" python3.14 benchmarks/codon_applications.py \
+    --compiler "$IMRE" --runtime "$RUNTIME" --clang clang-18 \
+    --codon "$CODON" --checkout "$CHECKOUT" --samples "$samples" \
+    --oracles "$work/oracles" --only "$case_name" --output "$work/apps"
+cp "$work/apps/results.json" "$work/apps.json"
+python3.14 benchmarks/codon_native/score.py "$work/apps.json"
+```

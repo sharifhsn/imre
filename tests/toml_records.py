@@ -10,10 +10,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import assignments
 
 ROOT = Path(__file__).resolve().parents[1]
-assignments.BOOTSTRAP = (
-    f"import sys; sys.path.insert(0, {str(ROOT / 'stdlib')!r});\n"
-    + assignments.BOOTSTRAP
-)
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "toml_records"
 IMPORT = "from imre.toml import decode\n"
 ITEM = "class Item:\n    value: int\n    def __init__(self, value: int) -> None:\n        self.value = value\n"
@@ -85,4 +81,5 @@ if __name__ == "__main__":
         errors={},
         label="typed TOML",
         description=__doc__,
+        reference_package=ROOT / "stdlib" / "imre",
     )

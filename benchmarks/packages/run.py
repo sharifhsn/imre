@@ -56,7 +56,21 @@ def refusal(command):
     raise ValueError(f"check exited {proc.returncode}: {proc.stderr[:500]}")
 
 
-def compare(args, case, work, site):
+def probes(catalog):
+    """Installed packages take precedence over built-in modules in package mode."""
+    for package, cases in catalog.items():
+        for api, case in cases.items():
+            name = f"{package}.{api}"
+            required = case.get("required")
+            if required == "intrinsic":
+                # Keep the installed-source probe and its diagnostic independent.
+                yield package, name, case, None
+                yield package, f"{name}.standalone", case, required
+            else:
+                yield package, name, case, required
+
+
+def compare(args, case, work, site, *, standalone):
     script = work / "consumer.py"
     script.write_text(case["source"], encoding="utf-8")
     if "input_bytes" in case:
@@ -70,7 +84,7 @@ def compare(args, case, work, site):
     execute(python, py_env, expected, work)
 
     check = [args.compiler, "check", script, "--reachable-only"]
-    search = ["--site-packages", site]
+    search = [] if standalone else ["--site-packages", site]
     if diagnostic := refusal([*check, *search]):
         return {
             "status": "refused",
@@ -78,7 +92,7 @@ def compare(args, case, work, site):
         }
 
     # Imre provides some APIs directly, so also try checking without the wheels.
-    status = "wheel" if refusal(check) else "intrinsic"
+    status = "wheel" if not standalone and refusal(check) else "intrinsic"
     binary = work / "native"
     build = [args.compiler, "build", script, *search, "--no-cache", "--opt-level", "3"]
     if args.runtime:
@@ -144,30 +158,30 @@ def main():
     with TemporaryDirectory() as tmp:
         site = Path(tmp) / "site"
         install(args.cache, site, args.offline)
-        for package, cases in catalog.items():
-            for api, case in cases.items():
-                name = f"{package}.{api}"
-                work = Path(tmp) / name
-                work.mkdir()
-                try:
-                    result = compare(args, case, work, site)
-                except (OSError, ValueError, subprocess.SubprocessError) as error:
-                    result = {"status": "error", "diagnostic": str(error)}
-                report[name] = result
-                status = result["status"]
-                if status == "wheel":
-                    matched.add(package)
-                if status == "error" or (
-                    not args.baseline and case.get("required", status) != status
-                ):
-                    failures.append(name)
-                if "speedup" in result:
-                    detail = f"{result['speedup']:.2f}x"
-                    if "imre_over_rust" in result:
-                        detail += f", Imre/Rust time {result['imre_over_rust']:.2f}x"
-                else:
-                    detail = result["diagnostic"]
-                print(f"{name}: {status} {detail}", flush=True)
+        for package, name, case, required in probes(catalog):
+            work = Path(tmp) / name
+            work.mkdir()
+            try:
+                result = compare(
+                    args, case, work, site, standalone=required == "intrinsic"
+                )
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                result = {"status": "error", "diagnostic": str(error)}
+            report[name] = result
+            status = result["status"]
+            if status == "wheel":
+                matched.add(package)
+            if status == "error" or (
+                not args.baseline and required is not None and required != status
+            ):
+                failures.append(name)
+            if "speedup" in result:
+                detail = f"{result['speedup']:.2f}x"
+                if "imre_over_rust" in result:
+                    detail += f", Imre/Rust time {result['imre_over_rust']:.2f}x"
+            else:
+                detail = result["diagnostic"]
+            print(f"{name}: {status} {detail}", flush=True)
     print(f"Compiled wheel sources: {len(matched)}/{len(catalog)}")
     if args.output:
         args.output.write_text(json.dumps(report, indent=2) + "\n")

@@ -2558,9 +2558,18 @@ impl Inference {
             let pending = self.pending.borrow();
             let mut inputs = HashSet::new();
             let mut callers = HashSet::new();
+            // A declared Sequence still depends on its callers for the
+            // actual container. A known return annotation on the caller
+            // must not exempt its argument sites from discovery.
+            let sequences = self.sequence_parameters.borrow();
             for (module, function, signature) in &*definitions {
                 let state = &pending[signature.id];
-                if state.none_defaults.is_empty() && !state.inferred_params.contains(&true) {
+                if state.none_defaults.is_empty()
+                    && !state.inferred_params.contains(&true)
+                    && (sequences.is_empty()
+                        || !(0..state.params.len())
+                            .any(|index| sequences.contains_key(&(signature.id, index))))
+                {
                     continue;
                 }
                 let owner = owners[signature.id];
@@ -3892,6 +3901,25 @@ impl Checker<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn annotated_callers_also_supply_sequence_layouts() {
+        let dir = tempfile::tempdir().unwrap();
+        let entry = dir.path().join("main.py");
+        for annotated in ["", " -> None"] {
+            let source = format!(
+                "from collections.abc import Sequence\ndef emit(rows: Sequence[str]) -> None:\n    for row in rows:\n        print(row)\ndef relay(items: tuple[str, ...]){annotated}:\n    emit(items)\nrelay(('a', 'b'))\nemit(['c'])\n"
+            );
+            std::fs::write(&entry, source).unwrap();
+            for plain_native in [false, true] {
+                let options = crate::CompileOptions {
+                    plain_native,
+                    ..Default::default()
+                };
+                crate::check_file_with_options(&entry, None, &options).unwrap();
+            }
+        }
+    }
 
     #[test]
     fn imported_field_chains_do_not_require_recursive_member_lookup() {

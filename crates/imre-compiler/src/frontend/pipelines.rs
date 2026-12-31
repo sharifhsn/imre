@@ -226,6 +226,7 @@ struct GeneratorPull {
 struct GeneratorClauses<'a, 'g> {
     checker: &'a mut Checker<'g>,
     pulls: Vec<GeneratorPull>,
+    immediate: bool,
 }
 
 impl ClauseLowering for GeneratorClauses<'_, '_> {
@@ -234,8 +235,16 @@ impl ClauseLowering for GeneratorClauses<'_, '_> {
     type Body = Expr;
 
     fn before_pull(&mut self, plan: &Plan<'_>, depth: usize) {
-        // Only private target slots remain stable while paused inside an inner iterator.
+        // A single-clause generator drained directly into a fresh tuple
+        // cannot interleave an enclosing store between its pulls. The input
+        // and assignment expressions can still write their own slots.
         let checker = &mut *self.checker;
+        if self.immediate {
+            checker.narrowed.forget_paths();
+            checker.forget_comprehension_writes(plan, depth);
+            return;
+        }
+        // Only private target slots remain stable while paused inside an inner iterator.
         let stable = checker
             .comprehension_targets
             .iter()
@@ -2967,7 +2976,27 @@ impl<'s> Checker<'s> {
         zip_sum: Option<&mut Option<zip_sums::Sum>>,
         join: Option<&mut RowJoin<'_>>,
     ) -> Result<Prepared, String> {
+        self.prepare_generator(generator, element, zip_sum, join, false)
+    }
+
+    pub(super) fn tuple_generator_input(
+        &mut self,
+        generator: &ast::ExprGenerator,
+    ) -> Result<Iteration, String> {
+        self.prepare_generator(generator, None, None, None, !self.module_scope)
+            .map(Iteration::Prepared)
+    }
+
+    fn prepare_generator(
+        &mut self,
+        generator: &ast::ExprGenerator,
+        element: Option<Type>,
+        zip_sum: Option<&mut Option<zip_sums::Sum>>,
+        join: Option<&mut RowJoin<'_>>,
+        immediate: bool,
+    ) -> Result<Prepared, String> {
         let plan = Plan::generator(generator);
+        let immediate = immediate && plan.clauses.len() == 1;
         // A synchronous consumer cannot resume an asynchronous generator.
         if plan.body_suspends() {
             return Err(error(
@@ -2997,12 +3026,19 @@ impl<'s> Checker<'s> {
         let scope = self.enter_comprehension(plan.collect_target_names::<Vec<_>>());
         // Suspended generators can observe later enclosing writes. Facts about
         // those mutable slots must be proved again inside the lazy body.
-        self.narrowed = assignments::Narrowed::new();
+        if immediate {
+            for slot in &first.writes {
+                self.narrowed.remove_mut(slot);
+            }
+        } else {
+            self.narrowed = assignments::Narrowed::new();
+        }
         first.evaluate.append(&mut first.acquire);
         // Only the body runs in the virtual generator frame. In particular,
         // errors acquiring the outer input belong to the caller.
         let enclosing = frame.map(|frame| std::mem::replace(&mut self.frame, frame));
         let mut clauses = GeneratorClauses {
+            immediate,
             checker: self,
             pulls: Vec::with_capacity(plan.clauses.len()),
         };

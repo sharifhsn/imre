@@ -2740,7 +2740,10 @@ fn signature(
                                 && !class_info.has_concrete_subclasses(m.class)
                                 && !function.name.as_str().starts_with("__")
                         });
-                        if tuple_reads && parameter.default.is_none() {
+                        if matches!(tuple_reads, sequences::Layout::ListOrTuple) && parameter.default.is_none() && direct {
+                            return Ok(types.sequence_union(list));
+                        }
+                        if matches!(tuple_reads, sequences::Layout::Specialize) && parameter.default.is_none() {
                             if direct {
                                 sequence_parameters.push((index, list));
                             } else if element == Type::Str
@@ -10836,7 +10839,8 @@ impl<'a> Checker<'a> {
         } else if matches!(value.ty, Type::Str | Type::Class(_))
             && self.optional_handler_store == Some(target.range())
         {
-            self.coerce(value, self.types.optional(Type::Str), target)?
+            let optional = self.types.optional(value.ty);
+            self.coerce(value, optional, target)?
         } else if let Some(&nullable) = self.nullable_assignments.get(name.id.as_str())
             && (value.ty == Type::None || self.types.payload(nullable) == Some(value.ty))
         {

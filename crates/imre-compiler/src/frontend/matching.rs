@@ -1110,10 +1110,7 @@ impl Checker<'_> {
             if let Some(guard) = self.setup_field(Type::Class(id), name) {
                 // A missing slot fails the pattern without reading its word.
                 child.body = vec![Statement::If(
-                    Expr {
-                        ty: Type::Bool,
-                        kind: ExprKind::Field(Box::new(value.clone()), guard.ready),
-                    },
+                    guard.present(self.types, value.clone()),
                     child.body,
                     vec![Statement::Assign(success, Expr::boolean(false))],
                 )];

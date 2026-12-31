@@ -179,17 +179,8 @@ impl Inference {
         }
         let mut changed = false;
         for ((id, name), ty) in late {
-            let ready = classes.fields[id].len();
-            classes.fields[id].extend([Type::Bool, ty]);
-            classes.setup_fields[id].insert(
-                name,
-                unittest_setup::Field {
-                    ready,
-                    value: ready + 1,
-                    ty,
-                    shared: None,
-                },
-            );
+            let field = unittest_setup::Field::inferred(&mut classes.fields[id], classes.types, ty);
+            classes.setup_fields[id].insert(name, field);
             changed = true;
         }
         for (class, declaration) in classes.declarations.definitions.iter().enumerate() {

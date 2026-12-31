@@ -19338,10 +19338,7 @@ impl<'a> Checker<'a> {
             && let Some(slot) = self.setup_field(receiver.ty, member)
         {
             self.reject_builtin_keywords(call)?;
-            return Ok(Expr {
-                ty: Type::Bool,
-                kind: ExprKind::Field(Box::new(receiver.clone()), slot.ready),
-            });
+            return Ok(slot.present(self.types, receiver.clone()));
         }
         if name == "hasattr"
             && let [receiver, key] = args.as_slice()

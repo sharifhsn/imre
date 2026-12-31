@@ -103,6 +103,9 @@ compiler artifacts, source hashes, build results, order and raw samples.
 | [Set partition, 5c3a56a1](set_partition-5c3a56a1/apps.json) | 100.533 s | 137.502 s | 19/24 | 1 |
 | [Go, 6f41b5f9](go-6f41b5f9/apps.json) | 15.191 s | 5.242 s | 0/6 | 3 |
 | [Go, c40bc6b1](go-c40bc6b1/apps.json) | 43.433 s | 12.696 s | 0/6 | 3 |
+| [Go, ad5fa5dc](go-ad5fa5dc/apps.json) | 37.557 s | 13.097 s | 0/12 | 1 |
+| [Go, 389053a9](go-389053a9/apps.json) | 24.383 s | 10.029 s | 0/12 | 1 |
+| [Go, c7cdda91](go-c7cdda91/apps.json) | 27.317 s | 11.272 s | 0/12 | 1 |
 
 For set partition, the longer run used the prepared binaries and a
 resumable log. The driver called the harness's `run` function with
@@ -119,6 +122,11 @@ is faster in every measured pair. The additional attempt to compile the
 Python source with Codon failed on the `neighbours` attribute. The reports
 retain this failure. The original 13-application run above is unchanged.
 
+The last three runs also recorded the time reported by each application.
+At `c7cdda91` the execution medians were 27.241 s and 11.114 s. Codon
+remains faster. On that build the compiler hoists the stable list data
+pointer and length in the inner neighbour loop.
+
 To audit a row, run `python3.14 benchmarks/codon_native/score.py` on its
 linked JSON file. The scorer reports slower rows and missing variants.
 To repeat a row, use its revision and matching compiler and runtime, with
@@ -130,7 +138,7 @@ without a separate timing log.
 case_name=set_partition
 cpu=1
 samples=24
-# For either Go row, set case_name=go, cpu=3 and samples=6.
+# For Go set case_name=go and use the CPU and sample count from its row.
 work=$(mktemp -d)
 taskset -c "$cpu" python3.14 benchmarks/codon_applications.py \
     --compiler "$IMRE" --runtime "$RUNTIME" --clang clang-18 \
@@ -138,4 +146,28 @@ taskset -c "$cpu" python3.14 benchmarks/codon_applications.py \
     --oracles "$work/oracles" --only "$case_name" --output "$work/apps"
 cp "$work/apps/results.json" "$work/apps.json"
 python3.14 benchmarks/codon_native/score.py "$work/apps.json"
+```
+
+## Checking the Go trace
+
+A matching sum can hide different moves. The [trace driver](../../go_trace.py)
+adds observations to the Python input after each move and at the end of
+each simulation. It samples five seeds, including two nonempty openings,
+and records the next random draw after each search. On `c7cdda91` the
+sanitized Imre executable matched CPython 3.14 on all 109,845 rows.
+The trace is untimed and independent of the benchmark's scored output.
+
+Run the Go command above first. Use the driver from this report's
+checkout, the compiler for the recorded revision, and its non-jemalloc
+runtime archive in `SYSTEM_RUNTIME`. The driver verifies the application
+source, generated program and CPython trace against their recorded hashes.
+
+```bash
+trace=benchmarks/codon_native/go_trace.py
+python3.14 "$trace" generate "$work/apps/go/python.py" "$work/trace.py"
+python3.14 -IB "$work/trace.py" > "$work/python.out"
+"$IMRE" build --no-cache --opt-level 3 --sanitize --clang clang-18 \
+  --runtime "$SYSTEM_RUNTIME" "$work/trace.py" -o "$work/trace"
+ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 "$work/trace" > "$work/native.out"
+python3.14 "$trace" verify "$work/python.out" "$work/native.out"
 ```

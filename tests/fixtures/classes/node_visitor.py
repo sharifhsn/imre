@@ -4,9 +4,13 @@ import ast
 from ast import NodeVisitor as Visitor
 
 
+def traced(label: str, value: int) -> int:
+    print(label, value)
+    return value
+
+
 class Count:
     def __init__(self, value: int) -> None:
-        print("node", value)
         self.value = value
 
 
@@ -17,7 +21,6 @@ class Other:
 
 class Reader(Visitor):
     def __init__(self, bias: int) -> None:
-        print("reader", bias)
         self.bias = bias
 
     def visit_Count(self, node: Count) -> int:
@@ -47,15 +50,15 @@ def read(reader: Reader, node: Count) -> int:
 
 
 def run() -> None:
-    a = Reader(8)
+    a = Reader(traced("reader", 8))
     message = Other("fallback")
-    print(a.visit(Count(4)))
-    value = Count(10)
+    print(a.visit(Count(traced("node", 4))))
+    value = Count(traced("node", 10))
     print(read(a, value))
     print(a.visit(message))
-    print(read(Offset(41), value))
+    print(read(Offset(traced("reader", 41)), value))
     print(Explicit(3).visit(value))
-    print(Reader(7).visit(Count(9)))
+    print(Reader(traced("reader", 7)).visit(Count(traced("node", 9))))
 
 
 run()

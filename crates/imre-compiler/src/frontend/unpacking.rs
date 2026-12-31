@@ -2205,8 +2205,16 @@ mod tests {
     fn mapped_whitespace_fields_borrow_the_prefix_and_one_extra() {
         let source = "def parse(line: str) -> int:\n    a, b, c = map(int, line.split())\n    return a + b + c\n";
         let llvm = crate::compile(source, &CompileOptions::default()).unwrap();
-        assert!(llvm.contains("call void @imre_str_field_spans("));
-        assert_eq!(llvm.matches("call i64 @imre_str_field_int(").count(), 4);
+        // One bounded parser now owns both the prefix and the surplus probe.
+        // Only three slots can be published, even on the four-field path.
+        let calls: Vec<_> = llvm
+            .lines()
+            .filter(|line| line.contains("call i64 @imre_str_unpack_mapped_ints("))
+            .collect();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].contains(", i64 3)"), "{}", calls[0]);
+        assert!(!llvm.contains("call ptr @imre_str_split_whitespace("));
+        assert!(!llvm.contains("call i64 @imre_str_unpack_ints("));
     }
 
     #[test]

@@ -637,6 +637,7 @@ pub(crate) enum Intrinsic {
     ThreadCurrent,
     ThreadGetIdent,
     ThreadActiveCount,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     SocketControlSize {
         padded: bool,
     },
@@ -1854,13 +1855,12 @@ impl IntrinsicModule {
             (Self::Threading, "Lock") | (Self::Thread, "LockType" | "allocate_lock") => {
                 Intrinsic::ThreadLockClass { reentrant: false }
             }
-            (Self::Threading, "RLock") | (Self::Thread, "RLock") => {
+            (Self::Threading | Self::Thread | Self::Functools, "RLock") => {
                 Intrinsic::ThreadLockClass { reentrant: true }
             }
             (Self::Threading, "local") | (Self::Thread, "_local") => {
                 Intrinsic::Named("_thread._local")
             }
-            (Self::Thread | Self::Functools, "RLock") => Intrinsic::Named("_thread.RLock"),
             (Self::WeakRef, "WeakKeyDictionary") => Intrinsic::WeakKeyDictionary,
             (Self::WeakRef, "proxy") => Intrinsic::WeakProxy,
             (Self::WeakRef, "ProxyType") => Intrinsic::WeakProxyClass { callable: false },
@@ -6912,9 +6912,9 @@ impl<'a> Loader<'a> {
             }
         }
         let Some((path, identity, is_package, root_index, archive)) = resolved else {
-            let has_namespace = portions.peek().is_some();
             #[cfg(target_os = "linux")]
             {
+                let has_namespace = portions.peek().is_some();
                 let [tagged, abi3, _, _, shared, _, _] = imre_ast::module_suffixes();
                 // Only a failed AOT lookup needs native filenames. Reuse its eligible
                 // filesystem roots and package-directory observations, in search order.

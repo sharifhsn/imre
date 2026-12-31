@@ -7053,8 +7053,7 @@ impl<'a> Checker<'a> {
         items: bool,
         node: &impl Ranged,
     ) -> Result<Iteration, String> {
-        if iterable.ty == Type::Unrepresented && self.graph.modules[self.module].is_program_source()
-        {
+        if iterable.ty == Type::Unrepresented {
             return Err(self.unsupported_builtin("iteration over an unknown type", node));
         }
         if let Some(element) = self.types.cursor_element(iterable.ty) {
@@ -7956,7 +7955,9 @@ impl<'a> Checker<'a> {
     }
 
     fn missing_operation(&self, failure: &Failure) -> bool {
-        if !failure.is_representation() || !self.graph.modules[self.module].is_program_source() {
+        // Installed modules can have unsupported initializers too. Keep
+        // the originating error while checking dependent module reads.
+        if !failure.is_representation() {
             return false;
         }
         self.unrepresented
@@ -10237,11 +10238,8 @@ impl<'a> Checker<'a> {
             if value.ty == Type::Unrepresented
                 && self.locals[slot] != Type::Unrepresented
                 && !self.declared_slots.contains_key(&slot)
-                && self.graph.modules[self.module].is_program_source()
             {
-                {
-                    self.defer_layout_error(target);
-                }
+                self.defer_layout_error(target);
                 self.locals[slot] = Type::Unrepresented;
             }
             let expected = self.locals[slot];
@@ -15267,6 +15265,7 @@ impl<'a> Checker<'a> {
                 return self.unicode_normalize(call, check);
             }
             Some(Binding::Intrinsic(Intrinsic::CodecLookup)) => return self.codec_lookup(call),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             Some(Binding::Intrinsic(Intrinsic::SocketControlSize { padded })) => {
                 let params = [ParameterKind::PositionalOnly.parameter("length", Type::Int, None)];
                 let args = self.arguments(call, &params, None)?;

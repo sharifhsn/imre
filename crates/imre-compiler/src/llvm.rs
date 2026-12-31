@@ -715,7 +715,7 @@ fn emit_program(
                 && !emitter.uses_threads
                 && !emitter.has_extensions
             {
-                recursive_entry::returning_arm(module, function, active_frames)
+                recursive_entry::returning_arm(module, function, id, active_frames)
             } else {
                 None
             };

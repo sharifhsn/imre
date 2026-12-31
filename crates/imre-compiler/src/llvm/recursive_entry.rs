@@ -2,7 +2,8 @@
 //!
 //! The full frame, including its stack-growth boundary, is still entered on
 //! a missing edge, an inconclusive equality test or a depth-limit failure.
-//! Neither the recursive arm nor its stores need to be understood here.
+//! The first returning path requires no proof about the recursive arm.
+//! Follow more than one edge only for a separately checked recursive step.
 use super::*;
 
 fn local(expr: &Expr, slot: usize) -> bool {
@@ -63,9 +64,69 @@ fn edge(expr: &Expr, receiver: usize) -> Option<(Option<usize>, usize)> {
     ))
 }
 
+/// Exact forwarding followed only by optional path compression. Calls
+/// with defaults, changed arguments, other side effects or a different
+/// assignment destination must enter the original Python frame.
+fn compresses(
+    function: &Function,
+    target: usize,
+    body: &[Statement],
+    child: usize,
+    link: usize,
+    ready: usize,
+) -> bool {
+    let [receiver, update] = function.params.as_slice() else {
+        return false;
+    };
+    if function.locals[*update] != Type::Bool || child == *update {
+        return false;
+    }
+    let [
+        Statement::Assign(dest, call),
+        Statement::If(condition, setters, otherwise),
+    ] = body
+    else {
+        return false;
+    };
+    let ExprKind::Call(id, args) = &call.kind else {
+        return false;
+    };
+    let [next, flag] = args.values.as_slice() else {
+        return false;
+    };
+    if *id != target
+        || args.order.as_slice() != [0, 1]
+        || !local(next, child)
+        || !local(flag, *update)
+        || *dest != child
+        || !local(condition, *update)
+        || !otherwise.is_empty()
+    {
+        return false;
+    }
+    let setters = match setters.as_slice() {
+        [Statement::Scope { body, clear }] if clear.is_empty() => body.as_slice(),
+        other => other,
+    };
+    let [
+        Statement::SetField(owner, field, value),
+        Statement::SetField(holder, guard, yes),
+    ] = setters
+    else {
+        return false;
+    };
+    local(owner, *receiver)
+        && *field == link
+        && local(value, child)
+        && local(holder, *receiver)
+        && *guard == ready
+        && matches!(yes.kind, ExprKind::Bool(true))
+}
+
 pub(super) fn returning_arm(
     module: &Module,
     function: &Function,
+    target: usize,
     active_frames: bool,
 ) -> Option<String> {
     let Type::Class(id) = function.returns else {
@@ -83,7 +144,7 @@ pub(super) fn returning_arm(
     }
     let [
         Statement::Assign(dest, load),
-        Statement::If(test, _, otherwise),
+        Statement::If(test, recursive, otherwise),
         Statement::Return(ret),
     ] = function.body.as_slice()
     else {
@@ -124,7 +185,19 @@ pub(super) fn returning_arm(
     } else {
         "imre_recursion_available"
     };
+    // A bounded, read-only prefix can fail without rolling back stores.
+    // No references can move during discovery. The original receiver owns
+    // the path until a successful walk rewrites links in reverse order.
+    let walk = ready.filter(|&flag| {
+        active_frames && compresses(function, target, recursive, *dest, link, flag)
+    });
     let mut code = String::new();
+    let mismatch = if walk.is_some() {
+        writeln!(code, "  %path = alloca [16 x ptr]").unwrap();
+        "walk_start"
+    } else {
+        "full_frame"
+    };
     if let Some(ready) = ready {
         writeln!(
             code,
@@ -145,22 +218,49 @@ read_link:"
   %own_slot = getelementptr inbounds %{class}, ptr %arg0, i32 0, i32 {key}
   %own_key = load i64, ptr %own_slot
   %same_key = icmp eq i64 %next_key, %own_key
-  br i1 %same_key, label %check_depth, label %full_frame
+  br i1 %same_key, label %check_depth, label %{mismatch}
 check_depth:
   %available = call i1 @{available}()
   br i1 %available, label %return_link, label %full_frame, !prof !1
 return_link:
   call void @record_retain_shared(ptr %edge)
-  ret ptr %edge
-full_frame:"
+  ret ptr %edge"
     )
     .unwrap();
+    if let Some(flag) = walk {
+        let steps = include_str!("short_links.ll")
+            .replace("CLASS", &class)
+            .replace("READY", &flag.to_string())
+            .replace("LINK", &link.to_string())
+            .replace("KEY", &key.to_string());
+        code.push_str(&steps);
+    }
+    code.push_str("full_frame:\n");
     Some(code)
 }
 
 #[cfg(test)]
 mod tests {
     use crate::{CompileOptions, compile};
+
+    #[test]
+    fn path_compression_requires_exact_forwarding_and_stores() {
+        let source = include_str!("../../../../tests/fixtures/classes/recursive_return.py");
+        let emits_walk = |program: &str| {
+            compile(program, &CompileOptions::default())
+                .unwrap()
+                .contains("walk_start:")
+        };
+        assert!(emits_walk(source));
+        for changed in [
+            source.replace("resolve(update)", "resolve(False)"),
+            source.replace("if update:", "if not update:"),
+            source.replace("self.edge = next_node", "self.edge = self"),
+            source.replace("if update:", "print(update)\n            if update:"),
+        ] {
+            assert!(!emits_walk(&changed));
+        }
+    }
 
     #[test]
     fn an_early_record_return_requires_a_pure_equal_key_path() {

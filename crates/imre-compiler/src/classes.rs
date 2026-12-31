@@ -1591,8 +1591,19 @@ fn collect_class<'syntax>(
                     }) =>
             {
                 let member = name.id.as_str();
+                // type.__name__ is a data descriptor on the metaclass. A
+                // literal under this key is visible on instances only.
+                let binding = if member == "__name__"
+                    && let Some(ast::Expr::StringLiteral(text)) = field.value.as_deref()
+                {
+                    crate::frontend::check_string(text, &module.source)?;
+                    ClassValue::String(text.value.to_str().to_owned())
+                } else {
+                    binding
+                };
                 if !names.insert(member.to_owned())
-                    || member.starts_with("__")
+                    || (member.starts_with("__")
+                        && !(member == "__name__" && matches!(binding, ClassValue::String(_))))
                     || base.is_some_and(|(_, b)| {
                         b.fields.iter().any(|f| f.name == member)
                             || b.concrete_methods.contains(member)
@@ -2404,6 +2415,7 @@ fn collect_class<'syntax>(
                 if !names.insert(member.to_owned())
                     || (member.starts_with("__")
                         && member != "__doc__"
+                        && !(member == "__name__" && matches!(binding, ClassValue::String(_)))
                         && !protocol
                         && !slots
                         && !match_args)
@@ -3628,7 +3640,10 @@ fn check_initializer(
                 ast::Stmt::If(_) | ast::Stmt::Try(_) | ast::Stmt::For(_) | ast::Stmt::While(_)
             ) || matches!(statement, ast::Stmt::Expr(stmt)
                 if matches!(&*stmt.value, ast::Expr::Call(call)
-                    if receiver_field(&call.func, receiver).is_some())))
+                    if receiver_field(&call.func, receiver).is_some()
+                        || call.func.as_attribute_expr().is_some_and(|method|
+                            receiver_field(&method.value, receiver).is_some_and(|field|
+                                initialized.contains(field))))))
             && (inherited.is_empty() || called_super)
             && declared.is_subset(&initialized)
             && !crate::narrowing::assigned_names(&initializer.body[index..]).contains(receiver)
@@ -3840,7 +3855,13 @@ fn check_initializer(
                 // The loop may populate existing containers before more
                 // fields are initialized. It establishes no new slots, even
                 // when the iterable happens to be nonempty.
-                if !exception_layout && initializer_loop(statement, receiver, &initialized) {
+                if !exception_layout
+                    && initializer_loop(statement, receiver, &initialized, |field| {
+                        declared.contains(field)
+                            && !setters.contains(field)
+                            && !bindings.contains_key(field)
+                    })
+                {
                     continue;
                 }
                 if slotted
@@ -4003,17 +4024,27 @@ fn initialized_base_update(branch: &ast::StmtIf, receiver: &str, inherited: &[Fi
         })
 }
 
-fn initializer_loop(statement: &ast::Stmt, receiver: &str, ready: &HashSet<&str>) -> bool {
-    fn supported(stmt: &ast::Stmt) -> bool {
-        let suite = |body: &[ast::Stmt]| body.iter().all(supported);
+/// An augmented assignment reads its receiver slot before updating it. It
+/// can never establish a missing slot, even if the loop runs at least once.
+fn initializer_loop(
+    statement: &ast::Stmt,
+    receiver: &str,
+    ready: &HashSet<&str>,
+    writable: impl Fn(&str) -> bool,
+) -> bool {
+    fn supported(stmt: &ast::Stmt, updates: &mut HashSet<TextRange>) -> bool {
+        let mut suite = |body: &[ast::Stmt]| body.iter().all(|s| supported(s, updates));
         match stmt {
             ast::Stmt::For(s) => !s.is_async && suite(&s.body) && suite(&s.orelse),
             ast::Stmt::While(s) => suite(&s.body) && suite(&s.orelse),
             ast::Stmt::If(s) => {
                 suite(&s.body) && s.elif_else_clauses.iter().all(|arm| suite(&arm.body))
             }
+            ast::Stmt::AugAssign(update) => {
+                updates.insert(update.target.range());
+                true
+            }
             ast::Stmt::Assign(_)
-            | ast::Stmt::AugAssign(_)
             | ast::Stmt::Expr(_)
             | ast::Stmt::Raise(_)
             | ast::Stmt::Break(_)
@@ -4022,7 +4053,8 @@ fn initializer_loop(statement: &ast::Stmt, receiver: &str, ready: &HashSet<&str>
             _ => false,
         }
     }
-    if !supported(statement)
+    let mut updates = HashSet::new();
+    if !supported(statement, &mut updates)
         || ast::helpers::any_over_body(std::slice::from_ref(statement), |expr| match expr {
             ast::Expr::Name(n) => {
                 (n.ctx != ast::ExprContext::Load && n.id == receiver)
@@ -4032,7 +4064,11 @@ fn initializer_loop(statement: &ast::Stmt, receiver: &str, ready: &HashSet<&str>
                     )
             }
             ast::Expr::Attribute(a) => {
-                a.ctx != ast::ExprContext::Load || a.attr.as_str() == "__init__"
+                a.attr.as_str() == "__init__"
+                    || (a.ctx != ast::ExprContext::Load
+                        && !(updates.contains(&a.range())
+                            && receiver_field(expr, receiver)
+                                .is_some_and(|field| ready.contains(field) && writable(field))))
             }
             ast::Expr::Lambda(_) | ast::Expr::Yield(_) | ast::Expr::YieldFrom(_) => true,
             _ => false,
@@ -4378,6 +4414,10 @@ mod fixed_slot_tests {
             "for self in range(n): print(n)",
             "for self.values in range(n): print(n)",
             "for i in range(n): self.values = [i]",
+            "for i in range(n): self.size += i",
+            "for i in range(n): self.values += self",
+            "for i in range(n): self.values += self.missing",
+            "for i in range(n): other.values += i",
             "for i in range(n): print([i for self.values in range(i)])",
             "for i in range(n): print([i for self in range(i)])",
             "while n: self = n",

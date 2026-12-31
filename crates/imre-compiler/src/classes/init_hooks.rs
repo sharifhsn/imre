@@ -494,7 +494,7 @@ fn writes(
         // A loop can execute zero times. Only local work is allowed
         // inside it, with the same receiver-read checks as in __init__.
         if matches!(stmt, ast::Stmt::For(_) | ast::Stmt::While(_))
-            && initializer_loop(stmt, receiver, &initialized)
+            && initializer_loop(stmt, receiver, &initialized, |_| false)
         {
             continue;
         }

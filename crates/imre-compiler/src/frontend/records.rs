@@ -559,7 +559,6 @@ impl Checker<'_> {
                 })
                 || [
                     "__class__",
-                    "__name__",
                     "__qualname__",
                     "__module__",
                     "__getattribute__",
@@ -1712,6 +1711,18 @@ impl Checker<'_> {
                 attribute,
                 "a deprecated forwarding method requires a direct call",
             ));
+        }
+        // A string in the class dictionary does not rename the type.
+        // The class lookup uses the type descriptor ahead of that string.
+        if receiver.is_none()
+            && attribute.attr.as_str() == "__name__"
+            && matches!(
+                decl.static_bindings.get("__name__"),
+                Some(ClassValue::String(_))
+            )
+        {
+            self.binding_reads.borrow_mut().insert(decl.definition);
+            return Ok(unpacking::string(decl.name.clone()));
         }
         if self.implicit_documentation(class, attribute.attr.as_str()) {
             self.binding_reads.borrow_mut().insert(decl.definition);

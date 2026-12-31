@@ -213,9 +213,22 @@ impl<'units> Output<'units> {
                 writeln!(out, "  %result = call {returns} @{body_name}({extended})").unwrap();
                 writeln!(out, "  ret {returns} %result").unwrap();
             });
-            self.define_function(owner, &body_name, returns, &extended, attrs, |out| {
-                out.push_str(code)
-            });
+            // These nonrecursive helpers contain only scalar operations
+            // and at most a terminal call on each path. Their extra pointer
+            // and length arguments are expensive to pass on the stack.
+            // Bound duplication by the source operations, before cold error
+            // paths make LLVM's general inlining heuristic reject the call.
+            let mut size = 0usize;
+            ir::walk_expressions(&function.body, &mut |_| size += 1);
+            let inline = if size <= 48 { " alwaysinline" } else { "" };
+            self.define_function(
+                owner,
+                &body_name,
+                returns,
+                &extended,
+                &format!("{inline}{attrs}"),
+                |out| out.push_str(code),
+            );
         } else if let Some(layout) = stack_layout {
             let body_name = format!("{name}.frame");
             self.define_function(owner, &name, returns, &params, attrs, |out| {

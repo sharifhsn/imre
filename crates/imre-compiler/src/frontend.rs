@@ -5414,7 +5414,7 @@ impl<'a> Checker<'a> {
     fn coerce(&self, value: Expr, expected: Type, node: &impl Ranged) -> Result<Expr, String> {
         self.keep_module_list_layout(&value);
         if matches!(value.ty, Type::PythonAst(_))
-            && let Some(view) = python_ast::coerce(&value, expected)
+            && let Some(view) = python_ast::coerce(&value, expected, self.types)
         {
             return Ok(view);
         }

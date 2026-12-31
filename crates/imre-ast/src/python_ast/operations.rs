@@ -5,6 +5,8 @@ use super::Kind;
 pub enum AstType {
     /// A known Python class or abstract base. The file owns the payload.
     Node(Kind),
+    /// Static handle for a closed set of node classes in the compiler.
+    Alternatives(u32),
     /// A field selected by a runtime name, or a constant's tagged value.
     Field,
 }

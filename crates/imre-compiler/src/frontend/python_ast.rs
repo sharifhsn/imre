@@ -28,7 +28,7 @@ pub(super) fn clear(value: Expr, name: &str) -> Expr {
     )
 }
 
-pub(super) fn coerce(value: &Expr, expected: Type) -> Option<Expr> {
+pub(super) fn coerce(value: &Expr, expected: Type, types: &Types) -> Option<Expr> {
     let Type::PythonAst(from) = value.ty else {
         return None;
     };
@@ -36,7 +36,7 @@ pub(super) fn coerce(value: &Expr, expected: Type) -> Option<Expr> {
         return None;
     }
     let op = match (from, expected) {
-        (Shape::Node(kind), Type::PythonAst(Shape::Node(base))) if kind.is_a(base) => Op::AsNode,
+        _ if types.syntax_subtype(value.ty, expected) => Op::AsNode,
         (_, Type::ObjectValue) => Op::AsObject,
         (Shape::Field, Type::Str) => Op::AsText,
         (Shape::Field, Type::Int) => Op::AsInt,
@@ -52,10 +52,7 @@ pub(super) fn refine(storage: Type, classes: &[InstanceType], types: &Types) -> 
         (FIELD, [InstanceType::List]) => Some(types.list(FIELD)),
         (FIELD, [InstanceType::Exact(Type::Str)]) => Some(Type::Str),
         (FIELD, [InstanceType::Exact(ty @ Type::PythonAst(Shape::Node(_)))]) => Some(*ty),
-        (
-            Type::PythonAst(Shape::Node(parent)),
-            [InstanceType::Exact(Type::PythonAst(Shape::Node(child)))],
-        ) if child.is_a(parent) => Some(tree(*child)),
+        (_, [InstanceType::Exact(ty)]) if types.syntax_subtype(*ty, storage) => Some(*ty),
         _ => None,
     }
 }
@@ -69,7 +66,7 @@ pub(super) fn project(view: Expr, ty: Type, types: &Types) -> Expr {
     } else if ty == Type::Str {
         Op::AsText
     } else {
-        debug_assert!(matches!(ty, Type::PythonAst(Shape::Node(_))));
+        debug_assert!(types.syntax_subtype(ty, tree(Kind::Ast)));
         Op::AsNode
     };
     operation(op, ty, vec![view])

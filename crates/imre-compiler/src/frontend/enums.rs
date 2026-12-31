@@ -486,13 +486,8 @@ impl Checker<'_> {
                 op == ast::CmpOp::IsNot,
             ));
         }
-        if matches!(
-            left.ty,
-            Type::PythonAst(imre_ast::python_ast::AstType::Node(_))
-        ) && matches!(
-            right.ty,
-            Type::PythonAst(imre_ast::python_ast::AstType::Node(_))
-        ) {
+        let ast = python_ast::tree(imre_ast::python_ast::Kind::Ast);
+        if self.types.syntax_subtype(left.ty, ast) && self.types.syntax_subtype(right.ty, ast) {
             let same = python_ast::operation(
                 imre_ast::python_ast::AstOp::Same,
                 Type::Bool,

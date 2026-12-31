@@ -2,7 +2,7 @@
 //! Keep the CPython traversal in Python and specialize only the method selection.
 use super::*;
 use crate::classes::MethodKind;
-use imre_ast::python_ast::{AstOp as Op, AstType as Shape, Kind};
+use imre_ast::python_ast::{AstOp as Op, Kind};
 
 fn call(id: usize, values: Vec<Expr>) -> Expr {
     Expr {
@@ -33,7 +33,9 @@ impl Checker<'_> {
                 || visitor.fields.iter().any(|field| field.name == name)
                 || visitor.abstract_methods.contains(name)
         };
-        if !matches!(node.ty, Type::PythonAst(Shape::Node(_)))
+        if !self
+            .types
+            .syntax_subtype(node.ty, python_ast::tree(Kind::Ast))
             || visitor.attribute_delegate.is_some()
             || ["__getattr__", "__getattribute__"]
                 .iter()
@@ -90,7 +92,7 @@ impl Checker<'_> {
                 || !sig
                     .method
                     .is_some_and(|m| m.kind(self.classes.declarations) == MethodKind::Instance)
-                || !matches!(arg.ty, Type::PythonAst(Shape::Node(base)) if kind.is_a(base))
+                || !self.types.syntax_subtype(python_ast::tree(kind), arg.ty)
             {
                 return Err(fail());
             }

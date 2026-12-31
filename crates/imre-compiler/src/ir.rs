@@ -550,6 +550,7 @@ impl std::fmt::Display for Type {
             Self::Path => "pathlib.Path",
             Self::Range => "range",
             Self::PythonAst(imre_ast::python_ast::AstType::Node(kind)) => kind.schema().name,
+            Self::PythonAst(imre_ast::python_ast::AstType::Alternatives(_)) => "AST node union",
             Self::PythonAst(imre_ast::python_ast::AstType::Field) => "AST field",
             Self::PathInfo => "pathlib.types.PathInfo",
             Self::PurePath(PathFlavor::Posix) => "pathlib.PurePosixPath",

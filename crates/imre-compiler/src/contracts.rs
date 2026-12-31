@@ -1089,7 +1089,12 @@ impl Builtin {
         let valid = match self {
             Self::PythonAst(op) => {
                 use imre_ast::python_ast::{AstOp as Op, AstType, Kind};
-                let node = |ty| matches!(ty, Type::PythonAst(AstType::Node(_)));
+                let node = |ty| {
+                    matches!(
+                        ty,
+                        Type::PythonAst(AstType::Node(_) | AstType::Alternatives(_))
+                    )
+                };
                 let field = Type::PythonAst(AstType::Field);
                 let receiver = |params: &[Type]| {
                     matches!(args, [a, rest @ ..]

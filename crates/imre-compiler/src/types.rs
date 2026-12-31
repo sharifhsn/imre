@@ -6,6 +6,7 @@ use std::fmt::{self, Write};
 
 use crate::ir::{CalendarType, Type};
 use crate::modules::DefinitionId;
+use imre_ast::python_ast::AstType;
 use std::rc::Rc;
 
 const MAX_DESCRIPTION_BYTES: usize = 1024;
@@ -1168,6 +1169,59 @@ impl Types {
     /// Explicit annotations and their narrowed subsets can use the tagged
     /// integer, string and fixed tuple layouts. Do not infer a new union
     /// solely from unrelated unannotated return paths.
+    /// Syntax alternatives share a single node-handle ABI. Only the
+    /// compiler needs the interned member list, never the runtime value.
+    fn syntax_union(&self, members: &[Type]) -> Option<Type> {
+        let mut kinds = Vec::new();
+        for &member in members {
+            let Type::PythonAst(shape) = member else {
+                return None;
+            };
+            match shape {
+                AstType::Field => return None,
+                AstType::Node(kind) => kinds.push(kind),
+                AstType::Alternatives(id) => {
+                    for arm in self.members(Type::Union(id as usize))? {
+                        let Type::PythonAst(AstType::Node(kind)) = arm else {
+                            return None;
+                        };
+                        kinds.push(kind);
+                    }
+                }
+            }
+        }
+        kinds.sort_unstable_by_key(|kind| *kind as u8);
+        kinds.dedup();
+        let mut arms = Vec::new();
+        for &kind in &kinds {
+            if !kinds.iter().any(|&other| kind != other && kind.is_a(other)) {
+                arms.push(Type::PythonAst(AstType::Node(kind)));
+            }
+        }
+        match arms.as_slice() {
+            [] => None,
+            [only] => Some(*only),
+            _ => Some(Type::PythonAst(AstType::Alternatives(
+                self.intern(Shape::Union(arms)).try_into().ok()?,
+            ))),
+        }
+    }
+
+    pub(crate) fn syntax_subtype(&self, actual: Type, target: Type) -> bool {
+        match (actual, target) {
+            (Type::PythonAst(AstType::Node(kind)), Type::PythonAst(AstType::Node(base))) => {
+                kind.is_a(base)
+            }
+            (Type::PythonAst(AstType::Alternatives(id)), Type::PythonAst(_)) => self
+                .members(Type::Union(id as usize))
+                .is_some_and(|arms| arms.into_iter().all(|ty| self.syntax_subtype(ty, target))),
+            (Type::PythonAst(_), Type::PythonAst(AstType::Alternatives(id))) => self
+                .members(Type::Union(id as usize))
+                .is_some_and(|arms| arms.into_iter().any(|ty| self.syntax_subtype(actual, ty))),
+            _ => false,
+        }
+    }
+
     pub(crate) fn declared_union(&self, values: &[Type]) -> Option<Type> {
         self.canonical_union(values, true)
     }
@@ -1195,6 +1249,7 @@ impl Types {
         let ty = match members.as_slice() {
             [] if nullable => Type::None,
             [member] => *member,
+            choices @ [Type::PythonAst(_), ..] => self.syntax_union(choices)?,
             [
                 Type::Calendar(CalendarType::Date),
                 Type::Calendar(CalendarType::DateTime),

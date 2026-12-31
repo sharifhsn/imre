@@ -34,6 +34,7 @@ impl Checker<'_> {
             && match storage {
                 Shape::Node(base) => kind.is_a(base),
                 Shape::Field => true,
+                Shape::Alternatives(_) => self.types.syntax_subtype(ty, value.ty),
             }
         {
             return python_ast::project(value, ty, self.types);

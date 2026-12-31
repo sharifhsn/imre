@@ -23,6 +23,7 @@ mod enums;
 mod exception_forwarders;
 mod exceptions;
 mod inheritance;
+mod init_children;
 mod init_hooks;
 mod init_mappings;
 mod record_hash;
@@ -3136,9 +3137,10 @@ fn collect_class<'syntax>(
         && forwarder.is_none()
     {
         init_exposes_self |= check_initializer(
-            module,
+            graph,
             &methods[initializer],
             InitializerFields {
+                owner: definition,
                 constructor_fields,
                 exception_layout,
                 pending_slots: &mut pending_slots,
@@ -3570,6 +3572,7 @@ pub(crate) fn initializer_assignment<'s>(
 }
 
 struct InitializerFields<'a> {
+    owner: DefinitionId,
     constructor_fields: bool,
     exception_layout: bool,
     slotted: bool,
@@ -3584,7 +3587,7 @@ struct InitializerFields<'a> {
 /// Checks that a constructor initializes the layout before user code can see it,
 /// and reports whether the initialized instance escapes to a callback.
 fn check_initializer(
-    module: &SourceModule,
+    graph: &SourceGraph,
     initializer: &ast::StmtFunctionDef,
     layout: InitializerFields<'_>,
     hooks: &mut init_hooks::Hooks,
@@ -3592,7 +3595,9 @@ fn check_initializer(
     lookup: impl Fn(&str, &HashSet<String>) -> Option<Result<Vec<String>, String>>,
     mut record_value_call: impl FnMut(&str, ReadMode, &HashSet<&str>) -> bool,
 ) -> Result<bool, String> {
+    let module = &graph.modules[layout.owner.module];
     let InitializerFields {
+        owner,
         constructor_fields,
         exception_layout,
         slotted,
@@ -3906,6 +3911,21 @@ fn check_initializer(
             {
                 // This proof permits the call. Only the caller's own
                 // assignment below establishes the target fields.
+            } else if !exception_layout
+                && !base_exposes_self
+                && !published
+                && (inherited.is_empty() || called_super)
+                && let [target] = written_targets
+                && let Some(field) = receiver_field(target, receiver)
+                && declared.contains(field)
+                && !initialized.contains(field)
+                && !setters.contains(field)
+                && declared.difference(&initialized).all(|name| *name == field)
+                && init_children::stores_backrefs(graph, owner, initializer, receiver, value)
+            {
+                // After this assignment child methods can reach the owner.
+                // A derived layout must be complete before entering this base.
+                published = true;
             } else if exception_layout
                 || !(init_hooks::value_call(value, receiver, initializer, &initialized, &declared)
                     .is_some_and(|(name, n)| {

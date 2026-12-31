@@ -347,6 +347,35 @@ mod tests {
     }
 
     #[test]
+    fn a_computed_field_replacement_transfers_its_temporary_owner() {
+        let source = include_str!("../../../../tests/fixtures/classes/field_transfers.py");
+        for plain_native in [false, true] {
+            let ir = compile(
+                source,
+                &CompileOptions {
+                    plain_native,
+                    ..CompileOptions::default()
+                },
+            )
+            .unwrap();
+            let function = ir
+                .split("\ndefine ")
+                .find(|f| f.contains("call i64 @int_add(") && f.contains("store ptr"))
+                .unwrap();
+            let line = function
+                .lines()
+                .find(|s| s.contains("call i64 @int_add("))
+                .unwrap();
+            let result = line.split_whitespace().next().unwrap();
+            assert!(function.contains(&format!("store i64 {result},")));
+            assert_eq!(
+                function.contains(&format!("call void @retain_int_nonzero(i64 {result})")),
+                plain_native
+            );
+        }
+    }
+
+    #[test]
     fn grouped_rows_transfer_fields_and_only_build_empty_lists_on_misses() {
         let source = include_str!("../../../../tests/fixtures/tuple_keys/grouped_records.py");
         for plain_native in [false, true] {

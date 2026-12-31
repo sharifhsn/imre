@@ -484,9 +484,17 @@ impl Emitter<'_, '_> {
             Statement::SetField(receiver, field, rhs) => {
                 let value = self.operand(rhs);
                 let receiver = self.operand(receiver);
-                self.set_field(&receiver.value, *field, &value.value);
-                self.release_operand(&receiver);
-                self.release_operand(&value);
+                if self.plain_native {
+                    self.set_field(&receiver.value, *field, &value.value);
+                    self.release_operand(&receiver);
+                    self.release_operand(&value);
+                } else {
+                    // Target evaluation may raise. Keep the RHS in the
+                    // cleanup set until its destination is known to exist.
+                    self.acquire_field_owner(&value);
+                    self.replace_field(&receiver.value, *field, &value.value);
+                    self.release_operand(&receiver);
+                }
             }
             Statement::AugmentField(receiver, field, op, rhs) => {
                 let receiver = self.operand(receiver);

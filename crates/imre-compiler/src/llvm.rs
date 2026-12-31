@@ -11659,11 +11659,17 @@ impl Emitter<'_, '_> {
 
     /// A fresh record has no previous owner to drop. On any later error,
     /// destruction of the partially filled record releases installed fields.
-    fn initialize_field(&mut self, receiver: &Value, field: usize, item: &Operand) {
+    /// The destination takes one owner. Transfer a temporary's existing
+    /// owner or retain a borrowed alias before releasing the prior value.
+    fn acquire_field_owner(&mut self, item: &Operand) {
         match item.ownership {
             Ownership::Borrowed => self.retain(&item.value),
             Ownership::Owned => self.forget(&item.value),
         }
+    }
+
+    fn initialize_field(&mut self, receiver: &Value, field: usize, item: &Operand) {
+        self.acquire_field_owner(item);
         let pointer = self.field_pointer(receiver, field);
         self.write_field(&pointer, &item.value);
     }

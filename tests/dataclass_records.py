@@ -14,10 +14,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import assignments
 
 ROOT = Path(__file__).resolve().parents[1]
-assignments.BOOTSTRAP = (
-    f"import sys; sys.path.insert(0, {str(ROOT / 'stdlib')!r});\n"
-    + assignments.BOOTSTRAP
-)
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "dataclasses"
 IMPORT = "from dataclasses import dataclass, field\n"
 ITEM = IMPORT + "@dataclass\nclass Item:\n    value: int\n"
@@ -179,6 +175,7 @@ def run_suite(fixtures: Path) -> None:
         check_rejection=check_return_diagnostic,
         label="dataclass and descriptor",
         description=__doc__,
+        reference_package=ROOT / "stdlib" / "imre",
         thinlto_build_timeout=120,
     )
 

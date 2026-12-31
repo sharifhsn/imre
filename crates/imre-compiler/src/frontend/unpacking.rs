@@ -857,6 +857,18 @@ impl Checker<'_> {
                 && let ast::Expr::Name(name) = target
                 && !self.names.contains_key(name.id.as_str())
             {
+                // A guard can refine an int read to Literal[n]. A fresh mutable
+                // local copied from that read can receive any int on a different
+                // edge. Preserve literal declarations and contextual targets.
+                let value = if matches!(value.ty, Type::IntLiteral(_))
+                    && let ast::Expr::Name(source) = rhs
+                    && let Some(slot) = self.stored_name(source.id.as_str())
+                    && self.locals[slot] == Type::Int
+                {
+                    literals::view(value, Type::Int)
+                } else {
+                    value
+                };
                 let value = self.consuming_lists.capture_split(target.range(), value);
                 // Later statements still need the binding after this body lost its output.
                 if value.ty == Type::Unrepresented

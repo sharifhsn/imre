@@ -3311,8 +3311,10 @@ fn annotation(
     module: ModuleId,
     classes: &Classes,
     types: &Types,
-) -> StdResult<Type, String> {
-    annotation_in_class(expression, graph, module, classes, types, None).map_err(Into::into)
+) -> StdResult<Type, Report> {
+    // Keep the primary span so an initializer adding module context can
+    // recognize an already named file, including an imported type alias.
+    annotation_in_class(expression, graph, module, classes, types, None)
 }
 
 fn annotation_in_class(

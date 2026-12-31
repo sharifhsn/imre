@@ -1448,7 +1448,9 @@ fn static_argument(
                             | Intrinsic::NominalClass("collections.abc.Sequence")
                             | Intrinsic::Mapping
                             | Intrinsic::TYPING_MAPPING
-                            | Intrinsic::Declaration("collections.abc.Collection")
+                            | Intrinsic::Declaration(
+                                "collections.abc.Collection" | "typing.Collection"
+                            )
                             | Intrinsic::Literal
                     )
             )
@@ -1604,7 +1606,7 @@ fn static_argument(
                     | Intrinsic::Iterator
                     | Intrinsic::TYPING_SEQUENCE
                     | Intrinsic::NominalClass("collections.abc.Sequence")
-                    | Intrinsic::Declaration("collections.abc.Collection"),
+                    | Intrinsic::Declaration("collections.abc.Collection" | "typing.Collection"),
                 )) => 1,
                 _ => return false,
             };

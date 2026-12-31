@@ -5787,6 +5787,8 @@ impl<'a> Loader<'a> {
                 Intrinsic::Declaration(
                     "warnings.deprecated"
                         | "typing.AnyStr"
+                        | "typing.Collection"
+                        | "collections.abc.Collection"
                         | "typing.Never"
                         | "typing.NoReturn"
                         | "typing.TypedDict"
@@ -5978,7 +5980,7 @@ impl<'a> Loader<'a> {
                                 // decorator semantics. Runtime use is separate.
                                 || matches!(
                                     binding,
-                                    Binding::Intrinsic(Intrinsic::Declaration("typing.NoReturn" | "typing.Never" | "typing.TypedDict" | "typing.AnyStr" | "warnings.deprecated"))
+                                    Binding::Intrinsic(Intrinsic::Declaration("typing.NoReturn" | "typing.Never" | "typing.TypedDict" | "typing.AnyStr" | "typing.Collection" | "collections.abc.Collection" | "warnings.deprecated"))
                                 )
                                 || !matches!(
                                     binding,

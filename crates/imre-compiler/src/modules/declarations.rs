@@ -31,6 +31,7 @@ pub(super) fn symbol(owner: IntrinsicModule, name: &str) -> Option<Binding> {
         (M::Typing, "SupportsFloat") => "typing.SupportsFloat",
         (M::CollectionsAbc, "Generator") => "collections.abc.Generator",
         (M::CollectionsAbc, "Collection") => "collections.abc.Collection",
+        (M::Typing, "Collection") => "typing.Collection",
         (M::ImportlibResources, "files") => "importlib.resources.files",
         (M::Declaration("_tokenize"), "TokenizerIter") => "_tokenize.TokenizerIter",
         (M::Declaration("configparser"), "ConfigParser") => "configparser.ConfigParser",

@@ -2660,6 +2660,25 @@ annotation_in_class(value, graph,module,classes,types,owner)
                             kind: ExprKind::Present(Box::new(view)),
                         }
                     })
+                } else if matches!(value, ast::Expr::Tuple(tuple) if tuple.elts.is_empty())
+                    && let Some(item) = types.sequence_tuple_element(ty)
+                    && let Some(ast::Expr::Subscript(sub)) = parameter.annotation()
+                    && annotations::collection_annotation(graph.resolve_type(module, &sub.value))
+                {
+                    // An empty tuple is observable if the default is forwarded
+                    // or returned. Use the same tuple view as an explicit ().
+                    let empty = Expr {
+                        ty: types.tuple(Vec::new()),
+                        kind: ExprKind::Tuple(Vec::new()),
+                    };
+                    let tuple = Expr {
+                        ty: types.var_tuple(item),
+                        kind: ExprKind::Builtin(Builtin::RecordView, vec![empty]),
+                    };
+                    Ok(Expr {
+                        ty,
+                        kind: ExprKind::Builtin(Builtin::UnionInject, vec![tuple]),
+                    })
                 } else if empty_sequence {
                     // The read-only Sequence contract makes its empty backing list unobservable.
                     Ok(Expr {
@@ -3687,6 +3706,25 @@ fn annotation_with_aliases(
                 .get(&id)
                 .ok_or_else(|| invalid("generic annotation requires a linked native layout"))?;
             Ok(classes.instance(*class))
+        }
+        ast::Expr::Subscript(value)
+            if annotations::collection_annotation(graph.resolve_type(module, &value.value))
+                && let item = nested(&value.slice)?
+                && (matches!(
+                    item,
+                    Type::Str
+                        | Type::Bytes
+                        | Type::Int
+                        | Type::Bool
+                        | Type::Class(_)
+                        | Type::Enum(_)
+                ) || types.is_plain_tuple(item)
+                    || types.text_enum_values(item)) =>
+        {
+            // Preserve the concrete owner and item order. A different kind
+            // of collection, such as a set or mapping, cannot coerce to
+            // either member just because its items have the same type.
+            Ok(types.sequence_union(types.list(item)))
         }
         ast::Expr::Subscript(value)
             if annotations::sequence_annotation(graph.resolve_type(module, &value.value))
@@ -5765,6 +5803,13 @@ impl<'a> Checker<'a> {
         };
         let target = self.types.payload(expected).unwrap_or(expected);
         let mut concrete = self.types.sequence_layout(target);
+        if expression.is_list_expr()
+            && let Some(item) = self.types.sequence_union_element(target)
+        {
+            // A list display already tells us which tag to construct, even
+            // when there are no items from which to infer a storage layout.
+            concrete = self.types.list(item);
+        }
 
         if declaration.is_some()
             && let Some(value) = self.tomllib_expression(expression, Some(concrete))?

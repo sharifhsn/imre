@@ -948,7 +948,10 @@ fn declared_exception_shadow(
     let Binding::Definition(def) = binding else {
         return false;
     };
-    if exception_kind(name).is_none() || !classes.exceptions.contains_key(&def) {
+    if exception_kind(name).is_none()
+        || !(classes.exceptions.contains_key(&def)
+            || (!graph.includes(def) && crate::modules::exception_base(graph, def)))
+    {
         return false;
     }
     let body = &graph.modules[module].parsed.syntax().body;
@@ -965,12 +968,61 @@ fn declared_exception_shadow(
         };
         index
     };
-    // Include bases, decorators and defaults evaluated before binding the
-    // class. Conservatively refuse even deferred references in that prefix.
-    !ast::helpers::any_over_body(
-        &body[..=site],
-        |expr| matches!(expr, ast::Expr::Name(read) if read.id.as_str() == name),
-    )
+    let prefix = &body[..=site];
+    let mut pending = HashSet::from([name.to_owned()]);
+    let reads = |suite: &[ast::Stmt], names: &HashSet<String>| {
+        ast::helpers::any_over_body(
+            suite,
+            |expr| matches!(expr, ast::Expr::Name(read) if names.contains(read.id.as_str())),
+        )
+    };
+    if !reads(prefix, &pending) {
+        return true;
+    }
+    // Function bodies resolve globals when called. Mark every earlier
+    // function that can reach this read, including indirect callers.
+    // A decorator can run its argument while the binding is still absent.
+    let mut first = None;
+    loop {
+        let mut changed = false;
+        for (statement, stmt) in prefix.iter().enumerate() {
+            if let ast::Stmt::FunctionDef(f) = stmt
+                && graph.includes(DefinitionId { module, statement })
+                && !pending.contains(f.name.as_str())
+                && reads(&f.body, &pending)
+            {
+                if !f.decorator_list.is_empty() {
+                    return false;
+                }
+                first = Some(first.map_or(statement, |at: usize| at.min(statement)));
+                changed |= pending.insert(f.name.to_string());
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    // A later import could observe an incompletely initialized module.
+    // Defaults, decorators and bases still run at definition time, even
+    // for a function whose body does not enter the reachable program.
+    for (statement, stmt) in prefix.iter().enumerate() {
+        if first.is_some_and(|at| at < statement)
+            && matches!(stmt, ast::Stmt::Import(_) | ast::Stmt::ImportFrom(_))
+        {
+            return false;
+        }
+        let early_read = if let ast::Stmt::FunctionDef(f) = stmt {
+            let mut header = f.clone();
+            header.body.clear();
+            reads(&[ast::Stmt::FunctionDef(header)], &pending)
+        } else {
+            reads(std::slice::from_ref(stmt), &pending)
+        };
+        if early_read {
+            return false;
+        }
+    }
+    true
 }
 
 fn debug_operand(name: &ast::ExprName, python_optimization: i32) -> Option<ExprKind> {
@@ -19935,6 +19987,24 @@ print(choose("x"))
                 && error.contains("separate variable for the new value of `prefix`"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn earlier_functions_must_not_observe_a_future_exception_binding() {
+        use crate::modules::SourceGraph;
+        let callback = "def later():\n    raise RecursionError('private')\n";
+        let binding = "class RecursionError(Exception):\n    pass\n";
+        for earlier in [
+            "later()\n",
+            "def relay():\n    later()\nrelay()\n",
+            "def get(value=RecursionError):\n    return value\n",
+        ] {
+            let source = format!("{callback}{earlier}{binding}");
+            assert!(crate::check(&source).is_err());
+        }
+        let unused = format!("{callback}{binding}print('ok')\n");
+        let graph = SourceGraph::single_with_mode(&unused, true).unwrap();
+        assert!(super::lower(&graph).is_ok());
     }
 
     #[test]

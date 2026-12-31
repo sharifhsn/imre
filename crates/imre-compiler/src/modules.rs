@@ -52,7 +52,7 @@ mod identity_decorators;
 mod reachability;
 mod source_decorators;
 pub(crate) use reachability::{
-    http_command_key, inert_defaults, inert_literal, plain_class_namespace,
+    exception_base, http_command_key, inert_defaults, inert_literal, plain_class_namespace,
 };
 mod type_aliases;
 pub(crate) use type_aliases::FunctionBound;

@@ -2465,7 +2465,7 @@ fn inert_platform_methods(graph: &SourceGraph, module: ModuleId, branch: &ast::S
 }
 
 /// Rich exception display overrides are reachable through base-class catches.
-fn exception_base(graph: &SourceGraph, id: DefinitionId) -> bool {
+pub(crate) fn exception_base(graph: &SourceGraph, id: DefinitionId) -> bool {
     has_base(graph, id, |module, base| {
         graph.resolve(module, base).is_none()
             && base

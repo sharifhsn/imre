@@ -30,6 +30,15 @@ fn edge(expr: &Expr, receiver: usize) -> Option<(Option<usize>, usize)> {
     let ExprKind::Scope { body, value, clear } = &expr.kind else {
         return None;
     };
+    if let [Statement::If(ready, yes, _)] = body.as_slice()
+        && yes.is_empty()
+        && clear.is_empty()
+    {
+        return Some((
+            Some(field(ready, receiver, Type::Bool)?),
+            field(value, receiver, expr.ty)?,
+        ));
+    }
     let [
         Statement::Assign(object, source),
         Statement::If(ready, yes, _),

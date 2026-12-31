@@ -554,6 +554,39 @@ impl Checker<'_> {
             unreachable!()
         };
         let name = attribute.attr.as_str();
+        // The test and successful projection contain no calls, writes or
+        // suspension points. Reading a local twice cannot change its owner.
+        // Keep dispatch, class defaults and shared nullable storage on the
+        // general path, where the missing arm can produce a value.
+        if matches!(receiver.kind, ExprKind::Local(_))
+            && field.shared.is_none()
+            && !self.classes.declarations.definitions[class]
+                .static_bindings
+                .contains_key(name)
+            && self
+                .classes
+                .declarations
+                .concrete_layouts(class)
+                .all(|id| id == class)
+        {
+            let ready = Expr {
+                ty: Type::Bool,
+                kind: ExprKind::Field(Box::new(receiver.clone()), field.ready),
+            };
+            let result = Expr {
+                ty: field.ty,
+                kind: ExprKind::Field(Box::new(receiver), field.value),
+            };
+            return Ok(Expr::scope(
+                vec![Statement::If(
+                    ready,
+                    vec![],
+                    vec![self.missing_setup_field(class, name)],
+                )],
+                result,
+                vec![],
+            ));
+        }
         let object = self.hidden(receiver.ty);
         let result = self.hidden(field.ty);
         let local = self.local(object);
@@ -621,6 +654,18 @@ impl Checker<'_> {
             field.ty
         };
         let value = self.coerce(value, stored, at)?;
+        if matches!(receiver.kind, ExprKind::Local(_)) {
+            // SetField evaluates its RHS first and acquires the new owner
+            // before dropping the old one. Publish readiness only after a
+            // successful write. Other receivers must still run exactly once.
+            return Ok(Statement::Scope {
+                body: vec![
+                    Statement::set_field(receiver.clone(), field.value, value),
+                    Statement::set_field(receiver, field.ready, Expr::boolean(true)),
+                ],
+                clear: vec![],
+            });
+        }
         let (rhs, object) = (self.hidden(stored), self.hidden(receiver.ty));
         Ok(Statement::Scope {
             body: vec![

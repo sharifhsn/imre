@@ -235,29 +235,44 @@ impl<'units> Output<'units> {
             );
         } else if let Some((layout, prefix)) = stack_layout {
             let body_name = format!("{name}.frame");
-            self.define_function(owner, &name, returns, &params, attrs, |out| {
-                writeln!(out, "entry:\n{prefix}  %frame = alloca {layout}").unwrap();
-                for (i, &slot) in function.params.iter().enumerate() {
-                    let ty = function.locals[slot].llvm();
+            // Inline only the small dispatch wrapper. Recursion itself
+            // stays behind the growable-stack boundary. Place the static
+            // alloca in the entry block even when a fast return is present.
+            let inline = if prefix.is_empty() {
+                ""
+            } else {
+                " alwaysinline"
+            };
+            self.define_function(
+                owner,
+                &name,
+                returns,
+                &params,
+                &format!("{inline}{attrs}"),
+                |out| {
+                    writeln!(out, "entry:\n  %frame = alloca {layout}\n{prefix}").unwrap();
+                    for (i, &slot) in function.params.iter().enumerate() {
+                        let ty = function.locals[slot].llvm();
+                        writeln!(
+                            out,
+                            "  %slot{i} = getelementptr {layout}, ptr %frame, i32 0, i32 {}",
+                            i + 1
+                        )
+                        .unwrap();
+                        writeln!(out, "  store {ty} %arg{i}, ptr %slot{i}").unwrap();
+                    }
                     writeln!(
                         out,
-                        "  %slot{i} = getelementptr {layout}, ptr %frame, i32 0, i32 {}",
-                        i + 1
+                        "  call void @imre_on_call_stack(ptr @{body_name}, ptr %frame)"
                     )
                     .unwrap();
-                    writeln!(out, "  store {ty} %arg{i}, ptr %slot{i}").unwrap();
-                }
-                writeln!(
-                    out,
-                    "  call void @imre_on_call_stack(ptr @{body_name}, ptr %frame)"
-                )
-                .unwrap();
-                writeln!(
-                    out,
-                    "  %result = load {returns}, ptr %frame\n  ret {returns} %result"
-                )
-                .unwrap();
-            });
+                    writeln!(
+                        out,
+                        "  %result = load {returns}, ptr %frame\n  ret {returns} %result"
+                    )
+                    .unwrap();
+                },
+            );
             self.define_function(
                 owner,
                 &body_name,

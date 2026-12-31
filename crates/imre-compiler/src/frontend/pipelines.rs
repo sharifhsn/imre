@@ -625,7 +625,7 @@ impl Checker<'_> {
         // a second time or close it on behalf of the borrower.
         let cursor = self.types.cursor_element(call.ty);
         let record = self.is_record_iterator(call.ty);
-        if record || cursor.is_some() || self.types.is_line_stream(call.ty) {
+        if record || cursor.is_some() || self.can_iterate_stream(call.ty) {
             let mut prepared = if let Some(element) = cursor {
                 self.prepare_cursor(call, element)
             } else if record {
@@ -2204,24 +2204,14 @@ impl<'s> Checker<'s> {
     /// share its position with every reader, including a nested loop on it.
     pub(super) fn prepare_file_lines(&mut self, file: Expr) -> Prepared {
         let source = self.hidden(file.ty);
-        let read = if self.types.is_io_union(file.ty) {
-            self.io_operation(self.local(source), "readline", None)
-                .expect("both file layouts support readline")
-        } else {
-            Expr {
-                ty: if matches!(file.ty, Type::BinaryIO | Type::BytesIO) {
-                    Type::Bytes
-                } else {
-                    Type::Str
-                },
-                kind: ExprKind::Builtin(Builtin::FileReadline, vec![self.local(source)]),
-            }
-        };
+        let read = self.stream_iteration(self.local(source), true);
         let value = self.hidden(read.ty);
         let ready = self.hidden(Type::Bool);
         Prepared {
             evaluate: vec![Statement::Assign(source, file)],
-            acquire: vec![Statement::Expr(self.stream_iter_check(self.local(source)))],
+            acquire: vec![Statement::Expr(
+                self.stream_iteration(self.local(source), false),
+            )],
             next: vec![
                 Statement::Assign(value, read),
                 Statement::Assign(ready, self.truth_value(self.local(value))),
@@ -2299,7 +2289,7 @@ impl<'s> Checker<'s> {
         if !reverse && matches!(iterable.ty, Type::CsvReader(_)) {
             return Ok(self.prepare_csv_reader(iterable));
         }
-        if !reverse && self.types.is_line_stream(iterable.ty) {
+        if !reverse && self.can_iterate_stream(iterable.ty) {
             return Ok(self.prepare_file_lines(iterable));
         }
         let mapping = self.types.mapping(iterable.ty);

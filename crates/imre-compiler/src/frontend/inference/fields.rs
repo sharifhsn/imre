@@ -221,7 +221,12 @@ impl Inference {
                             && method.decorator_list.is_empty()
                             && !signature.asynchronous
                             && !self.generics.borrow().contains_key(&signature.id)
-                            && returns_stream_field(method, &source.name)
+                            && returns_stream_field(
+                                method,
+                                &source.name,
+                                graph,
+                                declaration.method_origins[context.index].module,
+                            )
                         {
                             let mut pending = self.pending.borrow_mut();
                             let slot = &mut pending[signature.id];
@@ -249,8 +254,14 @@ impl Inference {
 }
 
 /// Keep a field's full IO representation when a direct read supplies
-/// one of a method's return paths. No forwarding through a rebound self.
-fn returns_stream_field(function: &ast::StmtFunctionDef, name: &str) -> bool {
+/// one of a method's return paths. Builtin iter also returns the original
+/// stream on success. Never forward through a rebound self or a shadowed iter.
+fn returns_stream_field(
+    function: &ast::StmtFunctionDef,
+    name: &str,
+    graph: &SourceGraph,
+    module: ModuleId,
+) -> bool {
     let Some(first) = function.parameters.iter_non_variadic_params().next() else {
         return false;
     };
@@ -259,7 +270,17 @@ fn returns_stream_field(function: &ast::StmtFunctionDef, name: &str) -> bool {
         && crate::analysis::explicit_returns(function)
             .iter()
             .any(|ret| {
-                matches!(ret.value.as_deref(), Some(ast::Expr::Attribute(field))
+                let value = match ret.value.as_deref() {
+                    Some(ast::Expr::Call(call))
+                        if call.arguments.keywords.is_empty()
+                            && call.arguments.args.len() == 1
+                            && graph.reads_builtin(module, &call.func, "iter") =>
+                    {
+                        call.arguments.args.first()
+                    }
+                    other => other,
+                };
+                matches!(value, Some(ast::Expr::Attribute(field))
                 if field.attr.as_str() == name
                     && matches!(&*field.value, ast::Expr::Name(n) if n.id.as_str() == receiver))
             })

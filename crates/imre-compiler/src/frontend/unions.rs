@@ -411,25 +411,100 @@ impl Checker<'_> {
         )
     }
 
-    /// A file is its own iterator. Acquiring it checks the actual
-    /// stream even if no item will be pulled. Pass a rooted local.
-    pub(super) fn stream_iter_check(&self, stream: Expr) -> Expr {
-        let check = |source| Expr {
-            ty: Type::None,
-            kind: ExprKind::Builtin(Builtin::TextEnter, vec![source]),
+    /// A stream union can retain a concrete wrapper or a Python proxy.
+    /// Implicit iteration looks up special methods on the type. A proxy
+    /// that forwards arbitrary attributes need not be iterable.
+    pub(super) fn can_iterate_stream(&self, ty: Type) -> bool {
+        if self.types.is_line_stream(ty) {
+            return true;
+        }
+        let Some(records) = self.types.stream_records(ty) else {
+            return false;
         };
-        if !self.types.is_io_union(stream.ty) {
-            return check(stream);
+        self.types.stream_widens(self.types.io_union(), ty)
+            && records.into_iter().all(|id| {
+                let classes = self.classes.declarations;
+                // A subclass can override the special methods or the base's
+                // readline. Keep such dispatch out of this sealed operation.
+                if !classes.concrete_layouts(id).eq(std::iter::once(id)) {
+                    return false;
+                }
+                let class = &classes.definitions[id];
+                if class.text_wrapper() {
+                    return ["__iter__", "__next__", "readline"]
+                        .iter()
+                        .all(|name| self.inherited_stream_member(id, name));
+                }
+                class.attribute_delegate.is_some()
+                    && ["__iter__", "__next__", "__getitem__"].iter().all(|&name| {
+                        !class.concrete_methods.contains(name)
+                            && !class.static_bindings.contains_key(name)
+                            && !class.fields.iter().any(|field| field.name == name)
+                    })
+            })
+    }
+
+    /// A file is its own iterator. Keep the original tagged owner rooted
+    /// and project its live handle only for the check or a single pull.
+    /// Iteration checks closure at acquisition even without any pulls.
+    pub(super) fn stream_iteration(&self, stream: Expr, pull: bool) -> Expr {
+        debug_assert!(self.can_iterate_stream(stream.ty));
+        let tagged = !self.types.is_stream_handle(stream.ty);
+        let operation = |source: Expr| {
+            if !pull {
+                return Expr {
+                    ty: Type::None,
+                    kind: ExprKind::Builtin(Builtin::TextEnter, vec![source]),
+                };
+            }
+            let line = Expr {
+                ty: if matches!(source.ty, Type::BinaryIO | Type::BytesIO) {
+                    Type::Bytes
+                } else {
+                    Type::Str
+                },
+                kind: ExprKind::Builtin(Builtin::FileReadline, vec![source]),
+            };
+            if !tagged {
+                return line;
+            }
+            Expr {
+                ty: self.types.union(&[Type::Str, Type::Bytes]).unwrap(),
+                kind: ExprKind::Builtin(Builtin::UnionInject, vec![line]),
+            }
+        };
+        if !tagged {
+            return operation(stream);
         }
         let (test, text, binary) = self.protocol_members(&stream, Type::TextIO, Type::BinaryIO);
-        Expr {
-            ty: Type::None,
-            kind: ExprKind::Conditional(
-                Box::new(test),
-                Box::new(check(text)),
-                Box::new(check(binary)),
-            ),
+        let yes = operation(text);
+        let mut value = Expr {
+            ty: yes.ty,
+            kind: ExprKind::Conditional(Box::new(test), Box::new(yes), Box::new(operation(binary))),
+        };
+        for id in self.types.stream_records(stream.ty).unwrap_or_default() {
+            let (test, record, _) =
+                self.protocol_members(&stream, Type::Class(id), self.types.io_union());
+            let class = &self.classes.declarations.definitions[id];
+            let selected = if class.text_wrapper() {
+                operation(Expr {
+                    ty: Type::TextWrapper,
+                    kind: ExprKind::Field(Box::new(record), 0),
+                })
+            } else {
+                let reason = if pull { "an iterator" } else { "iterable" };
+                calls::type_error(
+                    value.ty,
+                    vec![],
+                    format!("'{}' object is not {reason}", class.node.name),
+                )
+            };
+            value = Expr {
+                ty: value.ty,
+                kind: ExprKind::Conditional(Box::new(test), Box::new(selected), Box::new(value)),
+            };
         }
+        value
     }
 
     /// The default is evaluated even for present attributes. Keep a widened

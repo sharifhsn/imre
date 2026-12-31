@@ -7408,7 +7408,7 @@ impl<'a> Checker<'a> {
         } else {
             self.json_iteration(iterable)
         };
-        if self.types.is_line_stream(iterable.ty) || matches!(iterable.ty, Type::CsvReader(_)) {
+        if self.can_iterate_stream(iterable.ty) || matches!(iterable.ty, Type::CsvReader(_)) {
             let input = if matches!(iterable.ty, Type::CsvReader(_)) {
                 self.prepare_csv_reader(iterable)
             } else {

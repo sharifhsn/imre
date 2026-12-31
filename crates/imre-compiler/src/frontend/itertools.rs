@@ -732,9 +732,9 @@ impl Checker<'_> {
                 },
             );
         }
-        scope
-            .body
-            .push(Statement::Expr(self.stream_iter_check(stream.clone())));
+        scope.body.push(Statement::Expr(
+            self.stream_iteration(stream.clone(), false),
+        ));
         scope.finish(stream)
     }
 
@@ -760,7 +760,7 @@ impl Checker<'_> {
         {
             let iterator = self.record_primitive(cursor, "__iter__", &[], call)?;
             if self.types.cursor_element(iterator.ty).is_some()
-                || self.types.is_line_stream(iterator.ty)
+                || self.can_iterate_stream(iterator.ty)
                 || self.is_record_iterator(iterator.ty)
             {
                 return Ok(iterator);
@@ -772,7 +772,7 @@ impl Checker<'_> {
             ));
         }
         let ty = self.types.payload(cursor.ty).unwrap_or(cursor.ty);
-        if self.types.is_line_stream(ty) {
+        if self.can_iterate_stream(ty) {
             return Ok(self.iter_stream(cursor));
         }
         let cursor = self.deque_cursor(cursor);
@@ -862,7 +862,7 @@ impl Checker<'_> {
                 });
             }
             self.prepare_csv_reader(source)
-        } else if self.types.is_line_stream(source.ty) {
+        } else if self.can_iterate_stream(source.ty) {
             let mut lines = self.prepare_file_lines(source);
             // next(stream) pulls directly. It does not invoke iter(stream)'s
             // separate closed-file check before readline.

@@ -1429,6 +1429,15 @@ impl Checker<'_> {
             return Ok(accepted);
         }
         match binding {
+            Some(Binding::Intrinsic(Intrinsic::RegexPattern)) => {
+                return Ok(vec![
+                    Exact(Type::RegexPattern),
+                    Exact(Type::RegexBytesPattern),
+                ]);
+            }
+            Some(Binding::Intrinsic(Intrinsic::RegexMatch)) => {
+                return Ok(vec![Exact(Type::RegexMatch), Exact(Type::RegexBytesMatch)]);
+            }
             Some(Binding::Intrinsic(Intrinsic::Calendar(CalendarType::Date))) => {
                 return Ok(vec![
                     Exact(Type::Calendar(CalendarType::Date)),

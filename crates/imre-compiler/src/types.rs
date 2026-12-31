@@ -1169,6 +1169,35 @@ impl Types {
                 });
                 Type::Union(self.intern(Shape::Union(ordered)))
             }
+            choices @ [_, _, ..]
+                if choices
+                    .iter()
+                    .any(|ty| matches!(ty, Type::RegexPattern | Type::RegexBytesPattern))
+                    && choices.iter().all(|ty| {
+                        matches!(
+                            ty,
+                            Type::Str | Type::Bytes | Type::RegexPattern | Type::RegexBytesPattern
+                        )
+                    }) =>
+            {
+                // Two live Objects have distinct, always-true tags. Raw
+                // str/bytes can accompany a compiled pattern without
+                // losing their original identity or truth behavior.
+                let ordered = [
+                    Type::Str,
+                    Type::Bytes,
+                    Type::RegexPattern,
+                    Type::RegexBytesPattern,
+                ]
+                .into_iter()
+                .filter(|ty| choices.contains(ty))
+                .collect();
+                Type::Union(self.intern(Shape::Union(ordered)))
+            }
+            [Type::RegexMatch, Type::RegexBytesMatch]
+            | [Type::RegexBytesMatch, Type::RegexMatch] => Type::Union(
+                self.intern(Shape::Union(vec![Type::RegexMatch, Type::RegexBytesMatch])),
+            ),
             [Type::TextIO, Type::BinaryIO] | [Type::BinaryIO, Type::TextIO] => self.io_union(),
             [Type::ObjectValue, Type::Class(_)] | [Type::Class(_), Type::ObjectValue]
                 if declared =>

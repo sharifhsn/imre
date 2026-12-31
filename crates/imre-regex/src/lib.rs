@@ -630,11 +630,22 @@ pub fn translate_substitution(
     alphabet: Alphabet,
     multiline: bool,
 ) -> Result<FixedPattern, String> {
+    translate_substitution_with_flags(pattern, verbose, alphabet, multiline, false)
+}
+
+/// Keep dot semantics consistent for fixed searches and substitutions.
+pub fn translate_substitution_with_flags(
+    pattern: &str,
+    verbose: bool,
+    alphabet: Alphabet,
+    multiline: bool,
+    dotall: bool,
+) -> Result<FixedPattern, String> {
     translate_fixed(
         pattern,
         verbose,
         alphabet,
-        false,
+        dotall,
         Assertions::Substitution,
         multiline,
     )
@@ -649,6 +660,12 @@ fn translate_fixed(
     multiline: bool,
 ) -> Result<FixedPattern, String> {
     let mut parsed = regular_pattern(pattern, verbose, alphabet, dotall, assertions, multiline)?;
+    // Serialize the outer flag into the engine source so analysis,
+    // capture programs and runtime reconstruction share dot semantics.
+    // Scoped (?-s:...) groups can still turn it off within the pattern.
+    if dotall {
+        parsed.source.insert_str(0, "(?s)");
+    }
     // ASCII folding expands individual atoms. Unicode folding also needs the
     // engine's case-insensitive mode for both analysis and execution.
     if alphabet == Alphabet::UnicodeIgnoreCase {
@@ -1664,6 +1681,23 @@ mod tests {
                 assert_eq!(runs.next(tail), None);
             }
         }
+    }
+
+    #[test]
+    fn dotall_survives_translation_and_respects_scoped_flags() {
+        use super::{Alphabet::Unicode, translate_pattern, translate_substitution_with_flags};
+        for (source, newline) in [("a.b", true), ("a(?-s:.)b", false), ("a[.]b", false)] {
+            for translated in [
+                translate_pattern(source, false, Unicode, true, true).unwrap(),
+                translate_substitution_with_flags(source, false, Unicode, false, true).unwrap(),
+            ] {
+                let compiled = Regex::new(&translated.source).unwrap();
+                assert!(compiled.is_match("a.b"));
+                assert_eq!(compiled.is_match("a\nb"), newline, "{source}");
+            }
+        }
+        let ordinary = translate_pattern("a.b", false, Unicode, false, true).unwrap();
+        assert!(!Regex::new(&ordinary.source).unwrap().is_match("a\nb"));
     }
 
     #[test]

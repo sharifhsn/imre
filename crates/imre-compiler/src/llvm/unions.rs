@@ -17,6 +17,10 @@ fn tag(ty: Type) -> u8 {
         | Type::ObjectValue => 2,
         // Both stream arms have Object ownership and stay truthy after
         // close. Their pair never coexists with other owners of tags 3 or 6.
+        // Regex pairs also own always-true Objects. Only patterns
+        // can share their union with the raw str and bytes alternatives.
+        Type::RegexPattern | Type::RegexMatch => 3,
+        Type::RegexBytesPattern | Type::RegexBytesMatch => 6,
         Type::Exception | Type::LogRecord | Type::TextIO | Type::BuiltinClass => 3,
         Type::Class(_)
         | Type::Tuple(_)

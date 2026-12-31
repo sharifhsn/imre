@@ -3416,6 +3416,19 @@ fn annotation_with_aliases(
         Some(Binding::Intrinsic(Intrinsic::ChainMap)) => {
             return Ok(types.chainmap(Type::Str, Type::Int));
         }
+        Some(Binding::Intrinsic(Intrinsic::RegexPattern)) => {
+            return Ok(types
+                .declared_union(&[Type::RegexPattern, Type::RegexBytesPattern])
+                .unwrap());
+        }
+        Some(Binding::Intrinsic(Intrinsic::RegexMatch)) => {
+            return Ok(types
+                .declared_union(&[Type::RegexMatch, Type::RegexBytesMatch])
+                .unwrap());
+        }
+        Some(Binding::Intrinsic(Intrinsic::Declaration("typing.AnyStr"))) => {
+            return Ok(types.declared_union(&[Type::Str, Type::Bytes]).unwrap());
+        }
         Some(Binding::Intrinsic(Intrinsic::TextIO)) => return Ok(Type::TextIO),
         Some(Binding::Intrinsic(Intrinsic::BinaryIO)) => return Ok(Type::BinaryIO),
         Some(Binding::Intrinsic(Intrinsic::JsonDecoderClass)) => return Ok(Type::JsonDecoder),
@@ -3668,14 +3681,13 @@ fn annotation_with_aliases(
                 kind @ (Intrinsic::RegexPattern | Intrinsic::RegexMatch),
             )) = graph.resolve_type(module, &value.value) =>
         {
-            if nested(&value.slice)? != Type::Str {
-                return Err(invalid("regex annotations require str"));
+            match (kind, nested(&value.slice)?) {
+                (Intrinsic::RegexPattern, Type::Str) => Ok(Type::RegexPattern),
+                (Intrinsic::RegexPattern, Type::Bytes) => Ok(Type::RegexBytesPattern),
+                (Intrinsic::RegexMatch, Type::Str) => Ok(Type::RegexMatch),
+                (Intrinsic::RegexMatch, Type::Bytes) => Ok(Type::RegexBytesMatch),
+                _ => Err(invalid("regex annotations require str or bytes")),
             }
-            Ok(if kind == Intrinsic::RegexPattern {
-                Type::RegexPattern
-            } else {
-                Type::RegexMatch
-            })
         }
         ast::Expr::Subscript(value)
             if graph.resolve_type(module, &value.value)
@@ -16906,6 +16918,17 @@ impl<'a> Checker<'a> {
             }
             if receiver.ty == Type::CsvWriter {
                 return self.csv_write(call, attribute.attr.as_str(), receiver);
+            }
+            if matches!(receiver.ty, Type::Union(_))
+                && matches!(
+                    self.types.members(receiver.ty).as_deref(),
+                    Some(
+                        [Type::RegexPattern, Type::RegexBytesPattern]
+                            | [Type::RegexMatch, Type::RegexBytesMatch]
+                    )
+                )
+            {
+                return self.regex_union_method(receiver, attribute, call);
             }
             if matches!(
                 receiver.ty,

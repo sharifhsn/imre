@@ -84,12 +84,11 @@ impl Checker<'_> {
         let ty = self.types.payload(ty).unwrap_or(ty);
         match ty {
             Type::Class(id) => self.classes.truth_dispatch.contains(&id),
-            Type::Union(_) => self
-                .types
-                .members(ty)
-                .unwrap()
-                .into_iter()
-                .any(|member| self.needs_truth_dispatch(member)),
+            Type::Union(_) => self.types.members(ty).unwrap().into_iter().any(|member| {
+                // Direct __bool__ calls normally require no virtual
+                // dispatch. A union must still select their receiver.
+                self.needs_truth_dispatch(member) || self.bool_method(member).is_some()
+            }),
             _ => false,
         }
     }

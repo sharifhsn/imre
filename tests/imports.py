@@ -1186,6 +1186,20 @@ ACCEPTED = {
         "pkg/api/origin.py": "class Item:\n    def read(self) -> int:\n        return 7\n",
         "pkg/api/child.py": "from pkg import Published\nfrom .origin import Item\nprint(Published is Item, Published().read())\n",
     },
+    "argument_shadows_package_child": {
+        "pkg/mode.py": "class Mode:\n    def __init__(self, level: int) -> None: self.level = level\n",
+        "pkg/lines.py": "def count() -> int: return 11\n",
+        "pkg/__init__.py": (
+            "from collections.abc import Collection\nfrom .mode import Mode\nfrom .lines import count\n"
+            "def read(*, mode: Mode, lines: Collection[int] = ()) -> int:\n"
+            "    return mode.level + len(lines)\n"
+            "def total() -> int: return lines.count()\n"
+        ),
+        "main.py": (
+            "import pkg\nprint(pkg.read(mode=pkg.Mode(7)))\n"
+            "print(pkg.read(mode=pkg.Mode(3), lines=(2, 4)))\nprint(pkg.total())\n"
+        ),
+    },
     "child_export_shadows_module": {
         "package/__init__.py": "from .token import number as token\n",
         "package/token.py": "number = 42\n",

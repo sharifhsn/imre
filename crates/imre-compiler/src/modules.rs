@@ -3906,7 +3906,7 @@ impl SourceGraph {
         resolve_members(&self.modules, module, expression, binding, &mut read)
     }
 
-    fn is_package_child(&self, parent: ModuleId, name: &str, child: ModuleId) -> bool {
+    pub(crate) fn is_package_child(&self, parent: ModuleId, name: &str, child: ModuleId) -> bool {
         self.modules[child].name.rsplit_once('.')
             == Some((self.modules[parent].name.as_str(), name))
     }

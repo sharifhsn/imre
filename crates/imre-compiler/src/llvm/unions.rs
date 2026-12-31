@@ -484,7 +484,10 @@ impl Emitter<'_, '_> {
                             && members.iter().any(|t| {
                                 matches!(
                                     t,
-                                    Type::VarTuple(_) | Type::Callable(_) | Type::FunctionValue
+                                    Type::Tuple(_)
+                                        | Type::VarTuple(_)
+                                        | Type::Callable(_)
+                                        | Type::FunctionValue
                                 )
                             });
                     for selected in members.into_iter().filter(|&ty| accepts_tag(ty)) {
@@ -497,7 +500,8 @@ impl Emitter<'_, '_> {
                         };
                         // Tuples, callable records and fixed classes share a
                         // tag. Test the descriptor before treating one as a class.
-                        let inspect_tuple = shared_records && matches!(selected, Type::VarTuple(_));
+                        let inspect_tuple = shared_records
+                            && matches!(selected, Type::Tuple(_) | Type::VarTuple(_));
                         let current = if inspect_tuple
                             || matches!(
                                 (class, selected),

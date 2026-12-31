@@ -1352,6 +1352,15 @@ impl Types {
                 });
                 Type::Union(self.intern(Shape::Union(ordered)))
             }
+            [tuple, record @ Type::Class(_)] | [record @ Type::Class(_), tuple]
+                if declared
+                    && (self.is_plain_tuple(*tuple) || matches!(tuple, Type::VarTuple(_))) =>
+            {
+                // The two owners have the same record tag. Keep the class
+                // first so protocol dispatch tests all of its concrete
+                // descriptors before projecting the tuple arm.
+                Type::Union(self.intern(Shape::Union(vec![*record, *tuple])))
+            }
             [Type::Str, record @ Type::Class(id)] | [record @ Type::Class(id), Type::Str]
                 if declared && !self.0.borrow().custom_truth.contains(id) =>
             {

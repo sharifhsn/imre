@@ -3279,6 +3279,25 @@ fn record_constructor_type(
     Ok(types.record_constructor(base, args))
 }
 
+/// A nominal base already represents every concrete subclass. Remove
+/// redundant direct arms before asking for disjoint runtime tags. Keep
+/// None and unrelated arms, and leave value inference unchanged.
+fn annotation_union(types: &Types, classes: &Classes, mut members: Vec<Type>) -> Option<Type> {
+    let bases: HashSet<_> = members
+        .iter()
+        .filter_map(|ty| match ty {
+            Type::Class(id) => Some(*id),
+            _ => None,
+        })
+        .collect();
+    if bases.len() > 1 {
+        members.retain(|ty| {
+            !matches!(ty, Type::Class(id) if classes.definitions[*id].bases.iter().any(|base| bases.contains(base)))
+        });
+    }
+    types.declared_union(&members)
+}
+
 fn annotation_with_aliases(
     expression: &ast::Expr,
     graph: &SourceGraph,
@@ -3844,7 +3863,7 @@ fn annotation_with_aliases(
             } else {
                 vec![nested(&value.slice)?]
             };
-            types.declared_union(&members).ok_or_else(|| {
+            annotation_union(types, classes, members).ok_or_else(|| {
                 invalid("finite unions support str | bytes and nullable exact types")
             })
         }
@@ -4089,7 +4108,7 @@ fn annotation_with_aliases(
                     "PathLike[bytes] needs a unique concrete bytes path implementation",
                 ));
             }
-            types.declared_union(&members).ok_or_else(|| {
+            annotation_union(types, classes, members).ok_or_else(|| {
                 invalid("finite unions support str | bytes and nullable exact types")
             })
         }
@@ -4568,10 +4587,17 @@ impl<'a> Checker<'a> {
         default: Option<&Expr>,
     ) -> Result<usize, String> {
         let name = parameter.name().as_str();
-        let import = matches!(
-            self.graph.modules[self.module].bindings.get(name),
-            Some(Binding::IntrinsicModule(_))
-        );
+        let source = &self.graph.modules[self.module];
+        let import = match source.bindings.get(name) {
+            Some(Binding::IntrinsicModule(_)) => true,
+            // Loading pkg.child also publishes pkg.child on its parent.
+            // That package attribute must never capture an argument named
+            // child inside a function in pkg/__init__.py.
+            Some(&Binding::Module(child)) if source.is_package => {
+                self.graph.is_package_child(self.module, name, child)
+            }
+            _ => false,
+        };
         let slot = if self.initializing || import || self.parameter_shadows_builtin(name) {
             // The parameter shadows the module-level spelling for reads and calls.
             let slot = self.hidden(ty);

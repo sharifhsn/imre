@@ -11788,7 +11788,8 @@ impl<'a> Checker<'a> {
                 self.unstored_targets.remove(&slot);
                 self.graph
                     .checked_unbound_local_read(self.module, expression.range());
-                return Ok(self.checked_bound_read(slot, flag, name));
+                let origin = self.fixed_origin(expression.range(), None);
+                return Ok(self.checked_bound_read(slot, flag, name, origin));
             }
             return Err(error(
                 self.source,
@@ -13146,7 +13147,7 @@ impl<'a> Checker<'a> {
                     });
                 }
                 if let Some(first) = values.first()
-                    && self.types.ordered_tuple_pair(first.ty)
+                    && self.types.ordered_tuple_comparison(first.ty)
                     && values.iter().all(|v| v.ty == first.ty)
                     && compare
                         .ops

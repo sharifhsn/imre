@@ -4412,7 +4412,7 @@ impl Emitter<'_, '_> {
             self.instruction(format!("icmp {predicate} i32 {equal}, 0"))
         } else {
             match left.ty {
-                Type::Union(_) if self.module.types.ordered_tuple_pair(left.ty) => {
+                Type::Union(_) if self.module.types.ordered_tuple_comparison(left.ty) => {
                     debug_assert_eq!(left.ty, right.ty);
                     let order = self.instruction(format!(
                         "call i32 @imre_tuple_prefix_compare(i64 {}, i64 {})",

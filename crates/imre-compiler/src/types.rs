@@ -1179,7 +1179,7 @@ impl Types {
 
     /// Unlike a general sort key, a comparison can consume a variable
     /// length tuple in a shared position, checking both lengths recursively.
-    pub(crate) fn ordered_tuple_pair(&self, ty: Type) -> bool {
+    pub(crate) fn ordered_tuple_comparison(&self, ty: Type) -> bool {
         fn ordered(types: &Types, ty: Type) -> bool {
             match ty {
                 Type::Tuple(_) if types.is_plain_tuple(ty) => types
@@ -1194,8 +1194,13 @@ impl Types {
                 _ => false,
             }
         }
-        self.tuple_pair(ty)
-            .is_some_and(|[_, long]| ordered(self, long))
+        match ty {
+            Type::Tuple(_) | Type::VarTuple(_) => ordered(self, ty),
+            Type::Union(_) => self
+                .tuple_pair(ty)
+                .is_some_and(|[_, long]| ordered(self, long)),
+            _ => false,
+        }
     }
 
     /// Explicit annotations and their narrowed subsets can use the tagged

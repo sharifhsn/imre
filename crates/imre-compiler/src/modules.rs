@@ -377,6 +377,7 @@ pub(crate) enum IntrinsicModule {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Intrinsic {
+    AstClass(imre_ast::python_ast::Kind),
     Context,
     ContextVar,
     ContextToken,
@@ -1099,6 +1100,11 @@ impl IntrinsicModule {
     }
 
     pub(crate) fn symbol(self, name: &str) -> Option<Binding> {
+        if self == Self::Ast
+            && let Some(kind) = imre_ast::python_ast::Kind::named(name)
+        {
+            return Some(Binding::Intrinsic(Intrinsic::AstClass(kind)));
+        }
         if self == Self::Statistics {
             let symbol = match name {
                 "StatisticsError" => Intrinsic::StatisticsError,
@@ -1289,10 +1295,7 @@ impl IntrinsicModule {
             (Self::Numbers, "Number") => Intrinsic::Number,
             (Self::Numbers, "Rational") => Intrinsic::Named("numbers.Rational"),
             (Self::Ast, "parse") => Intrinsic::Named("ast.parse"),
-            (Self::Ast, "walk") => Intrinsic::Named("ast.walk"),
             (Self::Ast, "unparse") => Intrinsic::Named("ast.unparse"),
-            (Self::Ast, "iter_fields") => Intrinsic::Named("ast.iter_fields"),
-            (Self::Ast, "iter_child_nodes") => Intrinsic::Named("ast.iter_child_nodes"),
             (Self::Ast, "NodeVisitor") => Intrinsic::Named("ast.NodeVisitor"),
             (Self::Ast, "NodeTransformer") => Intrinsic::Named("ast.NodeTransformer"),
             (Self::Ast, "literal_eval") => Intrinsic::Named("ast.literal_eval"),
@@ -4045,6 +4048,9 @@ impl SourceGraph {
             LocalProvider::Definition(id) | LocalProvider::Published(id) => {
                 return attribute.is_none().then_some(Binding::Definition(id));
             }
+            LocalProvider::PublishedValue(id) => {
+                return attribute.is_none().then_some(Binding::Value(id));
+            }
             LocalProvider::Sealed(name) => IntrinsicModule::named(name)?,
         };
         match (&import.symbol, attribute) {
@@ -4065,7 +4071,8 @@ impl SourceGraph {
         let Some(import) = self.modules[module].static_import(stmt) else {
             return false;
         };
-        if let LocalProvider::Published(def) = import.provider {
+        if let LocalProvider::Published(def) | LocalProvider::PublishedValue(def) = import.provider
+        {
             // Import itself observes publication, even if the alias is
             // never loaded. InitializationOrder assigns this extra index
             // only when the module body has completed.
@@ -4098,6 +4105,7 @@ enum LocalProvider {
     Sealed(&'static str),
     Definition(DefinitionId),
     Published(DefinitionId),
+    PublishedValue(DefinitionId),
 }
 
 struct LocalStaticImport {
@@ -4296,6 +4304,7 @@ pub(crate) const LOGGING_CLASSES: &str = "__imre_logging_classes__";
 const LOGGING_HANDLER_CLASSES: &str = "__imre_logging_handler_classes__";
 const METADATA_VERSION: &str = "__imre_metadata_version__";
 const INSPECT_FUNCTIONS: &str = "__imre_inspect_functions__";
+pub(crate) const AST_TRAVERSAL: &str = "__imre_ast_traversal__";
 const TEMPFILE_SPOOL: &str = "__imre_tempfile_spool__";
 const URLLIB_OPEN: &str = "__imre_urllib_open__";
 
@@ -4331,6 +4340,7 @@ enum StdlibMiss {
 fn checked_stdlib_owner(module: IntrinsicModule, name: &str) -> Option<&'static str> {
     match (module, name) {
         (IntrinsicModule::Inspect, "cleandoc") => Some("inspect"),
+        (IntrinsicModule::Ast, "walk" | "iter_child_nodes" | "iter_fields") => Some(AST_TRAVERSAL),
         _ => None,
     }
 }
@@ -4849,7 +4859,9 @@ impl<'a> Loader<'a> {
                 .iter()
                 .filter_map(|import| match import.provider {
                     LocalProvider::Sealed(name) => Some(name),
-                    LocalProvider::Definition(_) | LocalProvider::Published(_) => None,
+                    LocalProvider::Definition(_)
+                    | LocalProvider::Published(_)
+                    | LocalProvider::PublishedValue(_) => None,
                 })
                 .collect::<std::collections::BTreeSet<_>>()
             {
@@ -6273,6 +6285,15 @@ impl<'a> Loader<'a> {
         };
         // A named import loads only the bundled definitions it can call.
         let bundles = [
+            (module == Some(IntrinsicModule::Ast)
+                && imports.is_none_or(|names| {
+                    names.iter().any(|alias| {
+                        alias.name.as_str() == "NodeVisitor"
+                            || checked_stdlib_owner(IntrinsicModule::Ast, alias.name.as_str())
+                                .is_some()
+                    })
+                }))
+            .then_some((AST_TRAVERSAL, include_str!("../stdlib/ast_traversal.py"))),
             (module == Some(IntrinsicModule::ImportlibMetadata)
                 && imports.is_none_or(|names| names.iter().any(|a| a.name.as_str() == "version")))
             .then_some((
@@ -6518,6 +6539,9 @@ impl<'a> Loader<'a> {
     /// Ordinary module loads keep their checked definitions.
     fn load_source(&mut self, name: &str, usage: ImportUse) -> Result<ModuleId, String> {
         let unread = usage == ImportUse::Initialization;
+        if name == AST_TRAVERSAL {
+            return Err("the private ast implementation is not an importable module".into());
+        }
         if name == FRACTION_CLASS {
             return Err("the private Fraction implementation is not an importable module".into());
         }

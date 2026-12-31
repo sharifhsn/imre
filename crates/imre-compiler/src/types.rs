@@ -6,6 +6,7 @@ use std::fmt::{self, Write};
 
 use crate::ir::{CalendarType, Type};
 use crate::modules::DefinitionId;
+use imre_ast::python_ast::AstType;
 use std::rc::Rc;
 
 const MAX_DESCRIPTION_BYTES: usize = 1024;
@@ -134,6 +135,9 @@ pub(crate) enum AnnotationOrigin {
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) enum TupleOrigin {
+    /// Internal cache item (computed Python hash, exact record owner).
+    /// It cannot be constructed by a user tuple expression.
+    HashedRecord,
     Declaration(DefinitionId),
     StructSequence(&'static str, &'static [&'static str]),
     StructTime(Type, Type),
@@ -196,10 +200,11 @@ struct Storage {
     object_providers: HashSet<usize>,
     function_list_items: HashMap<String, Option<Type>>,
     constructor_targets: HashMap<usize, usize>,
+    factory_views: HashMap<(usize, Type), usize>,
     // type[T] may be interned before the source initializer has been
     // normalized. The class owns one checked, receiver-free call ABI.
     constructor_signatures: HashMap<usize, Type>,
-    constructor_slots: BTreeMap<usize, usize>,
+    constructor_slots: BTreeMap<(usize, Option<usize>), usize>,
     exceptions: Vec<NamedException>,
     ids: HashMap<Shape, usize>,
     hashable_records: HashSet<usize>,
@@ -557,6 +562,7 @@ impl Types {
             | Type::FunctionRef
             | Type::OverloadStub
             | Type::PlainObject
+            | Type::PythonAst(_)
             | Type::PathInfo
             | Type::CodecInfo
             | Type::Poll
@@ -1163,6 +1169,59 @@ impl Types {
     /// Explicit annotations and their narrowed subsets can use the tagged
     /// integer, string and fixed tuple layouts. Do not infer a new union
     /// solely from unrelated unannotated return paths.
+    /// Syntax alternatives share a single node-handle ABI. Only the
+    /// compiler needs the interned member list, never the runtime value.
+    fn syntax_union(&self, members: &[Type]) -> Option<Type> {
+        let mut kinds = Vec::new();
+        for &member in members {
+            let Type::PythonAst(shape) = member else {
+                return None;
+            };
+            match shape {
+                AstType::Field => return None,
+                AstType::Node(kind) => kinds.push(kind),
+                AstType::Alternatives(id) => {
+                    for arm in self.members(Type::Union(id as usize))? {
+                        let Type::PythonAst(AstType::Node(kind)) = arm else {
+                            return None;
+                        };
+                        kinds.push(kind);
+                    }
+                }
+            }
+        }
+        kinds.sort_unstable_by_key(|kind| *kind as u8);
+        kinds.dedup();
+        let mut arms = Vec::new();
+        for &kind in &kinds {
+            if !kinds.iter().any(|&other| kind != other && kind.is_a(other)) {
+                arms.push(Type::PythonAst(AstType::Node(kind)));
+            }
+        }
+        match arms.as_slice() {
+            [] => None,
+            [only] => Some(*only),
+            _ => Some(Type::PythonAst(AstType::Alternatives(
+                self.intern(Shape::Union(arms)).try_into().ok()?,
+            ))),
+        }
+    }
+
+    pub(crate) fn syntax_subtype(&self, actual: Type, target: Type) -> bool {
+        match (actual, target) {
+            (Type::PythonAst(AstType::Node(kind)), Type::PythonAst(AstType::Node(base))) => {
+                kind.is_a(base)
+            }
+            (Type::PythonAst(AstType::Alternatives(id)), Type::PythonAst(_)) => self
+                .members(Type::Union(id as usize))
+                .is_some_and(|arms| arms.into_iter().all(|ty| self.syntax_subtype(ty, target))),
+            (Type::PythonAst(_), Type::PythonAst(AstType::Alternatives(id))) => self
+                .members(Type::Union(id as usize))
+                .is_some_and(|arms| arms.into_iter().any(|ty| self.syntax_subtype(actual, ty))),
+            _ => false,
+        }
+    }
+
     pub(crate) fn declared_union(&self, values: &[Type]) -> Option<Type> {
         self.canonical_union(values, true)
     }
@@ -1190,6 +1249,7 @@ impl Types {
         let ty = match members.as_slice() {
             [] if nullable => Type::None,
             [member] => *member,
+            choices @ [Type::PythonAst(_), ..] => self.syntax_union(choices)?,
             [
                 Type::Calendar(CalendarType::Date),
                 Type::Calendar(CalendarType::DateTime),
@@ -1801,6 +1861,39 @@ impl Types {
     /// A checked read-only initializer can iterate class objects from
     /// their original tuple or tagged selectors from the declared list.
     /// Each alternative describes its actual storage, including the tuple.
+    pub(crate) fn collection(&self, item: Type) -> Type {
+        let list = self.list(item);
+        if self.hashable_key(item) {
+            Type::Union(self.intern(Shape::Union(vec![
+                list,
+                self.var_tuple(item),
+                self.set(item),
+            ])))
+        } else {
+            self.sequence_union(list)
+        }
+    }
+
+    /// A set has no positional reads. Keep it out of sequence-only operations.
+    pub(crate) fn set_collection_item(&self, ty: Type) -> Option<Type> {
+        let Type::Union(id) = ty else { return None };
+        let shapes = self.0.borrow();
+        let Shape::Union(arms) = &shapes.shapes[id] else {
+            return None;
+        };
+        let &[list, tuple, set] = arms.as_slice() else {
+            return None;
+        };
+        let item = self.set_element(set)?;
+        (self.element(list) == Some(item) && self.var_tuple_element(tuple) == Some(item))
+            .then_some(item)
+    }
+
+    pub(crate) fn collection_item(&self, ty: Type) -> Option<Type> {
+        self.sequence_union_element(ty)
+            .or_else(|| self.set_collection_item(ty))
+    }
+
     pub(crate) fn class_sequence(&self, list: Type) -> Type {
         debug_assert!(self.element(list).is_some_and(|t| self.class_selector(t)));
         let tuple = self.var_tuple(Type::BuiltinClass);
@@ -1832,7 +1925,7 @@ impl Types {
     /// Physical tuple item type for an already validated read-only sequence.
     pub(crate) fn sequence_tuple_element(&self, ty: Type) -> Option<Type> {
         let members = self.members(ty)?;
-        let [_, tuple] = members.as_slice() else {
+        let ([_, tuple] | [_, tuple, Type::Set(_)]) = members.as_slice() else {
             return None;
         };
         self.var_tuple_element(*tuple)
@@ -1937,6 +2030,7 @@ impl Types {
             | Type::FunctionRef
             | Type::OverloadStub
             | Type::PlainObject
+            | Type::PythonAst(_)
             | Type::PathInfo
             | Type::CodecInfo
             | Type::Poll
@@ -2244,6 +2338,7 @@ impl Types {
                                 .all(|t| matches!(t, Type::Int | Type::Str | Type::Bool))
                         }))
                         || self.payload(field) == Some(Type::Str)
+                        || (matches!(field, Type::Union(_)) && field == self.int_or_float())
                         || self
                             .members(field)
                             .is_some_and(|members| members == [Type::Str, Type::Bytes])
@@ -2407,6 +2502,7 @@ impl Types {
 
     pub(crate) fn namedtuple_metadata(&self, origin: TupleOrigin) -> Option<Rc<NamedTuple>> {
         match origin {
+            TupleOrigin::HashedRecord => None,
             TupleOrigin::Declaration(id) => self.namedtuple(id),
             TupleOrigin::StructTime(..) => Some(Rc::new(NamedTuple {
                 name: "time.struct_time".into(),
@@ -2702,12 +2798,23 @@ impl Types {
             .insert(function, class);
     }
 
+    pub(crate) fn clear_factory_views(&self) {
+        self.0.borrow_mut().factory_views.clear();
+    }
+
+    pub(crate) fn register_factory_view(&self, function: usize, ty: Type, class: usize) {
+        self.0
+            .borrow_mut()
+            .factory_views
+            .insert((function, ty), class);
+    }
+
     /// Every concrete Python class has one identity across all its type[T] views.
     /// The compilation entry owns each singleton in an ordinary managed global.
     pub(crate) fn reserve_constructor_globals(
         &self,
         globals: &mut Vec<Type>,
-        classes: &BTreeMap<usize, Type>,
+        classes: &BTreeMap<(usize, Option<usize>), Type>,
     ) {
         let mut storage = self.0.borrow_mut();
         for (&class, &ty) in classes {
@@ -2716,15 +2823,29 @@ impl Types {
         }
     }
 
-    pub(crate) fn constructor_class(&self, function: usize, ty: Type) -> Option<usize> {
-        self.constructor_base(ty)?;
-        Some(self.0.borrow().constructor_targets[&function])
+    /// A reduced positional ABI cannot share a code pointer with a full
+    /// constructor that takes more arguments. Reuse each matching view.
+    pub(crate) fn constructor_key(
+        &self,
+        function: usize,
+        ty: Type,
+    ) -> Option<(usize, Option<usize>)> {
+        let Type::Callable(signature) = ty else {
+            return None;
+        };
+        if self.constructor_base(ty).is_some() {
+            return Some((*self.0.borrow().constructor_targets.get(&function)?, None));
+        }
+        let storage = self.0.borrow();
+        let class = *storage.factory_views.get(&(function, ty))?;
+        let reduced = storage.constructor_signatures.get(&class) != Some(&ty);
+        Some((class, reduced.then_some(signature)))
     }
 
     pub(crate) fn constructor_slot(&self, function: usize, ty: Type) -> Option<(usize, usize)> {
-        let class = self.constructor_class(function, ty)?;
+        let key = self.constructor_key(function, ty)?;
         let storage = self.0.borrow();
-        Some((storage.constructor_slots[&class], class))
+        Some((storage.constructor_slots[&key], key.0))
     }
 
     /// A module cache keeps its declaration's identity when bound to another name.
@@ -3056,6 +3177,7 @@ impl Types {
         self.indexed_element(ty)
             .or_else(|| self.var_tuple_element(ty))
             .or_else(|| self.readable_set_element(ty))
+            .or_else(|| self.collection_item(ty))
             .or((ty == Type::Str).then_some(Type::Str))
             .or(matches!(ty, Type::Bytes | Type::ByteArray).then_some(Type::Int))
             .or_else(|| {

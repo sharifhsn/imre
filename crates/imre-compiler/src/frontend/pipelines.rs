@@ -31,6 +31,26 @@ pub(super) fn generator_frame(module: String, mut body: Vec<Statement>) -> State
     }
 }
 
+/// Source order matters when both arguments are written by name. In
+/// particular the counter expression can precede evaluation of the iterable.
+fn enumerate_arguments(call: &ast::ExprCall) -> Option<(&ast::Expr, Option<&ast::Expr>)> {
+    let mut values = [None; 2];
+    for (i, arg) in call.arguments.args.iter().enumerate() {
+        *values.get_mut(i)? = Some(arg);
+    }
+    for keyword in &call.arguments.keywords {
+        let index = match keyword.arg.as_ref()?.as_str() {
+            "iterable" => 0,
+            "start" => 1,
+            _ => return None,
+        };
+        if values[index].replace(&keyword.value).is_some() {
+            return None;
+        }
+    }
+    Some((values[0]?, values[1]))
+}
+
 /// Recognize a forward split with a literal one-byte separator and no limit.
 fn byte_split_source(source: &Iteration) -> Option<(&Expr, u8)> {
     let Iteration::Container {
@@ -221,7 +241,8 @@ impl ClauseLowering for GeneratorClauses<'_, '_> {
             .iter()
             .filter_map(|name| checker.names.get(name).copied())
             .collect::<HashSet<_>>();
-        for (slot, _) in &checker.narrowed.clone() {
+        checker.narrowed.forget_paths();
+        for (slot, _) in checker.narrowed.clone().iter() {
             if !stable.contains(slot) {
                 checker.narrowed.remove_mut(slot);
             }
@@ -1295,29 +1316,29 @@ impl<'s> Checker<'s> {
                 self.callback_input(call, element, pipeline, Consumption::Normal, join)?
             }
             PipelineBuiltin::Enumerate => {
-                if !call.arguments.keywords.is_empty()
-                    || !(1..=2).contains(&call.arguments.args.len())
-                {
+                let Some((iterable, initial)) = enumerate_arguments(call) else {
                     return Err(error(
                         self.source,
                         call,
-                        "enumerate requires an iterable and an optional positional integer start",
+                        "enumerate requires an iterable and an optional integer start",
                     ));
-                }
+                };
+                let start_first = initial.is_some_and(|start| start.start() < iterable.start());
                 let fields =
                     element.and_then(|ty| self.types.fields(self.types.payload(ty).unwrap_or(ty)));
                 let element = fields.as_deref().and_then(|fields| match fields {
                     [Type::Int, element] => Some(*element),
                     _ => None,
                 });
-                let source = self.expansion_input(&call.arguments.args[0], element)?;
-                if let Some(needle) = split_needle
+                let source = self.expansion_input(iterable, element)?;
+                if !start_first
+                    && let Some(needle) = split_needle
                     && let Some((text, separator)) = byte_split_source(&source)
                     && text.ty == Type::Str
                     && !needle.is_empty()
                     && !needle.as_bytes().contains(&separator)
                 {
-                    let start = if let Some(expr) = call.arguments.args.get(1) {
+                    let start = if let Some(expr) = initial {
                         self.expr_expected(expr, Type::Int)?
                     } else {
                         Expr::integer(0)
@@ -1334,13 +1355,18 @@ impl<'s> Checker<'s> {
                 let source = self.fuse_split(source);
                 let mut input = self.prepare_iteration(source, call, false)?;
                 self.hint_empty_iteration(&input, element);
-                let start = if let Some(start) = call.arguments.args.get(1) {
+                let start = if let Some(start) = initial {
                     self.expr_expected(start, Type::Int)?
                 } else {
                     Expr::integer(0)
                 };
                 let counter = self.hidden(Type::Int);
-                input.evaluate.push(Statement::Assign(counter, start));
+                let init = Statement::Assign(counter, start);
+                if start_first {
+                    input.evaluate.insert(0, init);
+                } else {
+                    input.evaluate.push(init);
+                }
                 input.evaluate.append(&mut input.acquire);
                 let ty = self.types.tuple(vec![Type::Int, self.locals[input.value]]);
                 let value = self.hidden(ty);
@@ -1987,9 +2013,23 @@ impl<'s> Checker<'s> {
             unreachable!()
         };
         let items = self.iteration_method_call(call, attr, class, record)?;
-        let mut a = self.prepare_container(dict, true, call, false)?;
-        let mut b = self.prepare_container(items, false, call, false)?;
+        let a = self.prepare_container(dict, true, call, false)?;
+        let b = self.prepare_container(items, false, call, false)?;
         self.expect(self.locals[a.value], self.locals[b.value], call)?;
+        Ok(self.select_container(receiver, slot, test, a, b))
+    }
+
+    /// Evaluate one receiver, acquire only the selected cursor and retain
+    /// that choice across pulls. This keeps mutations visible to the iterator.
+    fn select_container(
+        &mut self,
+        receiver: Expr,
+        slot: usize,
+        test: Expr,
+        mut a: Prepared,
+        mut b: Prepared,
+    ) -> Prepared {
+        debug_assert_eq!(self.locals[a.value], self.locals[b.value]);
         let value = self.hidden(self.locals[a.value]);
         let ready = self.hidden(Type::Bool);
         let selected = self.hidden(Type::Bool);
@@ -2007,7 +2047,7 @@ impl<'s> Checker<'s> {
         a.clear.extend(b.clear);
         a.clear.extend([slot, selected, ready, value]);
         a.writes.extend(b.writes);
-        Ok(Prepared {
+        Prepared {
             evaluate: vec![
                 Statement::Assign(slot, receiver),
                 Statement::Assign(selected, test),
@@ -2021,7 +2061,7 @@ impl<'s> Checker<'s> {
             eager_list: None,
             writes: a.writes,
             clear: a.clear,
-        })
+        }
     }
 
     /// Adapts existing concrete iteration without introducing a public iterator
@@ -2283,6 +2323,16 @@ impl<'s> Checker<'s> {
         } else {
             self.json_iteration(iterable)
         };
+        if !reverse
+            && !items
+            && let Some(item) = self.types.set_collection_item(iterable.ty)
+        {
+            let slot = self.hidden(iterable.ty);
+            let (test, set, sequence) = self.collection_members(&self.local(slot), item);
+            let a = self.prepare_container(set, false, node, false)?;
+            let b = self.prepare_container(sequence, false, node, false)?;
+            return Ok(self.select_container(iterable, slot, test, a, b));
+        }
         if !reverse && !items && iterable.ty == Type::ObjectValue {
             return Ok(self.prepare_cursor(self.erased_cursor(iterable), Type::ObjectValue));
         }
@@ -3708,6 +3758,150 @@ impl<'s> Checker<'s> {
         }
     }
 
+    /// Limit native comparisons to layouts with Python-compatible ordering.
+    /// In particular an enum's storage word need not describe its value order.
+    fn extremum_ordered(&self, ty: Type) -> bool {
+        let primitive = |t| matches!(t, Type::Int | Type::Str | Type::Bytes | Type::Bool);
+        primitive(ty)
+            || ty == Type::Float
+            || (matches!(ty, Type::Union(_)) && ty == self.types.int_or_float())
+            || ty.is_posix_path()
+            || self.types.var_tuple_element(ty).is_some_and(primitive)
+            || (self.types.is_plain_tuple(ty)
+                && self
+                    .types
+                    .fields(ty)
+                    .is_some_and(|fields| fields.into_iter().all(primitive)))
+    }
+
+    fn improves(&mut self, order: Compare, candidate: Expr, best: Expr) -> Expr {
+        if matches!(candidate.ty, Type::Union(_)) && candidate.ty == self.types.int_or_float() {
+            return self
+                .number_comparison(&[candidate, best], &[order.operator()])
+                .expect("orderable number union");
+        }
+        if candidate.ty != Type::Bool {
+            return compare(order, candidate, best);
+        }
+        // A signed one-bit comparison would reverse the Python order.
+        let (first, second) = if matches!(order, Compare::Less) {
+            (best, candidate)
+        } else {
+            (candidate, best)
+        };
+        Expr {
+            ty: Type::Bool,
+            kind: ExprKind::Boolean(true, vec![first, not(second)]),
+        }
+    }
+
+    /// Keep the original item and its key separately. A key can observe
+    /// mutation, raise, or return an owner unrelated to the selected item.
+    fn keyed_extremum(
+        &mut self,
+        call: &ast::ExprCall,
+        source: &ast::Expr,
+        name: &str,
+        order: Compare,
+    ) -> Result<Expr, String> {
+        let iteration = self.expansion_input(source, None)?;
+        let mut input = self.prepare_iteration(iteration, source, false)?;
+        let element = self.locals[input.value];
+        let empty = self.hidden(Type::Bool);
+        let best = self.hidden(element);
+        let mut clear = vec![empty, best];
+        let mut default = None;
+        let mut key = None;
+        // Evaluate the source followed by keyword expressions in written
+        // order. Iterator acquisition and all calls to the key come later.
+        for kw in &call.arguments.keywords {
+            match kw.arg.as_deref() {
+                Some("default") if default.is_none() => {
+                    let value = self.expr_expected(&kw.value, element)?;
+                    let slot = self.hidden(element);
+                    input.evaluate.push(Statement::Assign(slot, value));
+                    clear.push(slot);
+                    default = Some(slot);
+                }
+                Some("key") if key.is_none() => {
+                    let position = input.evaluate.len();
+                    key = Some(match self.item_callback(&kw.value)? {
+                        ItemCallback::Lambda(lambda) => {
+                            self.forget_pull_writes(&input);
+                            self.immediate_lambda(lambda, vec![self.local(input.value)])?
+                        }
+                        callback => {
+                            let callback = callback.bind(self, element, None)?;
+                            if callback.ty == Type::None {
+                                input.evaluate.push(Statement::Expr(callback));
+                                self.local(input.value)
+                            } else {
+                                self.apply_item_callback(
+                                    &mut input, callback, position, name, call,
+                                )?
+                                .0
+                            }
+                        }
+                    });
+                }
+                _ => {
+                    return Err(error(
+                        self.source,
+                        kw,
+                        "expected one key and an optional default",
+                    ));
+                }
+            }
+        }
+        self.forget_pull_writes(&input);
+        let key = key.expect("key selected by extremum_call");
+        let ty = key.ty;
+        if !self.extremum_ordered(ty) {
+            return Err(error(
+                self.source,
+                call,
+                "min and max require an orderable key",
+            ));
+        }
+        let candidate = self.hidden(ty);
+        let winning_key = self.hidden(ty);
+        input.clear.extend([candidate, winning_key]);
+        let improves = self.improves(order, self.local(candidate), self.local(winning_key));
+        input.next.extend([
+            Prepared::exhaust_if_empty(self.local(input.ready)),
+            Statement::Assign(candidate, key),
+            Statement::If(
+                Expr {
+                    ty: Type::Bool,
+                    kind: ExprKind::Boolean(false, vec![self.local(empty), improves]),
+                },
+                vec![
+                    Statement::Assign(winning_key, self.local(candidate)),
+                    Statement::Assign(best, self.local(input.value)),
+                    Statement::Assign(empty, Expr::boolean(false)),
+                ],
+                Vec::new(),
+            ),
+            Statement::Clear(candidate),
+            Statement::Clear(input.value),
+        ]);
+        let mut body = vec![Statement::Assign(empty, Expr::boolean(true))];
+        body.extend(input.loop_suite(Vec::new(), Vec::new()));
+        let fallback = match default {
+            Some(slot) => Statement::Assign(best, self.local(slot)),
+            None => raise_value_error(format!("{name}() iterable argument is empty")),
+        };
+        body.push(Statement::If(self.local(empty), vec![fallback], Vec::new()));
+        Ok(Expr {
+            ty: element,
+            kind: ExprKind::Scope {
+                body,
+                value: Box::new(self.local(best)),
+                clear,
+            },
+        })
+    }
+
     /// Reduce homogeneous operands in one pass, retaining the first equal item.
     pub(super) fn extremum_call(
         &mut self,
@@ -3742,6 +3936,17 @@ impl<'s> Checker<'s> {
                 kind: ExprKind::Builtin(operation, args),
             });
         }
+        if let [source] = call.arguments.args.as_ref()
+            && !matches!(source, ast::Expr::Starred(_))
+            && call
+                .arguments
+                .keywords
+                .iter()
+                .any(|kw| kw.arg.as_deref() == Some("key"))
+            && self.unshadowed_builtin(&call.func, name)
+        {
+            return self.keyed_extremum(call, source, name, order);
+        }
         let mut default = None;
         let input = match (
             call.arguments.args.as_ref(),
@@ -3763,8 +3968,8 @@ impl<'s> Checker<'s> {
             {
                 let iterable = self.expr(source)?;
                 let value = self.expr(&keyword.value)?;
-                if matches!(value.ty, Type::Int | Type::Float | Type::Str)
-                    && self.types.element(iterable.ty) == Some(value.ty)
+                if self.extremum_ordered(value.ty)
+                    && self.types.iteration_element(iterable.ty, false) == Some(value.ty)
                 {
                     default = Some(value);
                     Some(self.iteration_value(iterable, false, source)?)
@@ -3797,11 +4002,8 @@ impl<'s> Checker<'s> {
                     }),
             };
             // Empty tuples never yield. All actual items are checked below.
-            if item == Some(Type::Float) {
-                Type::Float
-            } else {
-                Type::Int
-            }
+            item.filter(|&ty| self.extremum_ordered(ty))
+                .unwrap_or(Type::Int)
         };
         let best = self.hidden(element);
         let empty = self.hidden(Type::Bool);
@@ -3823,7 +4025,7 @@ impl<'s> Checker<'s> {
                     false,
                     vec![
                         checker.local(empty),
-                        compare(order, item.clone(), checker.local(best)),
+                        checker.improves(order, item.clone(), checker.local(best)),
                     ],
                 ),
             };

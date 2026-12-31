@@ -517,6 +517,7 @@ impl Builtin {
                 | ProcessOperation::TimeoutField(_) => Contract::new(true, PreservesLists),
             },
             Self::RegexCapture { known, .. } => Contract::new(!known, PreservesLists),
+            Self::PythonAst(_) => Contract::new(true, PreservesLists),
             Self::Document(_) => Contract::new(true, Unknown),
             Self::Numeric(_) => Contract::new(true, PreservesOwners),
             Self::ByteArrayReverse => Contract::new(false, PreservesLists),
@@ -1086,6 +1087,75 @@ impl Builtin {
             _ => false,
         };
         let valid = match self {
+            Self::PythonAst(op) => {
+                use imre_ast::python_ast::{AstOp as Op, AstType, Kind};
+                let node = |ty| {
+                    matches!(
+                        ty,
+                        Type::PythonAst(AstType::Node(_) | AstType::Alternatives(_))
+                    )
+                };
+                let field = Type::PythonAst(AstType::Field);
+                let receiver = |params: &[Type]| {
+                    matches!(args, [a, rest @ ..]
+                    if matches!(a.ty,Type::PythonAst(_))
+                        && rest.iter().map(|a| a.ty).eq(params.iter().copied()))
+                };
+                match op {
+                    Op::Parse => {
+                        signature(
+                            &[Type::Str, Type::Str, Type::Str, Type::Int, Type::Bool],
+                            result,
+                        ) && matches!(
+                            result,
+                            Type::PythonAst(AstType::Node(
+                                Kind::Ast | Kind::Module | Kind::Expression | Kind::Interactive
+                            ))
+                        )
+                    }
+                    Op::Version => signature(&[Type::Int, Type::Int], Type::Int),
+                    Op::AsNode => receiver(&[]) && node(result),
+                    Op::AsObject => receiver(&[]) && result == Type::ObjectValue,
+                    Op::ClassName => receiver(&[]) && result == Type::Str,
+                    Op::Fields => {
+                        receiver(&[]) && types.var_tuple_element(result) == Some(Type::Str)
+                    }
+                    Op::Get => receiver(&[Type::Str]) && result == field,
+                    Op::Has => receiver(&[Type::Str]) && result == Type::Bool,
+                    Op::ClearText => receiver(&[Type::Str]) && result == Type::None,
+                    Op::ReadInt | Op::Position => receiver(&[Type::Int]) && result == Type::Int,
+                    Op::ReadNode => {
+                        receiver(&[Type::Int]) && node(types.payload(result).unwrap_or(result))
+                    }
+                    Op::ReadNodes => {
+                        receiver(&[Type::Int]) && types.element(result).is_some_and(node)
+                    }
+                    Op::ReadText => receiver(&[Type::Int]) && result == Type::Str,
+                    Op::ReadOptionalText => {
+                        receiver(&[Type::Int]) && types.payload(result) == Some(Type::Str)
+                    }
+                    Op::ReadTexts => {
+                        receiver(&[Type::Int]) && types.element(result) == Some(Type::Str)
+                    }
+                    Op::IsNode => receiver(&[Type::Int]) && result == Type::Bool,
+                    Op::IsList
+                    | Op::IsNone
+                    | Op::IsStr
+                    | Op::IsInt
+                    | Op::IsBool
+                    | Op::IsFloat
+                    | Op::IsBytes => receiver(&[]) && result == Type::Bool,
+                    Op::AsText => signature(&[field], Type::Str),
+                    Op::Repr => receiver(&[]) && result == Type::Str,
+                    Op::AsInt => signature(&[field], Type::Int),
+                    Op::Elements => {
+                        signature(&[field], result) && types.element(result) == Some(field)
+                    }
+                    Op::Same => {
+                        matches!(args, [a,b] if node(a.ty) && node(b.ty)) && result == Type::Bool
+                    }
+                }
+            }
             Self::GeneratorJoin { .. } => false, // Only valid before frame resolution.
             Self::ObjectNumberOrder { op, reversed } => {
                 use crate::ir::Compare;

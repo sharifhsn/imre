@@ -153,8 +153,14 @@ unsafe fn hash_tuple<H: Hasher>(value: *const Word, state: &mut H) -> Result<(),
         // SAFETY: the root owns every tuple in the traversal and its descriptor.
         let layout = unsafe { super::records::descriptor(value) };
         let length = layout.len();
-        if layout.identity_key() || layout.has_toml_hash() {
-            if layout.identity_key() {
+        if layout.identity_key() || layout.has_toml_hash() || layout.hashed_record_key() {
+            if layout.hashed_record_key() {
+                // Compiler-only pair. Hash the saved result, never mutable fields.
+                // Tuple equality still visits the owner on collisions.
+                debug_assert_eq!(length, 2);
+                // SAFETY: the first element is the owned int returned by SlotHash.
+                unsafe { IntKey::borrow(*value) }.hash(state);
+            } else if layout.identity_key() {
                 // The table pins a nonmoving record for as long as it is a key.
                 value.hash(state);
             } else {

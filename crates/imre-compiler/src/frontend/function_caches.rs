@@ -100,14 +100,54 @@ fn builtin(op: Builtin, ty: Type, args: Vec<Expr>) -> Expr {
     }
 }
 
+// Only exact records with generated structural equality can be compared
+// during a table probe. Run the user hash before borrowing the table.
+pub(super) fn record_key(classes: &ClassInfo<'_>, ty: Type) -> bool {
+    let Type::Class(id) = ty else { return false };
+    let info = &classes.declarations.definitions[id];
+    info.dataclass
+        .is_some_and(|d| d.eq && !d.frozen && !d.value_struct)
+        && info.bases.is_empty()
+        && !classes.has_concrete_subclasses(id)
+        && !info.concrete_methods.contains("__eq__")
+        && info.concrete_methods.contains("__hash__")
+        && classes.fields[id].iter().all(|&field| {
+            classes.types.immutable_key_field(field)
+                || classes
+                    .types
+                    .set_element(field)
+                    .is_some_and(|element| classes.types.immutable_key_field(element))
+        })
+}
+
+fn key_type(types: &Types, ty: Type) -> Type {
+    if matches!(ty, Type::Class(_)) && !types.hashable_key(ty) {
+        types.namedtuple_layout(crate::types::TupleOrigin::HashedRecord, vec![Type::Int, ty])
+    } else {
+        ty
+    }
+}
+
 pub(super) fn wrapper(
     signature: &Signature,
     raw: usize,
-    types: &Types,
+    classes: &ClassInfo<'_>,
     policy: Policy,
+    calls: &mut HashSet<usize>,
 ) -> ir::Function {
+    let mut methods = HashMap::new();
+    for p in &signature.params {
+        if let Type::Class(id) = p.ty
+            && !classes.types.hashable_key(p.ty)
+            && policy.capacity != 0
+        {
+            let method = classes.methods[id]["__hash__"].id;
+            calls.insert(method);
+            methods.insert(p.ty, method);
+        }
+    }
     build_wrapper(
-        types,
+        classes.types,
         &signature.params.iter().map(|p| p.ty).collect::<Vec<_>>(),
         signature.returns,
         policy,
@@ -115,6 +155,7 @@ pub(super) fn wrapper(
             id: signature.id,
             raw,
         },
+        &methods,
     )
 }
 
@@ -138,8 +179,8 @@ fn cache_table(types: &Types, params: &[Type], result: Type) -> Type {
     }
     let key = match params {
         [] => Type::Int,
-        [key] => *key,
-        _ => types.tuple(params.to_vec()),
+        [key] => key_type(types, *key),
+        _ => types.tuple(params.iter().map(|&p| key_type(types, p)).collect()),
     };
     types.dict(key, result)
 }
@@ -150,6 +191,7 @@ fn build_wrapper(
     value: Type,
     policy: Policy,
     backing: Backing,
+    methods: &HashMap<Type, usize>,
 ) -> ir::Function {
     let context = match backing {
         Backing::Module { .. } => None,
@@ -188,19 +230,48 @@ fn build_wrapper(
             }
         }
     }
-    let key = match args.as_slice() {
+    let mut keys = args.clone();
+    for key in &mut keys {
+        let ty = key_type(types, key.ty);
+        if ty == key.ty {
+            continue;
+        }
+        let hash = if policy.capacity == 0 {
+            Expr::integer(0)
+        } else {
+            let value = Expr {
+                ty: Type::Int,
+                kind: ExprKind::Call(
+                    methods[&key.ty],
+                    ir::CallArgs::positional(vec![key.clone()]),
+                ),
+            };
+            builtin(Builtin::SlotHash, Type::Int, vec![value])
+        };
+        let slot = locals.len();
+        locals.push(ty);
+        body.push(Statement::Assign(
+            slot,
+            Expr {
+                ty,
+                kind: ExprKind::Tuple(vec![hash, key.clone()]),
+            },
+        ));
+        *key = Expr::local(slot, ty);
+    }
+    let key = match keys.as_slice() {
         [] => Expr::integer(0),
         [arg] if types.is_len_argument(arg.ty) => field(arg.clone(), 2, types.len_key()),
         [arg] => arg.clone(),
         _ => {
-            let ty = types.tuple(parameters.to_vec());
+            let ty = types.tuple(keys.iter().map(|key| key.ty).collect());
             let slot = locals.len();
             locals.push(ty);
             body.push(Statement::Assign(
                 slot,
                 Expr {
                     ty,
-                    kind: ExprKind::Tuple(args.clone()),
+                    kind: ExprKind::Tuple(keys),
                 },
             ));
             Expr::local(slot, ty)
@@ -416,6 +487,7 @@ impl Checker<'_> {
                     returns,
                     policy,
                     Backing::Owned(layout),
+                    &HashMap::new(),
                 ),
             },
         );

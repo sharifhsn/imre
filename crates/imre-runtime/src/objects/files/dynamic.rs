@@ -95,12 +95,12 @@ impl Target {
     /// with its concrete tag, or inside a closed union (tag 8).
     unsafe fn decode(word: usize, tag: u32) -> Result<Self> {
         let (word, tag) = if tag == 8 {
-            (word & !7, (word & 7) as u32)
+            (crate::objects::unions::member(word).0, (word & 7) as u32)
         } else {
             (word, tag)
         };
         // SAFETY: path spellings and bytes remain owned after this expression.
-        // A tagged integer has aligned storage while a direct one may be small.
+        // Both closed and direct descriptor arguments now carry native Int words.
         unsafe {
             Ok(match tag {
                 0 => Self::Text(StrOwner::acquire_word(word)),

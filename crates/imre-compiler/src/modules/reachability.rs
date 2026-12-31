@@ -204,6 +204,15 @@ impl<'a> Visitor<'a> for References<'_> {
         }
         if let ast::Expr::Call(call) = expr
             && let Some(method) = call.func.as_attribute_expr()
+            && matches!(method.attr.as_str(), "visit" | "generic_visit")
+            && let Some(def) = self
+                .graph
+                .bundled_definition(super::AST_TRAVERSAL, "generic_visit")
+        {
+            self.found.definitions.insert(def);
+        }
+        if let ast::Expr::Call(call) = expr
+            && let Some(method) = call.func.as_attribute_expr()
             && matches!(
                 method.attr.as_str(),
                 "loadTestsFromModule" | "loadTestsFromTestCase"
@@ -1191,6 +1200,13 @@ impl Reachable {
                                 || (name == "__hash__" && !is_dataclass(graph, id.module, class))
                                 // A class retained solely to run its definition
                                 // cannot receive an implicit length or truth call.
+                                || (matches!(name, "__mul__" | "__add__" | "__sub__")
+                                    && class.body.iter().any(|statement| {
+                                        matches!(statement, ast::Stmt::Assign(a)
+                                            if matches!(a.targets.as_slice(), [ast::Expr::Name(target)]
+                                                if matches!(target.id.as_str(), "__rmul__" | "__radd__" | "__rsub__"))
+                                            && matches!(&*a.value, ast::Expr::Name(source) if source.id.as_str() == name))
+                                    }))
                                 || (name == "__len__" && !refs.found.initialization_only.contains(&id))
                                 || (matches!(name, "__getitem__" | "__contains__")
                                     && has_base(graph, id, |module, base| {
@@ -3347,12 +3363,28 @@ owner = Owner()
     }
 
     #[test]
+    fn reflected_alias_keeps_the_forward_slot_with_no_explicit_attribute_read() {
+        reachable(
+            "class Scale:\n    def __mul__(self, n: int) -> int: return n * 2\n    __rmul__ = __mul__\nprint(3 * Scale())\n",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn reachable_lengths_can_infer_their_numeric_return() {
+        reachable(
+            "class Sized:\n    def __len__(self): return 0\nprint(len(Sized()), bool(Sized()))\n",
+        )
+        .unwrap();
+    }
+
+    #[test]
     fn live_classes_cannot_hide_unsupported_protocols() {
         for method in [
             "def __eq__(self, other): return True",
             "def __del__(self): print('deleted')",
             "def __new__(cls): return None",
-            "def __len__(self): return 0",
+            "def __len__(self) -> str: return 'zero'",
             "def __getattribute__(self, name): return 1",
             "def __getattr__(self, name): return 2",
             "def __setattr__(self, name, value): pass",

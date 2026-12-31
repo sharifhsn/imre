@@ -204,7 +204,24 @@ REST_MAPPING = (FIXTURES / "kw_pack_spread_basic.py").read_text().replace(
 KEYWORD_ABSENT = (FIXTURES / "kw_none.py").read_text()
 KEYWORD_WRITE = (FIXTURES / "hint_text.py").read_text()
 
+POSITIONAL_FACTORY = IMPORT + '''
+class Target:
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+
+def build(factory: type[Target] | Callable[[str], Target]) -> Target:
+    return factory("text")
+
+
+build(Target)
+'''
+
+
 REJECTED = {
+    "positional_factory_type": POSITIONAL_FACTORY.replace("text: str", "text: int"),
+    "positional_factory_missing": POSITIONAL_FACTORY.replace("text: str", "text: str, extra: int"),
+    "positional_factory_keyword_only": POSITIONAL_FACTORY.replace("self, text:", "self, *, text:"),
     "packwrite_listed": '''def read(*items: str) -> None:
     items = ["x"]
     print(len(items))

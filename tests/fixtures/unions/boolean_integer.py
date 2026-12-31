@@ -96,3 +96,12 @@ for number in (3, large):
     key = retain_integer(number)
     if key is not None:
         print(keys[key])
+
+
+def check_boundaries() -> None:
+    for i in [-(2**63), -(2**62), -(2**59) - 1, -(2**59), -1, 0, 1, 2, 2**59 - 1, 2**59, 2**62, 2**100]:
+        show(widen_integer(i))
+        show(retain_integer(i))
+
+
+check_boundaries()

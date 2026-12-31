@@ -19,7 +19,7 @@ fn tag(ty: Type) -> u8 {
         // close. Their pair never coexists with other owners of tags 3 or 6.
         // Regex pairs also own always-true Objects. Only patterns
         // can share their union with the raw str and bytes alternatives.
-        Type::RegexPattern | Type::RegexMatch => 3,
+        Type::RegexPattern | Type::RegexMatch | Type::Set(_) => 3,
         Type::RegexBytesPattern | Type::RegexBytesMatch => 6,
         Type::Exception | Type::LogRecord | Type::TextIO | Type::BuiltinClass => 3,
         Type::Class(_)
@@ -35,6 +35,43 @@ fn tag(ty: Type) -> u8 {
 }
 
 impl Emitter<'_, '_> {
+    fn scalar_union_helpers(&mut self) {
+        self.output
+            .local_helper("union_scalar", include_str!("union_scalar.ll"));
+    }
+
+    pub(super) fn inline_integer_member(&mut self, ty: Type) -> bool {
+        if self.plain_native
+            || !self
+                .module
+                .types
+                .members(ty)
+                .is_some_and(|arms| arms.contains(&Type::Int))
+        {
+            return false;
+        }
+        self.scalar_union_helpers();
+        true
+    }
+
+    fn integer_member_word(&mut self, word: &str, inject: bool) -> String {
+        let function = if self.plain_native {
+            if inject {
+                "imre_union_from_int"
+            } else {
+                "imre_union_into_int"
+            }
+        } else {
+            self.scalar_union_helpers();
+            if inject {
+                "union_pack_int"
+            } else {
+                "union_unpack_int"
+            }
+        };
+        self.instruction(format!("call i64 @{function}(i64 {word})"))
+    }
+
     /// Use the same tag table for the runtime check and the resulting owner.
     pub(super) fn object_buffer(&mut self, value: &Value, returns: Type) -> Value {
         debug_assert!(self.module.types.text_or_buffer(returns));
@@ -80,10 +117,7 @@ impl Emitter<'_, '_> {
         let word = self.word(&value);
         let operand = if source == Type::ListInt {
             debug_assert_eq!(value.ty, source);
-            debug_assert_eq!(
-                self.module.types.sequence_union_element(returns),
-                Some(Type::Int)
-            );
+            debug_assert_eq!(self.module.types.collection_item(returns), Some(Type::Int));
             // Tag 2 owns an Object. The int list keeps its specialized allocation inside that view.
             let view = self.instruction(format!("call ptr @imre_box_value(i32 4, i64 {word})"));
             let address = self.instruction(format!("ptrtoint ptr {view} to i64"));
@@ -100,7 +134,7 @@ impl Emitter<'_, '_> {
                 value.ty != source
             ))
         } else if source == Type::Int {
-            self.instruction(format!("call i64 @imre_union_from_int(i64 {word})"))
+            self.integer_member_word(&word, true)
         } else if tag != 0 {
             let bits = if matches!(source, Type::Enum(_) | Type::IntEnum(_)) {
                 self.instruction(format!("shl i64 {word}, 3"))
@@ -168,19 +202,13 @@ impl Emitter<'_, '_> {
                     value.operand
                 ))
             } else if returns == Type::ListInt {
-                debug_assert_eq!(
-                    self.module.types.sequence_union_element(value.ty),
-                    Some(Type::Int)
-                );
+                debug_assert_eq!(self.module.types.collection_item(value.ty), Some(Type::Int));
                 self.instruction(format!(
                     "call i64 @imre_union_into_int_list(i64 {})",
                     value.operand
                 ))
             } else if returns == Type::Int {
-                self.instruction(format!(
-                    "call i64 @imre_union_into_int(i64 {})",
-                    value.operand
-                ))
+                self.integer_member_word(&value.operand, false)
             } else if self.module.types.payload(returns) == Some(Type::Int) {
                 // Zero is absent. A present integer must recover its canonical key representation.
                 let present = self.instruction(format!("icmp ne i64 {}, 0", value.operand));
@@ -188,10 +216,7 @@ impl Emitter<'_, '_> {
                 let (convert, end) = (self.label(), self.label());
                 self.branch(&present, &convert, &end);
                 self.start(&convert);
-                let integer = self.instruction(format!(
-                    "call i64 @imre_union_into_int(i64 {})",
-                    value.operand
-                ));
+                let integer = self.integer_member_word(&value.operand, false);
                 self.jump(&end);
                 self.start(&end);
                 self.instruction(format!(

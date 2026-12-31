@@ -349,7 +349,23 @@ unsafe extern "C" fn imre_py_list_get_item(value: Py, index: isize) -> Py {
             .0
             .with(|items| items.get(index as usize).map(|item| item.0))
     };
-    word.map_or_else(|| Error::index().returning(Py::NULL), Py::integer)
+    let Some(word) = word else {
+        return Error::index().returning(Py::NULL);
+    };
+    if word & 3 != 2 {
+        return Py::integer(word);
+    }
+    // PyList_GetItem borrows. Keep the owner in the actual list slot so
+    // the same handle is returned on a second read, even after XINCREF.
+    // SAFETY: the read above ended, the extension owns the current thread
+    // and the conversion cannot run Python or change the list length.
+    unsafe {
+        (*list).0.with_slots_mut(|items| {
+            let item = &mut items[index as usize];
+            super::handles::prepare_integer(item);
+            Py::integer(item.0)
+        })
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -416,7 +432,7 @@ unsafe extern "C" fn imre_py_call_one_arg(callable: Py, argument: Py) -> Py {
     if imre_error_pending() != 0 {
         Py::NULL
     } else {
-        Py::integer(output)
+        Owned::integer(Int(output)).into_py()
     }
 }
 
@@ -425,6 +441,29 @@ mod tests {
     use super::*;
     use crate::extensions::{ArgumentCache, with_arguments};
     use std::ptr;
+
+    #[test]
+    fn borrowed_positive_i64_handles_remain_valid_after_an_owned_copy() {
+        for n in [1_i64 << 62, (1_i64 << 62) + 3, i64::MAX] {
+            let native = crate::prefix_words::scalar(n);
+            let list = crate::ListOwner::new(crate::List::new(vec![native]));
+            let py = Py::bits(crate::ListOwner::as_ptr(&list) as usize | 4);
+            // SAFETY: the list roots the first borrow during retention and
+            // the acquired reference outlives both the list and second read.
+            unsafe {
+                let first = imre_py_list_get_item(py, 0);
+                first.retain();
+                let owned = Owned::take(first);
+                assert!(imre_py_list_get_item(py, 0) == first);
+                drop(list);
+                let word = owned.as_py().int_word().unwrap();
+                assert_eq!(Int::borrow(word).to_i64(), Some(n));
+                let created = Owned::take(imre_py_long_from_unsigned_long_long(n as u64));
+                let word = created.as_py().int_word().unwrap();
+                assert_eq!(Int::borrow(word).to_i64(), Some(n));
+            }
+        }
+    }
 
     #[test]
     fn an_empty_y_hash_argument_has_a_valid_c_address() {

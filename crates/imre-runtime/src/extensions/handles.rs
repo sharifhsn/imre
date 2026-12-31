@@ -141,8 +141,23 @@ impl Drop for Boxed {
 #[repr(transparent)]
 pub(super) struct Owned(Py);
 
-/// The caller supplies a rooted native callable. Only callbacks need an
-/// owned C handle. Generated code drops that handle on both return paths.
+/// Python.h uses the extra scalar tag for bytes and arbitrary precision
+/// integers. Keep a distinct ordinary integer owner when crossing that ABI.
+pub(super) fn prepare_integer(value: &mut Int) {
+    if let Some(n) = value.as_extended() {
+        *value = Int(crate::Shared::into_raw(crate::wide_owner(BigInt::from(n))) as Word);
+    }
+}
+
+/// The compiler calls this only for a positive inline value with tag 10.
+#[unsafe(no_mangle)]
+extern "C" fn imre_extension_integer(word: Word) -> Py {
+    assert_eq!(word & 3, 2);
+    Owned::integer(Int(word)).into_py()
+}
+
+/// The caller supplies a rooted native callable. Generated code drops
+/// the returned handle on both return paths.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn imre_extension_callback(word: usize) -> Py {
     let object = CALLBACKS.with_borrow_mut(|cache| {
@@ -163,7 +178,8 @@ impl Owned {
         Self(Py(Rc::into_raw(Rc::new(object)).cast_mut().cast()))
     }
 
-    pub(super) fn integer(value: Int) -> Self {
+    pub(super) fn integer(mut value: Int) -> Self {
+        prepare_integer(&mut value);
         Self(Py::integer(value.into_raw()))
     }
 
@@ -258,6 +274,7 @@ impl Py {
     }
 
     pub(super) fn integer(word: Word) -> Self {
+        debug_assert_ne!(word & 3, 2);
         let word = if word & 1 == 1 {
             word
         } else {

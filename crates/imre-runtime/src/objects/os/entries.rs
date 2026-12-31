@@ -46,8 +46,8 @@ pub unsafe extern "C" fn imre_os_path_test(word: usize, test: u32) -> u32 {
             ));
         }
         let mode = if word & 7 == 7 {
-            // SAFETY: int members always have aligned wide storage.
-            let integer = unsafe { super::Int::borrow(word & !7) };
+            // SAFETY: the union owner keeps the decoded integer live.
+            let integer = unsafe { super::Int::borrow(crate::objects::unions::member(word).0) };
             let fd = super::directory_fd_number(&integer)?;
             descriptor_status(fd).map(|s| s.st_mode)
         } else {

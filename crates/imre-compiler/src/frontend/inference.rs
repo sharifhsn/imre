@@ -2004,6 +2004,18 @@ impl Inference {
                         default.ty = *ty;
                     }
                 }
+                // A scalar default is an actual argument on omission, not
+                // a constraint that silently converts every supplied value.
+                if matches!(ty, Type::Union(_))
+                    && let Some(default) = &mut parameter.default
+                    && matches!(default.ty, Type::Int | Type::Float)
+                {
+                    signature.plain_source_signature = false;
+                    *default = Expr {
+                        ty: *ty,
+                        kind: ExprKind::Builtin(Builtin::UnionInject, vec![default.clone()]),
+                    };
+                }
                 parameter.ty = *ty;
                 if *ty == documents::ANY
                     && let Some(default) = &mut parameter.default
@@ -2674,7 +2686,8 @@ impl Inference {
                 }
             }
             let before = self.revision.get();
-            let class_globals = classes.declarations.has_class_values(graph.entry);
+            let class_globals = classes.declarations.has_class_values(graph.entry)
+                || calls::has_entry_defaults(graph, signatures);
             let helpers = Helpers::new(self.len() + graph.initializer_helpers(class_globals));
             let globals = ModuleValues::default();
             let mut errors = Vec::new();
@@ -3318,11 +3331,24 @@ impl Checker<'_> {
         receiver: Option<Expr>,
         skip: usize,
     ) -> Result<Expr, String> {
-        if self.classes.cached.contains_key(&signature.id) && !call.arguments.keywords.is_empty() {
+        // Python cache keys preserve the spelling and order of keyword
+        // arguments. Elide the names only if every call uses one shape.
+        if self.classes.cached.contains_key(&signature.id)
+            && !call
+                .arguments
+                .keywords
+                .iter()
+                .map(|kw| kw.arg.as_ref().map(|name| name.as_str()))
+                .eq(signature
+                    .params
+                    .iter()
+                    .filter(|p| p.kind == ParameterKind::KeywordOnly)
+                    .map(|p| Some(p.name.as_str())))
+        {
             return Err(error(
                 self.source,
                 call,
-                "cached calls currently require a positional key",
+                "cached calls require positional arguments followed by keyword-only arguments in declaration order",
             ));
         }
         let mut scope = calls::ArgumentScope::default();
@@ -3549,7 +3575,21 @@ impl Checker<'_> {
                     let types = checker.types;
                     let inferred = inference.pending.borrow()[signature.id].inferred_params[index];
                     // Absence and a present value share the same optional ABI in either call order.
-                    let nullable = |prior, actual| {
+                    let scalar_join = |prior, actual| {
+                        // Widen only after observing two distinct numeric inputs.
+                        // Keep explicit annotations and single-type signatures intact.
+                        if (inferred
+                            || matches!(
+                                signature.parameter_declarations.get(index),
+                                Some(ParameterOrigin::Inferred)
+                            ))
+                            && matches!(prior, Type::Int | Type::Float)
+                            && prior != actual
+                            && (matches!(actual, Type::Int | Type::Float)
+                                || actual == types.int_or_float())
+                        {
+                            return Some(types.int_or_float());
+                        }
                         if inferred
                             && (prior == Type::None || actual == Type::None)
                             && prior != Type::Unrepresented
@@ -3590,7 +3630,7 @@ impl Checker<'_> {
                                 Kind::UnsupportedRepresentation, node, "the inferred list return requires distinct consumer storage",
                             ));
                         }
-                        let optional = nullable(ty, supplied.ty).or_else(|| {
+                        let optional = scalar_join(ty, supplied.ty).or_else(|| {
                             (supplied.ty == Type::None
                                 && ty != Type::None
                                 && types.payload(ty).is_none())
@@ -3617,7 +3657,7 @@ impl Checker<'_> {
                             if ty == other {
                                 return None;
                             }
-                            if let Some(layout) = nullable(ty, other) {
+                            if let Some(layout) = scalar_join(ty, other) {
                                 return Some(layout);
                             }
                             if other == types.list(Type::ObjectValue) && types.element(ty).is_some()
@@ -3762,7 +3802,7 @@ impl Checker<'_> {
                                         Kind::UnsupportedRepresentation, site, "the inferred list return requires distinct consumer storage",
                                     ));
                                 }
-                                if let Some(layout) = nullable(expected, value.ty) {
+                                if let Some(layout) = scalar_join(expected, value.ty) {
                                     inference.widen_parameter(signature.id, index, layout);
                                     return direct_value(checker, value, layout, site);
                                 }

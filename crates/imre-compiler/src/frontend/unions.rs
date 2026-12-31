@@ -969,6 +969,14 @@ impl Checker<'_> {
         }))
     }
 
+    pub(super) fn collection_members(&self, source: &Expr, item: Type) -> (Expr, Expr, Expr) {
+        self.protocol_members(
+            source,
+            self.types.set(item),
+            self.types.sequence_union(self.types.list(item)),
+        )
+    }
+
     /// The source and optional index are rooted by the caller. Both arms read the
     /// same item contract, using the selected container's own bounds and errors.
     pub(super) fn sequence_read(
@@ -977,6 +985,19 @@ impl Checker<'_> {
         item: Type,
         index: Option<(&Expr, Option<Box<ir::FixedOrigin>>)>,
     ) -> Expr {
+        if let Some(item) = self.types.set_collection_item(source.ty) {
+            debug_assert!(index.is_none());
+            let (test, set, sequence) = self.collection_members(source, item);
+            let size = Expr {
+                ty: Type::Int,
+                kind: ExprKind::Builtin(Builtin::Len, vec![set]),
+            };
+            let rest = self.sequence_read(&sequence, item, None);
+            return Expr {
+                ty: Type::Int,
+                kind: ExprKind::Conditional(Box::new(test), Box::new(size), Box::new(rest)),
+            };
+        }
         let field = self
             .types
             .sequence_tuple_element(source.ty)
@@ -1044,6 +1065,17 @@ impl Checker<'_> {
             return Expr::local(slot, ty);
         }
         let storage = self.types.payload(value.ty).unwrap_or(value.ty);
+        if matches!(storage, Type::PythonAst(_)) {
+            let view = if storage == value.ty {
+                value
+            } else {
+                Expr {
+                    ty: storage,
+                    kind: ExprKind::Unwrap(Box::new(value)),
+                }
+            };
+            return python_ast::project(view, ty, self.types);
+        }
         if storage == Type::Calendar(CalendarType::Date)
             && ty == Type::Calendar(CalendarType::DateTime)
             || matches!((storage, ty), (Type::Class(parent), Type::Class(child))
@@ -1227,6 +1259,32 @@ impl Checker<'_> {
 
     /// Evaluate the original operands in order once. Only unbox the
     /// selected members, and keep the exact integer result on int/int.
+    pub(super) fn number_sign(&mut self, op: ast::UnaryOp, value: Expr) -> Expr {
+        if op == ast::UnaryOp::UAdd {
+            return value;
+        }
+        debug_assert_eq!(op, ast::UnaryOp::USub);
+        let ty = value.ty;
+        let mut scope = calls::ArgumentScope::default();
+        let input = scope.hold(self, value);
+        let (test, integer, real) = self.protocol_members(&input, Type::Int, Type::Float);
+        let negate = |arm: Expr| {
+            let scalar = arm.ty;
+            Expr {
+                ty,
+                kind: ExprKind::Builtin(Builtin::UnionInject, vec![Expr::unary(op, arm, scalar)]),
+            }
+        };
+        scope.finish(Expr {
+            ty,
+            kind: ExprKind::Conditional(
+                Box::new(test),
+                Box::new(negate(integer)),
+                Box::new(negate(real)),
+            ),
+        })
+    }
+
     pub(super) fn number_arithmetic(
         &mut self,
         op: ast::Operator,
@@ -1236,9 +1294,14 @@ impl Checker<'_> {
     ) -> Result<Expr, String> {
         let mut scope = calls::ArgumentScope::default();
         let a = scope.hold(self, left);
-        let b = scope.hold(self, right);
+        // Preserve a known exponent's sign for integer power selection.
+        let b = if op == ast::Operator::Pow && right.tagged_integer_literal().is_some() {
+            right
+        } else {
+            scope.hold(self, right)
+        };
         let number = self.types.int_or_float();
-        let ty = if a.ty == Type::Float || b.ty == Type::Float {
+        let ty = if a.ty == Type::Float || b.ty == Type::Float || op == ast::Operator::Div {
             Type::Float
         } else {
             number
@@ -1464,6 +1527,9 @@ impl Checker<'_> {
         expression: &ast::Expr,
     ) -> Result<Vec<InstanceType>, String> {
         use InstanceType::{Deque, Exact, List, Tuple};
+        if let Some(Binding::Intrinsic(Intrinsic::AstClass(kind))) = self.resolve(expression) {
+            return Ok(vec![Exact(python_ast::tree(kind))]);
+        }
 
         let classinfo = expression
             .as_subscript_expr()
@@ -1730,6 +1796,11 @@ impl Checker<'_> {
             ));
         };
         let value = self.expr(value)?;
+        if matches!(value.ty, Type::PythonAst(_))
+            && let Some(test) = self.python_ast_instance(value.clone(), classes)
+        {
+            return Ok(test);
+        }
         if let Some(test) = self.unittest_failure_isinstance(&value, classes)? {
             return Ok(test);
         }
@@ -2020,6 +2091,20 @@ impl Checker<'_> {
             ExprKind::Boolean(and, items) if *and == truth => items
                 .iter()
                 .fold(prior, |fact, item| self.record_edge(item, truth, fact)),
+            ExprKind::Builtin(Builtin::IsNone, args)
+                if !truth
+                    && let [field] = args.as_slice()
+                    && let Some(member) = self.types.payload(field.ty)
+                    && let ExprKind::Field(owner, index) = &field.kind
+                    && let ExprKind::Local(slot) = owner.kind =>
+            {
+                Some(RecordField {
+                    owner: (slot, *index),
+                    receiver: owner.ty,
+                    storage: field.ty,
+                    member,
+                })
+            }
             ExprKind::Builtin(Builtin::IsInstance(classes), args)
                 if truth
                     && let [field] = args.as_slice()
@@ -2107,16 +2192,12 @@ impl Checker<'_> {
         field: RecordField,
         operand: &ast::Expr,
     ) -> Option<records::PresentField> {
-        let first = match operand {
-            ast::Expr::Compare(compare) => compare.operands.first()?,
-            _ => operand,
-        };
         Some(records::PresentField::Projection {
             owner: field.owner,
             receiver: field.receiver,
             storage: field.storage,
             member: field.member,
-            read: self.first_field_read(first)?.range(),
+            read: self.first_field_read(operand)?.range(),
         })
     }
 
@@ -2612,6 +2693,7 @@ impl Checker<'_> {
     }
 
     pub(super) fn apply_instance_facts(&mut self, test: &ast::Expr, truth: bool) {
+        self.syntax_edge(test, truth);
         // The other boolean exits already accumulate all the guaranteed
         // positive facts below, including richer concrete subclass proofs.
         let mut expression = test;
@@ -2693,6 +2775,16 @@ impl Checker<'_> {
                     self.narrowed.insert_mut(slot, narrowed);
                     continue;
                 }
+            }
+            let payload = self.types.payload(current).unwrap_or(current);
+            if matches!(payload, Type::PythonAst(_)) {
+                for (classes, positive) in &constraints {
+                    if *positive && let Some(ty) = python_ast::refine(payload, classes, self.types)
+                    {
+                        self.narrowed.insert_mut(slot, ty);
+                    }
+                }
+                continue;
             }
             if matches!(current, Type::Document(_)) {
                 for (classes, truth) in &constraints {

@@ -2910,7 +2910,7 @@ alias.previous = node
     "slot_add_stride": "class A:\n    def __add__(self, a: int, b: int) -> int: return a + b\nprint(A() + 3)\n",
     "slot_add_wrong_operand": "class A:\n    def __add__(self, n: int) -> int: return n\nprint(A() + 'x')\n",
     "slot_add_static": "class A:\n    @staticmethod\n    def __add__(n: int) -> int: return n\nprint(A() + 3)\n",
-    "slot_add_reflected": "class A:\n    def __radd__(self, n: int) -> int: return n\nprint(2 + A())\n",
+    "slot_add_reflected_wrong_type": "class A:\n    def __radd__(self, n: int) -> int: return n\nprint(2.5 + A())\n",
     "slot_eq_untyped": "class A:\n    def __eq__(self, other): return True\nprint(A() == A())\n",
     "slot_eq_indirect": (
         "class A:\n    def __eq__(self, other: object) -> bool: return True\n"
@@ -2924,7 +2924,7 @@ alias.previous = node
         "class A:\n    def __eq__(self, other: object) -> bool: return True\n"
         + "print(A() == 3)\n"
     ),
-    "length_untyped": "class Size:\n    def __len__(self): return 4\nprint(len(Size()))\n",
+    "length_untyped_wrong_return": "class Size:\n    def __len__(self): return 'x'\nprint(len(Size()))\n",
     "length_stride": "class Size:\n    def __len__(self, n: int) -> int: return n\nprint(len(Size()))\n",
     "length_text": "class Size:\n    def __len__(self) -> str: return '3'\nprint(bool(Size()))\n",
     "length_static": "class Size:\n    @staticmethod\n    def __len__() -> int: return 3\nprint(len(Size()))\n",

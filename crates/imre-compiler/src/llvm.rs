@@ -206,6 +206,7 @@ impl Type {
             | Self::OverloadStub
             | Self::PlainObject
             | Self::SimpleNamespace(_)
+            | Self::PythonAst(_)
             | Self::PathInfo
             | Self::CodecInfo
             | Self::Poll
@@ -610,6 +611,7 @@ fn emit_program(
         affine_literal_lengths: Vec::new(),
         filtered_lists: Vec::new(),
         cached_string_lengths: BTreeSet::new(),
+        stable_record_buffers: false,
         length_roots: Vec::new(),
         length_snapshots: Vec::new(),
         guarded_integer_lists: Vec::new(),
@@ -715,7 +717,7 @@ fn emit_program(
                 && !emitter.uses_threads
                 && !emitter.has_extensions
             {
-                recursive_entry::returning_arm(module, function, active_frames)
+                recursive_entry::returning_arm(module, function, id, active_frames)
             } else {
                 None
             };
@@ -964,6 +966,7 @@ struct Emitter<'a, 'units> {
     affine_literal_lengths: Vec<(usize, i32)>,
     filtered_lists: Vec<bool>,
     cached_string_lengths: BTreeSet<usize>,
+    stable_record_buffers: bool,
     length_roots: Vec<Option<usize>>,
     length_snapshots: Vec<Option<LengthSnapshot>>,
     guarded_integer_lists: Vec<(usize, String, String)>,
@@ -1288,6 +1291,8 @@ impl Emitter<'_, '_> {
             self.output
                 .local_helper("shared_record", include_str!("llvm/shared_record.ll"));
             format!("record_{operation}_shared")
+        } else if family == "union" && self.inline_integer_member(ty) {
+            format!("union_scalar_{operation}")
         } else if matches!(value.ty, Type::Int | Type::IntLiteral(_)) {
             format!("{operation}_int_nonzero")
         } else if matches!(ty, Type::Int | Type::IntLiteral(_)) {
@@ -1521,7 +1526,7 @@ impl Emitter<'_, '_> {
         if let ExprKind::Builtin(Builtin::GlobalGet(slot), _) = &expression.kind {
             // A fixed global remains rooted across calls in later operands.
             Operand {
-                value: self.borrow_global(*slot, expression.ty),
+                value: self.global_read(*slot, expression),
                 ownership: Ownership::Borrowed,
             }
         } else if let ExprKind::Local(slot) = &expression.kind
@@ -1549,6 +1554,15 @@ impl Emitter<'_, '_> {
                 ownership: Ownership::Owned,
             }
         }
+    }
+
+    // The range belongs to the read, independently of whether this
+    // operand is retained or just borrowed. A store's previous value
+    // has no read expression and must still use the generic release.
+    fn global_read(&mut self, slot: usize, expression: &Expr) -> Value {
+        let mut value = self.borrow_global(slot, expression.ty);
+        value.small_integer = self.ranges.integer(expression).is_some();
+        value
     }
 
     fn borrow_global(&mut self, slot: usize, ty: Type) -> Value {
@@ -1706,21 +1720,30 @@ impl Emitter<'_, '_> {
     /// a temporary owner or exposing a pointer into movable sequence storage.
     fn borrow_projection(&mut self, expression: &Expr) -> Value {
         debug_assert!(self.can_borrow_projection(expression));
+        self.emit_checked_projection(expression)
+    }
+
+    /// The caller has either checked a fully rooted projection or a
+    /// particular local assignment from the record-list analysis.
+    fn emit_checked_projection(&mut self, expression: &Expr) -> Value {
         let mut value = match &expression.kind {
             ExprKind::Local(slot) => self.borrow_slot(*slot),
             ExprKind::Call(..) => self
                 .selected_list_field(expression)
                 .expect("proven list getter"),
             ExprKind::Field(receiver, field) => {
-                let receiver = self.borrow_projection(receiver);
+                let receiver = self.emit_checked_projection(receiver);
                 let pointer = self.field_pointer(&receiver, *field);
                 self.field_value(&pointer, expression.ty)
             }
+            ExprKind::Builtin(Builtin::ListGet(_), _) => self
+                .immediate_projection(expression)
+                .expect("checked record list and integer index"),
             ExprKind::Builtin(Builtin::SequenceGetInBounds, args) => {
                 let ExprKind::Local(receiver_slot) = args[0].kind else {
                     unreachable!("proven sequence receivers are private locals")
                 };
-                let receiver = self.borrow_projection(&args[0]);
+                let receiver = self.emit_checked_projection(&args[0]);
                 let index = match args[1].kind {
                     ExprKind::Local(slot) => self.borrow_slot(slot),
                     ExprKind::Int(_) => self.expr(&args[1]),
@@ -1729,7 +1752,7 @@ impl Emitter<'_, '_> {
                 self.borrow_sequence_element(receiver_slot, &receiver, &index, expression.ty)
             }
             ExprKind::Present(inner) => {
-                let value = self.borrow_projection(inner);
+                let value = self.emit_checked_projection(inner);
                 let word = self.word(&value);
                 Value {
                     ty: expression.ty,
@@ -1742,7 +1765,7 @@ impl Emitter<'_, '_> {
                 }
             }
             ExprKind::Unwrap(inner) => {
-                let value = self.borrow_projection(inner);
+                let value = self.emit_checked_projection(inner);
                 let word = if expression.ty.is_bool() {
                     self.instruction(format!("sub i64 {}, 1", value.operand))
                 } else {
@@ -1753,7 +1776,7 @@ impl Emitter<'_, '_> {
             ExprKind::Scope { body, value, clear } => {
                 self.push_slot_cleanup(clear);
                 self.block(body);
-                let value = self.borrow_projection(value);
+                let value = self.emit_checked_projection(value);
                 self.cleanups.pop();
                 self.clear_slots(clear);
                 value
@@ -2035,7 +2058,12 @@ impl Emitter<'_, '_> {
                 if let Some(root) = self.length_roots[slot] {
                     roots[root].0 = true;
                     roots[root].1 |= !matches!(operation, Builtin::Len);
-                } else if matches!(operation, Builtin::ListGetBoundedInBounds { .. })
+                } else if (matches!(operation, Builtin::ListGetBoundedInBounds { .. })
+                    || (self.stable_record_buffers
+                        && matches!(operation, Builtin::SequenceGetInBounds)
+                        && matches!(args[0].ty, Type::List(_))
+                        && matches!(expression.ty, Type::Class(_))
+                        && !self.module.types.is_value_struct(expression.ty)))
                     && let ExprKind::Local(cursor) = args[1].kind
                     && let Statement::While(test, ..) = statement
                     && test.tests_index_before_len(slot, cursor)
@@ -2050,7 +2078,11 @@ impl Emitter<'_, '_> {
             let region = std::slice::from_ref(statement);
             let mut stable = true;
             crate::ir::walk_writes(region, |written, _| stable &= written != slot);
-            if stable && crate::list_bounds::block_readonly(region) {
+            // The test itself reads this exact local on every entry. A
+            // write anywhere in the loop invalidates the snapshot, even
+            // when all reachable calls preserve the original list.
+            let records = self.stable_record_buffers && matches!(self.locals[slot], Type::List(_));
+            if stable && (records || crate::list_bounds::block_readonly(region)) {
                 roots[slot] = (true, true);
             }
         }
@@ -2526,6 +2558,7 @@ impl Emitter<'_, '_> {
     fn prepare_local_storage(&mut self, function: &Function, borrows: Option<&FunctionBorrows>) {
         self.locals = function.locals.clone();
         let slots = function.locals.len();
+        self.stable_record_buffers = borrows.is_some_and(|facts| facts.stable_record_buffers);
         self.length_snapshots = vec![None; slots];
         self.int_buffers.clear();
         self.int_field_buffers.clear();
@@ -4599,6 +4632,7 @@ impl Emitter<'_, '_> {
                 | Type::FunctionValue
                 | Type::OverloadStub
                 | Type::PlainObject
+                | Type::PythonAst(_)
                 | Type::PathInfo
                 | Type::CodecInfo
                 | Type::Poll
@@ -4866,7 +4900,7 @@ impl Emitter<'_, '_> {
             && stable()
         {
             return Operand {
-                value: self.borrow_global(slot, Type::Int),
+                value: self.global_read(slot, expression),
                 ownership: Ownership::Borrowed,
             };
         }
@@ -5482,17 +5516,22 @@ impl Emitter<'_, '_> {
                 let (export, cell) = export_names(module, method, kinds.len(), *result_kind as u8);
                 let export = self.output.global_ref(export);
                 let cell = self.output.global_ref(cell);
-                let mut callbacks = Vec::new();
+                let mut temporary_handles = Vec::new();
                 let words = self.mapped_argument_words(&args, |out, i, word| {
-                    out.extension_handle(word, kinds[i], &mut callbacks)
+                    out.extension_handle(word, kinds[i], &mut temporary_handles)
                 });
                 let word = self.instruction(format!(
                     "call i64 @imre_extension_invoke(ptr @{export}, ptr @{cell}, ptr {words})"
                 ));
                 // Vector construction is infallible. Release our temporary C
                 // references before branching on success or failure.
-                for handle in callbacks {
-                    self.line(format!("call void @imre_py_decref(ptr {handle})"));
+                for (handle, condition) in temporary_handles {
+                    let release = |out: &mut Self| out.line(format!("call void @imre_py_decref(ptr {handle})"));
+                    if let Some(condition) = condition {
+                        self.when(&condition, release);
+                    } else {
+                        release(self);
+                    }
                 }
                 // Every supported result except None has a nonzero native word.
                 // Invoke already checked C's return and pending exception together.
@@ -6332,6 +6371,19 @@ impl Emitter<'_, '_> {
                 self.call("imre_monotonic_time_ns", Type::Int, &[])
             }
             Builtin::JsonEmptyObject => self.call("imre_json_empty_object", returns, &[]),
+            Builtin::PythonAst(operation) => {
+                let mut words = std::array::from_fn::<_, 5, _>(|_| "0".to_owned());
+                assert!(args.len() <= words.len());
+                for (word, arg) in words.iter_mut().zip(&args) {
+                    *word = self.word(&arg.value);
+                }
+                let [a, b, c, d, e] = words;
+                let word = self.checked_instruction(format!(
+                    "call i64 @{}(i64 {a}, i64 {b}, i64 {c}, i64 {d}, i64 {e})",
+                    operation.symbol()
+                ));
+                self.unpack_word(word, returns)
+            }
             Builtin::Document(operation) => {
                 let mut words = ["0".to_owned(), "0".to_owned(), "0".to_owned()];
                 for (word, arg) in words.iter_mut().zip(&args) {
@@ -11525,7 +11577,7 @@ impl Emitter<'_, '_> {
         let ty = self.module.class_fields[class][field];
         // A scalar or a non-reentrant exact length read cannot replace this
         // field. Other right-hand sides must own it across mutation and errors.
-        let stable = matches!(rhs.kind, ExprKind::Int(_) | ExprKind::Local(_))
+        let stable = read_only_integer(rhs)
             || matches!(&rhs.kind, ExprKind::Builtin(Builtin::Len, values)
                 if matches!(values.as_slice(), [list] if matches!(list.ty, Type::ListInt | Type::List(_))
                     && (matches!(list.kind, ExprKind::Local(_))
@@ -12050,6 +12102,22 @@ fn read_only_integer(expression: &Expr) -> bool {
         | ExprKind::Local(_)
         | ExprKind::Builtin(Builtin::GlobalGet(_) | Builtin::MutableGlobalGet(_), _) => true,
         ExprKind::Field(..) => read_only_field_operand(expression),
+        // A method-initialized integer has an explicit readiness guard.
+        // Do not look through scopes that write a slot, run arbitrary
+        // exception construction, or clear an owner on exit.
+        ExprKind::Scope { body, value, clear } if clear.is_empty() => {
+            matches!(body.as_slice(), [Statement::If(flag, yes, no)]
+                if yes.is_empty()
+                    && flag.ty == Type::Bool
+                    && matches!(flag.kind, ExprKind::Field(..))
+                    && read_only_field_operand(flag)
+                    && matches!(no.as_slice(), [Statement::Raise(Some(raised))]
+                        if raised.cause.is_none()
+                            && matches!(&raised.exception.kind, ExprKind::Exception {message: Some(message), ..}
+                                if matches!(message.kind, ExprKind::Str(_)))))
+                && matches!(value.kind, ExprKind::Field(..))
+                && read_only_field_operand(value)
+        }
         // Exact integer operators cannot dispatch user code, including bitwise
         // expressions commonly used to mask an index.
         ExprKind::Binary(_, left, right, ..) => read_only_integer(left) && read_only_integer(right),
@@ -12316,6 +12384,14 @@ fn none() -> Value {
 // Declare every runtime entry here, including those used by optional templates,
 // so tests/runtime_abi.py can check the full interface from one emitted module.
 fn write_declarations(output: &mut String) {
+    for op in imre_ast::python_ast::AstOp::ALL {
+        writeln!(
+            output,
+            "declare i64 @{}(i64, i64, i64, i64, i64)",
+            op.symbol()
+        )
+        .unwrap();
+    }
     for op in crate::ir::DocumentOp::ALL {
         writeln!(output, "declare i64 @{}(i64, i64, i64)", op.symbol()).unwrap();
     }
@@ -12332,6 +12408,7 @@ declare i1 @imre_extension_enter()
 declare void @imre_extension_import(ptr)
 declare void @imre_extension_clear()
 declare ptr @imre_extension_callback(i64)
+declare ptr @imre_extension_integer(i64)
 declare void @imre_py_decref(ptr)
 declare i64 @imre_extension_invoke(ptr, ptr, ptr)
 declare void @imre_byte_output_reserve_window(ptr, i64, i64, i64, i64, ptr)
@@ -13996,8 +14073,8 @@ entry:
             r#"
 define internal void @{operation}_int{suffix}(i64 %value) alwaysinline {{
 entry:
-  %tag = and i64 %value, 1
-  %small = icmp eq i64 %tag, 1
+  %tag = and i64 %value, 3
+  %small = icmp ne i64 %tag, 0
 {presence}  br i1 {immediate}, label %done, label %big, !prof !1
 big:
   call void @{operation}_int_heap(i64 %value)
@@ -14127,7 +14204,10 @@ slow:
     )
 }
 
-/// Tagged bitwise results remain small. Shifts guard LLVM's count and signed
+/// Two short inputs stay short. For nonnegative inline operands, the
+/// extended tag is bit 62 and the lower 62 bits have a common encoding
+/// after a one-bit adjustment. Signed mixed inputs use the general path.
+/// Shifts guard LLVM's count and signed
 /// overflow constraints before falling back to arbitrary-precision arithmetic.
 fn bitwise_helpers() -> String {
     let mut output = String::new();
@@ -14140,11 +14220,37 @@ entry:
   %both = and i64 %a, %b
   %tag = and i64 %both, 1
   %small = icmp eq i64 %tag, 1
-  br i1 %small, label %fast, label %slow
+  br i1 %small, label %fast, label %extended
 fast:
   %result = {op} i64 %a, %b
   %encoded = or i64 %result, 1
   ret i64 %encoded
+extended:
+  %at = and i64 %a, 3
+  %bt = and i64 %b, 3
+  %ax = icmp eq i64 %at, 2
+  %bx = icmp eq i64 %bt, 2
+  %ao = trunc i64 %a to i1
+  %bo = trunc i64 %b to i1
+  %ap = icmp sgt i64 %a, 0
+  %bp = icmp sgt i64 %b, 0
+  %alow = and i1 %ap, %ao
+  %blow = and i1 %bp, %bo
+  %aok = or i1 %ax, %alow
+  %bok = or i1 %bx, %blow
+  %both_inline = and i1 %aok, %bok
+  br i1 %both_inline, label %scalar, label %slow
+scalar:
+  %ahalf = lshr i64 %a, 1
+  %bhalf = lshr i64 %b, 1
+  %av = select i1 %ax, i64 %ahalf, i64 %a
+  %bv = select i1 %bx, i64 %bhalf, i64 %b
+  %combined = {op} i64 %av, %bv
+  %short = or i64 %combined, 1
+  %long = shl i64 %short, 1
+  %wide = {op} i1 %ax, %bx
+  %word = select i1 %wide, i64 %long, i64 %short
+  ret i64 %word
 slow:
   %fallback = call i64 @imre_int_binary(i64 %a, i64 %b, i32 {number})
   ret i64 %fallback
@@ -14921,6 +15027,22 @@ print(show("x"))
             .unwrap()
             .0
             .to_owned()
+    }
+
+    #[test]
+    fn bounded_global_arithmetic_carries_borrowed_operand_facts() {
+        let source = r#"
+FACTOR = 3
+offset = 4
+def run(change: bool) -> int:
+    global offset
+    if change:
+        offset = 2
+    return FACTOR * offset + 1
+print(run(True), run(False))
+"#;
+        let llvm = compile(source, &CompileOptions::default()).unwrap();
+        assert!(!llvm.contains("call i64 @int_mul("));
     }
 
     #[test]

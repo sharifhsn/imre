@@ -28,7 +28,7 @@ pub(super) fn member(value: Word) -> (Word, WordKind) {
         4 => 6, // fixed record
         6 => 5, // pathlib.Path or a binary stream
         5 => return (value >> 3, WordKind::new(10)), // ordinary Enum tag
-        7 => 2, // aligned integer storage, even for an ordinary immediate integer
+        7 => return (integer_member(value), WordKind::new(2)),
         _ => unreachable!(),
     };
     (value & !7, WordKind::new(kind))
@@ -112,14 +112,37 @@ pub unsafe extern "C" fn imre_union_into_float(word: Word, optional: bool) -> Wo
     }
 }
 
-/// An immediate integer already uses its low bit. Give it aligned storage
-/// inside the union; an existing large integer transfers its allocation.
+/// A standalone HeapInt has four guaranteed alignment bits. The fourth
+/// bit discriminates a signed 60-bit immediate without changing the low
+/// three bits used by union dispatch. Prefix slots use that bit internally,
+/// so convert them to standalone digits only when they enter a union.
+const _: () = assert!(align_of::<crate::HeapInt>() >= 16 && size_of::<Word>() == 8);
+const IMMEDIATE: Word = 15;
+const INLINE_MIN: i64 = -(1_i64 << 59);
+const INLINE_MAX: i64 = (1_i64 << 59) - 1;
+
+#[inline]
+fn integer_member(word: Word) -> Word {
+    if word & 15 == IMMEDIATE {
+        // Arithmetic shift sign-extends and restores the native low tag.
+        ((word as i64) >> 3) as Word
+    } else {
+        word & !7
+    }
+}
+
+#[inline]
 pub(super) fn integer(value: Int) -> Word {
-    let word = match value.as_small() {
-        Some(small) => Shared::into_raw(crate::wide_owner(BigInt::from(small))) as Word,
-        None => value.into_raw(),
-    };
-    word | 7
+    if let Some(n) = value.as_inline() {
+        if (INLINE_MIN..=INLINE_MAX).contains(&n) {
+            return ((n as Word) << 4) | IMMEDIATE;
+        }
+        return (Shared::into_raw(crate::wide_owner(BigInt::from(n))) as Word) | 7;
+    }
+    if value.is_prefix() {
+        return (Shared::into_raw(crate::wide_owner(value.big().into_owned())) as Word) | 7;
+    }
+    value.into_raw() | 7
 }
 
 /// # Safety
@@ -137,7 +160,10 @@ pub unsafe extern "C" fn imre_union_into_int(word: Word) -> Word {
     if matches!(word, 1 | 2) {
         return Int::small(i64::from(word == 2)).unwrap().into_raw();
     }
-    let value = Int(word & !7);
+    if word & 15 == IMMEDIATE {
+        return integer_member(word);
+    }
+    let value = Int(integer_member(word));
     value
         .big()
         .to_i64()
@@ -221,6 +247,9 @@ pub unsafe extern "C" fn imre_union_release(value: Word) {
 pub unsafe extern "C" fn imre_union_truthy(value: Word) -> u32 {
     if value <= 2 {
         return u32::from(value == 2);
+    }
+    if value & 15 == IMMEDIATE {
+        return u32::from(value != IMMEDIATE);
     }
     let (word, _) = member(value);
     // SAFETY: the caller roots the selected member and no user code runs here.
@@ -331,6 +360,72 @@ mod tests {
 #[cfg(test)]
 mod packed_integer_tests {
     use super::*;
+
+    #[test]
+    fn integer_tag_boundaries_and_original_word_ownership() {
+        for n in [
+            i64::MIN,
+            crate::MIN_SMALL,
+            INLINE_MIN - 1,
+            INLINE_MIN,
+            -123,
+            -1,
+            0,
+            1,
+            2,
+            123,
+            INLINE_MAX,
+            INLINE_MAX + 1,
+            crate::MAX_SMALL,
+            i64::MAX,
+        ] {
+            let word = integer(Int::from(n));
+            assert_eq!(word & 7, 7);
+            assert_eq!(
+                word & 15 == IMMEDIATE,
+                (INLINE_MIN..=INLINE_MAX).contains(&n)
+            );
+            let (raw, kind) = member(word);
+            assert_eq!(kind.raw(), 2);
+            // SAFETY: word remains live until the final conversion to Int.
+            unsafe {
+                assert_eq!(Int::borrow(raw).as_i128(), Some(i128::from(n)));
+                let copy = WordKind::new(9).acquire(word);
+                assert_eq!(imre_union_truthy(word), u32::from(n != 0));
+                let restored = Int(imre_union_into_int(word));
+                assert_eq!(restored.as_i128(), Some(i128::from(n)));
+                assert_eq!(
+                    restored.as_small(),
+                    Int::small(n).map(|v| v.as_small().unwrap())
+                );
+                drop(copy);
+            }
+        }
+    }
+
+    #[test]
+    fn extended_scalars_do_not_collide_with_other_union_tags() {
+        for n in [1_i64 << 62, (1_i64 << 62) + 2, i64::MAX] {
+            let word = integer(crate::prefix_words::scalar(n));
+            assert_eq!(word & 15, 7);
+            // SAFETY: integer transferred one owner of this positive value.
+            let value = Int(unsafe { imre_union_into_int(word) });
+            assert_eq!(value.to_i64(), Some(n));
+        }
+    }
+
+    #[test]
+    fn scalar_prefixes_do_not_alias_inline_integer_tags() {
+        for n in [i128::from(i64::MIN), 1_i128 << 63, -1_i128 << 64] {
+            let value = crate::prefix_words::scalar(n);
+            assert!(value.is_prefix());
+            let word = integer(value);
+            assert_eq!(word & 15, 7);
+            // SAFETY: consumes this test's only union owner.
+            let restored = Int(unsafe { imre_union_into_int(word) });
+            assert_eq!(restored.as_i128(), Some(n));
+        }
+    }
 
     #[test]
     fn union_owns_a_packed_prefix_after_the_list_drops() {

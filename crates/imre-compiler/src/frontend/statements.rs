@@ -76,11 +76,32 @@ impl Checker<'_> {
             error(
                 site,
                 source,
-                "yield from requires a fresh local terminal-loop producer of the same item type",
+                "yield from requires a native container or a fresh generator with the same item type",
             )
         };
-        let ast::Expr::Call(call) = source else {
-            return Err(unsupported());
+        // Delegation acquires an iterator once, at the suspension site.
+        // Keep the container live across yields, including mutations by
+        // the caller. Never delegate to a cursor owned by another frame.
+        let call = match source {
+            ast::Expr::Call(call) if self.builtin_name(&call.func) != Some("iter") => call,
+            _ => {
+                let input = if let ast::Expr::Call(call) = source {
+                    let [arg] = call.arguments.args.as_ref() else {
+                        return Err(unsupported());
+                    };
+                    self.reject_builtin_keywords(call)?;
+                    arg
+                } else {
+                    source
+                };
+                let value = self.expr(input)?;
+                let cursor = self.builtin_container_cursor(value, source)?;
+                if self.types.cursor_element(cursor.ty) != Some(element) {
+                    return Err(unsupported());
+                }
+                let input = self.prepare_cursor(cursor, element);
+                return Ok(self.forward_producer(input));
+            }
         };
         if self.class.is_some() && call.func.is_attribute_expr() {
             // This scope must be the sole owner of the nested generator.
@@ -114,9 +135,9 @@ impl Checker<'_> {
                 .get(id.statement)
             && child.name.id == name.id
             && child.decorator_list.is_empty()
-            && (matches!(child.body.last(), Some(ast::Stmt::For(_)))
-                || (child.returns.is_none()
-                    && namedtuples::tokenizer_row_owner(self.graph, self.module, child).is_some()))
+            && (child.returns.is_some()
+                || matches!(child.body.last(), Some(ast::Stmt::For(_)))
+                || namedtuples::tokenizer_row_owner(self.graph, self.module, child).is_some())
             && let Some(Iteration::Prepared(input)) =
                 self.pipeline_input(source, Some(element), None, None)?
         {

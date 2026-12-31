@@ -799,6 +799,16 @@ impl Checker<'_> {
                 ast::Expr::Attribute(read) => &read.value,
                 ast::Expr::Subscript(subscript) => &subscript.value,
                 ast::Expr::BinOp(binary) => &binary.left,
+                ast::Expr::Compare(compare) => match compare.operands.first()? {
+                    // Only a literal can be skipped. Neither its evaluation
+                    // nor an earlier comparison can invoke a callback.
+                    ast::Expr::StringLiteral(_)
+                    | ast::Expr::BytesLiteral(_)
+                    | ast::Expr::NumberLiteral(_)
+                    | ast::Expr::BooleanLiteral(_)
+                    | ast::Expr::NoneLiteral(_) => compare.operands.get(1)?,
+                    first => first,
+                },
                 ast::Expr::List(display) => display.elts.first()?,
                 ast::Expr::Tuple(display) => display.elts.first()?,
                 ast::Expr::Call(call) => {
@@ -885,15 +895,7 @@ impl Checker<'_> {
                     ast::Expr::UnaryOp(op) if op.op == ast::UnaryOp::Not => op.operand.as_ref(),
                     other => other,
                 };
-                let call = test.as_call_expr()?;
-                if self.unshadowed_builtin(&call.func, "isinstance")
-                    && call.arguments.args.len() == 2
-                    && call.arguments.keywords.is_empty()
-                {
-                    Some(test)
-                } else {
-                    None
-                }
+                Some(test)
             }
             _ => None,
         }
@@ -1997,8 +1999,12 @@ impl Checker<'_> {
             }),
             ast::Expr::Call(constructor) => self.class_reference(&constructor.func),
             _ => None,
-        }
-        .ok_or_else(|| fail(self.source))?;
+        };
+        let generic = attribute.attr.as_str() == "generic_visit";
+        let Some(node) = node.filter(|_| !generic) else {
+            let value = self.expr(argument)?;
+            return self.visit_syntax(call, class, receiver, value, generic);
+        };
         let definitions = &self.classes.declarations.definitions;
         let visited = &definitions[node];
         let visitor = &definitions[class];
@@ -2075,7 +2081,7 @@ impl Checker<'_> {
                 "private native mock operations cannot be accessed directly",
             ));
         }
-        if attribute.attr.as_str() == "visit"
+        if matches!(attribute.attr.as_str(), "visit" | "generic_visit")
             && let Some(value) = &receiver
             && let declarations = &self.classes.declarations.definitions
             && std::iter::once(&class)
@@ -2089,8 +2095,9 @@ impl Checker<'_> {
                     })
                 })
         {
-            self.require_protocol(class, "visit", attribute)?;
-            if self.classes.source_method(class, "visit").is_none() {
+            let method = attribute.attr.as_str();
+            self.require_protocol(class, method, attribute)?;
+            if self.classes.source_method(class, method).is_none() {
                 return self.visit_record(call, attribute, class, value.clone());
             }
         }
@@ -2355,6 +2362,94 @@ impl Checker<'_> {
         let value = self.source_call(call, &signature, receiver, skip)?;
 
         Ok(self.evaluated_receiver(discarded, value))
+    }
+
+    /// Expose a concrete class through a positional Callable. Its call ABI
+    /// can be narrower than the constructor's full signature. Supply only
+    /// immutable scalar defaults, never references to a caller's locals.
+    pub(super) fn positional_factory(
+        &self,
+        class: usize,
+        base: usize,
+        ty: Type,
+        params: Vec<Type>,
+        at: &ast::Expr,
+    ) -> Result<Expr, String> {
+        let declared = &self.classes.declarations.definitions[class];
+        let invalid = || {
+            error(
+                self.source,
+                at,
+                "class initializer does not implement this positional factory",
+            )
+        };
+        if self.fraction_class(class)
+            || (class != base && !declared.bases.contains(&base))
+            || !declared.can_instantiate()
+            || declared.enum_members.is_some()
+            || declared.deprecated_forwards.contains_key("__init__")
+        {
+            return Err(invalid());
+        }
+        let init = self.classes.methods[class]
+            .get("__init__")
+            .ok_or_else(invalid)?;
+        let Some((receiver, formals)) = init.params.split_first() else {
+            return Err(invalid());
+        };
+        if !receiver.kind.accepts_positional()
+            || params.len() > formals.len()
+            || formals[..params.len()]
+                .iter()
+                .any(|p| !p.kind.accepts_positional())
+        {
+            return Err(invalid());
+        }
+        let result = Type::Class(base);
+        let id = self.call_result_adapter(params, init.id, result, at, |args| {
+            let mut supplied = args.values.into_iter();
+            let mut values = Vec::with_capacity(formals.len());
+            for p in formals {
+                let value = if let Some(arg) = supplied.next() {
+                    self.coerce(arg, p.ty, at)?
+                } else if (p.kind.accepts_positional() || p.kind == ParameterKind::KeywordOnly)
+                    && let Some(default) = &p.default
+                    && matches!(
+                        default.kind,
+                        ExprKind::None
+                            | ExprKind::Int(_)
+                            | ExprKind::Bool(_)
+                            | ExprKind::Float(_)
+                            | ExprKind::Str(_)
+                            | ExprKind::Bytes(_)
+                    )
+                    && default.ty == p.ty
+                {
+                    default.clone()
+                } else {
+                    return Err(invalid());
+                };
+                values.push(value);
+            }
+            Ok(self.register_logging_handler(
+                class,
+                Expr {
+                    ty: Type::Class(class),
+                    kind: ExprKind::Construct {
+                        initializer: init.id,
+                        args: ir::CallArgs::positional(values),
+                    },
+                },
+            ))
+        })?;
+        self.types.register_factory_view(id, ty, class);
+        Ok(Expr {
+            ty,
+            kind: ExprKind::Callable {
+                function: id,
+                receiver: None,
+            },
+        })
     }
 
     /// Build a capture-free constructor. Each call allocates the concrete subclass

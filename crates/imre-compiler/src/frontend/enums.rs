@@ -442,6 +442,10 @@ impl Checker<'_> {
                     },
                     args,
                 ),
+                _ if value.ty == python_ast::FIELD => ExprKind::Builtin(
+                    Builtin::PythonAst(imre_ast::python_ast::AstOp::IsNone),
+                    vec![value],
+                ),
                 _ if matches!(value.ty, Type::Document(_)) => {
                     ExprKind::Builtin(Builtin::Document(ir::DocumentOp::IsNull), vec![value])
                 }
@@ -481,6 +485,19 @@ impl Checker<'_> {
                 vec![left, right],
                 op == ast::CmpOp::IsNot,
             ));
+        }
+        let ast = python_ast::tree(imre_ast::python_ast::Kind::Ast);
+        if self.types.syntax_subtype(left.ty, ast) && self.types.syntax_subtype(right.ty, ast) {
+            let same = python_ast::operation(
+                imre_ast::python_ast::AstOp::Same,
+                Type::Bool,
+                vec![left, right],
+            );
+            return Ok(if op == ast::CmpOp::IsNot {
+                Expr::not(same)
+            } else {
+                same
+            });
         }
         if self.types.is_url_split_result(left.ty) || self.types.is_url_split_result(right.ty) {
             return Err(self.unsupported_builtin("urllib.parse.urlsplit result identity", node));

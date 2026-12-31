@@ -67,7 +67,7 @@ pub(super) fn scalar(value: impl Into<i128>) -> Int {
     // Preserve the source width for specialization. An unsigned C result
     // never needs the negative or arbitrary-precision paths.
     let value = value.into();
-    if let Some(small) = i64::try_from(value).ok().and_then(Int::small) {
+    if let Some(small) = i64::try_from(value).ok().and_then(Int::immediate) {
         return small;
     }
     let high = match value >> 64 {
@@ -95,8 +95,31 @@ pub(super) fn scalar(value: impl Into<i128>) -> Int {
     })
 }
 
+/// A scalar cell carries its own extension bit. Only packed scans without
+/// one need to load the block header and check the rest of the row.
+#[inline]
 pub(super) fn short(n: &Int) -> Option<i128> {
-    match *row(n, &mut MaybeUninit::uninit()) {
+    let cell = slot(n);
+    if let Some(high) = cell.high.get() {
+        let low = i128::from(cell.low.get());
+        return Some(if high == Sign::Minus {
+            low - (1_i128 << 64)
+        } else {
+            low
+        });
+    }
+    packed_short(n)
+}
+
+#[inline(never)]
+fn packed_short(n: &Int) -> Option<i128> {
+    // SAFETY: short checked the prefix tag. The borrowed integer owns its
+    // slot, keeping the entire block and the indexed immutable row live.
+    let words = unsafe {
+        let (block, index) = locate(n.0);
+        (&*block).row(index)
+    };
+    match *words {
         [low] => Some(i128::from(low as i64)),
         // All rows share a stride. A much larger neighbour can leave
         // redundant sign words above a perfectly representable value.
@@ -237,10 +260,10 @@ fn add_words<'a>(
 }
 
 fn add<'a>(result: impl Iterator<Item = (u64, &'a mut u64)>, item: &Int) {
-    if let Some(n) = item.as_small() {
+    if let Some(n) = item.as_inline() {
         let word = n as u64;
         add_words(result, std::iter::once(word), sign_extension(word), 0);
-    } else if item.0 & TAG != 0 {
+    } else if item.is_prefix() {
         let mut scratch = MaybeUninit::uninit();
         let words = row(item, &mut scratch);
         add_words(
@@ -398,7 +421,7 @@ pub(super) fn write_short_decimal(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use num_traits::One;
+    use num_traits::{One, ToPrimitive};
 
     #[test]
     fn wide_prefixes_outlive_their_list() {
@@ -437,6 +460,69 @@ mod tests {
             let low = unsafe { imre_int_low_word(n.0) };
             assert_eq!(BigInt::from(low), &expected[i] & BigInt::from(u64::MAX));
         }
+    }
+
+    #[test]
+    fn bitwise_paths_agree_for_immediate_cell_scan_and_heap() {
+        let mut numbers: Vec<_> = [
+            i128::MIN,
+            -(1 << 64),
+            -(1 << 63) - 1,
+            -(1 << 62),
+            -1,
+            0,
+            1,
+            (1 << 62) - 1,
+            1 << 62,
+            1 << 63,
+            i128::from(u64::MAX),
+            1 << 64,
+            i128::MAX,
+        ]
+        .into_iter()
+        .map(scalar)
+        .collect();
+        let huge: BigInt = BigInt::one() << 211;
+        numbers.extend([Int::new(huge.clone()), Int::new(-huge)]);
+        let seed = scalar(1_i128 << 120);
+        let mut rows = vec![seed];
+        extend(&mut rows, &[scalar(3), scalar(-7)]).ok().unwrap();
+        assert!(rows[1].is_prefix());
+        numbers.extend(rows);
+        for a in &numbers {
+            for b in &numbers {
+                let (x, y) = (a.big(), b.big());
+                for (op, expected) in [(5, &*x & &*y), (6, &*x | &*y), (7, &*x ^ &*y)] {
+                    let actual = crate::integer_binary(a, b, op).ok().unwrap();
+                    assert_eq!(*actual.big(), expected);
+                    assert_eq!(actual.as_i128(), expected.to_i128());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn extended_scalars_retain_all_payload_bits_and_never_own_storage() {
+        let mut rows = Vec::new();
+        for n in [1_i64 << 62, (1_i64 << 62) + 1, (1_i64 << 62) + 2, i64::MAX] {
+            let item = scalar(n);
+            assert_eq!(item.0 & 3, 2);
+            assert!(!item.is_prefix());
+            assert_eq!(item.as_small(), None);
+            assert_eq!(item.as_extended(), Some(n));
+            assert_eq!(*item.big(), BigInt::from(n));
+            assert_eq!(item.bits(), 63);
+            assert_eq!(item.bit_count().to_i64(), Some(i64::from(n.count_ones())));
+            assert!(item.cmp(&Int::new(BigInt::from(n))).is_eq());
+            let copy = item.clone();
+            drop(item);
+            rows.push(copy);
+        }
+        let expected: BigInt = rows.iter().map(|v| v.big().into_owned()).sum();
+        let total = sum(rows.iter()).unwrap();
+        assert_eq!(*total.big(), expected);
+        assert!(scalar(1_i128 << 63).as_extended().is_none());
+        assert!(scalar(i64::MIN).as_extended().is_none());
     }
 
     #[test]

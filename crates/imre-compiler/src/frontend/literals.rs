@@ -281,31 +281,35 @@ pub(super) fn annotation(slice: &ast::Expr, types: &Types, source: &str) -> Resu
     }
     // bool is a distinct literal domain even though False == 0 in
     // Python. A domain containing both singletons is simply bool.
-    if let ast::Expr::BooleanLiteral(first) = &arguments[0]
-        && arguments
-            .iter()
+    // Literal[X, None] has exactly the same domain as Literal[X] | None.
+    // Keep the literal payload so wrong constants still fail validation.
+    let values = arguments.iter().filter(|e| !e.is_none_literal_expr());
+    let Some(first) = values.clone().next() else {
+        return Ok(Type::None);
+    };
+    let nullable = arguments.iter().any(ast::Expr::is_none_literal_expr);
+    let result = |ty| if nullable { types.optional(ty) } else { ty };
+    if let ast::Expr::BooleanLiteral(first) = first
+        && values
+            .clone()
             .all(|e| matches!(e, ast::Expr::BooleanLiteral(_)))
     {
-        return Ok(
-            if arguments
-                .iter()
+        return Ok(result(
+            if values
+                .clone()
                 .all(|e| matches!(e, ast::Expr::BooleanLiteral(b) if b.value == first.value))
             {
                 Type::BoolLiteral(first.value)
             } else {
                 Type::Bool
             },
-        );
+        ));
     }
-    if let Some(integers) = arguments
-        .iter()
-        .map(integer_text)
-        .collect::<Option<Vec<_>>>()
-    {
-        return Ok(types.integer_literal(integers));
+    if let Some(integers) = values.clone().map(integer_text).collect::<Option<Vec<_>>>() {
+        return Ok(result(types.integer_literal(integers)));
     }
-    let mut values = Vec::with_capacity(arguments.len());
-    for argument in arguments {
+    let mut strings = Vec::with_capacity(arguments.len());
+    for argument in values {
         let ast::Expr::StringLiteral(string) = argument else {
             return Err(diagnostic_message(
                 source,
@@ -314,9 +318,9 @@ pub(super) fn annotation(slice: &ast::Expr, types: &Types, source: &str) -> Resu
             ));
         };
         check_string(string, source)?;
-        values.push(string.value.to_string());
+        strings.push(string.value.to_string());
     }
-    Ok(types.string_literal(values))
+    Ok(result(types.string_literal(strings)))
 }
 
 /// A literal may flow to a wider declared domain only when every possible

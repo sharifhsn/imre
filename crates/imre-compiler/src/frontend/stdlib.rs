@@ -1650,6 +1650,13 @@ impl Checker<'_> {
                 kind: ExprKind::Builtin(Builtin::ExceptionFieldRepr, vec![value]),
             });
         }
+        if conversion == ast::ConversionFlag::Repr && matches!(value.ty, Type::PythonAst(_)) {
+            return Ok(python_ast::operation(
+                imre_ast::python_ast::AstOp::Repr,
+                Type::Str,
+                vec![value],
+            ));
+        }
         if conversion == ast::ConversionFlag::Repr && matches!(value.ty, Type::Document(_)) {
             return Ok(documents::op(ir::DocumentOp::Repr, Type::Str, vec![value]));
         }

@@ -284,7 +284,7 @@ impl Emitter<'_, '_> {
             ExprKind::Builtin(Builtin::GlobalGet(slot) | Builtin::MutableGlobalGet(slot), args)
                 if args.is_empty() =>
             {
-                let value = self.borrow_global(*slot, expr.ty);
+                let value = self.global_read(*slot, expr);
                 self.retain(&value);
                 value
             }
@@ -491,7 +491,14 @@ impl Emitter<'_, '_> {
             Statement::AugmentField(receiver, field, op, rhs) => {
                 let receiver = self.operand(receiver);
                 let old = self.field_update_operand(&receiver.value, *field, rhs);
-                let right = self.operand(rhs);
+                // Integer operations consume both words before the store.
+                // No later argument may invalidate a borrowed list element.
+                let right =
+                    if !self.plain_native && old.value.ty == Type::Int && rhs.ty == Type::Int {
+                        self.integer_operand(rhs, None)
+                    } else {
+                        self.operand(rhs)
+                    };
                 let value = self.binary(*op, &old.value, &right.value);
                 self.forget(&value);
                 self.replace_field(&receiver.value, *field, &value);
@@ -699,7 +706,7 @@ impl Emitter<'_, '_> {
             return None;
         }
         if self.borrowed_locals[slot] {
-            let value = self.borrow_projection(expression);
+            let value = self.emit_checked_projection(expression);
             self.store_borrowed(slot, &value);
             return None;
         }

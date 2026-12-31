@@ -587,6 +587,17 @@ impl Emitter<'_, '_> {
                 if !facts.small_slots.is_empty() || facts.window.is_some() {
                     let bit = code.test_operand(test);
                     code.if_edges(stmt, &bit, &facts, t, f);
+                } else if !code.plain_native
+                    && test.ty == Type::Bool
+                    && matches!(test.kind, ExprKind::Field(..) | ExprKind::Local(_))
+                    && matches!(no, [Statement::Raise(_)])
+                    && yes.is_empty()
+                {
+                    // Initialization guards on fixed records are ordinarily
+                    // satisfied. Keep the exception path and ownership cleanup
+                    // intact, but move cold construction away from hot loads.
+                    let bit = code.test_operand(test);
+                    code.body().conditional(&bit, t, f, Some(true));
                 } else {
                     code.branch_condition(test, t, f);
                 }
@@ -607,6 +618,29 @@ impl Emitter<'_, '_> {
 #[cfg(test)]
 mod tests {
     use crate::{CompileOptions, compile};
+
+    #[test]
+    fn readiness_guard_preserves_the_cold_raise() {
+        let source = r#"
+class Item:
+    def __init__(self, ready: bool):
+        self.ready = ready
+
+    def read(self) -> int:
+        if self.ready:
+            pass
+        else:
+            raise ValueError("uninitialized")
+        return 12
+
+print(Item(True).read())
+"#;
+        let llvm = compile(source, &CompileOptions::default()).unwrap();
+        assert!(llvm.lines().any(|line| line.contains("label %select_yes")
+            && line.contains("label %select_no")
+            && line.ends_with("!prof !1")));
+        assert!(llvm.contains("call void @imre_exception_raise("));
+    }
 
     #[test]
     fn indexed_stores_borrow_only_across_read_only_integer_expressions() {

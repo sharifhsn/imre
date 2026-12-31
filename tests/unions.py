@@ -186,6 +186,8 @@ def invalid_optional_join(test: str = "callable(seed)", later: str = "") -> str:
 
 
 REJECTED = {
+    "literal_optional_domain": 'from typing import Literal\ndef f(x: Literal["a", None]) -> None: pass\nf("b")',
+    "literal_optional_bad_return": 'from typing import Literal\ndef f() -> Literal[None, 2]: return 0\nprint(f())',
     "proved_falsey": '''class Card:
     def __init__(self, label: str | None) -> None:
         self.label = label

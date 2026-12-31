@@ -20,6 +20,8 @@ pub(super) struct ModuleValues {
     waiting: RefCell<HashMap<DefinitionId, Failure>>,
     pub(super) missing_bindings: RefCell<std::collections::BTreeMap<usize, Report>>,
     pub(super) class_data: RefCell<class_data::Storage>,
+    /// Per function, the parameter indices and their definition-time slots.
+    pub(super) captured_defaults: RefCell<HashMap<usize, Vec<(usize, usize)>>>,
     /// The current body or initializer used a return that can still change this round.
     pub(super) provisional_return: Cell<bool>,
     definitions: RefCell<HashMap<(DefinitionId, usize), ModuleSlot>>,
@@ -1514,6 +1516,25 @@ impl ModuleBlock {
                 return Ok(());
             }
             ast::Stmt::FunctionDef(function) => {
+                if let Some(signature) = checker.functions.get(&definition) {
+                    let mut slots = Vec::new();
+                    for (i, ty, expr) in calls::stored_defaults(function, signature) {
+                        let value = checker.expr_expected(expr, ty)?;
+                        checker.expect(ty, value.ty, expr)?;
+                        let slot = checker.globals.reserve(ty);
+                        slots.push((i, slot));
+                        if emit {
+                            body.push(Statement::store_global(slot, value));
+                        }
+                    }
+                    if !slots.is_empty() {
+                        checker
+                            .globals
+                            .captured_defaults
+                            .borrow_mut()
+                            .insert(signature.id, slots);
+                    }
+                }
                 if let Some(first) = module.function_binding(checker.module, function) {
                     let Some(signature) = checker.functions.get(&definition) else {
                         return Ok(());

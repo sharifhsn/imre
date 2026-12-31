@@ -116,6 +116,127 @@ python3.14 -BSu compare.py "${common[@]}" "${native[@]}" --output "$work/native.
 python3.14 -BS verify.py --native "$work/native.json"
 ```
 
+## Check the native syntax trees
+
+[The syntax comparison](ast.json) runs stock Black on CPython with safe
+formatting and a second check. It verifies the pinned output digests, calls
+Black's `assert_equivalent` on every file pair and checks the native Ruff
+projection against the tree returned by Black's own `parse_ast` before
+and after formatting. The traversal compares every node kind, field,
+literal, list and source position before Black normalizes the trees.
+
+All 166 file pairs passed on 31 December 2026 with **1,125,332 matching
+records**. Changing a literal in a control case changed the normalized
+tree. The normalization digests come from Black running on CPython.
+This test isolates the parser. It does not measure native CLI performance.
+
+After rebuilding the inputs, run these commands from this directory.
+
+```bash
+(cd ../.. && cargo build --locked -p imre-ast --example python_tree)
+python3.14 -BS verify_ast.py --inputs "$work/inputs" --wheels "$work/wheels" \
+    --program ../../target/debug/examples/python_tree --output "$work/ast.json"
+cmp ast.json "$work/ast.json"
+```
+
+## Compile the parser entry points
+
+[This comparison](bridge.json) runs the same source through CPython 3.14.5
+and Imre. The harness checks the wheel and source hashes, then copies the
+imports and both `_parse_single_version` and `parse_ast` directly from
+`black/parsing.py`. It appends a driver that prints the breadth-first
+sequence of node classes, field names, list sizes, child classes and
+scalar types and representations. Each process reads one file. We compare
+every byte before hashing the outputs in sorted relative-path order.
+Nonzero exits, stderr and timeouts are failures.
+
+On 31 December 2026 the compiler at
+[`db8bd3b49`](https://github.com/sharifhsn/imre/commit/db8bd3b49e1294c555a54967eb7493cce6a5cd72)
+matched all **846,707 lines** in 166 files from the four repositories in
+optimized and AddressSanitizer builds. Seven
+additional probes exercise syntax rejection, the type-comment retry path,
+type parameters and Unicode. This comparison isolates the two functions
+from the rest of Black. The formatter and its semantic checks require
+separate tests.
+
+With the inputs and wheels prepared above and the matching release
+compiler and runtime, run from this directory.
+
+```bash
+parser=(python3.14 -BS verify_bridge.py --wheels "$work/wheels")
+"${parser[@]}" --prepare "$work/reader.py"
+../../target/release/imre build --opt-level 3 --no-cache \
+    --runtime ../../target/release/libimre_runtime.a --clang "$(command -v clang-18)" \
+    -o "$work/reader" "$work/reader.py"
+"${parser[@]}" --inputs "$work/inputs" --program "$work/reader" --output "$work/bridge.json"
+cmp bridge.json "$work/bridge.json"
+```
+
+For an ownership check, rebuild with `--sanitize` and the system allocator
+runtime, then rerun the comparison with
+`ASAN_OPTIONS=detect_leaks=1:halt_on_error=1`.
+
+## Validate the compiled equivalence walk
+
+[The normalization comparison](strings.json) includes the unmodified
+`parse_ast`, `stringify_ast` and helpers from the pinned wheel. Only
+the imports required by those functions and a standard input driver
+are added. The same CPython Black run as above formats the repositories,
+checks idempotence, and calls `assert_equivalent`. Imre parses each
+original and each formatted file and emits Black's complete normalized
+tree. A single byte of disagreement with CPython fails the run. A
+negative control checks that changing a literal changes the tree.
+
+On 31 December 2026, [Imre a7593c472](https://github.com/sharifhsn/imre/commit/a7593c4726b3feb82c26771d9afceac8753b3a59)
+passed all 332 comparisons across 166 pairs, including 78 changed files,
+with optimization level 3, AddressSanitizer and leak detection enabled.
+The 1,125,332 records in the report count raw syntax comparisons before
+normalization. The per-project hashes cover the matching normalized
+trees. This tests the semantic representation used by Black. The full
+CLI must still pass the separate formatter check.
+
+From this directory, with the same inputs, `python_tree` and a matching
+system allocator runtime built as described above, run
+
+```bash
+python3.14 -BS verify_bridge.py --wheels "$work/wheels" \
+    --prepare-stringifier "$work/strings.py"
+../../target/release/imre build --opt-level 3 --no-cache --sanitize \
+    --runtime ../../target/release/libimre_runtime.a --clang "$(command -v clang-18)" \
+    -o "$work/strings" "$work/strings.py"
+ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 python3.14 -BS verify_ast.py \
+    --inputs "$work/inputs" --wheels "$work/wheels" \
+    --program ../../target/debug/examples/python_tree \
+    --stringifier "$work/strings" --output "$work/strings.json"
+cmp strings.json "$work/strings.json"
+```
+
+## Validate notebook syntax visitors
+
+[The visitor comparison](visitors.json) checks the unmodified
+`CellMagicFinder` and `MagicFinder` classes, their result records,
+and both guard helpers from Black's `handle_ipynb_magics.py`. The driver
+parses Python source in the form produced by IPython's input transformer.
+It prints the selected cell header and body and the command text, line
+and UTF-8 column for each entry in traversal order. Both visitors share
+the parsed tree. This test covers syntax analysis after input transformation.
+
+[Imre 1432c460f](https://github.com/sharifhsn/imre/commit/1432c460fde2fe93aff692585726f33547f237c4)
+matched CPython 3.14.5 on 20 cases in optimized and AddressSanitizer
+builds. The inputs include nested calls, multiple commands on a line,
+Unicode columns, annotated assignments and similar calls that must be ignored.
+
+```bash
+visitors=(python3.14 -BS verify_visitors.py --wheels "$work/wheels")
+"${visitors[@]}" --prepare "$work/visitors.py"
+../../target/release/imre build --opt-level 3 --no-cache --sanitize \
+    --runtime ../../target/release/libimre_runtime.a --clang "$(command -v clang-18)" \
+    -o "$work/visitors" "$work/visitors.py"
+ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 "${visitors[@]}" \
+    --program "$work/visitors" --output "$work/visitors.json"
+cmp visitors.json "$work/visitors.json"
+```
+
 ## Measure formatter performance
 
 After the native correctness check, use an otherwise idle CPU and a pinned

@@ -1,0 +1,157 @@
+use super::*;
+
+fn node<'a>(n: Node<'a>, field: &str) -> Node<'a> {
+    let Some(Value::Node(child)) = n.field(field) else {
+        panic!("expected node in {field}")
+    };
+    child
+}
+fn list<'a>(n: Node<'a>, field: &str) -> Sequence<'a> {
+    let Some(Value::List(children)) = n.field(field) else {
+        panic!("expected list in {field}")
+    };
+    children
+}
+fn child<'a>(n: Node<'a>, field: &str, idx: usize) -> Node<'a> {
+    let Some(Value::Node(child)) = list(n, field).get(idx) else {
+        panic!("expected child in {field}")
+    };
+    child
+}
+
+#[test]
+fn id_boundaries_and_locations() {
+    let arena = parse("π = x + y + z\r\nπ = y\r", Options::default()).unwrap();
+    assert!(arena.view(0).is_none());
+    assert!(arena.view(u32::MAX).is_none());
+    assert_eq!(arena.node_count(), arena.root().id().get() as usize);
+    let root = arena.root();
+    assert!(root.locations().is_none());
+    assert!(root.field("missing").is_none());
+    let first = child(root, "body", 0);
+    let rhs = node(first, "value");
+    let x = node(node(rhs, "left"), "left");
+    assert!(x.kind().is_a(Kind::PythonExpr));
+    assert!(x.kind().is_a(Kind::Ast));
+    assert!(!x.kind().is_a(Kind::PythonStmt));
+    assert_eq!(x.locations().unwrap().0, Position { line: 1, column: 5 });
+    assert_eq!(child(root, "body", 1).locations().unwrap().0.line, 2);
+    assert_eq!(node(rhs, "op").id(), node(node(rhs, "left"), "op").id());
+    assert!(node(rhs, "op").range().is_none());
+    for &kind in Kind::ALL {
+        assert_eq!(Kind::named(kind.schema().name), Some(kind));
+        for (i, field) in kind.schema().fields.iter().enumerate() {
+            assert_eq!(kind.field_index(field.name), Some(i));
+        }
+    }
+}
+
+#[test]
+fn optional_values_are_not_empty_strings_or_missing_attributes() {
+    let mut arena = parse("a = u''", Options::default()).unwrap();
+    let assignment = child(arena.root(), "body", 0);
+    let name = child(assignment, "targets", 0).id();
+    let constant = node(assignment, "value");
+    assert!(matches!(constant.field("kind"), Some(Value::Text("u"))));
+    assert!(
+        matches!(constant.field("value"),Some(Value::Literal(Literal::Text(s))) if s.is_empty())
+    );
+    let id = constant.id();
+    assert!(!arena.clear_text(name, "id"));
+    assert!(!arena.clear_text(id, "value"));
+    assert!(arena.clear_text(id, "kind"));
+    let through_parent = node(child(arena.root(), "body", 0), "value");
+    assert!(matches!(through_parent.field("kind"), Some(Value::None)));
+    assert!(through_parent.field("unknown").is_none());
+}
+
+#[test]
+fn preserves_field_order_list_holes_and_constant_types() {
+    let src = "def f(a, /, *, b, c=0x10000000000000000):\n return {**a, b: None}";
+    let arena = parse(src, Options::default()).unwrap();
+    let function = child(arena.root(), "body", 0);
+    let args = node(function, "args");
+    assert_eq!(
+        args.fields().map(|(key, _)| key).collect::<Vec<_>>(),
+        [
+            "posonlyargs",
+            "args",
+            "vararg",
+            "kwonlyargs",
+            "kw_defaults",
+            "kwarg",
+            "defaults"
+        ]
+    );
+    let defaults = list(args, "kw_defaults");
+    assert!(matches!(defaults.get(0), Some(Value::None)));
+    assert!(defaults.get(2).is_none());
+    assert!(matches!(child(args,"kw_defaults",1).field("value"),
+        Some(Value::Literal(Literal::BigInteger(n))) if n.to_string()=="18446744073709551616"));
+    let dict = node(child(function, "body", 0), "value");
+    assert!(matches!(list(dict, "keys").get(0), Some(Value::None)));
+    assert!(matches!(
+        child(dict, "values", 1).field("value"),
+        Some(Value::Literal(Literal::None))
+    ));
+}
+
+#[test]
+fn real_tokens_control_type_comments_and_feature_gates() {
+    let src = "# type: ignore[tag]\nx = '# type: str' # type: str\n";
+    let opts = Options {
+        type_comments: true,
+        ..Options::default()
+    };
+    let arena = parse(src, opts).unwrap();
+    let root = arena.root();
+    let ignore = child(root, "type_ignores", 0);
+    assert!(matches!(ignore.field("lineno"), Some(Value::Integer(1))));
+    assert!(matches!(ignore.field("tag"), Some(Value::Text("[tag]\n"))));
+    assert!(matches!(
+        child(root, "body", 0).field("type_comment"),
+        Some(Value::Text("str"))
+    ));
+    let plain = parse(src, Options::default()).unwrap();
+    assert!(list(plain.root(), "type_ignores").is_empty());
+    assert!(parse("pass # type: int", opts).is_err());
+    assert!(
+        parse(
+            "match x:\n case _: pass",
+            Options {
+                feature_minor: 9,
+                ..opts
+            }
+        )
+        .is_err()
+    );
+    assert!(
+        parse(
+            "a=1\nb=2",
+            Options {
+                mode: Mode::Single,
+                ..opts
+            }
+        )
+        .is_err()
+    );
+    let value = parse(
+        "f'{x=!r:>{w}}'",
+        Options {
+            mode: Mode::Eval,
+            ..opts
+        },
+    )
+    .unwrap();
+    let string = node(value.root(), "body");
+    assert_eq!(string.kind(), Kind::JoinedStr);
+    let formatted = child(string, "values", 1);
+    assert!(matches!(
+        formatted.field("conversion"),
+        Some(Value::Integer(114))
+    ));
+    assert_eq!(
+        child(node(formatted, "format_spec"), "values", 1).kind(),
+        Kind::FormattedValue
+    );
+}

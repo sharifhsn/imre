@@ -68,7 +68,7 @@ impl Priority {
 
     /// Both operands are borrowed from rooted keys checked for NaN.
     unsafe fn compare(self, other: Self) -> Option<Ordering> {
-        // SAFETY: integer arms carry the live aligned Int allocation.
+        // SAFETY: integer arms carry a live Int word.
         unsafe {
             match (self, other) {
                 (Self::Integer(a), Self::Integer(b)) => Some(crate::imre_int_compare(a, b).cmp(&0)),
@@ -963,6 +963,11 @@ unsafe fn write_repr_with(
                             value.try_write_repr(output).map_err(|error| {error.raise(); std::fmt::Error})?;
                             Ok(None)
                         }
+                    Storage::Syntax(view) => {
+                            let shown = view.representation().map_err(|error| {error.raise(); std::fmt::Error})?;
+                            output.write_str(shown.as_str())?;
+                            Ok(None)
+                        }
                         Storage::Document(value) => {
                             match value.view() {
                                 Ok(view) => view.try_write_repr(output).map_err(|error| {error.raise(); std::fmt::Error})?,
@@ -1187,7 +1192,7 @@ pub(super) unsafe fn write_int_repr(output: &mut impl Write, word: Word) -> std:
 }
 
 fn write_integer(output: &mut impl Write, value: &Int, check_digits: bool) -> std::fmt::Result {
-    if let Some(small) = value.as_small() {
+    if let Some(small) = value.as_inline() {
         return output.write_str(itoa::Buffer::new().format(small));
     }
     if value.is_prefix()

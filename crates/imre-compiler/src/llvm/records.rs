@@ -207,7 +207,10 @@ pub(super) fn semantics(
             // display gets the same exact-type flag as a runtime-built tuple.
             let exact = module.types.is_plain_or_declared_tuple(ty);
             let leaf = exact && scalar_fields;
-            let flags = 3 | (u32::from(exact) << 5) | (u32::from(leaf) << 6);
+            let hashed =
+                module.types.tuple_origin(ty) == Some(crate::types::TupleOrigin::HashedRecord);
+            let flags =
+                3 | (u32::from(exact) << 5) | (u32::from(leaf) << 6) | (u32::from(hashed) << 16);
             (1, flags, "", "", "null".to_owned())
         }
         _ => unreachable!("only public record layouts have value behavior"),

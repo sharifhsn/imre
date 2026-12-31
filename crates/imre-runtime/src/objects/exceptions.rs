@@ -143,6 +143,7 @@ struct BuiltinArguments {
 }
 
 struct SyntaxDiagnostic {
+    filename: Str,
     msg: StrOwner,
     line: i64,
     offset: i64,
@@ -501,6 +502,14 @@ impl Error {
     /// and from its positional arguments. An unexpected EOF carries line
     /// attributes even when the exception has only one argument.
     pub(super) fn tokenizer_issue(kind: Kind, issue: imre_ast::tokenizer::Issue) -> Self {
+        Self::syntax_issue(kind, issue, "<string>")
+    }
+
+    pub(super) fn syntax_issue(
+        kind: Kind,
+        issue: imre_ast::tokenizer::Issue,
+        filename: &str,
+    ) -> Self {
         if kind == Kind::OverflowError {
             return Self::new(kind, issue.message);
         }
@@ -514,7 +523,7 @@ impl Error {
                 }
             };
             let fields = [
-                Self::string_arg("<string>"),
+                Self::string_arg(filename),
                 Self::int_arg(crate::Int::from(issue.line)),
                 Self::int_arg(crate::Int::from(issue.offset)),
                 Self::string_arg(text),
@@ -531,6 +540,7 @@ impl Error {
         Self {
             kind,
             payload: Some(Payload::Syntax(Rc::new(SyntaxDiagnostic {
+                filename: Str::new(filename),
                 msg: StrOwner::new(issue.message.into()),
                 line: issue.line,
                 offset: issue.offset,
@@ -1727,8 +1737,9 @@ impl Storage {
                 let mut text = String::new();
                 write!(
                     super::values::ReprWriter(&mut text),
-                    "{} (<string>, line {})",
+                    "{} ({}, line {})",
                     error.msg,
+                    error.filename,
                     error.line
                 )?;
                 rendered(text.into())
@@ -2633,7 +2644,7 @@ pub unsafe extern "C" fn imre_exception_at_frame(
 ///
 /// # Safety
 /// Both inputs are rooted. A non-null cause requires a fresh unescaped
-/// exception. Clearing the cause on a caught object cannot add an edge.
+/// exception. Clearing the cause on a rooted object cannot add an edge.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_exception_with_cause(
     value: *const Object,
@@ -2641,8 +2652,8 @@ pub unsafe extern "C" fn imre_exception_with_cause(
 ) -> *const Object {
     // SAFETY: the caller roots the nullable exception cause.
     let cause = unsafe { acquire_exception(cause) };
-    // SAFETY: a new edge only targets a fresh object. A caught exception
-    // can remove its old edge. Release displaced owners outside storage.
+    // SAFETY: only a fresh object can acquire a new edge. An aliased
+    // exception may discard its old one. Release displaced owners outside storage.
     unsafe {
         let old = object(value).0.with_mut(|storage| {
             let Storage::Exception(exception) = storage else {

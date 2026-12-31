@@ -39,6 +39,9 @@ pub(super) fn trace_component(info: &ClassInfo<'_>, cycle: &[Type]) -> Option<Ve
             work.extend(reverse.remove(&ty).unwrap_or_default());
         }
     }
+    if let Some(slots) = traced_children(info, &component) {
+        return Some(slots);
+    }
     let mut traced = Vec::new();
     for &ty in &component {
         let Type::Class(id) = ty else { continue };
@@ -61,6 +64,61 @@ pub(super) fn trace_component(info: &ClassInfo<'_>, cycle: &[Type]) -> Option<Ve
         }
     }
     (!traced.is_empty()).then_some(traced)
+}
+
+/// Trace an inferred parent/list/child component only when its two physical
+/// edges are the fresh list certified by constructor checking and a direct
+/// owner word. Neither class can have a derived layout. Keep rejecting
+/// general inferred cycles and arbitrary nested containers.
+fn traced_children(info: &ClassInfo<'_>, component: &HashSet<Type>) -> Option<Vec<(usize, usize)>> {
+    if component.len() != 3 {
+        return None;
+    }
+    let owner = component.iter().find_map(|ty| match *ty {
+        Type::Class(id) if info.declarations.definitions[id].fresh_child_list.is_some() => Some(id),
+        _ => None,
+    })?;
+    let parent = &info.declarations.definitions[owner];
+    let field = parent.fresh_child_list.as_deref()?;
+    let index = parent.fields.iter().position(|f| f.name == field)?;
+    let list = *info.fields[owner].get(index)?;
+    let Type::Class(child) = info.types.element(list)? else {
+        return None;
+    };
+    if owner == child || !component.contains(&list) || !component.contains(&Type::Class(child)) {
+        return None;
+    }
+    let mut traced = Vec::new();
+    for id in [owner, child] {
+        let class = &info.declarations.definitions[id];
+        if !class.bases.is_empty()
+            || !info.types.concrete_subclasses(id).is_empty()
+            || class.dataclass.is_some()
+            || class.forwarder.is_some()
+            || info.types.is_value_struct(Type::Class(id))
+            || !class.callback_fields.is_empty()
+        {
+            return None;
+        }
+        for (slot, &ty) in info.fields[id].iter().enumerate() {
+            if !component.contains(&ty) {
+                continue;
+            }
+            let declaration = class.fields.get(slot)?;
+            if declaration.weak_proxy
+                || !matches!(declaration.ty, crate::classes::FieldType::InitialStore(_))
+                || if id == owner {
+                    slot != index
+                } else {
+                    ty != Type::Class(owner)
+                }
+            {
+                return None;
+            }
+            traced.push((id, slot));
+        }
+    }
+    (traced.len() == 2).then_some(traced)
 }
 
 /// At most one mutable container separates records. Its aliases matter

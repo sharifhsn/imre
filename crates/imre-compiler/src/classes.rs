@@ -282,6 +282,9 @@ pub(crate) struct Class<'syntax> {
     pub(crate) value_hooks: HashMap<String, init_hooks::ReadHook>,
     /// A base initializer that passes self to Python needs the entire derived layout ready.
     pub(crate) init_exposes_self: bool,
+    /// The last required field may be a list of freshly constructed children
+    /// which store their owner without observing it.
+    pub(crate) fresh_child_list: Option<String>,
     /// Fields whose presence requires a runtime check. A constructor can
     /// publish a partial slotted instance before raising. An inherited
     /// initializer can leave a plain subclass annotation absent. A plain
@@ -3130,6 +3133,7 @@ fn collect_class<'syntax>(
     {
         pending_slots.extend(inheritance::unwritten_annotations(node, &fields));
     }
+    let mut fresh_child_list = None;
     let mut init_exposes_self = base_exposes_self;
     if let Some(initializer) = initializer
         && method_origins[initializer] == definition
@@ -3140,6 +3144,7 @@ fn collect_class<'syntax>(
             graph,
             &methods[initializer],
             InitializerFields {
+                fresh_child_list: &mut fresh_child_list,
                 owner: definition,
                 constructor_fields,
                 exception_layout,
@@ -3239,6 +3244,7 @@ fn collect_class<'syntax>(
         init_hooks,
         callback_fields: captures.slots.into_keys().collect(),
         init_exposes_self,
+        fresh_child_list,
         pending_slots,
         node: source.clone(),
         fields,
@@ -3572,6 +3578,7 @@ pub(crate) fn initializer_assignment<'s>(
 }
 
 struct InitializerFields<'a> {
+    fresh_child_list: &'a mut Option<String>,
     owner: DefinitionId,
     constructor_fields: bool,
     exception_layout: bool,
@@ -3597,6 +3604,7 @@ fn check_initializer(
 ) -> Result<bool, String> {
     let module = &graph.modules[layout.owner.module];
     let InitializerFields {
+        fresh_child_list,
         owner,
         constructor_fields,
         exception_layout,
@@ -3925,6 +3933,7 @@ fn check_initializer(
             {
                 // After this assignment child methods can reach the owner.
                 // A derived layout must be complete before entering this base.
+                *fresh_child_list = Some(field.to_owned());
                 published = true;
             } else if exception_layout
                 || !(init_hooks::value_call(value, receiver, initializer, &initialized, &declared)

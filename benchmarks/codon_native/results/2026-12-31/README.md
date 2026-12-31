@@ -106,6 +106,8 @@ compiler artifacts, source hashes, build results, order and raw samples.
 | [Go, ad5fa5dc](go-ad5fa5dc/apps.json) | 37.557 s | 13.097 s | 0/12 | 1 |
 | [Go, 389053a9](go-389053a9/apps.json) | 24.383 s | 10.029 s | 0/12 | 1 |
 | [Go, c7cdda91](go-c7cdda91/apps.json) | 27.317 s | 11.272 s | 0/12 | 1 |
+| [Go, 9cd1c4d3](go-9cd1c4d3/apps.json) | 25.621 s | 9.965 s | 0/12 | 1 |
+| [Go, 0c1569ab](go-0c1569ab/apps.json) | 25.945 s | 11.723 s | 0/12 | 1 |
 
 For set partition, the longer run used the prepared binaries and a
 resumable log. The driver called the harness's `run` function with
@@ -122,10 +124,14 @@ is faster in every measured pair. The additional attempt to compile the
 Python source with Codon failed on the `neighbours` attribute. The reports
 retain this failure. The original 13-application run above is unchanged.
 
-The last three runs also recorded the time reported by each application.
+The last five runs also recorded the time reported by each application.
 At `c7cdda91` the execution medians were 27.241 s and 11.114 s. Codon
 remains faster. On that build the compiler hoists the stable list data
-pointer and length in the inner neighbour loop.
+pointer and length in the inner neighbour loop. After reducing the record
+size, execution medians at `9cd1c4d3` were 25.574 s and 9.859 s. Restoring
+read-only list access for guarded integer fields at `0c1569ab` gave
+25.837 s and 11.564 s. Each row uses a fresh paired baseline. The host
+varied enough that the change in relative speed alone is inconclusive.
 
 To audit a row, run `python3.14 benchmarks/codon_native/score.py` on its
 linked JSON file. The scorer reports slower rows and missing variants.
@@ -153,8 +159,8 @@ python3.14 benchmarks/codon_native/score.py "$work/apps.json"
 A matching sum can hide different moves. The [trace driver](../../go_trace.py)
 adds observations to the Python input after each move and at the end of
 each simulation. It samples five seeds, including two nonempty openings,
-and records the next random draw after each search. On `c7cdda91` the
-sanitized Imre executable matched CPython 3.14 on all 109,845 rows.
+and records the next random draw after each search. On `c7cdda91`, `9cd1c4d3` and
+`0c1569ab` the sanitized Imre executable matched CPython 3.14 on all 109,845 rows.
 The trace is untimed and independent of the benchmark's scored output.
 
 Run the Go command above first. Use the driver from this report's
@@ -170,4 +176,59 @@ python3.14 -IB "$work/trace.py" > "$work/python.out"
   --runtime "$SYSTEM_RUNTIME" "$work/trace.py" -o "$work/trace"
 ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 "$work/trace" > "$work/native.out"
 python3.14 "$trace" verify "$work/python.out" "$work/native.out"
+```
+
+## Checking every Chaos pixel
+
+At [`0c1569ab`](https://github.com/sharifhsn/imre/commit/0c1569abd2d51f22bd43cd73eef2d48addad367f),
+Imre matched CPython 3.14.5 on every pixel of the 2,048 by 2,048 P6
+image after one million iterations with seed 1234. Both the optimized
+harness build and an AddressSanitizer build of the original Python file
+produced the same bytes. Codon's prepared native source differed on
+1,083,171 of 4,194,304 pixels. **Chaos is unscored.** The
+[pixel counts and file digests](chaos-0c1569ab.json) include both Imre
+builds. Comparing only the number of black pixels would hide errors in
+their positions.
+
+The [upstream preparation](https://github.com/exaloop/codon/blob/e0cf82cc/bench/refresh.py#L675)
+changes two timer calls in Python. It also requests Latin-1 output for
+the native Codon program. Running the original `.codon` file directly
+gave a 22,890,191-byte UTF-8 file in three trials. Its decoded channel
+values match the prepared program. Only the prepared file is a valid
+12,582,929-byte P6 image. Codon 0.20.9 declined the original `.py`
+file at line 46 on `__mul__`.
+
+| Source | SHA-256 |
+| --- | --- |
+| Upstream Python | `d412da468d8d41c5d6b3429028de85270c0482c382086ab622944dfd198497f0` |
+| Prepared Python | `d05ad4efbbbccd082f7049ec6f2715703a46ea8d027dc90c9dda5330b72e626b` |
+| Upstream Codon | `e04a995d988704a5b84eb24c8b65cb630e11f6015b08d35d0b34530e58e0168a` |
+| Prepared Codon | `1704e4ead30e430840aa3aebe542e22d7bead1d79d6800a32ef58a06017b8c09` |
+
+Use the [matching Imre build](https://github.com/sharifhsn/imre/actions/runs/52982010179)
+and the paths above. The comparator validates the P6 header, byte length,
+channel values and reference digest. It emits the report before exiting
+with status 1 on a mismatch. A successful reproduction of this particular
+run therefore needs both status 1 and an exact report match.
+
+```bash
+work=$(mktemp -d)
+python3.14 benchmarks/codon_applications.py --only chaos --build-only \
+  --compiler "$IMRE" --runtime "$RUNTIME" --clang clang-18 \
+  --checkout "$CHECKOUT" --codon "$CODON" --output "$work/apps"
+app="$work/apps/chaos"
+src="$CHECKOUT/bench/codon/chaos.py"
+sha256sum "$src" "$app/python.py" "$CHECKOUT/bench/codon/chaos.codon" "$app/codon.codon"
+python3.14 -IB "$app/python.py" "$work/reference.ppm"
+"$app/imre" "$work/imre.ppm"
+"$app/codon" "$work/codon.ppm"
+"$IMRE" build --no-cache --opt-level 3 --sanitize --clang clang-18 \
+    --runtime "$SYSTEM_RUNTIME" "$src" -o "$work/upstream"
+ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 "$work/upstream" "$work/upstream.ppm"
+dir=benchmarks/codon_native
+status=0
+python3.14 -IB "$dir/chaos_pixels.py" --cpython "$work/reference.ppm" \
+    --imre "$work/imre.ppm" --codon "$work/codon.ppm" \
+    --imre-upstream "$work/upstream.ppm" > "$work/pixels.json" || status=$?
+test "$status" -eq 1 && cmp "$work/pixels.json" "$dir/results/2026-12-31/chaos-0c1569ab.json"
 ```

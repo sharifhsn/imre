@@ -281,6 +281,22 @@ REJECTED = {
             "print(Child(3).extra())\n"
         ),
     }, "expected int, got str"),
+    "second_base_shadows_field": ({
+        "main.py": (
+            "from typing import ClassVar\n"
+            "class Storage:\n    value: int\n    def __init__(self, x: int): self.value = x\n"
+            "class Cache:\n    value: ClassVar[list[int]] = [1]\n"
+            "class Both(Storage, Cache): pass\n"
+        ),
+    }, "multiple independent base classes"),
+    "second_base_with_cooperative_method": ({
+        "main.py": (
+            "class Storage:\n    def read(self) -> int: return 3\n"
+            "class Cache:\n    values = [1]\n"
+            "    def get(self) -> int: return super().read()\n"
+            "class Both(Storage, Cache): pass\n"
+        ),
+    }, "super has no fixed native implementation"),
     "second_base_has_storage": ({
         "main.py": (
             "class Left:\n    def __init__(self, x: int): self.left = x\n"

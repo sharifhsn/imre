@@ -104,6 +104,7 @@ pub(super) fn resolve<'syntax>(
                                 let second = layouts[next].as_ref().unwrap();
                                 if method_only_mixin(graph, second)
                                     || fieldless_sibling(parent, second)
+                                    || class_data_mixin(graph, parent, second)
                                 {
                                     mixin = Some(next);
                                     continue;
@@ -265,8 +266,7 @@ fn fieldless_sibling(left: &Class, right: &Class) -> bool {
     })
 }
 
-/// A root mixin supplies ordinary methods without declaring receiver storage.
-fn method_only_mixin(graph: &SourceGraph, class: &Class) -> bool {
+fn plain_mixin_root(graph: &SourceGraph, class: &Class) -> bool {
     let node = &class.node;
     node.decorator_list.is_empty()
         && node.type_params.is_none()
@@ -276,12 +276,76 @@ fn method_only_mixin(graph: &SourceGraph, class: &Class) -> bool {
                     || matches!(&*args.args, [base]
                 if graph.session.builtin_object_base(class.definition.module, base)))
         })
-        && node.body.iter().all(|stmt| match stmt {
+}
+
+/// A root mixin supplies ordinary methods without declaring receiver storage.
+fn method_only_mixin(graph: &SourceGraph, class: &Class) -> bool {
+    plain_mixin_root(graph, class)
+        && class.node.body.iter().all(|stmt| match stmt {
             ast::Stmt::FunctionDef(f) => !f.name.starts_with("__") && f.decorator_list.is_empty(),
             ast::Stmt::Expr(expr) => matches!(&*expr.value, ast::Expr::StringLiteral(_)),
             ast::Stmt::Pass(_) => true,
             _ => false,
         })
+}
+
+/// A second root may share class data without contributing an instance
+/// layout. The caller preserves the original owner and ordinal of each
+/// binding. Restrict this to disjoint names and ordinary or static methods,
+/// with no constructor, descriptor or cooperative super() dispatch.
+fn class_data_mixin(graph: &SourceGraph, left: &Class, right: &Class) -> bool {
+    let node = &right.node;
+    if !right.fields.is_empty()
+        || !right.bases.is_empty()
+        || right.abc
+        || right.dataclass.is_some()
+        || right.enum_members.is_some()
+        || right.context_manager
+        || right.mapping
+        || !right.exception_aliases.is_empty()
+        || !plain_mixin_root(graph, right)
+        || ast::helpers::any_over_body(
+            &node.body,
+            |expr| matches!(expr, ast::Expr::Name(name) if name.id == "super"),
+        )
+    {
+        return false;
+    }
+    let available = |name: &str| {
+        !name.starts_with("__")
+            && !left.static_bindings.contains_key(name)
+            && !left.fields.iter().any(|field| field.name == name)
+            && !left.exception_aliases.contains_key(name)
+            && !left.abstract_methods.contains(name)
+            && !left.concrete_methods.contains(name)
+            && !left
+                .methods
+                .iter()
+                .any(|method| method.name.as_str() == name)
+    };
+    node.body.iter().all(|stmt| match stmt {
+        ast::Stmt::FunctionDef(method) => {
+            available(method.name.as_str())
+                && (method.decorator_list.is_empty()
+                    || (method.decorator_list.len() == 1
+                        && right
+                            .methods
+                            .iter()
+                            .zip(&right.method_kinds)
+                            .any(|(f, kind)| {
+                                f.name.as_str() == method.name.as_str()
+                                    && *kind == MethodKind::Static
+                            })))
+        }
+        // ClassVar annotations have already been normalized into assignments.
+        ast::Stmt::Assign(assign) => matches!(assign.targets.as_slice(), [ast::Expr::Name(n)]
+            if available(n.id.as_str())
+                && matches!(right.static_bindings.get(n.id.as_str()),
+                    Some(ClassValue::Runtime { owner, .. }) if *owner == right.definition)),
+        ast::Stmt::Expr(expr) => expr.value.is_string_literal_expr(),
+        ast::Stmt::Pass(_) => true,
+        _ => false,
+    })
 }
 
 /// The fixed layout can reuse disjoint methods, but cannot run a cooperative

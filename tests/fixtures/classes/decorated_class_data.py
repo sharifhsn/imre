@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from typing import ClassVar
 
 
-def marker(cls):
+def marker(cls: type) -> type:
     return cls
 
 

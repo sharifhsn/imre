@@ -9,6 +9,7 @@ mod iteration;
 mod join;
 mod list_parts;
 mod modular;
+mod nested_walk;
 mod sequences;
 mod sift;
 
@@ -533,6 +534,9 @@ impl Emitter<'_, '_> {
                 return;
             }
             self.enter_int_buffer_region(slots);
+            if start == 0 && self.nested_integer_walk(function) {
+                return;
+            }
             statements = &statements[start..];
         }
         self.emit_block(statements);

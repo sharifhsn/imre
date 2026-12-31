@@ -1,0 +1,387 @@
+//! Specialize nested integer walks without replaying any Python stores.
+//!
+//! At each statement boundary in the fast copy all integer locals are
+//! immediates. A failed guard resumes the ordinary copy at *that* statement
+//! with the same locals and list owners. RHS evaluation in this subset has
+//! no callbacks, writes or exceptions until an operation fails its guard.
+//! The ordinary emitter then handles promotion, negative indices, errors,
+//! traceback locations and reference ownership exactly once.
+
+use super::{Binary, Builtin, Emitter, Expr, ExprKind, Statement, Type, small};
+use crate::ir::Function;
+use ruff_python_ast::CmpOp;
+
+#[derive(Clone, Copy)]
+enum Step<'a> {
+    Done,
+    Test {
+        condition: &'a Expr,
+        yes: usize,
+        no: usize,
+        poll: bool,
+    },
+    Operation(&'a Statement, usize),
+}
+
+#[derive(Clone, Copy)]
+struct Edges {
+    step: usize,
+    exhausted: usize,
+    done: usize,
+}
+
+struct Plan<'a> {
+    steps: Vec<Step<'a>>,
+    nested: bool,
+    writes: bool,
+}
+
+impl<'a> Plan<'a> {
+    // Build both copies from the same edges. A loop's else belongs to
+    // the enclosing loop, and a break must bypass it.
+    fn block(
+        &mut self,
+        statements: &'a [Statement],
+        mut next: usize,
+        edges: Option<Edges>,
+    ) -> Option<usize> {
+        for stmt in statements.iter().rev() {
+            if self.steps.len() >= 128 {
+                return None;
+            }
+            next = match stmt {
+                Statement::Continue => edges?.step,
+                Statement::Exhaust => edges?.exhausted,
+                Statement::Break => edges?.done,
+                Statement::While(condition, body, other) => {
+                    self.nested |= edges.is_some();
+                    let no = self.block(other, next, edges)?;
+                    let step = self.steps.len();
+                    self.steps.push(Step::Done);
+                    let inner = Edges {
+                        step,
+                        exhausted: no,
+                        done: next,
+                    };
+                    let yes = self.block(body, step, Some(inner))?;
+                    self.steps[step] = Step::Test {
+                        condition,
+                        yes,
+                        no,
+                        poll: true,
+                    };
+                    step
+                }
+                Statement::If(condition, body, other) => {
+                    let yes = self.block(body, next, edges)?;
+                    let no = self.block(other, next, edges)?;
+                    self.steps.push(Step::Test {
+                        condition,
+                        yes,
+                        no,
+                        poll: false,
+                    });
+                    self.steps.len() - 1
+                }
+                Statement::Assign(_, _) | Statement::SetItem(..) | Statement::Return(_) => {
+                    self.writes |= edges.is_some() && matches!(stmt, Statement::SetItem(..));
+                    self.steps.push(Step::Operation(stmt, next));
+                    self.steps.len() - 1
+                }
+                _ => return None,
+            }
+        }
+        Some(next)
+    }
+}
+
+fn predicate(op: CmpOp) -> Option<&'static str> {
+    Some(match op {
+        CmpOp::Eq => "eq",
+        CmpOp::NotEq => "ne",
+        CmpOp::Lt => "slt",
+        CmpOp::LtE => "sle",
+        CmpOp::Gt => "sgt",
+        CmpOp::GtE => "sge",
+        _ => return None,
+    })
+}
+
+impl Emitter<'_, '_> {
+    /// Enter only at function start, before a non-parameter local can own
+    /// anything other than its initial zero. Restrict duplication to loops
+    /// with both nested traversals and writes through stable views.
+    pub(super) fn nested_integer_walk(&mut self, f: &Function) -> bool {
+        if self.plain_native
+            || self.uses_threads
+            || self.has_extensions
+            || self.int_buffers.is_empty()
+            || f.locals
+                .iter()
+                .any(|ty| !matches!(ty, Type::Bool | Type::Int | Type::ListInt))
+        {
+            return false;
+        }
+        let mut plan = Plan {
+            steps: vec![Step::Done],
+            nested: false,
+            writes: false,
+        };
+        let Some(first) = plan.block(&f.body, 0, None) else {
+            return false;
+        };
+        if !plan.nested || !plan.writes {
+            return false;
+        }
+        let fast: Vec<_> = plan
+            .steps
+            .iter()
+            .map(|_| format!("walk.{}", self.label()))
+            .collect();
+        let slow: Vec<_> = plan
+            .steps
+            .iter()
+            .map(|_| format!("resume.{}", self.label()))
+            .collect();
+        let mut tags = None;
+        for &slot in &f.params {
+            if self.locals[slot] == Type::Int {
+                let arg = self.borrow_slot(slot).operand;
+                tags = Some(match tags {
+                    Some(previous) => self.instruction(format!("and i64 {previous}, {arg}")),
+                    None => arg,
+                });
+            }
+        }
+        if let Some(tags) = tags {
+            self.require_immediate(&tags, &slow[first]);
+        }
+        self.jump(&fast[first]);
+        for (index, step) in plan.steps.iter().copied().enumerate().rev() {
+            let resume = &slow[index];
+            self.start(&fast[index]);
+            match step {
+                Step::Done => self.jump(resume),
+                Step::Operation(stmt, next) => {
+                    if self.word_step(stmt, resume).is_some() {
+                        self.jump(&fast[next]);
+                    } else {
+                        // This includes returns, so both paths use the
+                        // original transfer and cleanup machinery.
+                        self.jump(resume);
+                    }
+                }
+                Step::Test {
+                    condition,
+                    yes,
+                    no,
+                    poll,
+                } => {
+                    if poll {
+                        // A pending signal goes through the regular loop's
+                        // check before evaluating this test.
+                        let signal = self.instruction(
+                            "load atomic i8, ptr @imre_signal_tripped monotonic, align 1",
+                        );
+                        let clear = self.instruction(format!("icmp eq i8 {signal}, 0"));
+                        self.walk_guard(&clear, resume);
+                    }
+                    if let Some(bit) = self.word_predicate(condition, resume) {
+                        self.branch(&bit, &fast[yes], &fast[no]);
+                    } else {
+                        self.jump(resume);
+                    }
+                }
+            }
+        }
+        for (index, step) in plan.steps.into_iter().enumerate().rev() {
+            self.start(&slow[index]);
+            match step {
+                Step::Done => self.jump(&self.return_exit.clone()),
+                Step::Operation(stmt, next) => {
+                    self.emit_statement(stmt);
+                    self.jump_open(&slow[next]);
+                }
+                Step::Test {
+                    condition,
+                    yes,
+                    no,
+                    poll,
+                } => {
+                    if poll {
+                        self.check_interrupt();
+                    }
+                    self.branch_condition(condition, &slow[yes], &slow[no]);
+                }
+            }
+        }
+        true
+    }
+
+    fn walk_guard(&mut self, condition: &str, resume: &str) {
+        let next = self.label();
+        self.body.conditional(condition, &next, resume, Some(true));
+        self.start(&next);
+    }
+
+    fn require_immediate(&mut self, word: &str, resume: &str) {
+        let bit = self.instruction(format!("trunc i64 {word} to i1"));
+        self.walk_guard(&bit, resume);
+    }
+
+    fn word_step(&mut self, stmt: &Statement, resume: &str) -> Option<()> {
+        match stmt {
+            Statement::Assign(slot, rhs) if self.locals[*slot] == Type::Int => {
+                let value = self.walk_word(rhs, resume)?;
+                self.line(format!("store i64 {value}, ptr %local{slot}"));
+            }
+            Statement::Assign(slot, rhs) if self.locals[*slot] == Type::Bool => {
+                let value = self.word_predicate(rhs, resume)?;
+                self.line(format!("store i1 {value}, ptr %local{slot}"));
+            }
+            Statement::SetItem(_, list, index, rhs) => {
+                // The addresses are stable, not the contents. Reload the
+                // previous word even when two parameters have the same owner.
+                let value = self.walk_word(rhs, resume)?;
+                let ptr = self.walk_pointer(list, index, resume)?;
+                let old = self.instruction(format!("load i64, ptr {ptr}"));
+                self.require_immediate(&old, resume);
+                self.line(format!("store i64 {value}, ptr {ptr}"));
+            }
+            _ => return None,
+        }
+        Some(())
+    }
+
+    fn walk_pointer(&mut self, list: &Expr, index: &Expr, resume: &str) -> Option<String> {
+        let slot = self.fixed_int_buffer_slot(list)?;
+        let (data, len) = self.int_buffers[&slot].clone();
+        let at = if let Some((local, offset)) = index.local_integer_offset() {
+            // Two signed 63-bit values sum in a signed 64-bit register.
+            // Only a nonnegative, in-bounds sum reaches the GEP. The
+            // ordinary copy still computes the exact index on an error.
+            let tagged = self.borrow_slot(local).operand;
+            let base = self.instruction(format!("ashr i64 {tagged}, 1"));
+            self.instruction(format!("add nsw i64 {base}, {offset}"))
+        } else {
+            let word = self.walk_word(index, resume)?;
+            self.instruction(format!("ashr i64 {word}, 1"))
+        };
+        let valid = self.instruction(format!("icmp ult i64 {at}, {len}"));
+        self.walk_guard(&valid, resume);
+        Some(self.instruction(format!("getelementptr inbounds i64, ptr {data}, i64 {at}")))
+    }
+
+    fn walk_word(&mut self, expr: &Expr, resume: &str) -> Option<String> {
+        if let Some(n) = expr.tagged_integer_literal() {
+            return Some(small(n).operand);
+        }
+        if expr.ty != Type::Int {
+            return None;
+        }
+        match &expr.kind {
+            ExprKind::Local(slot) if self.locals[*slot] == Type::Int => {
+                Some(self.borrow_slot(*slot).operand)
+            }
+            ExprKind::Builtin(Builtin::ListGet(_), args) => {
+                let [list, index] = args.as_slice() else {
+                    return None;
+                };
+                let ptr = self.walk_pointer(list, index, resume)?;
+                let word = self.instruction(format!("load i64, ptr {ptr}"));
+                self.require_immediate(&word, resume);
+                Some(word)
+            }
+            ExprKind::Binary(op, left, right, _) => {
+                let left = self.walk_word(left, resume)?;
+                let right = self.walk_word(right, resume)?;
+                match op {
+                    Binary::BitAnd => Some(self.instruction(format!("and i64 {left}, {right}"))),
+                    Binary::BitOr => Some(self.instruction(format!("or i64 {left}, {right}"))),
+                    Binary::BitXor => {
+                        let bits = self.instruction(format!("xor i64 {left}, {right}"));
+                        Some(self.instruction(format!("or i64 {bits}, 1")))
+                    }
+                    Binary::Add | Binary::Subtract => {
+                        // Strip exactly one tag. The checked signed operation
+                        // then overflows precisely at the immediate limits.
+                        let op = if *op == Binary::Add { "sadd" } else { "ssub" };
+                        let even = self.instruction(format!("and i64 {right}, -2"));
+                        let pair = self.instruction(format!(
+                            "call {{ i64, i1 }} @llvm.{op}.with.overflow.i64(i64 {left}, i64 {even})"
+                        ));
+                        let over =
+                            self.instruction(format!("extractvalue {{ i64, i1 }} {pair}, 1"));
+                        let ok = self.instruction(format!("xor i1 {over}, true"));
+                        self.walk_guard(&ok, resume);
+                        Some(self.instruction(format!("extractvalue {{ i64, i1 }} {pair}, 0")))
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn word_predicate(&mut self, expr: &Expr, resume: &str) -> Option<String> {
+        match &expr.kind {
+            ExprKind::Bool(value) => Some(value.to_string()),
+            ExprKind::Local(slot) if self.locals[*slot] == Type::Bool => {
+                Some(self.borrow_slot(*slot).operand)
+            }
+            ExprKind::Compare(args, ops) => {
+                let ([left, right], [op]) = (args.as_slice(), ops.as_slice()) else {
+                    return None;
+                };
+                let op = predicate(*op)?;
+                let left = self.walk_word(left, resume)?;
+                let right = self.walk_word(right, resume)?;
+                Some(self.instruction(format!("icmp {op} i64 {left}, {right}")))
+            }
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{CompileOptions, compile};
+
+    #[test]
+    fn nested_writes_resume_at_the_current_statement() {
+        let source = include_str!("../../../../../tests/fixtures/primitives/nested_updates.py");
+        let llvm = compile(source, &CompileOptions::default()).unwrap();
+        assert!(llvm.contains("label %walk."));
+        assert!(llvm.contains("label %resume."));
+        assert!(llvm.contains("call { i64, i1 } @llvm.ssub.with.overflow.i64"));
+        let plain = compile(
+            source,
+            &CompileOptions {
+                plain_native: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(!plain.contains("label %walk."));
+    }
+
+    #[test]
+    fn a_resize_inside_the_walk_requires_fresh_views() {
+        let source = r#"
+def grow(xs: list[int], limit: int) -> int:
+    i = 0
+    while i < limit:
+        n = i
+        while n > 0:
+            xs.append(n)
+            xs[0] = n
+            n -= 1
+        i += 1
+    return xs[0]
+
+print(grow([0], 20))
+"#;
+        let llvm = compile(source, &CompileOptions::default()).unwrap();
+        assert!(!llvm.contains("label %walk."));
+    }
+}

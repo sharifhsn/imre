@@ -456,7 +456,15 @@ print(point(), value("wrong"))
     "set_mutable_tuple_elements": "values: set[tuple[int, list[int]]] = set()\n",
     "set_optional_elements": "values: set[int | None] = set()\n",
     "set_none_elements": "values: set[None] = set()\n",
-    "set_nominal_elements": ITEM + "values: set[Item] = set()\n",
+    "set_unhashable_nominal_elements": """
+        from dataclasses import dataclass
+
+        @dataclass
+        class Item:
+            name: str
+
+        values: set[Item] = set()
+    """,
     "set_recursive_nominal_elements": """
         class Node:
             children: set["Node"]

@@ -56,6 +56,8 @@ SPECIALIZATIONS = (
     "primitives/call_fields.py",
     "primitives/augmented_words.py",
     "primitives/index_offsets.py",
+    "primitives/tagged_equality.py",
+    "primitives/heap_moves.py",
     "primitives/list_copy.py",
     "primitives/captured_links.py",
     "primitives/loop_powers.py",

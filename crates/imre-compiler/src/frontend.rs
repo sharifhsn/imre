@@ -3125,6 +3125,24 @@ annotation_in_class(value, graph,module,classes,types,owner)
                 )
             } else if document_return == Some(documents::ANY) {
                 Ok(Type::ObjectValue)
+            } else if let Some(arms) =
+                import_errors::available_return_arms(graph, module, function, value)
+            {
+                let members = arms
+                    .into_iter()
+                    .map(|arm| annotation_in_class(arm, graph, module, classes, types, owner))
+                    .collect::<StdResult<Vec<_>, _>>()?;
+                if let [only] = members.as_slice() {
+                    Ok(*only)
+                } else {
+                    annotation_union(types, classes, members).ok_or_else(|| {
+                        Report::at(
+                            &graph.modules[module].source,
+                            value,
+                            "return alternatives have no native representation",
+                        )
+                    })
+                }
             } else {
                 annotation_in_class(value, graph, module, classes, types, owner)
             }
@@ -10191,13 +10209,32 @@ impl<'a> Checker<'a> {
         let outer_body = std::mem::replace(&mut self.in_try_body, true);
         let hint = self.optional_handler_target(try_);
         let previous = std::mem::replace(&mut self.optional_handler_store, hint);
-        let protected = self.block(&try_.body);
+        let absent = try_.body.first().and_then(|stmt| {
+            self.graph
+                .missing_import(self.module, stmt)
+                .map(|root| (stmt, root.to_owned()))
+        });
+        let protected = if let Some((statement, name)) = &absent {
+            let origin = self.fixed_origin(statement.range(), None);
+            let exception = self.missing_module_error(name);
+            Ok((
+                vec![Statement::raise_at(exception, None, Some(origin))],
+                false,
+            ))
+        } else {
+            self.block(&try_.body)
+        };
         self.optional_handler_store = previous;
         self.in_try_body = outer_body;
         let (body, body_falls) = protected?;
         let reachable = self.reachable;
         self.reachable &= body_falls;
-        let (orelse, else_falls) = self.placed_suite(&try_.orelse)?;
+        let (orelse, else_falls) = if absent.is_some() {
+            // A failed import never executes the success suite.
+            (Vec::new(), false)
+        } else {
+            self.placed_suite(&try_.orelse)?
+        };
         self.reachable = reachable;
         let mut normal_exit = (body_falls && else_falls).then(|| self.local_state());
 

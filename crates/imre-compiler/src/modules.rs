@@ -2596,6 +2596,8 @@ pub(crate) struct SourceModule {
     /// First checked import site for each selected intrinsic child.
     imported_children: HashMap<IntrinsicModule, (Name, TextSize)>,
     local_static_imports: Vec<LocalStaticImport>,
+    absent_imports: HashMap<TextRange, (String, TextRange)>,
+    absent_types: HashMap<String, (String, TextRange)>,
     pub(crate) aliases: Vec<TypeAlias>,
     /// Decorated declarations register their original function at module initialization.
     pub(crate) overloads: HashSet<usize>,
@@ -4641,6 +4643,8 @@ impl<'a> Loader<'a> {
             type_bindings: HashMap::new(),
             imported_children: HashMap::new(),
             local_static_imports: Vec::new(),
+            absent_imports: HashMap::new(),
+            absent_types: HashMap::new(),
             aliases: Vec::new(),
             overloads: HashSet::new(),
             value_structs: HashSet::new(),
@@ -4688,8 +4692,11 @@ impl<'a> Loader<'a> {
                                 .or_else(|| {
                                     self.selected_intrinsic(name).map(Binding::IntrinsicModule)
                                 });
+                            let local = alias.asname.as_ref().map_or(name, |id| id.as_str());
+                            if found.is_none() {
+                                self.absent_type_provider(id, full, local, alias.name.range());
+                            }
                             if let Some(binding) = found {
-                                let local = alias.asname.as_ref().map_or(name, |id| id.as_str());
                                 self.modules[id]
                                     .type_bindings
                                     .insert(local.to_owned(), binding);
@@ -4743,6 +4750,12 @@ impl<'a> Loader<'a> {
                                 )
                                 .ok()
                             });
+                        if binding.is_none()
+                            && import.level == 0
+                            && let Some(owner) = &import.module
+                        {
+                            self.absent_type_provider(id, &name, local.as_str(), owner.range());
+                        }
                         if let Some(binding) = binding {
                             self.modules[id]
                                 .type_bindings
@@ -7565,6 +7578,41 @@ mod native_tests {
         assert!(inputs.fresh());
         fs::write(source, "Union = 37\n").unwrap();
         assert!(!inputs.fresh());
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+    #[test]
+    fn missing_local_provider_is_a_search_input_not_a_failed_compilation() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let entry = root.join("main.py");
+        fs::write(&entry, "def read() -> int:\n    try:\n        from absent_reader.provider import read_it\n    except ImportError:\n        return 0\n    else:\n        return read_it()\nprint(read())\n").unwrap();
+        let load = || SourceGraph::load(&entry, Some(root), &[]).unwrap();
+        let graph = load();
+        assert_eq!(graph.modules[graph.entry].absent_imports.len(), 1);
+        assert!(
+            graph
+                .inputs
+                .missing
+                .contains(&root.join("absent_reader.py"))
+        );
+        // An uncompiled implementation, a stub, or a namespace directory
+        // is not evidence that executing a local import will fail.
+        for filename in ["absent_reader.py", "absent_reader.pyi", "absent_reader"] {
+            let path = root.join(filename);
+            if path.extension().is_none() {
+                fs::create_dir(&path).unwrap();
+            } else {
+                fs::write(&path, "raise RuntimeError('provider ran')\n").unwrap();
+            }
+            let graph = load();
+            assert!(graph.modules[graph.entry].absent_imports.is_empty());
+            if path.is_dir() {
+                fs::remove_dir(path).unwrap();
+            } else {
+                fs::remove_file(path).unwrap();
+            }
+        }
     }
 
     #[test]

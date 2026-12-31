@@ -1010,12 +1010,7 @@ impl Checker<'_> {
                 let value = match item {
                     AbsentValue::None => Expr::none(),
                     AbsentValue::Zero => Expr::integer(0),
-                    AbsentValue::Error(name) => self.import_error_value(
-                        exception_kind("ModuleNotFoundError").unwrap(),
-                        vec![unpacking::string(format!("No module named '{name}'"))],
-                        vec![unpacking::string(name.clone())],
-                        [Some(1), None, None],
-                    ),
+                    AbsentValue::Error(name) => self.missing_module_error(name),
                 };
                 let slot = self.globals.insert_fixed(definition, member, value.ty);
                 if let Some(body) = body.as_deref_mut() {

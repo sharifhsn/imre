@@ -24,6 +24,7 @@ HERE = Path(__file__).resolve().parent
 BENCH = HERE.parent
 ROOT = BENCH.parent
 EXAMPLES = ROOT / "examples"
+RUFF_STUDY = BENCH / "results/2026-10-22-collector-ownership-study.tar.xz"
 sys.path.insert(0, str(BENCH))
 import conformance_grouping_inputs as captures
 from benchmark import pin_cpu, sha256
@@ -130,8 +131,7 @@ def ruff(a, work):
         BENCH / "reference/conformance_report",
         "conformance-report-reference",
     )
-    archive = BENCH / "results/2026-10-22-collector-ownership-study.tar.xz"
-    _, _, files = captures.unpack(archive, work)
+    _, _, files = captures.unpack(RUFF_STUDY, work)
     groups = sorted({p.name.split("_")[0] for p in files.iterdir()})
     files.rename(work / "tests")
     (work / "src").mkdir()
@@ -355,7 +355,13 @@ def stream(a, work, chunk, count, damaged, exception):
 
 
 def diagnostics(a, work):
-    rows = captures.read(work.parent / "ruff/changed-github/new.json")
+    # With --codon-streams the three unchanged applications are compile
+    # probes only. No Ruff execution has staged the diagnostic captures.
+    if a.codon_streams:
+        changed, _, _ = captures.unpack(RUFF_STUDY, work / "captures")
+    else:
+        changed = work.parent / "ruff/changed-github"
+    rows = captures.read(changed / "new.json")
     chunk = "".join(
         json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n"
         for row in rows

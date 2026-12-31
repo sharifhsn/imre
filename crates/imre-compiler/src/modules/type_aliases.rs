@@ -1271,66 +1271,64 @@ pub(super) fn static_type(modules: &[SourceModule], module: ModuleId, value: &as
     static_argument(modules, module, value, false)
 }
 
-/// A PEP 604 expression in an evaluated assignment must actually be
-/// safe to construct. A string forward reference, a user type with
-/// __or__/__ror__, a computed subscription and even None | None can
-/// execute or raise. Admit only unshadowed builtin types and None,
-/// checking every operation before flattening any union for layout.
-fn builtin_union(modules: &[SourceModule], module: ModuleId, value: &ast::Expr) -> bool {
-    let mut todo = vec![value];
-    while let Some(e) = todo.pop() {
-        match e {
+/// Prove that constructing the evaluated union cannot call user code.
+/// Validate each operator before layout flattening: None | None raises even
+/// inside a larger union, and a metaclass can overload either direction.
+/// Tuple arguments are type expressions, never arbitrary subscriptions.
+fn eager_union(modules: &[SourceModule], module: ModuleId, value: &ast::Expr) -> bool {
+    let mut todo = vec![(module, value, false)];
+    let mut expanded = HashSet::new();
+    while let Some((module, node, argument)) = todo.pop() {
+        let source = &modules[module];
+        match node {
             ast::Expr::BinOp(op)
                 if op.op == ast::Operator::BitOr
                     && !(op.left.is_none_literal_expr() && op.right.is_none_literal_expr()) =>
             {
-                todo.push(&op.left);
-                todo.push(&op.right);
+                todo.push((module, &op.left, false));
+                todo.push((module, &op.right, false));
             }
+            ast::Expr::Name(n) if !source.bindings.contains_key(n.id.as_str()) => {
+                if !static_type(modules, module, node) {
+                    return false;
+                }
+            }
+            ast::Expr::Name(_) | ast::Expr::Attribute(_) => {
+                match resolve_binding(modules, module, node) {
+                    Some(Binding::Definition(id)) if ordinary_alias_class(modules, id) => {}
+                    Some(Binding::TypeAlias(owner, index)) => {
+                        let Some(TypeAlias::Expression(expr)) = modules[owner].aliases.get(index)
+                        else {
+                            return false;
+                        };
+                        if owner == module && expr.end() > node.start() {
+                            return false;
+                        }
+                        if expanded.insert((owner, index)) {
+                            todo.push((owner, expr, false));
+                        }
+                    }
+                    _ => return false,
+                }
+            }
+            ast::Expr::Subscript(s)
+                if s.value
+                    .as_name_expr()
+                    .is_some_and(|n| n.id == "tuple" && !source.bindings.contains_key("tuple")) =>
+            {
+                match &*s.slice {
+                    ast::Expr::Tuple(items) => {
+                        todo.extend(items.elts.iter().map(|item| (module, item, true)));
+                    }
+                    item => todo.push((module, item, true)),
+                }
+            }
+            ast::Expr::EllipsisLiteral(_) if argument => {}
             ast::Expr::NoneLiteral(_) => {}
-            ast::Expr::Name(n)
-                if !modules[module].bindings.contains_key(n.id.as_str())
-                    && static_type(modules, module, e) => {}
             _ => return false,
         }
     }
     true
-}
-
-/// Evaluate neither user subscriptions nor user hashing during analysis.
-/// A pair of builtin tuple aliases can be created eagerly when the
-/// complete argument tree contains only earlier tuples and builtin types.
-fn eager_tuple_pair(modules: &[SourceModule], module: ModuleId, value: &ast::Expr) -> bool {
-    fn safe(m: &SourceModule, id: ModuleId, node: &ast::Expr, depth: u8) -> bool {
-        if depth == 0 {
-            return false;
-        }
-        let nested = |item: &ast::Expr| safe(m, id, item, depth - 1);
-        match node {
-            ast::Expr::Name(n) => match m.bindings.get(n.id.as_str()) {
-                Some(&Binding::TypeAlias(origin, index)) if origin == id => {
-                    matches!(m.aliases.get(index), Some(TypeAlias::Expression(expr))
-                        if expr.end() <= node.start() && nested(expr))
-                }
-                None => matches!(n.id.as_str(), "int" | "bool" | "str" | "bytes"),
-                _ => false,
-            },
-            ast::Expr::Subscript(s)
-                if s.value
-                    .as_name_expr()
-                    .is_some_and(|n| n.id == "tuple" && !m.bindings.contains_key("tuple")) =>
-            {
-                nested(&s.slice)
-            }
-            ast::Expr::Tuple(t) => t.elts.iter().all(nested),
-            ast::Expr::EllipsisLiteral(_) => true,
-            _ => false,
-        }
-    }
-    matches!(value, ast::Expr::BinOp(op) if op.op == ast::Operator::BitOr
-        && op.left.is_subscript_expr() && op.right.is_subscript_expr()
-        && safe(&modules[module], module, &op.left, 24)
-        && safe(&modules[module], module, &op.right, 24))
 }
 
 /// A union evaluates and hashes its arguments immediately. Follow a single
@@ -1342,7 +1340,12 @@ fn ordinary_alias_class(modules: &[SourceModule], mut id: DefinitionId) -> bool 
         let Some(ast::Stmt::ClassDef(class)) = module.parsed.suite().get(id.statement) else {
             return false;
         };
-        if !class.decorator_list.is_empty()
+        // The uncalled stdlib dataclass decorator preserves the class
+        // and its metaclass. Arbitrary decorators can return other values.
+        if !(class.decorator_list.is_empty()
+            || matches!(class.decorator_list.as_slice(), [d]
+                if resolve_binding(modules, id.module, &d.expression)
+                    == Some(Binding::Intrinsic(Intrinsic::Dataclass))))
             || class.type_params.is_some()
             || module.bindings.get(class.name.as_str()) != Some(&Binding::Definition(id))
         {
@@ -1444,7 +1447,7 @@ fn static_argument(
 ) -> bool {
     let nested = |expr: &ast::Expr| static_argument(modules, module, expr, alias);
     match value {
-        ast::Expr::BinOp(_) if alias => builtin_union(modules, module, value),
+        ast::Expr::BinOp(_) if alias => eager_union(modules, module, value),
         // Alias expressions such as tuple[Id, str] can include a prior
         // scalar binding. Annotation lowering rechecks the final binding
         // and rejects writes from nested scopes before choosing a layout.
@@ -1505,10 +1508,7 @@ fn static_argument(
                 ast::Expr::Tuple(_) | ast::Expr::EllipsisLiteral(_) => false,
                 ast::Expr::StringLiteral(text) => inert_forward_type(text.value.to_str()),
                 _ => match resolve_binding(modules, module, arg) {
-                    Some(Binding::Definition(id)) => matches!(
-                        &modules[id.module].parsed.syntax().body[id.statement],
-                        ast::Stmt::ClassDef(c) if c.arguments.is_none() && c.decorator_list.is_empty()
-                    ),
+                    Some(Binding::Definition(id)) => ordinary_alias_class(modules, id),
                     _ => nested(arg),
                 },
             };
@@ -1716,7 +1716,7 @@ impl Loader<'_> {
                 }
                 TypeAlias::NewType(value.clone())
             }
-            value @ ast::Expr::BinOp(_) if eager_tuple_pair(&self.modules, module, value) => {
+            value @ ast::Expr::BinOp(_) if eager_union(&self.modules, module, value) => {
                 TypeAlias::Expression(value.clone())
             }
             value @ ast::Expr::Subscript(_)
@@ -1744,6 +1744,37 @@ mod tests {
             graph.modules[graph.entry].bindings.get("Choice"),
             Some(Binding::TypeAlias(..))
         )
+    }
+
+    #[test]
+    fn eager_aliases_check_each_operation_and_the_class_lineage() {
+        let source = "class Base: pass\nclass Leaf(Base): pass\nChoice = Leaf | str\n";
+        assert!(collected(source));
+        assert!(collected(
+            &source.replace("Leaf | str", "str | Leaf | None")
+        ));
+        assert!(collected("Choice = str | (int | bytes)\n"));
+        assert!(collected(
+            "from dataclasses import dataclass\n@dataclass\nclass Info:\n    n: int\nChoice = tuple[Info, str]\n"
+        ));
+        for unsafe_source in [
+            source.replace(
+                "class Base:",
+                "class Meta(type): pass\nclass Base(metaclass=Meta):",
+            ),
+            source.replace("Leaf | str", "Leaf | (None | None)"),
+            source.replace("Leaf | str", "'Leaf' | str"),
+            source.replace("Leaf | str", "str | Leaf[0]"),
+            source.replace("Leaf | str", "Leaf | (int, str)"),
+            source.replace("Leaf | str", "Leaf | str()"),
+            source.replace("Leaf | str", "Leaf + str"),
+            source.replace(
+                "class Leaf",
+                "def factory(cls): return 1\n@factory\nclass Leaf",
+            ),
+        ] {
+            assert!(!collected(&unsafe_source), "{unsafe_source}");
+        }
     }
 
     #[test]

@@ -353,6 +353,27 @@ fn source_stores_and_results_preserve_declared_types() {
 }
 
 #[test]
+fn evaluated_scalar_aliases_keep_exact_arms_without_widening_plain_annotations() {
+    let dir = tempdir().unwrap();
+    let entry = dir.path().join("main.py");
+    for value in ["int | float", "Union[float, int]", "Union[int, float]"] {
+        for annotation in ["Reading", "'Reading'"] {
+            fs::write(&entry, format!("from typing import Union\nReading = {value}\ndef show(x: {annotation}) -> None:\n    print(x)\nshow(1 << 100)\nshow(0.5)\n")).unwrap();
+            crate::check_file(&entry, None).unwrap_or_else(|e| panic!("{value}: {e}"));
+        }
+    }
+    for (alias, annotation) in [("", "float"), ("Reading = float\n", "Reading")] {
+        fs::write(
+            &entry,
+            format!("{alias}def show(x: {annotation}) -> None:\n    print(x)\nshow(3)\n"),
+        )
+        .unwrap();
+        let error = crate::check_file(&entry, None).unwrap_err();
+        assert!(error.contains("expected float, got int"), "{error}");
+    }
+}
+
+#[test]
 fn explicitly_written_bool_and_int_union_arms_keep_both_contracts() {
     let dir = tempdir().unwrap();
     let entry = dir.path().join("main.py");

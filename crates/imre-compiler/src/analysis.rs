@@ -2729,11 +2729,11 @@ impl Session {
                                 &model.program_environment(),
                                 expected,
                             )
-                            && !Self::written_scalar_union_accepts(&model, annotation, actual)
                             && let Some(mut error) =
                                 Self::scalar_contract_error(&model, expected, value, actual, || {
                                     true
                                 })
+                            && !Self::written_scalar_union_accepts(&model, annotation, actual)
                             && !index.is_in_type_checking_block(
                                 scope.file_scope_id(&self.db),
                                 function.range(),

@@ -1295,16 +1295,18 @@ fn lower_graph(
                         if signature.asynchronous
                             || function.returns.is_none()
                             || !signature.params.iter().all(|p| {
-                                types.hashable_key(p.ty)
+                                (types.hashable_key(p.ty)
+                                    || signature.params.len() > 1 && p.ty == Type::Bool)
                                     && p.default.is_none()
                                     && matches!(
                                         p.kind,
                                         ParameterKind::PositionalOnly
                                             | ParameterKind::PositionalOrKeyword
+                                            | ParameterKind::KeywordOnly
                                     )
                             })
                         {
-                            return Err(module.diagnostic(function.as_ref(), "cached functions require exact immutable positional keys and an annotated synchronous result"));
+                            return Err(module.diagnostic(function.as_ref(), "cached functions require fixed immutable keys and an annotated synchronous result"));
                         }
                         classes.cached.insert(signature.id, policy);
                     }

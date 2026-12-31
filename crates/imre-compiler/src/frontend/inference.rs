@@ -3318,11 +3318,24 @@ impl Checker<'_> {
         receiver: Option<Expr>,
         skip: usize,
     ) -> Result<Expr, String> {
-        if self.classes.cached.contains_key(&signature.id) && !call.arguments.keywords.is_empty() {
+        // Python cache keys preserve the spelling and order of keyword
+        // arguments. Elide the names only if every call uses one shape.
+        if self.classes.cached.contains_key(&signature.id)
+            && !call
+                .arguments
+                .keywords
+                .iter()
+                .map(|kw| kw.arg.as_ref().map(|name| name.as_str()))
+                .eq(signature
+                    .params
+                    .iter()
+                    .filter(|p| p.kind == ParameterKind::KeywordOnly)
+                    .map(|p| Some(p.name.as_str())))
+        {
             return Err(error(
                 self.source,
                 call,
-                "cached calls currently require a positional key",
+                "cached calls require positional arguments followed by keyword-only arguments in declaration order",
             ));
         }
         let mut scope = calls::ArgumentScope::default();

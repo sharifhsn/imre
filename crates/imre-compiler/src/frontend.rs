@@ -13609,8 +13609,8 @@ impl<'a> Checker<'a> {
                 if let Some(element) = self.types.deque_element(receiver.ty) {
                     return self.deque_attribute(attribute, receiver, element);
                 }
-                if let Type::NamedException(class) = receiver.ty
-                    && attribute.attr.as_str() == "args"
+                if attribute.attr.as_str() == "args"
+                    && let Some(class) = self.exception_argument_owner(receiver.ty)
                 {
                     let field =
                         self.classes.declarations.definitions[class].exception_argument_slot();
@@ -13625,10 +13625,7 @@ impl<'a> Checker<'a> {
                     }
                     let message = Expr {
                         ty: self.types.optional(Type::Str),
-                        kind: ExprKind::Field(
-                            Box::new(Self::exception_record(receiver)),
-                            self.classes.fields[class].len() - 1,
-                        ),
+                        kind: ExprKind::Field(Box::new(Self::exception_record(receiver)), field),
                     };
                     return Ok(Expr {
                         ty: self.types.tuple(vec![Type::Str]),

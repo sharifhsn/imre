@@ -1718,6 +1718,24 @@ impl Checker<'_> {
             let value = self.initial_documentation(class, attribute)?;
             return self.data_attribute(class, attribute, receiver, value);
         }
+        // A bare class lookup sees the original default. Instance reads
+        // keep using the field written by __init__, including after mutation.
+        if receiver.is_none()
+            && decl.dataclass.is_none()
+            && self
+                .classes
+                .declarations
+                .exceptions
+                .contains_key(&decl.definition)
+            && decl.fields.iter().any(|field| {
+                field.name == attribute.attr.as_str()
+                    && matches!(&field.default, Some(crate::classes::FieldDefault::Scalar(value))
+                        if value.is_none_literal_expr())
+            })
+        {
+            self.binding_reads.borrow_mut().insert(decl.definition);
+            return Ok(Expr::none());
+        }
         let value = match decl.static_bindings.get(attribute.attr.as_str()) {
             Some(ClassValue::Runtime { owner, ordinal }) => {
                 self.binding_reads.borrow_mut().insert(decl.definition);

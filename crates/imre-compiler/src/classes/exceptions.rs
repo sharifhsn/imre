@@ -305,6 +305,20 @@ pub(super) fn local_choice(init: &ast::StmtFunctionDef, branch: &ast::StmtIf) ->
     }
 }
 
+/// A literal None on a nullable exception field also lives on its class.
+/// The constructor must still initialize the instance unconditionally.
+/// The normal annotation and scalar checks validate the complete union.
+pub(super) fn optional_default(field: &ast::StmtAnnAssign) -> bool {
+    field.simple
+        && field
+            .value
+            .as_deref()
+            .is_some_and(ast::Expr::is_none_literal_expr)
+        && matches!(field.annotation.as_ref(), ast::Expr::BinOp(union)
+            if union.op == ast::Operator::BitOr
+                && (union.left.is_none_literal_expr() || union.right.is_none_literal_expr()))
+}
+
 /// A fixed exception record stores the arguments supplied by one unconditional base initializer.
 fn fixed_layout(module: &SourceModule, init: &ast::StmtFunctionDef) -> bool {
     if !init.body.iter().all(|stmt| match stmt {

@@ -122,6 +122,7 @@ except KeyError as error:
         for name in ("generic_args_processes", "generic_args_groups", "generic_args_records")
     },
     "explicit_base": (Path(__file__).parent / "fixtures/exceptions/explicit_base.py").read_text(),
+    "optional_fields": (Path(__file__).parent / "fixtures/exceptions/optional_fields.py").read_text(),
     "assertion_arguments": """
 def require(value: bool, with_message: bool) -> None:
     if with_message:
@@ -1131,6 +1132,35 @@ except KeyError:
 }
 
 REJECTED = {
+    "uninitialized_optional_exception_field": """
+class Problem(ValueError):
+    line: int | None = None
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+print(Problem("bad").line)
+""",
+    "optional_exception_descriptor": """
+class Problem(NameError):
+    name: str | None = None
+
+    def __init__(self, key: str) -> None:
+        super().__init__(key)
+        self.name = key
+print(Problem("bad").name)
+""",
+    "nonliteral_exception_default": """
+def initial() -> int:
+    print("initial")
+    return 10
+class Problem(ValueError):
+    line: int | None = initial()
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.line = 12
+print(Problem.line)
+""",
     "shadow_early_call": """
         class Tagged(Exception):
             pass

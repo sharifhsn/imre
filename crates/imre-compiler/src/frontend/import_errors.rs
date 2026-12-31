@@ -5,6 +5,26 @@ use std::result::Result;
 mod keywords;
 
 impl Checker<'_> {
+    /// Instance methods receive the fixed record, while a caught or
+    /// constructed exception carries the owning exception object. Both
+    /// project the same argument slot once the constructor has finished.
+    pub(super) fn exception_argument_owner(&self, ty: Type) -> Option<usize> {
+        match ty {
+            Type::NamedException(class) => Some(class),
+            Type::Class(class)
+                if self.super_initializer.is_none()
+                    && self
+                        .classes
+                        .declarations
+                        .exceptions
+                        .contains_key(&self.classes.declarations.definitions[class].definition) =>
+            {
+                Some(class)
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn exception_tuple_slot(&self, class: usize) -> bool {
         self.classes.declarations.definitions[class]
             .fields

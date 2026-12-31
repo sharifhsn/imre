@@ -1605,7 +1605,14 @@ fn collect_class<'syntax>(
                 static_bindings.insert(member.to_owned(), binding);
             }
             ast::Stmt::AnnAssign(field)
-                if !is_enum && (field.value.is_none() || dataclass.is_some()) =>
+                if !is_enum
+                    && (field.value.is_none()
+                        || dataclass.is_some()
+                        || (exception_layout
+                            && base.is_none()
+                            && forwarder.is_none()
+                            && !positional_payload
+                            && exceptions::optional_default(field))) =>
             {
                 if dataclass.is_some() && !field.simple {
                     return Err(module.diagnostic(

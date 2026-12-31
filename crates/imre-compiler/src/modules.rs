@@ -4867,6 +4867,12 @@ impl<'a> Loader<'a> {
                 return Err(self.modules[id].error(statement,
                     "native stubs allow type-only imports and fully annotated, required positional parameters with an ellipsis body"));
             }
+            // Leave the source ordinal intact but do not start an executable
+            // segment for a no-op. The blocker search also uses pass when
+            // removing an unavailable import between independent imports.
+            if matches!(statement, ast::Stmt::Pass(_)) {
+                continue;
+            }
             if let Some((name, slot)) = self.modules[id].import_config_slot(statement) {
                 self.bind(id, name, Binding::Intrinsic(slot), statement)?;
                 continue;

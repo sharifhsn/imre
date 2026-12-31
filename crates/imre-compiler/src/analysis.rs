@@ -449,6 +449,31 @@ impl Session {
         self.inferred_definitions(module, target, false)
     }
 
+    /// Only an undeclared local with one ordinary initializer and subsequent
+    /// augmented updates can acquire an accumulator layout this way. The
+    /// semantic index distinguishes shadowed names and loop header entries.
+    pub(crate) fn accumulator_site(&self, module: usize, target: &Expr) -> Option<u32> {
+        use ty_python_core::definition::DefinitionKind;
+
+        let parsed = self.parsed(self.files[module]);
+        let update = target.as_name_expr()?.range.start().to_u32();
+        let mut first = None;
+        let mut updated = false;
+        for definition in self.inferred_local_definitions(module, target)? {
+            match definition.kind(&self.db) {
+                DefinitionKind::LoopHeader(_) => {}
+                DefinitionKind::AugmentedAssignment(_) => updated = true,
+                DefinitionKind::Assignment(store)
+                    if store.unpack().is_none() && first.is_none() =>
+                {
+                    first = Some(store.target(&parsed).as_name_expr()?.range.start().to_u32());
+                }
+                _ => return None,
+            }
+        }
+        first.filter(|&site| updated && site < update)
+    }
+
     pub(crate) fn assigned_none(&self, module: usize, target: &Expr) -> bool {
         let Some(mut definitions) = self.inferred_local_definitions(module, target) else {
             return false;

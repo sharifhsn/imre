@@ -8311,7 +8311,7 @@ impl<'a> Checker<'a> {
                 && self.name_generator(name, value, body)?
             {
                 true
-            } else if let Some(stores) = self.convert_fresh_text(statement, first_store)? {
+            } else if let Some(stores) = self.convert_fresh_integer_input(statement, first_store)? {
                 statements::append_block(body, stores);
                 true
             } else if !self.module_scope
@@ -10823,6 +10823,12 @@ impl<'a> Checker<'a> {
         } else if let Some(partial) = self.types.partial_function(value.ty) {
             // Different partials can share a call signature without sharing a capture frame.
             self.coerce(value, partial.callable, target)?
+        } else if value.ty == Type::Int
+            && self
+                .types
+                .numeric_accumulator(self.module, target.start().to_u32())
+        {
+            self.coerce(value, self.types.int_or_float(), target)?
         } else if value.ty == Type::Str && self.optional_text_store == Some(target.range()) {
             self.coerce(value, self.types.optional(Type::Str), target)?
         } else if let Some(&nullable) = self.nullable_assignments.get(name.id.as_str())

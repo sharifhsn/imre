@@ -367,6 +367,18 @@ impl Checker<'_> {
         else {
             return Err(failure);
         };
+        // Use the checked update as evidence. Source-level annotations
+        // alone cannot tell whether an inferred method returns a float.
+        // Revisit the initializer too, so the zero-trip path stays an int.
+        if expected == Type::Int
+            && actual == Type::Float
+            && let Some(inference) = self.inference
+            && let Some(site) = self.graph.session.accumulator_site(self.module, target)
+            && self.types.widen_accumulator(self.module, site)
+        {
+            inference.layout_changed();
+            return Err(failure);
+        }
         let name = name.id.as_str();
         self.unrepresented.borrow_mut().get_or_insert_with(|| {
             let help = match (expected, actual) {
@@ -547,7 +559,7 @@ impl Checker<'_> {
 
     /// Split the storage of a string converted in place by int(). Require a
     /// fresh binding in this suite or a direct, unannotated parameter store.
-    pub(super) fn convert_fresh_text(
+    pub(super) fn convert_fresh_integer_input(
         &mut self,
         statement: &ast::Stmt,
         first_store: usize,
@@ -570,7 +582,7 @@ impl Checker<'_> {
         let Some(old) = self.stored_name(name) else {
             return Ok(None);
         };
-        if self.locals[old] != Type::Str
+        if !matches!(self.locals[old], Type::Str | Type::Float)
             || self.declared_slots.contains_key(&old)
             || !self.assigned.contains(&old)
             || !self.local_functions.is_empty()

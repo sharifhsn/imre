@@ -183,6 +183,7 @@ pub(crate) enum CoroutineTarget {
 #[derive(Default)]
 struct Storage {
     recursive: recursive::Lists,
+    numeric_accumulators: HashSet<(usize, u32)>,
     // One homogeneous table layout per source allocation, shared by aliases.
     weak_sites: HashMap<(usize, u32), usize>,
     weak_keys: HashMap<usize, Type>,
@@ -249,6 +250,20 @@ pub(crate) struct Types(RefCell<Storage>);
 pub(crate) struct ShapePrefix(Vec<Shape>);
 
 impl Types {
+    pub(crate) fn widen_accumulator(&self, module: usize, site: u32) -> bool {
+        self.0
+            .borrow_mut()
+            .numeric_accumulators
+            .insert((module, site))
+    }
+
+    pub(crate) fn numeric_accumulator(&self, module: usize, site: u32) -> bool {
+        self.0
+            .borrow()
+            .numeric_accumulators
+            .contains(&(module, site))
+    }
+
     pub(crate) fn weak_dictionary(&self, site: (usize, u32)) -> Type {
         let mut storage = self.0.borrow_mut();
         let next = storage.weak_values.len();

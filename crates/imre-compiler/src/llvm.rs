@@ -13181,8 +13181,8 @@ declare ptr @imre_source_module_with_package(ptr, ptr, i64)
 declare i64 @imre_source_module_package(ptr)
 declare ptr @imre_source_module_name(ptr)
 declare ptr @imre_source_module_filename(ptr)
-declare ptr @imre_named_exception_new(ptr, ptr)
-declare ptr @imre_exception_new(i32, ptr)
+declare ptr @imre_named_exception_new(ptr, ptr) cold
+declare ptr @imre_exception_new(i32, ptr) cold
 declare i1 @imre_exception_exact(ptr, i32) nounwind
 declare i1 @imre_builtin_exception_subclass(i32, i32) nounwind memory(none)
 declare i32 @imre_exception_matches(ptr, i32)
@@ -13255,12 +13255,12 @@ declare ptr @imre_exception_repr(ptr)
 declare ptr @imre_named_exception_record(ptr)
 declare ptr @imre_named_exception_record_new(ptr, ptr, ptr, ptr, ptr, i32)
 declare ptr @imre_exception_with_cause(ptr, ptr)
-declare ptr @imre_exception_at_frame(ptr, ptr, i64, ptr, i64, i32, i32, i32, i32)
+declare ptr @imre_exception_at_frame(ptr, ptr, i64, ptr, i64, i32, i32, i32, i32) cold
 declare ptr @imre_exception_cause(ptr)
 declare i32 @imre_exception_suppress_context(ptr)
 declare ptr @imre_exception_current()
 declare ptr @imre_exception_swap_active(ptr)
-declare void @imre_exception_raise(ptr)
+declare void @imre_exception_raise(ptr) cold
 declare void @imre_exception_reraise()
 declare i32 @imre_finish_stdio()
 declare void @imre_typed_start(i32, ptr)
@@ -14067,7 +14067,7 @@ declare ptr @imre_list_update_view(ptr, ptr)
 declare ptr @imre_list_walk_view(ptr, ptr)
 declare ptr @imre_list_cached_walk(ptr, ptr)
 declare void @imre_list_end_walk(ptr)
-declare void @imre_list_index_error(i64, i32) nounwind
+declare void @imre_list_index_error(i64, i32) nounwind cold
 {LIST_COPY_INDEX}
 {LIST_APPEND}
 {LIST_APPEND_OWNED}
@@ -14076,7 +14076,7 @@ declare void @imre_list_index_error(i64, i32) nounwind
     )
     .unwrap();
     output.push_str(
-        r#"declare i64 @imre_list_len(ptr)
+        r#"declare i64 @imre_list_len(ptr nocapture readonly) nounwind memory(argmem: read)
 declare i64 @imre_list_bisect_left(ptr, i64)
 declare i64 @imre_list_bisect_right(ptr, i64)
 declare i64 @imre_list_bisect_left_bounds(ptr, i64, i64, i64)
@@ -14301,34 +14301,47 @@ slow:
 fn bitwise_helpers() -> String {
     let mut output = String::new();
     for (op, number) in [("and", 5), ("or", 6), ("xor", 7)] {
-        writeln!(
-            output,
-            r#"
-define internal i64 @int_{op}(i64 %a, i64 %b) alwaysinline {{
-entry:
-  %both = and i64 %a, %b
+        // AND/OR commonly mask a small value with a literal. XOR often
+        // combines full-width values whose high bits vary independently.
+        // Share its arithmetic for both widths rather than predicting them.
+        let short_path = if op == "xor" {
+            String::new()
+        } else {
+            format!(
+                r#"  %both = and i64 %a, %b
   %tag = and i64 %both, 1
   %small = icmp eq i64 %tag, 1
-  br i1 %small, label %fast, label %extended
+  br i1 %small, label %fast, label %extended, !prof !1
 fast:
   %result = {op} i64 %a, %b
   %encoded = or i64 %result, 1
   ret i64 %encoded
 extended:
-  %at = and i64 %a, 3
+"#
+            )
+        };
+        // Neither a negative short nor two wide values make an invalid
+        // pair on their own. Only a mixed-width pair with a negative
+        // short needs signed extension beyond the inline positive range.
+        writeln!(
+            output,
+            r#"
+define internal i64 @int_{op}(i64 %a, i64 %b) alwaysinline {{
+entry:
+{short_path}  %at = and i64 %a, 3
   %bt = and i64 %b, 3
   %ax = icmp eq i64 %at, 2
   %bx = icmp eq i64 %bt, 2
-  %ao = trunc i64 %a to i1
-  %bo = trunc i64 %b to i1
-  %ap = icmp sgt i64 %a, 0
-  %bp = icmp sgt i64 %b, 0
-  %alow = and i1 %ap, %ao
-  %blow = and i1 %bp, %bo
-  %aok = or i1 %ax, %alow
-  %bok = or i1 %bx, %blow
-  %both_inline = and i1 %aok, %bok
-  br i1 %both_inline, label %scalar, label %slow
+  %ia = icmp ne i64 %at, 0
+  %ib = icmp ne i64 %bt, 0
+  %inlines = and i1 %ia, %ib
+  %an = icmp slt i64 %a, 0
+  %bn = icmp slt i64 %b, 0
+  %mixed = xor i1 %ax, %bx
+  %smallnegative = select i1 %ax, i1 %bn, i1 %an
+  %outofrange = and i1 %mixed, %smallnegative
+  %slowpath = select i1 %inlines, i1 %outofrange, i1 true
+  br i1 %slowpath, label %slow, label %scalar, !prof !0
 scalar:
   %ahalf = lshr i64 %a, 1
   %bhalf = lshr i64 %b, 1
@@ -14341,7 +14354,7 @@ scalar:
   %word = select i1 %wide, i64 %long, i64 %short
   ret i64 %word
 slow:
-  %fallback = call i64 @imre_int_binary(i64 %a, i64 %b, i32 {number})
+  %fallback = call i64 @imre_int_binary(i64 %a, i64 %b, i32 {number}) cold
   ret i64 %fallback
 }}"#
         )

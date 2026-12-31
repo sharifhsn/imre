@@ -109,6 +109,15 @@ pub(super) fn path_parameter<'a>(
     .then_some(&sub.slice)
 }
 
+pub(super) fn collection_annotation(binding: Option<Binding>) -> bool {
+    matches!(
+        binding,
+        Some(Binding::Intrinsic(Intrinsic::Declaration(
+            "collections.abc.Collection" | "typing.Collection"
+        )))
+    )
+}
+
 /// Both annotations describe the same item interface. Their class values differ.
 pub(super) fn sequence_annotation(binding: Option<Binding>) -> bool {
     matches!(

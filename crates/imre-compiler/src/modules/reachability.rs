@@ -433,6 +433,9 @@ impl SourceGraph {
     /// Only fold tests whose operands are fixed by the resolved native modules.
     fn target_condition(&self, module: ModuleId, expr: &ast::Expr) -> Option<bool> {
         match expr {
+            ast::Expr::Call(call) if self.reads_builtin(module, &call.func, "getattr") => {
+                super::frozen_default(call, |expr| self.resolve(module, expr))
+            }
             ast::Expr::Call(call)
                 if self.reads_builtin(module, &call.func, "hasattr")
                     && call.arguments.keywords.is_empty()
@@ -890,7 +893,7 @@ impl Reachable {
                     ast::Stmt::Try(_)
                         if matches!(
                             source.snapshots.get(&statement),
-                            Some(super::ImportSnapshot::Absent { .. })
+                            Some(super::ModuleSnapshot::Absent { .. })
                         ) => {}
                     // The only erased try statement is a verified declaration
                     // import. Its fallback has no reachable references.
@@ -2462,7 +2465,7 @@ fn inert_platform_methods(graph: &SourceGraph, module: ModuleId, branch: &ast::S
 }
 
 /// Rich exception display overrides are reachable through base-class catches.
-fn exception_base(graph: &SourceGraph, id: DefinitionId) -> bool {
+pub(crate) fn exception_base(graph: &SourceGraph, id: DefinitionId) -> bool {
     has_base(graph, id, |module, base| {
         graph.resolve(module, base).is_none()
             && base
@@ -2538,6 +2541,65 @@ mod tests {
                 ..Default::default()
             },
         )
+    }
+
+    #[test]
+    fn class_data_mixin_retains_the_kind_of_an_unused_static_helper() {
+        let source = r#"
+from collections import defaultdict
+from typing import ClassVar
+
+class Source:
+    def __init__(self, n: int) -> None:
+        self.offset = n
+
+class Cache:
+    entries: ClassVar[dict[tuple[int, str], tuple[int, ...]]] = defaultdict(tuple)
+
+    @staticmethod
+    def key(n: int) -> tuple[int, str]:
+        return n, "source"
+
+class Reader(Source, Cache):
+    pass
+
+print(Reader(1).offset)
+"#;
+        reachable(source).unwrap();
+        let other = source.replace("@staticmethod", "@classmethod");
+        assert!(reachable(&other).is_err());
+    }
+
+    #[test]
+    fn a_freezer_guard_requires_the_resolved_sys_module_and_literal_default() {
+        let source = r#"
+import sys as host
+
+def other() -> None:
+    print(globals())
+
+def run() -> None:
+    if getattr(host, "frozen", False):
+        other()
+    print(getattr(host, "frozen", True))
+
+run()
+"#;
+        reachable(source).unwrap();
+        for live in [
+            source.replace("False", "True"),
+            source.replace("False", "bool(0)"),
+            source.replace("def run()", "def run(host)"),
+            source.replace("def run()", "def run(getattr)"),
+            source.replace("frozen", "not_frozen"),
+        ] {
+            let graph = super::SourceGraph::single_with_mode(&live, true).unwrap();
+            let other = super::DefinitionId {
+                module: graph.entry,
+                statement: 1,
+            };
+            assert!(graph.includes(other), "pruned {live}");
+        }
     }
 
     #[test]

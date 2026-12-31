@@ -197,3 +197,41 @@ fn native_method_decorators_are_reported_once_per_location() {
         assert_eq!(listed.matches(&message).count(), 1, "{listed}");
     }
 }
+
+#[test]
+fn inert_package_statements_do_not_turn_following_imports_into_blockers() {
+    let root = tempfile::tempdir().unwrap();
+    let entry = root.path().join("main.py");
+    let package = root.path().join("pkg");
+    std::fs::create_dir(&package).unwrap();
+    let init = package.join("__init__.py");
+    std::fs::write(&entry, "from pkg import A, B, C\nprint(A, B, C)\n").unwrap();
+    std::fs::write(package.join("data.py"), "A = 1\nB = 2\nC = 3\n").unwrap();
+    let reexports = "from .data import A\nfrom .data import B\nfrom .data import C\n";
+    let run = |prefix: &str| {
+        std::fs::write(&init, format!("{prefix}\n{reexports}")).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_imre"))
+            .arg("check")
+            .arg(&entry)
+            .args(["--all-blockers", "--reachable-only"])
+            .output()
+            .unwrap()
+    };
+    let clean = run("pass");
+    assert!(
+        clean.status.success(),
+        "{}",
+        String::from_utf8_lossy(&clean.stderr)
+    );
+    let missing = run("from .data import Missing");
+    let message = String::from_utf8(missing.stdout).unwrap();
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("1 blocker, 0 cascades"));
+    assert!(message.contains("Missing"), "{message}");
+    assert!(!message.contains("imports must precede"), "{message}");
+    assert!(!message.contains("pkg.A"), "{message}");
+    // An actual side effect still requires runtime import ordering.
+    let active = run("print('initializing')");
+    assert!(!active.status.success());
+    assert!(String::from_utf8_lossy(&active.stdout).contains("imports must precede"));
+}

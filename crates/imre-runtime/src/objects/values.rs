@@ -124,6 +124,33 @@ pub(super) unsafe fn check_priorities(words: &[Word]) -> Result<(), Error> {
 /// # Safety
 /// Both rooted tuples share a descriptor containing only ordered scalar/tuple fields.
 pub(super) unsafe fn tuple_order(left: *const Word, right: *const Word) -> Option<Ordering> {
+    // SAFETY: the caller proves the same fixed layout at each level.
+    unsafe { tuple_order_impl::<false>(left, right) }
+}
+
+/// Compare two tuple arms with a common typed prefix.
+///
+/// # Safety
+/// Both tagged owners must be initialized tuples with identical static
+/// element types at every shared position, recursively. Homogeneous
+/// subtuples may have different lengths. No user comparison may run.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_tuple_prefix_compare(left: Word, right: Word) -> i32 {
+    let payload = |word| super::unions::member(word).0 as *const Word;
+    // SAFETY: guaranteed by the compiler's structural prefix check.
+    unsafe { tuple_order_impl::<true>(payload(left), payload(right)) }.map_or_else(
+        || super::exceptions::Error::allocation().returning(0),
+        |order| order as i32,
+    )
+}
+
+/// # Safety
+/// The tuples are rooted and corresponding fields have identical kinds.
+/// With VARIABLE=false, the two lengths also agree at every nesting level.
+unsafe fn tuple_order_impl<const VARIABLE: bool>(
+    left: *const Word,
+    right: *const Word,
+) -> Option<Ordering> {
     if left == right {
         return Some(Ordering::Equal);
     }
@@ -133,9 +160,16 @@ pub(super) unsafe fn tuple_order(left: *const Word, right: *const Word) -> Optio
         let (left_tuple, right_tuple, position) = current;
         // SAFETY: the exact tuple type supplies this live immutable descriptor.
         let layout = unsafe { descriptor(left_tuple) };
-        let length = layout.len();
+        let lhs = layout.len();
+        let rhs = if VARIABLE {
+            // SAFETY: the right tuple is rooted independently of the left.
+            unsafe { descriptor(right_tuple) }.len()
+        } else {
+            lhs
+        };
+        let length = lhs.min(rhs);
         for index in position..length {
-            // SAFETY: both roots own corresponding tuples with the same layout.
+            // SAFETY: the shared prefix has identical field types.
             let order = unsafe {
                 let kind = WordKind::new(*layout.kinds.add(index));
                 let left = kind.read_record_field(left_tuple.add(index));
@@ -151,7 +185,9 @@ pub(super) unsafe fn tuple_order(left: *const Word, right: *const Word) -> Optio
                     6 if left == right => Ordering::Equal,
                     6 => {
                         // Resume the siblings only if this child compares equal.
-                        if index + 1 < length {
+                        // A shorter prefix still needs its length tie-break
+                        // after the last pair of child tuples compares equal.
+                        if index + 1 < length || lhs != rhs {
                             pending.try_reserve(1).ok()?;
                             pending.push((left_tuple, right_tuple, index + 1));
                         }
@@ -167,6 +203,9 @@ pub(super) unsafe fn tuple_order(left: *const Word, right: *const Word) -> Optio
             if order != Ordering::Equal {
                 return Some(order);
             }
+        }
+        if lhs != rhs {
+            return Some(lhs.cmp(&rhs));
         }
         let Some(next) = pending.pop() else {
             return Some(Ordering::Equal);

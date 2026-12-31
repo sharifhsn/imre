@@ -23,7 +23,7 @@ fn written_stream(
 ) -> Option<Type> {
     let ty = match binding {
         Binding::Definition(id) => signatures.get(&id)?.returns,
-        Binding::Value(id) | Binding::ImportedValue(id, _) => {
+        Binding::Value(id) | Binding::MemberValue(id, _) => {
             let module = &graph.modules[id.module];
             if module.rebound_values.contains(&id.statement) {
                 return None;

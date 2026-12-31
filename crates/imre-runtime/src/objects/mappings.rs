@@ -38,7 +38,7 @@ impl PartialEq for IntKey {
         self.word() == other.word()
             || (self.0.as_small().is_none()
                 && other.0.as_small().is_none()
-                && self.0.big() == other.0.big())
+                && self.0.cmp(&other.0).is_eq())
     }
 }
 impl Eq for IntKey {}
@@ -126,13 +126,13 @@ impl Hash for ObjectKey {
     }
 }
 
-/// An immutable tuple or dataclass key roots its concrete record without
-/// copying its fields into a second allocation.
+/// A record key roots its concrete allocation. Structural keys have
+/// immutable comparison fields. Identity keys never inspect their fields.
 struct TupleKey(*const Word);
 
 impl Clone for TupleKey {
     fn clone(&self) -> Self {
-        // SAFETY: this key roots one immutable, initialized tuple record.
+        // SAFETY: this key roots one initialized record.
         unsafe { super::records::imre_record_retain(self.0) };
         Self(self.0)
     }
@@ -144,7 +144,7 @@ impl Drop for TupleKey {
     }
 }
 /// # Safety
-/// The rooted tuple has only exact immutable scalar, optional, or tuple fields.
+/// The rooted record has immutable comparison fields or identity semantics.
 unsafe fn hash_tuple<H: Hasher>(value: *const Word, state: &mut H) -> Result<(), Error> {
     let mut pending = smallvec::SmallVec::<[_; 2]>::new();
     let mut current = (value, 0);
@@ -153,11 +153,16 @@ unsafe fn hash_tuple<H: Hasher>(value: *const Word, state: &mut H) -> Result<(),
         // SAFETY: the root owns every tuple in the traversal and its descriptor.
         let layout = unsafe { super::records::descriptor(value) };
         let length = layout.len();
-        if layout.has_toml_hash() {
-            // SAFETY: the key boundary prepares this frozen record's cached hash.
-            let cached = unsafe { *value.add(length) };
-            debug_assert_ne!(cached, 0);
-            cached.hash(state);
+        if layout.identity_key() || layout.has_toml_hash() {
+            if layout.identity_key() {
+                // The table pins a nonmoving record for as long as it is a key.
+                value.hash(state);
+            } else {
+                // SAFETY: the key boundary prepares this frozen record's cached hash.
+                let cached = unsafe { *value.add(length) };
+                debug_assert_ne!(cached, 0);
+                cached.hash(state);
+            }
             let Some(next) = pending.pop() else {
                 return Ok(());
             };
@@ -277,6 +282,12 @@ impl InfallibleKey for IntKey {
         // instead of a tag byte and an unaligned payload.
         if self.0.as_small().is_some() {
             word_hasher().hash(&self.word().to_le_bytes())
+        } else if let Some(n) = self.0.as_i128().and_then(|v| i64::try_from(v).ok()) {
+            // Canonical boxed i64s have different top two bits. Dropping
+            // the sign is reversible within this range and leaves an even
+            // word, disjoint from every odd immediate. Packed rows and
+            // standalone digits use exactly the same keyed hash.
+            word_hasher().hash(&(n << 1).to_le_bytes())
         } else {
             HASHER.hash_one(self)
         }
@@ -361,13 +372,13 @@ impl TableKey for TupleKey {
 
     fn try_hash(&self) -> Result<u64, Self::Error> {
         let mut state = word_hasher();
-        // SAFETY: the key roots an immutable checked tuple throughout hashing.
+        // SAFETY: the key keeps its checked record live throughout hashing.
         unsafe { hash_tuple(self.0, &mut state) }?;
         Ok(state.finish())
     }
 
     fn try_eq(&self, other: &Self) -> Result<bool, Self::Error> {
-        // SAFETY: both keys root immutable records of the checked key type.
+        // SAFETY: both keys root checked records. Identity ignores all fields.
         unsafe { super::values::try_equal(self.0 as Word, other.0 as Word, WordKind::new(6)) }
     }
 }
@@ -1411,19 +1422,19 @@ impl<K: ScalarKey> Table<K, Word> {
             // SAFETY: the table roots the stored value of the declared kind.
             return Ok(Some(unsafe { kind.acquire(value) }));
         }
-        let element = match missing {
+        let value = match missing {
             Missing::Raise | Missing::NoFactory => return Ok(None),
             Missing::Zero => {
                 // SAFETY: a Counter has exact integer values. Zero is immediate.
                 return Ok(Some(unsafe { kind.acquire(Int::small(0).unwrap().0) }));
             }
-            Missing::List(element) => element,
+            Missing::List(element) => default_list(element),
+            Missing::Tuple => super::records::tuples::tuple_from_words(std::iter::empty())?,
         };
-        let list = default_list(element);
-        debug_assert_eq!(list.kind, kind);
-        self.insert_absent(hash, (*key).clone(), list.word)?;
+        debug_assert_eq!(value.kind, kind);
+        self.insert_absent(hash, (*key).clone(), value.word)?;
         // SAFETY: the table now roots the published value.
-        Ok(Some(unsafe { kind.acquire(list.into_word()) }))
+        Ok(Some(unsafe { kind.acquire(value.into_word()) }))
     }
 }
 
@@ -1498,6 +1509,16 @@ impl<V: Copy> Tables<V> {
             Self::Object(_) => 5,
             Self::Bytes(_) => 8,
             Self::Tuple(_) => 6,
+        }
+    }
+    /// Preserve live cursor positions when clear replaces a backing table.
+    /// An order-tracking dictionary starts the new table at its first slot.
+    fn transfer_iterators(&mut self, empty: &mut Self) {
+        let cursors = table!(self, table => {
+            std::mem::replace(&mut table.cursors, Cursors::Iterators(Iterators::default()))
+        });
+        if matches!(cursors, Cursors::Iterators(_)) {
+            table!(empty, table => table.cursors = cursors);
         }
     }
     fn copy_keys(&self, result: &mut Tables<()>) -> Result<(), Error> {
@@ -1708,6 +1729,7 @@ enum Missing {
     Raise,
     NoFactory,
     List(WordKind),
+    Tuple,
     Zero,
 }
 
@@ -1786,6 +1808,7 @@ impl Mapping {
         }
         match self.missing {
             Missing::List(_) => "defaultdict(<class 'list'>, {...})",
+            Missing::Tuple => "defaultdict(<class 'tuple'>, {...})",
             Missing::NoFactory => "defaultdict(None, {...})",
             _ => "{...}",
         }
@@ -2139,6 +2162,7 @@ impl Mapping {
             }
             match self.missing {
                 Missing::List(_) => output.write_str("defaultdict(<class 'list'>, ")?,
+                Missing::Tuple => output.write_str("defaultdict(<class 'tuple'>, ")?,
                 Missing::NoFactory => output.write_str("defaultdict(None, ")?,
                 _ => {}
             }
@@ -2147,7 +2171,10 @@ impl Mapping {
         let Some((next, key, value)) = self.tables.next(position) else {
             output.write_char('}')?;
             if self.order_version.is_some()
-                || matches!(self.missing, Missing::List(_) | Missing::NoFactory)
+                || matches!(
+                    self.missing,
+                    Missing::List(_) | Missing::Tuple | Missing::NoFactory
+                )
             {
                 output.write_char(')')?;
             }
@@ -2220,12 +2247,7 @@ impl Mapping {
         if self.tables.len() != 0 {
             empty.keys_changed();
         }
-        let cursors = table!(&mut self.tables, table => {
-            std::mem::replace(&mut table.cursors, Cursors::Iterators(Iterators::default()))
-        });
-        if matches!(cursors, Cursors::Iterators(_)) {
-            table!(&mut empty.tables, table => table.cursors = cursors);
-        }
+        self.tables.transfer_iterators(&mut empty.tables);
         std::mem::replace(self, empty)
     }
 
@@ -2787,7 +2809,7 @@ impl Storage {
             }
             Self::Dictionary(mapping) => match mapping.missing {
                 Missing::Raise => "dict",
-                Missing::List(_) | Missing::NoFactory => "collections.defaultdict",
+                Missing::List(_) | Missing::Tuple | Missing::NoFactory => "collections.defaultdict",
                 Missing::Zero => "collections.Counter",
             },
             // Inline integer sets are always mutable. A frozen set owns
@@ -3199,7 +3221,7 @@ pub unsafe extern "C" fn imre_dict_fromkeys_target(
             )
             .returning(std::ptr::null());
         }
-        Missing::List(_) | Missing::NoFactory => Missing::NoFactory,
+        Missing::List(_) | Missing::Tuple | Missing::NoFactory => Missing::NoFactory,
         Missing::Raise => Missing::Raise,
     };
     // SAFETY: the target is still private; the result needs its own strong reference.
@@ -3397,36 +3419,49 @@ pub extern "C" fn imre_default_list_dict_new(key_kind: u32, element_kind: u32) -
     ))))
 }
 
+/// Tuple buckets use the record representation even when their element is int.
+#[unsafe(no_mangle)]
+pub extern "C" fn imre_default_tuple_dict_new(key_kind: u32) -> *const Object {
+    let mut mapping = Mapping::new(key_kind, 6);
+    mapping.missing = Missing::Tuple;
+    crate::ObjectOwner::into_raw(crate::ObjectOwner::new(Object(StorageCell::new(
+        Storage::Dictionary(TableOwner::new(mapping)),
+    ))))
+}
+
 /// # Safety
-/// The caller roots a closed list-valued defaultdict.
+/// The caller roots a closed sequence-valued defaultdict.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_defaultdict_has_factory(value: *const Object) -> u32 {
     // SAFETY: only a flag leaves this immutable storage borrow.
     u32::from(unsafe {
         object(value)
             .0
-            .with(|s| matches!(s.dictionary().missing, Missing::List(_)))
+            .with(|s| matches!(s.dictionary().missing, Missing::List(_) | Missing::Tuple))
     })
 }
 
 /// # Safety
-/// The caller roots a defaultdict with the given list element kind.
+/// The caller roots a list or tuple defaultdict with the given element kind.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_defaultdict_set_factory(
     value: *const Object,
     element: u32,
     enabled: u32,
 ) {
-    let policy = if enabled == 0 {
-        Missing::NoFactory
-    } else {
-        Missing::List(WordKind::new(element))
-    };
-    // SAFETY: a factory change preserves both the table's representations and its entries.
+    // SAFETY: changing the factory preserves the exact storage kind. Even
+    // through an alias, a record-valued table cannot become list-valued.
     unsafe {
-        object(value)
-            .0
-            .with_mut(|s| s.dictionary_mut().missing = policy)
+        object(value).0.with_mut(|s| {
+            let mapping = s.dictionary_mut();
+            mapping.missing = if enabled == 0 {
+                Missing::NoFactory
+            } else if mapping.value_kind.raw() == 6 {
+                Missing::Tuple
+            } else {
+                Missing::List(WordKind::new(element))
+            };
+        })
     };
 }
 
@@ -3442,6 +3477,14 @@ pub unsafe extern "C" fn imre_defaultdict_missing(value: *const Object, key: Wor
         Missing::NoFactory => {
             // SAFETY: the key remains rooted until the exception owns it.
             unsafe { missing_key(value, key) }.returning(0)
+        }
+        Missing::Tuple => {
+            let tuple = match super::records::tuples::tuple_from_words(std::iter::empty()) {
+                Ok(tuple) => tuple,
+                Err(error) => return error.returning(0),
+            };
+            // SAFETY: the table and the new owner both contain exact records.
+            unsafe { imre_dict_setdefault(value, key, tuple.word) }
         }
         Missing::List(element) => {
             let list = default_list(element);
@@ -4720,6 +4763,75 @@ pub unsafe extern "C" fn imre_set_add(value: *const Object, key: Word) {
 }
 
 /// # Safety
+/// Root the set throughout the call. All aliases retain the same object.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_set_clear(value: *const Object) -> u32 {
+    // SAFETY: detach before dropping key owners. A tuple key can itself
+    // contain owners whose release needs the deferred destruction queue.
+    let detached = unsafe {
+        object(value).0.with_mut(|storage| {
+            let set = storage.set_mut();
+            let Some(table) = set.table.get_mut() else {
+                // Inline storage contains only immediate integers.
+                set.len = 0;
+                return Ok(None);
+            };
+            let tables = table.mutable_tables("clear")?;
+            if tables.len() == 0 {
+                return Ok(None);
+            }
+            let mut empty = TableOwner::try_new(Set::new(Tables::new(tables.key_kind()), false))?;
+            tables.transfer_iterators(&mut empty.tables);
+            Ok(Some(std::mem::replace(table, empty)))
+        })
+    };
+    crate::finish(
+        detached.map(|entries| {
+            drop(entries);
+            1
+        }),
+        0,
+    )
+}
+
+/// Test containment without materializing a table for inline integer
+/// keys, copying owners, or creating an observable iteration cursor.
+///
+/// # Safety
+/// Both sets have the same checked key type. The caller roots both
+/// owners and all of their keys until this read-only operation returns.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_set_subset(
+    left: *const Object,
+    right: *const Object,
+    strict: u32,
+) -> u32 {
+    if left == right {
+        return u32::from(strict == 0);
+    }
+    // SAFETY: exact-kind lookups do not call Python code or mutate
+    // either table. A compact set contains canonical immediate integers.
+    u32::from(unsafe {
+        object(left).0.with(|a| {
+            object(right).0.with(|b| {
+                let (a, b) = (a.set(), b.set());
+                if a.len() > b.len() || (strict != 0 && a.len() == b.len()) {
+                    return false;
+                }
+                debug_assert_eq!(a.key_kind(), b.key_kind());
+                match (a.table.get(), b.table.get()) {
+                    (Some(x), Some(y)) => x.tables.all(|key, ()| y.tables.lookup(key).is_some()),
+                    (None, Some(y)) => a.integers().all(|key| y.tables.lookup(key.0).is_some()),
+                    (_, None) => a
+                        .integers()
+                        .all(|key| b.integers().any(|other| key.0 == other.0)),
+                }
+            })
+        })
+    })
+}
+
+/// # Safety
 /// Both sets must remain rooted and have the same exact key kind.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_set_update(value: *const Object, source: *const Object) -> u32 {
@@ -4986,6 +5098,37 @@ mod tests {
     }
 
     #[test]
+    fn wide_integer_keys_agree_across_storage_and_row_widths() {
+        use crate::prefix_words;
+        for n in [
+            i128::MIN,
+            i128::from(i64::MIN),
+            -(1 << 62) - 1,
+            -(1 << 62),
+            (1 << 62) - 1,
+            1 << 62,
+            i128::from(i64::MAX),
+            1 << 63,
+            i128::MAX,
+        ] {
+            let key = IntKey(Int::new(BigInt::from(n)));
+            let extra = Int::new(BigInt::from(1) << 250);
+            let mut rows = vec![Int::from(0)];
+            prefix_words::extend(&mut rows, &[key.0.clone(), extra])
+                .ok()
+                .unwrap();
+            assert!(rows[2].as_i128().is_none());
+            for value in [prefix_words::scalar(n), rows[1].clone()] {
+                assert_eq!(value.as_i128(), Some(n));
+                let other = IntKey(value);
+                assert!(key == other);
+                assert_eq!(key.table_hash(), other.table_hash());
+                assert_eq!(HASHER.hash_one(&key), HASHER.hash_one(&other));
+            }
+        }
+    }
+
+    #[test]
     fn document_map_replaces_in_place_and_releases_partial_results() {
         use crate::objects::json::readonly::document::Value;
         let first = Value::Null.object();
@@ -5043,6 +5186,50 @@ mod tests {
                 assert_eq!(text, expected);
             })
         };
+    }
+
+    #[test]
+    fn mutable_record_keys_compare_and_hash_by_their_allocation() {
+        use crate::objects::records::{
+            RecordDescriptor, RecordField, RecordSemantics, imre_record_new,
+        };
+
+        let field = RecordField {
+            name: b"x".as_ptr(),
+            name_len: 1,
+            flags: 1,
+        };
+        let semantics = RecordSemantics {
+            kind: 0,
+            flags: 1 << 15,
+            name: std::ptr::null(),
+            name_len: 0,
+            qualified_name: std::ptr::null(),
+            qualified_name_len: 0,
+            fields: &field,
+        };
+        let kinds = [2];
+        let layout = RecordDescriptor {
+            length: 1,
+            kinds: kinds.as_ptr(),
+            semantics: &semantics,
+        };
+        // SAFETY: two independent, rooted allocations containing immediate
+        // integers. Both key owners drop before their immutable metadata.
+        unsafe {
+            let a = TupleKey(imre_record_new(&layout));
+            let b = TupleKey(imre_record_new(&layout));
+            a.0.cast_mut().write(integer(3));
+            b.0.cast_mut().write(integer(3));
+            let saved = a.clone();
+            assert!(matches!(a.try_eq(&b), Ok(false)));
+            let Ok(hash) = a.try_hash() else {
+                panic!("identity hashing failed")
+            };
+            a.0.cast_mut().write(integer(9));
+            assert!(matches!(saved.try_hash(), Ok(after) if after == hash));
+            assert!(matches!(a.try_eq(&saved), Ok(true)));
+        }
     }
 
     #[test]

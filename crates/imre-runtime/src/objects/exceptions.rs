@@ -2087,6 +2087,13 @@ pub unsafe extern "C" fn imre_subprocess_timeout_field(value: *const Object, fie
     }
 }
 
+/// A read-only view of the pending bit for generated code running on
+/// this thread. Only the exception runtime can change the owning slot.
+#[unsafe(no_mangle)]
+pub extern "C" fn imre_error_pending_cell() -> *const u8 {
+    PENDING_PRESENT.with(|flag| flag.as_ptr().cast::<u8>().cast_const())
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn imre_error_pending() -> u32 {
     u32::from(PENDING_PRESENT.get())

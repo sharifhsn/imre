@@ -281,6 +281,22 @@ REJECTED = {
             "print(Child(3).extra())\n"
         ),
     }, "expected int, got str"),
+    "second_base_shadows_field": ({
+        "main.py": (
+            "from typing import ClassVar\n"
+            "class Storage:\n    value: int\n    def __init__(self, x: int): self.value = x\n"
+            "class Cache:\n    value: ClassVar[list[int]] = [1]\n"
+            "class Both(Storage, Cache): pass\n"
+        ),
+    }, "multiple independent base classes"),
+    "second_base_with_cooperative_method": ({
+        "main.py": (
+            "class Storage:\n    def read(self) -> int: return 3\n"
+            "class Cache:\n    values = [1]\n"
+            "    def get(self) -> int: return super().read()\n"
+            "class Both(Storage, Cache): pass\n"
+        ),
+    }, "super has no fixed native implementation"),
     "second_base_has_storage": ({
         "main.py": (
             "class Left:\n    def __init__(self, x: int): self.left = x\n"
@@ -1169,6 +1185,20 @@ ACCEPTED = {
         "pkg/api/__init__.py": "from .origin import Item\n",
         "pkg/api/origin.py": "class Item:\n    def read(self) -> int:\n        return 7\n",
         "pkg/api/child.py": "from pkg import Published\nfrom .origin import Item\nprint(Published is Item, Published().read())\n",
+    },
+    "argument_shadows_package_child": {
+        "pkg/mode.py": "class Mode:\n    def __init__(self, level: int) -> None: self.level = level\n",
+        "pkg/lines.py": "def count() -> int: return 11\n",
+        "pkg/__init__.py": (
+            "from collections.abc import Collection\nfrom .mode import Mode\nfrom .lines import count\n"
+            "def read(*, mode: Mode, lines: Collection[int] = ()) -> int:\n"
+            "    return mode.level + len(lines)\n"
+            "def total() -> int: return lines.count()\n"
+        ),
+        "main.py": (
+            "import pkg\nprint(pkg.read(mode=pkg.Mode(7)))\n"
+            "print(pkg.read(mode=pkg.Mode(3), lines=(2, 4)))\nprint(pkg.total())\n"
+        ),
     },
     "child_export_shadows_module": {
         "package/__init__.py": "from .token import number as token\n",

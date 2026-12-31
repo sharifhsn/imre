@@ -26,10 +26,13 @@ fn sorted_rows(module: &Module, function: &Function) -> Option<Expr> {
     let ExprKind::Builtin(Builtin::SortedStringKeys, inputs) = &sorted.kind else {
         return None;
     };
-    if !inputs
-        .iter()
-        .all(|dict| module.types.is_default_list_dict(dict.ty))
-    {
+    if !inputs.iter().all(|dict| {
+        module.types.is_default_sequence_dict(dict.ty)
+            && module
+                .types
+                .mapping(dict.ty)
+                .is_some_and(|(_, value)| module.types.element(value).is_some())
+    }) {
         return None;
     }
     let (item, element) = list_projection(result, *keys)?;

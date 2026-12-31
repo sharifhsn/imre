@@ -3,6 +3,10 @@
 use super::*;
 use std::result::Result;
 
+mod passive;
+
+pub(super) use passive::validate_uses;
+
 impl Checker<'_> {
     /// An erased record keeps its concrete descriptor and owner. Admit only
     /// closed classes with generated value operations and supported slot types.
@@ -183,9 +187,7 @@ pub(super) fn repr_supported(ty: Type, types: &Types) -> bool {
         | Type::CsvWriter
         | Type::BinaryStruct(_)
         | Type::RegexBytesPattern
-        | Type::RegexBytesMatch
         | Type::RegexPattern
-        | Type::RegexMatch
         | Type::ObjectValue
         | Type::RedirectStdout { .. }
         | Type::TextIO
@@ -267,7 +269,8 @@ pub(super) fn validate(
     classes: &ClassInfo,
     graph: &SourceGraph,
     types: &Types,
-) -> Result<(), String> {
+) -> Result<Vec<(usize, usize)>, String> {
+    let mut deferred = Vec::new();
     for (class, declaration) in classes.declarations.definitions.iter().enumerate() {
         let Some(options) = &declaration.dataclass else {
             continue;
@@ -280,7 +283,12 @@ pub(super) fn validate(
                 "unsupported __eq__ on a fixed-layout class: expected generated dataclass equality",
             ));
         }
-        for (field, &ty) in declaration.fields.iter().zip(&classes.fields[class]) {
+        for (index, (field, &ty)) in declaration
+            .fields
+            .iter()
+            .zip(&classes.fields[class])
+            .enumerate()
+        {
             let module = &graph.modules[field.module];
             if options.eq && field.compare && types.contains_module_spec(ty) {
                 return Err(module.error(
@@ -289,10 +297,20 @@ pub(super) fn validate(
                 ));
             }
             if options.eq && field.compare && has_container_float(ty, false, types) {
-                return Err(module.error(
-                    &field.ty,
-                    "generated dataclass equality cannot compare float-containing containers; use field(compare=False) or dataclass(eq=False)",
-                ));
+                if graph.reachable_only()
+                    && !options.value_struct
+                    && declaration.custom_eq.is_none()
+                    && declaration.bases.is_empty()
+                    && !classes.has_concrete_subclasses(class)
+                    && !classes
+                        .declarations
+                        .exceptions
+                        .contains_key(&declaration.definition)
+                {
+                    deferred.push((class, index));
+                } else {
+                    return Err(module.error(&field.ty, passive::FLOAT_EQUALITY));
+                }
             }
             if options.eq && field.compare && contains_opaque(ty, types) {
                 return Err(module.error(
@@ -316,7 +334,7 @@ pub(super) fn validate(
             }
         }
     }
-    Ok(())
+    Ok(deferred)
 }
 
 /// A sealed dataclass can spell out the generated comparison. Require the same
@@ -433,6 +451,9 @@ fn reflexive(ty: Type, classes: &ClassInfo) -> bool {
     }
 }
 
+// Match instances retain their identity through both object handles
+// and closed text/bytes unions. The object comparator accepts only the
+// same handle. Patterns have value semantics and stay opaque.
 fn contains_opaque(ty: Type, types: &Types) -> bool {
     matches!(
         ty,
@@ -455,9 +476,7 @@ fn contains_opaque(ty: Type, types: &Types) -> bool {
             | Type::JsonDecoder
             | Type::JsonEncoder
             | Type::RegexBytesPattern
-            | Type::RegexBytesMatch
             | Type::RegexPattern
-            | Type::RegexMatch
             | Type::StringKeys
             | Type::CsvRow
             | Type::CsvReader(_)
@@ -540,13 +559,14 @@ pub(super) fn metadata(classes: &ClassInfo, graph: &SourceGraph) -> Vec<ir::Clas
                     .map(|(index, _)| index)
                     .collect()
             }),
+            traced_slots: (0..classes.fields[id].len())
+                .filter(|&slot| classes.traced.contains(&(id, slot)))
+                .collect(),
             fields: class
                 .fields
                 .iter()
-                .enumerate()
-                .map(|(slot, field)| ir::ClassFieldMetadata {
+                .map(|field| ir::ClassFieldMetadata {
                     name: field.name.clone(),
-                    traced: classes.traced.contains(&(id, slot)),
                     compare: field.compare,
                     repr: field.repr,
                 })

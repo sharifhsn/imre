@@ -1,6 +1,49 @@
 use super::*;
 use std::result::Result;
 
+/// A literal in a constructor or method can establish the type of an
+/// instance field, never its presence. Do not evaluate global initializers
+/// or follow aliases. Every actual store still goes through coercion.
+pub(super) fn scalar_hint(graph: &SourceGraph, module: usize, value: &ast::Expr) -> Option<Type> {
+    let value = if value.is_name_expr() {
+        let (def, index) = match graph.resolve(module, value)? {
+            Binding::Value(def) => (def, None),
+            Binding::MemberValue(def, member) => (def, Some(member)),
+            _ => return None,
+        };
+        let source = &graph.modules[def.module];
+        if source.rebound_values.contains(&def.statement) {
+            return None;
+        }
+        let store = &source.parsed.syntax().body[def.statement];
+        if let Some(index) = index {
+            crate::modules::literal_members(store)?.1.get(index)?
+        } else {
+            let ast::Stmt::Assign(assign) = store else {
+                return None;
+            };
+            if !matches!(assign.targets.as_slice(), [ast::Expr::Name(_)]) {
+                return None;
+            }
+            &*assign.value
+        }
+    } else {
+        value
+    };
+    match value {
+        ast::Expr::BooleanLiteral(_) => Some(Type::Bool),
+        ast::Expr::StringLiteral(_) => Some(Type::Str),
+        ast::Expr::BytesLiteral(_) => Some(Type::Bytes),
+        ast::Expr::NumberLiteral(n) => match n.value {
+            ast::Number::Int(_) => Some(Type::Int),
+            ast::Number::Float(_) => Some(Type::Float),
+            _ => None,
+        },
+        _ => signed_number(value, |ty| matches!(ty, Type::Int | Type::Float))
+            .map(|expression| expression.ty),
+    }
+}
+
 /// A direct unpack of a small literal table can project its columns by
 /// index. No row or container escapes and none of its entries can raise,
 /// call user code, or read a variable changed by an earlier iteration.
@@ -236,6 +279,24 @@ pub(super) fn annotation(slice: &ast::Expr, types: &Types, source: &str) -> Resu
             "Literal requires at least one constant",
         ));
     }
+    // bool is a distinct literal domain even though False == 0 in
+    // Python. A domain containing both singletons is simply bool.
+    if let ast::Expr::BooleanLiteral(first) = &arguments[0]
+        && arguments
+            .iter()
+            .all(|e| matches!(e, ast::Expr::BooleanLiteral(_)))
+    {
+        return Ok(
+            if arguments
+                .iter()
+                .all(|e| matches!(e, ast::Expr::BooleanLiteral(b) if b.value == first.value))
+            {
+                Type::BoolLiteral(first.value)
+            } else {
+                Type::Bool
+            },
+        );
+    }
     if let Some(integers) = arguments
         .iter()
         .map(integer_text)
@@ -261,6 +322,9 @@ pub(super) fn annotation(slice: &ast::Expr, types: &Types, source: &str) -> Resu
 /// A literal may flow to a wider declared domain only when every possible
 /// value is accepted. Unconstrained strings and integers need a proof.
 pub(super) fn accepts(types: &Types, expected: Type, value: &Expr) -> bool {
+    if let Type::BoolLiteral(required) = expected {
+        return value.ty == expected || matches!(&value.kind, ExprKind::Bool(b) if *b == required);
+    }
     if let Some(choices) = types.literal_integers(expected) {
         match &value.kind {
             ExprKind::Int(text) => return choices.binary_search(text).is_ok(),
@@ -286,6 +350,9 @@ pub(super) fn accepts(types: &Types, expected: Type, value: &Expr) -> bool {
 }
 
 pub(super) fn domain_fits(types: &Types, actual: Type, expected: Type) -> bool {
+    if matches!(actual, Type::BoolLiteral(_)) {
+        return expected == Type::Bool || expected == actual;
+    }
     if let Some(integers) = types.literal_integers(actual) {
         return expected == Type::Int
             || types.literal_integers(expected).is_some_and(|choices| {
@@ -303,6 +370,19 @@ pub(super) fn domain_fits(types: &Types, actual: Type, expected: Type) -> bool {
                 .iter()
                 .all(|text| choices.binary_search(text).is_ok())
         })
+}
+
+/// Select a singleton member only from an actual boolean constant.
+/// The runtime uses the ordinary bool union encoding in either case.
+pub(super) fn bool_member(types: &Types, expected: Type, value: &Expr) -> Option<Type> {
+    let ExprKind::Bool(b) = &value.kind else {
+        return None;
+    };
+    let literal = Type::BoolLiteral(*b);
+    types
+        .members(expected)?
+        .contains(&literal)
+        .then_some(literal)
 }
 
 pub(super) fn view(value: Expr, ty: Type) -> Expr {

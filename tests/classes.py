@@ -1796,6 +1796,12 @@ print(a.__doc__, Archive.__doc__)
 del a.__doc__
 print(a.__doc__)
 ''',
+    "finalclass_table_value": (FIXTURES / "finalclass_table.py").read_text().replace(
+        "(START, 42): END,", "(START, 42): 'end',"
+    ),
+    "finalclass_table_key": (FIXTURES / "finalclass_table.py").read_text().replace(
+        "(START, 42): END,", "(START, '42'): END,"
+    ),
     "finalclass_intkey": FINAL_MAPPING.replace(": Final =", ": Final[dict[int, str]] ="),
     "finalclass_mismatch": FINAL_MAPPING.replace(": Final =", ": Final[dict[str, int]] ="),
     "finalclass_shadow": FINAL_MAPPING.replace("from typing import Final", "Final = 1"),
@@ -2021,10 +2027,9 @@ print(a.__doc__)
     "absent_inherited": ABSENT_INT.replace(
         "first = Record(8)", "class Child(Record):\n    pass\n\n\nfirst = Child(8)",
     ).replace("first.payload = 0", "first.payload = 9"),
-    "absent_aug": ABSENT_INT.replace(
-        "print(first.payload)", "first.payload += 8",
-    ).split("first.payload = 0")[0]
-    + "first.payload = 7\nfirst.payload += 6\nprint(first.payload)\n",
+    "absent_aug_wrong_type": (FIXTURES / "absent_aug.py").read_text().replace(
+        "first.payload += 6", 'first.payload += "six"',
+    ),
     "absent_stream_delete": (FIXTURES / "absent_stream_text.py").read_text()
     + 'del first.payload\nprint(hasattr(first, "payload"))\n',
     "init_calls_read": CALL_GRAPH.replace(
@@ -2846,6 +2851,18 @@ def odd() -> Iterator[None]:
     "recursive_children_indirect": TREE.replace("node = Node([])", "        self.others: list[Node] = []\nnode = Node([])"),
     "recursive_children_nonleaf": TREE.replace("node = Node([])", "class Branch(Node): pass\nnode = Node([])"),
     "recursive_children_again": TREE + "node.__init__([node])\n",
+    "recursive_link_dataclass_alias": """from __future__ import annotations
+from dataclasses import dataclass
+
+@dataclass
+class Node:
+    value: int
+    previous: Node | None = None
+
+node = Node(2)
+alias = node
+alias.previous = node
+""",
     "recursive_link_reassign": LINK + "node = Node()\nnode.parent = node\n",
     "recursive_link_alias": LINK + "node = Node()\nother = node\nother.parent = Node(node)\n",
     "recursive_link_method": LINK + "    def update(self, obj: Node) -> None:\n        self.parent = obj\n",
@@ -3050,6 +3067,27 @@ class Child(Base):
     "int_literal_nested": "from typing import Literal\ndef f(i: Literal[1, -1] | None) -> int:\n    return 0\nprint(f(0))\n",
     "int_literal_wrong_sign": "from typing import Literal\ndef f(i: Literal[-1]) -> int:\n    return i\nprint(f(1))\n",
     "int_literal_computed": "from typing import Literal\ndef f(i: Literal[1 + 2]) -> int:\n    return i\nprint(f(3))\n",
+    "identity_key_equality": """class Item:
+    def __init__(self, x: int):
+        self.x = x
+    def __eq__(self, other: object) -> bool:
+        return True
+key = Item(2)
+items: dict[Item, int] = {key: 5}
+print(items[key])
+""",
+    "identity_key_subclass": """class Item:
+    def __init__(self, x: int):
+        self.x = x
+class Child(Item):
+    __hash__ = None
+def index(key: Item) -> int:
+    return len({key: 2})
+print(index(Child(3)))
+""",
+    "int_literal_wrong_bool": "from typing import Literal\ndef f(i: Literal[False]) -> bool:\n    return i\nprint(f(True))\n",
+    "int_literal_wrong_flag": "from typing import Literal\ndef f(i: str | Literal[True] | None) -> str:\n    return 'ok'\nprint(f(False))\n",
+    "int_literal_zero_flag": "from typing import Literal\ndef f(i: Literal[False]) -> bool:\n    return i\nprint(f(0))\n",
     "int_literal_bool": "from typing import Literal\ndef f(i: Literal[False, 1]) -> int:\n    return 0\nprint(f(1))\n",
     "int_literal_narrow_bool": "from typing import Literal\ndef f(i: bool) -> Literal[1]:\n    if i == 1:\n        return i\n    return 1\nprint(f(True))\n",
     "int_literal_invalidated_alias": "from typing import Literal\ndef f(i: int) -> Literal[1]:\n    if i == 1:\n        i += 1\n        return i\n    return 1\nprint(f(1))\n",
@@ -3186,7 +3224,7 @@ EXPECTED_DIAGNOSTICS = {
     ),
     "hash_method_derived": "inheriting an explicit dataclass hash is unsupported",
     **dict.fromkeys(
-        ("recursive_link_reassign", "recursive_link_alias", "recursive_link_method"),
+        ("recursive_link_reassign", "recursive_link_alias", "recursive_link_method", "recursive_link_dataclass_alias"),
         "a recursive parent link is writable only in its first constructor assignment",
     ),
     "recursive_link_reinit": "special methods cannot be called directly",

@@ -16,12 +16,14 @@ use crate::modules::{
     Binding, DefinitionId, Intrinsic, IntrinsicModule, SourceGraph, SourceModule,
 };
 
+mod captures;
 mod constants;
 mod dataclasses;
 mod enums;
 mod exception_forwarders;
 mod exceptions;
 mod inheritance;
+mod init_children;
 mod init_hooks;
 mod init_mappings;
 mod record_hash;
@@ -274,10 +276,15 @@ pub(crate) struct Class<'syntax> {
     pub(crate) methods: Vec<ClassMethod>,
     /// Field writes required of every override called during construction.
     pub(crate) init_hooks: init_hooks::Hooks,
+    /// Immutable proof of which inferred fields may retain a bound method.
+    pub(crate) callback_fields: HashSet<String>,
     /// Class attributes and methods read before the derived layout is complete.
     pub(crate) value_hooks: HashMap<String, init_hooks::ReadHook>,
     /// A base initializer that passes self to Python needs the entire derived layout ready.
     pub(crate) init_exposes_self: bool,
+    /// The last required field may be a list of freshly constructed children
+    /// which store their owner without observing it.
+    pub(crate) fresh_child_list: Option<String>,
     /// Fields whose presence requires a runtime check. A constructor can
     /// publish a partial slotted instance before raising. An inherited
     /// initializer can leave a plain subclass annotation absent. A plain
@@ -668,7 +675,7 @@ impl<'syntax> Classes<'syntax> {
                         // A scalar default on a plain root, like a ClassVar,
                         // is initialized once in the class namespace. Never
                         // turn an inherited instance slot into a class binding.
-                        if (node.decorator_list.is_empty()
+                        if (record.decorator_list.is_empty()
                             || ordering_decorator(graph, module_id, node))
                             && let ast::Stmt::AnnAssign(field) = statement
                             && let Some(value) = &field.value
@@ -1588,8 +1595,19 @@ fn collect_class<'syntax>(
                     }) =>
             {
                 let member = name.id.as_str();
+                // type.__name__ is a data descriptor on the metaclass. A
+                // literal under this key is visible on instances only.
+                let binding = if member == "__name__"
+                    && let Some(ast::Expr::StringLiteral(text)) = field.value.as_deref()
+                {
+                    crate::frontend::check_string(text, &module.source)?;
+                    ClassValue::String(text.value.to_str().to_owned())
+                } else {
+                    binding
+                };
                 if !names.insert(member.to_owned())
-                    || member.starts_with("__")
+                    || (member.starts_with("__")
+                        && !(member == "__name__" && matches!(binding, ClassValue::String(_))))
                     || base.is_some_and(|(_, b)| {
                         b.fields.iter().any(|f| f.name == member)
                             || b.concrete_methods.contains(member)
@@ -2007,7 +2025,9 @@ fn collect_class<'syntax>(
                 ) && !paired_key
                     && (name != "__ne__" || ordering_layout)
                     && !module.bundled
-                    && dataclass.is_none()
+                    // Dataclasses may supply arithmetic slots without changing
+                    // the generated equality and hashing contract.
+                    && (dataclass.is_none() || !matches!(name, "__eq__" | "__ne__"))
                     && !is_enum
                     && !exception_layout
                     && !method.is_async
@@ -2401,6 +2421,7 @@ fn collect_class<'syntax>(
                 if !names.insert(member.to_owned())
                     || (member.starts_with("__")
                         && member != "__doc__"
+                        && !(member == "__name__" && matches!(binding, ClassValue::String(_)))
                         && !protocol
                         && !slots
                         && !match_args)
@@ -2563,6 +2584,13 @@ fn collect_class<'syntax>(
             }
         }
     }
+    let mut captures = captures::Captures::default();
+    if base.is_some_and(|(_, parent)| !parent.callback_fields.is_empty()) {
+        return Err(module.diagnostic(
+            node,
+            "a bound initializer callback requires a sealed receiver",
+        ));
+    }
     let constructor_fields = !is_enum && dataclass.is_none();
     if constructor_fields && let Some(init) = initializer {
         let infer = fields.len() == inherited_fields.len();
@@ -2573,6 +2601,41 @@ fn collect_class<'syntax>(
         if infer {
             init_mappings::infer(graph, definition.module, init, &mut methods, &mut fields);
             inheritance::reserve_fields(definition.module, &methods[init], &mut fields);
+            if !exception_layout
+                && fixed_slots.is_none()
+                && !value_struct
+                && !abc
+                && node.decorator_list.is_empty()
+                && method_origins[init] == definition
+                && let Some(plan) = captures::Captures::discover(
+                    graph,
+                    definition,
+                    &methods[init],
+                    &methods,
+                    &method_kinds,
+                    &method_origins,
+                )
+                && plan.slots.keys().all(|name| {
+                    !class_bindings.contains(name) && !fields.iter().any(|f| &f.name == name)
+                })
+            {
+                // The field order belongs to the program, never to hash iteration.
+                let mut slots: Vec<_> = plan.slots.iter().collect();
+                slots.sort_by_key(|(_, range)| range.start());
+                for (name, &range) in slots {
+                    fields.push(Field {
+                        module: definition.module,
+                        name: name.clone(),
+                        ty: FieldType::InitialStore(range),
+                        weak_proxy: false,
+                        default: None,
+                        kw_only: false,
+                        repr: true,
+                        compare: true,
+                    });
+                }
+                captures = plan;
+            }
             if let Some(slots) = &fixed_slots {
                 inheritance::branch_slots(definition.module, &methods[init], slots, &mut fields);
             }
@@ -2891,7 +2954,15 @@ fn collect_class<'syntax>(
         .map(|(_, parent)| parent.init_hooks.clone())
         .unwrap_or_default();
     let hook_writes = |name: &str, site: init_hooks::Site<'_>| {
-        init_hooks::method_writes(graph, &methods, &method_kinds, &method_origins, name, site)
+        init_hooks::method_writes(
+            graph,
+            &methods,
+            &method_kinds,
+            &method_origins,
+            name,
+            site,
+            &captures,
+        )
     };
     for (name, expected) in &init_hooks {
         if names.contains(name) {
@@ -3062,6 +3133,7 @@ fn collect_class<'syntax>(
     {
         pending_slots.extend(inheritance::unwritten_annotations(node, &fields));
     }
+    let mut fresh_child_list = None;
     let mut init_exposes_self = base_exposes_self;
     if let Some(initializer) = initializer
         && method_origins[initializer] == definition
@@ -3069,9 +3141,11 @@ fn collect_class<'syntax>(
         && forwarder.is_none()
     {
         init_exposes_self |= check_initializer(
-            module,
+            graph,
             &methods[initializer],
             InitializerFields {
+                fresh_child_list: &mut fresh_child_list,
+                owner: definition,
                 constructor_fields,
                 exception_layout,
                 pending_slots: &mut pending_slots,
@@ -3168,7 +3242,9 @@ fn collect_class<'syntax>(
         name: node.name.as_str().to_owned(),
         value_hooks,
         init_hooks,
+        callback_fields: captures.slots.into_keys().collect(),
         init_exposes_self,
+        fresh_child_list,
         pending_slots,
         node: source.clone(),
         fields,
@@ -3502,6 +3578,8 @@ pub(crate) fn initializer_assignment<'s>(
 }
 
 struct InitializerFields<'a> {
+    fresh_child_list: &'a mut Option<String>,
+    owner: DefinitionId,
     constructor_fields: bool,
     exception_layout: bool,
     slotted: bool,
@@ -3516,7 +3594,7 @@ struct InitializerFields<'a> {
 /// Checks that a constructor initializes the layout before user code can see it,
 /// and reports whether the initialized instance escapes to a callback.
 fn check_initializer(
-    module: &SourceModule,
+    graph: &SourceGraph,
     initializer: &ast::StmtFunctionDef,
     layout: InitializerFields<'_>,
     hooks: &mut init_hooks::Hooks,
@@ -3524,7 +3602,10 @@ fn check_initializer(
     lookup: impl Fn(&str, &HashSet<String>) -> Option<Result<Vec<String>, String>>,
     mut record_value_call: impl FnMut(&str, ReadMode, &HashSet<&str>) -> bool,
 ) -> Result<bool, String> {
+    let module = &graph.modules[layout.owner.module];
     let InitializerFields {
+        fresh_child_list,
+        owner,
         constructor_fields,
         exception_layout,
         slotted,
@@ -3574,7 +3655,10 @@ fn check_initializer(
                 ast::Stmt::If(_) | ast::Stmt::Try(_) | ast::Stmt::For(_) | ast::Stmt::While(_)
             ) || matches!(statement, ast::Stmt::Expr(stmt)
                 if matches!(&*stmt.value, ast::Expr::Call(call)
-                    if receiver_field(&call.func, receiver).is_some())))
+                    if receiver_field(&call.func, receiver).is_some()
+                        || call.func.as_attribute_expr().is_some_and(|method|
+                            receiver_field(&method.value, receiver).is_some_and(|field|
+                                initialized.contains(field))))))
             && (inherited.is_empty() || called_super)
             && declared.is_subset(&initialized)
             && !crate::narrowing::assigned_names(&initializer.body[index..]).contains(receiver)
@@ -3786,7 +3870,13 @@ fn check_initializer(
                 // The loop may populate existing containers before more
                 // fields are initialized. It establishes no new slots, even
                 // when the iterable happens to be nonempty.
-                if !exception_layout && initializer_loop(statement, receiver, &initialized) {
+                if !exception_layout
+                    && initializer_loop(statement, receiver, &initialized, |field| {
+                        declared.contains(field)
+                            && !setters.contains(field)
+                            && !bindings.contains_key(field)
+                    })
+                {
                     continue;
                 }
                 if slotted
@@ -3829,6 +3919,22 @@ fn check_initializer(
             {
                 // This proof permits the call. Only the caller's own
                 // assignment below establishes the target fields.
+            } else if !exception_layout
+                && !base_exposes_self
+                && !published
+                && (inherited.is_empty() || called_super)
+                && let [target] = written_targets
+                && let Some(field) = receiver_field(target, receiver)
+                && declared.contains(field)
+                && !initialized.contains(field)
+                && !setters.contains(field)
+                && declared.difference(&initialized).all(|name| *name == field)
+                && init_children::stores_backrefs(graph, owner, initializer, receiver, value)
+            {
+                // After this assignment child methods can reach the owner.
+                // A derived layout must be complete before entering this base.
+                *fresh_child_list = Some(field.to_owned());
+                published = true;
             } else if exception_layout
                 || !(init_hooks::value_call(value, receiver, initializer, &initialized, &declared)
                     .is_some_and(|(name, n)| {
@@ -3949,17 +4055,27 @@ fn initialized_base_update(branch: &ast::StmtIf, receiver: &str, inherited: &[Fi
         })
 }
 
-fn initializer_loop(statement: &ast::Stmt, receiver: &str, ready: &HashSet<&str>) -> bool {
-    fn supported(stmt: &ast::Stmt) -> bool {
-        let suite = |body: &[ast::Stmt]| body.iter().all(supported);
+/// An augmented assignment reads its receiver slot before updating it. It
+/// can never establish a missing slot, even if the loop runs at least once.
+fn initializer_loop(
+    statement: &ast::Stmt,
+    receiver: &str,
+    ready: &HashSet<&str>,
+    writable: impl Fn(&str) -> bool,
+) -> bool {
+    fn supported(stmt: &ast::Stmt, updates: &mut HashSet<TextRange>) -> bool {
+        let mut suite = |body: &[ast::Stmt]| body.iter().all(|s| supported(s, updates));
         match stmt {
             ast::Stmt::For(s) => !s.is_async && suite(&s.body) && suite(&s.orelse),
             ast::Stmt::While(s) => suite(&s.body) && suite(&s.orelse),
             ast::Stmt::If(s) => {
                 suite(&s.body) && s.elif_else_clauses.iter().all(|arm| suite(&arm.body))
             }
+            ast::Stmt::AugAssign(update) => {
+                updates.insert(update.target.range());
+                true
+            }
             ast::Stmt::Assign(_)
-            | ast::Stmt::AugAssign(_)
             | ast::Stmt::Expr(_)
             | ast::Stmt::Raise(_)
             | ast::Stmt::Break(_)
@@ -3968,7 +4084,8 @@ fn initializer_loop(statement: &ast::Stmt, receiver: &str, ready: &HashSet<&str>
             _ => false,
         }
     }
-    if !supported(statement)
+    let mut updates = HashSet::new();
+    if !supported(statement, &mut updates)
         || ast::helpers::any_over_body(std::slice::from_ref(statement), |expr| match expr {
             ast::Expr::Name(n) => {
                 (n.ctx != ast::ExprContext::Load && n.id == receiver)
@@ -3978,7 +4095,11 @@ fn initializer_loop(statement: &ast::Stmt, receiver: &str, ready: &HashSet<&str>
                     )
             }
             ast::Expr::Attribute(a) => {
-                a.ctx != ast::ExprContext::Load || a.attr.as_str() == "__init__"
+                a.attr.as_str() == "__init__"
+                    || (a.ctx != ast::ExprContext::Load
+                        && !(updates.contains(&a.range())
+                            && receiver_field(expr, receiver)
+                                .is_some_and(|field| ready.contains(field) && writable(field))))
             }
             ast::Expr::Lambda(_) | ast::Expr::Yield(_) | ast::Expr::YieldFrom(_) => true,
             _ => false,
@@ -4286,11 +4407,48 @@ mod fixed_slot_tests {
     use super::*;
 
     #[test]
+    fn creating_a_bound_method_in_a_hook_does_not_authorize_calls_or_leaks() {
+        // Keep a real field pending until the end of the hook. An ordinary
+        // call on an already complete receiver is checked with its body,
+        // not during collection of the constructor's required write set.
+        for body in [
+            "self.alias = self.show\n        later = self.alias()",
+            "v = self.show\n        later = v()\n        self.alias = self.show",
+            "v = self.show\n        leaked = publish(v)\n        self.alias = self.show",
+            "self.alias = self.show\n        more = self",
+            "self.alias = self.show\n        later = self.missing",
+            "self.alias = self.show\n        self.alias = self.show",
+        ] {
+            let source = format!(
+                "class Reader:\n    def __init__(self) -> None:\n        self.ready: int\n        self.configure()\n    def show(self) -> int:\n        return 1\n    def configure(self) -> None:\n        {body}\n        self.ready = 1\n"
+            );
+            let graph = SourceGraph::single(&source).unwrap();
+            assert!(Classes::collect(&graph).is_err(), "accepted {body}");
+        }
+    }
+
+    #[test]
+    fn a_saved_method_in_a_hook_has_a_distinct_slot() {
+        let graph = SourceGraph::single(
+            "class Reader:\n    def __init__(self) -> None:\n        self.configure()\n    def show(self) -> int:\n        return 1\n    def configure(self) -> None:\n        self.alias = self.show\n",
+        ).unwrap();
+        let classes = Classes::collect(&graph).unwrap();
+        let class = &classes.definitions[0];
+        assert_eq!(class.callback_fields, HashSet::from(["alias".to_owned()]));
+        assert_eq!(class.fields.len(), 1);
+        assert_eq!(class.fields[0].name, "alias");
+    }
+
+    #[test]
     fn population_loops_cannot_initialize_slots_or_rebind_the_receiver() {
         for body in [
             "for self in range(n): print(n)",
             "for self.values in range(n): print(n)",
             "for i in range(n): self.values = [i]",
+            "for i in range(n): self.size += i",
+            "for i in range(n): self.values += self",
+            "for i in range(n): self.values += self.missing",
+            "for i in range(n): other.values += i",
             "for i in range(n): print([i for self.values in range(i)])",
             "for i in range(n): print([i for self in range(i)])",
             "while n: self = n",

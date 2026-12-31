@@ -3,6 +3,8 @@
 use super::*;
 use crate::classes::FieldType;
 
+mod sparse;
+
 type Slot = (usize, usize);
 
 impl ClassInfo<'_> {
@@ -167,14 +169,29 @@ impl Inference {
         graph: &SourceGraph,
     ) -> StdResult<(), Report> {
         let updates = self.field_updates.take();
+        let late = self.late_slots.take();
         // A wider signature invalidates provisional fields along with returns.
         // For example a call supplying a None default's payload also changes
         // derived fields such as a list containing that optional value.
         let revisit = self.widened.get();
-        if updates.is_empty() && !revisit {
+        if updates.is_empty() && late.is_empty() && !revisit {
             return Ok(());
         }
         let mut changed = false;
+        for ((id, name), ty) in late {
+            let ready = classes.fields[id].len();
+            classes.fields[id].extend([Type::Bool, ty]);
+            classes.setup_fields[id].insert(
+                name,
+                unittest_setup::Field {
+                    ready,
+                    value: ready + 1,
+                    ty,
+                    shared: None,
+                },
+            );
+            changed = true;
+        }
         for (class, declaration) in classes.declarations.definitions.iter().enumerate() {
             for (field, source) in declaration.fields.iter().enumerate() {
                 let ty = if revisit && matches!(source.ty, FieldType::InitialStore(_)) {
@@ -331,6 +348,52 @@ fn returns_field(function: &ast::StmtFunctionDef, name: &str) -> bool {
 }
 
 impl Checker<'_> {
+    /// Private storage on a single ordinary dictionary layout. A later
+    /// round rechecks each store through the standard presence protocol.
+    /// Lists of records need an ownership proof and are excluded here.
+    pub(in crate::frontend) fn infer_late_attribute(
+        &self,
+        receiver: Type,
+        attribute: &ast::ExprAttribute,
+        ty: Type,
+    ) -> Result<(), String> {
+        let (Some(inference), Type::Class(id)) = (self.inference, receiver) else {
+            return Ok(());
+        };
+        let name = attribute.attr.as_str();
+        let class = &self.classes.declarations.definitions[id];
+        if class.fixed_slots
+            || !class.pending_slots.contains(name)
+            || class.fields.iter().any(|field| field.name == name)
+        {
+            return Ok(());
+        }
+        let scalar = |item| {
+            matches!(
+                item,
+                Type::Int | Type::Str | Type::Bool | Type::Float | Type::Bytes
+            )
+        };
+        if !scalar(ty)
+            && !self
+                .types
+                .element(ty)
+                .is_some_and(|item| scalar(item) && self.types.list(item) == ty)
+        {
+            return Ok(());
+        }
+        inference
+            .late_slots
+            .borrow_mut()
+            .entry((id, name.to_owned()))
+            .or_insert(ty);
+        Err(Failure::Pending {
+            dependency: Dependency::Field,
+            module: self.module,
+            range: attribute.range(),
+        })
+    }
+
     pub(in crate::frontend) fn read_field_type(
         &self,
         class: usize,
@@ -354,6 +417,95 @@ impl Checker<'_> {
             }
             ty => Ok(ty),
         }
+    }
+
+    /// A fresh container in a constructor can take its item type from
+    /// a subsequent insertion. Only inspect literal values and simple
+    /// fields on the same receiver. The normal checker still validates
+    /// every access and store in Python evaluation order.
+    pub(in crate::frontend) fn initial_container(
+        &self,
+        target: &ast::Expr,
+        rhs: &ast::Expr,
+    ) -> Option<Type> {
+        let attr = target.as_attribute_expr()?;
+        if rhs.is_none_literal_expr()
+            || matches!(rhs, ast::Expr::ListComp(c) if c.elt.is_none_literal_expr())
+        {
+            return self.sparse_context(attr, rhs);
+        }
+        let list = rhs
+            .as_list_expr()
+            .is_some_and(|items| items.elts.is_empty());
+        if !list && !self.empty_constructor(rhs, "set") {
+            return None;
+        }
+        let id = self.class?;
+        let record = &self.classes.declarations.definitions[id];
+        let name = attr.attr.as_str();
+        let index = record.fields.iter().position(|f| f.name == name)?;
+        if self.classes.fields[id][index] != Type::Unrepresented
+            || !self.field_defining_store(id, index, attr)
+        {
+            return None;
+        }
+        let init = &record.methods[record.initializer?];
+        let receiver = init
+            .parameters
+            .iter_non_variadic_params()
+            .next()?
+            .name()
+            .as_str();
+        let field = crate::classes::receiver_field;
+        if field(target, receiver)? != name {
+            return None;
+        }
+        let hint = |item: &ast::Expr| literals::scalar_hint(self.graph, self.module, item);
+        for stmt in &init.body {
+            let ast::Stmt::Expr(statement) = stmt else {
+                continue;
+            };
+            let Some(call) = statement.value.as_call_expr() else {
+                continue;
+            };
+            let Some(method) = call.func.as_attribute_expr() else {
+                continue;
+            };
+            if method.attr.as_str() != if list { "append" } else { "add" }
+                || field(&method.value, receiver) != Some(name)
+                || !call.arguments.keywords.is_empty()
+                || stmt.start() <= target.start()
+            {
+                continue;
+            }
+            let [arg] = call.arguments.args.as_ref() else {
+                continue;
+            };
+            let ty = if let Some(from) = field(arg, receiver) {
+                init.body.iter().find_map(|s| {
+                    let ast::Stmt::Assign(store) = s else {
+                        return None;
+                    };
+                    let [dest] = store.targets.as_slice() else {
+                        return None;
+                    };
+                    if store.start() >= stmt.start() || field(dest, receiver) != Some(from) {
+                        return None;
+                    }
+                    hint(&store.value)
+                })
+            } else {
+                hint(arg)
+            };
+            if let Some(item @ (Type::Int | Type::Str | Type::Bytes)) = ty {
+                return Some(if list {
+                    self.types.list(item)
+                } else {
+                    self.types.set(item)
+                });
+            }
+        }
+        None
     }
 
     fn field_defining_store(
@@ -442,7 +594,14 @@ impl Checker<'_> {
             } else {
                 value
             };
-            if native_field(self.types, ty) {
+            let record = &self.classes.declarations.definitions[class];
+            let callback = record.callback_fields.contains(&record.fields[field].name);
+            let supported = if callback {
+                matches!(ty, Type::Callable(_)) && self.types.signature(ty).is_some()
+            } else {
+                native_field(self.types, ty)
+            };
+            if supported {
                 inference
                     .field_updates
                     .borrow_mut()

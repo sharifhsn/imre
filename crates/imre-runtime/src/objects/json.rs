@@ -24,6 +24,7 @@ mod binary;
 mod decoder;
 mod encode;
 mod matcher;
+mod ordered;
 mod quoted;
 pub(crate) use matcher::try_match;
 
@@ -195,6 +196,19 @@ impl DecodeState<'_> {
         }
         Ok(())
     }
+}
+
+fn record_owner(schema: &Schema, state: &mut DecodeState<'_>) -> OwnedWord {
+    debug_assert_eq!(schema.kind, RECORD);
+    // SAFETY: emitted record metadata outlives every decoded record.
+    let pointer = unsafe {
+        match &mut state.records {
+            Some(records) if records.accepts(schema.record) => records.allocate(),
+            _ => imre_record_new(schema.record),
+        }
+    };
+    // SAFETY: zeroed fields are cleanup-safe while the record is incomplete.
+    unsafe { OwnedWord::from_owned(pointer as Word, schema.storage()) }
 }
 
 struct Seed<'schema, 'state, 'de>(&'schema Schema, &'state mut DecodeState<'de>);
@@ -423,15 +437,8 @@ impl<'de> Visitor<'de> for Seed<'_, '_, 'de> {
             return Err(A::Error::invalid_type(Unexpected::Map, &self));
         }
         let fields = self.0.fields();
-        // SAFETY: emitted record metadata outlives every decoded record.
-        let pointer = unsafe {
-            match &mut self.1.records {
-                Some(records) if records.accepts(self.0.record) => records.allocate(),
-                _ => imre_record_new(self.0.record),
-            }
-        };
-        // SAFETY: zeroed fields are cleanup-safe while the record is incomplete.
-        let owner = unsafe { OwnedWord::from_owned(pointer as Word, self.0.storage()) };
+        let owner = record_owner(self.0, self.1);
+        let pointer = owner.word as *mut Word;
         // The prefix already occupies its final slots. Only out-of-order fields
         // need a bitset; a search in the prefix can only find a duplicate.
         let mut prefix = 0;
@@ -717,6 +724,11 @@ fn decode_with_depth(
 pub unsafe extern "C" fn imre_json_decode(text: *const Str, schema: *const Schema) -> *const Word {
     // SAFETY: the caller roots the input and supplies valid static metadata.
     let (text, schema) = unsafe { (&*text, &*schema) };
+    match ordered::decode(text, schema) {
+        Ok(Some(owner)) => return owner.into_word() as *const Word,
+        Ok(None) => {}
+        Err(error) => return finish(Err(error), std::ptr::null()),
+    }
     let mut allocation = None;
     let result = decode_with_depth(text, schema, false, &mut allocation)
         .or_else(|_| {

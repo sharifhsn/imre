@@ -246,6 +246,7 @@ impl Checker<'_> {
         // the receiver before any bound arguments; a dynamic target owns the
         // callable itself in position zero of the private, immutable frame.
         let mut captured = Vec::new();
+        let method_ty = callable.ty;
         let inner_layout = self.types.partial_function(callable.ty);
         let (target, receiver, original) = match callable.kind {
             ExprKind::Builtin(Builtin::StaticFunction(function), _) => {
@@ -330,10 +331,11 @@ impl Checker<'_> {
             evaluated.push((scope.hold(self, value), arg));
         }
         let mut keyword_marker = false;
+        let mut keywords = Vec::new();
         for kw in &call.arguments.keywords {
             let value = self.expr(&kw.value)?;
             keyword_marker |= value.ty == marker;
-            scope.hold(self, value);
+            keywords.push((kw, scope.hold(self, value)));
         }
         let message = if evaluated
             .last()
@@ -349,8 +351,52 @@ impl Checker<'_> {
             let ty = self.types.callable(vec![], Type::None);
             return Ok(scope.finish(raised(ty, vec![], message)));
         }
-        self.reject_builtin_keywords(call)?;
-        if matches!(returns, Type::Coroutine(_)) && evaluated.is_empty() {
+        // A saved ordinary method retains its exact parameter names. Binding
+        // a complete suffix by keyword leaves a positional prefix. Capture
+        // values in evaluation order, then select their slots in ABI order.
+        let mut named = HashMap::new();
+        if !keywords.is_empty() {
+            let invalid = || {
+                error(
+                    self.source,
+                    call,
+                    "partial keyword arguments require a suffix of a bound method's positional parameters",
+                )
+            };
+            let Some((signature, Some(Type::Class(_)))) = self.saved_method(method_ty) else {
+                return Err(invalid());
+            };
+            let Some(params) = signature.params.get(1..) else {
+                return Err(invalid());
+            };
+            let start = params
+                .len()
+                .checked_sub(keywords.len())
+                .ok_or_else(invalid)?;
+            if params.len() != parameters.len()
+                || !evaluated.is_empty()
+                || params.iter().any(|p| {
+                    p.default.is_some()
+                        || !matches!(
+                            p.kind,
+                            ParameterKind::PositionalOnly | ParameterKind::PositionalOrKeyword
+                        )
+                })
+            {
+                return Err(invalid());
+            }
+            for (kw, value) in keywords {
+                let name = kw.arg.as_ref().ok_or_else(invalid)?.as_str();
+                let slot = params
+                    .iter()
+                    .position(|p| p.name == name && p.kind == ParameterKind::PositionalOrKeyword)
+                    .ok_or_else(invalid)?;
+                if slot < start || named.insert(slot, (value, &kw.value)).is_some() {
+                    return Err(invalid());
+                }
+            }
+        }
+        if matches!(returns, Type::Coroutine(_)) && evaluated.is_empty() && named.is_empty() {
             // No argument adaptation is needed. Retaining the cold adapter keeps
             // the body deferred and exposes the same underlying definition.
             let target = original.unwrap_or_else(|| captured[0].clone());
@@ -366,7 +412,7 @@ impl Checker<'_> {
                 "partial requires a synchronous target with enough positional parameters",
             ));
         }
-        if evaluated.is_empty() && matches!(target, Target::Indirect) {
+        if evaluated.is_empty() && named.is_empty() && matches!(target, Target::Indirect) {
             // No arguments change the target's ABI. Keep its identity as the owner
             // of a new partial rather than emitting a recursive forwarding helper.
             let ty = if inner_layout.is_some() {
@@ -383,7 +429,7 @@ impl Checker<'_> {
         let mut slots = Vec::with_capacity(parameters.len());
         let mut remaining = Vec::new();
         for (index, &ty) in parameters.iter().enumerate() {
-            if let Some((value, site)) = evaluated.get(index)
+            if let Some((value, site)) = evaluated.get(index).or_else(|| named.get(&index))
                 && value.ty != marker
             {
                 slots.push((true, captured.len(), ty));
@@ -396,6 +442,7 @@ impl Checker<'_> {
         let inherited = inner_layout.map(|_| original.as_ref().unwrap_or(&captured[0]).clone());
         let func = match &inherited {
             Some(inner) => self.partial_attribute(inner, "func"),
+            None if !named.is_empty() && original.is_none() => Some(captured[0].clone()),
             None => original,
         };
         let func_slot = func.map(|func| {

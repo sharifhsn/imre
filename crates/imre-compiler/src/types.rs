@@ -50,7 +50,7 @@ enum Shape {
     Dict(Type, Type),
     TypedDict(Rc<DictionaryFields>),
     OrderedDict(Type, Type),
-    DefaultListDict(Type, Type),
+    DefaultSequenceDict(Type, Type),
     Counter(Type),
     Set(Type),
     Deque(Type),
@@ -76,6 +76,9 @@ enum Shape {
     SourceMethod(Type, usize, usize, Option<Type>),
     RecordConstructor(usize, Vec<Type>),
     PartialCallable(PartialFunction),
+    /// Public call ABI and the one captured original function. Only the
+    /// original has the extra parameter supplied by the wrapper.
+    PrefixWrapper(Type, Type),
     DeclaredCache(Type, usize),
     CachedCallable(CachedFunction),
     DispatchCallable(DispatchFunction),
@@ -200,6 +203,7 @@ struct Storage {
     exceptions: Vec<NamedException>,
     ids: HashMap<Shape, usize>,
     hashable_records: HashSet<usize>,
+    identity_keys: HashSet<usize>,
     value_structs: HashSet<usize>,
     custom_truth: HashSet<usize>,
     exact_record_arms: HashSet<usize>,
@@ -415,7 +419,7 @@ impl Types {
                     Shape::Dict(..)
                         | Shape::TypedDict(_)
                         | Shape::OrderedDict(..)
-                        | Shape::DefaultListDict(..)
+                        | Shape::DefaultSequenceDict(..)
                         | Shape::Counter(_)
                         | Shape::DispatchRegistry(_)
                 )
@@ -465,6 +469,7 @@ impl Types {
                         | Shape::CachedCallable(_)
                         | Shape::DispatchCallable(_)
                         | Shape::PartialCallable(_)
+                        | Shape::PrefixWrapper(..)
                 )
             ),
             Type::Optional(id) => matches!(storage.shapes.get(id), Some(Shape::Optional(_))),
@@ -493,6 +498,7 @@ impl Types {
             | Type::FunctionValue
             | Type::BuiltinClass
             | Type::Bool
+            | Type::BoolLiteral(_)
             | Type::Str
             | Type::Bytes
             | Type::ListInt
@@ -616,7 +622,7 @@ impl Types {
                 Shape::TypedDict(fields) => vec![Type::Str, fields.storage],
                 Shape::Dict(key, value)
                 | Shape::OrderedDict(key, value)
-                | Shape::DefaultListDict(key, value) => vec![*key, *value],
+                | Shape::DefaultSequenceDict(key, value) => vec![*key, *value],
                 Shape::Tuple(fields)
                 | Shape::JsonRow(_, fields)
                 | Shape::ModuleSpec(fields)
@@ -631,6 +637,7 @@ impl Types {
                     vec![*callable]
                 }
                 Shape::PartialCallable(p) => vec![p.callable, p.frame],
+                Shape::PrefixWrapper(public, target) => vec![*public, *target],
                 Shape::CachedCallable(c) => vec![c.callable, c.frame, c.table],
                 Shape::DispatchCallable(d) => vec![d.callable, d.frame, d.registry],
                 Shape::Callable(params, returns) => {
@@ -806,6 +813,21 @@ impl Types {
 
     pub(crate) fn is_value_struct(&self, ty: Type) -> bool {
         matches!(ty, Type::Class(id) if self.0.borrow().value_structs.contains(&id))
+    }
+
+    pub(crate) fn set_identity_keys(&self, keys: HashSet<usize>) {
+        self.0.borrow_mut().identity_keys = keys;
+    }
+
+    pub(crate) fn identity_key(&self, ty: Type) -> bool {
+        matches!(ty, Type::Class(id) if self.0.borrow().identity_keys.contains(&id))
+    }
+
+    /// Mutating the fields of a plain identity key cannot change its hash.
+    /// This does not make those fields immutable for folding, memoization,
+    /// or inclusion in a structural key.
+    pub(crate) fn table_key(&self, ty: Type) -> bool {
+        self.hashable_key(ty) || self.identity_key(ty)
     }
 
     pub(crate) fn set_hashable_records(&self, records: HashSet<usize>) {
@@ -1090,6 +1112,54 @@ impl Types {
         self.canonical_union(values, false)
     }
 
+    /// The common fields of two differently sized fixed tuples must
+    /// have identical layouts. Descriptor length then identifies the
+    /// exact arm without adding a tag or allocating a wrapper.
+    fn prefix_pair(&self, a: Type, b: Type) -> Option<[Type; 2]> {
+        if !self.is_plain_tuple(a) || !self.is_plain_tuple(b) {
+            return None;
+        }
+        let left = self.fields(a)?;
+        let right = self.fields(b)?;
+        if left.len() == right.len() || !left.iter().zip(&right).all(|(x, y)| x == y) {
+            return None;
+        }
+        Some(if left.len() < right.len() {
+            [a, b]
+        } else {
+            [b, a]
+        })
+    }
+
+    pub(crate) fn tuple_pair(&self, ty: Type) -> Option<[Type; 2]> {
+        let members = self.members(ty)?;
+        let [a, b] = members.as_slice() else {
+            return None;
+        };
+        self.prefix_pair(*a, *b)
+    }
+
+    /// Unlike a general sort key, a comparison can consume a variable
+    /// length tuple in a shared position, checking both lengths recursively.
+    pub(crate) fn ordered_tuple_pair(&self, ty: Type) -> bool {
+        fn ordered(types: &Types, ty: Type) -> bool {
+            match ty {
+                Type::Tuple(_) if types.is_plain_tuple(ty) => types
+                    .fields(ty)
+                    .unwrap()
+                    .into_iter()
+                    .all(|t| ordered(types, t)),
+                Type::VarTuple(_) => types
+                    .var_tuple_element(ty)
+                    .is_some_and(|t| ordered(types, t)),
+                Type::Int | Type::Str | Type::Bytes | Type::Bool | Type::None => true,
+                _ => false,
+            }
+        }
+        self.tuple_pair(ty)
+            .is_some_and(|[_, long]| ordered(self, long))
+    }
+
     /// Explicit annotations and their narrowed subsets can use the tagged
     /// integer, string and fixed tuple layouts. Do not infer a new union
     /// solely from unrelated unannotated return paths.
@@ -1169,6 +1239,35 @@ impl Types {
                 });
                 Type::Union(self.intern(Shape::Union(ordered)))
             }
+            choices @ [_, _, ..]
+                if choices
+                    .iter()
+                    .any(|ty| matches!(ty, Type::RegexPattern | Type::RegexBytesPattern))
+                    && choices.iter().all(|ty| {
+                        matches!(
+                            ty,
+                            Type::Str | Type::Bytes | Type::RegexPattern | Type::RegexBytesPattern
+                        )
+                    }) =>
+            {
+                // Two live Objects have distinct, always-true tags. Raw
+                // str/bytes can accompany a compiled pattern without
+                // losing their original identity or truth behavior.
+                let ordered = [
+                    Type::Str,
+                    Type::Bytes,
+                    Type::RegexPattern,
+                    Type::RegexBytesPattern,
+                ]
+                .into_iter()
+                .filter(|ty| choices.contains(ty))
+                .collect();
+                Type::Union(self.intern(Shape::Union(ordered)))
+            }
+            [Type::RegexMatch, Type::RegexBytesMatch]
+            | [Type::RegexBytesMatch, Type::RegexMatch] => Type::Union(
+                self.intern(Shape::Union(vec![Type::RegexMatch, Type::RegexBytesMatch])),
+            ),
             [Type::TextIO, Type::BinaryIO] | [Type::BinaryIO, Type::TextIO] => self.io_union(),
             [Type::ObjectValue, Type::Class(_)] | [Type::Class(_), Type::ObjectValue]
                 if declared =>
@@ -1232,6 +1331,11 @@ impl Types {
                 });
                 Type::Union(self.intern(Shape::Union(ordered)))
             }
+            [a @ Type::Tuple(_), b @ Type::Tuple(_)] if declared => {
+                let pair = self.prefix_pair(*a, *b)?;
+                Type::Union(self.intern(Shape::Union(pair.to_vec())))
+            }
+            [a, b] if a.is_bool() && b.is_bool() => Type::Bool,
             [Type::Bool, Type::Int] | [Type::Int, Type::Bool] => {
                 Type::Union(self.intern(Shape::Union(vec![Type::Bool, Type::Int])))
             }
@@ -1305,6 +1409,15 @@ impl Types {
                 });
                 Type::Union(self.intern(Shape::Union(ordered)))
             }
+            [tuple, record @ Type::Class(_)] | [record @ Type::Class(_), tuple]
+                if declared
+                    && (self.is_plain_tuple(*tuple) || matches!(tuple, Type::VarTuple(_))) =>
+            {
+                // The two owners have the same record tag. Keep the class
+                // first so protocol dispatch tests all of its concrete
+                // descriptors before projecting the tuple arm.
+                Type::Union(self.intern(Shape::Union(vec![*record, *tuple])))
+            }
             [Type::Str, record @ Type::Class(id)] | [record @ Type::Class(id), Type::Str]
                 if declared && !self.0.borrow().custom_truth.contains(id) =>
             {
@@ -1355,7 +1468,12 @@ impl Types {
             [Type::Str, other] | [other, Type::Str]
                 if matches!(
                     other,
-                    Type::Bool | Type::Bytes | Type::Path | Type::FrozenStrings | Type::Enum(_)
+                    Type::Bool
+                        | Type::BoolLiteral(_)
+                        | Type::Bytes
+                        | Type::Path
+                        | Type::FrozenStrings
+                        | Type::Enum(_)
                 ) || self.element(*other) == Some(Type::Str) =>
             {
                 Type::Union(self.intern(Shape::Union(vec![Type::Str, *other])))
@@ -2233,9 +2351,10 @@ impl Types {
                 .is_some_and(|arms| arms.into_iter().all(display))
     }
 
-    /// CPython can pool equal constant tuples within a code unit. Nested
-    /// mutable containers are always built at evaluation time. Empty tuples
-    /// have one canonical identity independent of their native allocation.
+    /// CPython can pool equal constant tuples within a code unit. A mutable
+    /// container or a required record instance forces runtime construction.
+    /// Nullable records do not establish this fact because None can be
+    /// constant. Empty tuples have one canonical identity.
     pub(crate) fn stable_tuple_identity(&self, ty: Type) -> bool {
         matches!(ty, Type::VarTuple(_))
             || (self.is_plain_tuple(ty)
@@ -2245,7 +2364,7 @@ impl Types {
                             matches!(
                                 field,
                                 Type::ListInt | Type::List(_) | Type::Dict(_) | Type::Set(_)
-                            )
+                            ) || matches!(field, Type::Class(_)) && !self.is_value_struct(*field)
                         })
                 }))
     }
@@ -2751,6 +2870,20 @@ impl Types {
         matches!(ty, Type::Dict(id) if matches!(self.0.borrow().shapes[id], Shape::DispatchRegistry(_)))
     }
 
+    pub(crate) fn prefix_wrapper(&self, public: Type, target: Type) -> Type {
+        Type::Callable(self.intern(Shape::PrefixWrapper(public, target)))
+    }
+
+    pub(crate) fn prefix_target(&self, wrapper: Type) -> Option<Type> {
+        let Type::Callable(id) = wrapper else {
+            return None;
+        };
+        match self.0.borrow().shapes.get(id)? {
+            Shape::PrefixWrapper(_, target) => Some(*target),
+            _ => None,
+        }
+    }
+
     pub(crate) fn signature(&self, ty: Type) -> Option<(Vec<Type>, Type)> {
         let Type::Callable(id) = ty else { return None };
         match &self.0.borrow().shapes[id] {
@@ -2769,6 +2902,7 @@ impl Types {
             Shape::CachedCallable(c) => self.signature(c.callable),
             Shape::DispatchCallable(d) => self.signature(d.callable),
             Shape::PartialCallable(p) => self.signature(p.callable),
+            Shape::PrefixWrapper(public, _) => self.signature(*public),
             _ => unreachable!("callable type identity has a callable shape"),
         }
     }
@@ -2869,13 +3003,13 @@ impl Types {
     }
 
     /// The factory is part of the source contract; storage is still a dictionary.
-    pub(crate) fn default_list_dict(&self, key: Type, value: Type) -> Type {
-        debug_assert!(self.element(value).is_some());
-        Type::Dict(self.intern(Shape::DefaultListDict(key, value)))
+    pub(crate) fn default_sequence_dict(&self, key: Type, value: Type) -> Type {
+        debug_assert!(self.element(value).is_some() || self.var_tuple_element(value).is_some());
+        Type::Dict(self.intern(Shape::DefaultSequenceDict(key, value)))
     }
 
-    pub(crate) fn is_default_list_dict(&self, ty: Type) -> bool {
-        matches!(ty, Type::Dict(id) if matches!(self.0.borrow().shapes[id], Shape::DefaultListDict(..)))
+    pub(crate) fn is_default_sequence_dict(&self, ty: Type) -> bool {
+        matches!(ty, Type::Dict(id) if matches!(self.0.borrow().shapes[id], Shape::DefaultSequenceDict(..)))
     }
 
     pub(crate) fn deque(&self, element: Type) -> Type {
@@ -3089,6 +3223,7 @@ impl Types {
                 | Type::Int
                 | Type::Float
                 | Type::Bool
+                | Type::BoolLiteral(_)
         ) && self
             .members(union)
             .is_some_and(|members| members.contains(&member))
@@ -3113,7 +3248,7 @@ impl Types {
             Shape::DispatchRegistry(target) => Some((Type::Str, target)),
             Shape::Dict(key, value)
             | Shape::OrderedDict(key, value)
-            | Shape::DefaultListDict(key, value) => Some((key, value)),
+            | Shape::DefaultSequenceDict(key, value) => Some((key, value)),
             _ => unreachable!("dictionary type identity has a dictionary shape"),
         }
     }
@@ -3340,6 +3475,7 @@ impl TypeDescription<'_> {
                 self.write_type(Type::Class(*class))?;
             }
             Shape::PartialCallable(p) => return self.write_type(p.callable),
+            Shape::PrefixWrapper(public, _) => return self.write_type(*public),
             Shape::Callable(params, returns) => {
                 self.write_str("Callable[[")?;
                 self.write_types(params, ", ")?;
@@ -3401,7 +3537,7 @@ impl TypeDescription<'_> {
             }
             Shape::Dict(key, value)
             | Shape::OrderedDict(key, value)
-            | Shape::DefaultListDict(key, value) => {
+            | Shape::DefaultSequenceDict(key, value) => {
                 self.write_str(match shape {
                     _ if matches!(ty, Type::ChainMap(_)) => "ChainMap[",
                     _ if matches!(ty, Type::ReadOnlyMapping(_)) => "Mapping[",

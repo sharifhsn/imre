@@ -151,6 +151,7 @@ impl Checker<'_> {
             return Err(self.unsupported_builtin("updating a bound classmethod", node));
         }
         if !matches!(wrapper.ty, Type::Callable(_))
+            || self.types.prefix_target(wrapper.ty).is_some()
             || self.types.wrapped_link_type(wrapper.ty) != self.types.wrapped_link_type(wrapped.ty)
         {
             return Err(error(

@@ -604,6 +604,7 @@ impl Builtin {
             | Self::FreezeInts
             | Self::SetAdd
             | Self::SetDiscard
+            | Self::SetClear
             | Self::SetUpdate
             | Self::SetIter
             | Self::SortedIntSet
@@ -1016,7 +1017,7 @@ impl Builtin {
             | Self::Islice
             | Self::Cycle
             | Self::AccumulateCursor => Contract::new(true, PreservesLists),
-            Self::DefaultListDict
+            Self::DefaultSequenceDict
             | Self::DefaultFactorySet { .. }
             | Self::DequeMaxlen
             | Self::DequeIter { .. }
@@ -1474,6 +1475,7 @@ impl Builtin {
             Self::CallableContext => {
                 matches!(args, [callable] if types.cached_function(callable.ty).map(|c| c.frame)
                     .or_else(|| types.partial_function(callable.ty).map(|p| p.frame))
+                    .or_else(|| types.prefix_target(callable.ty))
                     .or_else(|| types.dispatcher(callable.ty).map(|d| d.frame))
                     .or_else(|| {
                         let (class, _, receiver) = types.source_method_site(callable.ty)?;

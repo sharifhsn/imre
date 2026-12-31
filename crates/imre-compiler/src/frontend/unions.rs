@@ -116,8 +116,9 @@ impl Checker<'_> {
         let current = self.narrowed.get(&slot).copied().unwrap_or(storage);
         let payload = self.types.payload(current).unwrap_or(current);
         let members = self.types.members(payload)?;
-        let other = match members.as_slice() {
-            [Type::Bool, other] | [other, Type::Bool] => *other,
+        let (boolean, other) = match members.as_slice() {
+            [a, b] if a.is_bool() => (*a, *b),
+            [a, b] if b.is_bool() => (*b, *a),
             _ => return None,
         };
         let ty = match cases.possible {
@@ -126,7 +127,7 @@ impl Checker<'_> {
             BoolCases::OTHER if self.types.optional_union_member(storage, other) => {
                 self.types.optional(other)
             }
-            value if value & BoolCases::OTHER == 0 => Type::Bool,
+            value if value & BoolCases::OTHER == 0 => boolean,
             _ => return Some(cases),
         };
         self.narrowed.insert_mut(slot, ty);
@@ -307,6 +308,40 @@ impl Checker<'_> {
         Some(Expr {
             ty: Type::Str,
             kind: ExprKind::Builtin(Builtin::Str(None), vec![value.clone()]),
+        })
+    }
+
+    /// Evaluate the union once and convert only the arm with a different
+    /// representation. The integer arm may not be representable as a double.
+    pub(super) fn convert_number(
+        &mut self,
+        value: Expr,
+        target: Type,
+        call: &ast::ExprCall,
+    ) -> Expr {
+        let mut scope = calls::ArgumentScope::default();
+        let number = scope.hold(self, value);
+        let (test, integer, real) = self.protocol_members(&number, Type::Int, Type::Float);
+        let mut convert = |arm: Expr| {
+            let args = vec![arm];
+            let op = if target == Type::Int {
+                self.checked_builtin_call(Builtin::Int, call, &args)
+            } else {
+                self.checked_builtin_call(Builtin::Float, call, &args)
+            };
+            Expr {
+                ty: target,
+                kind: ExprKind::Builtin(op, args),
+            }
+        };
+        let (yes, no) = if target == Type::Int {
+            (integer, convert(real))
+        } else {
+            (convert(integer), real)
+        };
+        scope.finish(Expr {
+            ty: target,
+            kind: ExprKind::Conditional(Box::new(test), Box::new(yes), Box::new(no)),
         })
     }
 
@@ -1190,11 +1225,48 @@ impl Checker<'_> {
             || matches!(ty, Type::Union(_)) && ty == self.types.int_or_float()
     }
 
+    /// Evaluate the original operands in order once. Only unbox the
+    /// selected members, and keep the exact integer result on int/int.
+    pub(super) fn number_arithmetic(
+        &mut self,
+        op: ast::Operator,
+        left: Expr,
+        right: Expr,
+        node: ast::AnyNodeRef<'_>,
+    ) -> Result<Expr, String> {
+        let mut scope = calls::ArgumentScope::default();
+        let a = scope.hold(self, left);
+        let b = scope.hold(self, right);
+        let number = self.types.int_or_float();
+        let ty = if a.ty == Type::Float || b.ty == Type::Float {
+            Type::Float
+        } else {
+            number
+        };
+        let variable = if a.ty == number { &a } else { &b };
+        let (test, integer, real) = self.protocol_members(variable, Type::Int, Type::Float);
+        let mut arm = |selected: Expr| {
+            let (lhs, rhs) = if a.ty == number {
+                (selected, b.clone())
+            } else {
+                (a.clone(), selected)
+            };
+            let result = self.binary_expr(op, lhs, rhs, node)?;
+            self.coerce(result, ty, &node)
+        };
+        let yes = arm(integer)?;
+        let no = arm(real)?;
+        Ok(scope.finish(Expr {
+            ty,
+            kind: ExprKind::Conditional(Box::new(test), Box::new(yes), Box::new(no)),
+        }))
+    }
+
     /// Numeric alternatives overlap. Keep integers exact until the selected
     /// leaf so a large integer cannot compare equal to its rounded double.
     /// Only built-in numbers can reach this tree. Evaluation and ownership
     /// stay in the caller's left-to-right argument scope.
-    fn number_equal(&self, a: &Expr, b: &Expr) -> Expr {
+    fn number_compare(&self, a: &Expr, b: &Expr, op: CmpOp) -> Expr {
         let choose = |test: Expr, yes: Expr, no: Expr| Expr {
             ty: Type::Bool,
             kind: ExprKind::Conditional(Box::new(test), Box::new(yes), Box::new(no)),
@@ -1213,28 +1285,37 @@ impl Checker<'_> {
                 ty,
                 kind: ExprKind::Unwrap(Box::new(a.clone())),
             };
-            return choose(absent(a), both, self.number_equal(&present, b));
+            return choose(absent(a), both, self.number_compare(&present, b, op));
         }
         if matches!(a.ty, Type::Union(_)) {
             debug_assert_eq!(a.ty, self.types.int_or_float());
             let (test, integer, real) = self.protocol_members(a, Type::Int, Type::Float);
             return choose(
                 test,
-                self.number_equal(&integer, b),
-                self.number_equal(&real, b),
+                self.number_compare(&integer, b, op),
+                self.number_compare(&real, b, op),
             );
         }
         if matches!(b.ty, Type::Optional(_) | Type::Union(_)) {
-            return self.number_equal(b, a);
+            let reversed = match op {
+                CmpOp::Gt => CmpOp::Lt,
+                CmpOp::GtE => CmpOp::LtE,
+                CmpOp::Lt => CmpOp::Gt,
+                CmpOp::LtE => CmpOp::GtE,
+                _ => op,
+            };
+            return self.number_compare(b, a, reversed);
         }
         Expr {
             ty: Type::Bool,
-            kind: ExprKind::Compare(vec![a.clone(), b.clone()], vec![CmpOp::Eq]),
+            kind: ExprKind::Compare(vec![a.clone(), b.clone()], vec![op]),
         }
     }
 
-    pub(super) fn number_equality(&mut self, values: &[Expr], ops: &[CmpOp]) -> Option<Expr> {
-        let [op @ (CmpOp::Eq | CmpOp::NotEq)] = ops else {
+    pub(super) fn number_comparison(&mut self, values: &[Expr], ops: &[CmpOp]) -> Option<Expr> {
+        let [op @ (CmpOp::Eq | CmpOp::NotEq | CmpOp::Lt | CmpOp::LtE | CmpOp::Gt | CmpOp::GtE)] =
+            ops
+        else {
             return None;
         };
         let [left, right] = values else { return None };
@@ -1248,15 +1329,22 @@ impl Checker<'_> {
         {
             return None;
         }
+        // Ordering None is an error. Keep optional comparisons on the
+        // ordinary path unless the operation is equality.
+        if !matches!(op, CmpOp::Eq | CmpOp::NotEq)
+            && values.iter().any(|v| self.types.payload(v.ty).is_some())
+        {
+            return None;
+        }
         let mut scope = calls::ArgumentScope::default();
         let a = scope.hold(self, left.clone());
         let b = scope.hold(self, right.clone());
-        let equal = self.number_equal(&a, &b);
-        Some(scope.finish(if *op == CmpOp::Eq {
-            equal
+        let result = if *op == CmpOp::NotEq {
+            Expr::not(self.number_compare(&a, &b, CmpOp::Eq))
         } else {
-            Expr::not(equal)
-        }))
+            self.number_compare(&a, &b, *op)
+        };
+        Some(scope.finish(result))
     }
 
     /// The members of a native filename union have disjoint equality domains.
@@ -1285,49 +1373,73 @@ impl Checker<'_> {
         if !members.contains(&target) || !members.into_iter().all(scalar) {
             return None;
         }
+        Some(self.compare_member(std::mem::take(values), index, target, *op))
+    }
+
+    /// Compare a concrete operand with one arm of a (possibly optional)
+    /// owner. Bind both operands in source order, including when the arm
+    /// is absent. Optional bool alone needs only the presence guard.
+    pub(super) fn compare_member(
+        &mut self,
+        values: Vec<Expr>,
+        index: usize,
+        target: Type,
+        op: CmpOp,
+    ) -> Expr {
         let mut scope = calls::ArgumentScope::default();
         let mut pair: Vec<_> = values
-            .drain(..)
+            .into_iter()
             .map(|value| scope.hold(self, value))
             .collect();
         let stored = pair[index].clone();
-        let present = if source == union {
-            stored.clone()
-        } else {
-            Expr {
-                ty: union,
+        let payload = self.types.payload(stored.ty);
+        let present = match payload {
+            None => stored.clone(),
+            Some(ty) => Expr {
+                ty,
                 kind: ExprKind::Unwrap(Box::new(stored.clone())),
-            }
+            },
         };
-        let matches = Expr {
-            ty: Type::Bool,
-            kind: ExprKind::Builtin(
-                Builtin::IsInstance(vec![InstanceType::Exact(target)]),
-                vec![present.clone()],
-            ),
+        let guard = if target == present.ty {
+            pair[index] = present;
+            None
+        } else {
+            let test = Expr {
+                ty: Type::Bool,
+                kind: ExprKind::Builtin(
+                    Builtin::IsInstance(vec![InstanceType::Exact(target)]),
+                    vec![present.clone()],
+                ),
+            };
+            pair[index] = Expr {
+                ty: target,
+                kind: ExprKind::Builtin(Builtin::UnionProject, vec![present]),
+            };
+            Some(test)
         };
-        pair[index] = Expr {
-            ty: target,
-            kind: ExprKind::Builtin(Builtin::UnionProject, vec![present]),
+        let mut result = match op {
+            CmpOp::Is | CmpOp::IsNot => Self::identity_result(pair, op == CmpOp::IsNot),
+            _ => Expr {
+                ty: Type::Bool,
+                kind: ExprKind::Compare(pair, vec![op]),
+            },
         };
-        let same = Expr {
-            ty: Type::Bool,
-            kind: ExprKind::Compare(pair, vec![*op]),
-        };
-        let other = Expr::boolean(*op == CmpOp::NotEq);
+        let other = Expr::boolean(matches!(op, CmpOp::NotEq | CmpOp::IsNot));
         let select = |test: Expr, yes: Expr, no: Expr| Expr {
             ty: Type::Bool,
             kind: ExprKind::Conditional(Box::new(test), Box::new(yes), Box::new(no)),
         };
-        let mut result = select(matches, same, other.clone());
-        if source != union {
+        if let Some(matches) = guard {
+            result = select(matches, result, other.clone());
+        }
+        if payload.is_some() {
             let absent = Expr {
                 ty: Type::Bool,
                 kind: ExprKind::Builtin(Builtin::IsNone, vec![stored]),
             };
             result = select(absent, other, result);
         }
-        Some(scope.finish(result))
+        scope.finish(result)
     }
 
     /// Compare numeric values without changing the stored member used by repr or identity.
@@ -1429,6 +1541,15 @@ impl Checker<'_> {
             return Ok(accepted);
         }
         match binding {
+            Some(Binding::Intrinsic(Intrinsic::RegexPattern)) => {
+                return Ok(vec![
+                    Exact(Type::RegexPattern),
+                    Exact(Type::RegexBytesPattern),
+                ]);
+            }
+            Some(Binding::Intrinsic(Intrinsic::RegexMatch)) => {
+                return Ok(vec![Exact(Type::RegexMatch), Exact(Type::RegexBytesMatch)]);
+            }
             Some(Binding::Intrinsic(Intrinsic::Calendar(CalendarType::Date))) => {
                 return Ok(vec![
                     Exact(Type::Calendar(CalendarType::Date)),

@@ -7,6 +7,8 @@ use crate::callables::Targets;
 use crate::ir::{self, Binary, Builtin, Expr, ExprKind, Function, Module, Node, Statement, Type};
 use crate::types::Types;
 
+mod additive;
+mod periodic;
 mod queries;
 
 #[derive(Clone, Copy)]
@@ -26,9 +28,14 @@ struct Plan {
 /// A range scope owns its control slots. The guard is local to one dynamic
 /// entry into that scope. Never lift computations out of a zero-trip loop.
 pub(crate) fn specialize(module: &mut Module, targets: &Targets) {
-    if !module.source_frames.is_empty() {
+    if !module.source_frames.is_empty()
+        || module.has_threads()
+        || !crate::split_fields::no_identity_observers(module)
+    {
         return;
     }
+    periodic::specialize(module);
+    additive::specialize(module);
     let mut proofs = Proofs {
         module,
         targets,
@@ -47,12 +54,6 @@ pub(crate) fn specialize(module: &mut Module, targets: &Targets) {
             }
         }
         proofs.queries(id, &function.body, &mut Vec::new(), &mut plans);
-    }
-    if plans.is_empty()
-        || module.has_threads()
-        || !crate::split_fields::no_identity_observers(module)
-    {
-        return;
     }
     for plan in plans {
         let function = &mut module.functions[plan.function];

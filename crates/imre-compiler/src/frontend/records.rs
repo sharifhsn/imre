@@ -88,7 +88,12 @@ pub(super) fn executable_method<'a>(
             if graph.resolve(origin, &annotation.value) == Some(Binding::Intrinsic(Intrinsic::Iterator)));
     // Python calls an ordinary iterator method immediately. Only a
     // generator function defers its body until the first pull.
-    let delegated = returns_iterator && imre_ast::code_flags::is_generator(&method.body);
+    // Ordinary bound methods can use the same suspended frame as a
+    // standalone generator. Keep the existing iterator protocol and
+    // terminal delegation for containers with immediate consumers.
+    let delegated = returns_iterator
+        && imre_ast::code_flags::is_generator(&method.body)
+        && !native_generators::resumable_method(&method, context.kind(classes));
     if delegated {
         let Some(ast::Stmt::Expr(stmt)) = method.body.last() else {
             return Err(graph.modules[origin].error(
@@ -177,7 +182,7 @@ pub(super) fn executable_method<'a>(
 
 /// A generator's early return ends iteration and discards its value. Only a
 /// single terminal delegation can use the ordinary native function return.
-fn early_generator_exit(body: &[ast::Stmt]) -> bool {
+pub(super) fn early_generator_exit(body: &[ast::Stmt]) -> bool {
     use ruff_python_ast::visitor::{Visitor, walk_expr, walk_stmt};
     #[derive(Default)]
     struct Exits(bool);
@@ -334,7 +339,7 @@ pub(super) fn field_default(
         }
         ContainerFactory::Dict
             if types.mapping(concrete).is_some()
-                && !types.is_default_list_dict(concrete)
+                && !types.is_default_sequence_dict(concrete)
                 && !types.is_counter(concrete) =>
         {
             ExprKind::Dict(Vec::new())
@@ -559,7 +564,6 @@ impl Checker<'_> {
                 })
                 || [
                     "__class__",
-                    "__name__",
                     "__qualname__",
                     "__module__",
                     "__getattribute__",
@@ -928,6 +932,11 @@ impl Checker<'_> {
             ty: Type::Bool,
             kind: ExprKind::Builtin(Builtin::IsNone, vec![local.clone()]),
         };
+        let suffix = if attr.ctx == ast::ExprContext::Store {
+            " and no __dict__ for setting new attributes"
+        } else {
+            ""
+        };
         let error = Statement::raise(Expr {
             ty: Type::Exception,
             kind: ExprKind::Exception {
@@ -935,7 +944,7 @@ impl Checker<'_> {
                 message: Some(Box::new(Expr {
                     ty: Type::Str,
                     kind: ExprKind::Str(format!(
-                        "'NoneType' object has no attribute '{}'",
+                        "'NoneType' object has no attribute '{}'{suffix}",
                         attr.attr
                     )),
                 })),
@@ -1712,6 +1721,18 @@ impl Checker<'_> {
                 attribute,
                 "a deprecated forwarding method requires a direct call",
             ));
+        }
+        // A string in the class dictionary does not rename the type.
+        // The class lookup uses the type descriptor ahead of that string.
+        if receiver.is_none()
+            && attribute.attr.as_str() == "__name__"
+            && matches!(
+                decl.static_bindings.get("__name__"),
+                Some(ClassValue::String(_))
+            )
+        {
+            self.binding_reads.borrow_mut().insert(decl.definition);
+            return Ok(unpacking::string(decl.name.clone()));
         }
         if self.implicit_documentation(class, attribute.attr.as_str()) {
             self.binding_reads.borrow_mut().insert(decl.definition);

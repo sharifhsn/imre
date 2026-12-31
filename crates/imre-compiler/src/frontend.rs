@@ -137,6 +137,7 @@ mod platform;
 mod posixpath;
 mod power_bounds;
 mod powers;
+mod prefix_wrappers;
 mod processes;
 mod projected_equality;
 mod properties;
@@ -345,11 +346,33 @@ impl<'a> ClassInfo<'a> {
                 .collect(),
         );
         let mut exact_record_arms = HashSet::new();
+        let mut identity_keys = HashSet::new();
         let mut custom_truth = HashSet::new();
         let mut truth_dispatch = HashSet::new();
         let mut equality_dispatch = HashSet::new();
         let mut inequality_dispatch = HashSet::new();
         for (id, class) in declarations.definitions.iter().enumerate() {
+            // Ordinary object identity is stable even for mutable records.
+            // Exclude inherited protocols, decorators, custom slots, and
+            // explicit __hash__ = None. A subclass can change either slot.
+            if class.can_instantiate()
+                && !graph.modules[class.definition.module].bundled
+                && class.node.decorator_list.is_empty()
+                && class.node.arguments.as_ref().is_none_or(|a| a.is_empty())
+                && class.bases.is_empty()
+                && class.dataclass.is_none()
+                && class.enum_members.is_none()
+                && class.custom_eq.is_none()
+                && !class.mapping
+                && !class.toml_hash
+                && !class.is_uuid(graph)
+                && ["__eq__", "__hash__"].iter().all(|&name| {
+                    !class.concrete_methods.contains(name)
+                        && !class.static_bindings.contains_key(name)
+                })
+            {
+                identity_keys.insert(id);
+            }
             if class.dataclass.is_none()
                 && !graph.modules[class.definition.module].bundled
                 && class.concrete_methods.contains("__eq__")
@@ -387,6 +410,12 @@ impl<'a> ClassInfo<'a> {
                 }
             }
         }
+        for class in &declarations.definitions {
+            for base in &class.bases {
+                identity_keys.remove(base);
+            }
+        }
+        types.set_identity_keys(identity_keys);
         types.set_exact_record_arms(exact_record_arms);
         types.set_custom_truth(custom_truth);
         // Permit forward references while reading field annotations. Refine
@@ -610,8 +639,9 @@ impl<'a> ClassInfo<'a> {
     }
 
     /// A direct optional link to an older instance cannot close a cycle.
-    /// Require the very first executable store to copy a constructor
-    /// parameter into the new receiver. A second write is rejected at the
+    /// In a handwritten initializer require the first executable store
+    /// to copy a constructor parameter into the new receiver. Generated
+    /// dataclass stores can only copy arguments. Reject later writes at the
     /// same point as every other explicit field store. Ordinary special
     /// methods cannot be called explicitly or acquired as function values.
     fn parent_link(
@@ -620,14 +650,42 @@ impl<'a> ClassInfo<'a> {
         layout: &[Type],
         types: &Types,
     ) -> Option<(usize, TextRange)> {
-        if record.dataclass.is_some()
-            || !record.bases.is_empty()
+        if !record.bases.is_empty()
             || !types.concrete_subclasses(class).is_empty()
-            || record.generated_initializer
             || record.forwarder.is_some()
             || !record.can_instantiate()
         {
             return None;
+        }
+        if let Some(options) = record.dataclass {
+            // The generated initializer copies fields in declaration order,
+            // giving each store its annotation range. No store publishes
+            // the receiver. Restrict the link to an input (or None) and
+            // keep checking every other field in the ownership graph.
+            if !record.generated_initializer
+                || options.value_struct
+                || record
+                    .methods
+                    .iter()
+                    .any(|m| m.name.as_str() == "__post_init__")
+            {
+                return None;
+            }
+            let field = layout
+                .iter()
+                .position(|&ty| types.payload(ty) == Some(Type::Class(class)))?;
+            let declared = record.fields.get(field)?;
+            if declared.weak_proxy
+                || !matches!(
+                    &declared.default,
+                    None | Some(crate::classes::FieldDefault::Scalar(
+                        ast::Expr::NoneLiteral(_)
+                    ))
+                )
+            {
+                return None;
+            }
+            return Some((field, declared.ty.range()));
         }
         let index = record.initializer?;
         if record.method_origins[index] != record.definition {
@@ -666,6 +724,22 @@ impl<'a> ClassInfo<'a> {
         // Each omitted recursive edge strictly decreases in construction
         // order. Keep indirect paths through mutable containers.
         let mut ownership = std::borrow::Cow::Borrowed(&self.fields);
+        // A callback owns its receiver through the callable or partial
+        // record. Its function signature alone does not describe these
+        // edges. The collector walks their descriptors at a safe point.
+        for (id, class) in self.declarations.definitions.iter().enumerate() {
+            if class.callback_fields.is_empty() {
+                continue;
+            }
+            for (slot, field) in class.fields.iter().enumerate() {
+                if class.callback_fields.contains(&field.name)
+                    && matches!(self.fields[id][slot], Type::Callable(_))
+                {
+                    self.traced.insert((id, slot));
+                    ownership.to_mut()[id][slot] = Type::None;
+                }
+            }
+        }
         for (&owner, &(field, _)) in &self.parent_links {
             ownership.to_mut()[owner][field] = Type::None;
         }
@@ -741,7 +815,7 @@ impl<'a> ClassInfo<'a> {
                         .mapping(ty)
                         .map(|(key, _)| key)
                         .or_else(|| self.types.set_element(ty));
-                    if key.is_some_and(|key| !self.types.hashable_key(key)) {
+                    if key.is_some_and(|key| !self.types.table_key(key)) {
                         return Err(graph.modules[field.module].diagnostic(&field.ty, "record keys require a frozen dataclass with immutable comparison fields"));
                     }
                     pending.extend(self.types.children(ty));
@@ -874,7 +948,10 @@ fn declared_exception_shadow(
     let Binding::Definition(def) = binding else {
         return false;
     };
-    if exception_kind(name).is_none() || !classes.exceptions.contains_key(&def) {
+    if exception_kind(name).is_none()
+        || !(classes.exceptions.contains_key(&def)
+            || (!graph.includes(def) && crate::modules::exception_base(graph, def)))
+    {
         return false;
     }
     let body = &graph.modules[module].parsed.syntax().body;
@@ -891,12 +968,61 @@ fn declared_exception_shadow(
         };
         index
     };
-    // Include bases, decorators and defaults evaluated before binding the
-    // class. Conservatively refuse even deferred references in that prefix.
-    !ast::helpers::any_over_body(
-        &body[..=site],
-        |expr| matches!(expr, ast::Expr::Name(read) if read.id.as_str() == name),
-    )
+    let prefix = &body[..=site];
+    let mut pending = HashSet::from([name.to_owned()]);
+    let reads = |suite: &[ast::Stmt], names: &HashSet<String>| {
+        ast::helpers::any_over_body(
+            suite,
+            |expr| matches!(expr, ast::Expr::Name(read) if names.contains(read.id.as_str())),
+        )
+    };
+    if !reads(prefix, &pending) {
+        return true;
+    }
+    // Function bodies resolve globals when called. Mark every earlier
+    // function that can reach this read, including indirect callers.
+    // A decorator can run its argument while the binding is still absent.
+    let mut first = None;
+    loop {
+        let mut changed = false;
+        for (statement, stmt) in prefix.iter().enumerate() {
+            if let ast::Stmt::FunctionDef(f) = stmt
+                && graph.includes(DefinitionId { module, statement })
+                && !pending.contains(f.name.as_str())
+                && reads(&f.body, &pending)
+            {
+                if !f.decorator_list.is_empty() {
+                    return false;
+                }
+                first = Some(first.map_or(statement, |at: usize| at.min(statement)));
+                changed |= pending.insert(f.name.to_string());
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    // A later import could observe an incompletely initialized module.
+    // Defaults, decorators and bases still run at definition time, even
+    // for a function whose body does not enter the reachable program.
+    for (statement, stmt) in prefix.iter().enumerate() {
+        if first.is_some_and(|at| at < statement)
+            && matches!(stmt, ast::Stmt::Import(_) | ast::Stmt::ImportFrom(_))
+        {
+            return false;
+        }
+        let early_read = if let ast::Stmt::FunctionDef(f) = stmt {
+            let mut header = f.clone();
+            header.body.clear();
+            reads(&[ast::Stmt::FunctionDef(header)], &pending)
+        } else {
+            reads(std::slice::from_ref(stmt), &pending)
+        };
+        if early_read {
+            return false;
+        }
+    }
+    true
 }
 
 fn debug_operand(name: &ast::ExprName, python_optimization: i32) -> Option<ExprKind> {
@@ -978,7 +1104,7 @@ fn lower_graph(
     graph.check_name_collisions()?;
     namedtuples::typed_layouts(graph, &mut declarations, &types)?;
     let (mut classes, mut initializer_defaults) = ClassInfo::new(graph, &types, &mut declarations)?;
-    dataclass_values::validate(&classes, graph, &types)?;
+    let deferred_equality = dataclass_values::validate(&classes, graph, &types)?;
     let mut signatures = HashMap::new();
     let mut definitions = Vec::new();
     let mut callable_definitions = Vec::new();
@@ -1118,14 +1244,30 @@ fn lower_graph(
                             classes.declarations,
                         )
                     };
-                    let mut signature = match signature(
-                        &function,
-                        &function.decorator_list,
-                        graph,
-                        defaults,
-                        &classes,
-                        None,
-                        inference,
+                    let specialized = if matches!(&function, Cow::Borrowed(_)) {
+                        prefix_wrappers::specialize(
+                            &mut function,
+                            owner,
+                            graph,
+                            &classes,
+                            inference,
+                        )
+                    } else {
+                        None
+                    };
+                    let mut signature = match specialized.map_or_else(
+                        || {
+                            signature(
+                                &function,
+                                &function.decorator_list,
+                                graph,
+                                defaults,
+                                &classes,
+                                None,
+                                inference,
+                            )
+                        },
+                        Ok,
                     ) {
                         Ok(signature) => signature,
                         Err(error) => {
@@ -1231,6 +1373,14 @@ fn lower_graph(
             }
             let (mut method, delegated_iterator) =
                 records::executable_method(method, context, classes.declarations, graph, &types)?;
+            let yielded = native_generators::method_item(
+                &mut method,
+                context,
+                graph,
+                module_id,
+                &classes,
+                &types,
+            )?;
             let manager = contexts::prepare(
                 &mut method,
                 graph,
@@ -1386,6 +1536,8 @@ fn lower_graph(
             }
             if delegated_iterator {
                 classes.generators.insert(signature.id);
+            } else if let Some(item) = yielded {
+                classes.producer_items.insert(signature.id, item);
             } else {
                 signature.plain_source_signature = plain_signature;
             }
@@ -1759,12 +1911,17 @@ fn lower_graph(
         let mut dictionaries = HashMap::new();
         let mut observes_reader_name = false;
         let mut function_views = callables::FunctionViews::default();
-        let mut stored_callbacks: HashSet<_> = classes
-            .fields
-            .iter()
-            .flatten()
-            .filter_map(|&ty| callables::field_signature(ty, &types))
-            .collect();
+        let mut stored_callbacks = HashSet::new();
+        for (id, fields) in classes.fields.iter().enumerate() {
+            for (slot, &ty) in fields.iter().enumerate() {
+                // The receiver-local hook proof and runtime tracing cover
+                // only the direct slot. Every other storage check remains.
+                if matches!(ty, Type::Callable(_)) && classes.traced.contains(&(id, slot)) {
+                    continue;
+                }
+                stored_callbacks.extend(callables::field_signature(ty, &types));
+            }
+        }
         // A checked direct call supplies every formal. An uncalled declaration
         // cannot establish a container's callback ABI merely by naming the type.
         let mut uncalled = functions
@@ -1886,6 +2043,7 @@ fn lower_graph(
         )?;
         Ok(())
     };
+    dataclass_values::validate_uses(&deferred_equality, &classes, graph, functions, &entry)?;
     validate_calls(functions)?;
     let functions = &mut completed;
     python_frames.push(true); // The program entry runs a Python module body.
@@ -2009,6 +2167,32 @@ fn lower_graph(
         },
         owners,
     );
+    // Acyclic siblings of a recursive call tree never share its stack.
+    // The ordinary default-limit proof still applies to those functions.
+    // Preserve the full stack for observers, a changed limit, generators
+    // or any callback that can reenter outside the direct call graph.
+    if !graph.plain_native
+        && !names
+        && !count
+        && generator_sites == 0
+        && source_functions <= 1000
+        && !lowered.0.recursive_functions.is_empty()
+        && callable_targets.constructed.is_empty()
+        && graph.modules.iter().all(|m| m.archive.is_none())
+        && lowered
+            .0
+            .class_metadata
+            .iter()
+            .all(|m| m.repr_method.is_none())
+    {
+        let required = recursive_stack_members(&call_graph, &lowered.0.recursive_functions);
+        // The module entry, after the last source function, remains counted.
+        for (frame, keep) in lowered.0.source_frames.iter_mut().zip(required) {
+            if !keep {
+                *frame = None;
+            }
+        }
+    }
     complex::finish(&mut lowered.0)?;
     Ok(Some(crate::FixedProgram {
         ir: lowered,
@@ -2479,7 +2663,7 @@ fn signature(
                             function,
                             parameter.name().as_str(),
                             empty_sequence,
-                            method.filter(|_| parameter.default.is_none()).map(|context| (context, classes)),
+                            (method.filter(|_| parameter.default.is_none()), classes),
                             graph,
                             module,
                             source,
@@ -2609,6 +2793,25 @@ annotation_in_class(value, graph,module,classes,types,owner)
                             ty,
                             kind: ExprKind::Present(Box::new(view)),
                         }
+                    })
+                } else if matches!(value, ast::Expr::Tuple(tuple) if tuple.elts.is_empty())
+                    && let Some(item) = types.sequence_tuple_element(ty)
+                    && let Some(ast::Expr::Subscript(sub)) = parameter.annotation()
+                    && annotations::collection_annotation(graph.resolve_type(module, &sub.value))
+                {
+                    // An empty tuple is observable if the default is forwarded
+                    // or returned. Use the same tuple view as an explicit ().
+                    let empty = Expr {
+                        ty: types.tuple(Vec::new()),
+                        kind: ExprKind::Tuple(Vec::new()),
+                    };
+                    let tuple = Expr {
+                        ty: types.var_tuple(item),
+                        kind: ExprKind::Builtin(Builtin::RecordView, vec![empty]),
+                    };
+                    Ok(Expr {
+                        ty,
+                        kind: ExprKind::Builtin(Builtin::UnionInject, vec![tuple]),
                     })
                 } else if empty_sequence {
                     // The read-only Sequence contract makes its empty backing list unobservable.
@@ -2809,6 +3012,19 @@ annotation_in_class(value, graph,module,classes,types,owner)
             {
                 Ok(Type::None)
             } else if let ast::Expr::Subscript(subscript) = value
+                && graph.resolve_type(module, &subscript.value)
+                    == Some(Binding::Intrinsic(Intrinsic::Declaration(
+                        "typing.TypeGuard",
+                    )))
+                && function.parameters.args.len() + function.parameters.posonlyargs.len()
+                    > usize::from(receiver.is_some())
+                && !imre_ast::code_flags::is_generator(&function.body)
+            {
+                // A source guard must return an ordinary bool. Its assertion
+                // alone never proves the runtime representation of an argument.
+                annotation_in_class(&subscript.slice, graph, module, classes, types, owner)
+                    .map(|_| Type::Bool)
+            } else if let ast::Expr::Subscript(subscript) = value
                 && graph.resolve(module, &subscript.value)
                     == Some(Binding::Intrinsic(Intrinsic::Iterator))
                 && !imre_ast::code_flags::is_generator(method.map_or(&function.body, |context| {
@@ -2854,6 +3070,12 @@ annotation_in_class(value, graph,module,classes,types,owner)
             _ => None,
         });
     let returns = returns
+        .or_else(|| {
+            let Type::Class(owner) = receiver? else {
+                return None;
+            };
+            recursive_records::method_result(function, class_info, owner)
+        })
         .or_else(|| recursive_records::conditional_constructor(function, graph, module, classes))
         .or_else(|| {
             (receiver.is_none() && recursive_records::integer_fold(function, graph, module))
@@ -2901,6 +3123,35 @@ annotation_in_class(value, graph,module,classes,types,owner)
         returns: returns.unwrap_or(Type::None),
         method,
     })
+}
+
+/// Any stack that can repeat a function contains a back-edge target.
+/// A live frame on such a stack is a caller of one of those targets or
+/// reachable from one. Keep the two traversals independent so a sibling
+/// reached from a common ancestor does not inherit an unrelated cycle.
+fn recursive_stack_members(graph: &[HashSet<usize>], entries: &HashSet<usize>) -> Vec<bool> {
+    let mut callers = vec![Vec::new(); graph.len()];
+    for (caller, callees) in graph.iter().enumerate() {
+        for &callee in callees {
+            callers[callee].push(caller);
+        }
+    }
+    let mut required = vec![false; graph.len()];
+    let mut pending: Vec<_> = entries.iter().copied().collect();
+    while let Some(id) = pending.pop() {
+        if !std::mem::replace(&mut required[id], true) {
+            pending.extend(&graph[id]);
+        }
+    }
+    let mut seen = vec![false; graph.len()];
+    pending.extend(entries);
+    while let Some(id) = pending.pop() {
+        if !std::mem::replace(&mut seen[id], true) {
+            required[id] = true;
+            pending.extend(&callers[id]);
+        }
+    }
+    required
 }
 
 fn recursive_call_entries(graph: &[HashSet<usize>]) -> HashSet<usize> {
@@ -3182,6 +3433,25 @@ fn record_constructor_type(
     Ok(types.record_constructor(base, args))
 }
 
+/// A nominal base already represents every concrete subclass. Remove
+/// redundant direct arms before asking for disjoint runtime tags. Keep
+/// None and unrelated arms, and leave value inference unchanged.
+fn annotation_union(types: &Types, classes: &Classes, mut members: Vec<Type>) -> Option<Type> {
+    let bases: HashSet<_> = members
+        .iter()
+        .filter_map(|ty| match ty {
+            Type::Class(id) => Some(*id),
+            _ => None,
+        })
+        .collect();
+    if bases.len() > 1 {
+        members.retain(|ty| {
+            !matches!(ty, Type::Class(id) if classes.definitions[*id].bases.iter().any(|base| bases.contains(base)))
+        });
+    }
+    types.declared_union(&members)
+}
+
 fn annotation_with_aliases(
     expression: &ast::Expr,
     graph: &SourceGraph,
@@ -3208,6 +3478,11 @@ fn annotation_with_aliases(
         ));
     }
     let binding = graph.resolve_type(module, expression);
+    if let Some(Binding::Value(id)) = binding
+        && let Some(ty) = graph.scalar_annotation(id).and_then(builtin_annotation)
+    {
+        return Ok(ty);
+    }
     if let Some(Binding::TypeAlias(origin, index)) = binding {
         let module = &graph.modules[origin];
         if let Some(value) = module.aliases[index].annotation_value(module) {
@@ -3270,9 +3545,7 @@ fn annotation_with_aliases(
             owner,
             alias_depth,
         )
-        .map_err(|message| {
-            invalid(&format!("invalid quoted annotation: {message}")).classified(message.kind)
-        });
+        .map_err(|message| message.in_quoted_annotation(invalid));
     }
     if let Some(ty) = annotations::fixed_instance_type(binding) {
         return Ok(ty);
@@ -3389,6 +3662,19 @@ fn annotation_with_aliases(
         Some(Binding::Intrinsic(Intrinsic::Counter)) => return Ok(types.counter(Type::Str)),
         Some(Binding::Intrinsic(Intrinsic::ChainMap)) => {
             return Ok(types.chainmap(Type::Str, Type::Int));
+        }
+        Some(Binding::Intrinsic(Intrinsic::RegexPattern)) => {
+            return Ok(types
+                .declared_union(&[Type::RegexPattern, Type::RegexBytesPattern])
+                .unwrap());
+        }
+        Some(Binding::Intrinsic(Intrinsic::RegexMatch)) => {
+            return Ok(types
+                .declared_union(&[Type::RegexMatch, Type::RegexBytesMatch])
+                .unwrap());
+        }
+        Some(Binding::Intrinsic(Intrinsic::Declaration("typing.AnyStr"))) => {
+            return Ok(types.declared_union(&[Type::Str, Type::Bytes]).unwrap());
         }
         Some(Binding::Intrinsic(Intrinsic::TextIO)) => return Ok(Type::TextIO),
         Some(Binding::Intrinsic(Intrinsic::BinaryIO)) => return Ok(Type::BinaryIO),
@@ -3540,7 +3826,7 @@ fn annotation_with_aliases(
                 return Err(invalid("MutableMapping requires a key and value type"));
             };
             let key = nested(key)?;
-            if !types.hashable_key(key) {
+            if !types.table_key(key) {
                 return Err(invalid(
                     "MutableMapping needs a supported immutable key type",
                 ));
@@ -3621,6 +3907,25 @@ fn annotation_with_aliases(
             Ok(classes.instance(*class))
         }
         ast::Expr::Subscript(value)
+            if annotations::collection_annotation(graph.resolve_type(module, &value.value))
+                && let item = nested(&value.slice)?
+                && (matches!(
+                    item,
+                    Type::Str
+                        | Type::Bytes
+                        | Type::Int
+                        | Type::Bool
+                        | Type::Class(_)
+                        | Type::Enum(_)
+                ) || types.is_plain_tuple(item)
+                    || types.text_enum_values(item)) =>
+        {
+            // Preserve the concrete owner and item order. A different kind
+            // of collection, such as a set or mapping, cannot coerce to
+            // either member just because its items have the same type.
+            Ok(types.sequence_union(types.list(item)))
+        }
+        ast::Expr::Subscript(value)
             if annotations::sequence_annotation(graph.resolve_type(module, &value.value))
                 && let item = nested(&value.slice)?
                 && (matches!(item, Type::Str | Type::Class(_)) || types.text_enum_values(item)) =>
@@ -3642,14 +3947,13 @@ fn annotation_with_aliases(
                 kind @ (Intrinsic::RegexPattern | Intrinsic::RegexMatch),
             )) = graph.resolve_type(module, &value.value) =>
         {
-            if nested(&value.slice)? != Type::Str {
-                return Err(invalid("regex annotations require str"));
+            match (kind, nested(&value.slice)?) {
+                (Intrinsic::RegexPattern, Type::Str) => Ok(Type::RegexPattern),
+                (Intrinsic::RegexPattern, Type::Bytes) => Ok(Type::RegexBytesPattern),
+                (Intrinsic::RegexMatch, Type::Str) => Ok(Type::RegexMatch),
+                (Intrinsic::RegexMatch, Type::Bytes) => Ok(Type::RegexBytesMatch),
+                _ => Err(invalid("regex annotations require str or bytes")),
             }
-            Ok(if kind == Intrinsic::RegexPattern {
-                Type::RegexPattern
-            } else {
-                Type::RegexMatch
-            })
         }
         ast::Expr::Subscript(value)
             if graph.resolve_type(module, &value.value)
@@ -3713,7 +4017,7 @@ fn annotation_with_aliases(
             } else {
                 vec![nested(&value.slice)?]
             };
-            types.declared_union(&members).ok_or_else(|| {
+            annotation_union(types, classes, members).ok_or_else(|| {
                 invalid("finite unions support str | bytes and nullable exact types")
             })
         }
@@ -3786,7 +4090,7 @@ fn annotation_with_aliases(
                 == Some(Binding::Intrinsic(Intrinsic::Counter)) =>
             {
                 let key = nested(&value.slice)?;
-                if !types.hashable_key(key) {
+                if !types.table_key(key) {
                     return Err(invalid_at(
                         &value.slice,
                         "Counter requires an immutable key type",
@@ -3828,7 +4132,7 @@ fn annotation_with_aliases(
                         == Some(Binding::Intrinsic(Intrinsic::Named("typing.Set"))) =>
             {
                 let element = nested(&value.slice)?;
-                if !types.hashable_key(element) {
+                if !types.table_key(element) {
                     return Err(invalid_at(
                         &value.slice,
                         "set elements must be int, str, bytes, Path, or immutable scalar tuples",
@@ -3863,7 +4167,7 @@ fn annotation_with_aliases(
                 {
                     return Ok(Type::JsonObject);
                 }
-                if !types.hashable_key(key_type) {
+                if !types.table_key(key_type) {
                     return Err(invalid_at(
                         key,
                         "dictionary keys must be int, str, bytes, Path, or immutable scalar tuples",
@@ -3878,10 +4182,15 @@ fn annotation_with_aliases(
                 if graph.resolve_type(module, receiver)
                     == Some(Binding::Intrinsic(Intrinsic::DefaultDict))
                 {
-                    if types.element(value_type).is_none() {
-                        return Err(invalid_at(value, "defaultdict requires a typed list value"));
+                    if types.element(value_type).is_none()
+                        && types.var_tuple_element(value_type).is_none()
+                    {
+                        return Err(invalid_at(
+                            value,
+                            "defaultdict requires a typed list or variable tuple value",
+                        ));
                     }
-                    Ok(types.default_list_dict(key_type, value_type))
+                    Ok(types.default_sequence_dict(key_type, value_type))
                 } else if graph.resolve_type(module, receiver)
                     == Some(Binding::Intrinsic(Intrinsic::OrderedDict))
                 {
@@ -3953,7 +4262,7 @@ fn annotation_with_aliases(
                     "PathLike[bytes] needs a unique concrete bytes path implementation",
                 ));
             }
-            types.declared_union(&members).ok_or_else(|| {
+            annotation_union(types, classes, members).ok_or_else(|| {
                 invalid("finite unions support str | bytes and nullable exact types")
             })
         }
@@ -4297,7 +4606,7 @@ impl<'a> Checker<'a> {
         bound && ty == Type::Unrepresented && !self.module_scope && self.names.contains_key(name)
             || self.mapping_class_import(name)
             || match self.graph.modules[self.module].bindings.get(name) {
-                Some(Binding::Value(_) | Binding::ImportedValue(..) | Binding::TypeAlias(..)) => {
+                Some(Binding::Value(_) | Binding::MemberValue(..) | Binding::TypeAlias(..)) => {
                     bound && !self.module_scope
                 }
                 Some(Binding::Definition(id)) => {
@@ -4432,10 +4741,17 @@ impl<'a> Checker<'a> {
         default: Option<&Expr>,
     ) -> Result<usize, String> {
         let name = parameter.name().as_str();
-        let import = matches!(
-            self.graph.modules[self.module].bindings.get(name),
-            Some(Binding::IntrinsicModule(_))
-        );
+        let source = &self.graph.modules[self.module];
+        let import = match source.bindings.get(name) {
+            Some(Binding::IntrinsicModule(_)) => true,
+            // Loading pkg.child also publishes pkg.child on its parent.
+            // That package attribute must never capture an argument named
+            // child inside a function in pkg/__init__.py.
+            Some(&Binding::Module(child)) if source.is_package => {
+                self.graph.is_package_child(self.module, name, child)
+            }
+            _ => false,
+        };
         let slot = if self.initializing || import || self.parameter_shadows_builtin(name) {
             // The parameter shadows the module-level spelling for reads and calls.
             let slot = self.hidden(ty);
@@ -4760,7 +5076,6 @@ impl<'a> Checker<'a> {
             "__iter__" => "set.__iter__",
             "__len__" => "set.__len__",
             "__class_getitem__" => "set.__class_getitem__",
-            "clear" => "set.clear",
             "pop" => "set.pop",
             "remove" => "set.remove",
             "update" if !matches!(receiver, Some(Type::Set(_))) => "set.update",
@@ -5181,6 +5496,26 @@ impl<'a> Checker<'a> {
         }
         let source = self.types.payload(value.ty);
         let target = self.types.payload(expected);
+        // Literal domains refine values without changing their physical
+        // words or ownership. A plain, immutable tuple can forget these
+        // refinements in place. Preserve the nullable owner's null bit.
+        if source.is_some() == target.is_some()
+            && value.ty != expected
+            && self.types.is_plain_tuple(source.unwrap_or(value.ty))
+            && self.types.is_plain_tuple(target.unwrap_or(expected))
+            && let Some(inputs) = self.types.fields(source.unwrap_or(value.ty))
+            && let Some(outputs) = self.types.fields(target.unwrap_or(expected))
+            && inputs.len() == outputs.len()
+            && inputs
+                .iter()
+                .zip(&outputs)
+                .all(|(&a, &b)| a == b || literals::domain_fits(self.types, a, b))
+        {
+            return Ok(Expr {
+                ty: expected,
+                kind: ExprKind::Builtin(Builtin::RecordView, vec![value]),
+            });
+        }
         // Keep optional promotion separate. A walrus must yield its
         // non-null RHS even when its slot also admits absence.
         if source.is_some() == target.is_some()
@@ -5398,10 +5733,10 @@ impl<'a> Checker<'a> {
         {
             return Ok(json::select(value, expected, None, None));
         }
-        if (self.types.is_default_list_dict(value.ty)
+        if (self.types.is_default_sequence_dict(value.ty)
             || self.types.is_counter(value.ty)
             || self.types.is_ordered_dict(value.ty))
-            && !self.types.is_default_list_dict(expected)
+            && !self.types.is_default_sequence_dict(expected)
             && !self.types.is_counter(expected)
             && !self.types.is_ordered_dict(expected)
             && self.types.mapping(value.ty) == self.types.mapping(expected)
@@ -5418,6 +5753,9 @@ impl<'a> Checker<'a> {
                 "passing a StrEnum as plain str requires str(member) or member.value",
             ));
         }
+        if let Some(member) = literals::bool_member(self.types, expected, &value) {
+            return self.coerce(literals::view(value, member), expected, node);
+        }
         if literals::accepts(self.types, expected, &value) {
             return Ok(literals::view(value, expected));
         }
@@ -5425,6 +5763,7 @@ impl<'a> Checker<'a> {
         let scalar = match payload {
             Type::StrLiteral(_) => Some(Type::Str),
             Type::IntLiteral(_) => Some(Type::Int),
+            Type::BoolLiteral(_) => Some(Type::Bool),
             _ => None,
         };
         if let Some(scalar) = scalar
@@ -5690,6 +6029,13 @@ impl<'a> Checker<'a> {
         };
         let target = self.types.payload(expected).unwrap_or(expected);
         let mut concrete = self.types.sequence_layout(target);
+        if expression.is_list_expr()
+            && let Some(item) = self.types.sequence_union_element(target)
+        {
+            // A list display already tells us which tag to construct, even
+            // when there are no items from which to infer a storage layout.
+            concrete = self.types.list(item);
+        }
 
         if declaration.is_some()
             && let Some(value) = self.tomllib_expression(expression, Some(concrete))?
@@ -6065,16 +6411,20 @@ impl<'a> Checker<'a> {
                 if let Some((key, value)) = self.types.mapping(concrete)
                     && self.is_defaultdict_constructor(&call.func) =>
             {
-                if self.types.element(value).is_none() || !self.default_list_factory(call) {
+                let list = self.types.element(value).is_some() && self.default_list_factory(call);
+                let tuple = self.types.var_tuple_element(value).is_some()
+                    && matches!(call.arguments.args.as_slice(), [factory] if self.unshadowed_builtin(factory, "tuple"))
+                    && call.arguments.keywords.is_empty();
+                if !list && !tuple {
                     return Err(error(
                         self.source,
                         call,
-                        "only defaultdict(list) with a typed list value is supported",
+                        "defaultdict requires a list or tuple factory matching its declared value type",
                     ));
                 }
                 Expr {
-                    ty: self.types.default_list_dict(key, value),
-                    kind: ExprKind::Builtin(Builtin::DefaultListDict, Vec::new()),
+                    ty: self.types.default_sequence_dict(key, value),
+                    kind: ExprKind::Builtin(Builtin::DefaultSequenceDict, Vec::new()),
                 }
             }
             ast::Expr::Call(call)
@@ -6878,7 +7228,7 @@ impl<'a> Checker<'a> {
                 )
             } else {
                 let key_value = self.expr(key)?;
-                if !self.types.hashable_key(key_value.ty) {
+                if !self.types.table_key(key_value.ty) {
                     if key_value.ty == Type::Unrepresented {
                         return Err(self.unsupported_builtin("dictionary key hashing", key));
                     }
@@ -6940,7 +7290,7 @@ impl<'a> Checker<'a> {
             } else {
                 self.expr(value)?
             };
-            if !self.types.hashable_key(checked.ty) {
+            if !self.types.table_key(checked.ty) {
                 return Err(error(
                     self.source,
                     value,
@@ -7803,7 +8153,7 @@ impl<'a> Checker<'a> {
                     self.inserted_element(name.id.as_str(), empty_set, later)
                         .map(|ty| if empty_list { self.types.list(ty) } else { self.types.set(ty) })
                 } else {
-                    None
+                    self.selection_layout(name.id.as_str(), &assignment.value, later)
                 };
                 if let Some(ty) = context {
                     let slot = self.declare(name.id.as_str(), ty, name)?;
@@ -8379,6 +8729,26 @@ impl<'a> Checker<'a> {
                             true,
                         ));
                     }
+                    if let Some(field) = self.setup_field(receiver.ty, target.attr.as_str())
+                        && matches!(field.ty, Type::Int | Type::Float | Type::Str | Type::Bytes)
+                    {
+                        // Bind the receiver once. Missing attributes fail before
+                        // evaluating the right operand. Its effects may replace
+                        // or even delete the field before the final store.
+                        let slot = self.hidden(receiver.ty);
+                        let old = self.read_setup_field(self.local(slot), target, field)?;
+                        let rhs = self.expr(&assign.value)?;
+                        let combined = self.binary_expr(assign.op, old, rhs, statement)?;
+                        let put =
+                            self.store_setup_field(self.local(slot), combined, target, field)?;
+                        return Ok((
+                            vec![Statement::Scope {
+                                body: vec![Statement::Assign(slot, receiver), put],
+                                clear: vec![slot],
+                            }],
+                            true,
+                        ));
+                    }
                     let (receiver, field, ty) = self.writable_field_value(target, receiver)?;
                     // The AST marks an augmented assignment as a store, but
                     // the old value is read before the right side is evaluated.
@@ -8462,6 +8832,22 @@ impl<'a> Checker<'a> {
                         && (left.ty != Type::Bytes || right.ty != Type::Bytes)
                     {
                         self.buffer_iadd(left, right)
+                    } else if assign.op == ast::Operator::BitOr
+                        && matches!(left.ty, Type::Set(_))
+                        && left.ty == right.ty
+                    {
+                        // Hold the original target across evaluation of the
+                        // RHS. Mutate that set and store the same owner back.
+                        let mut scope = calls::ArgumentScope::default();
+                        let target = scope.hold(self, left);
+                        scope.body.push(Statement::Expr(Expr {
+                            ty: Type::None,
+                            kind: ExprKind::Builtin(
+                                Builtin::SetUpdate,
+                                vec![target.clone(), right],
+                            ),
+                        }));
+                        scope.finish(target)
                     } else if self.types.is_counter(left.ty) {
                         self.counter_math(assign.op, left, right, true, statement)?
                     } else if assign.op == ast::Operator::Div
@@ -10604,6 +10990,16 @@ impl<'a> Checker<'a> {
         }
         let left = self.integer_operand(op, left, right.ty);
         let right = self.integer_operand(op, right, left.ty);
+        if matches!(
+            op,
+            ast::Operator::Add | ast::Operator::Sub | ast::Operator::Mult
+        ) && (matches!(left.ty, Type::Union(_)) || matches!(right.ty, Type::Union(_)))
+            && [left.ty, right.ty]
+                .into_iter()
+                .all(|ty| matches!(ty, Type::Int | Type::Float) || ty == self.types.int_or_float())
+        {
+            return self.number_arithmetic(op, left, right, node);
+        }
         let (op, ty) = self.binary_op(op, left.ty, right.ty, node)?;
         let value = Expr {
             ty,
@@ -10758,6 +11154,9 @@ impl<'a> Checker<'a> {
 
     fn expr(&mut self, expression: &ast::Expr) -> Result<Expr, String> {
         let value = self.typed_expr(expression)?;
+        if matches!(value.ty, Type::BoolLiteral(_)) {
+            return Ok(literals::view(value, Type::Bool));
+        }
         if matches!(value.ty, Type::IntLiteral(_)) {
             return Ok(literals::view(value, Type::Int));
         }
@@ -11277,7 +11676,7 @@ impl<'a> Checker<'a> {
 
                 return Ok(value);
             }
-            Some(Binding::ImportedValue(definition, member)) => {
+            Some(Binding::MemberValue(definition, member)) => {
                 return self.read_module_value(definition, Some(member), expression);
             }
             _ => {}
@@ -12405,8 +12804,21 @@ impl<'a> Checker<'a> {
                         kind: ExprKind::Compare(values, ops),
                     });
                 }
+                if let Some(first) = values.first()
+                    && self.types.ordered_tuple_pair(first.ty)
+                    && values.iter().all(|v| v.ty == first.ty)
+                    && compare
+                        .ops
+                        .iter()
+                        .all(|&op| Compare::from_operator(op).is_some())
+                {
+                    return Ok(Expr {
+                        ty: Type::Bool,
+                        kind: ExprKind::Compare(values, compare.ops.to_vec()),
+                    });
+                }
                 let mut values = self.numeric_union_comparison(values);
-                if let Some(result) = self.number_equality(&values, &compare.ops) {
+                if let Some(result) = self.number_comparison(&values, &compare.ops) {
                     return Ok(result);
                 }
                 if let Some(result) = self.optional_order(&values, &compare.ops) {
@@ -12651,6 +13063,13 @@ impl<'a> Checker<'a> {
                             ty: Type::Bool,
                             kind: ExprKind::Compare(values, vec![op]),
                         });
+                    }
+                    // Set order is containment, not iteration order.
+                    if ty == right
+                        && matches!(ty, Type::Set(_))
+                        && matches!(op, CmpOp::Lt | CmpOp::LtE | CmpOp::Gt | CmpOp::GtE)
+                    {
+                        continue;
                     }
                     // Counters compare counts even when their key representations differ.
                     if self.types.is_counter(ty)
@@ -13485,7 +13904,7 @@ impl<'a> Checker<'a> {
                     return Ok(field);
                 }
                 if attribute.attr.as_str() == "default_factory"
-                    && self.types.is_default_list_dict(receiver.ty)
+                    && self.types.is_default_sequence_dict(receiver.ty)
                 {
                     return self.default_factory(receiver, attribute);
                 }
@@ -14566,7 +14985,7 @@ impl<'a> Checker<'a> {
         // Reading an ordinary enum-keyed dictionary may probe with an equal integer.
         // A default factory can insert the supplied key, which changes its stored type.
         let integer = (matches!(key, Type::IntEnum(_))
-            && !self.types.is_default_list_dict(mapping.ty)
+            && !self.types.is_default_sequence_dict(mapping.ty)
             && !self.types.is_counter(mapping.ty))
         .then_some(Type::Int);
         let key = self.expr_expected_or(index, key, integer)?;
@@ -14839,7 +15258,8 @@ impl<'a> Checker<'a> {
             && matches!(method.attr.as_str(), "clear" | "setdefault")
             && (self.unshadowed_builtin(&method.value, "dict")
                 || (method.attr.as_str() == "clear"
-                    && self.unshadowed_builtin(&method.value, "list"))
+                    && (self.unshadowed_builtin(&method.value, "list")
+                        || self.unshadowed_builtin(&method.value, "set")))
                 || matches!(
                     self.resolve(&method.value),
                     Some(Binding::Intrinsic(
@@ -14867,6 +15287,15 @@ impl<'a> Checker<'a> {
                 ));
             };
             let receiver = self.expr(owner)?;
+            if self.unshadowed_builtin(&method.value, "set") {
+                if self.types.set_element(receiver.ty).is_none() {
+                    return Err(error(self.source, owner, "set.clear requires a set"));
+                }
+                return Ok(Expr {
+                    ty: Type::None,
+                    kind: ExprKind::Builtin(Builtin::SetClear, vec![receiver]),
+                });
+            }
             if self.unshadowed_builtin(&method.value, "list") {
                 let receiver = self.mutation_receiver(receiver, owner)?;
                 if self.types.element(receiver.ty).is_none() {
@@ -15044,10 +15473,11 @@ impl<'a> Checker<'a> {
             if matches!(
                 source.ty,
                 Type::ListInt | Type::List(_) | Type::VarTuple(_) | Type::Str | Type::Bytes
-            ) || self
-                .types
-                .homogeneous_tuple_element(source.ty)
-                .is_some_and(|ty| self.types.hashable_key(ty))
+            ) || self.types.sequence_union_element(source.ty).is_some()
+                || self
+                    .types
+                    .homogeneous_tuple_element(source.ty)
+                    .is_some_and(|ty| self.types.hashable_key(ty))
             {
                 return self
                     .prepare_container(source, false, input, false)
@@ -15205,6 +15635,19 @@ impl<'a> Checker<'a> {
                     return self.typed_expr(value);
                 }
                 self.reject_builtin_keywords(call)?;
+                if let [ast::Expr::Subscript(target), value] = call.arguments.args.as_ref()
+                    && annotations::sequence_annotation(self.resolve(&target.value))
+                    && let Some(element) = target.slice.as_name_expr()
+                    && (matches!(self.resolve(&target.slice), Some(Binding::Definition(id))
+                            if self.classes.declarations.ids.contains_key(&id))
+                        || (annotations::is_builtin_type(element.id.as_str())
+                            && self.unshadowed_builtin(&target.slice, element.id.as_str())))
+                {
+                    // Resolving the static class declarations above accounts
+                    // for their reads. The asserted type supplies no evidence
+                    // about the actual element layout.
+                    return self.typed_expr(value);
+                }
                 if let [ast::Expr::Subscript(target), value] = call.arguments.args.as_ref()
                     && self.resolve(&target.value) == Some(Binding::Intrinsic(Intrinsic::TYPING_IO))
                     && self.resolve(&target.slice) == Some(Binding::Intrinsic(Intrinsic::Any))
@@ -16464,7 +16907,7 @@ impl<'a> Checker<'a> {
             if matches!(
                 binding,
                 Binding::Value(_)
-                    | Binding::ImportedValue(..)
+                    | Binding::MemberValue(..)
                     | Binding::ConditionalValue
                     | Binding::Intrinsic(Intrinsic::DefaultDict | Intrinsic::FutureFeature)
             ) {
@@ -16867,6 +17310,17 @@ impl<'a> Checker<'a> {
             if receiver.ty == Type::CsvWriter {
                 return self.csv_write(call, attribute.attr.as_str(), receiver);
             }
+            if matches!(receiver.ty, Type::Union(_))
+                && matches!(
+                    self.types.members(receiver.ty).as_deref(),
+                    Some(
+                        [Type::RegexPattern, Type::RegexBytesPattern]
+                            | [Type::RegexMatch, Type::RegexBytesMatch]
+                    )
+                )
+            {
+                return self.regex_union_method(receiver, attribute, call);
+            }
             if matches!(
                 receiver.ty,
                 Type::RegexPattern
@@ -17147,7 +17601,7 @@ impl<'a> Checker<'a> {
                 }
             }
             if attribute.attr.as_str() == "__missing__"
-                && self.types.is_default_list_dict(receiver.ty)
+                && self.types.is_default_sequence_dict(receiver.ty)
             {
                 return self.defaultdict_missing(call, receiver, &call.arguments.args);
             }
@@ -17547,6 +18001,15 @@ impl<'a> Checker<'a> {
                 return Err(self.unsupported_builtin(method, call));
             }
             if let Some(element) = self.types.set_element(receiver.ty) {
+                if attribute.attr.as_str() == "clear"
+                    && call.arguments.args.is_empty()
+                    && call.arguments.keywords.is_empty()
+                {
+                    return Ok(Expr {
+                        ty: Type::None,
+                        kind: ExprKind::Builtin(Builtin::SetClear, vec![receiver]),
+                    });
+                }
                 let builtin = match attribute.attr.as_str() {
                     "intersection"
                         if call.arguments.args.len() == 1 && call.arguments.keywords.is_empty() =>
@@ -17567,7 +18030,7 @@ impl<'a> Checker<'a> {
                             &format!(
                                 "{}: {}",
                                 attribute.attr,
-                                "supported set methods are add(value), discard(value), update(other_set) and intersection(iterable)"
+                                "supported set methods are add(value), clear(), discard(value), update(other_set) and intersection(iterable)"
                             ),
                         ));
                     }
@@ -18870,6 +19333,14 @@ impl<'a> Checker<'a> {
                     Type::Int,
                 )
             }
+            "int" | "float"
+                if args.len() == 1
+                    && matches!(args[0].ty, Type::Union(_))
+                    && args[0].ty == self.types.int_or_float() =>
+            {
+                let target = if name == "int" { Type::Int } else { Type::Float };
+                return Ok(self.convert_number(args.into_iter().next().unwrap(), target, call));
+            }
             "int"
                 if args.len() == 1
                     && matches!(args[0].ty, Type::Union(_))
@@ -19515,6 +19986,63 @@ print(choose("x"))
             error.contains("expected bytes, got str")
                 && error.contains("separate variable for the new value of `prefix`"),
             "{error}"
+        );
+    }
+
+    #[test]
+    fn earlier_functions_must_not_observe_a_future_exception_binding() {
+        use crate::modules::SourceGraph;
+        let callback = "def later():\n    raise RecursionError('private')\n";
+        let binding = "class RecursionError(Exception):\n    pass\n";
+        for earlier in [
+            "later()\n",
+            "def relay():\n    later()\nrelay()\n",
+            "def get(value=RecursionError):\n    return value\n",
+        ] {
+            let source = format!("{callback}{earlier}{binding}");
+            assert!(crate::check(&source).is_err());
+        }
+        let unused = format!("{callback}{binding}print('ok')\n");
+        let graph = SourceGraph::single_with_mode(&unused, true).unwrap();
+        assert!(super::lower(&graph).is_ok());
+    }
+
+    #[test]
+    fn type_guard_is_a_checked_declaration_in_full_module_mode() {
+        crate::check(include_str!(
+            "../../../tests/fixtures/calls/guard_return.py"
+        ))
+        .unwrap();
+    }
+
+    #[test]
+    fn annotations_do_not_create_literal_or_guard_evidence() {
+        for src in [
+            "from typing import TypeGuard\ndef guard(n: int) -> TypeGuard[int]:\n    return 7\nprint(guard(0))\n",
+            "from typing import Literal\ndef takes(x: tuple[Literal['x'], int]) -> int:\n    return x[1]\ndef use(x: tuple[str, int]) -> int:\n    return takes(x)\nprint(use(('other', 7)))\n",
+            "from typing import Literal\ndef takes(x: tuple[str, int]) -> int:\n    return x[1]\ndef use(x: tuple[Literal['x'], int] | None) -> int:\n    return takes(x)\nprint(use(None))\n",
+        ] {
+            assert!(crate::check(src).is_err());
+        }
+    }
+
+    #[test]
+    fn recursive_depth_counts_ancestors_and_descendants_but_not_siblings() {
+        use std::collections::HashSet;
+        // 0 -> 1 <-> 2 -> 3, plus 0 -> 4 -> 5 and 6 -> 3.
+        let graph = [
+            HashSet::from([1, 4]),
+            HashSet::from([2]),
+            HashSet::from([1, 3]),
+            HashSet::new(),
+            HashSet::from([5]),
+            HashSet::new(),
+            HashSet::from([3]),
+        ];
+        let entries = super::recursive_call_entries(&graph);
+        assert_eq!(
+            super::recursive_stack_members(&graph, &entries),
+            [true, true, true, true, false, false, false],
         );
     }
 

@@ -430,6 +430,7 @@ fn writes(
     method: &ast::StmtFunctionDef,
     kind: MethodKind,
     site: Site<'_>,
+    binds: impl Fn(&ast::Expr) -> bool,
 ) -> Result<Vec<String>, String> {
     let (ready, inherited) = match site {
         Site::Call(fields) => (fields, None),
@@ -493,7 +494,7 @@ fn writes(
         // A loop can execute zero times. Only local work is allowed
         // inside it, with the same receiver-read checks as in __init__.
         if matches!(stmt, ast::Stmt::For(_) | ast::Stmt::While(_))
-            && initializer_loop(stmt, receiver, &initialized)
+            && initializer_loop(stmt, receiver, &initialized, |_| false)
         {
             continue;
         }
@@ -501,7 +502,9 @@ fn writes(
             // Prove the RHS before adding any target. Normal lowering
             // still evaluates it once and performs unpacking in order.
             let mut reads = SelfUse(receiver, None, &initialized);
-            reads.visit_expr(value);
+            if !binds(value) {
+                reads.visit_expr(value);
+            }
             if let Some(expr) = reads.1 {
                 return Err(module.error(
                     expr,
@@ -587,6 +590,7 @@ pub(super) fn method_writes(
     origins: &[DefinitionId],
     name: &str,
     site: Site<'_>,
+    captures: &captures::Captures,
 ) -> Option<Result<Vec<String>, String>> {
     let i = methods.iter().position(|m| m.name.as_str() == name)?;
     Some(writes(
@@ -594,5 +598,6 @@ pub(super) fn method_writes(
         &methods[i],
         kinds[i],
         site,
+        |value| captures.binds(i, value),
     ))
 }

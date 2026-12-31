@@ -638,6 +638,24 @@ impl Checker<'_> {
                 op == ast::CmpOp::IsNot,
             ));
         }
+        // A bool singleton can also be stored behind optional presence
+        // or a tagged union. Do not equate an absent value with False or
+        // widen Literal[False] to accept True at a call boundary.
+        if left.ty.is_bool() != right.ty.is_bool() {
+            let index = usize::from(left.ty.is_bool());
+            let stored = [left.ty, right.ty][index];
+            let payload = self.types.payload(stored).unwrap_or(stored);
+            let boolean = if payload.is_bool() {
+                Some(payload)
+            } else {
+                self.types
+                    .members(payload)
+                    .and_then(|members| members.into_iter().find(|ty| ty.is_bool()))
+            };
+            if let Some(ty) = boolean {
+                return Ok(self.compare_member(vec![left, right], index, ty, op));
+            }
+        }
         // Static module lists and empty tuples each have a single identity.
         let identical = if let (Some(a), Some(b)) = (
             self.types.static_list_name(left.ty),
@@ -666,7 +684,7 @@ impl Checker<'_> {
         }
         // Python has exactly two bool singletons. Restrict this to exact bools:
         // False and the integer zero can compare equal without being identical.
-        if left.ty == Type::Bool && right.ty == Type::Bool {
+        if left.ty.is_bool() && right.ty.is_bool() {
             return Ok(Self::identity_result(
                 vec![left, right],
                 op == ast::CmpOp::IsNot,

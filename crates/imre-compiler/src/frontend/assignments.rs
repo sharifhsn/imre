@@ -643,6 +643,12 @@ impl Checker<'_> {
                     return Some((ty, None));
                 }
                 let receiver = Self::weak_target(probe.expr(&attribute.value).ok()?);
+                if let Some(field) = self.setup_field(receiver.ty, attribute.attr.as_str())
+                    && field.shared.is_none()
+                    && self.types.element(field.ty).is_some()
+                {
+                    return Some((field.ty, None));
+                }
                 if let Some(ty) = self.function_list(receiver.ty, attribute.attr.as_str()) {
                     return Some((ty, None));
                 }

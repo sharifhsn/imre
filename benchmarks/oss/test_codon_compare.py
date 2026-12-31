@@ -115,6 +115,95 @@ for m in re.finditer(r"^\s*option\s*\(\s*(WITH_[a-zA-Z0-9_]+)\s+(\")", file_data
         with self.assertRaises(ValueError):
             native_apis("blender-bytes", source.replace("fpout", "out"))
 
+    def test_rom_dates_are_little_endian_including_partial_words(self):
+        import textwrap
+
+        original = """import os
+import posixpath
+from textwrap import indent
+def condition(date_str):
+    r = []
+    for i in range(0, len(date_str), 4):
+        r.append(int.from_bytes(bytes(date_str[i : i + 4], 'utf-8'), 'little'))
+    return r
+
+def render(roms, target):
+    folder = os.getenv('ESP_ROM_ELF_DIR')
+    for i, k in enumerate(roms[target], 1):
+        yield posixpath.join(folder, str(k["rev"])), k['build_date_str_addr'], k['build_date_str'], k["build_date_str"]
+"""
+        adapted = native_apis("esp-rom", original)
+        with tempfile.TemporaryDirectory() as directory:
+            script = Path(directory) / "rom.py"
+            script.write_text(original)
+            reference = runpy.run_path(str(script))
+            script.write_text(adapted)
+            candidate = runpy.run_path(str(script))
+        for n in range(13):
+            date = "Oct 25 2019!"[:n]
+            self.assertEqual(candidate["condition"](date), reference["condition"](date))
+        text = "if x\n  \n\n  symbol π\r\nend"
+        self.assertEqual(candidate["indent"](text, "  "), textwrap.indent(text, "  "))
+        self.assertIn('k["rev"].as_int()', adapted)
+        self.assertEqual(adapted.count(".as_str()"), 3)
+        for token in ("little", "from textwrap import indent", "posixpath.join"):
+            with self.subTest(token=token), self.assertRaises(ValueError):
+                native_apis("esp-rom", original.replace(token, "other"))
+
+    def test_split_preserves_warning_and_ordered_writes(self):
+        original = '''"""Split a manifest."""
+import logging
+from pathlib import Path
+def main(parser):
+    parser.description = __doc__
+    args = parser.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
+    assert args.key_file == Path("keys") and args.lengths == Path("lengths")
+    assert str(args.key_file) == "keys"
+    keys = ["one", "two"]
+    missing = 1
+    if missing:
+        logging.warning(
+            "%d of %d keys have no length in %s; they count as the median",
+            missing,
+            len(keys),
+            args.lengths,
+        )
+    assert len(args.outputs) == len(keys)
+    assert args.outputs[0] != args.outputs[1]
+    lines_of_part = [[] for _ in args.outputs]
+    lines_of_part[1].extend(["A\\n", "B\\n"])
+    for path, part_lines in zip(args.outputs, lines_of_part):
+        with path.open("w", encoding="utf-8") as f:
+            f.writelines(part_lines)
+'''
+        adapted = native_apis("espnet-split", original)
+
+        def path(value):
+            return SimpleNamespace(as_type=lambda kind: kind(value))
+
+        args = SimpleNamespace(
+            key_file=path("keys"),
+            lengths=path("lengths"),
+            outputs=SimpleNamespace(values=lambda: [path("left"), path("right")]),
+        )
+        parser = SimpleNamespace(parse_args=lambda: args)
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+            script = Path("split.py")
+            script.write_text(adapted)
+            with redirect_stderr(io.StringIO()) as capture:
+                runpy.run_path(str(script))["main"](parser)
+            self.assertEqual(parser.description, "Split a manifest.")
+            self.assertEqual(Path("left").read_bytes(), b"")
+            self.assertEqual(Path("right").read_text(), "A\nB\n")
+            self.assertEqual(
+                capture.getvalue(),
+                "WARNING: 1 of 2 keys have no length in lengths; they count as the median\n",
+            )
+        for token in ("args.outputs[1]", "args.lengths,", "f.writelines(part_lines)"):
+            with self.subTest(token=token), self.assertRaises(ValueError):
+                native_apis("espnet-split", original.replace(token, "other"))
+
     def test_json_adapters_keep_existing_maps_and_distinguish_null(self):
         source = """from __future__ import annotations
 from collections.abc import Sequence

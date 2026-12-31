@@ -38,6 +38,9 @@ pub unsafe extern "C" fn imre_bytes_hash(value: *const Bytes) -> Word {
 unsafe fn prepare(record: *const Word) -> Result<(), Error> {
     // SAFETY: the root pins its static layout and all recursive field owners.
     let layout = unsafe { descriptor(record) };
+    if layout.identity_key() {
+        return Ok(());
+    }
     let length = layout.len();
     if layout.has_toml_hash() {
         // SAFETY: exactly these layouts own one extra zero-initialized cache word.

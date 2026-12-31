@@ -30,6 +30,20 @@ pub extern "C" fn imre_on_call_stack(
     on_call_stack(|| entry(frame));
 }
 
+/// Borrow the active thread's frame counter. Generated code can use it
+/// only on this thread, during its lifetime, at a source entry or exit.
+#[unsafe(no_mangle)]
+pub extern "C" fn imre_recursion_depth_cell() -> *mut u32 {
+    DEPTH.with(Cell::as_ptr)
+}
+
+/// The process limit remains atomic even when only one thread runs source
+/// code. A setter in a nested call must affect the next attempted entry.
+#[unsafe(no_mangle)]
+pub extern "C" fn imre_recursion_limit_cell() -> *const i32 {
+    LIMIT.as_ptr().cast_const()
+}
+
 /// Count an attempted entry until its normal or exceptional cleanup leaves the frame.
 #[unsafe(no_mangle)]
 pub extern "C" fn imre_recursion_enter() {

@@ -2,6 +2,7 @@
 
 mod fields;
 mod forwarding;
+mod selections;
 mod selectors;
 mod source_inputs;
 mod stream_inputs;
@@ -386,8 +387,7 @@ impl Checker<'_> {
         };
         Some(
             self.globals
-                .slot_value(self.globals.slot(definition, 0)?)
-                .ty,
+                .declared_type(self.globals.slot(definition, 0)?),
         )
     }
 
@@ -627,7 +627,7 @@ impl Checker<'_> {
                 (!fields.elts.is_empty() && fields.elts.iter().all(|e| self.text_insertion_hint(e)))
                     .then_some(Type::Str)
             })?;
-            return self.types.hashable_key(ty).then(|| self.types.set(ty));
+            return self.types.table_key(ty).then(|| self.types.set(ty));
         }
         None
     }
@@ -722,7 +722,7 @@ impl Checker<'_> {
                 (self.module_scope && self.text_insertion_hint(expr)).then_some(Type::Str)
             })
         };
-        let hashable = |expr| item(expr).filter(|&ty| self.types.hashable_key(ty));
+        let hashable = |expr| item(expr).filter(|&ty| self.types.table_key(ty));
         let key = hashable(key)?;
         let value = if self.empty_constructor(value, "set") {
             self.types.set(hashable(uses.added?)?)
@@ -801,8 +801,8 @@ impl Checker<'_> {
         };
         let bucket = self.types.list(scalar(insertion.value)?);
         if default_list {
-            let key = scalar(insertion.index?).filter(|&ty| self.types.hashable_key(ty))?;
-            Some(self.types.default_list_dict(key, bucket))
+            let key = scalar(insertion.index?).filter(|&ty| self.types.table_key(ty))?;
+            Some(self.types.default_sequence_dict(key, bucket))
         } else {
             Some(self.types.list(bucket))
         }
@@ -1386,6 +1386,39 @@ impl Checker<'_> {
         session.scalar_type(self.module, rhs)
     }
 
+    // An exhaustive numeric branch may require both integer and float
+    // storage. These are layout hints only. Never speculatively lower a
+    // call, run a descriptor, or assume that a checked field is present.
+    fn branch_number(&self, value: &ast::Expr) -> Option<Type> {
+        let ty = if let Some(field) = value.as_attribute_expr() {
+            let receiver = self.known_storage(&field.value)?;
+            let Type::Class(class) = receiver else {
+                return None;
+            };
+            let name = field.attr.as_str();
+            self.declared_field(class, name)
+                .map(|(_, ty)| ty)
+                .or_else(|| self.setup_field(receiver, name).map(|field| field.ty))?
+        } else if let ast::Expr::BinOp(op) = value
+            && matches!(
+                op.op,
+                ast::Operator::Add | ast::Operator::Sub | ast::Operator::Mult
+            )
+        {
+            let left = self.branch_number(&op.left)?;
+            let right = self.branch_number(&op.right)?;
+            if left == Type::Float || right == Type::Float {
+                Type::Float
+            } else {
+                Type::Int
+            }
+        } else {
+            self.known_storage(value)
+                .or_else(|| literals::scalar_hint(self.graph, self.module, value))?
+        };
+        matches!(ty, Type::Int | Type::Float).then_some(ty)
+    }
+
     /// Join direct assignments across an exhaustive conditional before its first
     /// suite fixes a local's storage. This supplies a layout for empty-list arms
     /// and nullable scalar or list arms while retaining normal definite-assignment checks.
@@ -1423,6 +1456,20 @@ impl Checker<'_> {
         for (name, (site, values, unique)) in arms {
             if !unique || values.len() != clauses.len() + 1 {
                 continue;
+            }
+            if let Some(first) = self.branch_number(values[0]) {
+                let mut mixed = false;
+                if values[1..].iter().all(|e| {
+                    let Some(ty) = self.branch_number(e) else {
+                        return false;
+                    };
+                    mixed |= ty != first;
+                    true
+                }) && mixed
+                {
+                    self.declare(name, self.types.int_or_float(), site)?;
+                    continue;
+                }
             }
             if values.iter().all(|e| matches!(e, ast::Expr::List(_)))
                 && values
@@ -1572,6 +1619,7 @@ pub(super) struct Inference {
     sequence_parameters: RefCell<HashMap<(usize, usize), SequenceParameter>>,
     argument_conflicts: RefCell<HashMap<(usize, usize), (ModuleId, Failure)>>,
     field_updates: RefCell<HashMap<(usize, usize), Type>>,
+    late_slots: RefCell<std::collections::BTreeMap<(usize, String), Type>>,
     revision: Cell<usize>,
     widened: Cell<bool>,
     mapping_displays: Cell<bool>,
@@ -2407,7 +2455,30 @@ impl Inference {
         // Even an entirely annotated graph may write an ancestor
         // into an optional slot initially declared with a subclass.
         let record_fields = classes.has_record_store_candidates();
-        if constructor_inputs || stream_inputs || module_inputs || mapping_fields || record_fields {
+        // An annotated client can be the only writer of a late
+        // attribute. Its return signature may be complete before any
+        // concrete store supplies the field's layout. Run discovery
+        // once even when no parameter or return is outstanding.
+        let late_attributes =
+            classes
+                .declarations
+                .definitions
+                .iter()
+                .enumerate()
+                .any(|(id, class)| {
+                    !class.fixed_slots
+                        && class
+                            .pending_slots
+                            .iter()
+                            .any(|name| !classes.setup_fields[id].contains_key(name))
+                });
+        if constructor_inputs
+            || stream_inputs
+            || module_inputs
+            || mapping_fields
+            || record_fields
+            || late_attributes
+        {
             self.widened.set(true);
         }
         // A subclass can supply the only payload for a defining initializer's
@@ -2547,7 +2618,7 @@ impl Inference {
                 })?;
             (callers.len() > original).then_some(callers)
         })();
-        let mut first_open_return = sources.as_ref().map(|_| 0);
+        let mut first_open_return = sources.as_ref().filter(|_| !late_attributes).map(|_| 0);
         let argument_sources = sources.as_ref().filter(|callers| !callers.is_empty());
         // Origins of captured lists are fixed by the declaration. Keep
         // just these edges across rounds, never a provisional layout or

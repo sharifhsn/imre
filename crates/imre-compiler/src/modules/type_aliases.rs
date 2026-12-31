@@ -128,7 +128,9 @@ impl SourceGraph {
                 }
                 "bound" | "default" if self.closed_generic_argument(module, &keyword.value, 0) => {}
                 "bound"
-                    if self.callback_bound(module, &keyword.value).is_some()
+                    if self.reads_builtin(module, &keyword.value, "Exception")
+                        || self.reads_builtin(module, &keyword.value, "BaseException")
+                        || self.callback_bound(module, &keyword.value).is_some()
                         || self.quoted_class_bound(module, &keyword.value).is_some() => {}
                 _ => return None,
             }
@@ -1060,6 +1062,12 @@ impl SourceGraph {
                 "bound" if self.reads_builtin(parameter.module, &option.value, "float") => {
                     ty = types.int_or_float();
                 }
+                "bound"
+                    if self.reads_builtin(parameter.module, &option.value, "Exception")
+                        || self.reads_builtin(parameter.module, &option.value, "BaseException") =>
+                {
+                    ty = Type::Exception;
+                }
                 "bound" if self.reads_builtin(parameter.module, &option.value, "str") => {
                     ty = Type::Str
                 }
@@ -1225,6 +1233,38 @@ pub(super) fn type_statement(stmt: &ast::Stmt) -> bool {
         || matches!(stmt, ast::Stmt::Assign(assign) if matches!(assign.targets.as_slice(), [ast::Expr::Name(_)]))
 }
 
+/// A scalar constructor stored in a module cell remains a runtime value.
+/// Recover its type separately for annotations, including imported aliases.
+/// Keep later rebindings and names that shadow a builtin out of this path.
+fn scalar_assignment(modules: &[SourceModule], id: DefinitionId) -> Option<(&str, &ast::Expr)> {
+    let source = &modules[id.module];
+    let ast::Stmt::Assign(stmt) = source.parsed.suite().get(id.statement)? else {
+        return None;
+    };
+    let [ast::Expr::Name(name)] = stmt.targets.as_slice() else {
+        return None;
+    };
+    let builtin = stmt.value.as_name_expr()?.id.as_str();
+    if !matches!(builtin, "int" | "str" | "bytes" | "float" | "bool")
+        || source.bindings.contains_key(builtin)
+        || source.bindings.get(name.id.as_str()) != Some(&Binding::Value(id))
+        || source.rebound_values.contains(&id.statement)
+    {
+        return None;
+    }
+    Some((name.id.as_str(), &stmt.value))
+}
+
+impl SourceGraph {
+    pub(crate) fn scalar_annotation(&self, id: DefinitionId) -> Option<&str> {
+        let (alias, rhs) = scalar_assignment(&self.modules, id)?;
+        let name = rhs.as_name_expr()?.id.as_str();
+        (!self.session.needs_mutable_slot(id.module, alias)
+            && self.reads_builtin(id.module, rhs, name))
+        .then_some(name)
+    }
+}
+
 /// Refuse dynamic subscriptions and unbound names: module-level aliases
 /// really evaluate in Python and may raise before the next statement.
 pub(super) fn static_type(modules: &[SourceModule], module: ModuleId, value: &ast::Expr) -> bool {
@@ -1257,6 +1297,143 @@ fn builtin_union(modules: &[SourceModule], module: ModuleId, value: &ast::Expr) 
     true
 }
 
+/// Evaluate neither user subscriptions nor user hashing during analysis.
+/// A pair of builtin tuple aliases can be created eagerly when the
+/// complete argument tree contains only earlier tuples and builtin types.
+fn eager_tuple_pair(modules: &[SourceModule], module: ModuleId, value: &ast::Expr) -> bool {
+    fn safe(m: &SourceModule, id: ModuleId, node: &ast::Expr, depth: u8) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let nested = |item: &ast::Expr| safe(m, id, item, depth - 1);
+        match node {
+            ast::Expr::Name(n) => match m.bindings.get(n.id.as_str()) {
+                Some(&Binding::TypeAlias(origin, index)) if origin == id => {
+                    matches!(m.aliases.get(index), Some(TypeAlias::Expression(expr))
+                        if expr.end() <= node.start() && nested(expr))
+                }
+                None => matches!(n.id.as_str(), "int" | "bool" | "str" | "bytes"),
+                _ => false,
+            },
+            ast::Expr::Subscript(s)
+                if s.value
+                    .as_name_expr()
+                    .is_some_and(|n| n.id == "tuple" && !m.bindings.contains_key("tuple")) =>
+            {
+                nested(&s.slice)
+            }
+            ast::Expr::Tuple(t) => t.elts.iter().all(nested),
+            ast::Expr::EllipsisLiteral(_) => true,
+            _ => false,
+        }
+    }
+    matches!(value, ast::Expr::BinOp(op) if op.op == ast::Operator::BitOr
+        && op.left.is_subscript_expr() && op.right.is_subscript_expr()
+        && safe(&modules[module], module, &op.left, 24)
+        && safe(&modules[module], module, &op.right, 24))
+}
+
+/// A union evaluates and hashes its arguments immediately. Follow a single
+/// ordinary class chain to the root. A custom metaclass on any ancestor can
+/// intercept hashing and must remain on the executable path.
+fn ordinary_alias_class(modules: &[SourceModule], mut id: DefinitionId) -> bool {
+    for _ in 0..32 {
+        let module = &modules[id.module];
+        let Some(ast::Stmt::ClassDef(class)) = module.parsed.suite().get(id.statement) else {
+            return false;
+        };
+        if !class.decorator_list.is_empty()
+            || class.type_params.is_some()
+            || module.bindings.get(class.name.as_str()) != Some(&Binding::Definition(id))
+        {
+            return false;
+        }
+        let Some(args) = class.arguments.as_ref() else {
+            return true;
+        };
+        if !args.keywords.is_empty() {
+            return false;
+        }
+        let [base] = args.args.as_slice() else {
+            return args.args.is_empty();
+        };
+        if !base.is_name_expr() {
+            return false;
+        }
+        let Some(Binding::Definition(parent)) = resolve_binding(modules, id.module, base) else {
+            return false;
+        };
+        if parent.module == id.module && parent.statement >= id.statement {
+            return false;
+        }
+        id = parent;
+    }
+    false
+}
+
+/// The default subscription of a plain, single-parameter Generic by its
+/// own TypeVar creates an inert alias. Do not extend this to arbitrary
+/// class subscriptions, where even evaluating an unused alias can run code.
+fn generic_identity(modules: &[SourceModule], module: ModuleId, app: &ast::ExprSubscript) -> bool {
+    let (Some(origin), Some(parameter)) = (app.value.as_name_expr(), app.slice.as_name_expr())
+    else {
+        return false;
+    };
+    let source = &modules[module];
+    let (Some(&Binding::Definition(id)), Some(&Binding::Value(var))) = (
+        source.bindings.get(origin.id.as_str()),
+        source.bindings.get(parameter.id.as_str()),
+    ) else {
+        return false;
+    };
+    if id.module != module
+        || var.module != module
+        || var.statement >= id.statement
+        || source.rebound_values.contains(&var.statement)
+    {
+        return false;
+    }
+    let body = source.parsed.suite();
+    let (Some(ast::Stmt::ClassDef(class)), Some(ast::Stmt::Assign(assignment))) =
+        (body.get(id.statement), body.get(var.statement))
+    else {
+        return false;
+    };
+    let (Some(args), Some(call)) = (&class.arguments, assignment.value.as_call_expr()) else {
+        return false;
+    };
+    if !class.decorator_list.is_empty()
+        || class.name.as_str() != origin.id.as_str()
+        || class.end() > app.start()
+        || class.type_params.is_some()
+        || !args.keywords.is_empty()
+        || !matches!(args.args.as_slice(), [ast::Expr::Subscript(base)]
+            if resolve_binding(modules, module, &base.value) == Some(Binding::Intrinsic(Intrinsic::Generic))
+                && matches!(&*base.slice, ast::Expr::Name(n) if n.id == parameter.id))
+        || !matches!(assignment.targets.as_slice(), [ast::Expr::Name(n)] if n.id == parameter.id)
+        || resolve_binding(modules, module, &call.func)
+            != Some(Binding::Intrinsic(Intrinsic::TypeVar))
+        || !matches!(call.arguments.args.as_slice(), [ast::Expr::StringLiteral(name)] if name.value.to_str() == parameter.id.as_str())
+        || !call.arguments.keywords.iter().all(|k| {
+            k.arg.as_deref() == Some("bound")
+                && matches!(&k.value, ast::Expr::Name(n)
+                if matches!(n.id.as_str(), "int" | "str" | "bytes" | "Exception" | "BaseException")
+                && !source.bindings.contains_key(n.id.as_str()))
+        })
+    {
+        return false;
+    }
+    class.body.iter().all(|stmt| match stmt {
+        ast::Stmt::Pass(_) => true,
+        ast::Stmt::Expr(s) => s.value.is_string_literal_expr(),
+        ast::Stmt::FunctionDef(method) => {
+            method.decorator_list.is_empty()
+                && (method.name.as_str() == "__init__" || !method.name.starts_with("__"))
+        }
+        _ => false,
+    })
+}
+
 // The additional proof is local to eager aliases. Reachability, a
 // separately evaluated annotation and NewType use the old predicate.
 fn static_argument(
@@ -1268,6 +1445,16 @@ fn static_argument(
     let nested = |expr: &ast::Expr| static_argument(modules, module, expr, alias);
     match value {
         ast::Expr::BinOp(_) if alias => builtin_union(modules, module, value),
+        // Alias expressions such as tuple[Id, str] can include a prior
+        // scalar binding. Annotation lowering rechecks the final binding
+        // and rejects writes from nested scopes before choosing a layout.
+        ast::Expr::Name(_) | ast::Expr::Attribute(_)
+            if alias
+                && matches!(resolve_binding(modules, module, value),
+                Some(Binding::Value(id)) if scalar_assignment(modules, id).is_some()) =>
+        {
+            true
+        }
         ast::Expr::Name(n) if !modules[module].bindings.contains_key(n.id.as_str()) => {
             matches!(
                 n.id.as_str(),
@@ -1297,7 +1484,9 @@ fn static_argument(
                             | Intrinsic::NominalClass("collections.abc.Sequence")
                             | Intrinsic::Mapping
                             | Intrinsic::TYPING_MAPPING
-                            | Intrinsic::Declaration("collections.abc.Collection")
+                            | Intrinsic::Declaration(
+                                "collections.abc.Collection" | "typing.Collection"
+                            )
                             | Intrinsic::Literal
                     )
             )
@@ -1366,6 +1555,16 @@ fn static_argument(
                 // binding time, never a lazy declaration or a NewType.
                 let member = |value: &ast::Expr| match resolve_binding(modules, module, value) {
                     Some(Binding::Intrinsic(Intrinsic::Path | Intrinsic::Any)) => true,
+                    Some(Binding::Definition(id)) if alias && value.is_name_expr() => {
+                        ordinary_alias_class(modules, id)
+                    }
+                    None if alias
+                        && matches!(value, ast::Expr::Subscript(app)
+                        if generic_identity(modules, module, app)) =>
+                    {
+                        true
+                    }
+                    Some(Binding::Value(id)) if alias => scalar_assignment(modules, id).is_some(),
                     Some(Binding::TypeAlias(origin, index)) => matches!(
                         modules[origin].aliases.get(index),
                         Some(TypeAlias::Expression(ast::Expr::Subscript(_)))
@@ -1443,7 +1642,7 @@ fn static_argument(
                     | Intrinsic::Iterator
                     | Intrinsic::TYPING_SEQUENCE
                     | Intrinsic::NominalClass("collections.abc.Sequence")
-                    | Intrinsic::Declaration("collections.abc.Collection"),
+                    | Intrinsic::Declaration("collections.abc.Collection" | "typing.Collection"),
                 )) => 1,
                 _ => return false,
             };
@@ -1517,6 +1716,9 @@ impl Loader<'_> {
                 }
                 TypeAlias::NewType(value.clone())
             }
+            value @ ast::Expr::BinOp(_) if eager_tuple_pair(&self.modules, module, value) => {
+                TypeAlias::Expression(value.clone())
+            }
             value @ ast::Expr::Subscript(_)
                 if static_argument(&self.modules, module, value, true) =>
             {
@@ -1527,5 +1729,56 @@ impl Loader<'_> {
         let binding = self.add_alias(module, alias);
         self.bind(module, name.id.as_str(), binding, name)?;
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn collected(source: &str) -> bool {
+        let Ok(graph) = SourceGraph::single(source) else {
+            return false;
+        };
+        matches!(
+            graph.modules[graph.entry].bindings.get("Choice"),
+            Some(Binding::TypeAlias(..))
+        )
+    }
+
+    #[test]
+    fn eager_tuple_arms_do_not_run_arbitrary_subscriptions() {
+        let s = "Key = tuple[int, ...]\nChoice = tuple[int, Key] | tuple[int, Key, str]\n";
+        assert!(collected(s));
+        assert!(!collected(&s.replace("Key, str", "Key, missing")));
+        assert!(!collected(&s.replace("Key, str", "Key, func()")));
+        assert!(!collected(&s.replace("Key, str", "Key, foreign[int]")));
+    }
+
+    #[test]
+    fn an_eager_union_requires_ordinary_metaclasses_throughout() {
+        let source = "from typing import Union\nclass Root: pass\nclass Leaf(Root): pass\nclass Branch(Root): pass\nChoice = Union[Leaf, Branch]\n";
+        assert!(collected(source));
+        let custom = source.replace(
+            "class Root:",
+            "class Meta(type): pass\nclass Root(metaclass=Meta):",
+        );
+        assert!(!collected(&custom));
+    }
+
+    #[test]
+    fn eager_subscriptions_require_the_original_generic_and_parameter() {
+        let source = "from typing import Generic, TypeVar, Union\nT = TypeVar('T')\nE = TypeVar('E', bound=Exception)\nclass Item(Generic[T]): pass\nclass Failure(Generic[E]): pass\nChoice = Union[Item[T], Failure[E]]\n";
+        assert!(collected(source));
+        for variant in [
+            source.replace("Item[T]", "Item[E]"),
+            source.replace(
+                "class Item(Generic[T]): pass",
+                "class Item(Generic[T]):\n    def __class_getitem__(cls, key): return key",
+            ),
+            source.replace("Generic[E]", "Generic[E], metaclass=Meta"),
+        ] {
+            assert!(!collected(&variant));
+        }
     }
 }

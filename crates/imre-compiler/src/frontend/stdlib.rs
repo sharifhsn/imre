@@ -513,7 +513,7 @@ impl Checker<'_> {
                     }
                     Type::Dict(_)
                         if !self.types.is_counter(value.ty)
-                            && !self.types.is_default_list_dict(value.ty) =>
+                            && !self.types.is_default_sequence_dict(value.ty) =>
                     {
                         "dict".to_owned()
                     }

@@ -23,6 +23,9 @@ pub(super) struct ModuleValues {
     /// The current body or initializer used a return that can still change this round.
     pub(super) provisional_return: Cell<bool>,
     definitions: RefCell<HashMap<(DefinitionId, usize), ModuleSlot>>,
+    /// A bare annotation creates no Python binding. A writable, non-null
+    /// declaration can use an optional physical slot until the first store.
+    deferred: RefCell<HashMap<usize, Type>>,
     value_origins: RefCell<HashMap<usize, ValueSource>>,
     class_slots: RefCell<HashMap<(DefinitionId, usize), usize>>,
     /// A type stored directly in an immutable class slot has no descriptor
@@ -208,10 +211,18 @@ impl ModuleValues {
             .map(|slot| slot.index)
     }
 
+    pub(super) fn declared_type(&self, slot: usize) -> Type {
+        self.deferred
+            .borrow()
+            .get(&slot)
+            .copied()
+            .unwrap_or_else(|| self.types.borrow()[slot])
+    }
+
     pub(super) fn settled_type(&self, definition: DefinitionId) -> Option<Type> {
         let slots = self.definitions.borrow();
         let slot = slots.get(&(definition, 0))?;
-        (!slot.provisional_return).then(|| self.types.borrow()[slot.index])
+        (!slot.provisional_return).then(|| self.declared_type(slot.index))
     }
 
     fn insert_fixed(&self, definition: DefinitionId, member: usize, ty: Type) -> usize {
@@ -454,6 +465,16 @@ impl Checker<'_> {
         member: Option<usize>,
         at: &impl Ranged,
     ) -> Result<Expr, String> {
+        self.read_binding(definition, member, at, false)
+    }
+
+    fn read_binding(
+        &self,
+        definition: DefinitionId,
+        member: Option<usize>,
+        at: &impl Ranged,
+        importing: bool,
+    ) -> Result<Expr, String> {
         let value = self
             .globals
             .read(definition, member.unwrap_or(0))?
@@ -471,7 +492,11 @@ impl Checker<'_> {
                     "module value is not initialized on this path",
                 )
             })?;
-        let value = if let ExprKind::Builtin(Builtin::GlobalGet(slot), _) = value.kind
+        let value = if let ExprKind::Builtin(Builtin::MutableGlobalGet(slot), _) = value.kind
+            && let Some(&ty) = self.globals.deferred.borrow().get(&slot)
+        {
+            self.checked_global(definition, value, ty, importing)
+        } else if let ExprKind::Builtin(Builtin::GlobalGet(slot), _) = value.kind
             && self.present_globals.contains(&slot)
             && let Some(payload) = self.types.payload(value.ty)
         {
@@ -483,6 +508,56 @@ impl Checker<'_> {
             value
         };
         self.container_read(value, at)
+    }
+
+    /// Test presence separately from truth. No Python code runs between
+    /// this test and the load, and a rebind cannot clear the presence bit.
+    fn checked_global(&self, id: DefinitionId, value: Expr, ty: Type, importing: bool) -> Expr {
+        let module = &self.graph.modules[id.module];
+        let name = module.value_name_at(id).expect("declared global");
+        let missing = if !importing && self.module == id.module {
+            unbound_locals::module_name_failure(name)
+        } else {
+            let origin = if id.module == self.graph.entry {
+                "__main__"
+            } else {
+                &module.name
+            };
+            let (kind, message) = if importing {
+                let filename = self.graph.module_filename(id.module).display();
+                (
+                    "ImportError",
+                    format!("cannot import name '{name}' from '{origin}' ({filename})"),
+                )
+            } else {
+                (
+                    "AttributeError",
+                    format!("module '{origin}' has no attribute '{name}'"),
+                )
+            };
+            Statement::raise(Expr {
+                ty: Type::Exception,
+                kind: ExprKind::Exception {
+                    kind: exception_kind(kind).unwrap(),
+                    message: Some(Box::new(unpacking::string(message))),
+                },
+            })
+        };
+        let absent = Expr {
+            ty: Type::Bool,
+            kind: ExprKind::Builtin(Builtin::IsNone, vec![value.clone()]),
+        };
+        Expr {
+            ty,
+            kind: ExprKind::Scope {
+                body: vec![Statement::If(absent, vec![missing], vec![])],
+                value: Box::new(Expr {
+                    ty,
+                    kind: ExprKind::Unwrap(Box::new(value)),
+                }),
+                clear: vec![],
+            },
+        }
     }
 
     /// Execute assignments in the class namespace at the definition's source position.
@@ -612,8 +687,37 @@ impl Checker<'_> {
                             "nested scopes in a class initializer are unsupported",
                         ));
                     }
-                    let value = self.expr(expression)?;
-                    if value.ty != Type::BuiltinClass && !class_data_type(value.ty, self.types) {
+                    // ClassVar normalization preserves the source ordinal. A
+                    // computed Final dictionary also needs its payload type
+                    // after earlier bindings have entered the class namespace.
+                    let value = if let Some(ast::Stmt::ClassDef(source_class)) = self.graph.modules
+                        [definition.module]
+                        .parsed
+                        .suite()
+                        .get(definition.statement)
+                        && let Some(ast::Stmt::AnnAssign(field)) = source_class.body.get(ordinal)
+                        && let ast::Expr::Subscript(outer) = &*field.annotation
+                        && match self.graph.resolve_type(definition.module, &outer.value) {
+                            Some(Binding::Intrinsic(Intrinsic::ClassVar)) => matches!(
+                                expression, ast::Expr::Call(call) if self.is_defaultdict_constructor(&call.func)
+                            ),
+                            Some(Binding::Intrinsic(Intrinsic::Final)) => expression.is_dict_expr(),
+                            _ => false,
+                        } {
+                        let expected = annotation(
+                            &outer.slice,
+                            self.graph,
+                            self.module,
+                            self.classes.declarations,
+                            self.types,
+                        )?;
+                        self.expr_expected(expression, expected)?
+                    } else {
+                        self.expr(expression)?
+                    };
+                    if value.ty != Type::BuiltinClass
+                        && !class_data_type(value.ty, self.types, self.classes)
+                    {
                         // Report the operation that failed before diagnosing
                         // whether its result fits in a class attribute.
                         self.finish_region(Ok(()))?;
@@ -737,7 +841,7 @@ impl Checker<'_> {
                 "module value is not initialized on this path",
             )
         })?;
-        let ty = self.globals.types.borrow()[slot];
+        let ty = self.globals.declared_type(slot);
         let value = match statement {
             ast::Stmt::Assign(assign) => {
                 self.assignment_rhs(&assign.targets[0], &assign.value, (ty, None))?
@@ -766,6 +870,14 @@ impl Checker<'_> {
             return Err(self.classified_error(Kind::UnsupportedRepresentation,statement,
                 "module variables need a consistent type across assignments. Use separate variables for different types"));
         }
+        let value = if self.globals.deferred.borrow().contains_key(&slot) {
+            Expr {
+                ty: self.types.optional(ty),
+                kind: ExprKind::Present(Box::new(value)),
+            }
+        } else {
+            value
+        };
         Ok(Statement::Expr(Expr {
             ty: Type::None,
             kind: ExprKind::Builtin(Builtin::MutableGlobalSet(slot), vec![value]),
@@ -883,11 +995,11 @@ impl Checker<'_> {
         definition: DefinitionId,
         mut body: Option<&mut Vec<Statement>>,
     ) -> Result<(), String> {
-        use crate::modules::ImportSnapshot;
+        use crate::modules::ModuleSnapshot;
         let snapshot = self.graph.modules[self.module]
             .snapshots
             .get(&definition.statement);
-        if let Some(ImportSnapshot::Absent {
+        if let Some(ModuleSnapshot::Absent {
             values: fallback, ..
         }) = snapshot
         {
@@ -910,12 +1022,29 @@ impl Checker<'_> {
             }
             return Ok(());
         }
-        if let Some(ImportSnapshot::Values(sources)) = snapshot {
+        if let Some(ModuleSnapshot::Tuple(_)) = snapshot {
+            let (_, items) = crate::modules::literal_members(statement)
+                .expect("module member initializer was checked during binding");
+            // Type every member before publishing any slots. A failed
+            // inference round must not expose an incomplete assignment.
+            let values = items
+                .iter()
+                .map(|item| self.expr(item))
+                .collect::<Result<Vec<_>, _>>()?;
+            for (member, value) in values.into_iter().enumerate() {
+                let slot = self.globals.insert_fixed(definition, member, value.ty);
+                if let Some(body) = body.as_deref_mut() {
+                    body.push(Statement::store_global(slot, value));
+                }
+            }
+            return Ok(());
+        }
+        if let Some(ModuleSnapshot::Values(sources)) = snapshot {
             // Read every source before allocating slots: inference can retry a pending initializer.
             let values = sources
                 .iter()
                 .map(|&source| {
-                    let value = self.read_module_value(source, None, statement)?;
+                    let value = self.read_binding(source, None, statement, true)?;
                     Ok((value, self.globals.provisional_return.take()))
                 })
                 .collect::<Result<Vec<_>, _>>()?;
@@ -943,6 +1072,36 @@ impl Checker<'_> {
             }
             return Ok(());
         }
+        if rebindable
+            && let ast::Stmt::AnnAssign(decl) = statement
+            && decl.value.is_none()
+            && decl.simple
+            && let Some(name) = module.value_name_at(definition)
+            && !name.starts_with("__")
+            && !crate::analysis::is_builtin_name(name)
+        {
+            let ty = annotation(
+                &decl.annotation,
+                self.graph,
+                self.module,
+                self.classes.declarations,
+                self.types,
+            )?;
+            // None must remain distinct from an unbound name. Keep the
+            // annotation contract on logical reads and all later writes.
+            if matches!(
+                ty,
+                Type::Class(_) | Type::Bool | Type::Int | Type::Float | Type::Str | Type::Bytes
+            ) {
+                let physical = self.types.optional(ty);
+                let slot = self.globals.insert(definition, 0, physical, true);
+                self.globals.deferred.borrow_mut().insert(slot, ty);
+                if let Some(body) = body {
+                    body.push(Statement::store_global(slot, Expr::absent(physical)));
+                }
+                return Ok(());
+            }
+        }
         let parser = if rebindable {
             None
         } else {
@@ -951,7 +1110,7 @@ impl Checker<'_> {
         let exact_parser = parser.is_some();
         let mut value = if let Some((_, value)) = parser {
             value
-        } else if let Some(ImportSnapshot::Intrinsic(symbol)) = snapshot {
+        } else if let Some(ModuleSnapshot::Intrinsic(symbol)) = snapshot {
             self.import_sys_value(*symbol)
         } else if let ast::Stmt::Assign(assign) = statement
             && matches!(&*assign.value, ast::Expr::DictComp(_))
@@ -1055,7 +1214,7 @@ impl Checker<'_> {
         if rebindable {
             if statement.is_expr_stmt() {
                 value = self.coerce(value, Type::ObjectValue, statement)?;
-            } else if !class_data_type(value.ty, self.types)
+            } else if !class_data_type(value.ty, self.types, self.classes)
                 && !matches!(
                     self.types.payload(value.ty).unwrap_or(value.ty),
                     Type::Class(_) | Type::SourceModule
@@ -1127,7 +1286,7 @@ impl Checker<'_> {
     }
 }
 
-fn class_data_type(ty: Type, types: &Types) -> bool {
+fn class_data_type(ty: Type, types: &Types, classes: &ClassInfo<'_>) -> bool {
     match ty {
         Type::None
         | Type::Bool
@@ -1142,17 +1301,24 @@ fn class_data_type(ty: Type, types: &Types) -> bool {
         | Type::FrozenInts
         | Type::ListInt => true,
         Type::Class(_) => types.hashable_key(ty),
-        Type::List(_) => types.element(ty).is_some_and(|t| class_data_type(t, types)),
+        Type::List(_) => types.element(ty).is_some_and(|t| class_data_type(t, types, classes)),
         Type::Set(_) => types
             .set_element(ty)
-            .is_some_and(|t| class_data_type(t, types)),
+            .is_some_and(|t| class_data_type(t, types, classes)),
+        Type::VarTuple(_) => types.var_tuple_element(ty).is_some_and(|item| {
+            // An immutable tuple of scalar records cannot point back to the
+            // shared container. Do not permit an open, recursive layout here.
+            class_data_type(item, types, classes)
+                || matches!(item, Type::Class(id) if !classes.has_concrete_subclasses(id)
+                    && classes.fields[id].iter().all(|field| matches!(field, Type::None | Type::Bool | Type::Int | Type::Float | Type::Str | Type::Bytes)))
+        }),
         Type::Tuple(_) => types
             .fields(ty)
-            .is_some_and(|fields| fields.into_iter().all(|t| class_data_type(t, types))),
-        Type::Optional(_) => types.payload(ty).is_some_and(|t| class_data_type(t, types)),
+            .is_some_and(|fields| fields.into_iter().all(|t| class_data_type(t, types, classes))),
+        Type::Optional(_) => types.payload(ty).is_some_and(|t| class_data_type(t, types, classes)),
         Type::Dict(_) => types
             .mapping(ty)
-            .is_some_and(|(k, v)| class_data_type(k, types) && class_data_type(v, types)),
+            .is_some_and(|(k, v)| class_data_type(k, types, classes) && class_data_type(v, types, classes)),
         _ => false,
     }
 }
@@ -1440,9 +1606,10 @@ impl ModuleBlock {
             return Ok(());
         }
         if module.snapshots.contains_key(&index) || module.value_name_at(definition).is_some() {
-            let captured = match module.snapshots.get(&index) {
-                Some(crate::modules::ImportSnapshot::Values(sources)) => Some(sources),
-                _ => None,
+            let members = match module.snapshots.get(&index) {
+                Some(crate::modules::ModuleSnapshot::Values(sources)) => sources.len(),
+                Some(crate::modules::ModuleSnapshot::Tuple(len)) => *len,
+                _ => 1,
             };
             match checker.initialize_global(statement, definition, emit.then_some(body)) {
                 Ok(()) => {}
@@ -1458,7 +1625,7 @@ impl ModuleBlock {
                 // Preserve a real use-before-initialization error for unreached stores.
                 Err(error) if checker.missing_operation(&error) => {
                     if checker.globals.slot(definition, 0).is_none() {
-                        for member in 0..captured.map_or(1, Vec::len) {
+                        for member in 0..members {
                             checker
                                 .globals
                                 .insert_fixed(definition, member, Type::Unrepresented);

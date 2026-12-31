@@ -456,7 +456,15 @@ print(point(), value("wrong"))
     "set_mutable_tuple_elements": "values: set[tuple[int, list[int]]] = set()\n",
     "set_optional_elements": "values: set[int | None] = set()\n",
     "set_none_elements": "values: set[None] = set()\n",
-    "set_nominal_elements": ITEM + "values: set[Item] = set()\n",
+    "set_unhashable_nominal_elements": """
+        from dataclasses import dataclass
+
+        @dataclass
+        class Item:
+            name: str
+
+        values: set[Item] = set()
+    """,
     "set_recursive_nominal_elements": """
         class Node:
             children: set["Node"]
@@ -504,7 +512,9 @@ take({1})
     "defaultdict_plain_dict": "from collections import defaultdict\na: defaultdict[str, list[int]] = dict()\n",
     "defaultdict_wrong_entry": 'from collections import defaultdict\na: defaultdict[str, list[int]] = defaultdict(list)\na["a"].append("bad")\n',
     "set_mixed_equality": 'left = {1}\nright = {"1"}\nprint(left == right)\n',
-    "set_subset_comparison": "left = {1}\nright = {1, 2}\nprint(left < right)\n",
+    "set_subset_mismatched": 'left = {1}\nright = {"a"}\nprint(left <= right)\n',
+    "set_in_place_mismatched": 'left = {1}\nleft |= {"a"}\n',
+    "set_in_place_iterable": "left = {1}\nleft |= [2]\n",
     "set_index": "values = {1}\nprint(values[0])\n",
     "set_index_write": "values = {1}\nvalues[0] = 2\n",
     "set_first_class_enumerate": "values = {1}\niterator = enumerate(values)\n",

@@ -256,15 +256,32 @@ impl Function {
                 "local callbacks require stable captures and positional parameters",
             ));
         }
-        Ok(Expr {
-            ty: types.callable(
+        let ty = if let Some(original) = types.prefix_target(checker.returns) {
+            // The context getter is valid only for a directly captured
+            // callable. Never treat an arbitrary closure frame as its target.
+            if !self.bound_capture
+                || self.captures.len() != 1
+                || checker.locals[self.captures[0]] != original
+            {
+                return Err(diagnostic_message(
+                    checker.source,
+                    node,
+                    "a forwarding wrapper needs one stable function capture",
+                ));
+            }
+            checker.returns
+        } else {
+            types.callable(
                 self.signature.params.iter().map(|p| p.ty).collect(),
                 if self.signature.asynchronous {
                     types.coroutine(self.signature.returns)
                 } else {
                     self.signature.returns
                 },
-            ),
+            )
+        };
+        Ok(Expr {
+            ty,
             kind: ExprKind::Callable {
                 function: self.frame_capture.map_or(self.signature.id, |(_, id)| id),
                 receiver: if let Some((ty, _)) = self.frame_capture {
@@ -673,8 +690,12 @@ impl Checker<'_> {
         } else {
             self.local_operand_types(definition)
         };
+        // A closed forwarding pack has exact native types supplied by the
+        // application site, even though its synthetic formals lack annotations.
+        let forwarding = prefix_wrappers::local(self.types, self.returns, definition);
         if !callback
             && !text
+            && forwarding.is_none()
             && operands.is_none()
             && definition.type_params.is_none()
             && definition
@@ -724,15 +745,19 @@ impl Checker<'_> {
         if infer_tuple {
             declaration.to_mut().returns = None;
         }
-        let mut signature = signature(
-            &declaration,
-            decorators,
-            self.graph,
-            keyword_forwarding::Defaults::local(self.module),
-            self.classes,
-            None,
-            &inference::Inference::default(),
-        )?;
+        let mut signature = if let Some(sig) = forwarding {
+            sig
+        } else {
+            signature(
+                &declaration,
+                decorators,
+                self.graph,
+                keyword_forwarding::Defaults::local(self.module),
+                self.classes,
+                None,
+                &inference::Inference::default(),
+            )?
+        };
         if site.value_read
             && !signature.asynchronous
             && signature.params.is_empty()

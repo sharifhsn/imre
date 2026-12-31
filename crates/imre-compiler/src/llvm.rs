@@ -50,6 +50,7 @@ mod posixpath;
 mod processes;
 mod projections;
 mod records;
+mod recursive_entry;
 mod runtime;
 mod scalar_scans;
 mod socket;
@@ -121,7 +122,7 @@ impl Type {
                 unreachable!("unrepresented type in executable IR")
             }
             Self::None => WordKind::None,
-            Self::Bool => WordKind::Bool,
+            Self::Bool | Self::BoolLiteral(_) => WordKind::Bool,
             Self::Int | Self::IntLiteral(_) => WordKind::Int,
             Self::Float => WordKind::Float,
             Self::Str | Self::StrLiteral(_) => WordKind::Str,
@@ -435,6 +436,7 @@ fn emit_program(
     let mut uses_builtins_last = false;
     let mut changes_stdout = false;
     let mut uses_threads = false;
+    let mut draws_floats = false;
     for function in module.functions.iter().chain([&module.entry]) {
         ir::walk_expressions(&function.body, &mut |expr| {
             let ExprKind::Builtin(builtin, args) = &expr.kind else {
@@ -446,6 +448,7 @@ fn emit_program(
                     ..
                 } => uses_regex_positions = true,
                 Builtin::RegexPurge => uses_regex_purge = true,
+                Builtin::Random(ir::RandomOperation::Float) => draws_floats = true,
                 Builtin::ExtensionImport(name) => {
                     extension_modules.insert(name.clone());
                 }
@@ -527,7 +530,24 @@ fn emit_program(
         let inline = string_enums::inline_dispatch(module, &effects);
         (effects, inline, integer_regions::analyze(module))
     };
+    // Repeated checked calls on a recursive path can share the addresses
+    // of the runtime's own cells. An extension may be entered from any
+    // thread, and separate units cannot share private LLVM globals.
+    let active_frames = !plain_native
+        && !uses_threads
+        && extension_modules.is_empty()
+        && !module.recursive_functions.is_empty()
+        && output.single_unit()
+        && !module
+            .source_frames
+            .iter()
+            .flatten()
+            .any(|frame| matches!(frame, ir::SourceFrame::Module(_)));
+    if active_frames {
+        output.local_helper("active_frames", include_str!("llvm/active_frames.ll"));
+    }
     let mut emitter = Emitter {
+        active_frames,
         plain_native,
         callee_borrows: borrows.as_deref().unwrap_or_default(),
         module,
@@ -615,6 +635,7 @@ fn emit_program(
         uses_cache_paths,
         changes_stdout,
         uses_threads,
+        draws_floats,
         has_extensions: !extension_modules.is_empty(),
     };
     emitter.prepare_enum_members();
@@ -688,12 +709,29 @@ fn emit_program(
             .output
             .include_integers(std::mem::take(&mut emitter.body.integers));
         if !entry {
+            let returning_arm = if stack_layout.is_some()
+                && matches!(frame, Some(ir::SourceFrame::Depth))
+                && !plain_native
+                && !emitter.uses_threads
+                && !emitter.has_extensions
+            {
+                recursive_entry::returning_arm(module, function, active_frames)
+            } else {
+                None
+            };
+            if returning_arm.is_some() {
+                emitter
+                    .output
+                    .local_helper("shared_record", include_str!("llvm/shared_record.ll"));
+            }
             emitter.output.finish_function(
                 id,
                 function,
                 attrs,
                 &emitter.body.code,
-                stack_layout.as_deref(),
+                stack_layout
+                    .as_deref()
+                    .map(|layout| (layout, returning_arm.as_deref().unwrap_or_default())),
                 emitter
                     .list_call_plans
                     .get(&id)
@@ -953,6 +991,8 @@ struct Emitter<'a, 'units> {
     changes_stdout: bool,
     /// Non-daemon threads are joined before module globals are released.
     uses_threads: bool,
+    active_frames: bool,
+    draws_floats: bool,
     has_extensions: bool,
 }
 
@@ -1232,7 +1272,23 @@ impl Emitter<'_, '_> {
             WordKind::None | WordKind::Bool | WordKind::Enum => return,
             WordKind::Nullable => unreachable!("optional types are flattened"),
         };
-        let name = if matches!(value.ty, Type::Int | Type::IntLiteral(_)) {
+        let name = if !self.plain_native
+            && !self.uses_threads
+            && !self.has_extensions
+            && let Type::Class(id) = ty
+            && self
+                .module
+                .class_metadata
+                .get(id)
+                .is_some_and(|class| !class.traced_slots.is_empty())
+        {
+            // Graph walks often copy a node while its neighbours still own
+            // it. Keep those balanced updates visible to LLVM. A drop that
+            // might run cleanup always goes through the runtime.
+            self.output
+                .local_helper("shared_record", include_str!("llvm/shared_record.ll"));
+            format!("record_{operation}_shared")
+        } else if matches!(value.ty, Type::Int | Type::IntLiteral(_)) {
             format!("{operation}_int_nonzero")
         } else if matches!(ty, Type::Int | Type::IntLiteral(_)) {
             format!("{operation}_int")
@@ -1256,7 +1312,12 @@ impl Emitter<'_, '_> {
             && ty != Type::Float
             && !matches!(
                 self.module.types.payload(ty).unwrap_or(ty),
-                Type::Bool | Type::None | Type::IntEnum(_) | Type::StrEnum(_) | Type::Enum(_)
+                Type::Bool
+                    | Type::BoolLiteral(_)
+                    | Type::None
+                    | Type::IntEnum(_)
+                    | Type::StrEnum(_)
+                    | Type::Enum(_)
             )
     }
 
@@ -1286,7 +1347,11 @@ impl Emitter<'_, '_> {
     }
 
     fn check_error_at(&mut self, origin: Option<&ir::FixedOrigin>) {
-        let pending = self.instruction("call i32 @imre_error_pending()");
+        let pending = self.instruction(if self.active_frames {
+            "call i32 @active_error_pending()"
+        } else {
+            "call i32 @imre_error_pending()"
+        });
         let pending = self.instruction(format!("icmp ne i32 {pending}, 0"));
         self.check_failed_at(&pending, origin);
     }
@@ -1668,7 +1733,7 @@ impl Emitter<'_, '_> {
                 let word = self.word(&value);
                 Value {
                     ty: expression.ty,
-                    operand: if value.ty == Type::Bool {
+                    operand: if value.ty.is_bool() {
                         self.instruction(format!("add i64 {word}, 1"))
                     } else {
                         word
@@ -1678,7 +1743,7 @@ impl Emitter<'_, '_> {
             }
             ExprKind::Unwrap(inner) => {
                 let value = self.borrow_projection(inner);
-                let word = if expression.ty == Type::Bool {
+                let word = if expression.ty.is_bool() {
                     self.instruction(format!("sub i64 {}, 1", value.operand))
                 } else {
                     value.operand
@@ -2411,6 +2476,9 @@ impl Emitter<'_, '_> {
                 name.operand
             ));
             "call void @imre_named_frame_leave()"
+        } else if self.active_frames {
+            self.checked_line("call void @active_recursion_enter()");
+            "call void @active_recursion_leave()"
         } else {
             self.checked_line("call void @imre_recursion_enter()");
             "call void @imre_recursion_leave()"
@@ -2800,12 +2868,19 @@ impl Emitter<'_, '_> {
         let ignore_env = command_flags.is_some_and(|flags| flags.ignore_environment);
         let startup_at = self.body.code.len();
         if entry {
+            if self.active_frames {
+                self.line("call void @active_start()");
+            }
             self.line(format!(
                 "call void @imre_native_config_init(i32 {}, i32 {})",
                 u32::from(ignore_env),
                 command_flags.map_or(-1, |flags| i32::from(flags.context_aware_warnings))
             ));
             self.line("call void @imre_record_error_init()");
+            if self.draws_floats && !self.uses_threads && !self.has_extensions && !self.plain_native
+            {
+                self.line("call void @imre_random_single_thread()");
+            }
             self.line(format!(
                 "call void @imre_stdio_start(i32 {}, i32 {}, i32 {})",
                 u32::from(ignore_env),
@@ -2855,7 +2930,14 @@ impl Emitter<'_, '_> {
                 );
             }
         }
-        self.emit_function(function);
+        // A successful tagged walk has no heap integers to release. It
+        // may skip local cleanup only if every owned slot is an integer.
+        // Keep the common frame, result cache and return ABI below.
+        let walk_exit = (!separate_exits
+            && function.returns == Type::Int
+            && cleanup_slots.iter().all(|&i| self.locals[i] == Type::Int))
+        .then_some("walk.return");
+        let walked = self.emit_function(function, walk_exit);
         if !self.body.terminated {
             self.jump(&self.return_exit.clone());
         }
@@ -2907,6 +2989,10 @@ impl Emitter<'_, '_> {
             let value = self.stored_slot(slot);
             self.reference(&value, "release");
         }
+        if walked && let Some(exit) = walk_exit {
+            self.jump(exit);
+            self.start(exit);
+        }
         if let Some(leave) = leave_frame {
             self.line(leave);
         }
@@ -2951,7 +3037,7 @@ impl Emitter<'_, '_> {
                 .module
                 .class_metadata
                 .iter()
-                .any(|c| c.fields.iter().any(|f| f.traced))
+                .any(|c| !c.traced_slots.is_empty())
                 || self.module.types.has_function_lists()
             {
                 self.line("call void @imre_record_collect_cycles(i1 true)");
@@ -4281,6 +4367,15 @@ impl Emitter<'_, '_> {
             self.instruction(format!("icmp {predicate} i32 {equal}, 0"))
         } else {
             match left.ty {
+                Type::Union(_) if self.module.types.ordered_tuple_pair(left.ty) => {
+                    debug_assert_eq!(left.ty, right.ty);
+                    let order = self.instruction(format!(
+                        "call i32 @imre_tuple_prefix_compare(i64 {}, i64 {})",
+                        left.operand, right.operand
+                    ));
+                    self.check_error();
+                    self.instruction(format!("icmp {predicate} i32 {order}, 0"))
+                }
                 Type::Unrepresented | Type::PrivateComplex => {
                     unreachable!("unrepresented operand in executable IR")
                 }
@@ -4363,9 +4458,17 @@ impl Emitter<'_, '_> {
                     };
                     self.instruction(format!("icmp {predicate} i32 {equal}, 0"))
                 }
-                Type::Dict(_) if !matches!(op, Compare::Equal | Compare::NotEqual) => {
-                    debug_assert!(self.module.types.is_counter(left.ty));
-                    debug_assert!(self.module.types.is_counter(right.ty));
+                Type::Dict(_) | Type::Set(_)
+                    if !matches!(op, Compare::Equal | Compare::NotEqual) =>
+                {
+                    let operation = if matches!(left.ty, Type::Set(_)) {
+                        debug_assert_eq!(left.ty, right.ty);
+                        "imre_set_subset"
+                    } else {
+                        debug_assert!(self.module.types.is_counter(left.ty));
+                        debug_assert!(self.module.types.is_counter(right.ty));
+                        "imre_counter_subset"
+                    };
                     let (subset, superset) =
                         if matches!(op, Compare::Greater | Compare::GreaterEqual) {
                             (right, left)
@@ -4374,7 +4477,7 @@ impl Emitter<'_, '_> {
                         };
                     let strict = u32::from(matches!(op, Compare::Less | Compare::Greater));
                     let result = self.checked_instruction(format!(
-                        "call i32 @imre_counter_subset(ptr {}, ptr {}, i32 {strict})",
+                        "call i32 @{operation}(ptr {}, ptr {}, i32 {strict})",
                         subset.operand, superset.operand
                     ));
                     self.instruction(format!("icmp ne i32 {result}, 0"))
@@ -4485,6 +4588,7 @@ impl Emitter<'_, '_> {
                     }
                 }
                 Type::Bool
+                | Type::BoolLiteral(_)
                 | Type::None
                 | Type::Class(_)
                 | Type::ProcessSelectorClass
@@ -8737,7 +8841,7 @@ impl Emitter<'_, '_> {
                     };
                     self.call(parser, Type::Int, &[&args[0].value])
                 }
-                Type::Float => self.call("imre_float_int", Type::Int, &[&args[0].value]),
+                Type::Float => self.truncate_float(&args[0].value),
                 _ => unreachable!("int conversion was checked"),
             },
             Builtin::IntExtremum { minimum } => self.integer_extremum(*minimum, &args),
@@ -9082,6 +9186,18 @@ impl Emitter<'_, '_> {
                     } else {
                         self.proven_list_word(slot, &args[0].value, &index)
                     }
+                } else if matches!(builtin, Builtin::ListGetBounded { .. })
+                    && let Some(slot) = self.fixed_int_buffer_slot(&expressions[0])
+                {
+                    // The checked index can still be negative or too large.
+                    // Preserve the existing small-integer proof below.
+                    self.int_view_borrow(
+                        self.int_buffers[&slot].clone(),
+                        &args[1].value,
+                        0,
+                        self.nonnegative_index(&expressions[1]),
+                    )
+                    .operand
                 } else if matches!(builtin, Builtin::ListGetI32(_))
                     && self.nonnegative_index(&expressions[1])
                     && let Some(word) =
@@ -9986,8 +10102,8 @@ impl Emitter<'_, '_> {
             }
             Builtin::DefaultFactorySet { enabled } => {
                 let receiver = &args[0].value;
-                let (_, list) = self.module.types.mapping(receiver.ty).unwrap();
-                let element = self.module.types.element(list).unwrap();
+                let (_, value) = self.module.types.mapping(receiver.ty).unwrap();
+                let element = self.module.types.element(value).or_else(|| self.module.types.var_tuple_element(value)).unwrap();
                 self.line(format!(
                     "call void @imre_defaultdict_set_factory(ptr {}, i32 {}, i32 {})",
                     receiver.operand,
@@ -9996,18 +10112,17 @@ impl Emitter<'_, '_> {
                 ));
                 none()
             }
-            Builtin::DefaultListDict => {
-                let (key, list) = self.module.types.mapping(returns).unwrap();
-                let element = self.module.types.element(list).unwrap();
-                Value {
-                    ty: returns,
-                    operand: self.instruction(format!(
-                        "call ptr @imre_default_list_dict_new(i32 {}, i32 {})",
-                        representation_kind(key, &self.module.types),
-                        representation_kind(element, &self.module.types)
-                    )),
-                    small_integer: false,
-                }
+            Builtin::DefaultSequenceDict => {
+                let (key, value) = self.module.types.mapping(returns).unwrap();
+                let key_kind = representation_kind(key, &self.module.types);
+                let call = if let Some(element) = self.module.types.element(value) {
+                    format!("call ptr @imre_default_list_dict_new(i32 {key_kind}, i32 {})",
+                        representation_kind(element, &self.module.types))
+                } else {
+                    debug_assert!(self.module.types.var_tuple_element(value).is_some());
+                    format!("call ptr @imre_default_tuple_dict_new(i32 {key_kind})")
+                };
+                Value {ty: returns, operand: self.instruction(call), small_integer: false}
             }
             Builtin::DictSumValues => self.call(
                 "imre_dict_sum_values",
@@ -10327,6 +10442,13 @@ impl Emitter<'_, '_> {
                 )),
                 small_integer: false,
             },
+            Builtin::SetClear => {
+                self.checked_status(format!(
+                    "call i32 @imre_set_clear(ptr {})",
+                    args[0].value.operand
+                ));
+                none()
+            }
             Builtin::SetDiscard => {
                 self.set_member(&args[0].value, &args[1].value, false);
                 none()
@@ -11187,7 +11309,7 @@ impl Emitter<'_, '_> {
             };
         }
         let word = self.word(&value);
-        let operand = if value.ty == Type::Bool {
+        let operand = if value.ty.is_bool() {
             self.instruction(format!("add i64 {word}, 1"))
         } else {
             word
@@ -11210,7 +11332,7 @@ impl Emitter<'_, '_> {
         }
         let receiver = self.own_operand(receiver);
         self.forget(&receiver);
-        let word = if ty == Type::Bool {
+        let word = if ty.is_bool() {
             self.instruction(format!("sub i64 {}, 1", receiver.operand))
         } else {
             receiver.operand
@@ -11290,7 +11412,7 @@ impl Emitter<'_, '_> {
                     .module
                     .class_metadata
                     .get(class)
-                    .is_some_and(|c| c.fields.iter().any(|f| f.traced))
+                    .is_some_and(|c| !c.traced_slots.is_empty())
                 {
                     // A compiler boundary with all live values still rooted.
                     self.line("call void @imre_record_collect_cycles(i1 false)");
@@ -11570,7 +11692,7 @@ impl Emitter<'_, '_> {
     /// the caller keeps both operands rooted throughout either operation.
     fn set_member(&mut self, set: &Value, value: &Value, insert: bool) {
         debug_assert!(matches!(set.ty, Type::Set(_)));
-        debug_assert!(self.module.types.hashable_key(value.ty));
+        debug_assert!(self.module.types.table_key(value.ty));
         let word = self.key_word(value);
         let operation = if insert { "add" } else { "discard" };
         self.line(format!(
@@ -13058,6 +13180,7 @@ declare ptr @imre_annotation_ref(ptr, ptr)
 declare i32 @imre_builtin_issubclass(ptr, ptr) nounwind
 declare i32 @imre_sequence_equal(ptr, ptr) nounwind
 declare i32 @imre_tuple_compare(ptr, ptr) nounwind
+declare i32 @imre_tuple_prefix_compare(i64, i64) nounwind
 declare ptr @imre_value_repr(i64, i32)
 declare ptr @imre_scalar_str(i64, i32)
 declare ptr @imre_object_base_repr(ptr, ptr, i64)
@@ -13133,6 +13256,7 @@ declare ptr @imre_ordered_dict(ptr)
 declare i64 @imre_deep_copy(i64, i32)
 declare ptr @imre_record_shallow_copy(ptr)
 declare ptr @imre_default_list_dict_new(i32, i32)
+declare ptr @imre_default_tuple_dict_new(i32)
 declare ptr @imre_deque_new(i32, i64)
 declare void @imre_deque_reset(ptr, i64)
 declare void @imre_deque_append(ptr, i64, i32, i32)
@@ -13211,7 +13335,9 @@ declare i32 @imre_set_contains(ptr, i64)
 declare i32 @imre_set_case_length_possible(ptr, ptr)
 declare void @imre_set_add(ptr, i64)
 declare void @imre_set_discard(ptr, i64)
+declare i32 @imre_set_clear(ptr)
 declare i32 @imre_set_update(ptr, ptr)
+declare i32 @imre_set_subset(ptr, ptr, i32)
 declare ptr @imre_set_sorted_ints(ptr)
 declare ptr @imre_set_sorted_snapshot(ptr, ptr, ptr, ptr)
 declare ptr @imre_set_iter(ptr)
@@ -13411,6 +13537,9 @@ declare ptr @imre_sys_orig_argv()
 declare void @imre_recursion_enter()
 declare i1 @imre_recursion_available()
 declare void @imre_recursion_leave()
+declare ptr @imre_recursion_depth_cell()
+declare ptr @imre_recursion_limit_cell()
+declare ptr @imre_error_pending_cell()
 declare void @imre_named_frame_enter(ptr)
 declare void @imre_named_frame_leave()
 declare i64 @imre_sys_getframemodulename(i64)
@@ -13731,6 +13860,7 @@ declare void @imre_random_seed_none()
 declare void @imre_random_seed_int(i64)
 declare void @imre_random_seed_str(ptr)
 declare void @imre_random_seed_bytes(ptr)
+declare void @imre_random_single_thread()
 declare double @imre_random_float()
 declare i64 @imre_random_bits(i64)
 declare i64 @imre_random_choice_index(i64)
@@ -13768,6 +13898,9 @@ declare void @imre_list_release(ptr)
 declare i64 @imre_list_borrow_index_proven(ptr, i64) nounwind memory(argmem: read)
 declare ptr @imre_list_data_readonly(ptr) nounwind memory(argmem: read)
 declare ptr @imre_list_update_view(ptr, ptr)
+declare ptr @imre_list_walk_view(ptr, ptr)
+declare ptr @imre_list_cached_walk(ptr, ptr)
+declare void @imre_list_end_walk(ptr)
 declare void @imre_list_index_error(i64, i32) nounwind
 {LIST_COPY_INDEX}
 {LIST_APPEND}
@@ -14082,6 +14215,70 @@ mod tests {
     use crate::{CompileOptions, compile};
 
     #[test]
+    fn a_single_module_random_stream_requires_a_closed_single_thread_entry() {
+        let activation = "call void @imre_random_single_thread()";
+        let simple = "import random\nprint(random.random())\n";
+        let threaded = "import random\nimport threading\ndef draw() -> None:\n    print(random.random())\nt = threading.Thread(target=draw)\nt.start()\nt.join()\n";
+        let normal = CompileOptions::default();
+        assert!(compile(simple, &normal).unwrap().contains(activation));
+        let plain = CompileOptions {
+            plain_native: true,
+            ..Default::default()
+        };
+        assert!(!compile(simple, &plain).unwrap().contains(activation));
+        let worker = compile(threaded, &normal).unwrap();
+        assert!(worker.contains("call void @imre_thread_start("));
+        assert!(!worker.contains(activation));
+    }
+
+    #[test]
+    fn recursion_on_a_separate_path_does_not_count_bounded_leaf_frames() {
+        let program = "def sibling(x: int) -> int:\n    return x + 7\ndef end(x: int) -> int:\n    return x + 3\ndef visit(n: int) -> int:\n    if n:\n        return visit(n - 1)\n    return end(n)\nprint(sibling(visit(5)))\n";
+        let options = CompileOptions::default();
+        let depth = |llvm: &str, id: usize| {
+            let marker = format!("define internal i64 @fn_{id}(");
+            let body = llvm
+                .split_once(&marker)
+                .unwrap()
+                .1
+                .split_once("\n}")
+                .unwrap()
+                .0;
+            assert_eq!(
+                body.contains("@active_recursion_enter("),
+                body.contains("@active_recursion_leave(")
+            );
+            body.contains("@active_recursion_enter(")
+        };
+        let llvm = compile(program, &options).unwrap();
+        assert!(!depth(&llvm, 0));
+        assert!(depth(&llvm, 1));
+        let changed = format!("import sys\nsys.setrecursionlimit(50)\n{program}");
+        let llvm = compile(&changed, &options).unwrap();
+        assert!(depth(&llvm, 0));
+        assert!(depth(&llvm, 1));
+    }
+
+    #[test]
+    fn active_frame_cells_stay_on_the_thread_that_owns_them() {
+        let program = "def visit(n: int) -> int:\n    if n:\n        return visit(n-1)\n    return n\nprint(visit(3))\n";
+        let plain = CompileOptions {
+            plain_native: true,
+            ..Default::default()
+        };
+        let fallback = compile(program, &plain).unwrap();
+        assert!(!fallback.contains("@active_start"));
+        assert!(fallback.contains("call void @imre_recursion_enter()"));
+        let threaded = format!(
+            "import threading\n{program}def run() -> None:\n    print(visit(2))\nt = threading.Thread(target=run)\nt.start()\nt.join()\n"
+        );
+        let worker = compile(&threaded, &CompileOptions::default()).unwrap();
+        assert!(worker.contains("call void @imre_thread_start("));
+        assert!(!worker.contains("@active_start"));
+        assert!(worker.contains("call i32 @imre_error_pending()"));
+    }
+
+    #[test]
     fn recursive_entry_passes_the_checked_signature_to_one_python_frame() {
         let llvm = compile(
             "def copy(text: str) -> str:\n    return text\ndef choose(n: int, x: float, b: bool, text: str) -> str:\n    if n:\n        return choose(n - 1, x, b, text)\n    return copy(text)\nprint(choose(2, 1.0, True, 'ok'))\n",
@@ -14094,8 +14291,17 @@ mod tests {
             .split_once("define internal void @fn_1.frame(")
             .unwrap();
         let (body, _) = body.split_once("\n}").unwrap();
-        assert_eq!(body.matches("call void @imre_recursion_enter()").count(), 1);
-        assert_eq!(body.matches("call void @imre_recursion_leave()").count(), 1);
+        assert_eq!(
+            body.matches("call void @active_recursion_enter()").count(),
+            1
+        );
+        assert_eq!(
+            body.matches("call void @active_recursion_leave()").count(),
+            1
+        );
+        assert_eq!(llvm.matches("call void @active_start()").count(), 1);
+        assert!(llvm.contains("load atomic i32, ptr %cell monotonic, align 4"));
+        assert!(llvm.contains("call void @imre_recursion_enter()"));
         assert!(body.contains("call ptr @fn_1("));
     }
 

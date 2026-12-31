@@ -1,4 +1,4 @@
-//! Trial deletion for slotted classes and list attributes of functions.
+//! Trial deletion for slotted classes, method captures and function attributes.
 //!
 //! The compiler marks only fields that belong to a strongly connected
 //! component. A registry borrows live record addresses without retaining
@@ -16,6 +16,7 @@ use std::mem::ManuallyDrop;
 use std::ops::Range;
 
 const TRACED_CLASS: u32 = 1 << 13;
+const TRACED_CAPTURES: u32 = 1 << 14;
 const TRACED_FIELD: u32 = 1 << 3;
 const MIN_INTERVAL: usize = 256;
 
@@ -250,7 +251,14 @@ impl Graph {
             // SAFETY: the registry contains exactly the live traced allocations.
             let count = unsafe { (*record.cast::<Header>().sub(1)).references.get() };
             // SAFETY: registry membership guarantees a live descriptor.
-            self.follow_owners |= typing::owned_list_slot(unsafe { descriptor(record) }).is_some();
+            let layout = unsafe { descriptor(record) };
+            // A bound method and its partial frame may have external owners.
+            // Count each real record rather than treating a capture as a
+            // direct back edge from the class to itself.
+            self.follow_owners |= typing::owned_list_slot(layout).is_some()
+                || layout
+                    .class_semantics()
+                    .is_some_and(|s| s.flags & TRACED_CAPTURES != 0);
             self.insert(record as usize, Target::Record(record), count)?;
         }
         let mut id = 0;

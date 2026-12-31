@@ -8,6 +8,7 @@ use std::result::Result;
 
 #[derive(Default)]
 struct Yields {
+    methods: bool,
     found: bool,
     protected: bool,
     unsupported: bool,
@@ -27,6 +28,17 @@ impl<'a> Visitor<'a> for Yields {
                     self.unsupported = true;
                 }
             }
+            ast::Stmt::Expr(expr)
+                if self.methods
+                    && let ast::Expr::YieldFrom(y) = &*expr.value
+                    && y.value.is_call_expr() =>
+            {
+                // Only a call creating a new, type-checked frame may
+                // delegate here. The full ownership check is in lowering.
+                self.found = true;
+                self.unsupported |= self.protected;
+                self.visit_expr(&y.value);
+            }
             ast::Stmt::Try(_) | ast::Stmt::With(_) => {
                 // Early close is a return. No handler can inspect GeneratorExit,
                 // swallow it, or suspend again while a consumer is unwinding.
@@ -45,6 +57,73 @@ impl<'a> Visitor<'a> for Yields {
             _ => walk_expr(self, expr),
         }
     }
+}
+
+/// Terminal yield from of an ordinary container has a separate
+/// immediate-consumer lowering. Preserve it for existing iterator methods.
+pub(super) fn resumable_method(
+    method: &ast::StmtFunctionDef,
+    kind: crate::classes::MethodKind,
+) -> bool {
+    if kind != crate::classes::MethodKind::Instance
+        || method.name.as_str().starts_with("__")
+        || method.is_async
+        || !method.decorator_list.is_empty()
+    {
+        return false;
+    }
+    if let [prelude @ .., ast::Stmt::Expr(tail)] = method.body.as_slice()
+        && matches!(&*tail.value, ast::Expr::YieldFrom(_))
+        && !records::early_generator_exit(prelude)
+    {
+        return false;
+    }
+    let mut sites = Yields {
+        methods: true,
+        ..Default::default()
+    };
+    sites.visit_body(&method.body);
+    sites.found && !sites.unsupported
+}
+
+/// Keep the item annotation separate from the result of exhausting a
+/// frame. The caller receives a cursor and the producer returns None.
+pub(super) fn method_item(
+    method: &mut Cow<'_, ast::StmtFunctionDef>,
+    context: records::MethodContext,
+    graph: &SourceGraph,
+    module: ModuleId,
+    classes: &ClassInfo<'_>,
+    types: &Types,
+) -> Result<Option<Item>, Report> {
+    let Some(ast::Expr::Subscript(result)) = method.returns.as_deref() else {
+        return Ok(None);
+    };
+    if graph.resolve(module, &result.value) != Some(Binding::Intrinsic(Intrinsic::Iterator))
+        || !resumable_method(method, context.kind(classes.declarations))
+    {
+        return Ok(None);
+    }
+    let element = annotation_in_class(
+        &result.slice,
+        graph,
+        module,
+        classes.declarations,
+        types,
+        Some(context.class),
+    )?;
+    if types.may_own_file(element, &classes.fields, true) {
+        return Err(graph.modules[module].diagnostic(
+            &*result.slice,
+            "a yielded element cannot own a finalizable resource",
+        ));
+    }
+    let range = result.range;
+    method.to_mut().returns = Some(Box::new(ast::Expr::NoneLiteral(ast::ExprNoneLiteral {
+        range,
+        node_index: ast::AtomicNodeIndex::NONE,
+    })));
+    Ok(Some(Item::Known(element)))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

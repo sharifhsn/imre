@@ -68,6 +68,10 @@ impl<'units> Output<'units> {
         self.integers[self.current].include(function);
     }
 
+    pub(super) fn single_unit(&self) -> bool {
+        self.units.len() == 1
+    }
+
     pub fn split(&self) -> bool {
         self.split
     }
@@ -181,7 +185,7 @@ impl<'units> Output<'units> {
         function: &Function,
         attrs: &str,
         code: &str,
-        stack_layout: Option<&str>,
+        stack_layout: Option<(&str, &str)>,
         views: &[(usize, usize)],
     ) {
         let name = self.function_name(id);
@@ -229,10 +233,10 @@ impl<'units> Output<'units> {
                 &format!("{inline}{attrs}"),
                 |out| out.push_str(code),
             );
-        } else if let Some(layout) = stack_layout {
+        } else if let Some((layout, prefix)) = stack_layout {
             let body_name = format!("{name}.frame");
             self.define_function(owner, &name, returns, &params, attrs, |out| {
-                writeln!(out, "entry:\n  %frame = alloca {layout}").unwrap();
+                writeln!(out, "entry:\n{prefix}  %frame = alloca {layout}").unwrap();
                 for (i, &slot) in function.params.iter().enumerate() {
                     let ty = function.locals[slot].llvm();
                     writeln!(

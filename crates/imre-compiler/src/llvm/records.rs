@@ -99,16 +99,27 @@ pub(super) fn semantics(
                 | (u32::from(scalar_fields) << 6)
                 | display
                 | (u32::from(metadata.async_str) << 11)
-                | (u32::from(metadata.fields.iter().any(|field| field.traced)) << 13);
-            // The runtime walks the physical layout. Hidden cache and shadow fields
-            // own their payloads, but have no public name, equality, or repr role.
+                | (u32::from(module.types.identity_key(ty)) << 15)
+                | (u32::from(!metadata.traced_slots.is_empty()) << 13)
+                | (u32::from(metadata.traced_slots.iter().any(|&slot| {
+                    // A tuple in an adjacency list can be retained
+                    // independently of its list, like a capture frame.
+                    // Walk its actual owner count before cutting edges.
+                    let ty = module.class_fields[class][slot];
+                    matches!(ty, Type::Callable(_))
+                        || module
+                            .types
+                            .element(ty)
+                            .is_some_and(|item| matches!(item, Type::Tuple(_)))
+                })) << 14);
+            // Trace strong edges in physical slots even if the constructor
+            // never initialized a public field at this offset.
             let layout = (0..module.class_fields[class].len()).map(|index| {
-                metadata.fields.get(index).map_or(("", 0), |field| {
+                let traced = u32::from(metadata.traced_slots.binary_search(&index).is_ok()) << 3;
+                metadata.fields.get(index).map_or(("", traced), |field| {
                     (
                         field.name.as_str(),
-                        u32::from(field.compare)
-                            | (u32::from(field.repr) << 1)
-                            | (u32::from(field.traced) << 3),
+                        u32::from(field.compare) | (u32::from(field.repr) << 1) | traced,
                     )
                 })
             });
@@ -236,7 +247,11 @@ fn field_metadata<'a>(
     let mut fields = Vec::new();
     for (index, (field, flags)) in layout.enumerate() {
         if field.is_empty() {
-            fields.push("{ ptr, i64, i32 } zeroinitializer".to_owned());
+            // Hidden slots have no display name, but the collector must
+            // still see the ownership flags at their physical offsets.
+            fields.push(format!(
+                "{{ ptr, i64, i32 }} {{ ptr null, i64 0, i32 {flags} }}"
+            ));
             continue;
         }
         let symbol = format!("repr_field_{name}_{index}");
@@ -275,6 +290,22 @@ impl Emitter<'_, '_> {
 #[cfg(test)]
 mod tests {
     use crate::{CompileOptions, compile};
+
+    #[test]
+    fn hidden_owner_flags_survive_missing_display_names() {
+        let mut out = String::new();
+        super::field_metadata(
+            &mut out,
+            "physical",
+            [("name", 3), ("", 0), ("", 8)].into_iter(),
+        );
+        let owners = out
+            .lines()
+            .find(|s| s.starts_with("@repr_fields_physical ="))
+            .unwrap();
+        assert!(owners.contains("ptr null, i64 0, i32 0"));
+        assert!(owners.ends_with("ptr null, i64 0, i32 8 }]"));
+    }
 
     #[test]
     fn nullable_scalar_named_tuple_has_sized_allocation_and_leaf_cleanup() {

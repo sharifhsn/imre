@@ -376,12 +376,14 @@ pub(super) fn scalar_default(
     if expected == Type::ObjectValue && ty == Type::None {
         return Ok(value.into_object_value());
     }
-    if literals::accepts(types, concrete, &value) {
+    if let Some(member) = literals::bool_member(types, concrete, &value) {
+        value = literals::view(value, member);
+    } else if literals::accepts(types, concrete, &value) {
         value = literals::view(value, concrete);
     }
     if types
         .members(concrete)
-        .is_some_and(|members| members.contains(&ty))
+        .is_some_and(|members| members.contains(&value.ty))
     {
         value = Expr {
             ty: concrete,
@@ -741,7 +743,9 @@ impl Checker<'_> {
             Type::PlainObject => "object",
             Type::List(_) | Type::ListInt | Type::ByteOutput => "list",
             Type::Set(_) => "set",
-            Type::Dict(_) if !self.types.is_counter(ty) && !self.types.is_default_list_dict(ty) => {
+            Type::Dict(_)
+                if !self.types.is_counter(ty) && !self.types.is_default_sequence_dict(ty) =>
+            {
                 "dict"
             }
             Type::Tuple(_) if self.types.namedtuple_definition(ty).is_none() => "tuple",

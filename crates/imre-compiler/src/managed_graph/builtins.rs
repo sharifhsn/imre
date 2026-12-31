@@ -305,6 +305,12 @@ impl<'a> Body<'a> {
                     self.value_op("SetAdd", &a)
                 }
             }
+            Builtin::SetClear if a.len() == 1 => {
+                let ty = self.py_set_type();
+                let set = self.value_as(a[0], ty);
+                self.py_set_call_void("ClearItems", &[ty], vec![set]);
+                Value::pure(self.none(), OBJ)
+            }
             Builtin::SetDiscard if a.len() == 2 => {
                 let py_set = self.py_set_type();
                 if a[0].ty == py_set || matches!(args[0].ty, ir::Type::Set(_)) {

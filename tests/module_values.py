@@ -15,6 +15,9 @@ from imports import require_success, run, write_files
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "module_values"
 ERRORS = {"initialization_error": "ValueError", "entry_error": "ValueError"}
 REJECTED = {
+    "early_member_read": {
+        "main.py": "def read() -> int:\n    return SECOND\nBEFORE = read()\nFIRST, SECOND = 1, 2\n",
+    },
     "early_branch_read": {"main.py": 'def read() -> str:\n    return VALUE\nBEFORE = read()\nif BEFORE:\n    VALUE = "yes"\nelse:\n    VALUE = "no"\ndef last() -> None:\n    pass\n'},
     "incomplete_branch_value": {"main.py": 'import sys\nif len(sys.argv) > 1:\n    VALUE = "yes"\ndef read() -> str:\n    return VALUE\nprint(read())\n'},
     "branch_layout_conflict": {"main.py": 'import sys\nif len(sys.argv) > 1:\n    VALUE = "yes"\nelse:\n    VALUE = 42\ndef read() -> str:\n    return VALUE\nprint(read())\n'},
@@ -116,6 +119,12 @@ REJECTED = {
     },
     "entry_import_after_computation": {"main.py": "VALUE = 1 + 2\nimport os\ndef last() -> None:\n    pass\n"},
     "uninitialized_rebinding": {"library.py": "VALUE: int = VALUE + 1\nVALUE = 2\n"},
+    "wrong_deferred_value": {
+        "library.py": "size: int\ndef change() -> None:\n    global size\n    size = None\n"
+    },
+    "wrong_deferred_type": {
+        "library.py": "size: int\ndef change() -> None:\n    global size\n    size = 'bad'\n"
+    },
     "annotation_without_initializer": {"library.py": "VALUE: int\n"},
     "direct_early_read": {"library.py": "FIRST = SECOND\nSECOND = 2\n"},
     "early_function_read": {

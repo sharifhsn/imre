@@ -17,6 +17,10 @@ fn tag(ty: Type) -> u8 {
         | Type::ObjectValue => 2,
         // Both stream arms have Object ownership and stay truthy after
         // close. Their pair never coexists with other owners of tags 3 or 6.
+        // Regex pairs also own always-true Objects. Only patterns
+        // can share their union with the raw str and bytes alternatives.
+        Type::RegexPattern | Type::RegexMatch => 3,
+        Type::RegexBytesPattern | Type::RegexBytesMatch => 6,
         Type::Exception | Type::LogRecord | Type::TextIO | Type::BuiltinClass => 3,
         Type::Class(_)
         | Type::Tuple(_)
@@ -58,7 +62,7 @@ impl Emitter<'_, '_> {
         let source = self.module.types.payload(value.ty).unwrap_or(value.ty);
         // Words 1 and 2 are not tagged live addresses. Reuse optional bool's
         // encoding so widening bool | None preserves absence as well.
-        if source == Type::Bool {
+        if source.is_bool() {
             self.forget(&value);
             let operand = if value.ty == source {
                 let word = self.word(&value);
@@ -124,9 +128,15 @@ impl Emitter<'_, '_> {
     /// Local flow proves the member before projection. An integer may need to
     /// recover its immediate representation; other owners transfer unchanged.
     pub(super) fn union_project(&mut self, value: Value, returns: Type) -> Value {
-        if returns == Type::Bool || self.module.types.payload(returns) == Some(Type::Bool) {
+        if self
+            .module
+            .types
+            .payload(returns)
+            .unwrap_or(returns)
+            .is_bool()
+        {
             self.forget(&value);
-            let operand = if returns == Type::Bool {
+            let operand = if returns.is_bool() {
                 self.instruction(format!("icmp eq i64 {}, 2", value.operand))
             } else {
                 value.operand
@@ -474,11 +484,15 @@ impl Emitter<'_, '_> {
                             && members.iter().any(|t| {
                                 matches!(
                                     t,
-                                    Type::VarTuple(_) | Type::Callable(_) | Type::FunctionValue
+                                    Type::Tuple(_)
+                                        | Type::VarTuple(_)
+                                        | Type::Callable(_)
+                                        | Type::FunctionValue
                                 )
                             });
+                    let sized_tuples = self.module.types.tuple_pair(value.ty).is_some();
                     for selected in members.into_iter().filter(|&ty| accepts_tag(ty)) {
-                        let found = if selected == Type::Bool {
+                        let found = if selected.is_bool() {
                             // Exclude zero (None) and every tagged integer owner.
                             let offset = self.instruction(format!("sub i64 {}, 1", value.operand));
                             self.instruction(format!("icmp ult i64 {offset}, 2"))
@@ -487,7 +501,8 @@ impl Emitter<'_, '_> {
                         };
                         // Tuples, callable records and fixed classes share a
                         // tag. Test the descriptor before treating one as a class.
-                        let inspect_tuple = shared_records && matches!(selected, Type::VarTuple(_));
+                        let inspect_tuple = (shared_records || sized_tuples)
+                            && matches!(selected, Type::Tuple(_) | Type::VarTuple(_));
                         let current = if inspect_tuple
                             || matches!(
                                 (class, selected),
@@ -502,7 +517,17 @@ impl Emitter<'_, '_> {
                             self.start(&inspect);
                             let word = self.instruction(format!("and i64 {}, -8", value.operand));
                             let payload = self.decode_word(word, selected);
-                            let matches = if inspect_tuple {
+                            let matches = if sized_tuples {
+                                let count = self.module.types.fields(selected).unwrap().len();
+                                let length = self.instruction(format!(
+                                    "call i64 @imre_tuple_len(ptr {})",
+                                    payload.operand
+                                ));
+                                self.instruction(format!(
+                                    "icmp eq i64 {length}, {}",
+                                    (count << 1) | 1
+                                ))
+                            } else if inspect_tuple {
                                 self.instruction(format!(
                                     "call zeroext i1 @imre_record_is_exact_tuple(ptr {})",
                                     payload.operand

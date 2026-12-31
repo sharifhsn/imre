@@ -173,7 +173,7 @@ impl Checker<'_> {
         let result_key = if list_key {
             hint.unwrap_or(Type::Int)
         } else {
-            if !self.types.hashable_key(key_type) {
+            if !self.types.table_key(key_type) {
                 return Err(error(
                     self.source,
                     source,

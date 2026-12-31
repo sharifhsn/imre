@@ -893,7 +893,7 @@ impl Checker<'_> {
     }
 
     fn comprehension_key(&self, ty: Type) -> bool {
-        self.types.hashable_key(ty)
+        self.types.table_key(ty)
     }
 
     fn guarded_element(

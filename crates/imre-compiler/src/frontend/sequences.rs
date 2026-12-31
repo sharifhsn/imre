@@ -221,13 +221,15 @@ pub(super) fn check_reads(
     function: &ast::StmtFunctionDef,
     parameter: &str,
     empty_tuple_default: bool,
-    initializer: Option<(records::MethodContext, &Classes)>,
+    initializer: (Option<records::MethodContext>, &Classes),
     graph: &SourceGraph,
     module: ModuleId,
     source: &str,
 ) -> Result<bool, String> {
+    let (method, classes) = initializer;
     let mut reads = Reads {
         parameter,
+        constructors: Some((classes, comprehensions::function_reads(function))),
         access: if empty_tuple_default {
             Access::DefaultSequence
         } else {
@@ -236,8 +238,8 @@ pub(super) fn check_reads(
         tuple_reads: !empty_tuple_default,
         graph,
         module,
-        allowed: initializer
-            .and_then(|(context, classes)| {
+        allowed: method
+            .and_then(|context| {
                 forwarded_reads(graph, module, function, context, classes, parameter)
             })
             .unwrap_or_default(),
@@ -284,7 +286,7 @@ pub(super) fn check_reads(
             if empty_tuple_default {
                 "a Sequence parameter with an empty tuple default supports iteration, map(str, ...), and len"
             } else {
-                "a Sequence parameter supports iteration, truth tests, map(str, ...), len, read-only indexing, and forwarding to checked initializers or iteration-only parameters"
+                "a Sequence parameter supports iteration, truth tests, map(str, ...), len, set, sorted, read-only indexing, and forwarding to checked initializers or iteration-only parameters"
             },
         ))
     } else {
@@ -493,6 +495,7 @@ pub(super) fn pack_layout(
     };
     let mut reads = Reads {
         parameter,
+        constructors: None,
         access,
         tuple_reads: matches!(ty, Type::VarTuple(_)),
         graph,
@@ -528,6 +531,7 @@ enum Access {
 
 struct Reads<'a, 'ast> {
     parameter: &'a str,
+    constructors: Option<(&'a Classes<'a>, HashSet<String>)>,
     access: Access,
     tuple_reads: bool,
     graph: &'a SourceGraph,
@@ -539,6 +543,79 @@ struct Reads<'a, 'ast> {
 impl Reads<'_, '_> {
     fn pack(&self) -> bool {
         matches!(self.access, Access::TuplePack | Access::ObjectPack)
+    }
+
+    /// A source initializer (possibly inherited) has its own read proof.
+    /// The annotated input can receive the original owner through a cast:
+    /// a typing assertion does not narrow a mutable list or its contents.
+    fn allow_constructor(&mut self, call: &ast::ExprCall) {
+        let Some((classes, free)) = &self.constructors else {
+            return;
+        };
+        let Some(name) = call.func.as_name_expr() else {
+            return;
+        };
+        if !free.contains(name.id.as_str()) || !call.arguments.keywords.is_empty() {
+            return;
+        }
+        let Some(Binding::Definition(def)) = self.graph.resolve(self.module, &call.func) else {
+            return;
+        };
+        let Some(&id) = classes.ids.get(&def) else {
+            return;
+        };
+        let class = &classes.definitions[id];
+        let Some(index) = class.initializer else {
+            return;
+        };
+        if class.generated_initializer || class.forwarder.is_some() {
+            return;
+        }
+        let owner = class.method_origins[index].module;
+        let params = &class.methods[index].parameters;
+        for (arg, formal) in call
+            .arguments
+            .args
+            .iter()
+            .zip(params.posonlyargs.iter().chain(params.args.iter()).skip(1))
+        {
+            if arg.is_starred_expr() {
+                break;
+            }
+            let Some(ast::Expr::Subscript(sub)) = formal.annotation() else {
+                continue;
+            };
+            if formal.default.is_some()
+                || !annotations::sequence_annotation(self.graph.resolve_type(owner, &sub.value))
+            {
+                continue;
+            }
+            let value = match arg {
+                ast::Expr::Call(cast)
+                    if cast.arguments.keywords.is_empty()
+                        && cast
+                            .func
+                            .as_name_expr()
+                            .is_some_and(|n| free.contains(n.id.as_str()))
+                        && self.graph.resolve(self.module, &cast.func)
+                            == Some(Binding::Intrinsic(Intrinsic::Cast)) =>
+                {
+                    let [ast::Expr::Subscript(target), value] = cast.arguments.args.as_ref() else {
+                        continue;
+                    };
+                    if !annotations::sequence_annotation(
+                        self.graph.resolve(self.module, &target.value),
+                    ) {
+                        continue;
+                    }
+                    value
+                }
+                _ => arg,
+            };
+            if matches!(value, ast::Expr::Name(n) if n.id == self.parameter) {
+                self.allowed.insert(value.range());
+            }
+        }
     }
 
     /// Resolve each incoming operand against the actual source parameter.
@@ -699,6 +776,7 @@ impl<'ast> Visitor<'ast> for Reads<'_, 'ast> {
         if matches!(self.access, Access::Sequence)
             && let ast::Expr::Call(call) = expr
         {
+            self.allow_constructor(call);
             self.allow_iteration_arguments(call);
         }
         match expr {
@@ -789,7 +867,9 @@ impl<'ast> Visitor<'ast> for Reads<'_, 'ast> {
             }
             ast::Expr::Call(call)
                 if matches!(self.access, Access::Sequence)
-                    && self.graph.reads_builtin(self.module, &call.func, "sorted")
+                    && (self.graph.reads_builtin(self.module, &call.func, "sorted")
+                        || (self.graph.reads_builtin(self.module, &call.func, "set")
+                            && call.arguments.keywords.is_empty()))
                     && let [input] = call.arguments.args.as_ref() =>
             {
                 self.allow(input);
@@ -852,6 +932,16 @@ impl<'ast> Visitor<'ast> for Reads<'_, 'ast> {
 #[cfg(test)]
 mod tests {
     use crate::check;
+
+    #[test]
+    fn a_cast_cannot_hide_a_mutable_constructor_input() {
+        let src = "from typing import cast, Sequence\nclass Writer:\n    def __init__(self, data: list[int]):\n        self.data = data\ndef use(values: Sequence[int]) -> Writer:\n    return Writer(cast(Sequence[int], values))\n";
+        assert!(
+            check(src)
+                .unwrap_err()
+                .contains("a Sequence parameter supports")
+        );
+    }
 
     #[test]
     fn shadowing_still_checks_outer_iterables_and_free_captures() {

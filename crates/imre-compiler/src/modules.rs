@@ -52,7 +52,7 @@ mod identity_decorators;
 mod reachability;
 mod source_decorators;
 pub(crate) use reachability::{
-    http_command_key, inert_defaults, inert_literal, plain_class_namespace,
+    exception_base, http_command_key, inert_defaults, inert_literal, plain_class_namespace,
 };
 mod type_aliases;
 pub(crate) use type_aliases::FunctionBound;
@@ -189,15 +189,18 @@ pub(crate) enum Binding {
     /// A class defined by the runtime arm of a TYPE_CHECKING guard.
     RuntimeClass,
     Value(DefinitionId),
-    /// The value captured by one named from-import of a mutable module binding.
-    ImportedValue(DefinitionId, usize),
+    /// One independently typed value in a multi-name module initializer.
+    /// Its identity includes both the defining statement and the member index.
+    MemberValue(DefinitionId, usize),
     TypeAlias(ModuleId, usize),
     IntrinsicModule(IntrinsicModule),
     Intrinsic(Intrinsic),
 }
 
 #[derive(Clone, Debug)]
-pub(crate) enum ImportSnapshot {
+pub(crate) enum ModuleSnapshot {
+    /// Simultaneous assignment of scalar literals to distinct fixed bindings.
+    Tuple(usize),
     Intrinsic(Intrinsic),
     Values(Vec<DefinitionId>),
     Absent {
@@ -697,6 +700,7 @@ pub(crate) enum Intrinsic {
     RegexIgnoreCase,
     RegexUnicode,
     RegexAscii,
+    RegexDotAll,
     RegexMultiline,
     RegexPattern,
     RegexMatch,
@@ -893,6 +897,26 @@ pub(crate) enum Adapter {
     DropWhile,
     TakeWhile,
     StarMap,
+}
+
+/// Native executables have no freezer overlay. Only replace a literal
+/// default, since Python evaluates even an unused getattr argument.
+pub(crate) fn frozen_default(
+    call: &ast::ExprCall,
+    resolve: impl FnOnce(&ast::Expr) -> Option<Binding>,
+) -> Option<bool> {
+    let [
+        owner,
+        ast::Expr::StringLiteral(key),
+        ast::Expr::BooleanLiteral(default),
+    ] = call.arguments.args.as_slice()
+    else {
+        return None;
+    };
+    (key.value.to_str() == "frozen"
+        && call.arguments.keywords.is_empty()
+        && resolve(owner) == Some(Binding::IntrinsicModule(IntrinsicModule::Sys)))
+    .then_some(default.value)
 }
 
 /// A literal attribute query on these sealed names is constant.
@@ -2115,6 +2139,7 @@ impl IntrinsicModule {
             (Self::Re, "IGNORECASE" | "I") => Intrinsic::RegexIgnoreCase,
             (Self::Re, "UNICODE") => Intrinsic::RegexUnicode,
             (Self::Re, "ASCII" | "A") => Intrinsic::RegexAscii,
+            (Self::Re, "DOTALL" | "S") => Intrinsic::RegexDotAll,
             (Self::Re, "MULTILINE" | "M") => Intrinsic::RegexMultiline,
             (Self::Re, "Pattern") => Intrinsic::RegexPattern,
             (Self::Re, "Match") => Intrinsic::RegexMatch,
@@ -2580,8 +2605,8 @@ pub(crate) struct SourceModule {
     pub(crate) rebound_values: HashSet<usize>,
     /// Implicit path probes keyed by the importing statement.
     pub(crate) path_probes: HashMap<usize, DefinitionId>,
-    /// Mutable exports read at the source from-import, keyed by statement.
-    pub(crate) snapshots: HashMap<usize, ImportSnapshot>,
+    /// Imports and fixed tuple members stored in source order, keyed by statement.
+    pub(crate) snapshots: HashMap<usize, ModuleSnapshot>,
     /// Executable entry statements, or inactive main guards that still require checking.
     pub(crate) executable: Vec<usize>,
     pub(crate) is_package: bool,
@@ -3374,7 +3399,7 @@ impl SourceGraph {
         }
         for (id, diagnostics) in overloads.iter_mut().enumerate() {
             for snapshot in self.modules[id].snapshots.values() {
-                if let ImportSnapshot::Absent { alias, .. } = snapshot {
+                if let ModuleSnapshot::Absent { alias, .. } = snapshot {
                     diagnostics.push(CheckedDiagnostic::CaughtImport(*alias));
                 }
             }
@@ -3474,6 +3499,14 @@ impl SourceGraph {
         &self,
         entry_declarations: bool,
     ) -> impl Iterator<Item = (ModuleId, Range<usize>)> + '_ {
+        // Decorators publish a value at definition time, even if the
+        // resulting name is never read. Inference and emission both need
+        // this initializer in a script with no other module storage.
+        let entry_declarations = entry_declarations
+            || self
+                .decorated_functions
+                .iter()
+                .any(|id| id.module == self.entry);
         self.initialization
             .iter()
             .filter(move |(id, segment)| {
@@ -3873,7 +3906,7 @@ impl SourceGraph {
         resolve_members(&self.modules, module, expression, binding, &mut read)
     }
 
-    fn is_package_child(&self, parent: ModuleId, name: &str, child: ModuleId) -> bool {
+    pub(crate) fn is_package_child(&self, parent: ModuleId, name: &str, child: ModuleId) -> bool {
         self.modules[child].name.rsplit_once('.')
             == Some((self.modules[parent].name.as_str(), name))
     }
@@ -4856,6 +4889,12 @@ impl<'a> Loader<'a> {
                 return Err(self.modules[id].error(statement,
                     "native stubs allow type-only imports and fully annotated, required positional parameters with an ellipsis body"));
             }
+            // Leave the source ordinal intact but do not start an executable
+            // segment for a no-op. The blocker search also uses pass when
+            // removing an unavailable import between independent imports.
+            if matches!(statement, ast::Stmt::Pass(_)) {
+                continue;
+            }
             if let Some((name, slot)) = self.modules[id].import_config_slot(statement) {
                 self.bind(id, name, Binding::Intrinsic(slot), statement)?;
                 continue;
@@ -4870,8 +4909,9 @@ impl<'a> Loader<'a> {
             }
             match statement {
                 ast::Stmt::If(guard)
-                    if resolve_binding(&self.modules, id, &guard.test)
+                    if (resolve_binding(&self.modules, id, &guard.test)
                         == Some(Binding::Intrinsic(Intrinsic::TypeChecking))
+                        || local_type_checking_guard(&suite[..index], guard))
                         && guard.elif_else_clauses.is_empty()
                         && guard.body.iter().all(|statement| {
                             type_aliases::type_statement(statement)
@@ -4914,11 +4954,11 @@ impl<'a> Loader<'a> {
                     if field.simple
                         && field.value.is_none()
                         && let Some(name) = value_name(statement)
-                        && let Some(Binding::ImportedValue(def, _)) =
+                        && let Some(Binding::MemberValue(def, _)) =
                             self.modules[id].bindings.get(name)
                         && matches!(
                             self.modules[def.module].snapshots.get(&def.statement),
-                            Some(ImportSnapshot::Absent { .. })
+                            Some(ModuleSnapshot::Absent { .. })
                         ) =>
                 {
                     self.modules[id].type_guards.push(index);
@@ -5176,6 +5216,41 @@ impl<'a> Loader<'a> {
                                 module_value(statement),
                                 Some(ast::Expr::Call(call)) if resolve_binding(&self.modules, id, &call.func) == Some(Binding::Intrinsic(Intrinsic::RegexCompile))
                             ));
+                    if let Some((targets, _)) = literal_members(statement)
+                        && targets.iter().all(|target| {
+                            let name = target.as_name_expr().unwrap().id.as_str();
+                            !name.starts_with("__")
+                                && !self.modules[id].bindings.contains_key(name)
+                                && self.session.fixed_module_member(id, target)
+                        })
+                        && (!is_entry
+                            || targets.iter().any(|target| {
+                                self.session.needs_module_slot(
+                                    id,
+                                    target.as_name_expr().unwrap().id.as_str(),
+                                )
+                            }))
+                    {
+                        let owner = DefinitionId {
+                            module: id,
+                            statement: index,
+                        };
+                        for (member, target) in targets.iter().enumerate() {
+                            let name = target.as_name_expr().unwrap();
+                            self.bind(
+                                id,
+                                name.id.as_str(),
+                                Binding::MemberValue(owner, member),
+                                statement,
+                            )?;
+                        }
+                        self.modules[id]
+                            .snapshots
+                            .insert(index, ModuleSnapshot::Tuple(targets.len()));
+                        if is_entry {
+                            entry_global = true;
+                        }
+                    }
                     let branch = branch_initializer(statement);
                     if is_entry
                         && !entry_global
@@ -5625,9 +5700,9 @@ impl<'a> Loader<'a> {
             statement: index,
         };
         for (member, (name, _)) in values.iter().enumerate() {
-            self.bind(id, name, Binding::ImportedValue(def, member), guard)?;
+            self.bind(id, name, Binding::MemberValue(def, member), guard)?;
         }
-        let snapshot = ImportSnapshot::Absent {
+        let snapshot = ModuleSnapshot::Absent {
             alias: alias.name.range(),
             values: values.into_iter().map(|(_, v)| v).collect(),
         };
@@ -5712,7 +5787,10 @@ impl<'a> Loader<'a> {
                 Intrinsic::Declaration(
                     "warnings.deprecated"
                         | "typing.AnyStr"
+                        | "typing.Collection"
+                        | "collections.abc.Collection"
                         | "typing.Never"
+                        | "typing.TypeGuard"
                         | "typing.NoReturn"
                         | "typing.TypedDict"
                 ) | Intrinsic::Override
@@ -5903,7 +5981,7 @@ impl<'a> Loader<'a> {
                                 // decorator semantics. Runtime use is separate.
                                 || matches!(
                                     binding,
-                                    Binding::Intrinsic(Intrinsic::Declaration("typing.NoReturn" | "typing.Never" | "typing.TypedDict" | "typing.AnyStr" | "warnings.deprecated"))
+                                    Binding::Intrinsic(Intrinsic::Declaration("typing.NoReturn" | "typing.Never" | "typing.TypeGuard" | "typing.TypedDict" | "typing.AnyStr" | "typing.Collection" | "collections.abc.Collection" | "warnings.deprecated"))
                                 )
                                 || !matches!(
                                     binding,
@@ -5945,7 +6023,7 @@ impl<'a> Loader<'a> {
                             }
                             self.modules[id]
                                 .snapshots
-                                .insert(index, ImportSnapshot::Intrinsic(symbol));
+                                .insert(index, ModuleSnapshot::Intrinsic(symbol));
                             Binding::Value(DefinitionId {
                                 module: id,
                                 statement: index,
@@ -6026,7 +6104,7 @@ impl<'a> Loader<'a> {
                                     self.ordered_imports |= ready;
                                     ready
                                 }
-                                Binding::Value(def) | Binding::ImportedValue(def, _) => {
+                                Binding::Value(def) | Binding::MemberValue(def, _) => {
                                     package && self.initialized(def)
                                 }
                                 Binding::TypeAlias(owner, index)
@@ -6083,16 +6161,16 @@ impl<'a> Loader<'a> {
                             .rebound_values
                             .contains(&def.statement)
                     {
-                        let ImportSnapshot::Values(values) = self.modules[id]
+                        let ModuleSnapshot::Values(values) = self.modules[id]
                             .snapshots
                             .entry(index)
-                            .or_insert_with(|| ImportSnapshot::Values(Vec::new()))
+                            .or_insert_with(|| ModuleSnapshot::Values(Vec::new()))
                         else {
                             unreachable!("a from-import has a single source module")
                         };
                         let member = values.len();
                         values.push(def);
-                        Binding::ImportedValue(
+                        Binding::MemberValue(
                             DefinitionId {
                                 module: id,
                                 statement: index,
@@ -7135,6 +7213,19 @@ fn conditional_imports<'a>(
     .then(|| vec![(name, &guard.body[0])])
 }
 
+/// Some packages avoid importing typing at run time by assigning a local
+/// false sentinel. Only the adjacent straight-line store proves this test
+/// false. The assignment remains observable and later reads are ordinary
+/// module reads. Never treat a spelling alone as a type-only guard.
+fn local_type_checking_guard(before: &[ast::Stmt], guard: &ast::StmtIf) -> bool {
+    let Some(ast::Stmt::Assign(assign)) = before.last() else {
+        return false;
+    };
+    matches!(assign.targets.as_slice(), [ast::Expr::Name(target)] if target.id.as_str() == "TYPE_CHECKING")
+        && matches!(&*assign.value, ast::Expr::BooleanLiteral(b) if !b.value)
+        && matches!(&*guard.test, ast::Expr::Name(test) if test.id.as_str() == "TYPE_CHECKING")
+}
+
 /// Allow an identity check with a closed builtin raise before importing a dependency.
 /// Keep it in the initializer so even a failing guard runs in source order.
 fn module_name_guard(statement: &ast::Stmt) -> bool {
@@ -7253,6 +7344,26 @@ pub(crate) fn value_writes(body: &[ast::Stmt]) -> Vec<&ast::Stmt> {
     let mut writes = Writes::default();
     writes.visit_body(body);
     writes.0
+}
+
+/// The syntax and the RHS arity must prove that unpacking cannot fail.
+/// Leave calls, rebindings, nested patterns and star targets to the usual
+/// assignment logic, including its partial-assignment error behavior.
+pub(crate) fn literal_members(statement: &ast::Stmt) -> Option<(&[ast::Expr], &[ast::Expr])> {
+    let ast::Stmt::Assign(store) = statement else {
+        return None;
+    };
+    let [ast::Expr::Tuple(targets)] = store.targets.as_slice() else {
+        return None;
+    };
+    let ast::Expr::Tuple(values) = &*store.value else {
+        return None;
+    };
+    (!targets.elts.is_empty()
+        && targets.elts.len() == values.elts.len()
+        && targets.elts.iter().all(ast::Expr::is_name_expr)
+        && values.elts.iter().all(ast::Expr::is_literal_expr))
+    .then_some((targets.elts.as_slice(), values.elts.as_slice()))
 }
 
 /// A single named assignment can initialize or replace a module value.

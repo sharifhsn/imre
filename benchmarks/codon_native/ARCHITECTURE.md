@@ -1114,6 +1114,9 @@ python3.14 benchmarks/oss/codon_compare.py --codon "$CODON" --cpu "$CPU" \
   harfbuzz llama.cpp lwip-sarif systemd bazel-lock ruff-checksums uv-checksums \
   wireshark-ignore \
   --runtime "$RUNTIME" --samples 6 --output benchmarks/local/apis.json
+python3.14 benchmarks/oss/codon_compare.py --codon "$CODON" --cpu "$CPU" \
+  --native-apis --only esp-rom espnet-split \
+  --runtime "$RUNTIME" --samples 6 --output benchmarks/local/esp.json
 ```
 
 An optional `--codon-builds DIRECTORY` saves the Codon executables and
@@ -1170,7 +1173,7 @@ the two captured groups from each match of the same expression using
 manager for `writelines`. Check the original exit status and file bytes.
 The recorded source diffs include each change.
 
-The last command adapts only the named Codon copies. CMake and Godot
+The final two commands adapt the named Codon copies. CMake and Godot
 write the same elements one at a time. A successful CMake `open` returns
 a truthy file. Its output handle needs an explicit close to flush the
 last buffer before process exit. The Verkko intersection consumes a set of the input
@@ -1210,6 +1213,23 @@ This comparison is limited to the pinned ASCII input without escapes
 or bracket expressions. On Linux all 65,568 combinations of 16 patterns
 and 4,098 paths agreed with Python's `fnmatchcase`. The script still
 reads the configuration and standard input and filters paths in order.
+
+The ESP ROM generator reads ASCII dates from a JSON table. On Linux
+the compatibility copy joins paths with `os.path.join`, projects the
+JSON fields and supplies an empty default for the optional ROM
+directory. Its indentation helper skips blank lines. It encodes each
+date slice as UTF-8 and folds up to four bytes in little-endian order,
+including the final short slice. The runner checks the output for each
+target and for an unknown target.
+
+The ESPnet splitter reads a key file and a length file and writes four
+parts. The compatibility copy projects the parsed paths, preserves the
+usage string, writes the missing-length warning to standard error,
+declares the nested list type and writes lines in order. The original
+`assign` function still computes the median, sorts keys with the original
+tie break and maintains the heap. Check all four files, including their
+line order. Keep these two comparisons separate so that the existing
+script series remains reproducible.
 
 DuckDB and HarfBuzz use path reads and writes to copy regular files.
 DuckDB also projects the two path arguments. HarfBuzz retains the

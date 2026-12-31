@@ -12,8 +12,8 @@ use super::*;
 #[derive(Clone, Copy)]
 pub(super) struct Field {
     pub(super) ready: usize,
-    value: usize,
-    ty: Type,
+    pub(super) value: usize,
+    pub(super) ty: Type,
     pub(super) shared: Option<class_data::Shadow>,
 }
 
@@ -22,6 +22,8 @@ pub(super) type Slots = Vec<HashMap<String, Field>>;
 struct Writes<'a> {
     receiver: &'a str,
     assignments: Vec<(&'a str, &'a ast::Expr)>,
+    appends: Vec<(&'a str, &'a ast::Expr)>,
+    indexed: Vec<&'a str>,
 }
 
 impl<'a> Visitor<'a> for Writes<'a> {
@@ -31,6 +33,11 @@ impl<'a> Visitor<'a> for Writes<'a> {
         }
         if let ast::Stmt::Assign(assign) = stmt {
             for target in &assign.targets {
+                if let ast::Expr::Subscript(sub) = target
+                    && let Some(name) = crate::classes::receiver_field(&sub.value, self.receiver)
+                {
+                    self.indexed.push(name);
+                }
                 if let ast::Expr::Attribute(attr) = target
                     && attr
                         .value
@@ -40,6 +47,16 @@ impl<'a> Visitor<'a> for Writes<'a> {
                     self.assignments.push((attr.attr.as_str(), &assign.value));
                 }
             }
+        }
+        if let ast::Stmt::Expr(statement) = stmt
+            && let Some(call) = statement.value.as_call_expr()
+            && let Some(method) = call.func.as_attribute_expr()
+            && method.attr.as_str() == "append"
+            && call.arguments.keywords.is_empty()
+            && let [item] = call.arguments.args.as_ref()
+            && let Some(field) = crate::classes::receiver_field(&method.value, self.receiver)
+        {
+            self.appends.push((field, item));
         }
         walk_stmt(self, stmt);
     }
@@ -106,6 +123,8 @@ fn value_type(
         _ => return None,
     })
 }
+
+mod method_fields;
 
 /// Reserve the same private offsets on related cases: a base helper can read a
 /// field first written by a subclass. Existing fields and descriptors keep their
@@ -174,6 +193,7 @@ pub(super) fn slots(
             );
         }
     }
+    method_fields::collect(graph, types, classes, fields, &mut slots);
     let Some(case) = classes.definitions.iter().position(|c| {
         let m = &graph.modules[c.definition.module];
         m.bundled && m.name == "unittest" && c.name == "TestCase"
@@ -219,6 +239,8 @@ pub(super) fn slots(
             let mut writes = Writes {
                 receiver: arg.parameter.name.as_str(),
                 assignments: vec![],
+                appends: Vec::new(),
+                indexed: Vec::new(),
             };
             for stmt in &setup.body {
                 writes.visit_stmt(stmt);

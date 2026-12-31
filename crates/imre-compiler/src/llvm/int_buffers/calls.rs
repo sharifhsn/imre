@@ -238,13 +238,13 @@ mod tests {
     fn large_update_helpers_keep_the_regular_inlining_heuristic() {
         let updates = "    xs[i] = xs[i] + i\n".repeat(32);
         let source = format!(
-            "def change(xs: list[int], i: int) -> None:\n{updates}\ndef run(i: int) -> int:\n    values = [1, 2]\n    change(values, i)\n    return values[i]\nprint(run(1))\n"
+            "def change(xs: list[int], i: int) -> None:\n{updates}\ndef run(i: int) -> int:\n    values = [1] * (i + 1)\n    change(values, i)\n    return values[i]\nprint(run(1))\n"
         );
         let llvm = compile(&source, &CompileOptions::default()).unwrap();
         let header = llvm
             .lines()
             .find(|line| line.starts_with("define internal i8 @fn_0.views("))
-            .unwrap();
+            .expect("a fresh repeated list should forward a view");
         assert!(!header.contains("alwaysinline"));
     }
 

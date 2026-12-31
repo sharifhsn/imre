@@ -2027,10 +2027,9 @@ print(a.__doc__)
     "absent_inherited": ABSENT_INT.replace(
         "first = Record(8)", "class Child(Record):\n    pass\n\n\nfirst = Child(8)",
     ).replace("first.payload = 0", "first.payload = 9"),
-    "absent_aug": ABSENT_INT.replace(
-        "print(first.payload)", "first.payload += 8",
-    ).split("first.payload = 0")[0]
-    + "first.payload = 7\nfirst.payload += 6\nprint(first.payload)\n",
+    "absent_aug_wrong_type": (FIXTURES / "absent_aug.py").read_text().replace(
+        "first.payload += 6", 'first.payload += "six"',
+    ),
     "absent_stream_delete": (FIXTURES / "absent_stream_text.py").read_text()
     + 'del first.payload\nprint(hasattr(first, "payload"))\n',
     "init_calls_read": CALL_GRAPH.replace(

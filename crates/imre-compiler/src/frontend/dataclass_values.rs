@@ -183,9 +183,7 @@ pub(super) fn repr_supported(ty: Type, types: &Types) -> bool {
         | Type::CsvWriter
         | Type::BinaryStruct(_)
         | Type::RegexBytesPattern
-        | Type::RegexBytesMatch
         | Type::RegexPattern
-        | Type::RegexMatch
         | Type::ObjectValue
         | Type::RedirectStdout { .. }
         | Type::TextIO
@@ -433,6 +431,9 @@ fn reflexive(ty: Type, classes: &ClassInfo) -> bool {
     }
 }
 
+// Match instances retain their identity through both object handles
+// and closed text/bytes unions. The object comparator accepts only the
+// same handle. Patterns have value semantics and stay opaque.
 fn contains_opaque(ty: Type, types: &Types) -> bool {
     matches!(
         ty,
@@ -455,9 +456,7 @@ fn contains_opaque(ty: Type, types: &Types) -> bool {
             | Type::JsonDecoder
             | Type::JsonEncoder
             | Type::RegexBytesPattern
-            | Type::RegexBytesMatch
             | Type::RegexPattern
-            | Type::RegexMatch
             | Type::StringKeys
             | Type::CsvRow
             | Type::CsvReader(_)

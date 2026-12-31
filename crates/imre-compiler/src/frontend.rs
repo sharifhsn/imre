@@ -2962,6 +2962,12 @@ annotation_in_class(value, graph,module,classes,types,owner)
             _ => None,
         });
     let returns = returns
+        .or_else(|| {
+            let Type::Class(owner) = receiver? else {
+                return None;
+            };
+            recursive_records::method_result(function, class_info, owner)
+        })
         .or_else(|| recursive_records::conditional_constructor(function, graph, module, classes))
         .or_else(|| {
             (receiver.is_none() && recursive_records::integer_fold(function, graph, module))

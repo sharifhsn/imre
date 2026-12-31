@@ -496,7 +496,11 @@ mod tests {
                 let stop = BigUint::from(77u32);
                 for i in 0..500 {
                     assert_eq!(imre_random_float().to_bits(), expected.random().to_bits());
-                    assert_eq!(random_below(&stop).unwrap(), expected.below(&stop).unwrap());
+                    let (Ok(actual), Ok(next)) = (random_below(&stop), expected.below(&stop))
+                    else {
+                        panic!("bounded draw failed");
+                    };
+                    assert_eq!(actual, next);
                     if i % 2 == 0 {
                         assert_eq!(with_generator(Generator::word), expected.word());
                     }

@@ -127,6 +127,99 @@ impl<'a> Visitor<'a> for Writers<'_> {
     }
 }
 
+/// A recursive method can block the first call that supplies an
+/// argument type. Two local facts can establish its result in advance:
+/// no value returns, or following a typed link until reaching its owner.
+/// The ordinary checker still verifies each call, assignment and exit.
+pub(super) fn method_result(
+    function: &ast::StmtFunctionDef,
+    classes: &ClassInfo,
+    owner: usize,
+) -> Option<Type> {
+    use ruff_python_ast::visitor::walk_stmt;
+
+    if function.is_async
+        || function.returns.is_some()
+        || !function.decorator_list.is_empty()
+        || imre_ast::code_flags::is_generator(&function.body)
+    {
+        return None;
+    }
+    struct Flow<'a> {
+        method: &'a str,
+        calls: bool,
+        returns: Vec<Option<&'a ast::Expr>>,
+    }
+    impl<'a> Visitor<'a> for Flow<'a> {
+        fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
+            match stmt {
+                ast::Stmt::ClassDef(_) | ast::Stmt::FunctionDef(_) => return,
+                ast::Stmt::Return(ret) => self.returns.push(ret.value.as_deref()),
+                _ => {}
+            }
+            walk_stmt(self, stmt);
+        }
+
+        fn visit_expr(&mut self, expr: &'a ast::Expr) {
+            if let Some(call) = expr.as_call_expr()
+                && call
+                    .func
+                    .as_attribute_expr()
+                    .is_some_and(|a| a.attr.as_str() == self.method)
+            {
+                self.calls = true;
+            }
+            walk_expr(self, expr);
+        }
+    }
+    let mut flow = Flow {
+        method: function.name.as_str(),
+        calls: false,
+        returns: Vec::new(),
+    };
+    flow.visit_body(&function.body);
+    if !flow.calls {
+        return None;
+    }
+    if flow
+        .returns
+        .iter()
+        .all(|ret| ret.is_none_or(ast::Expr::is_none_literal_expr))
+    {
+        return Some(Type::None);
+    }
+    let class = &classes.declarations.definitions[owner];
+    if !class.bases.is_empty() || classes.has_concrete_subclasses(owner) {
+        return None;
+    }
+    let first = function
+        .parameters
+        .iter_non_variadic_params()
+        .next()?
+        .name()
+        .as_str();
+    let ast::Stmt::Assign(initial) = function.body.first()? else {
+        return None;
+    };
+    let [ast::Expr::Name(local)] = initial.targets.as_slice() else {
+        return None;
+    };
+    let field = crate::classes::receiver_field(&initial.value, first)?;
+    let link = classes.setup_fields[owner].get(field)?;
+    if link.ty != Type::Class(owner) || link.shared.is_some() {
+        return None;
+    }
+    if !matches!(function.body.last(), Some(ast::Stmt::Return(_)))
+        || !flow
+            .returns
+            .iter()
+            .all(|ret| matches!(ret, Some(ast::Expr::Name(name)) if name.id == local.id))
+    {
+        return None;
+    }
+    Some(Type::Class(owner))
+}
+
 /// A direct constructor in both arms gives a type before visiting
 /// recursive arguments. Both arms are still checked in full.
 pub(super) fn conditional_constructor(

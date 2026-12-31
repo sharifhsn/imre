@@ -932,6 +932,11 @@ impl Checker<'_> {
             ty: Type::Bool,
             kind: ExprKind::Builtin(Builtin::IsNone, vec![local.clone()]),
         };
+        let suffix = if attr.ctx == ast::ExprContext::Store {
+            " and no __dict__ for setting new attributes"
+        } else {
+            ""
+        };
         let error = Statement::raise(Expr {
             ty: Type::Exception,
             kind: ExprKind::Exception {
@@ -939,7 +944,7 @@ impl Checker<'_> {
                 message: Some(Box::new(Expr {
                     ty: Type::Str,
                     kind: ExprKind::Str(format!(
-                        "'NoneType' object has no attribute '{}'",
+                        "'NoneType' object has no attribute '{}'{suffix}",
                         attr.attr
                     )),
                 })),

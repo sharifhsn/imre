@@ -2455,7 +2455,30 @@ impl Inference {
         // Even an entirely annotated graph may write an ancestor
         // into an optional slot initially declared with a subclass.
         let record_fields = classes.has_record_store_candidates();
-        if constructor_inputs || stream_inputs || module_inputs || mapping_fields || record_fields {
+        // An annotated client can be the only writer of a late
+        // attribute. Its return signature may be complete before any
+        // concrete store supplies the field's layout. Run discovery
+        // once even when no parameter or return is outstanding.
+        let late_attributes =
+            classes
+                .declarations
+                .definitions
+                .iter()
+                .enumerate()
+                .any(|(id, class)| {
+                    !class.fixed_slots
+                        && class
+                            .pending_slots
+                            .iter()
+                            .any(|name| !classes.setup_fields[id].contains_key(name))
+                });
+        if constructor_inputs
+            || stream_inputs
+            || module_inputs
+            || mapping_fields
+            || record_fields
+            || late_attributes
+        {
             self.widened.set(true);
         }
         // A subclass can supply the only payload for a defining initializer's
@@ -2595,7 +2618,7 @@ impl Inference {
                 })?;
             (callers.len() > original).then_some(callers)
         })();
-        let mut first_open_return = sources.as_ref().map(|_| 0);
+        let mut first_open_return = sources.as_ref().filter(|_| !late_attributes).map(|_| 0);
         let argument_sources = sources.as_ref().filter(|callers| !callers.is_empty());
         // Origins of captured lists are fixed by the declaration. Keep
         // just these edges across rounds, never a provisional layout or

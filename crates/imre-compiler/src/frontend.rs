@@ -3344,9 +3344,7 @@ fn annotation_with_aliases(
             owner,
             alias_depth,
         )
-        .map_err(|message| {
-            invalid(&format!("invalid quoted annotation: {message}")).classified(message.kind)
-        });
+        .map_err(|message| message.in_quoted_annotation(invalid));
     }
     if let Some(ty) = annotations::fixed_instance_type(binding) {
         return Ok(ty);

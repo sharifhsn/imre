@@ -140,6 +140,18 @@ impl Report {
         Self::new(at(source.span(site), message))
     }
 
+    /// A quoted expression has offsets within the string, but following a
+    /// type alias can bring us back to an actual source file. Preserve that
+    /// diagnostic and its primary span. Re-rendering it as message text
+    /// would turn the context prefix into part of the path in --all-blockers.
+    pub(super) fn in_quoted_annotation(self, invalid: impl FnOnce(&str) -> Self) -> Self {
+        if self.has_named_source() {
+            self
+        } else {
+            invalid(&format!("invalid quoted annotation: {self}")).classified(self.kind)
+        }
+    }
+
     pub(crate) fn unnamed(source: &str, site: &impl Ranged, message: impl fmt::Display) -> Self {
         let file = SourceFileBuilder::new("", source).finish();
         Self::new(at(Span::from(file).with_range(site.range()), message))
@@ -159,6 +171,11 @@ impl<M> Report<M> {
 
     pub(crate) fn plain(message: M) -> Self {
         Self::from_payload(Payload::Plain(message))
+    }
+
+    fn has_named_source(&self) -> bool {
+        matches!(&self.payload, Payload::Located(diagnostic)
+                if diagnostic.primary_span().is_some_and(|span| matches!(span.file(), ruff_db::diagnostic::UnifiedFile::Ruff(file) if !file.name().is_empty())))
     }
 
     fn range(&self) -> Option<TextRange> {
@@ -278,8 +295,7 @@ impl Report {
 impl<M: fmt::Display> fmt::Display for Report<M> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if let Some(path) = &self.path
-            && !matches!(&self.payload, Payload::Located(diagnostic)
-                if diagnostic.primary_span().is_some_and(|span| matches!(span.file(), ruff_db::diagnostic::UnifiedFile::Ruff(file) if !file.name().is_empty())))
+            && !self.has_named_source()
         {
             write!(f, "{}:", path.display())?;
         }
@@ -421,5 +437,29 @@ impl Failure {
             )
             .in_module(graph, module),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quoted_alias_errors_preserve_the_definition_location() {
+        let source = Source::new(Path::new("defs.py"), "Type = Alias".into());
+        let range = TextRange::default();
+        let located = Report::at(&source, &range, "type alias cycle");
+        let same = located.in_quoted_annotation(|_| panic!("alias already has a source file"));
+        assert!(
+            same.to_string()
+                .starts_with("defs.py:1:1: Imre: type alias cycle")
+        );
+        let unlocated = Report::unnamed("Bad", &range, "invalid type")
+            .in_quoted_annotation(|message| Report::at(&source, &range, message));
+        assert!(
+            unlocated
+                .to_string()
+                .starts_with("defs.py:1:1: Imre: invalid quoted annotation")
+        );
     }
 }

@@ -31,6 +31,26 @@ pub(super) fn generator_frame(module: String, mut body: Vec<Statement>) -> State
     }
 }
 
+/// Source order matters when both arguments are written by name. In
+/// particular the counter expression can precede evaluation of the iterable.
+fn enumerate_arguments(call: &ast::ExprCall) -> Option<(&ast::Expr, Option<&ast::Expr>)> {
+    let mut values = [None; 2];
+    for (i, arg) in call.arguments.args.iter().enumerate() {
+        *values.get_mut(i)? = Some(arg);
+    }
+    for keyword in &call.arguments.keywords {
+        let index = match keyword.arg.as_ref()?.as_str() {
+            "iterable" => 0,
+            "start" => 1,
+            _ => return None,
+        };
+        if values[index].replace(&keyword.value).is_some() {
+            return None;
+        }
+    }
+    Some((values[0]?, values[1]))
+}
+
 /// Recognize a forward split with a literal one-byte separator and no limit.
 fn byte_split_source(source: &Iteration) -> Option<(&Expr, u8)> {
     let Iteration::Container {
@@ -1296,29 +1316,29 @@ impl<'s> Checker<'s> {
                 self.callback_input(call, element, pipeline, Consumption::Normal, join)?
             }
             PipelineBuiltin::Enumerate => {
-                if !call.arguments.keywords.is_empty()
-                    || !(1..=2).contains(&call.arguments.args.len())
-                {
+                let Some((iterable, initial)) = enumerate_arguments(call) else {
                     return Err(error(
                         self.source,
                         call,
-                        "enumerate requires an iterable and an optional positional integer start",
+                        "enumerate requires an iterable and an optional integer start",
                     ));
-                }
+                };
+                let start_first = initial.is_some_and(|start| start.start() < iterable.start());
                 let fields =
                     element.and_then(|ty| self.types.fields(self.types.payload(ty).unwrap_or(ty)));
                 let element = fields.as_deref().and_then(|fields| match fields {
                     [Type::Int, element] => Some(*element),
                     _ => None,
                 });
-                let source = self.expansion_input(&call.arguments.args[0], element)?;
-                if let Some(needle) = split_needle
+                let source = self.expansion_input(iterable, element)?;
+                if !start_first
+                    && let Some(needle) = split_needle
                     && let Some((text, separator)) = byte_split_source(&source)
                     && text.ty == Type::Str
                     && !needle.is_empty()
                     && !needle.as_bytes().contains(&separator)
                 {
-                    let start = if let Some(expr) = call.arguments.args.get(1) {
+                    let start = if let Some(expr) = initial {
                         self.expr_expected(expr, Type::Int)?
                     } else {
                         Expr::integer(0)
@@ -1335,13 +1355,18 @@ impl<'s> Checker<'s> {
                 let source = self.fuse_split(source);
                 let mut input = self.prepare_iteration(source, call, false)?;
                 self.hint_empty_iteration(&input, element);
-                let start = if let Some(start) = call.arguments.args.get(1) {
+                let start = if let Some(start) = initial {
                     self.expr_expected(start, Type::Int)?
                 } else {
                     Expr::integer(0)
                 };
                 let counter = self.hidden(Type::Int);
-                input.evaluate.push(Statement::Assign(counter, start));
+                let init = Statement::Assign(counter, start);
+                if start_first {
+                    input.evaluate.insert(0, init);
+                } else {
+                    input.evaluate.push(init);
+                }
                 input.evaluate.append(&mut input.acquire);
                 let ty = self.types.tuple(vec![Type::Int, self.locals[input.value]]);
                 let value = self.hidden(ty);

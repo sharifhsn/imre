@@ -6660,10 +6660,10 @@ impl Emitter<'_, '_> {
                     small_integer: false,
                 }
             }
-            Builtin::JsonIsInt => {
+            Builtin::JsonIsInstance(mask) => {
+                let value = self.optional_object_pointer(&args[0].value);
                 let bit = self.instruction(format!(
-                    "call i32 @imre_json_is_int(ptr {})",
-                    args[0].value.operand
+                    "call i32 @imre_json_is_instance(ptr {value}, i32 {mask})"
                 ));
                 Value {
                     ty: Type::Bool,
@@ -13306,7 +13306,7 @@ declare i32 @imre_json_equal(ptr, ptr)
 declare i32 @imre_json_set_field(ptr, ptr, ptr)
 declare ptr @imre_json_get_receiver(ptr)
 declare ptr @imre_json_add_fields(ptr, ptr, i64, i64, ptr, i64, i64)
-declare i32 @imre_json_is_int(ptr)
+declare i32 @imre_json_is_instance(ptr, i32)
 declare i64 @imre_json_select(ptr, ptr, i64, i32, ptr)
 declare i64 @imre_json_field_index(ptr, ptr, i64, i32)
 declare i64 @imre_json_project_index(ptr, i64, i32, ptr)

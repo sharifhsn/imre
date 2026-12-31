@@ -11581,7 +11581,32 @@ impl<'a> Checker<'a> {
             .iter()
             .map(|at| self.expr(at).map(Self::inferred_stream))
             .collect::<StdResult<Vec<_>, _>>()?;
-        let shared = self.classes.declarations.shared_record_view(&values);
+        let shared = self
+            .classes
+            .declarations
+            .shared_record_view(&values)
+            .or_else(|| {
+                // Match an annotated list[T | None] regardless of display order.
+                // Only add presence to an existing invariant payload. Nested
+                // mutable containers must not change their element type here.
+                if !values
+                    .iter()
+                    .any(|v| matches!(v.ty, Type::None | Type::Optional(_)))
+                {
+                    return None;
+                }
+                let ty = values.iter().find(|v| v.ty != Type::None)?.ty;
+                let payload = self.types.payload(ty).unwrap_or(ty);
+                if matches!(payload, Type::Unrepresented | Type::ObjectValue)
+                    || !values.iter().all(|item| {
+                        item.ty == Type::None
+                            || self.types.payload(item.ty).unwrap_or(item.ty) == payload
+                    })
+                {
+                    return None;
+                }
+                Some(self.types.optional(payload))
+            });
         let mut element = values.first().map_or(Type::Int, |item| item.ty);
         let mut mixed = false;
         for (item, value) in values.iter().zip(&list.elts) {

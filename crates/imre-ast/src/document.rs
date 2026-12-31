@@ -70,3 +70,44 @@ macro_rules! define_operations {
 }
 
 document_operations!(define_operations);
+
+/// Concrete alternatives stored by the immutable JSON and TOML arenas.
+/// A type test receives a mask of alternatives accepted by the source
+/// classes, so the runtime only inspects the existing node discriminant.
+#[derive(Clone, Copy)]
+#[repr(u32)]
+pub enum ParsedKind {
+    Null,
+    Bool,
+    Int,
+    Float,
+    Str,
+    List,
+    Dict,
+    Date,
+    Time,
+    DateTime,
+}
+
+impl ParsedKind {
+    pub const fn bit(self) -> u32 {
+        1 << (self as u32)
+    }
+
+    pub const ALL: u32 = (Self::DateTime.bit() << 1) - 1;
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Null => "NoneType",
+            Self::Bool => "bool",
+            Self::Int => "int",
+            Self::Float => "float",
+            Self::Str => "str",
+            Self::List => "list",
+            Self::Dict => "dict",
+            Self::Date => "datetime.date",
+            Self::Time => "datetime.time",
+            Self::DateTime => "datetime.datetime",
+        }
+    }
+}

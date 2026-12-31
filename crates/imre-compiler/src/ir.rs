@@ -2562,7 +2562,7 @@ pub(crate) enum Builtin {
     JsonContains,
     /// Both lookups borrow the same local JSON document and use literal integer defaults.
     JsonAddFields(String, String),
-    JsonIsInt,
+    JsonIsInstance(u32),
     /// Bind the JSON object method before effectful arguments are evaluated.
     JsonGetReceiver,
     /// Stores into a private parsed root used only for serialization.

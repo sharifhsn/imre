@@ -760,7 +760,7 @@ impl Builtin {
             | Self::TryDigitSums(_)
             | Self::IsNone
             | Self::MarkMockCallList
-            | Self::JsonIsInt
+            | Self::JsonIsInstance(_)
             | Self::WallTime
             | Self::CacheNew
             | Self::CacheTable
@@ -1261,6 +1261,13 @@ impl Builtin {
             }
             Self::TupleGet => {
                 matches!(args, [tuple, index] if index.ty == Type::Int && types.homogeneous_tuple_element(tuple.ty) == Some(result))
+            }
+            Self::JsonIsInstance(mask) => {
+                *mask & !imre_ast::document::ParsedKind::ALL == 0
+                    && result == Type::Bool
+                    && matches!(args, [v] if matches!(
+                        types.payload(v.ty).unwrap_or(v.ty),
+                        Type::JsonRoot | Type::JsonValue | Type::JsonObject))
             }
             Self::JsonSetField(_) => {
                 signature(&[Type::JsonValue, Type::JsonRoot, Type::Str], Type::None)

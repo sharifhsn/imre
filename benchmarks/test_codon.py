@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -16,6 +17,7 @@ import codon_memory as memory
 import codon_records as records
 import codon_runtime as runtime
 import codon_structs as layouts
+from applications import upstream
 from codon_native import score
 from kernels import applications as cli
 from kernels import revisions
@@ -496,6 +498,28 @@ class ScoreTests(unittest.TestCase):
 
 
 class ApplicationTests(unittest.TestCase):
+    def test_stream_probes_stage_the_same_diagnostics_as_the_ruff_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            work = root / "diagnostics"
+            work.mkdir()
+            with patch.object(upstream, "stream", side_effect=lambda *args: args[2:]):
+                staged = upstream.diagnostics(
+                    SimpleNamespace(codon_streams="codon"), work
+                )
+                self.assertFalse((root / "ruff").exists())
+                upstream.captures.unpack(upstream.RUFF_STUDY, root / "ruff")
+                shared = upstream.diagnostics(SimpleNamespace(codon_streams=None), work)
+                self.assertEqual(staged, shared)
+                self.assertEqual(staged[1], 23_600)
+                self.assertEqual(
+                    sum(
+                        json.loads(line)["severity"] == "major"
+                        for line in staged[0].splitlines()
+                    ),
+                    staged[1],
+                )
+
     def test_taq_uses_the_line_limit_even_when_rows_exceed_the_text_budget(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

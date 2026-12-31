@@ -474,6 +474,19 @@ impl Checker<'_> {
         {
             return Err(self.unsupported_builtin("descriptor lookup on a class factory", attribute));
         }
+        if let Some(original) = self.types.prefix_target(receiver.ty) {
+            if name == "__wrapped__" {
+                return Ok(Some(builtin(
+                    Builtin::CallableContext,
+                    original,
+                    vec![receiver.clone()],
+                )));
+            }
+            if typing::attribute_index(name).is_some() || name == "__doc__" {
+                return Err(self.unsupported_builtin("copied wrapper metadata", attribute));
+            }
+            return Ok(None);
+        }
         let site = self.types.source_method_site(receiver.ty);
         if site.is_some_and(|(_, _, ty)| matches!(ty, None | Some(Type::BuiltinClass)))
             && (typing::attribute_index(name).is_some() || name == "__doc__")

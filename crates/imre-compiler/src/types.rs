@@ -76,6 +76,9 @@ enum Shape {
     SourceMethod(Type, usize, usize, Option<Type>),
     RecordConstructor(usize, Vec<Type>),
     PartialCallable(PartialFunction),
+    /// Public call ABI and the one captured original function. Only the
+    /// original has the extra parameter supplied by the wrapper.
+    PrefixWrapper(Type, Type),
     DeclaredCache(Type, usize),
     CachedCallable(CachedFunction),
     DispatchCallable(DispatchFunction),
@@ -466,6 +469,7 @@ impl Types {
                         | Shape::CachedCallable(_)
                         | Shape::DispatchCallable(_)
                         | Shape::PartialCallable(_)
+                        | Shape::PrefixWrapper(..)
                 )
             ),
             Type::Optional(id) => matches!(storage.shapes.get(id), Some(Shape::Optional(_))),
@@ -633,6 +637,7 @@ impl Types {
                     vec![*callable]
                 }
                 Shape::PartialCallable(p) => vec![p.callable, p.frame],
+                Shape::PrefixWrapper(public, target) => vec![*public, *target],
                 Shape::CachedCallable(c) => vec![c.callable, c.frame, c.table],
                 Shape::DispatchCallable(d) => vec![d.callable, d.frame, d.registry],
                 Shape::Callable(params, returns) => {
@@ -2865,6 +2870,20 @@ impl Types {
         matches!(ty, Type::Dict(id) if matches!(self.0.borrow().shapes[id], Shape::DispatchRegistry(_)))
     }
 
+    pub(crate) fn prefix_wrapper(&self, public: Type, target: Type) -> Type {
+        Type::Callable(self.intern(Shape::PrefixWrapper(public, target)))
+    }
+
+    pub(crate) fn prefix_target(&self, wrapper: Type) -> Option<Type> {
+        let Type::Callable(id) = wrapper else {
+            return None;
+        };
+        match self.0.borrow().shapes.get(id)? {
+            Shape::PrefixWrapper(_, target) => Some(*target),
+            _ => None,
+        }
+    }
+
     pub(crate) fn signature(&self, ty: Type) -> Option<(Vec<Type>, Type)> {
         let Type::Callable(id) = ty else { return None };
         match &self.0.borrow().shapes[id] {
@@ -2883,6 +2902,7 @@ impl Types {
             Shape::CachedCallable(c) => self.signature(c.callable),
             Shape::DispatchCallable(d) => self.signature(d.callable),
             Shape::PartialCallable(p) => self.signature(p.callable),
+            Shape::PrefixWrapper(public, _) => self.signature(*public),
             _ => unreachable!("callable type identity has a callable shape"),
         }
     }
@@ -3455,6 +3475,7 @@ impl TypeDescription<'_> {
                 self.write_type(Type::Class(*class))?;
             }
             Shape::PartialCallable(p) => return self.write_type(p.callable),
+            Shape::PrefixWrapper(public, _) => return self.write_type(*public),
             Shape::Callable(params, returns) => {
                 self.write_str("Callable[[")?;
                 self.write_types(params, ", ")?;

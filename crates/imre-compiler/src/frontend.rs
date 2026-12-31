@@ -137,6 +137,7 @@ mod platform;
 mod posixpath;
 mod power_bounds;
 mod powers;
+mod prefix_wrappers;
 mod processes;
 mod projected_equality;
 mod properties;
@@ -1191,14 +1192,30 @@ fn lower_graph(
                             classes.declarations,
                         )
                     };
-                    let mut signature = match signature(
-                        &function,
-                        &function.decorator_list,
-                        graph,
-                        defaults,
-                        &classes,
-                        None,
-                        inference,
+                    let specialized = if matches!(&function, Cow::Borrowed(_)) {
+                        prefix_wrappers::specialize(
+                            &mut function,
+                            owner,
+                            graph,
+                            &classes,
+                            inference,
+                        )
+                    } else {
+                        None
+                    };
+                    let mut signature = match specialized.map_or_else(
+                        || {
+                            signature(
+                                &function,
+                                &function.decorator_list,
+                                graph,
+                                defaults,
+                                &classes,
+                                None,
+                                inference,
+                            )
+                        },
+                        Ok,
                     ) {
                         Ok(signature) => signature,
                         Err(error) => {

@@ -1,11 +1,12 @@
 //! Borrow the backing storage of stable integer-list parameters during loops
 //! that only read or overwrite integer elements. Aliases keep seeing each store.
+pub(super) mod calls;
 use super::*;
 use std::collections::BTreeSet;
 
 /// A fresh local integer list can keep its backing buffer across calls when its
 /// only observed uses are scalar reads, overwrites, or length checks.
-pub(super) fn fixed_locals(f: &Function) -> Vec<bool> {
+pub(super) fn fixed_locals(f: &Function, plans: &calls::Plans) -> Vec<bool> {
     let mut starts = HashSet::new();
     let mut fixed = vec![false; f.locals.len()];
     for statement in &f.body {
@@ -51,6 +52,15 @@ pub(super) fn fixed_locals(f: &Function) -> Vec<bool> {
     });
     ir::walk_expressions(&f.body, &mut |value| match &value.kind {
         ExprKind::Local(slot) => uses[*slot] += 1,
+        ExprKind::Call(id, args) => {
+            if let Some(plan) = plans.get(id) {
+                for &(position, _) in plan {
+                    if let ExprKind::Local(slot) = args.values[args.order[position]].kind {
+                        uses[slot] -= 1;
+                    }
+                }
+            }
+        }
         ExprKind::Builtin(Builtin::ListGet(_) | Builtin::Len | Builtin::Bool, args) => {
             if let Some(Expr {
                 kind: ExprKind::Local(slot),

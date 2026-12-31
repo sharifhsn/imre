@@ -192,12 +192,12 @@ impl Builder<'_> {
                 };
                 match field.layout {
                     Layout::Node(base) => child(v, base),
-                    Layout::Nodes(base) => self
-                        .arena
-                        .sequence(v, false)
-                        .words
-                        .iter()
-                        .all(|&x| child(x, base)),
+                    Layout::Nodes(base) | Layout::NullableNodes(base) => {
+                        self.arena.sequence(v, false).words.iter().all(|&x| {
+                            (x != 0 || matches!(field.layout, Layout::NullableNodes(_)))
+                                && child(x, base)
+                        })
+                    }
                     Layout::Text => (v as usize) < self.arena.ends.len(),
                     Layout::Constant => (v as usize) < self.arena.literals.len(),
                     Layout::Integer | Layout::Texts => true,

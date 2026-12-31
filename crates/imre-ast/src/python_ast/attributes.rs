@@ -2,7 +2,7 @@
 //! Integer source-span attributes can coexist with a field of the same
 //! name on another node class. Rows never store redundant location data.
 
-use super::{Kind, LOCATION_NAMES, Node, Value};
+use super::{Field, Kind, LOCATION_NAMES, Node, Value};
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum Metadata {
@@ -36,6 +36,27 @@ pub enum Attribute {
 }
 
 impl Kind {
+    /// A base-class annotation can use a direct arena slot only when every
+    /// concrete parser result agrees on both slot and layout. Keep the base
+    /// class's own _fields and reflection descriptors unchanged.
+    pub fn field_projection(self, name: &str) -> Option<(usize, Field)> {
+        let direct = |kind: Kind| {
+            let i = kind.field_index(name)?;
+            Some((i, kind.schema().fields[i]))
+        };
+        if self == Self::Ast || !self.schema().fields.is_empty() {
+            return direct(self);
+        }
+        let mut children = Self::ALL
+            .iter()
+            .copied()
+            .filter(|&k| k.schema().parent == self);
+        let common = direct(children.next()?)?;
+        children
+            .all(|child| direct(child) == Some(common))
+            .then_some(common)
+    }
+
     /// Resolve declared fields first. TypeIgnore.lineno, for example, is
     /// the line of a comment and has no associated location column.
     pub fn attribute(self, name: &str) -> Option<Attribute> {

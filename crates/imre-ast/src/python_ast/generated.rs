@@ -26,7 +26,7 @@ kinds! {
     Continue, "Continue", PythonStmt, true, [];
     Del, "Del", PythonExprContext, false, [];
     Delete, "Delete", PythonStmt, true, ["targets" => Nodes(Kind::PythonExpr) false];
-    Dict, "Dict", PythonExpr, true, ["keys" => Nodes(Kind::PythonExpr) false, "values" => Nodes(Kind::PythonExpr) false];
+    Dict, "Dict", PythonExpr, true, ["keys" => NullableNodes(Kind::PythonExpr) false, "values" => Nodes(Kind::PythonExpr) false];
     DictComp, "DictComp", PythonExpr, true, ["key" => Node(Kind::PythonExpr) false, "value" => Node(Kind::PythonExpr) false, "generators" => Nodes(Kind::PythonComprehension) false];
     Div, "Div", PythonOperator, false, [];
     Eq, "Eq", PythonCmpop, false, [];
@@ -110,7 +110,7 @@ kinds! {
     YieldFrom, "YieldFrom", PythonExpr, true, ["value" => Node(Kind::PythonExpr) false];
     PythonAlias, "alias", Ast, true, ["name" => Text false, "asname" => Text true];
     PythonArg, "arg", Ast, true, ["arg" => Text false, "annotation" => Node(Kind::PythonExpr) true, "type_comment" => Text true];
-    PythonArguments, "arguments", Ast, false, ["posonlyargs" => Nodes(Kind::PythonArg) false, "args" => Nodes(Kind::PythonArg) false, "vararg" => Node(Kind::PythonArg) true, "kwonlyargs" => Nodes(Kind::PythonArg) false, "kw_defaults" => Nodes(Kind::PythonExpr) false, "kwarg" => Node(Kind::PythonArg) true, "defaults" => Nodes(Kind::PythonExpr) false];
+    PythonArguments, "arguments", Ast, false, ["posonlyargs" => Nodes(Kind::PythonArg) false, "args" => Nodes(Kind::PythonArg) false, "vararg" => Node(Kind::PythonArg) true, "kwonlyargs" => Nodes(Kind::PythonArg) false, "kw_defaults" => NullableNodes(Kind::PythonExpr) false, "kwarg" => Node(Kind::PythonArg) true, "defaults" => Nodes(Kind::PythonExpr) false];
     PythonBoolop, "boolop", Ast, false, [];
     PythonCmpop, "cmpop", Ast, false, [];
     PythonComprehension, "comprehension", Ast, false, ["target" => Node(Kind::PythonExpr) false, "iter" => Node(Kind::PythonExpr) false, "ifs" => Nodes(Kind::PythonExpr) false, "is_async" => Integer false];

@@ -18,13 +18,14 @@ pub use operations::{AstOp, AstType};
 pub enum Layout {
     Node(Kind),
     Nodes(Kind),
+    NullableNodes(Kind),
     Text,
     Texts,
     Integer,
     Constant,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Field {
     pub name: &'static str,
     pub layout: Layout,
@@ -279,7 +280,7 @@ impl<'a> Node<'a> {
         let word = self.arena.word(row, index);
         Some(match layout {
             Layout::Node(_) => self.arena.view(word).map_or(Value::None, Value::Node),
-            Layout::Nodes(_) | Layout::Texts => {
+            Layout::Nodes(_) | Layout::NullableNodes(_) | Layout::Texts => {
                 Value::List(self.arena.sequence(word, layout == Layout::Texts))
             }
             Layout::Integer => Value::Integer(i64::from(word as i32)),

@@ -17,12 +17,16 @@ def variant(name: str) -> str:
     return "Python" + "".join(part.capitalize() for part in name.split("_"))
 
 
-def field_type(annotation: object) -> str:
+def field_type(owner: str, field: str, annotation: object) -> str:
     if typing.get_origin(annotation) is list:
         (item,) = typing.get_args(annotation)
         if item is str:
             return "Texts"
-        return f"Nodes(Kind::{variant(item.__name__)})"
+        # CPython's ASDL uses a null slot for **mapping and for a required
+        # keyword-only argument. _field_types omits this element nullability.
+        nullable = (owner, field) in {("Dict", "keys"), ("arguments", "kw_defaults")}
+        layout = "NullableNodes" if nullable else "Nodes"
+        return f"{layout}(Kind::{variant(item.__name__)})"
     options = typing.get_args(annotation)
     if type(None) in options:
         annotation, = (t for t in options if t is not type(None))
@@ -59,7 +63,7 @@ def generate() -> str:
         assert cls._attributes in ((), locations)
         parent = cls.__base__.__name__ if cls is not ast.AST else name
         location = "true" if cls._attributes else "false"
-        fields = ", ".join(f'"{key}" => {field_type(value)} {str(type(None) in typing.get_args(value)).lower()}' for key, value in spec.items())
+        fields = ", ".join(f'"{key}" => {field_type(name, key, value)} {str(type(None) in typing.get_args(value)).lower()}' for key, value in spec.items())
         output.append(f'    {variant(name)}, "{name}", {variant(parent)}, {location}, [{fields}];')
     output.append("}")
     return "\n".join(output) + "\n"

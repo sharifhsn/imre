@@ -1,9 +1,7 @@
 //! Static binding and field selection for Python's sealed ast module.
 use super::*;
 use crate::ir::InstanceType;
-use imre_ast::python_ast::{
-    AstOp as Op, AstType as Shape, Attribute, Kind, Layout, Metadata, location_index,
-};
+use imre_ast::python_ast::{AstOp as Op, AstType as Shape, Kind, Layout, Metadata, location_index};
 
 pub(super) const FIELD: Type = Type::PythonAst(Shape::Field);
 
@@ -230,8 +228,26 @@ impl Checker<'_> {
                 vec![value],
             ));
         }
-        if let Some(position) = location_index(field)
-            && !matches!(shape, Shape::Node(kind) if matches!(kind.attribute(field), Some(Attribute::Field(_))))
+        let projection = match shape {
+            Shape::Node(kind) => kind.field_projection(field),
+            Shape::Alternatives(id) => {
+                self.types
+                    .members(Type::Union(id as usize))
+                    .and_then(|members| {
+                        let select = |ty| match ty {
+                            Type::PythonAst(Shape::Node(kind)) => kind.field_projection(field),
+                            _ => None,
+                        };
+                        let mut arms = members.into_iter();
+                        let common = select(arms.next()?)?;
+                        arms.all(|arm| select(arm) == Some(common))
+                            .then_some(common)
+                    })
+            }
+            Shape::Field => None,
+        };
+        if projection.is_none()
+            && let Some(position) = location_index(field)
         {
             let (op, ty) = if position >= 2 {
                 (Op::OptionalPosition, self.types.optional(Type::Int))
@@ -240,26 +256,16 @@ impl Checker<'_> {
             };
             return Ok(operation(op, ty, vec![value, Expr::integer(position)]));
         }
-        if let Shape::Node(kind) = shape
-            && let Some(Attribute::Field(index)) = kind.attribute(field)
-        {
-            let spec = kind.schema().fields[index];
+        if let Some((index, spec)) = projection {
             let (op, ty) = match spec.layout {
                 Layout::Node(base) => (Op::ReadNode, tree(base)),
                 Layout::Text if spec.optional => (Op::ReadOptionalText, Type::Str),
                 Layout::Text => (Op::ReadText, Type::Str),
                 Layout::Integer if spec.optional => (Op::ReadOptionalInt, Type::Int),
                 Layout::Integer => (Op::ReadInt, Type::Int),
-                Layout::Nodes(base)
-                    if !matches!(
-                        (kind, field),
-                        (Kind::Dict, "keys") | (Kind::PythonArguments, "kw_defaults")
-                    ) =>
-                {
-                    (Op::ReadNodes, self.types.list(tree(base)))
-                }
+                Layout::Nodes(base) => (Op::ReadNodes, self.types.list(tree(base))),
                 Layout::Texts => (Op::ReadTexts, self.types.list(Type::Str)),
-                Layout::Nodes(_) | Layout::Constant => {
+                Layout::NullableNodes(_) | Layout::Constant => {
                     return Ok(operation(
                         Op::Get,
                         FIELD,
@@ -317,5 +323,23 @@ fn parse_kind(mode: &Expr) -> Kind {
             _ => Kind::Ast,
         },
         _ => Kind::Ast,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn projections_and_mutations_work_without_narrowing_the_receiver() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/expressions");
+        for name in ["python_ast_mutation.py", "python_ast_projections.py"] {
+            for plain_native in [false, true] {
+                let options = crate::CompileOptions {
+                    plain_native,
+                    ..Default::default()
+                };
+                crate::check_file_with_options(&root.join(name), None, &options).unwrap();
+            }
+        }
     }
 }

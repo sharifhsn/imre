@@ -280,3 +280,46 @@ fn edits_share_node_identity_but_never_change_the_parsed_spans() {
         Some(Value::Text("restored"))
     ));
 }
+
+#[test]
+fn field_projections_require_the_same_ordinal_and_layout() {
+    for base in [
+        Kind::PythonTypeParam,
+        Kind::PythonTypeIgnore,
+        Kind::PythonExcepthandler,
+    ] {
+        let name = if base == Kind::PythonTypeIgnore {
+            "tag"
+        } else {
+            "name"
+        };
+        let (index, spec) = base.field_projection(name).unwrap();
+        assert_eq!(spec.layout, Layout::Text);
+        assert!(base.schema().fields.is_empty());
+        for &kind in Kind::ALL {
+            if kind != base && kind.is_a(base) {
+                assert_eq!(kind.field_index(name), Some(index));
+                assert_eq!(kind.schema().fields[index], spec);
+            }
+        }
+    }
+    assert!(
+        Kind::PythonTypeParam
+            .field_projection("default_value")
+            .is_none()
+    );
+    assert!(Kind::PythonExpr.field_projection("value").is_none());
+    assert!(Kind::Ast.field_projection("lineno").is_none());
+    assert!(matches!(
+        Kind::Dict.field_projection("keys").unwrap().1.layout,
+        Layout::NullableNodes(Kind::PythonExpr)
+    ));
+    assert!(matches!(
+        Kind::PythonArguments
+            .field_projection("kw_defaults")
+            .unwrap()
+            .1
+            .layout,
+        Layout::NullableNodes(Kind::PythonExpr)
+    ));
+}

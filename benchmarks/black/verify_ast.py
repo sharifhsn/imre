@@ -12,6 +12,7 @@ import tokenize
 
 import compare
 import corpus
+import verify_bridge
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "tests"))
@@ -23,7 +24,7 @@ def load(path):
         return stream.read()
 
 
-def check_tree(program, parsing, source, label):
+def check_tree(program, parsing, source, label, stringifier):
     root = parsing.parse_ast(source)
     expected = list(ast_differential.records(root))
     actual = subprocess.run(
@@ -37,10 +38,20 @@ def check_tree(program, parsing, source, label):
         raise ValueError(f"{label} length mismatch {len(expected)} vs {len(actual)}")
     # Compare before stringify_ast performs in-place normalization.
     normalized = "\n".join(parsing.stringify_ast(root))
+    if stringifier is not None:
+        native = verify_bridge.read([stringifier], source.encode(), label)
+        reference = normalized.encode() + b"\n"
+        if reference != native:
+            for pos, (left, right) in enumerate(zip(reference.splitlines(), native.splitlines())):
+                if left != right:
+                    raise ValueError(
+                        f"{label} stringify_ast line {pos+1} expected {left[:100]} got {right[:100]}"
+                    )
+            raise ValueError(f"{label} normalization size {len(reference)} vs {len(native)}")
     return hashlib.sha256(normalized.encode()).digest(), len(expected)
 
 
-def check_repo(work, root, inputs, reference, site, program, black):
+def check_repo(work, root, inputs, reference, site, program, black, stringifier):
     tree = work / "project"
     for relative in inputs:
         output = tree / relative
@@ -66,8 +77,8 @@ def check_repo(work, root, inputs, reference, site, program, black):
     for path in sorted(inputs):
         src, dst = load(root / path), load(tree / path)
         black.assert_equivalent(src, dst)
-        before, n = check_tree(program, black.parsing, src, path + " before")
-        after, m = check_tree(program, black.parsing, dst, path + " after")
+        before, n = check_tree(program, black.parsing, src, path + " before", stringifier)
+        after, m = check_tree(program, black.parsing, dst, path + " after", stringifier)
         if before != after:
             raise ValueError(f"{path} normalized trees differ")
         normalized.update(before)
@@ -84,6 +95,7 @@ def main():
     ap.add_argument("--inputs", type=Path, required=True)
     ap.add_argument("--wheels", type=Path, required=True)
     ap.add_argument("--program", type=Path, required=True)
+    ap.add_argument("--stringifier", type=Path, help="also verify compiled Black normalization")
     ap.add_argument("--output", type=Path, required=True)
     args = ap.parse_args()
     if sys.version_info[:3] != (3, 14, 5):
@@ -98,6 +110,11 @@ def main():
         "wheels": compare.PINS, "scope": "native parser and CPython Black",
         "cases": {},
     }
+    stringifier = args.stringifier.resolve() if args.stringifier else None
+    if stringifier is not None:
+        source = verify_bridge.prepare(args.wheels, stringify=True)
+        results["scope"] = "native parser, CPython Black and compiled parse_ast + stringify_ast"
+        results["stringifier_sha256"] = hashlib.sha256(source).hexdigest()
     with tempfile.TemporaryDirectory() as base:
         work = Path(base)
         site = work / "site"
@@ -112,12 +129,12 @@ def main():
             expected = reference["cases"][name]["outputs"]["cpython"]
             outcome = check_repo(
                 work / name, args.inputs / name, project["files"], expected,
-                site, args.program.resolve(), black,
+                site, args.program.resolve(), black, stringifier,
             )
             print(name, outcome, flush=True)
             results["cases"][name] = outcome
-        first, _ = check_tree(args.program.resolve(), black.parsing, "x = 1", "control A")
-        second, _ = check_tree(args.program.resolve(), black.parsing, "x = 2", "control B")
+        first, _ = check_tree(args.program.resolve(), black.parsing, "x = 1", "control A", stringifier)
+        second, _ = check_tree(args.program.resolve(), black.parsing, "x = 2", "control B", stringifier)
         if first == second:
             raise ValueError("failed to distinguish a changed literal")
     args.output.write_text(json.dumps(results, indent=2) + "\n")

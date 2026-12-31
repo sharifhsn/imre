@@ -41,7 +41,7 @@ show(sys.stdin.read())
 """
 
 
-def prepare(wheels):
+def prepare(wheels, *, stringify=False):
     with tempfile.TemporaryDirectory() as tmp:
         site = Path(tmp) / "site"
         compare.stage(wheels, site)
@@ -49,6 +49,9 @@ def prepare(wheels):
         if corpus.digest(path) != PARSING:
             raise ValueError("unexpected parsing.py")
         lines = path.read_bytes().splitlines(keepends=True)
+        if stringify:
+            main = b"for line in stringify_ast(parse_ast(sys.stdin.read())): print(line)\n"
+            return b"".join(lines[4:8] + lines[159:]) + main
         return b"".join(lines[4:8] + lines[159:193]) + SHOW.encode()
 
 
@@ -73,13 +76,18 @@ def compare_case(reader, program, label, src):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--wheels", type=Path, required=True)
-    ap.add_argument("--prepare", type=Path, help="only write the compilation unit")
+    write = ap.add_mutually_exclusive_group()
+    write.add_argument("--prepare", type=Path, help="write the parser and field driver")
+    write.add_argument("--prepare-stringifier", type=Path, help="write Black's parser and normalizer")
     ap.add_argument("--inputs", type=Path)
     ap.add_argument("--program", type=Path)
     ap.add_argument("--output", type=Path)
     args = ap.parse_args()
     if sys.version_info[:3] != (3, 14, 5):
         raise SystemExit("Use CPython 3.14.5 for the pinned comparison")
+    if args.prepare_stringifier:
+        args.prepare_stringifier.write_bytes(prepare(args.wheels, stringify=True))
+        return
     source = prepare(args.wheels)
     if args.prepare:
         args.prepare.write_bytes(source)

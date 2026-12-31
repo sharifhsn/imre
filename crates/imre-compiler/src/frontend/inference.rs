@@ -3575,7 +3575,21 @@ impl Checker<'_> {
                     let types = checker.types;
                     let inferred = inference.pending.borrow()[signature.id].inferred_params[index];
                     // Absence and a present value share the same optional ABI in either call order.
-                    let nullable = |prior, actual| {
+                    let scalar_join = |prior, actual| {
+                        // Widen only after observing two distinct numeric inputs.
+                        // Keep explicit annotations and single-type signatures intact.
+                        if (inferred
+                            || matches!(
+                                signature.parameter_declarations.get(index),
+                                Some(ParameterOrigin::Inferred)
+                            ))
+                            && matches!(prior, Type::Int | Type::Float)
+                            && prior != actual
+                            && (matches!(actual, Type::Int | Type::Float)
+                                || actual == types.int_or_float())
+                        {
+                            return Some(types.int_or_float());
+                        }
                         if inferred
                             && (prior == Type::None || actual == Type::None)
                             && prior != Type::Unrepresented
@@ -3616,7 +3630,7 @@ impl Checker<'_> {
                                 Kind::UnsupportedRepresentation, node, "the inferred list return requires distinct consumer storage",
                             ));
                         }
-                        let optional = nullable(ty, supplied.ty).or_else(|| {
+                        let optional = scalar_join(ty, supplied.ty).or_else(|| {
                             (supplied.ty == Type::None
                                 && ty != Type::None
                                 && types.payload(ty).is_none())
@@ -3643,7 +3657,7 @@ impl Checker<'_> {
                             if ty == other {
                                 return None;
                             }
-                            if let Some(layout) = nullable(ty, other) {
+                            if let Some(layout) = scalar_join(ty, other) {
                                 return Some(layout);
                             }
                             if other == types.list(Type::ObjectValue) && types.element(ty).is_some()
@@ -3788,21 +3802,7 @@ impl Checker<'_> {
                                         Kind::UnsupportedRepresentation, site, "the inferred list return requires distinct consumer storage",
                                     ));
                                 }
-                                // This is an unannotated parameter with a scalar
-                                // default. Widen only after observing a second
-                                // numeric type. A single-type function keeps its ABI.
-                                if matches!(expected, Type::Int | Type::Float)
-                                    && expected != value.ty
-                                    && (matches!(value.ty, Type::Int | Type::Float)
-                                        || value.ty == checker.types.int_or_float())
-                                    && parameter.default.as_ref().is_some_and(|d| d.ty == expected)
-                                    && matches!(signature.parameter_declarations.get(index), Some(ParameterOrigin::Inferred))
-                                {
-                                    let layout = checker.types.int_or_float();
-                                    inference.widen_parameter(signature.id, index, layout);
-                                    return direct_value(checker, value, layout, site);
-                                }
-                                if let Some(layout) = nullable(expected, value.ty) {
+                                if let Some(layout) = scalar_join(expected, value.ty) {
                                     inference.widen_parameter(signature.id, index, layout);
                                     return direct_value(checker, value, layout, site);
                                 }

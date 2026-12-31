@@ -123,6 +123,19 @@ impl Checker<'_> {
             && let Some(op) = name.strip_prefix("math.").and_then(unary_math_operation)
         {
             let value = self.expr(arg)?;
+            if matches!(value.ty, Type::Union(_)) && value.ty == self.types.int_or_float() {
+                // Preserve the integer-specific logarithms for values too large
+                // for a float. Evaluate the source only once, including on error.
+                let mut scope = calls::ArgumentScope::default();
+                let held = scope.hold(self, value);
+                let (test, integer, real) = self.protocol_members(&held, Type::Int, Type::Float);
+                let yes = unary_float_builtin(op.clone(), integer).expect("integer math operand");
+                let no = unary_float_builtin(op, real).expect("float math operand");
+                return Ok(scope.finish(Expr {
+                    ty: Type::Float,
+                    kind: ExprKind::Conditional(Box::new(test), Box::new(yes), Box::new(no)),
+                }));
+            }
             return unary_float_builtin(op, value)
                 .ok_or_else(|| self.unsupported_builtin(name, call));
         }

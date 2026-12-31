@@ -174,13 +174,60 @@ impl RangeFacts<'_> {
 /// Computes facts after ownership-preserving IR rewrites have finished. Loop
 /// bodies are recorded only after their entry invariant reaches a fixed point.
 pub(crate) fn analyze(module: &Module) -> RangeFacts<'_> {
-    analyze_functions(module.functions.iter().chain([&module.entry]))
+    let functions = module.functions.iter().chain([&module.entry]);
+    if !module.globals.contains(&Type::Int) {
+        return analyze_functions(functions);
+    }
+    // A module slot is zero before initialization and again during teardown.
+    // Include every writer, even in callbacks, dead branches and nested scopes.
+    // A single nonliteral store makes the slot unknown for the entire module.
+    let mut globals = vec![Interval::exact(0); module.globals.len()];
+    for function in functions.clone() {
+        crate::ir::walk_expressions(&function.body, &mut |expression| {
+            if let ExprKind::Builtin(
+                Builtin::GlobalSet(slot) | Builtin::MutableGlobalSet(slot),
+                args,
+            ) = &expression.kind
+                && module.globals[*slot] == Type::Int
+            {
+                let stored = match args.as_slice() {
+                    [
+                        Expr {
+                            kind: ExprKind::Int(value),
+                            ty: Type::Int,
+                            ..
+                        },
+                    ] => literal(value),
+                    _ => Interval::UNKNOWN,
+                };
+                globals[*slot] = globals[*slot].join(stored);
+            }
+        });
+    }
+    with_globals(functions, globals)
 }
 
 pub(crate) fn analyze_functions<'ir>(
     functions: impl Iterator<Item = &'ir Function>,
 ) -> RangeFacts<'ir> {
-    let mut analyzer = Analyzer::default();
+    with_globals(functions, Vec::new())
+}
+
+fn literal(value: &str) -> Interval {
+    value
+        .parse::<i128>()
+        .map(Interval::exact)
+        .unwrap_or(Interval::UNKNOWN)
+}
+
+fn with_globals<'ir>(
+    functions: impl Iterator<Item = &'ir Function>,
+    globals: Vec<Interval>,
+) -> RangeFacts<'ir> {
+    let mut analyzer = Analyzer {
+        globals,
+        ..Analyzer::default()
+    };
     for function in functions {
         analyzer.function(function);
     }
@@ -492,6 +539,7 @@ impl Flow {
 
 #[derive(Default)]
 struct Analyzer {
+    globals: Vec<Interval>,
     intervals: HashMap<*const Expr, Interval>,
     cursors: HashMap<*const Statement, Interval>,
     guarded_entries: HashMap<*const Statement, Vec<bool>>,
@@ -882,10 +930,7 @@ impl Analyzer {
                     Interval::UNKNOWN
                 }
             }
-            ExprKind::Int(value) => value
-                .parse::<i128>()
-                .map(Interval::exact)
-                .unwrap_or(Interval::UNKNOWN),
+            ExprKind::Int(value) => literal(value),
             ExprKind::Bool(value) => Interval::exact(i128::from(*value)),
             ExprKind::Local(slot) => state.0[*slot],
             ExprKind::Binary(op, left, right, ..) => {
@@ -1004,6 +1049,14 @@ impl Analyzer {
                     .map(|arg| self.expression(arg, state, record))
                     .collect::<Vec<_>>();
                 match builtin {
+                    Builtin::GlobalGet(slot) | Builtin::MutableGlobalGet(slot)
+                        if expression.ty == Type::Int =>
+                    {
+                        self.globals
+                            .get(*slot)
+                            .copied()
+                            .unwrap_or(Interval::UNKNOWN)
+                    }
                     Builtin::Len => match args[0].ty {
                         Type::ListInt
                         | Type::List(_)
@@ -1596,6 +1649,38 @@ mod tests {
         let mut output = Vec::new();
         crate::ir::walk_expressions(&function.body, &mut |expression| output.push(expression));
         output
+    }
+
+    #[test]
+    fn global_literal_ranges_include_teardown_and_all_writers() {
+        for (store, expected) in [
+            ("flag = 12", Some(IntRange { min: 0, max: 12 })),
+            ("flag = 4611686018427387904", None),
+            ("flag = x", None),
+            ("flag += 1", None),
+        ] {
+            let source = format!(
+                "flag = 5\n\ndef change(x: int) -> None:\n    global flag\n    if x:\n        {store}\n\ndef read() -> int:\n    return flag\n\nchange(1)\nprint(read())\n"
+            );
+            let module = module(&source);
+            let facts = analyze(&module);
+            let isolated = analyze_functions(module.functions.iter());
+            let mut seen = false;
+            for function in &module.functions {
+                for value in expressions(function) {
+                    if matches!(
+                        value.kind,
+                        ExprKind::Builtin(Builtin::GlobalGet(_) | Builtin::MutableGlobalGet(_), _)
+                    ) && value.ty == Type::Int
+                    {
+                        assert_eq!(facts.integer(value), expected, "{store}");
+                        assert_eq!(isolated.integer(value), None);
+                        seen = true;
+                    }
+                }
+            }
+            assert!(seen, "{store}");
+        }
     }
 
     #[test]

@@ -982,6 +982,7 @@ impl Builtin {
             | Self::FileFileno
             | Self::TextClose
             | Self::TextEnter
+            | Self::FileIterCheck
             | Self::TextFlush
             | Self::TextOpen(_)
             | Self::TextRead
@@ -2039,6 +2040,7 @@ pub(crate) fn runtime_call_may_raise(name: &str) -> bool {
                 | "imre_path_next"
                 | "imre_text_open"
                 | "imre_text_enter"
+                | "imre_file_iter_check"
                 | "imre_text_read"
                 | "imre_text_readline"
                 | "imre_text_readlines"

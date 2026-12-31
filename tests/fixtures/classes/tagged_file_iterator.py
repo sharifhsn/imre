@@ -31,17 +31,19 @@ def select(data: t.BinaryIO, which: int) -> tuple[t.IO[t.Any], bool]:
 
 class Reader:
     handle: t.IO[t.Any] | None
+    owned: bool
 
     def __init__(self, data: t.BinaryIO, which: int) -> None:
-        self.owned = False
         if which < 0:
             self.handle = None
+            self.owned = False
         else:
             self.handle, self.owned = select(data, which)
 
     def __iter__(self) -> Iterator[t.AnyStr]:
         print("iter")
-        return iter(self.handle)
+        # Exercise the runtime TypeError from iter(None).
+        return iter(self.handle)  # ty: ignore[no-matching-overload]
 
 
 def show(line: str | bytes) -> None:
@@ -69,6 +71,10 @@ def exercise(which: int) -> None:
         iter(source)
     except ValueError:
         print("closed")
+    try:
+        next(first)
+    except ValueError:
+        print("closed on pull")
 
 
 exercise(-1)

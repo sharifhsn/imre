@@ -8321,9 +8321,10 @@ impl Emitter<'_, '_> {
                 Type::Int,
                 &[&args[0].value, &args[1].value],
             ),
-            Builtin::TextEnter | Builtin::TextFlush | Builtin::TextClose => {
+            Builtin::TextEnter | Builtin::FileIterCheck | Builtin::TextFlush | Builtin::TextClose => {
                 let name = match builtin {
                     Builtin::TextEnter => "imre_text_enter",
+                    Builtin::FileIterCheck => "imre_file_iter_check",
                     Builtin::TextFlush => "imre_text_flush",
                     Builtin::TextClose => "imre_text_close",
                     _ => unreachable!(),
@@ -13370,6 +13371,7 @@ declare ptr @imre_text_wrapper_read(ptr, i64, i1)
 declare i1 @imre_file_query(ptr, i32)
 declare ptr @imre_file_class_text(ptr, i1)
 declare i32 @imre_text_enter(ptr)
+declare i32 @imre_file_iter_check(ptr)
 declare ptr @imre_text_read(ptr)
 declare ptr @imre_text_readline(ptr)
 declare ptr @imre_text_readlines(ptr, i64)

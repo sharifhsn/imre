@@ -2739,7 +2739,7 @@ impl Types {
             return None;
         };
         if self.constructor_base(ty).is_some() {
-            return Some((self.0.borrow().constructor_targets[&function], None));
+            return Some((*self.0.borrow().constructor_targets.get(&function)?, None));
         }
         let storage = self.0.borrow();
         let class = *storage.factory_views.get(&(function, ty))?;

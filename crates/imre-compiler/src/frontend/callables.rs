@@ -297,7 +297,9 @@ pub(super) fn validate_storage(
         {
             invalid |= unsupported(value.ty);
             match &value.kind {
-                ExprKind::Dict(entries) if !entries.is_empty() => {
+                // An empty typed display establishes an owner too. Stores
+                // through its aliases still require a closed target set.
+                ExprKind::Dict(entries) => {
                     if let Some(item) = signature(value.ty) {
                         let writes = dictionaries.entry(item).or_default();
                         writes.display = true;

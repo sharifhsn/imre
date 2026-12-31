@@ -2023,7 +2023,12 @@ fn lower_graph(
                 if !writes.needs_targets {
                     return false;
                 }
-                !writes.display || !callable_targets.plain_sources(ty, plain_source)
+                // Constructor views have a fixed native entry and no bound
+                // receiver. Only the exact registered ABI is safe to store.
+                !writes.display
+                    || !callable_targets.plain_sources(ty, |id| {
+                        plain_source(id) || types.constructor_key(id, ty).is_some()
+                    })
             })
         {
             return Err("callable values cannot be stored in containers or tuples".into());

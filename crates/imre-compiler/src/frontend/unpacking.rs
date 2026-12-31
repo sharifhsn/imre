@@ -342,6 +342,25 @@ impl Checker<'_> {
         actual: Type,
         failure: Failure,
     ) -> Result<Expr> {
+        // A parameter may be omitted at every call and receive its first
+        // concrete value inside the function. Recheck the entire function
+        // with optional storage. Rebinding a copy is not evidence about the
+        // parameter that originally supplied its value.
+        if expected == Type::None
+            && let Some(inference) = self.inference
+            && let Some(name) = target.as_name_expr()
+            && let Some(slot) = self.stored_name(name.id.as_str())
+            && let Some(ValueSource::NoneDefault {
+                function,
+                index,
+                slot: original,
+            }) = self.assigned.value_source(slot)
+            && slot == original
+            && inference.none_default(function, index)
+            && inference.widen_none_default(function, index, actual, self.types) != Type::None
+        {
+            return Err(failure);
+        }
         let Some(name) = target
             .as_name_expr()
             .filter(|_| self.inferred_store_conflict(target, site, &failure))

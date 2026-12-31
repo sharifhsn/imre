@@ -163,6 +163,11 @@ pub(super) enum ValueSource {
         function: usize,
         index: usize,
     },
+    NoneDefault {
+        function: usize,
+        index: usize,
+        slot: usize,
+    },
     /// A refused capture is an argument contract only if this partial is invoked.
     CapturedArgument(std::rc::Rc<Failure>, Option<TypeDeclaration>),
     LiteralStrings(Type),

@@ -4744,6 +4744,21 @@ impl<'a> Checker<'a> {
             if layout.kind == ParameterKind::Variadic && parameter.annotation().is_some() {
                 self.positional_pack = Some((parameter.name().to_string(), slot));
             }
+            if layout.ty == Type::None
+                && parameter.annotation().is_none()
+                && self
+                    .inference
+                    .is_some_and(|inference| inference.none_default(signature.id, index))
+            {
+                self.assigned.set_value_source(
+                    slot,
+                    Some(ValueSource::NoneDefault {
+                        function: signature.id,
+                        index,
+                        slot,
+                    }),
+                );
+            }
             if self.types.element(layout.ty).is_some()
                 && parameter.annotation().is_none()
                 && self
@@ -7170,6 +7185,7 @@ impl<'a> Checker<'a> {
             | ValueSource::LiteralStrings(_)
             | ValueSource::InferredListReturn(_)
             | ValueSource::InferredListParameter { .. }
+            | ValueSource::NoneDefault { .. }
             | ValueSource::Function(_)
             | ValueSource::MapOrigins(_)
             | ValueSource::ReboundMethod => None,

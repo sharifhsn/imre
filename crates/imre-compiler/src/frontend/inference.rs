@@ -2174,21 +2174,28 @@ impl Inference {
 
     /// The default None establishes absence, not the payload type of supplied arguments.
     /// Other scalar defaults supply the initial parameter layout.
-    fn none_default(&self, id: usize, index: usize) -> bool {
+    pub(super) fn none_default(&self, id: usize, index: usize) -> bool {
         let pending = self.pending.borrow();
         pending[id].none_defaults.contains(&index) && pending[id].params[index] == Some(Type::None)
     }
 
-    fn widen_none_default(&self, id: usize, index: usize, value: Type, types: &Types) -> Type {
+    pub(super) fn widen_none_default(
+        &self,
+        id: usize,
+        index: usize,
+        value: Type,
+        types: &Types,
+    ) -> Type {
         let payload = types.payload(value).unwrap_or(value);
         if !matches!(
             payload,
             Type::Str | Type::Bytes | Type::Bool | Type::Int | Type::Float | Type::Class(_)
-        ) && !self
-            .generics
-            .borrow()
-            .get(&id)
-            .is_some_and(|contract| contract.optional_callable(index, payload, types))
+        ) && !types.is_plain_tuple(payload)
+            && !self
+                .generics
+                .borrow()
+                .get(&id)
+                .is_some_and(|contract| contract.optional_callable(index, payload, types))
         {
             return Type::None;
         }

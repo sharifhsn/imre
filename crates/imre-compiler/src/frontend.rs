@@ -4781,7 +4781,6 @@ impl<'a> Checker<'a> {
             "__iter__" => "set.__iter__",
             "__len__" => "set.__len__",
             "__class_getitem__" => "set.__class_getitem__",
-            "clear" => "set.clear",
             "pop" => "set.pop",
             "remove" => "set.remove",
             "update" if !matches!(receiver, Some(Type::Set(_))) => "set.update",
@@ -14856,7 +14855,8 @@ impl<'a> Checker<'a> {
             && matches!(method.attr.as_str(), "clear" | "setdefault")
             && (self.unshadowed_builtin(&method.value, "dict")
                 || (method.attr.as_str() == "clear"
-                    && self.unshadowed_builtin(&method.value, "list"))
+                    && (self.unshadowed_builtin(&method.value, "list")
+                        || self.unshadowed_builtin(&method.value, "set")))
                 || matches!(
                     self.resolve(&method.value),
                     Some(Binding::Intrinsic(
@@ -14884,6 +14884,15 @@ impl<'a> Checker<'a> {
                 ));
             };
             let receiver = self.expr(owner)?;
+            if self.unshadowed_builtin(&method.value, "set") {
+                if self.types.set_element(receiver.ty).is_none() {
+                    return Err(error(self.source, owner, "set.clear requires a set"));
+                }
+                return Ok(Expr {
+                    ty: Type::None,
+                    kind: ExprKind::Builtin(Builtin::SetClear, vec![receiver]),
+                });
+            }
             if self.unshadowed_builtin(&method.value, "list") {
                 let receiver = self.mutation_receiver(receiver, owner)?;
                 if self.types.element(receiver.ty).is_none() {
@@ -17564,6 +17573,15 @@ impl<'a> Checker<'a> {
                 return Err(self.unsupported_builtin(method, call));
             }
             if let Some(element) = self.types.set_element(receiver.ty) {
+                if attribute.attr.as_str() == "clear"
+                    && call.arguments.args.is_empty()
+                    && call.arguments.keywords.is_empty()
+                {
+                    return Ok(Expr {
+                        ty: Type::None,
+                        kind: ExprKind::Builtin(Builtin::SetClear, vec![receiver]),
+                    });
+                }
                 let builtin = match attribute.attr.as_str() {
                     "intersection"
                         if call.arguments.args.len() == 1 && call.arguments.keywords.is_empty() =>
@@ -17584,7 +17602,7 @@ impl<'a> Checker<'a> {
                             &format!(
                                 "{}: {}",
                                 attribute.attr,
-                                "supported set methods are add(value), discard(value), update(other_set) and intersection(iterable)"
+                                "supported set methods are add(value), clear(), discard(value), update(other_set) and intersection(iterable)"
                             ),
                         ));
                     }

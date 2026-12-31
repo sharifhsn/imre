@@ -294,6 +294,7 @@ fn builtin_mutates_container(b: &Builtin) -> bool {
             | Builtin::DictPop
             | Builtin::SetAdd
             | Builtin::SetDiscard
+            | Builtin::SetClear
     )
 }
 

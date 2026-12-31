@@ -455,8 +455,9 @@ impl<'a> FeatureCollector<'a> {
             {
                 self.saw_dict_op = true;
             }
-            "NewSet" | "SetAdd" | "SetDiscard" | "SetUpdate" | "SetContainsValue" | "SetIter"
-            | "KeySet" | "KeyUnion" | "KeyIntersection" | "KeyDifference" | "IsSetValue" => {
+            "NewSet" | "SetAdd" | "SetDiscard" | "SetClear" | "SetUpdate" | "SetContainsValue"
+            | "SetIter" | "KeySet" | "KeyUnion" | "KeyIntersection" | "KeyDifference"
+            | "IsSetValue" => {
                 self.features.has_pyset = true;
             }
             _ => {}

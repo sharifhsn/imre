@@ -10326,6 +10326,13 @@ impl Emitter<'_, '_> {
                 )),
                 small_integer: false,
             },
+            Builtin::SetClear => {
+                self.checked_status(format!(
+                    "call i32 @imre_set_clear(ptr {})",
+                    args[0].value.operand
+                ));
+                none()
+            }
             Builtin::SetDiscard => {
                 self.set_member(&args[0].value, &args[1].value, false);
                 none()
@@ -13210,6 +13217,7 @@ declare i32 @imre_set_contains(ptr, i64)
 declare i32 @imre_set_case_length_possible(ptr, ptr)
 declare void @imre_set_add(ptr, i64)
 declare void @imre_set_discard(ptr, i64)
+declare i32 @imre_set_clear(ptr)
 declare i32 @imre_set_update(ptr, ptr)
 declare ptr @imre_set_sorted_ints(ptr)
 declare ptr @imre_set_sorted_snapshot(ptr, ptr, ptr, ptr)

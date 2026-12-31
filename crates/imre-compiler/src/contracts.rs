@@ -604,6 +604,7 @@ impl Builtin {
             | Self::FreezeInts
             | Self::SetAdd
             | Self::SetDiscard
+            | Self::SetClear
             | Self::SetUpdate
             | Self::SetIter
             | Self::SortedIntSet

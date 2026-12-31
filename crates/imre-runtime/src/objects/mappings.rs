@@ -1500,6 +1500,16 @@ impl<V: Copy> Tables<V> {
             Self::Tuple(_) => 6,
         }
     }
+    /// Preserve live cursor positions when clear replaces a backing table.
+    /// An order-tracking dictionary starts the new table at its first slot.
+    fn transfer_iterators(&mut self, empty: &mut Self) {
+        let cursors = table!(self, table => {
+            std::mem::replace(&mut table.cursors, Cursors::Iterators(Iterators::default()))
+        });
+        if matches!(cursors, Cursors::Iterators(_)) {
+            table!(empty, table => table.cursors = cursors);
+        }
+    }
     fn copy_keys(&self, result: &mut Tables<()>) -> Result<(), Error> {
         match (self, result) {
             (Self::Int(table), Tables::Int(result)) => table.copy_keys(result),
@@ -2220,12 +2230,7 @@ impl Mapping {
         if self.tables.len() != 0 {
             empty.keys_changed();
         }
-        let cursors = table!(&mut self.tables, table => {
-            std::mem::replace(&mut table.cursors, Cursors::Iterators(Iterators::default()))
-        });
-        if matches!(cursors, Cursors::Iterators(_)) {
-            table!(&mut empty.tables, table => table.cursors = cursors);
-        }
+        self.tables.transfer_iterators(&mut empty.tables);
         std::mem::replace(self, empty)
     }
 
@@ -4717,6 +4722,38 @@ pub unsafe extern "C" fn imre_set_contains(value: *const Object, key: Word) -> u
 pub unsafe extern "C" fn imre_set_add(value: *const Object, key: Word) {
     // SAFETY: generated arguments obey the native insertion contract.
     crate::finish(unsafe { set_add(value, key) }, ());
+}
+
+/// # Safety
+/// Root the set throughout the call. All aliases retain the same object.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_set_clear(value: *const Object) -> u32 {
+    // SAFETY: detach before dropping key owners. A tuple key can itself
+    // contain owners whose release needs the deferred destruction queue.
+    let detached = unsafe {
+        object(value).0.with_mut(|storage| {
+            let set = storage.set_mut();
+            let Some(table) = set.table.get_mut() else {
+                // Inline storage contains only immediate integers.
+                set.len = 0;
+                return Ok(None);
+            };
+            let tables = table.mutable_tables("clear")?;
+            if tables.len() == 0 {
+                return Ok(None);
+            }
+            let mut empty = TableOwner::try_new(Set::new(Tables::new(tables.key_kind()), false))?;
+            tables.transfer_iterators(&mut empty.tables);
+            Ok(Some(std::mem::replace(table, empty)))
+        })
+    };
+    crate::finish(
+        detached.map(|entries| {
+            drop(entries);
+            1
+        }),
+        0,
+    )
 }
 
 /// # Safety

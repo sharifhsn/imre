@@ -2021,7 +2021,9 @@ fn collect_class<'syntax>(
                 ) && !paired_key
                     && (name != "__ne__" || ordering_layout)
                     && !module.bundled
-                    && dataclass.is_none()
+                    // Dataclasses may supply arithmetic slots without changing
+                    // the generated equality and hashing contract.
+                    && (dataclass.is_none() || !matches!(name, "__eq__" | "__ne__"))
                     && !is_enum
                     && !exception_layout
                     && !method.is_async

@@ -429,6 +429,7 @@ fn builtin_can_fail(b: &Builtin, args: &[Expr]) -> bool {
         | Builtin::DictIter(_)
         | Builtin::SetAdd
         | Builtin::SetDiscard
+        | Builtin::SetClear
         | Builtin::SetContains
         | Builtin::SetIter
         | Builtin::KeySet

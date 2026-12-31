@@ -578,6 +578,7 @@ fn builtin_mutates_arg0(b: &Builtin) -> bool {
             | Builtin::DictPop
             | Builtin::SetAdd
             | Builtin::SetDiscard
+            | Builtin::SetClear
     )
 }
 

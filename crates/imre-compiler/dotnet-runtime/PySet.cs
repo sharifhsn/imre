@@ -30,6 +30,13 @@ public sealed class PySet : ICollection, IEnumerable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool ContainsItem(PySet set, object? item) => set.Contains(item);
 
+    public static void ClearItems(PySet set)
+    {
+        if (set.items.Count == 0) return;
+        set.items.Clear();
+        set.version++;
+    }
+
     public static object Iter(PySet set) => new PySetIterator(set);
 
     public int Count => items.Count;

@@ -2724,6 +2724,7 @@ pub(crate) enum Builtin {
     SetCasePrefixPossible(SetCasePrefix),
     SetAdd,
     SetDiscard,
+    SetClear,
     SetUpdate,
     SetIter,
     FreezeStrings,

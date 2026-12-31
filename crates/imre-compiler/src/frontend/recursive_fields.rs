@@ -105,8 +105,13 @@ fn method_component(
                 return None;
             }
             if let Some(field) = class.fields.get(slot) {
+                // A typed constructor parameter or an explicit attribute
+                // annotation can provide the same direct record edge as
+                // inference. Exclude defaults and all weak references.
                 if field.weak_proxy
-                    || !matches!(field.ty, crate::classes::FieldType::InitialStore(_))
+                    || field.default.is_some()
+                    || (!matches!(field.ty, crate::classes::FieldType::InitialStore(_))
+                        && !matches!(ty, Type::Class(_)))
                 {
                     return None;
                 }

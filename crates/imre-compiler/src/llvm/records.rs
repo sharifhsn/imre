@@ -247,7 +247,11 @@ fn field_metadata<'a>(
     let mut fields = Vec::new();
     for (index, (field, flags)) in layout.enumerate() {
         if field.is_empty() {
-            fields.push("{ ptr, i64, i32 } zeroinitializer".to_owned());
+            // Hidden slots have no display name, but the collector must
+            // still see the ownership flags at their physical offsets.
+            fields.push(format!(
+                "{{ ptr, i64, i32 }} {{ ptr null, i64 0, i32 {flags} }}"
+            ));
             continue;
         }
         let symbol = format!("repr_field_{name}_{index}");
@@ -286,6 +290,22 @@ impl Emitter<'_, '_> {
 #[cfg(test)]
 mod tests {
     use crate::{CompileOptions, compile};
+
+    #[test]
+    fn hidden_owner_flags_survive_missing_display_names() {
+        let mut out = String::new();
+        super::field_metadata(
+            &mut out,
+            "physical",
+            [("name", 3), ("", 0), ("", 8)].into_iter(),
+        );
+        let owners = out
+            .lines()
+            .find(|s| s.starts_with("@repr_fields_physical ="))
+            .unwrap();
+        assert!(owners.contains("ptr null, i64 0, i32 0"));
+        assert!(owners.ends_with("ptr null, i64 0, i32 8 }]"));
+    }
 
     #[test]
     fn nullable_scalar_named_tuple_has_sized_allocation_and_leaf_cleanup() {

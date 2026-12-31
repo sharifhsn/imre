@@ -1,6 +1,49 @@
 use super::*;
 use std::result::Result;
 
+/// A literal in a constructor or method can establish the type of an
+/// instance field, never its presence. Do not evaluate global initializers
+/// or follow aliases. Every actual store still goes through coercion.
+pub(super) fn scalar_hint(graph: &SourceGraph, module: usize, value: &ast::Expr) -> Option<Type> {
+    let value = if value.is_name_expr() {
+        let (def, index) = match graph.resolve(module, value)? {
+            Binding::Value(def) => (def, None),
+            Binding::MemberValue(def, member) => (def, Some(member)),
+            _ => return None,
+        };
+        let source = &graph.modules[def.module];
+        if source.rebound_values.contains(&def.statement) {
+            return None;
+        }
+        let store = &source.parsed.syntax().body[def.statement];
+        if let Some(index) = index {
+            crate::modules::literal_members(store)?.1.get(index)?
+        } else {
+            let ast::Stmt::Assign(assign) = store else {
+                return None;
+            };
+            if !matches!(assign.targets.as_slice(), [ast::Expr::Name(_)]) {
+                return None;
+            }
+            &*assign.value
+        }
+    } else {
+        value
+    };
+    match value {
+        ast::Expr::BooleanLiteral(_) => Some(Type::Bool),
+        ast::Expr::StringLiteral(_) => Some(Type::Str),
+        ast::Expr::BytesLiteral(_) => Some(Type::Bytes),
+        ast::Expr::NumberLiteral(n) => match n.value {
+            ast::Number::Int(_) => Some(Type::Int),
+            ast::Number::Float(_) => Some(Type::Float),
+            _ => None,
+        },
+        _ => signed_number(value, |ty| matches!(ty, Type::Int | Type::Float))
+            .map(|expression| expression.ty),
+    }
+}
+
 /// A direct unpack of a small literal table can project its columns by
 /// index. No row or container escapes and none of its entries can raise,
 /// call user code, or read a variable changed by an earlier iteration.

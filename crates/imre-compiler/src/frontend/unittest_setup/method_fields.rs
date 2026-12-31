@@ -2,49 +2,6 @@
 
 use super::*;
 
-/// A literal stored after construction can establish the type of an
-/// instance field, never its presence. Do not evaluate global initializers
-/// or follow aliases. Every actual store still goes through coercion.
-fn scalar_hint(graph: &SourceGraph, module: usize, value: &ast::Expr) -> Option<Type> {
-    let value = if value.is_name_expr() {
-        let (def, index) = match graph.resolve(module, value)? {
-            Binding::Value(def) => (def, None),
-            Binding::MemberValue(def, member) => (def, Some(member)),
-            _ => return None,
-        };
-        let source = &graph.modules[def.module];
-        if source.rebound_values.contains(&def.statement) {
-            return None;
-        }
-        let store = &source.parsed.syntax().body[def.statement];
-        if let Some(index) = index {
-            crate::modules::literal_members(store)?.1.get(index)?
-        } else {
-            let ast::Stmt::Assign(assign) = store else {
-                return None;
-            };
-            if !matches!(assign.targets.as_slice(), [ast::Expr::Name(_)]) {
-                return None;
-            }
-            &*assign.value
-        }
-    } else {
-        value
-    };
-    match value {
-        ast::Expr::BooleanLiteral(_) => Some(Type::Bool),
-        ast::Expr::StringLiteral(_) => Some(Type::Str),
-        ast::Expr::BytesLiteral(_) => Some(Type::Bytes),
-        ast::Expr::NumberLiteral(n) => match n.value {
-            ast::Number::Int(_) => Some(Type::Int),
-            ast::Number::Float(_) => Some(Type::Float),
-            _ => None,
-        },
-        _ => literals::signed_number(value, |ty| matches!(ty, Type::Int | Type::Float))
-            .map(|expression| expression.ty),
-    }
-}
-
 /// A child can append a sibling selected from its owner's checked list.
 /// Only use a direct index of the list established by stores_backrefs.
 /// Normal checking still verifies the receiver and the indexed element.
@@ -182,7 +139,7 @@ pub(super) fn collect(
                             })
                     }
                 } else {
-                    scalar_hint(graph, module, item)
+                    literals::scalar_hint(graph, module, item)
                         .or_else(|| indexed_child(graph, classes, id, writes.receiver, item))
                 };
                 insertions.push((name, hint, same_value));
@@ -219,7 +176,7 @@ pub(super) fn collect(
                 {
                     Some(Type::Class(target))
                 } else {
-                    scalar_hint(graph, module, value)
+                    literals::scalar_hint(graph, module, value)
                 };
                 if let Some(ty) = ty {
                     names

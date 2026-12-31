@@ -356,6 +356,90 @@ impl Checker<'_> {
         }
     }
 
+    /// A fresh container in a constructor can take its item type from
+    /// a subsequent insertion. Only inspect literal values and simple
+    /// fields on the same receiver. The normal checker still validates
+    /// every access and store in Python evaluation order.
+    pub(in crate::frontend) fn initial_container(
+        &self,
+        target: &ast::Expr,
+        rhs: &ast::Expr,
+    ) -> Option<Type> {
+        let attr = target.as_attribute_expr()?;
+        let list = rhs
+            .as_list_expr()
+            .is_some_and(|items| items.elts.is_empty());
+        if !list && !self.empty_constructor(rhs, "set") {
+            return None;
+        }
+        let id = self.class?;
+        let record = &self.classes.declarations.definitions[id];
+        let name = attr.attr.as_str();
+        let index = record.fields.iter().position(|f| f.name == name)?;
+        if self.classes.fields[id][index] != Type::Unrepresented
+            || !self.field_defining_store(id, index, attr)
+        {
+            return None;
+        }
+        let init = &record.methods[record.initializer?];
+        let receiver = init
+            .parameters
+            .iter_non_variadic_params()
+            .next()?
+            .name()
+            .as_str();
+        let field = crate::classes::receiver_field;
+        if field(target, receiver)? != name {
+            return None;
+        }
+        let hint = |item: &ast::Expr| literals::scalar_hint(self.graph, self.module, item);
+        for stmt in &init.body {
+            let ast::Stmt::Expr(statement) = stmt else {
+                continue;
+            };
+            let Some(call) = statement.value.as_call_expr() else {
+                continue;
+            };
+            let Some(method) = call.func.as_attribute_expr() else {
+                continue;
+            };
+            if method.attr.as_str() != if list { "append" } else { "add" }
+                || field(&method.value, receiver) != Some(name)
+                || !call.arguments.keywords.is_empty()
+                || stmt.start() <= target.start()
+            {
+                continue;
+            }
+            let [arg] = call.arguments.args.as_ref() else {
+                continue;
+            };
+            let ty = if let Some(from) = field(arg, receiver) {
+                init.body.iter().find_map(|s| {
+                    let ast::Stmt::Assign(store) = s else {
+                        return None;
+                    };
+                    let [dest] = store.targets.as_slice() else {
+                        return None;
+                    };
+                    if store.start() >= stmt.start() || field(dest, receiver) != Some(from) {
+                        return None;
+                    }
+                    hint(&store.value)
+                })
+            } else {
+                hint(arg)
+            };
+            if let Some(item @ (Type::Int | Type::Str | Type::Bytes)) = ty {
+                return Some(if list {
+                    self.types.list(item)
+                } else {
+                    self.types.set(item)
+                });
+            }
+        }
+        None
+    }
+
     fn field_defining_store(
         &self,
         class: usize,

@@ -311,6 +311,7 @@ impl Checker<'_> {
             None
         } else {
             self.assignment_context(target, rhs)
+                .or_else(|| self.initial_container(target, rhs?).map(|ty| (ty, None)))
         }
     }
 

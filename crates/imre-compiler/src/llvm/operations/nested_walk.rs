@@ -110,7 +110,7 @@ fn predicate(op: CmpOp) -> Option<&'static str> {
 impl Emitter<'_, '_> {
     /// Enter only at function start, before a non-parameter local can own
     /// anything other than its initial zero. Restrict duplication to loops
-    /// with both nested traversals and writes through stable views.
+    /// with nested or repeated traversals and writes through stable views.
     pub(super) fn nested_integer_walk(
         &mut self,
         f: &Function,
@@ -157,9 +157,25 @@ impl Emitter<'_, '_> {
         let Some(first) = plan.block(prefix, 0, None) else {
             return false;
         };
-        if !plan.nested || !plan.writes {
+        if !plan.writes {
             return false;
         }
+        let view = if plan.nested {
+            "imre_list_walk_view"
+        } else if slots.len() == 1
+            && prefix
+                .iter()
+                .filter(|s| matches!(s, Statement::While(..)))
+                .take(2)
+                .count()
+                == 2
+        {
+            // A second traversal can compress an indexed chain. Reuse
+            // an existing tag proof, never scan the entire backing list.
+            "imre_list_cached_walk"
+        } else {
+            return false;
+        };
         debug_assert!(
             slots
                 .iter()
@@ -174,7 +190,7 @@ impl Emitter<'_, '_> {
             let list = self.borrow_slot(slot);
             let count = self.entry_alloca("i64");
             let data = self.instruction(format!(
-                "call ptr @imre_list_walk_view(ptr {}, ptr {count})",
+                "call ptr @{view}(ptr {}, ptr {count})",
                 list.operand
             ));
             let result = self.instruction(format!("load i64, ptr {count}"));

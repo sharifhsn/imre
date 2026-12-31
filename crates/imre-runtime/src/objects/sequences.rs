@@ -516,7 +516,20 @@ pub unsafe extern "C" fn imre_list_slice(
             result
                 .try_reserve_exact(slice.len())
                 .map_err(|_| Error::allocation())?;
-            result.extend(slice.map(|at| values[at].clone()));
+            if let Some(range) = slice.contiguous_range() {
+                let part = &values[range];
+                // An odd integer word carries no owner. Reduce the tags in
+                // parallel so a contiguous copy of small values can use one
+                // bulk transfer. A single shared or prefix owner requires
+                // normal cloning, even if every other value is immediate.
+                if part.len() >= 32 && part.iter().fold(1, |tags, v| tags & v.0) != 0 {
+                    result.extend(part.iter().map(|v| Int(v.0)));
+                } else {
+                    result.extend_from_slice(part);
+                }
+            } else {
+                result.extend(slice.map(|at| values[at].clone()));
+            }
             Ok(result)
         })
     };
@@ -1672,6 +1685,41 @@ mod tests {
             drop(saved);
         }
         assert!(weak.upgrade().is_none());
+    }
+
+    #[test]
+    fn long_contiguous_integer_copies_own_boxed_values_at_every_boundary() {
+        for position in [0, 1, 31, 32, 63, 64] {
+            let big = crate::wide_owner(BigInt::from(1_u8) << 400_u32);
+            let weak = Shared::downgrade(&big);
+            // SAFETY: both lists are rooted during access and successful
+            // lookups return owned words. The copy outlives the source.
+            unsafe {
+                let source = crate::ListOwner::from_raw(imre_list_new());
+                for i in 0..65 {
+                    let item = if i == position {
+                        Shared::as_ptr(&big) as Word
+                    } else {
+                        integer(i as i64)
+                    };
+                    imre_list_append(crate::ListOwner::as_ptr(&source), item);
+                }
+                let copy = crate::ListOwner::from_raw(imre_list_slice(
+                    crate::ListOwner::as_ptr(&source),
+                    0,
+                    0,
+                    0,
+                ));
+                drop((source, big));
+                assert_eq!(weak.strong_count(), 1);
+                let saved = Int(imre_list_get_index(
+                    crate::ListOwner::as_ptr(&copy),
+                    position,
+                ));
+                assert_eq!(saved.big().as_ref(), &(BigInt::from(1_u8) << 400_u32));
+            }
+            assert!(weak.upgrade().is_none());
+        }
     }
 
     #[test]

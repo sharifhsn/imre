@@ -102,14 +102,30 @@ impl Generator {
         Self::from_key(&BigUint::from_bytes_be(&data).to_u32_digits())
     }
 
+    // The wrap points for both indices are fixed. Splitting the recurrence
+    // keeps the interior loops contiguous. The second part reads earlier
+    // *updated* words, as does the last step through state[0].
+    #[inline(never)]
+    fn refill(&mut self) {
+        fn twist(current: u32, next: u32, source: u32) -> u32 {
+            let y = (current & 0x8000_0000) | (next & 0x7fff_ffff);
+            source ^ (y >> 1) ^ (0u32.wrapping_sub(y & 1) & 0x9908_b0df)
+        }
+        let state = &mut self.state;
+        for i in 0..N - M {
+            state[i] = twist(state[i], state[i + 1], state[i + M]);
+        }
+        for i in N - M..N - 1 {
+            state[i] = twist(state[i], state[i + 1], state[i - (N - M)]);
+        }
+        state[N - 1] = twist(state[N - 1], state[0], state[M - 1]);
+        self.index = 0;
+    }
+
+    #[inline]
     fn word(&mut self) -> u32 {
         if self.index == N {
-            for i in 0..N {
-                let y = (self.state[i] & 0x8000_0000) | (self.state[(i + 1) % N] & 0x7fff_ffff);
-                self.state[i] =
-                    self.state[(i + M) % N] ^ (y >> 1) ^ (0u32.wrapping_sub(y & 1) & 0x9908_b0df);
-            }
-            self.index = 0;
+            self.refill();
         }
         let mut y = self.state[self.index];
         self.index += 1;
@@ -417,4 +433,39 @@ pub unsafe extern "C" fn imre_random_progression(
     // SAFETY: the compiler roots the three integer operands in source order.
     let (start, stop, step) = unsafe { (Int::borrow(start), Int::borrow(stop), Int::borrow(step)) };
     integer_result(progression(&start.big(), &stop.big(), &step.big(), mode))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paired_draws_cross_refills_at_the_same_word_as_cpython() {
+        // random.Random(741), one getrandbits(32), then random(). The
+        // first refill after seeding splits a pair between two states.
+        let mut generator = Generator::from_key(&[741]);
+        assert_eq!(generator.word(), 948_498_908);
+        let expected = [
+            (0, 0x3fea_a0af_6e1a_8123),
+            (310, 0x3fe8_c25b_f93f_7eaf),
+            (311, 0x3fdc_0b83_83fa_04a2),
+            (312, 0x3fb4_ba5b_9806_53b0),
+            (622, 0x3fe8_8413_03c3_f703),
+            (623, 0x3fbf_6c00_7ec7_84c0),
+            (624, 0x3f94_1d35_98e5_3a60),
+            (935, 0x3fde_74d9_2012_73a2),
+            (936, 0x3fed_ed8d_1865_e0d8),
+            (1247, 0x3fc3_ba0b_29d8_5a10),
+            (1248, 0x3fba_3580_5783_1230),
+            (1250, 0x3fe6_4043_1a1e_8be8),
+        ];
+        let mut next = 0;
+        for (index, bits) in expected {
+            for _ in next..index {
+                generator.random();
+            }
+            assert_eq!(generator.random().to_bits(), bits, "draw {index}");
+            next = index + 1;
+        }
+    }
 }

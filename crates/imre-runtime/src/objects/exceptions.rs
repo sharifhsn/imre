@@ -2644,7 +2644,7 @@ pub unsafe extern "C" fn imre_exception_at_frame(
 ///
 /// # Safety
 /// Both inputs are rooted. A non-null cause requires a fresh unescaped
-/// exception. Clearing the cause on a caught object cannot add an edge.
+/// exception. Clearing the cause on a rooted object cannot add an edge.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_exception_with_cause(
     value: *const Object,
@@ -2652,8 +2652,8 @@ pub unsafe extern "C" fn imre_exception_with_cause(
 ) -> *const Object {
     // SAFETY: the caller roots the nullable exception cause.
     let cause = unsafe { acquire_exception(cause) };
-    // SAFETY: a new edge only targets a fresh object. A caught exception
-    // can remove its old edge. Release displaced owners outside storage.
+    // SAFETY: only a fresh object can acquire a new edge. An aliased
+    // exception may discard its old one. Release displaced owners outside storage.
     unsafe {
         let old = object(value).0.with_mut(|storage| {
             let Storage::Exception(exception) = storage else {

@@ -13,6 +13,7 @@ SHADOW_FIXTURES = Path(__file__).parent / "fixtures" / "exceptions"
 
 
 ACCEPTED = {
+    "clear_cause": (SHADOW_FIXTURES / "clear_cause.py").read_text(),
     "shadow_value": (SHADOW_FIXTURES / "shadow_value.py").read_text(),
     "shadow_builtin": (SHADOW_FIXTURES / "shadow_builtin.py").read_text(),
     "shadow_indent": (SHADOW_FIXTURES / "shadow_indent.py").read_text(),
@@ -1481,7 +1482,7 @@ finally:
 """,
     "multiple_messages": 'raise ValueError("a", "b")',
     "subclass_annotation": 'value: ValueError = ValueError("error")',
-    "existing_exception_cause": 'error = ValueError("error")\nraise error from None',
+    "existing_exception_cause": 'error = ValueError("error")\nraise error from error',
     "nonexception_cause": 'raise ValueError("error") from "wrong"',
     "writable_exception_cause": 'error = ValueError("error")\nerror.__cause__ = None',
     "writable_exception_suppression": 'error = ValueError("error")\nerror.__suppress_context__ = True',

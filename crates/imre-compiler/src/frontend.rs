@@ -9878,10 +9878,9 @@ impl<'a> Checker<'a> {
         // Clearing an explicit cause on the active exception preserves
         // identity without introducing an ownership cycle. Aliases and
         // arbitrary replacement causes still require a fresh exception.
-        if cause.is_none_literal_expr()
-            && let ExprKind::Local(slot) = raised.kind
-            && self.caught_exception(slot).is_some()
-        {
+        // Clearing an explicit cause cannot introduce a reference cycle,
+        // even when the raised exception is already stored or aliased.
+        if cause.is_none_literal_expr() {
             let none = self.expr_expected(cause, self.types.optional(Type::Exception))?;
             return Ok((raised, Some(none)));
         }

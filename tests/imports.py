@@ -881,6 +881,72 @@ REJECTED = {
 }
 
 ACCEPTED = {
+    "generic_data_argument": {
+        "main.py": (
+            "from api import Marker\n"
+            "from entries import Entry\n"
+            "\n"
+            "\n"
+            "class Tagged(Marker[Entry]):\n"
+            "    pass\n"
+            "\n"
+            "\n"
+            "class Empty(Marker[None]):\n"
+            "    pass\n"
+            "\n"
+            "\n"
+            "print(Tagged().code(), Empty().code(), Entry(7).value)\n"
+        ),
+        "api.py": (
+            "from typing import Generic, TypeVar\n"
+            "\n"
+            "\n"
+            "T = TypeVar(\"T\")\n"
+            "\n"
+            "\n"
+            "class Marker(Generic[T]):\n"
+            "    def code(self) -> int:\n"
+            "        return 40\n"
+        ),
+        "entries.py": (
+            "from dataclasses import dataclass\n"
+            "\n"
+            "\n"
+            "@dataclass\n"
+            "class Entry:\n"
+            "    value: int\n"
+        ),
+    },
+    "published_exception_in_handler": {
+        "main.py": (
+            "from parcel.faults import Missing\n"
+            "from parcel.loader import load\n"
+            "\n"
+            "print(load(False))\n"
+            "try:\n"
+            "    print(load(True))\n"
+            "except Missing as error:\n"
+            "    print(str(error), str(error.__cause__))\n"
+        ),
+        "parcel/__init__.py": "",
+        "parcel/faults.py": (
+            "print(\"loading exceptions\")\n"
+            "\n"
+            "\n"
+            "class Missing(ValueError):\n"
+            "    pass\n"
+        ),
+        "parcel/loader.py": (
+            "def load(fail: bool) -> int:\n"
+            "    try:\n"
+            "        if fail:\n"
+            "            raise OSError(\"cause\")\n"
+            "    except OSError as exc:\n"
+            "        from .faults import Missing as Problem\n"
+            "        raise Problem(\"missing\") from exc\n"
+            "    return 19\n"
+        ),
+    },
     "transitive_tuple_extensions": {
         "main.py": "import library\nprint(library.B, library.C, library.repeated)\n",
         "library.py": (

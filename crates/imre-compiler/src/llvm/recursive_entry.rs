@@ -54,7 +54,11 @@ fn edge(expr: &Expr, receiver: usize) -> Option<(Option<usize>, usize)> {
     ))
 }
 
-pub(super) fn returning_arm(module: &Module, function: &Function) -> Option<String> {
+pub(super) fn returning_arm(
+    module: &Module,
+    function: &Function,
+    active_frames: bool,
+) -> Option<String> {
     let Type::Class(id) = function.returns else {
         return None;
     };
@@ -106,6 +110,11 @@ pub(super) fn returning_arm(module: &Module, function: &Function) -> Option<Stri
         return None;
     }
     let class = record_name(function.returns);
+    let available = if active_frames {
+        "active_recursion_available"
+    } else {
+        "imre_recursion_available"
+    };
     let mut code = String::new();
     if let Some(ready) = ready {
         writeln!(
@@ -129,7 +138,7 @@ read_link:"
   %same_key = icmp eq i64 %next_key, %own_key
   br i1 %same_key, label %check_depth, label %full_frame
 check_depth:
-  %available = call i1 @imre_recursion_available()
+  %available = call i1 @{available}()
   br i1 %available, label %return_link, label %full_frame, !prof !1
 return_link:
   call void @record_retain_shared(ptr %edge)
@@ -151,7 +160,7 @@ mod tests {
         let llvm = compile(program, &normal).unwrap();
         let marker = "br i1 %available, label %return_link";
         assert_eq!(llvm.matches(marker).count(), 1);
-        assert!(llvm.contains("call i1 @imre_recursion_available()"));
+        assert!(llvm.contains("call i1 @active_recursion_available()"));
         assert!(llvm.contains("br i1 %ready, label %read_link, label %full_frame"));
         let plain = CompileOptions {
             plain_native: true,

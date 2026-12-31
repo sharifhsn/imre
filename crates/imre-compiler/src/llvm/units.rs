@@ -68,6 +68,10 @@ impl<'units> Output<'units> {
         self.integers[self.current].include(function);
     }
 
+    pub(super) fn single_unit(&self) -> bool {
+        self.units.len() == 1
+    }
+
     pub fn split(&self) -> bool {
         self.split
     }

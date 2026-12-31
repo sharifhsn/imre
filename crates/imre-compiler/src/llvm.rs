@@ -530,7 +530,24 @@ fn emit_program(
         let inline = string_enums::inline_dispatch(module, &effects);
         (effects, inline, integer_regions::analyze(module))
     };
+    // Repeated checked calls on a recursive path can share the addresses
+    // of the runtime's own cells. An extension may be entered from any
+    // thread, and separate units cannot share private LLVM globals.
+    let active_frames = !plain_native
+        && !uses_threads
+        && extension_modules.is_empty()
+        && !module.recursive_functions.is_empty()
+        && output.single_unit()
+        && !module
+            .source_frames
+            .iter()
+            .flatten()
+            .any(|frame| matches!(frame, ir::SourceFrame::Module(_)));
+    if active_frames {
+        output.local_helper("active_frames", include_str!("llvm/active_frames.ll"));
+    }
     let mut emitter = Emitter {
+        active_frames,
         plain_native,
         callee_borrows: borrows.as_deref().unwrap_or_default(),
         module,
@@ -698,7 +715,7 @@ fn emit_program(
                 && !emitter.uses_threads
                 && !emitter.has_extensions
             {
-                recursive_entry::returning_arm(module, function)
+                recursive_entry::returning_arm(module, function, active_frames)
             } else {
                 None
             };
@@ -974,6 +991,7 @@ struct Emitter<'a, 'units> {
     changes_stdout: bool,
     /// Non-daemon threads are joined before module globals are released.
     uses_threads: bool,
+    active_frames: bool,
     draws_floats: bool,
     has_extensions: bool,
 }
@@ -1329,7 +1347,11 @@ impl Emitter<'_, '_> {
     }
 
     fn check_error_at(&mut self, origin: Option<&ir::FixedOrigin>) {
-        let pending = self.instruction("call i32 @imre_error_pending()");
+        let pending = self.instruction(if self.active_frames {
+            "call i32 @active_error_pending()"
+        } else {
+            "call i32 @imre_error_pending()"
+        });
         let pending = self.instruction(format!("icmp ne i32 {pending}, 0"));
         self.check_failed_at(&pending, origin);
     }
@@ -2454,6 +2476,9 @@ impl Emitter<'_, '_> {
                 name.operand
             ));
             "call void @imre_named_frame_leave()"
+        } else if self.active_frames {
+            self.checked_line("call void @active_recursion_enter()");
+            "call void @active_recursion_leave()"
         } else {
             self.checked_line("call void @imre_recursion_enter()");
             "call void @imre_recursion_leave()"
@@ -2843,6 +2868,9 @@ impl Emitter<'_, '_> {
         let ignore_env = command_flags.is_some_and(|flags| flags.ignore_environment);
         let startup_at = self.body.code.len();
         if entry {
+            if self.active_frames {
+                self.line("call void @active_start()");
+            }
             self.line(format!(
                 "call void @imre_native_config_init(i32 {}, i32 {})",
                 u32::from(ignore_env),
@@ -14214,10 +14242,10 @@ mod tests {
                 .unwrap()
                 .0;
             assert_eq!(
-                body.contains("@imre_recursion_enter("),
-                body.contains("@imre_recursion_leave(")
+                body.contains("@active_recursion_enter("),
+                body.contains("@active_recursion_leave(")
             );
-            body.contains("@imre_recursion_enter(")
+            body.contains("@active_recursion_enter(")
         };
         let llvm = compile(program, &options).unwrap();
         assert!(!depth(&llvm, 0));
@@ -14226,6 +14254,25 @@ mod tests {
         let llvm = compile(&changed, &options).unwrap();
         assert!(depth(&llvm, 0));
         assert!(depth(&llvm, 1));
+    }
+
+    #[test]
+    fn active_frame_cells_stay_on_the_thread_that_owns_them() {
+        let program = "def visit(n: int) -> int:\n    if n:\n        return visit(n-1)\n    return n\nprint(visit(3))\n";
+        let plain = CompileOptions {
+            plain_native: true,
+            ..Default::default()
+        };
+        let fallback = compile(program, &plain).unwrap();
+        assert!(!fallback.contains("@active_start"));
+        assert!(fallback.contains("call void @imre_recursion_enter()"));
+        let threaded = format!(
+            "import threading\n{program}def run() -> None:\n    print(visit(2))\nt = threading.Thread(target=run)\nt.start()\nt.join()\n"
+        );
+        let worker = compile(&threaded, &CompileOptions::default()).unwrap();
+        assert!(worker.contains("call void @imre_thread_start("));
+        assert!(!worker.contains("@active_start"));
+        assert!(worker.contains("call i32 @imre_error_pending()"));
     }
 
     #[test]
@@ -14241,8 +14288,17 @@ mod tests {
             .split_once("define internal void @fn_1.frame(")
             .unwrap();
         let (body, _) = body.split_once("\n}").unwrap();
-        assert_eq!(body.matches("call void @imre_recursion_enter()").count(), 1);
-        assert_eq!(body.matches("call void @imre_recursion_leave()").count(), 1);
+        assert_eq!(
+            body.matches("call void @active_recursion_enter()").count(),
+            1
+        );
+        assert_eq!(
+            body.matches("call void @active_recursion_leave()").count(),
+            1
+        );
+        assert_eq!(llvm.matches("call void @active_start()").count(), 1);
+        assert!(llvm.contains("load atomic i32, ptr %cell monotonic, align 4"));
+        assert!(llvm.contains("call void @imre_recursion_enter()"));
         assert!(body.contains("call ptr @fn_1("));
     }
 

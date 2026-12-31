@@ -1090,7 +1090,6 @@ impl Builtin {
             Self::PythonAst(op) => {
                 use imre_ast::python_ast::{AstOp as Op, AstType, Kind};
                 let node = |ty| matches!(ty, Type::PythonAst(AstType::Node(_)));
-                let root = Type::PythonAst(AstType::Node(Kind::Ast));
                 let field = Type::PythonAst(AstType::Field);
                 let receiver = |params: &[Type]| {
                     matches!(args, [a, rest @ ..]
@@ -1147,9 +1146,6 @@ impl Builtin {
                     }
                     Op::Same => {
                         matches!(args, [a,b] if node(a.ty) && node(b.ty)) && result == Type::Bool
-                    }
-                    Op::Children | Op::Walk => {
-                        signature(&[root], result) && types.element(result) == Some(root)
                     }
                 }
             }

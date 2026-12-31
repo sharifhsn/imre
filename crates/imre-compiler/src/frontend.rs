@@ -16370,9 +16370,6 @@ impl<'a> Checker<'a> {
             Some(Binding::Intrinsic(Intrinsic::Named("ast.parse"))) => {
                 return self.python_ast_parse(call);
             }
-            Some(Binding::Intrinsic(Intrinsic::Named(
-                name @ ("ast.walk" | "ast.iter_child_nodes"),
-            ))) => return self.python_ast_iterator(call, name == "ast.walk"),
             Some(Binding::Intrinsic(Intrinsic::Named(name))) => {
                 if let Some(member) = name.strip_prefix("math.")
                     && self.graph.session.is_stdlib_function(

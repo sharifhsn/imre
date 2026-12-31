@@ -8,7 +8,6 @@ use imre_ast::python_ast::{
     self as ast, Arena, AstOp as Op, Literal, Mode, Node, NodeId, Options, Value,
 };
 use std::cell::RefCell;
-use std::collections::VecDeque;
 
 type Result<T> = std::result::Result<T, Error>;
 
@@ -198,30 +197,6 @@ impl View {
                 .enumerate()
                 .map(|(i, item)| self.select(item, Slot::Item(*field, i as u32))),
         )
-    }
-
-    fn traverse(&self, node: Node<'_>, recursive: bool) -> Result<Word> {
-        let mut pending = VecDeque::from([node]);
-        let mut result = Words::new(5);
-        while let Some(parent) = pending.pop_front() {
-            if recursive || parent.id() != node.id() {
-                result.values.push(self.node_word(parent)?);
-            }
-            if !recursive && parent.id() != node.id() {
-                continue;
-            }
-            for (_, field) in parent.fields() {
-                match field {
-                    Value::Node(child) => pending.push_back(child),
-                    Value::List(items) => pending.extend(items.values().filter_map(|v| match v {
-                        Value::Node(child) => Some(child),
-                        _ => None,
-                    })),
-                    _ => {}
-                }
-            }
-        }
-        Ok(ObjectOwner::into_raw(result.into_object()) as Word)
     }
 }
 
@@ -425,7 +400,6 @@ unsafe fn execute(op: Op, a: Word, b: Word, c: Word, d: Word, e: Word) -> Result
             .into_raw()),
             Op::Elements => view.elements(value),
             Op::Repr => text(repr(value)?),
-            Op::Children | Op::Walk => view.traverse(node()?, op == Op::Walk),
             Op::Parse | Op::Version | Op::AsNode | Op::Same | Op::ClearText => unreachable!(),
         }
     }

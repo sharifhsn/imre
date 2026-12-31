@@ -56,6 +56,8 @@ def check() -> None:
     for item in ast.walk(tree):
         print(item.__class__.__name__)
     reflect(statement)
+    for name, field in ast.iter_fields(statement):
+        print(name, field.__class__.__name__)
     for item in ast.walk(ast.parse("u'\u03bb'; None; 1024; 5.5; b'abc'; 1j; ...")):
         visit(item)
     for item in ast.iter_child_nodes(statement):

@@ -39,6 +39,21 @@ impl<'a> Visitor<'a> for Yields {
                 self.unsupported |= self.protected;
                 self.visit_expr(&y.value);
             }
+            // A protected read may skip a missing item. No handler, cleanup
+            // or exception binding spans a suspension in this shape.
+            ast::Stmt::Try(block)
+                if !self.protected
+                    && !block.is_star
+                    && block.finalbody.is_empty()
+                    && block.orelse.is_empty()
+                    && matches!(block.body.as_slice(), [ast::Stmt::Expr(expr)] if expr.value.is_yield_expr())
+                    && block.handlers.iter().all(|handler| {
+                        let ast::ExceptHandler::ExceptHandler(h) = handler;
+                        h.name.is_none() && matches!(h.body.as_slice(), [ast::Stmt::Pass(_)])
+                    }) =>
+            {
+                walk_stmt(self, stmt);
+            }
             ast::Stmt::Try(_) | ast::Stmt::With(_) => {
                 // Early close is a return. No handler can inspect GeneratorExit,
                 // swallow it, or suspend again while a consumer is unwinding.

@@ -163,19 +163,6 @@ impl Checker<'_> {
         Ok(scope.finish(operation(Op::Parse, tree(root), operands)))
     }
 
-    pub(super) fn python_ast_iterator(
-        &mut self,
-        call: &ast::ExprCall,
-        recursive: bool,
-    ) -> Result<Expr, String> {
-        let ([input], []) = (&*call.arguments.args, &*call.arguments.keywords) else {
-            return Err(error(self.source, call, "expected one AST node"));
-        };
-        let node = self.expr_expected(input, NODE)?;
-        let op = if recursive { Op::Walk } else { Op::Children };
-        Ok(operation(op, self.types.list(NODE), vec![node]))
-    }
-
     pub(super) fn python_ast_attribute(
         &self,
         shape: Shape,

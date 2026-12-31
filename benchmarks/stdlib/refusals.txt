@@ -30,8 +30,6 @@ imports/filecmp
 imports/fileinput
 imports/ftplib
 imports/getopt
-imports/getpass
-imports/gettext
 imports/graphlib
 imports/idlelib
 imports/imaplib

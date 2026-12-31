@@ -847,7 +847,9 @@ impl<'a> Body<'a> {
             Builtin::TextOpen(mode @ (0 | 1)) if a.len() == 2 => {
                 self.op(if *mode == 0 { "OpenRead" } else { "OpenWrite" }, &a, flow)
             }
-            Builtin::TextEnter if a.len() == 1 => self.value_op("Enter", &a),
+            Builtin::TextEnter | Builtin::FileIterCheck if a.len() == 1 => {
+                self.value_op("Enter", &a)
+            }
             Builtin::TextRead if a.len() == 1 => self.op("Read", &a, flow),
             Builtin::TextWrite if a.len() == 2 => self.op("Write", &a, flow),
             Builtin::TextFlush if a.len() == 1 => self.op("Flush", &a, flow),

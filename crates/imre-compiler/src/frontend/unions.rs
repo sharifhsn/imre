@@ -454,7 +454,7 @@ impl Checker<'_> {
             if !pull {
                 return Expr {
                     ty: Type::None,
-                    kind: ExprKind::Builtin(Builtin::TextEnter, vec![source]),
+                    kind: ExprKind::Builtin(Builtin::FileIterCheck, vec![source]),
                 };
             }
             let line = Expr {

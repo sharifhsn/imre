@@ -553,6 +553,7 @@ fn builtin_has_global_effect(b: &Builtin) -> bool {
             | Builtin::Input
             | Builtin::TextOpen(_)
             | Builtin::TextEnter
+            | Builtin::FileIterCheck
             | Builtin::TextRead
             | Builtin::TextWrite
             | Builtin::TextFlush

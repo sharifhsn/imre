@@ -1413,6 +1413,29 @@ pub unsafe extern "C" fn imre_text_enter(value: *const Object) -> u32 {
     finish(result, 0)
 }
 
+/// Acquire a file iterator without pulling or taking ownership. In CPython
+/// BytesIO.__iter__ returns self even after close. Its first read still
+/// fails, as does entering the same stream as a context manager. Inspect the
+/// live kind here because a BinaryIO parameter can erase the memory layout.
+///
+/// # Safety
+/// The stream is rooted and pending state must be clear.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_file_iter_check(value: *const Object) -> u32 {
+    // SAFETY: the caller roots an exact file. No borrow escapes this closure.
+    let result = unsafe {
+        object(value).0.with_mut(|storage| {
+            let file = storage.file_mut();
+            if matches!(file.kind, FileKind::Memory) {
+                Ok(1)
+            } else {
+                file.stream().map(|_| 1)
+            }
+        })
+    };
+    finish(result, 0)
+}
+
 /// Reads to EOF using the wrapper's UTF-8 and newline policies.
 ///
 /// # Safety
@@ -2210,6 +2233,21 @@ mod tests {
     }
 
     #[test]
+    fn closed_memory_iterator_is_acquired_before_the_read_fails() {
+        let data = FileState::memory(crate::BytesOwner::new(Vec::new()));
+        let handle = crate::ObjectOwner::as_ptr(&data);
+        // SAFETY: data owns the stream throughout. Clear each expected error.
+        unsafe {
+            assert_eq!(imre_text_close(handle), 1);
+            assert_eq!(imre_file_iter_check(handle), 1);
+            assert_eq!(imre_text_enter(handle), 0);
+            take_error(Kind::ValueError);
+            assert!(imre_binary_read(handle).is_null());
+            take_error(Kind::ValueError);
+        }
+    }
+
+    #[test]
     fn text_reads_decode_normalize_recover_and_share_closed_state() {
         let directory = Directory::new();
         let path = directory.0.join("input");
@@ -2238,6 +2276,8 @@ mod tests {
             assert_eq!(imre_text_close(crate::ObjectOwner::as_ptr(&file)), 1);
             drop(file);
             assert_eq!(imre_text_closed(crate::ObjectOwner::as_ptr(&alias)), 1);
+            assert_eq!(imre_file_iter_check(crate::ObjectOwner::as_ptr(&alias)), 0);
+            take_error(Kind::ValueError);
             assert_eq!(imre_text_enter(crate::ObjectOwner::as_ptr(&alias)), 0);
             take_error(Kind::ValueError);
             assert!(imre_text_read(crate::ObjectOwner::as_ptr(&alias)).is_null());

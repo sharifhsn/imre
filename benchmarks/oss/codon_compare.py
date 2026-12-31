@@ -295,6 +295,8 @@ API_CASES = {
     "blender-cmake",
     "cmake",
     "duckdb-extensions",
+    "esp-rom",
+    "espnet-split",
     "galaxy-fasta",
     "galaxy-length",
     "godot-headers",
@@ -315,9 +317,9 @@ API_CASES = {
 def native_apis(name, source):
     """Express missing standard-library calls on the pinned inputs only."""
 
-    def edit(before, after):
+    def edit(before, after, *, expected=1):
         nonlocal source
-        if source.count(before) != 1:
+        if source.count(before) != expected:
             raise ValueError(f"unexpected {name} source at {before!r}")
         source = source.replace(before, after)
 
@@ -369,6 +371,75 @@ def native_apis(name, source):
         edit(
             "shutil.copyfile(OUTPUT, src_copy)",
             "Path(src_copy).write_bytes(Path(OUTPUT).read_bytes())",
+        )
+    elif name == "esp-rom":
+        # The ROM catalogue contains ASCII dates and addresses. Each
+        # comparison reads up to four little-endian bytes, even at the end.
+        edit("import posixpath", "")
+        edit("posixpath.join(", "os.path.join(")
+        edit(
+            "from textwrap import indent",
+            """def indent(text: str, prefix: str) -> str:
+    return ''.join(prefix + line if line.strip() else line for line in text.splitlines(True))
+
+
+def little(text: str) -> int:
+    value = 0
+    for i, byte in enumerate(text.encode("utf-8")):
+        value |= byte << (8 * i)
+    return value""",
+        )
+        edit(
+            "int.from_bytes(bytes(date_str[i : i + 4], 'utf-8'), 'little')",
+            "little(date_str[i : i + 4])",
+        )
+        edit("    r = []", "    r: list[str] = []")
+        edit("os.getenv('ESP_ROM_ELF_DIR')", "os.getenv('ESP_ROM_ELF_DIR', '')")
+        edit("enumerate(roms[target], 1)", "enumerate(roms[target].values(), 1)")
+        edit("k['build_date_str_addr']", "k['build_date_str_addr'].as_str()")
+        edit("k['build_date_str']", "k['build_date_str'].as_str()")
+        edit('k["build_date_str"]', 'k["build_date_str"].as_str()')
+        edit('k["rev"]', 'k["rev"].as_int()')
+    elif name == "espnet-split":
+        # The parser collects one or more Path arguments. Project once
+        # after parsing, before checking counts and reading the same files.
+        doc = ast.get_docstring(ast.parse(source), clean=False)
+        if not doc:
+            raise ValueError("expected the usage string")
+        edit("import logging", "import sys")
+        edit("__doc__", repr(doc))
+        edit(
+            '    logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")',
+            "",
+        )
+        edit(
+            """        logging.warning(
+            "%d of %d keys have no length in %s; they count as the median",
+            missing,
+            len(keys),
+            args.lengths,
+        )""",
+            """        print(
+            f"WARNING: {missing} of {len(keys)} keys have no length in {args.lengths}; they count as the median",
+            file=sys.stderr,
+        )""",
+        )
+        for field, uses in (("outputs", 5), ("lengths", 2), ("key_file", 2)):
+            edit(f"args.{field}", f"parsed_{field}", expected=uses)
+        edit(
+            "    args = parser.parse_args()",
+            """    args = parser.parse_args()
+    parsed_key_file = args.key_file.as_type(Path)
+    parsed_lengths = args.lengths.as_type(Path)
+    parsed_outputs = [v.as_type(Path) for v in args.outputs.values()]""",
+        )
+        edit(
+            "    lines_of_part = [[] for _ in parsed_outputs]",
+            "    lines_of_part: list[list[str]] = [[] for _ in parsed_outputs]",
+        )
+        edit(
+            "            f.writelines(part_lines)",
+            "            for line in part_lines:\n                f.write(line)",
         )
     elif name == "duckdb-extensions":
         edit("import shutil\n", "")

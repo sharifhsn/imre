@@ -2599,6 +2599,7 @@ pub(crate) enum Builtin {
     BinaryWrite,
     FileWriteMismatch,
     TextEnter,
+    FileIterCheck,
     TextRead,
     TextReadlines,
     TextWrite,

@@ -458,6 +458,7 @@ fn builtin_can_fail(b: &Builtin, args: &[Expr]) -> bool {
         | Builtin::Text(ir::TextOperation::StartsWith | ir::TextOperation::Strip(_))
         | Builtin::StringIter
         | Builtin::TextEnter
+        | Builtin::FileIterCheck
         | Builtin::Split
         | Builtin::SplitIntSource(_)
         | Builtin::SplitTextSource { .. }

@@ -3978,7 +3978,8 @@ fn annotation_with_aliases(
                         | Type::Class(_)
                         | Type::Enum(_)
                 ) || types.is_plain_tuple(item)
-                    || types.text_enum_values(item)) =>
+                    || types.text_enum_values(item)
+                    || types.exact_record_union(item).is_some()) =>
         {
             // Preserve the concrete owner and item order. A different kind
             // of collection, such as a set or mapping, cannot coerce to

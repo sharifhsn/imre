@@ -1371,13 +1371,18 @@ fn lower_graph(
                 index,
             };
             let kind = class.method_kinds[index];
-            // property(get, set) retains the original functions. Both spellings
-            // must infer one signature even if only the property is used.
-            if matches!(
-                kind,
-                crate::classes::MethodKind::Property | crate::classes::MethodKind::PropertySetter
-            ) && let Some(original) =
-                classes.methods[class_id].get(method.function.name.as_str())
+            // property(get, set) and reflected operator aliases retain the
+            // original function. Infer its arguments and return once, even
+            // if only one spelling is called. An inherited alias still
+            // refers to its original implementation after an override.
+            let alias = match kind {
+                crate::classes::MethodKind::Property
+                | crate::classes::MethodKind::PropertySetter => true,
+                crate::classes::MethodKind::Instance => method.name != method.function.name,
+                _ => false,
+            };
+            if alias
+                && let Some(original) = classes.methods[class_id].get(method.function.name.as_str())
                 && let Some(owner) = original.method
                 && class.method_kinds[owner.index] == crate::classes::MethodKind::Instance
                 && class.method_origins[owner.index] == class.method_origins[index]

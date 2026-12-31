@@ -1297,6 +1297,107 @@ fn builtin_union(modules: &[SourceModule], module: ModuleId, value: &ast::Expr) 
     true
 }
 
+/// A union evaluates and hashes its arguments immediately. Follow a single
+/// ordinary class chain to the root. A custom metaclass on any ancestor can
+/// intercept hashing and must remain on the executable path.
+fn ordinary_alias_class(modules: &[SourceModule], mut id: DefinitionId) -> bool {
+    for _ in 0..32 {
+        let module = &modules[id.module];
+        let Some(ast::Stmt::ClassDef(class)) = module.parsed.suite().get(id.statement) else {
+            return false;
+        };
+        if !class.decorator_list.is_empty()
+            || class.type_params.is_some()
+            || module.bindings.get(class.name.as_str()) != Some(&Binding::Definition(id))
+        {
+            return false;
+        }
+        let Some(args) = class.arguments.as_ref() else {
+            return true;
+        };
+        if !args.keywords.is_empty() {
+            return false;
+        }
+        let [base] = args.args.as_slice() else {
+            return args.args.is_empty();
+        };
+        if !base.is_name_expr() {
+            return false;
+        }
+        let Some(Binding::Definition(parent)) = resolve_binding(modules, id.module, base) else {
+            return false;
+        };
+        if parent.module == id.module && parent.statement >= id.statement {
+            return false;
+        }
+        id = parent;
+    }
+    false
+}
+
+/// The default subscription of a plain, single-parameter Generic by its
+/// own TypeVar creates an inert alias. Do not extend this to arbitrary
+/// class subscriptions, where even evaluating an unused alias can run code.
+fn generic_identity(modules: &[SourceModule], module: ModuleId, app: &ast::ExprSubscript) -> bool {
+    let (Some(origin), Some(parameter)) = (app.value.as_name_expr(), app.slice.as_name_expr())
+    else {
+        return false;
+    };
+    let source = &modules[module];
+    let (Some(&Binding::Definition(id)), Some(&Binding::Value(var))) = (
+        source.bindings.get(origin.id.as_str()),
+        source.bindings.get(parameter.id.as_str()),
+    ) else {
+        return false;
+    };
+    if id.module != module
+        || var.module != module
+        || var.statement >= id.statement
+        || source.rebound_values.contains(&var.statement)
+    {
+        return false;
+    }
+    let body = source.parsed.suite();
+    let (Some(ast::Stmt::ClassDef(class)), Some(ast::Stmt::Assign(assignment))) =
+        (body.get(id.statement), body.get(var.statement))
+    else {
+        return false;
+    };
+    let (Some(args), Some(call)) = (&class.arguments, assignment.value.as_call_expr()) else {
+        return false;
+    };
+    if !class.decorator_list.is_empty()
+        || class.name.as_str() != origin.id.as_str()
+        || class.end() > app.start()
+        || class.type_params.is_some()
+        || !args.keywords.is_empty()
+        || !matches!(args.args.as_slice(), [ast::Expr::Subscript(base)]
+            if resolve_binding(modules, module, &base.value) == Some(Binding::Intrinsic(Intrinsic::Generic))
+                && matches!(&*base.slice, ast::Expr::Name(n) if n.id == parameter.id))
+        || !matches!(assignment.targets.as_slice(), [ast::Expr::Name(n)] if n.id == parameter.id)
+        || resolve_binding(modules, module, &call.func)
+            != Some(Binding::Intrinsic(Intrinsic::TypeVar))
+        || !matches!(call.arguments.args.as_slice(), [ast::Expr::StringLiteral(name)] if name.value.to_str() == parameter.id.as_str())
+        || !call.arguments.keywords.iter().all(|k| {
+            k.arg.as_deref() == Some("bound")
+                && matches!(&k.value, ast::Expr::Name(n)
+                if matches!(n.id.as_str(), "int" | "str" | "bytes" | "Exception" | "BaseException")
+                && !source.bindings.contains_key(n.id.as_str()))
+        })
+    {
+        return false;
+    }
+    class.body.iter().all(|stmt| match stmt {
+        ast::Stmt::Pass(_) => true,
+        ast::Stmt::Expr(s) => s.value.is_string_literal_expr(),
+        ast::Stmt::FunctionDef(method) => {
+            method.decorator_list.is_empty()
+                && (method.name.as_str() == "__init__" || !method.name.starts_with("__"))
+        }
+        _ => false,
+    })
+}
+
 // The additional proof is local to eager aliases. Reachability, a
 // separately evaluated annotation and NewType use the old predicate.
 fn static_argument(
@@ -1416,6 +1517,16 @@ fn static_argument(
                 // binding time, never a lazy declaration or a NewType.
                 let member = |value: &ast::Expr| match resolve_binding(modules, module, value) {
                     Some(Binding::Intrinsic(Intrinsic::Path | Intrinsic::Any)) => true,
+                    Some(Binding::Definition(id)) if alias && value.is_name_expr() => {
+                        ordinary_alias_class(modules, id)
+                    }
+                    None if alias
+                        && matches!(value, ast::Expr::Subscript(app)
+                        if generic_identity(modules, module, app)) =>
+                    {
+                        true
+                    }
+                    Some(Binding::Value(id)) if alias => scalar_assignment(modules, id).is_some(),
                     Some(Binding::TypeAlias(origin, index)) => matches!(
                         modules[origin].aliases.get(index),
                         Some(TypeAlias::Expression(ast::Expr::Subscript(_)))
@@ -1577,5 +1688,47 @@ impl Loader<'_> {
         let binding = self.add_alias(module, alias);
         self.bind(module, name.id.as_str(), binding, name)?;
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn collected(source: &str) -> bool {
+        let Ok(graph) = SourceGraph::single(source) else {
+            return false;
+        };
+        matches!(
+            graph.modules[graph.entry].bindings.get("Choice"),
+            Some(Binding::TypeAlias(..))
+        )
+    }
+
+    #[test]
+    fn an_eager_union_requires_ordinary_metaclasses_throughout() {
+        let source = "from typing import Union\nclass Root: pass\nclass Leaf(Root): pass\nclass Branch(Root): pass\nChoice = Union[Leaf, Branch]\n";
+        assert!(collected(source));
+        let custom = source.replace(
+            "class Root:",
+            "class Meta(type): pass\nclass Root(metaclass=Meta):",
+        );
+        assert!(!collected(&custom));
+    }
+
+    #[test]
+    fn eager_subscriptions_require_the_original_generic_and_parameter() {
+        let source = "from typing import Generic, TypeVar, Union\nT = TypeVar('T')\nE = TypeVar('E', bound=Exception)\nclass Item(Generic[T]): pass\nclass Failure(Generic[E]): pass\nChoice = Union[Item[T], Failure[E]]\n";
+        assert!(collected(source));
+        for variant in [
+            source.replace("Item[T]", "Item[E]"),
+            source.replace(
+                "class Item(Generic[T]): pass",
+                "class Item(Generic[T]):\n    def __class_getitem__(cls, key): return key",
+            ),
+            source.replace("Generic[E]", "Generic[E], metaclass=Meta"),
+        ] {
+            assert!(!collected(&variant));
+        }
     }
 }

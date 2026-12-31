@@ -113,9 +113,12 @@ pub(super) fn short(n: &Int) -> Option<i128> {
 
 #[inline(never)]
 fn packed_short(n: &Int) -> Option<i128> {
-    let (block, index) = unsafe { locate(n.0) };
-    // The caller owns n, which keeps every row in the block live.
-    let words = unsafe { &*block }.row(index);
+    // SAFETY: short checked the prefix tag. The borrowed integer owns its
+    // slot, keeping the entire block and the indexed immutable row live.
+    let words = unsafe {
+        let (block, index) = locate(n.0);
+        (&*block).row(index)
+    };
     match *words {
         [low] => Some(i128::from(low as i64)),
         // All rows share a stride. A much larger neighbour can leave

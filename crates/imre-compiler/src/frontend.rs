@@ -1296,6 +1296,7 @@ fn lower_graph(
                             || function.returns.is_none()
                             || !signature.params.iter().all(|p| {
                                 (types.hashable_key(p.ty)
+                                    || function_caches::record_key(&classes, p.ty)
                                     || signature.params.len() > 1 && p.ty == Type::Bool)
                                     && p.default.is_none()
                                     && matches!(
@@ -1307,6 +1308,22 @@ fn lower_graph(
                             })
                         {
                             return Err(module.diagnostic(function.as_ref(), "cached functions require fixed immutable keys and an annotated synchronous result"));
+                        }
+                        for param in &signature.params {
+                            if let Type::Class(id) = param.ty
+                                && !types.hashable_key(param.ty)
+                                && policy.capacity != 0
+                                && let Some((owner, method)) = classes.source_method(id, "__hash__")
+                                && graph.reachable_only()
+                                && !graph.includes_method(owner.module, method)
+                            {
+                                return Err(module
+                                    .diagnostic(function.as_ref(), "missing cache hash method")
+                                    .classified(Kind::MissingMethod((
+                                        owner.module,
+                                        method.start(),
+                                    ))));
+                            }
                         }
                         classes.cached.insert(signature.id, policy);
                     }
@@ -1769,8 +1786,26 @@ fn lower_graph(
                 },
             );
             types.register_cache_body(signature.id, raw, policy);
-            let wrapper = function_caches::wrapper(signature, raw, &types, policy);
-            (wrapper, HashSet::from([raw]), HashSet::new())
+            for param in &signature.params {
+                if let Type::Class(id) = param.ty
+                    && !types.hashable_key(param.ty)
+                    && policy.capacity != 0
+                    && !classes.methods[id].get("__hash__").is_some_and(|m| {
+                        m.params.len() == 1
+                            && m.params[0].ty == param.ty
+                            && m.returns == Type::Int
+                            && !m.asynchronous
+                    })
+                {
+                    return Err(graph.modules[*module_id].diagnostic(
+                        definition,
+                        "a cache key requires a synchronous integer hash",
+                    ));
+                }
+            }
+            let mut calls = HashSet::from([raw]);
+            let wrapper = function_caches::wrapper(signature, raw, &classes, policy, &mut calls);
+            (wrapper, calls, HashSet::new())
         } else {
             (function, calls, reads)
         };
@@ -8617,6 +8652,18 @@ impl<'a> Checker<'a> {
                     ty
                 };
                 let checked = match (assign.value.as_deref(), document) {
+                    // A local object annotation allows any value. Preserve a
+                    // closed field representation when reflection already
+                    // supplies it. Ordinary objects keep the declared layout.
+                    (Some(rhs @ ast::Expr::Call(call)), None)
+                        if !self.module_scope
+                            && ty == Type::ObjectValue
+                            && self.unshadowed_builtin(&call.func, "getattr") =>
+                    {
+                        Some(self.expr_expected_if(rhs, ty, |_, actual| {
+                            matches!(actual, Type::PythonAst(_))
+                        })?)
+                    }
                     // The open inner dict supplies no schema. An existing tagged
                     // value keeps its shape until a lookup or method needs it.
                     (Some(rhs), _) if table_hint => {

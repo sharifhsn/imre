@@ -134,6 +134,9 @@ pub(crate) enum AnnotationOrigin {
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) enum TupleOrigin {
+    /// Internal cache item (computed Python hash, exact record owner).
+    /// It cannot be constructed by a user tuple expression.
+    HashedRecord,
     Declaration(DefinitionId),
     StructSequence(&'static str, &'static [&'static str]),
     StructTime(Type, Type),
@@ -2410,6 +2413,7 @@ impl Types {
 
     pub(crate) fn namedtuple_metadata(&self, origin: TupleOrigin) -> Option<Rc<NamedTuple>> {
         match origin {
+            TupleOrigin::HashedRecord => None,
             TupleOrigin::Declaration(id) => self.namedtuple(id),
             TupleOrigin::StructTime(..) => Some(Rc::new(NamedTuple {
                 name: "time.struct_time".into(),

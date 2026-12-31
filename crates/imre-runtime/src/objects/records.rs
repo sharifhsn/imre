@@ -183,6 +183,11 @@ impl RecordDescriptor {
         unsafe { self.semantics.as_ref().is_some_and(|s| s.flags & 4 != 0) }
     }
 
+    pub(super) fn hashed_record_key(&self) -> bool {
+        // SAFETY: descriptors reference immutable metadata for the lifetime of the program.
+        unsafe { self.semantics.as_ref() }.is_some_and(|s| s.kind == 1 && s.flags & (1 << 16) != 0)
+    }
+
     /// A closed class with object.__eq__ and object.__hash__. The
     /// descriptor is immutable, even while a key's fields are edited.
     pub(super) fn identity_key(&self) -> bool {

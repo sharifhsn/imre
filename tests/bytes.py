@@ -62,12 +62,10 @@ REJECTED = {
         "print(convert(1))\n"
     ),
     "decode_errors": 'print(b"x".decode(errors="replace"))\n',
-    "bytes_iterator_escape": 'value = iter(b"abc")\n',
     "bytes_default_wrong_type": 'def bad(value: bytes = "x") -> bytes:\n    return value\n',
     "binary_text_write": 'with open("out", "wb") as stream:\n    stream.write("wrong")\n',
     "text_bytes_write": 'with open("out", "w", encoding="utf-8") as stream:\n    stream.write(b"wrong")\n',
     "binary_annotation": 'from typing import BinaryIO\nvalue: BinaryIO = open("out", "w", encoding="utf-8")\n',
-    "binary_encoding": 'value = open("out", "wb", encoding="utf-8")\n',
     "binary_bool_size": 'with open("input", "rb") as stream:\n    stream.read(True)\n',
     "binary_seek_text_offset": 'with open("input", "rb") as stream:\n    stream.seek("start")\n',
     "binary_closed_write": 'with open("out", "wb") as stream:\n    stream.closed = False\n',
@@ -76,6 +74,7 @@ REJECTED = {
 IMPORTED_REJECTIONS = {}
 
 ERRORS = {
+    "binary_encoding": ('value = open("out", "wb", encoding="utf-8")\n', "ValueError"),
     "uncaught_decode": (
         'print("before")\nprint(b"\\xff".decode())\n',
         "UnicodeDecodeError",

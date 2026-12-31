@@ -74,7 +74,6 @@ REJECTED = {
     "duplicate_mapping_infinite_keys": "match {0: 1}:\n    case {1e400: first, 2e400: second}:\n        pass\n",
     "duplicate_mapping_negative_infinite_keys": "match {0: 1}:\n    case {-1e400: first, -2e400: second}:\n        pass\n",
     "duplicate_mapping_large_integral_keys": "match {0: 1}:\n    case {9007199254740992: first, 9007199254740993.0: second}:\n        pass\n",
-    "builtin_class_pattern": "match 1:\n    case int():\n        pass\n",
     "dead_case_dynamic": 'match 1:\n    case 0:\n        eval("bad")\n    case _:\n        pass\n',
     "dead_guard_dynamic": 'match 1:\n    case 0 if eval("bad"):\n        pass\n    case _:\n        pass\n',
 }

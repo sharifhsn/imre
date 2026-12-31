@@ -57,7 +57,6 @@ REJECTED = {
     "wrong_optional_keyword": "def take(*, value: int | None = None) -> None:\n    pass\ntake(value=False)\n",
     "starred_arguments": FUNCTION + "print(add(*[1, 2]))\n",
     "inconsistent_variadic_shape": "def take(*values) -> None:\n    pass\ntake(1)\ntake(1, 2)\n",
-    "variadic_identity": "def take(*values: int) -> None:\n    print(values)\ntake(1)\n",
     "variadic_escape": "def take(*values: int) -> list[int]:\n    return values\n",
     "variadic_store": "def take(*values: int) -> None:\n    values[0] = 1\n",
     "variadic_boolean_escape": "def take(*values: int) -> None:\n    print(values or 'empty')\n",

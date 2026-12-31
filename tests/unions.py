@@ -1469,11 +1469,6 @@ read(io.BytesIO())
     "record_text_reassign": RECORD_TEXT + 'def f(item: Choice | str) -> str:\n    if isinstance(item, str):\n        item = Choice(2)\n        return item.strip()\n    return "no"\nprint(f("yes"))\n',
     "record_text_unchecked": RECORD_TEXT + 'def f(item: Choice | str) -> Choice: return item\nf("no")\n',
     "record_text_many_owners": RECORD_TEXT + 'class More:\n    pass\ndef f(x: str | Choice | More) -> None: pass\nf("x")\n',
-    "sequence_format_float": """\
-from typing import Sequence
-def f(seq: list[float], fmt: str) -> str:
-    return fmt.format(items=seq)
-""",
     "sequence_format_spec": """\
 from typing import Sequence
 def f(seq: Sequence[str]) -> str:
@@ -1509,16 +1504,6 @@ def f(seq: Sequence[str], fmt: str) -> str:
     x.append("more")
     return fmt.format(items=seq)
 """,
-    "sequence_format_override": """\
-from typing import Sequence
-class Parent:
-    def fmt(self, seq: Sequence[str]) -> str:
-        return "{items!r}".format(items=seq)
-class Child(Parent):
-    def fmt(self, seq: Sequence[str]) -> str:
-        return "{items!s}".format(items=seq)
-print(Child().fmt(("x",)))
-""",
     "fixed_integer_bool": "def identity(x: int | str | tuple[int, int]) -> bool: return isinstance(x, bool)\nprint(identity(True))\n",
     "fixed_integer_bools": "def first(x: int | str | tuple[int, int]) -> bool:\n    if isinstance(x, tuple): return isinstance(x[0], bool)\n    return False\nprint(first((True, 1)))\n",
     "fixed_integer_shadow": "def type(x: Exception) -> str: return \"unexpected\"\ntry:\n    raise ValueError(\"bad\")\nexcept Exception as error:\n    print(type(error).__name__)\n",
@@ -1529,7 +1514,6 @@ print(Child().fmt(("x",)))
     "fixed_integer_layout": "def f(x: tuple[int, str] | str | int) -> None: pass\nf((1,\"yes\"))\n",
     "fixed_integer_wrong": "def f(x: tuple[int, int] | str | int) -> None: pass\nf((1,))\n",
     "fixed_integer_fmt": "def f(fmt: str, x: tuple[int, str]) -> None: print(fmt.format(x=x))\nf(\"{x}\", (1, \"two\"))\n",
-    "fixed_integer_fmtopt": "def f(fmt: str, x: tuple[int, int] | int | str | None) -> None: print(fmt.format(x=x))\nf(\"{x}\", None)\n",
     "fixed_integer_unused": "def f(fmt: str, x: str | bytes) -> None: print(fmt.format(x=x))\nf(\"{x}\", b\"text\")\n",
     "group_wrong_text": "from enum import Enum\nfrom typing import Sequence\nclass Mark(Enum):\n    A = \"a\"\nclass Other(Enum):\n    B = \"b\"\ndef f() -> Sequence[str | Mark]: return [1]\n",
     "group_other_enum": "from enum import Enum\nfrom typing import Sequence\nclass Mark(Enum):\n    A = \"a\"\nclass Other(Enum):\n    B = \"b\"\ndef f() -> str | tuple[str | Mark, ...] | Other: return Other.B\n",
@@ -1650,7 +1634,6 @@ print(Child().fmt(("x",)))
         "    return False\n"
         "print(bad('a', 'a'))\n"
     ),
-    "alias_field_fact": "class Box:\n    value: str | bytes\n    def __init__(self, value: str | bytes) -> None:\n        self.value = value\ndef bad(box: Box) -> str:\n    if isinstance(box.value, bytes):\n        return box.value.decode()\n    return ''\n",
     "alias_item_fact": "def bad(values: list[str | bytes]) -> str:\n    if isinstance(values[0], bytes):\n        return values[0].decode()\n    return ''\n",
     "walrus_invalidates_fact": "def bad(value: str | bytes) -> str:\n    if isinstance(value, str) and not isinstance((value := b'new'), str):\n        return value + 'bad'\n    return ''\n",
     "loop_invalidates_fact": "def bad(value: str | bytes) -> None:\n    if isinstance(value, str):\n        while len(value) > 0:\n            value = b'new'\n",

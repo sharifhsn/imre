@@ -1429,17 +1429,14 @@ impl Checker<'_> {
                 // Evaluate every supplied operand before raising. For an
                 // open mapping perform the test on the single bound copy.
                 if explicit {
-                    // A dictionary display explicitly supplying the already
-                    // bound receiver raises before entering the method. ty
-                    // may also compare the display value to the receiver type.
-                    // Only mark the exact spread that the native binder checked.
+                    // expand_closed_call has already split the display into
+                    // checked arguments. The synthetic identifier shares the
+                    // value span, while the keyword retains the spread span
+                    // that ty compares with the bound receiver.
                     for keyword in &call.arguments.keywords {
-                        if keyword.arg.is_none()
-                            && let Some(display) = keyword.value.as_dict_expr()
-                            && display.items.iter().any(|item| {
-                                matches!(&item.key, Some(ast::Expr::StringLiteral(key))
-                                    if key.value.to_str() == name)
-                            })
+                        if let Some(key) = &keyword.arg
+                            && key.as_str() == name
+                            && key.range() == keyword.value.range()
                         {
                             self.graph
                                 .checked_argument_type(self.module, keyword.range());
@@ -1906,6 +1903,15 @@ impl Checker<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn duplicate_display_receiver_preserves_other_argument_checks() {
+        let source = include_str!("../../../../tests/fixtures/callables/bindmore_virtual.py");
+        crate::check(source).unwrap();
+        let invalid = source.replace("{'self': 3}", "{'self': 3, 'other': 'wrong'}");
+        assert_ne!(source, invalid);
+        assert!(crate::check(&invalid).is_err());
+    }
 
     #[test]
     fn source_displays_bind_original_values_in_evaluation_order() {

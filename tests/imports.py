@@ -683,7 +683,6 @@ REJECTED = {
     "relative_beyond_root": ({"main.py": "from .helper import f\n", "helper.py": HELPER}, "relative import"),
     "parameter_module_shadow": ({"main.py": "import helper\ndef f(helper: int) -> int:\n    return helper\n", "helper.py": HELPER}, "rebinding"),
     "local_module_shadow": ({"main.py": "import helper\ndef g() -> None:\n    helper = 1\n", "helper.py": HELPER}, "rebinding"),
-    "local_function_shadow": ({"main.py": "from helper import f\ndef g() -> None:\n    f = 1\n", "helper.py": HELPER}, "rebinding"),
     "module_rebinding": ({"main.py": "from helper import f\ndef f(value: int) -> int:\n    return value\n", "helper.py": HELPER}, "cannot be rebound"),
     "child_reexport_keeps_call_diagnostic": ({
         "pkg/__init__.py": "from .label import label\n",
@@ -919,6 +918,10 @@ REJECTED = {
 }
 
 ACCEPTED = {
+    "local_function_shadow": {
+        "main.py": "from helper import f\ndef g() -> None:\n    f = 1\n    print(f)\n\ng()\nprint(f(4))\n",
+        "helper.py": HELPER,
+    },
     "generic_data_argument": {
         "main.py": (
             "from api import Marker\n"

@@ -10,13 +10,32 @@ pub(super) fn constant(name: &'static str) -> Expr {
 }
 
 impl Checker<'_> {
-    pub(super) fn is_tcpserver(&self, class: usize) -> bool {
-        std::iter::once(&class)
-            .chain(&self.classes.declarations.definitions[class].bases)
-            .any(|&id| {
-                let record = &self.classes.declarations.definitions[id];
-                let module = &self.graph.modules[record.definition.module];
-                module.bundled && module.name == "socketserver" && record.name == "TCPServer"
+    /// Only the bundled enter/exit pair has the non-suppressing
+    /// server_close contract. A subclass can specialize server_close,
+    /// but must not silently lose a Python context method override.
+    pub(super) fn inherits_tcpserver_context(&self, class: usize) -> bool {
+        let definitions = &self.classes.declarations.definitions;
+        let Some(base) = std::iter::once(&class)
+            .chain(&definitions[class].bases)
+            .map(|&id| &definitions[id])
+            .find(|record| {
+                record.name == "TCPServer"
+                    && self.graph.modules[record.definition.module].is_bundled("socketserver")
+            })
+        else {
+            return false;
+        };
+        self.classes
+            .declarations
+            .concrete_layouts(class)
+            .all(|actual| {
+                ["__enter__", "__exit__"].into_iter().all(|name| {
+                    !definitions[actual].static_bindings.contains_key(name)
+                        && self
+                            .classes
+                            .source_method(actual, name)
+                            .is_some_and(|(origin, _)| origin == base.definition)
+                })
             })
     }
 

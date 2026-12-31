@@ -8914,10 +8914,18 @@ impl<'a> Checker<'a> {
                 self.mock_dictionary_context(out, item, class, manager)?,
             ));
         }
+        // A Python subclass of a bundled server can still use the
+        // inherited context protocol. Keep virtual server_close dispatch
+        // for that protocol, including when the receiver has subclasses.
+        let server = match manager.ty {
+            Type::Class(class) if self.inherits_tcpserver_context(class) => Some(class),
+            _ => None,
+        };
         // Python looks up both special methods on the class. Demand the
         // methods of the actual receiver rather than rooting all context
         // protocols merely because some unrelated module uses a with block.
         if let Type::Class(class) = manager.ty
+            && server.is_none()
             && !self.graph.modules[self.classes.declarations.definitions[class]
                 .definition
                 .module]
@@ -8957,10 +8965,6 @@ impl<'a> Checker<'a> {
         let lock = manager.ty == Type::ThreadLock;
         let pool = manager.ty == Type::ThreadPool;
         let socket = manager.ty == Type::Socket;
-        let server = match manager.ty {
-            Type::Class(class) if self.is_tcpserver(class) => Some(class),
-            _ => None,
-        };
         let popen = matches!(manager.ty, Type::Popen(..));
         let context_methods = if let Type::Class(class) = manager.ty {
             let owner = &self.classes.declarations.definitions[class];

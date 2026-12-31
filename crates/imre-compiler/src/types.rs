@@ -2269,9 +2269,10 @@ impl Types {
                 .is_some_and(|arms| arms.into_iter().all(display))
     }
 
-    /// CPython can pool equal constant tuples within a code unit. Nested
-    /// mutable containers are always built at evaluation time. Empty tuples
-    /// have one canonical identity independent of their native allocation.
+    /// CPython can pool equal constant tuples within a code unit. A mutable
+    /// container or a required record instance forces runtime construction.
+    /// Nullable records do not establish this fact because None can be
+    /// constant. Empty tuples have one canonical identity.
     pub(crate) fn stable_tuple_identity(&self, ty: Type) -> bool {
         matches!(ty, Type::VarTuple(_))
             || (self.is_plain_tuple(ty)
@@ -2281,7 +2282,7 @@ impl Types {
                             matches!(
                                 field,
                                 Type::ListInt | Type::List(_) | Type::Dict(_) | Type::Set(_)
-                            )
+                            ) || matches!(field, Type::Class(_)) && !self.is_value_struct(*field)
                         })
                 }))
     }

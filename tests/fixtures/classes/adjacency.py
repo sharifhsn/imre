@@ -43,6 +43,8 @@ def check() -> None:
     source = target.arcs[0][1]
     print(source.index, saved[0], target.index, target.arcs[0][0])
     print(source.arcs[0] is source.arcs[1], target.arcs[1][1] is target)
+    separate = (saved[0], target)
+    print(saved is source.arcs[1], saved is separate, separate[1] is target)
     print(alias["loop"].edges is alias, discarded[1].index)
 
 

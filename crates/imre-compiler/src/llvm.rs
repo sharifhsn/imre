@@ -4501,6 +4501,7 @@ impl Emitter<'_, '_> {
                     }
                 }
                 Type::Bool
+                | Type::BoolLiteral(_)
                 | Type::None
                 | Type::Class(_)
                 | Type::ProcessSelectorClass

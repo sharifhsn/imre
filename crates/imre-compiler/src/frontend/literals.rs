@@ -307,7 +307,7 @@ pub(super) fn accepts(types: &Types, expected: Type, value: &Expr) -> bool {
 }
 
 pub(super) fn domain_fits(types: &Types, actual: Type, expected: Type) -> bool {
-    if let Type::BoolLiteral(_) = actual {
+    if matches!(actual, Type::BoolLiteral(_)) {
         return expected == Type::Bool || expected == actual;
     }
     if let Some(integers) = types.literal_integers(actual) {

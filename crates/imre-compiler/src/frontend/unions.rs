@@ -1195,7 +1195,7 @@ impl Checker<'_> {
     /// leaf so a large integer cannot compare equal to its rounded double.
     /// Only built-in numbers can reach this tree. Evaluation and ownership
     /// stay in the caller's left-to-right argument scope.
-    fn number_equal(&self, a: &Expr, b: &Expr) -> Expr {
+    fn number_compare(&self, a: &Expr, b: &Expr, op: CmpOp) -> Expr {
         let choose = |test: Expr, yes: Expr, no: Expr| Expr {
             ty: Type::Bool,
             kind: ExprKind::Conditional(Box::new(test), Box::new(yes), Box::new(no)),
@@ -1214,28 +1214,37 @@ impl Checker<'_> {
                 ty,
                 kind: ExprKind::Unwrap(Box::new(a.clone())),
             };
-            return choose(absent(a), both, self.number_equal(&present, b));
+            return choose(absent(a), both, self.number_compare(&present, b, op));
         }
         if matches!(a.ty, Type::Union(_)) {
             debug_assert_eq!(a.ty, self.types.int_or_float());
             let (test, integer, real) = self.protocol_members(a, Type::Int, Type::Float);
             return choose(
                 test,
-                self.number_equal(&integer, b),
-                self.number_equal(&real, b),
+                self.number_compare(&integer, b, op),
+                self.number_compare(&real, b, op),
             );
         }
         if matches!(b.ty, Type::Optional(_) | Type::Union(_)) {
-            return self.number_equal(b, a);
+            let reversed = match op {
+                CmpOp::Gt => CmpOp::Lt,
+                CmpOp::GtE => CmpOp::LtE,
+                CmpOp::Lt => CmpOp::Gt,
+                CmpOp::LtE => CmpOp::GtE,
+                _ => op,
+            };
+            return self.number_compare(b, a, reversed);
         }
         Expr {
             ty: Type::Bool,
-            kind: ExprKind::Compare(vec![a.clone(), b.clone()], vec![CmpOp::Eq]),
+            kind: ExprKind::Compare(vec![a.clone(), b.clone()], vec![op]),
         }
     }
 
-    pub(super) fn number_equality(&mut self, values: &[Expr], ops: &[CmpOp]) -> Option<Expr> {
-        let [op @ (CmpOp::Eq | CmpOp::NotEq)] = ops else {
+    pub(super) fn number_comparison(&mut self, values: &[Expr], ops: &[CmpOp]) -> Option<Expr> {
+        let [op @ (CmpOp::Eq | CmpOp::NotEq | CmpOp::Lt | CmpOp::LtE | CmpOp::Gt | CmpOp::GtE)] =
+            ops
+        else {
             return None;
         };
         let [left, right] = values else { return None };
@@ -1249,15 +1258,22 @@ impl Checker<'_> {
         {
             return None;
         }
+        // Ordering None is an error. Keep optional comparisons on the
+        // ordinary path unless the operation is equality.
+        if !matches!(op, CmpOp::Eq | CmpOp::NotEq)
+            && values.iter().any(|v| self.types.payload(v.ty).is_some())
+        {
+            return None;
+        }
         let mut scope = calls::ArgumentScope::default();
         let a = scope.hold(self, left.clone());
         let b = scope.hold(self, right.clone());
-        let equal = self.number_equal(&a, &b);
-        Some(scope.finish(if *op == CmpOp::Eq {
-            equal
+        let result = if *op == CmpOp::NotEq {
+            Expr::not(self.number_compare(&a, &b, CmpOp::Eq))
         } else {
-            Expr::not(equal)
-        }))
+            self.number_compare(&a, &b, *op)
+        };
+        Some(scope.finish(result))
     }
 
     /// The members of a native filename union have disjoint equality domains.

@@ -7989,7 +7989,7 @@ impl<'a> Checker<'a> {
                     self.inserted_element(name.id.as_str(), empty_set, later)
                         .map(|ty| if empty_list { self.types.list(ty) } else { self.types.set(ty) })
                 } else {
-                    None
+                    self.selection_layout(name.id.as_str(), &assignment.value, later)
                 };
                 if let Some(ty) = context {
                     let slot = self.declare(name.id.as_str(), ty, name)?;
@@ -12628,7 +12628,7 @@ impl<'a> Checker<'a> {
                     });
                 }
                 let mut values = self.numeric_union_comparison(values);
-                if let Some(result) = self.number_equality(&values, &compare.ops) {
+                if let Some(result) = self.number_comparison(&values, &compare.ops) {
                     return Ok(result);
                 }
                 if let Some(result) = self.optional_order(&values, &compare.ops) {

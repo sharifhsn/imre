@@ -6293,7 +6293,7 @@ impl Emitter<'_, '_> {
                 self.void_call("imre_time_sleep", &[&args[0].value]);
                 none()
             }
-            Builtin::PercentFormat => {
+            Builtin::PercentFormat | Builtin::PercentFormatWithMethods(_) => {
                 let name = match args[1].value.ty {
                     Type::ObjectValue => "imre_str_percent_object",
                     Type::Dict(_) => "imre_str_percent_dict",

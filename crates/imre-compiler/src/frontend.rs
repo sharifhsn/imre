@@ -11111,6 +11111,29 @@ impl<'a> Checker<'a> {
                 kind: ExprKind::Builtin(Builtin::PercentFormat, vec![left, right]),
             });
         }
+        if op == ast::Operator::Mod
+            && left.ty == Type::Str
+            && self.types.is_plain_tuple(right.ty)
+            && let Some(fields) = self.types.fields(right.ty)
+            && fields
+                .iter()
+                .any(|&ty| matches!(self.types.element(ty), Some(Type::Class(_))))
+            && fields
+                .iter()
+                .all(|&ty| ty.is_format_scalar() || self.types.element(ty).is_some())
+            && let Some(methods) = self.field_repr_methods(right.ty, &node)?
+        {
+            // The formatter receives the complete tuple. Conversions, callbacks
+            // and errors run in format order, after argument evaluation.
+            self.calls.extend(&methods);
+            return Ok(Expr {
+                ty: Type::Str,
+                kind: ExprKind::Builtin(
+                    Builtin::PercentFormatWithMethods(methods),
+                    vec![left, right],
+                ),
+            });
+        }
         if op == ast::Operator::Pow {
             if matches!(left.ty, Type::Union(_))
                 && left.ty == self.types.int_or_float()

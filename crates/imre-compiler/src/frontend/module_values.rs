@@ -1964,9 +1964,10 @@ fn collect(
         }
         // A replacement needs the previous value to release it.
         ExprKind::Builtin(Builtin::MutableGlobalSet(slot), _) => access(*slot, "update"),
-        ExprKind::Builtin(Builtin::ReprWithMethods(methods), _) => {
-            calls.extend(methods.iter().copied().map(InitializerCall::unknown))
-        }
+        ExprKind::Builtin(
+            Builtin::ReprWithMethods(methods) | Builtin::PercentFormatWithMethods(methods),
+            _,
+        ) => calls.extend(methods.iter().copied().map(InitializerCall::unknown)),
         ExprKind::Builtin(Builtin::FormatField(field), _) => {
             calls.extend(
                 field

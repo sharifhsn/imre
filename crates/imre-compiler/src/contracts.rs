@@ -111,9 +111,10 @@ impl Builtin {
             Self::FunctionWrappedGet(_) => Contract::new(true, PreservesLists),
             // Rendering an erased list member can reach the same Python
             // display paths as repr. Preserve argument and heap effects.
-            Self::Repr | Self::ReprWithMethods(_) | Self::StringFormat(_) => {
-                Contract::new(true, Unknown)
-            }
+            Self::Repr
+            | Self::ReprWithMethods(_)
+            | Self::PercentFormatWithMethods(_)
+            | Self::StringFormat(_) => Contract::new(true, Unknown),
             Self::BaseObjectRepr | Self::DefaultRecordRepr => Contract::new(true, PreservesLists),
             Self::Str(_)
                 if args

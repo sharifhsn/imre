@@ -1995,6 +1995,8 @@ pub(crate) enum Builtin {
         stdout: bool,
     },
     PercentFormat,
+    /// Percent-format operands whose list elements can call source __repr__ methods.
+    PercentFormatWithMethods(Box<[usize]>),
     Logging(LogOperation),
     Timed(TimedOperation),
     Calendar(CalendarOp),

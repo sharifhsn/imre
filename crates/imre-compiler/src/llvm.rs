@@ -11525,7 +11525,7 @@ impl Emitter<'_, '_> {
         let ty = self.module.class_fields[class][field];
         // A scalar or a non-reentrant exact length read cannot replace this
         // field. Other right-hand sides must own it across mutation and errors.
-        let stable = matches!(rhs.kind, ExprKind::Int(_) | ExprKind::Local(_))
+        let stable = read_only_integer(rhs)
             || matches!(&rhs.kind, ExprKind::Builtin(Builtin::Len, values)
                 if matches!(values.as_slice(), [list] if matches!(list.ty, Type::ListInt | Type::List(_))
                     && (matches!(list.kind, ExprKind::Local(_))
@@ -12050,6 +12050,22 @@ fn read_only_integer(expression: &Expr) -> bool {
         | ExprKind::Local(_)
         | ExprKind::Builtin(Builtin::GlobalGet(_) | Builtin::MutableGlobalGet(_), _) => true,
         ExprKind::Field(..) => read_only_field_operand(expression),
+        // A method-initialized integer has an explicit readiness guard.
+        // Do not look through scopes that write a slot, run arbitrary
+        // exception construction, or clear an owner on exit.
+        ExprKind::Scope { body, value, clear } if clear.is_empty() => {
+            matches!(body.as_slice(), [Statement::If(flag, yes, no)]
+                if yes.is_empty()
+                    && flag.ty == Type::Bool
+                    && matches!(flag.kind, ExprKind::Field(..))
+                    && read_only_field_operand(flag)
+                    && matches!(no.as_slice(), [Statement::Raise(Some(raised))]
+                        if raised.cause.is_none()
+                            && matches!(&raised.exception.kind, ExprKind::Exception {message: Some(message), ..}
+                                if matches!(message.kind, ExprKind::Str(_)))))
+                && matches!(value.kind, ExprKind::Field(..))
+                && read_only_field_operand(value)
+        }
         // Exact integer operators cannot dispatch user code, including bitwise
         // expressions commonly used to mask an index.
         ExprKind::Binary(_, left, right, ..) => read_only_integer(left) && read_only_integer(right),

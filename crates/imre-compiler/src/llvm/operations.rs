@@ -491,7 +491,14 @@ impl Emitter<'_, '_> {
             Statement::AugmentField(receiver, field, op, rhs) => {
                 let receiver = self.operand(receiver);
                 let old = self.field_update_operand(&receiver.value, *field, rhs);
-                let right = self.operand(rhs);
+                // Integer operations consume both words before the store.
+                // No later argument may invalidate a borrowed list element.
+                let right =
+                    if !self.plain_native && old.value.ty == Type::Int && rhs.ty == Type::Int {
+                        self.integer_operand(rhs, None)
+                    } else {
+                        self.operand(rhs)
+                    };
                 let value = self.binary(*op, &old.value, &right.value);
                 self.forget(&value);
                 self.replace_field(&receiver.value, *field, &value);

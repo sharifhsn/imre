@@ -177,7 +177,7 @@ impl Emitter<'_, '_> {
     pub(super) fn enter_integer_fields(&mut self, f: &Function) {
         if self.plain_native
             || self.uses_threads
-            || !self.module.source_frames.is_empty()
+            || (!self.module.source_frames.is_empty() && !self.active_frames)
             || !f
                 .params
                 .iter()
@@ -189,6 +189,17 @@ impl Emitter<'_, '_> {
                     {
                         v
                     }
+                    // An exact integer slot cannot alias an integer
+                    // list field. Restrict the receiver to a direct local.
+                    Statement::AugmentField(receiver, field, _, v)
+                        if matches!(receiver.kind, ExprKind::Local(_))
+                            && matches!(receiver.ty, Type::Class(class)
+                                if self.module.class_fields[class][*field] == Type::Int)
+                            && v.ty == Type::Int =>
+                    {
+                        v
+                    }
+                    Statement::Return(v) if matches!(v.kind, ExprKind::None) => return true,
                     Statement::Return(v) => v,
                     _ => return false,
                 };
@@ -894,6 +905,19 @@ print(update(a, a, 0, 1))
                 assert_eq!(body.matches("call void @imre_list_index_error(").count(), 4);
             }
         }
+    }
+
+    #[test]
+    fn updating_an_integer_field_does_not_invalidate_a_borrowed_list() {
+        let source = include_str!("../../../../tests/fixtures/classes/integer_field_update.py");
+        let llvm = compile(source, &CompileOptions::default()).unwrap();
+        assert!(llvm.contains("call ptr @imre_list_data_readonly("));
+        let changed = source.replace(
+            "self.value ^= table.values[at]",
+            "table.values.append(at)\n        self.value ^= table.values[at]",
+        );
+        let llvm = compile(&changed, &CompileOptions::default()).unwrap();
+        assert!(!llvm.contains("call ptr @imre_list_data_readonly("));
     }
 
     #[test]

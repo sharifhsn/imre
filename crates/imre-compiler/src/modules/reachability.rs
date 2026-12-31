@@ -1432,9 +1432,13 @@ impl SourceGraph {
             if index == end {
                 continue;
             }
-            if let ast::Stmt::Import(import) = statement
-                && let [alias] = import.names.as_slice()
-                && !alias.name.contains('.')
+            let aliases = match statement {
+                ast::Stmt::Import(import) => import.names.as_slice(),
+                ast::Stmt::ImportFrom(import) => import.names.as_slice(),
+                _ => &[],
+            };
+            if let [alias] = aliases
+                && (!alias.name.contains('.') || alias.asname.is_some())
                 && alias.asname.as_ref().unwrap_or(&alias.name).as_str() == name
             {
                 if imported || index >= end {
@@ -1454,10 +1458,27 @@ impl SourceGraph {
                 && matches!(statement, ast::Stmt::Assign(a)
                 if !ast::helpers::any_over_expr(&a.value, |e| matches!(e,
                     ast::Expr::Lambda(_) | ast::Expr::Generator(_))));
+            // dir(other_module) observes the other module. dir() and
+            // namespace escapes must still keep the local binding visible.
+            let mut foreign_dirs = HashSet::new();
+            ast::helpers::any_over_body(one, |e| {
+                if let ast::Expr::Call(call) = e
+                    && let [target] = call.arguments.args.as_ref()
+                    && call.arguments.keywords.is_empty()
+                    && self.reads_builtin(module, &call.func, "dir")
+                    && matches!(self.resolve(module, target), Some(Binding::Module(other)) if other != module)
+                {
+                    foreign_dirs.insert(call.func.range());
+                }
+                false
+            });
             if ast::helpers::any_over_body(one, |e| {
                 let ast::Expr::Name(n) = e else {
                     return false;
                 };
+                if foreign_dirs.contains(&n.range()) {
+                    return false;
+                }
                 (n.id.as_str() == name && n.ctx == ast::ExprContext::Del)
                     || matches!(
                         n.id.as_str(),

@@ -63,29 +63,32 @@ fn data(value: &ast::Expr, known: &HashMap<&str, Type>) -> bool {
     }
 }
 
+mod directory;
+
+// Each consumer checks the names in its own module and lexical scope.
+fn snapshot_calls(expression: &ast::Expr) -> Option<(&ast::Expr, &ast::Expr)> {
+    let list = expression.as_call_expr()?;
+    let [ast::Expr::Call(items)] = list.arguments.args.as_ref() else {
+        return None;
+    };
+    let method = items.func.as_attribute_expr()?;
+    let namespace = method.value.as_call_expr()?;
+    (list.arguments.keywords.is_empty()
+        && method.attr.as_str() == "items"
+        && items.arguments.is_empty()
+        && namespace.arguments.is_empty())
+    .then_some((&list.func, &namespace.func))
+}
+
 impl Checker<'_> {
     fn snapshot_source(&self, expression: &ast::Expr) -> bool {
-        let Some(list) = expression.as_call_expr() else {
-            return false;
-        };
-        let [ast::Expr::Call(items)] = list.arguments.args.as_ref() else {
-            return false;
-        };
-        let Some(method) = items.func.as_attribute_expr() else {
-            return false;
-        };
-        let Some(namespace) = method.value.as_call_expr() else {
-            return false;
-        };
-        self.unshadowed_builtin(&list.func, "list")
-            && list.arguments.keywords.is_empty()
-            && method.attr.as_str() == "items"
-            && items.arguments.is_empty()
-            && matches!(
-                self.builtin_name(&namespace.func),
-                Some("globals" | "vars" | "locals")
-            )
-            && namespace.arguments.is_empty()
+        snapshot_calls(expression).is_some_and(|(list, namespace)| {
+            self.unshadowed_builtin(list, "list")
+                && matches!(
+                    self.builtin_name(namespace),
+                    Some("globals" | "vars" | "locals")
+                )
+        })
     }
 
     /// Obtain the exact selected class, leaving the actual test and the

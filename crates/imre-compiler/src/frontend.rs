@@ -18876,8 +18876,13 @@ impl<'a> Checker<'a> {
         let tuple_dir =
             name == "dir" && call.arguments.keywords.is_empty() && call.arguments.args.len() == 1;
         if tuple_dir {
-            // Static tuple declarations may be used as constructors but not as first-class values.
             let target = &call.arguments.args[0];
+            if let Some(Binding::Module(id)) = self.resolve(target)
+                && let Some(names) = self.module_directory(id, call)
+            {
+                return Ok(names);
+            }
+            // Static tuple declarations are only usable as constructors.
             if self.unshadowed_builtin(target, "tuple")
                 || matches!(
                     self.namedtuple_factory(self.resolve(target)),

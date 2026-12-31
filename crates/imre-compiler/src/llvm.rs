@@ -1617,6 +1617,11 @@ impl Emitter<'_, '_> {
         Some(match &expression.kind {
             ExprKind::Local(slot) => self.borrow_slot(*slot),
             ExprKind::Call(..) => self.selected_list_field(expression)?,
+            // A successful presence check cannot detach the local root.
+            // Emit it before touching the payload, including its raise arm.
+            ExprKind::Scope { .. } if read_only_guarded_field(expression) => {
+                self.emit_checked_projection(expression)
+            }
             // An inert index cannot replace a field in the receiver. The
             // selected nonnullable handle already has an owner in the list,
             // except when reading a packed value struct creates a new record.
@@ -4905,7 +4910,11 @@ impl Emitter<'_, '_> {
                 ownership: Ownership::Borrowed,
             };
         }
-        if matches!(expression.kind, ExprKind::Field(..)) && stable() {
+        if matches!(
+            expression.kind,
+            ExprKind::Field(..) | ExprKind::Scope { .. }
+        ) && stable()
+        {
             return self.immediate_receiver(expression);
         }
         if let ExprKind::Builtin(op @ Builtin::ListGet(_), args) = &expression.kind
@@ -5357,7 +5366,10 @@ impl Emitter<'_, '_> {
                     || (index == 0
                         && matches!(
                             builtin,
-                            Builtin::Len | Builtin::Bool | Builtin::RegexCapture { .. }
+                            Builtin::Len
+                                | Builtin::Bool
+                                | Builtin::IsNone
+                                | Builtin::RegexCapture { .. }
                         ))
                 {
                     self.immediate_receiver(arg)
@@ -12096,17 +12108,40 @@ fn read_only_field_operand(expression: &Expr) -> bool {
     }
 }
 
-/// A guarded integer read uses either a separate readiness bit or
-/// the null niche of its own storage. In both cases check every operand
-/// before borrowing the array across the load and its missing-field arm.
-fn read_only_present_field(flag: &Expr, value: &Expr) -> bool {
-    let direct = |e: &Expr| matches!(e.kind, ExprKind::Field(..)) && read_only_field_operand(e);
+/// The short-lived result of a direct field read can share the local
+/// receiver's owner. Both readiness representations have a single success
+/// path with no effects. Exclude other scopes, including cleanups that
+/// could invalidate the borrow before it is consumed.
+fn read_only_guarded_field(expression: &Expr) -> bool {
+    let ExprKind::Scope { body, value, clear } = &expression.kind else {
+        return false;
+    };
+    let [Statement::If(flag, yes, no)] = body.as_slice() else {
+        return false;
+    };
+    if !clear.is_empty()
+        || !yes.is_empty()
+        || flag.ty != Type::Bool
+        || value.ty != expression.ty
+        || !matches!(value.ty, Type::Int | Type::Class(_))
+        || !matches!(no.as_slice(), [Statement::Raise(Some(raised))]
+            if raised.cause.is_none()
+                && matches!(&raised.exception.kind, ExprKind::Exception {message: Some(message), ..}
+                    if matches!(message.kind, ExprKind::Str(_))))
+    {
+        return false;
+    }
+    let direct = |e: &Expr| {
+        matches!(&e.kind, ExprKind::Field(owner, _)
+        if matches!(owner.kind, ExprKind::Local(_)) && matches!(owner.ty, Type::Class(_)))
+    };
     if direct(flag) {
         return direct(value);
     }
-    matches!((&flag.kind, &value.kind), (ExprKind::Unary(UnaryOp::Not, test), ExprKind::Unwrap(payload))
-        if matches!(&test.kind, ExprKind::Builtin(Builtin::IsNone, args)
-            if matches!(args.as_slice(), [raw] if direct(raw))) && direct(payload))
+    value.ty == Type::Int
+        && matches!((&flag.kind, &value.kind), (ExprKind::Unary(UnaryOp::Not, test), ExprKind::Unwrap(payload))
+            if matches!(&test.kind, ExprKind::Builtin(Builtin::IsNone, args)
+                if matches!(args.as_slice(), [raw] if direct(raw))) && direct(payload))
 }
 
 /// Evaluation cannot mutate a list, rebind a global or invoke user code.
@@ -12120,20 +12155,7 @@ fn read_only_integer(expression: &Expr) -> bool {
         | ExprKind::Local(_)
         | ExprKind::Builtin(Builtin::GlobalGet(_) | Builtin::MutableGlobalGet(_), _) => true,
         ExprKind::Field(..) => read_only_field_operand(expression),
-        // A method-initialized integer has an explicit readiness guard.
-        // Do not look through scopes that write a slot, run arbitrary
-        // exception construction, or clear an owner on exit.
-        ExprKind::Scope { body, value, clear } if clear.is_empty() => {
-            matches!(body.as_slice(), [Statement::If(flag, yes, no)]
-                if yes.is_empty()
-                    && flag.ty == Type::Bool
-                    && value.ty == Type::Int
-                    && read_only_present_field(flag, value)
-                    && matches!(no.as_slice(), [Statement::Raise(Some(raised))]
-                        if raised.cause.is_none()
-                            && matches!(&raised.exception.kind, ExprKind::Exception {message: Some(message), ..}
-                                if matches!(message.kind, ExprKind::Str(_)))))
-        }
+        ExprKind::Scope { .. } => read_only_guarded_field(expression),
         // Exact integer operators cannot dispatch user code, including bitwise
         // expressions commonly used to mask an index.
         ExprKind::Binary(_, left, right, ..) => read_only_integer(left) && read_only_integer(right),
@@ -15087,6 +15109,38 @@ print(count)"
         let reentrant = update("reset()");
         let (before_reset, _) = reentrant.split_once("@fn_1(").unwrap();
         assert!(before_reset.contains("@retain_int"));
+    }
+
+    #[test]
+    fn checked_integer_reads_borrow_only_until_a_possible_writer() {
+        let read = |rhs| {
+            function_body(&format!(
+                "class Row:
+    def __init__(self):
+        self.label = 'row'
+    def set(self, n: int):
+        self.count = n
+    def clear(self):
+        self.count = 0
+
+def larger(row: Row) -> bool:
+    row.label = 'checked'
+    return row.count > {rhs}
+
+def reset(row: Row) -> int:
+    row.clear()
+    return 1
+
+r = Row()
+r.set(1 << 100)
+print(larger(r))"
+            ))
+        };
+        let direct = read("1");
+        assert!(!direct.contains("@retain_int"), "{direct}");
+        assert!(direct.contains("@imre_exception_new"), "{direct}");
+        let changed = read("reset(row)");
+        assert!(changed.contains("@retain_int"), "{changed}");
     }
 
     #[test]

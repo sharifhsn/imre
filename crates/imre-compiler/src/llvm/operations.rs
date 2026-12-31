@@ -706,7 +706,7 @@ impl Emitter<'_, '_> {
             return None;
         }
         if self.borrowed_locals[slot] {
-            let value = self.borrow_projection(expression);
+            let value = self.emit_checked_projection(expression);
             self.store_borrowed(slot, &value);
             return None;
         }

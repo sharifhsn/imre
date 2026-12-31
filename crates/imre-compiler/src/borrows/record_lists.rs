@@ -1,0 +1,137 @@
+//! A separate proof for class -> list[class] -> class paths.
+//!
+//! Integer and reference writes can destroy other owners. They cannot
+//! replace a list field or remove an element of an exact list of records.
+//! Never publish this as a general rooted projection or a buffer snapshot.
+use super::{Builtin, Expr, ExprKind, Module, Statement, Type, Types, ir};
+
+fn record(types: &Types, ty: Type) -> bool {
+    matches!(ty, Type::Class(_)) && !types.is_value_struct(ty)
+}
+fn records(types: &Types, ty: Type) -> bool {
+    matches!(ty, Type::List(_)) && types.element(ty).is_some_and(|t| record(types, t))
+}
+
+pub(super) fn path_type(types: &Types, ty: Type) -> bool {
+    record(types, ty) || records(types, ty)
+}
+
+fn local(value: &Expr) -> Option<usize> {
+    if let ExprKind::Local(slot) = value.kind {
+        Some(slot)
+    } else {
+        None
+    }
+}
+
+/// These shapes have matching non-owning emission paths in LLVM.
+/// In particular, a record-valued field is never an allowed edge.
+pub(super) fn root(value: &Expr, types: &Types) -> Option<usize> {
+    if !path_type(types, value.ty) {
+        return None;
+    }
+    match &value.kind {
+        ExprKind::Scope { value, .. } => root(value, types),
+        ExprKind::Local(slot) => Some(*slot),
+        ExprKind::Field(owner, _) if record(types, owner.ty) && records(types, value.ty) => {
+            local(owner)
+        }
+        ExprKind::Builtin(op @ (Builtin::ListGet(_) | Builtin::SequenceGetInBounds), args)
+            if let [list, index] = args.as_slice()
+                && records(types, list.ty)
+                && types.element(list.ty) == Some(value.ty)
+                && index.ty == Type::Int
+                && matches!(index.kind, ExprKind::Local(_) | ExprKind::Int(_)) =>
+        {
+            if let Some(slot) = local(list) {
+                return Some(slot);
+            }
+            if matches!(op, Builtin::ListGet(_)) && matches!(list.kind, ExprKind::Field(..)) {
+                return root(list, types);
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+/// A closed cycle is safe exactly when none of its reachable instructions
+/// can break the protected edges. Propagating *failures* over reverse call
+/// edges reaches the fixed point even for mutually recursive functions.
+pub(super) fn stable(module: &Module) -> Option<Vec<bool>> {
+    let types = &module.types;
+    if !module
+        .class_fields
+        .iter()
+        .flatten()
+        .any(|&t| records(types, t))
+        || module.has_threads()
+    {
+        return None;
+    }
+    let mut callers = vec![Vec::new(); module.functions.len()];
+    let mut stable = Vec::with_capacity(callers.len() + 1);
+    let mut failed = Vec::new();
+    for (id, function) in module.functions.iter().chain([&module.entry]).enumerate() {
+        let mut safe = true;
+        ir::walk_nodes(&function.body, &mut |node, _| {
+            if !safe {
+                return;
+            }
+            safe = match node {
+                ir::Node::Statement(stmt) => match stmt {
+                    Statement::SetField(target, i, _) | Statement::AugmentField(target, i, ..) => {
+                        matches!(target.ty,Type::Class(class) if matches!(
+                            module.class_fields[class].get(*i),
+                            Some(Type::Int|Type::Float|Type::Bool|Type::Class(_))))
+                    }
+                    Statement::SetItem(_, list, ..) | Statement::AugmentItem(list, ..) => {
+                        list.ty == Type::ListInt
+                    }
+                    _ => true,
+                },
+                ir::Node::Expression(expr) => match &expr.kind {
+                    ExprKind::Call(callee, _)
+                    | ExprKind::Construct {
+                        initializer: callee,
+                        ..
+                    } => {
+                        if let Some(edges) = callers.get_mut(*callee) {
+                            edges.push(id);
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    ExprKind::Invoke { .. } | ExprKind::Bind(..) => false,
+                    ExprKind::Builtin(op, args) => match op {
+                        Builtin::Pop => args[0].ty == Type::ListInt,
+                        Builtin::MutableGlobalSet(slot) | Builtin::GlobalSet(slot) => matches!(
+                            module.globals.get(*slot),
+                            Some(Type::Int | Type::Bool | Type::Float)
+                        ),
+                        Builtin::ExtensionImport(_) | Builtin::ExtensionCall { .. } => false,
+                        _ => op.contract(args).preserves_owners(),
+                    },
+                    _ => true,
+                },
+            }
+        });
+        if !safe {
+            failed.push(id);
+        }
+        stable.push(safe);
+    }
+    while let Some(id) = failed.pop() {
+        let Some(edges) = callers.get(id) else {
+            continue;
+        };
+        for &caller in edges {
+            if stable[caller] {
+                stable[caller] = false;
+                failed.push(caller);
+            }
+        }
+    }
+    Some(stable)
+}

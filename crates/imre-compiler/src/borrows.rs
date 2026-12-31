@@ -2,6 +2,7 @@
 
 pub(crate) mod getters;
 mod private;
+mod record_lists;
 pub(crate) mod slices;
 
 use crate::callables::Targets;
@@ -29,11 +30,21 @@ pub(crate) fn analyze(module: &Module, targets: &Targets) -> Vec<FunctionBorrows
     let writes = functions.clone().map(written).collect::<Vec<_>>();
     let private = private::analyze(module, &writes);
     let summaries = summaries(module, targets, &private, &writes);
+    let stable_lists = record_lists::stable(module);
     let mut result = Vec::with_capacity(private.len());
     for (id, function) in functions.enumerate() {
         let summary = summaries[id];
         let mut facts = if summary.rows {
-            local_roots(function, module, &writes[id], summary.owners)
+            local_roots(
+                function,
+                module,
+                &writes[id],
+                if summary.owners {
+                    Paths::All
+                } else {
+                    Paths::DisjointRows
+                },
+            )
         } else {
             FunctionBorrows {
                 preserves_list_fields: false,
@@ -44,6 +55,20 @@ pub(crate) fn analyze(module: &Module, targets: &Targets) -> Vec<FunctionBorrows
         };
         if summary.storage {
             facts.length_roots = length_roots(function, &facts, &module.types);
+        }
+        // This weaker proof protects only the selected local words.
+        // In particular it cannot authorize further projections into
+        // mutable record fields, or aliases of a list's backing storage.
+        if stable_lists.as_ref().is_some_and(|stable| stable[id])
+            && function
+                .params
+                .iter()
+                .any(|&slot| record_lists::path_type(&module.types, function.locals[slot]))
+        {
+            let paths = local_roots(function, module, &writes[id], Paths::RecordLists);
+            for (borrowed, selected) in facts.locals.iter_mut().zip(paths.locals) {
+                *borrowed |= selected;
+            }
         }
         result.push(facts);
     }
@@ -279,13 +304,20 @@ fn disjoint_from_integer_tables(module: &Module, ty: Type) -> bool {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Paths {
+    All,
+    DisjointRows,
+    RecordLists,
+}
+
 /// A local is borrowed only if all its definitions preserve an incoming root.
 /// Elimination rejects mixed owned definitions; reachability rejects rootless cycles.
 fn local_roots(
     function: &Function,
     module: &Module,
     written: &[bool],
-    all_owners: bool,
+    paths: Paths,
 ) -> FunctionBorrows {
     let types = &module.types;
     let functions = &module.functions;
@@ -294,7 +326,11 @@ fn local_roots(
     for &slot in &function.params {
         parameters[slot] = true;
         roots[slot] = !written[slot]
-            && (all_owners || disjoint_from_integer_tables(module, function.locals[slot]));
+            && match paths {
+                Paths::All => true,
+                Paths::DisjointRows => disjoint_from_integer_tables(module, function.locals[slot]),
+                Paths::RecordLists => record_lists::path_type(types, function.locals[slot]),
+            };
     }
     let mut dependencies = vec![Vec::new(); function.locals.len()];
     let mut candidates = function
@@ -307,7 +343,11 @@ fn local_roots(
         .collect::<Vec<_>>();
     ir::walk_statements(&function.body, &mut |statement| match statement {
         Statement::Assign(slot, value) => {
-            if let Some(source) = projection_root(value, types, functions) {
+            let owner = match paths {
+                Paths::All | Paths::DisjointRows => projection_root(value, types, functions),
+                Paths::RecordLists => record_lists::root(value, types),
+            };
+            if let Some(source) = owner {
                 dependencies[*slot].push(source);
             } else {
                 candidates[*slot] = false;
@@ -1089,6 +1129,75 @@ def total(rows: list[Row], fail: bool) -> int:
             body[acquisition..acquisition + replacement]
                 .contains(&format!("store ptr {source}, ptr %local2"))
         );
+    }
+
+    #[test]
+    fn record_list_proof_follows_recursive_calls_and_rejects_breaking_writes() {
+        let mut module = module(vec![]);
+        let record = Type::Class(0);
+        let rows = module.types.list(record);
+        module.class_fields[0] = vec![rows, Type::Int, record];
+        let call = |id| {
+            Statement::Expr(Expr {
+                ty: Type::None,
+                kind: ExprKind::Call(
+                    id,
+                    CallArgs::positional(vec![Expr::local(0, record), Expr::local(1, Type::Int)]),
+                ),
+            })
+        };
+        let field = |id, ty| Expr {
+            ty,
+            kind: ExprKind::Field(Box::new(Expr::local(0, record)), id),
+        };
+        let get = |list| Expr {
+            ty: record,
+            kind: ExprKind::Builtin(
+                Builtin::ListGet(None),
+                vec![list, Expr::local(1, Type::Int)],
+            ),
+        };
+        let locals = vec![record, Type::Int, rows, record, record, record, record];
+        let mut body = vec![
+            Statement::Assign(2, field(0, rows)),
+            Statement::Assign(3, get(Expr::local(2, rows))),
+            Statement::Assign(4, get(field(0, rows))),
+            Statement::Assign(5, field(2, record)),
+            Statement::Assign(6, Expr::local(3, record)),
+            Statement::Assign(6, field(2, record)),
+        ];
+        body.push(call(1));
+        let effects = vec![
+            Statement::SetField(Expr::local(0, record), 1, Expr::local(1, Type::Int)),
+            Statement::SetField(Expr::local(0, record), 2, Expr::local(0, record)),
+            call(0),
+        ];
+        module.functions = vec![
+            function(vec![0, 1], locals, body),
+            function(vec![0, 1], vec![record, Type::Int], effects),
+        ];
+        let result = analyze(&module);
+        assert_eq!(
+            result[0].locals,
+            [false, false, true, true, true, false, false]
+        );
+        assert!(!result[0].rooted.iter().any(|&x| x));
+        assert!(!result[0].preserves_list_fields);
+        for mutation in [
+            Statement::SetField(Expr::local(0, record), 0, field(0, rows)),
+            Statement::SetItem(
+                ir::ItemOrder::Assignment,
+                field(0, rows),
+                Expr::local(1, Type::Int),
+                Expr::local(0, record),
+            ),
+            call(99),
+        ] {
+            module.functions[1].body.push(mutation);
+            let result = analyze(&module);
+            assert!(!result[0].locals.iter().any(|&x| x));
+            module.functions[1].body.pop();
+        }
     }
 
     #[test]

@@ -1706,21 +1706,30 @@ impl Emitter<'_, '_> {
     /// a temporary owner or exposing a pointer into movable sequence storage.
     fn borrow_projection(&mut self, expression: &Expr) -> Value {
         debug_assert!(self.can_borrow_projection(expression));
+        self.emit_checked_projection(expression)
+    }
+
+    /// The caller has either checked a fully rooted projection or a
+    /// particular local assignment from the record-list analysis.
+    fn emit_checked_projection(&mut self, expression: &Expr) -> Value {
         let mut value = match &expression.kind {
             ExprKind::Local(slot) => self.borrow_slot(*slot),
             ExprKind::Call(..) => self
                 .selected_list_field(expression)
                 .expect("proven list getter"),
             ExprKind::Field(receiver, field) => {
-                let receiver = self.borrow_projection(receiver);
+                let receiver = self.emit_checked_projection(receiver);
                 let pointer = self.field_pointer(&receiver, *field);
                 self.field_value(&pointer, expression.ty)
             }
+            ExprKind::Builtin(Builtin::ListGet(_), _) => self
+                .immediate_projection(expression)
+                .expect("checked record list and integer index"),
             ExprKind::Builtin(Builtin::SequenceGetInBounds, args) => {
                 let ExprKind::Local(receiver_slot) = args[0].kind else {
                     unreachable!("proven sequence receivers are private locals")
                 };
-                let receiver = self.borrow_projection(&args[0]);
+                let receiver = self.emit_checked_projection(&args[0]);
                 let index = match args[1].kind {
                     ExprKind::Local(slot) => self.borrow_slot(slot),
                     ExprKind::Int(_) => self.expr(&args[1]),
@@ -1729,7 +1738,7 @@ impl Emitter<'_, '_> {
                 self.borrow_sequence_element(receiver_slot, &receiver, &index, expression.ty)
             }
             ExprKind::Present(inner) => {
-                let value = self.borrow_projection(inner);
+                let value = self.emit_checked_projection(inner);
                 let word = self.word(&value);
                 Value {
                     ty: expression.ty,
@@ -1742,7 +1751,7 @@ impl Emitter<'_, '_> {
                 }
             }
             ExprKind::Unwrap(inner) => {
-                let value = self.borrow_projection(inner);
+                let value = self.emit_checked_projection(inner);
                 let word = if expression.ty.is_bool() {
                     self.instruction(format!("sub i64 {}, 1", value.operand))
                 } else {
@@ -1753,7 +1762,7 @@ impl Emitter<'_, '_> {
             ExprKind::Scope { body, value, clear } => {
                 self.push_slot_cleanup(clear);
                 self.block(body);
-                let value = self.borrow_projection(value);
+                let value = self.emit_checked_projection(value);
                 self.cleanups.pop();
                 self.clear_slots(clear);
                 value

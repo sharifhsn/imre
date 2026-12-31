@@ -910,6 +910,7 @@ fn namespace_class(
         init_hooks: Default::default(),
         callback_fields: Default::default(),
         init_exposes_self: false,
+        fresh_child_list: None,
         pending_slots: HashSet::new(),
         exception_aliases: Default::default(),
         static_bindings: Default::default(),

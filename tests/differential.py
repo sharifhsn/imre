@@ -60,6 +60,7 @@ SPECIALIZATIONS = (
     "primitives/heap_moves.py",
     "primitives/fixed_list_calls.py",
     "primitives/nested_updates.py",
+    "primitives/item_groups.py",
     "primitives/list_copy.py",
     "primitives/captured_links.py",
     "primitives/loop_powers.py",

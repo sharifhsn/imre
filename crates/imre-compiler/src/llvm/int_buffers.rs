@@ -306,6 +306,81 @@ impl Emitter<'_, '_> {
         }
     }
 
+    /// Consecutive indexed reads and overwrites do not resize a list. Take
+    /// each view only at its first access, then forget it before a call, an
+    /// aliasing append, or any other operation outside the group. Two slots
+    /// can name the same list, so never cache an element across a store.
+    pub(super) fn fixed_item_group(&mut self, statements: &[Statement]) -> usize {
+        if self.plain_native
+            || self.uses_threads
+            || self.has_extensions
+            || !self.int_buffers.is_empty()
+            || statements.len() < 3
+        {
+            return 0;
+        }
+        let access = |stmt: &Statement| {
+            let (receiver, index, write) = match stmt {
+                Statement::Assign(_, value) => {
+                    let ExprKind::Builtin(Builtin::ListGet(_), args) = &value.kind else {
+                        return None;
+                    };
+                    let [receiver, index] = args.as_slice() else {
+                        return None;
+                    };
+                    (receiver, index, false)
+                }
+                Statement::SetItem(_, receiver, index, value)
+                    if value.ty == Type::Int
+                        && matches!(value.kind, ExprKind::Int(_) | ExprKind::Local(_)) =>
+                {
+                    (receiver, index, true)
+                }
+                _ => return None,
+            };
+            let ExprKind::Local(slot) = receiver.kind else {
+                return None;
+            };
+            (receiver.ty == Type::ListInt
+                && index.ty == Type::Int
+                && matches!(index.kind, ExprKind::Int(_) | ExprKind::Local(_)))
+            .then_some((slot, write))
+        };
+        // Bound lookahead even for generated straight-line code.
+        let mut slots = BTreeMap::new();
+        let mut writes = 0;
+        let mut len = 0;
+        for (index, (slot, write)) in statements.iter().take(16).map_while(access).enumerate() {
+            if self.fixed_int_lists[slot] {
+                break;
+            }
+            let (_, count) = slots.entry(slot).or_insert((index, 0));
+            *count += 1;
+            writes += usize::from(write);
+            len += 1;
+        }
+        if len < 3 || writes < 2 || slots.values().any(|&(_, n)| n < 2) {
+            return 0;
+        }
+        for (index, stmt) in statements[..len].iter().enumerate() {
+            if self.body.terminated {
+                break;
+            }
+            let (slot, _) = access(stmt).unwrap();
+            if slots[&slot].0 == index {
+                let list = self.borrow_slot(slot);
+                self.remember_int_buffer(slot, &list);
+                self.fixed_int_lists[slot] = true;
+            }
+            self.emit_statement(stmt);
+        }
+        for slot in slots.into_keys() {
+            self.fixed_int_lists[slot] = false;
+            self.int_buffers.remove(&slot);
+        }
+        len
+    }
+
     /// Return the stable backing storage selected for a local integer list.
     pub(super) fn fixed_int_buffer_slot(&self, source: &Expr) -> Option<usize> {
         match source.kind {
@@ -744,6 +819,46 @@ mod tests {
             }
             // grow(other) can invalidate a buffer borrowed through items.
             assert!(!body(4).contains(view));
+        }
+    }
+
+    #[test]
+    fn adjacent_item_groups_end_before_an_alias_can_resize_the_list() {
+        let source = r#"
+def update(keys: list[int], positions: list[int], i: int, j: int) -> int:
+    value = keys[i]
+    slot = positions[j]
+    keys[slot] = value
+    positions[i] = slot
+    positions.append(j)
+    return keys[-1]
+
+a = [1, 0]
+print(update(a, a, 0, 1))
+"#;
+        for plain_native in [false, true] {
+            let llvm = compile(
+                source,
+                &CompileOptions {
+                    plain_native,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let body = llvm
+                .split_once("define internal i64 @fn_0(")
+                .unwrap()
+                .1
+                .split_once("\n}")
+                .unwrap()
+                .0;
+            let view = "call ptr @imre_list_update_view(";
+            assert_eq!(body.matches(view).count(), if plain_native { 0 } else { 2 });
+            if !plain_native {
+                assert!(!body.contains("call i32 @imre_list_set("));
+                let (_, after) = body.rsplit_once(view).unwrap();
+                assert!(after.contains("call i64 @imre_list_get("));
+            }
         }
     }
 

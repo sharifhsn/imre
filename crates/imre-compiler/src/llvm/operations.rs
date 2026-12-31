@@ -900,6 +900,10 @@ impl Emitter<'_, '_> {
         if self.plain_native {
             return 0;
         }
+        let adjacent = self.fixed_item_group(remaining);
+        if adjacent != 0 {
+            return adjacent;
+        }
         let grouped = self.integer_assignments(remaining);
         if grouped == 0
             && let [statement, next, ..] = remaining

@@ -19635,7 +19635,9 @@ impl<'a> Checker<'a> {
             "id" if args.len() == 1 && args[0].ty == Type::Float => {
                 return Err(self.unsupported_builtin("float identity", call));
             }
-            "id" if args.len() == 1 && (args[0].ty == Type::Hash || self.types.stable_tuple_identity(args[0].ty)) => {
+            "id" if args.len() == 1 && (matches!(args[0].ty, Type::Hash | Type::Cursor(_))
+                    || matches!(args[0].ty, Type::Class(_)) && !self.types.is_value_struct(args[0].ty)
+                    || self.types.stable_tuple_identity(args[0].ty)) => {
                 (Builtin::PointerIdentity, Type::Int)
             }
             "id" if args.len() == 1

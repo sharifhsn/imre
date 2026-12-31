@@ -132,7 +132,13 @@ fn key_members(types: &Types, ty: Type) -> Option<Vec<Type>> {
 }
 
 pub(super) fn key_supported(types: &Types, ty: Type) -> bool {
-    types.hashable_key(ty) || key_members(types, ty).is_some()
+    types.hashable_key(ty) || key_members(types, ty).is_some() || optional_key(types, ty)
+}
+
+/// None has a distinct presence bit in an immutable tuple field. Keep the
+/// checked payload representation, including wide integers and native paths.
+fn optional_key(types: &Types, ty: Type) -> bool {
+    matches!(ty, Type::Optional(_)) && types.immutable_key_field(ty)
 }
 
 /// Use the existing tuple key ABI. The occupied position represents the
@@ -171,6 +177,8 @@ fn union_key(types: &Types, arg: &Expr, key: Type, members: Vec<Type>) -> Expr {
 fn key_type(types: &Types, ty: Type) -> Type {
     if let Some(members) = key_members(types, ty) {
         types.tuple(members.into_iter().map(|t| types.optional(t)).collect())
+    } else if optional_key(types, ty) {
+        types.tuple(vec![ty])
     } else if matches!(ty, Type::Class(_)) && !types.hashable_key(ty) {
         types.namedtuple_layout(crate::types::TupleOrigin::HashedRecord, vec![Type::Int, ty])
     } else {
@@ -286,10 +294,20 @@ fn build_wrapper(
         if ty == key.ty {
             continue;
         }
-        if let Some(members) = key_members(types, key.ty) {
+        let normalized = if let Some(members) = key_members(types, key.ty) {
+            Some(union_key(types, key, ty, members))
+        } else if optional_key(types, key.ty) {
+            Some(Expr {
+                ty,
+                kind: ExprKind::Tuple(vec![key.clone()]),
+            })
+        } else {
+            None
+        };
+        if let Some(value) = normalized {
             let slot = locals.len();
             locals.push(ty);
-            body.push(Statement::Assign(slot, union_key(types, key, ty, members)));
+            body.push(Statement::Assign(slot, value));
             *key = Expr::local(slot, ty);
             continue;
         }

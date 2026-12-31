@@ -17,7 +17,7 @@ def direct(items: Sequence[str]) -> Count:
 
 
 def wrapped(items: Sequence[str]) -> Derived:
-    return Derived(cast(Sequence[int], items))
+    return Derived(cast(Sequence[str], items))
 
 
 print(direct(["a", "b"]).total, wrapped(("one",)).total)

@@ -935,7 +935,7 @@ mod tests {
 
     #[test]
     fn a_cast_cannot_hide_a_mutable_constructor_input() {
-        let src = "from typing import cast, Sequence\nclass Writer:\n    def __init__(self, data: list[int]):\n        data.append(4)\ndef use(values: Sequence[int]) -> Writer:\n    return Writer(cast(Sequence[int], values))\n";
+        let src = "from typing import cast, Sequence\nclass Writer:\n    def __init__(self, data: list[int]):\n        self.data = data\ndef use(values: Sequence[int]) -> Writer:\n    return Writer(cast(Sequence[int], values))\n";
         assert!(
             check(src)
                 .unwrap_err()

@@ -23,6 +23,22 @@ class Item:
 # Projection-only tuple locals may be scalarized. These cases protect snapshot
 # ownership, evaluation order, control-flow rebinding, and object views.
 ACCEPTED = {
+    "optional_link_chain": dedent("""
+        class Node:
+            edge: "Node | None"
+            def __init__(self, edge: "Node | None") -> None:
+                self.edge = edge
+
+        def read(n: Node) -> int:
+            other = n.edge
+            if other is not None:
+                return 1
+            return 0
+
+        end = Node(None)
+        node = Node(end)
+        print(read(end), read(node), node.edge is end)
+    """),
     "dict_copy_constructor": 'original = {"one": 1}\nvalues: dict[str, int] = dict(original)\n',
     "set_literal_expansion": "values = {1}\nexpanded = {*values}\nexpanded.add(2)\nprint(len(values))\nprint(1 in expanded)\nprint(2 in expanded)\n",
     "dict_literal_expansion": 'values = {"one": 1}\ncopy = {**values}\ncopy["one"] = 2\nprint(values["one"])\nprint(copy["one"])\n',
@@ -713,13 +729,6 @@ show(Item("x"))
                     index += 1
         use(1)
     """,
-    "optional_while_condition_backedge": """
-        def use(value: int | None) -> None:
-            if value is not None:
-                while value > 0:
-                    value = None
-        use(1)
-    """,
     "optional_nested_branch_backedge": """
         def use(value: int | None) -> None:
             if value is not None:
@@ -773,11 +782,13 @@ show(Item("x"))
             def __init__(self, edge: tuple["Node", int]) -> None:
                 self.edge = edge
     """,
-    "optional_class_cycle": """
+    "optional_link_reassigned": """
         class Node:
             edge: "Node | None"
             def __init__(self, edge: "Node | None") -> None:
                 self.edge = edge
+        end = Node(None)
+        end.edge = end
     """,
     "nested_container_class_cycle": """
         class Node:
@@ -788,6 +799,16 @@ show(Item("x"))
 }
 
 ERRORS = {
+    "optional_while_condition_backedge": (
+        dedent("""
+            def use(value: int | None) -> None:
+                if value is not None:
+                    while value > 0:
+                        value = None
+            use(1)
+        """),
+        "TypeError",
+    ),
     "optional_element_without_narrowing": (
         ITEM
         + """
@@ -1152,6 +1173,8 @@ def main() -> None:
             assert checked.returncode == 1 and checked.stderr, (name, checked)
             if name.endswith("class_cycle"):
                 assert "cyclic heap types" in checked.stderr, (name, checked.stderr)
+            if name == "optional_link_reassigned":
+                assert "a recursive parent link is writable only in its first constructor assignment" in checked.stderr, checked.stderr
             if name == "counter_schema":
                 assert "JSON schemas require ordinary dictionaries" in checked.stderr, checked.stderr
             passed += 1

@@ -16,8 +16,12 @@ REJECT = {
         "    server.handle_request()\n",
         "record overrides must have a common result layout",
     ),
+    # Slots must be initialized before publishing the receiver. The
+    # plain case in fixtures/socketserver/missing_instance_field.py
+    # checks the runtime presence bit for an unwritten annotation.
     "class_data_is_not_an_instance_field": (
         "class Partial:\n"
+        "    __slots__ = ('value',)\n"
         "    shared = True\n"
         "    value: int\n"
         "    def __init__(self) -> None:\n"

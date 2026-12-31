@@ -3220,7 +3220,9 @@ EXPECTED_DIAGNOSTICS = {
         "an explicit dataclass hash requires def __hash__(self) -> int",
     ),
     "hash_method_set": "set elements must be",
-    "hash_method_frozen": "custom __hash__ is unsupported",
+    "hash_method_frozen": (
+        "a frozen custom hash must hash a TOML serialization of its exact ordered JSON fields"
+    ),
     "hash_method_derived": "inheriting an explicit dataclass hash is unsupported",
     **dict.fromkeys(
         ("recursive_link_reassign", "recursive_link_alias", "recursive_link_method", "recursive_link_dataclass_alias"),

@@ -1,0 +1,25 @@
+{
+  "python": "3.14.5",
+  "wheels": {
+    "black-26.12.0-py3-none-any.whl": "d32b0d93fc87c254d8e6697eb17d1704ccd15447694f1391b2c27795de7c6192",
+    "click-8.5.1-py3-none-any.whl": "8bb5376d2006950386f8c6427613334a2acadc5f559cb80e638d00b4df957e37",
+    "mypy_extensions-1.2.0-py3-none-any.whl": "993e7a20aa5671eb41a7132cf555af30062da99729601601b9a8382b11cae768",
+    "packaging-26.4-py3-none-any.whl": "81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2",
+    "pathspec-1.1.1-py3-none-any.whl": "a00ce642f577bf7f473932318056212bc4f8bfdf53128c78bbd5af0b9b20b189",
+    "platformdirs-4.16.0-py3-none-any.whl": "b1e850499b77dd0c1d949a34c72f54efa964c59e66eb94bcc9ea05ceeb33dc18",
+    "pytokens-0.4.1-py3-none-any.whl": "26cef14744a8385f35d0e095dc8b3a7583f6c953c2e3d269c7f82484bf5ad2de"
+  },
+  "files_py_sha256": "b8dddf125248337a171177bd371070f7a44fd19635d9d972bf20a8849a3bea0a",
+  "driver_sha256": "4c3e3f63d29cca877cb5e4e9cf860a3b426ebd7b6681d17f94c9ed46dd3cae75",
+  "input_sha256": "194b1c34fada9703683acb1d234289e97e5cb9ea34387a97e6a0ca86ce923812",
+  "names_sha256": "ba3f10bce5702f4fdb0002a2973907ca871a9dd3594b1adb9df16c113cb5d9db",
+  "output_sha256": "9ee3bafa2879f5e0b6a33c3529642a9555a6a81d956c14680d9878715de3c692",
+  "cases": {
+    "black": 43,
+    "ruff": 29,
+    "uv": 33,
+    "cpython": 61,
+    "edges": 20
+  },
+  "decisions": 372
+}

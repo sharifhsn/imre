@@ -357,3 +357,39 @@ input staging, idempotence checks and hashing fall outside the timer.
 The verifier checks every round and recomputes the median wall times
 from the raw nanosecond samples. An Imre / Ruff ratio above one means
 Imre took longer.
+
+## Check ignore rules
+
+[Imre d4ea3d7e](https://github.com/sharifhsn/imre/commit/d4ea3d7e509af9bb12e27e54733075111e9ea0ef)
+compiled the installed Pathspec 1.1.1 package and the verbatim
+`_path_is_ignored` function from Black 26.12.0. The CPython 3.14.5 oracle
+imports the full Black wheel. Plain O0, optimized O3 and O3 with
+AddressSanitizer each matched all [372 decisions](ignore.json) byte for byte.
+
+Each of the 166 names in the pinned Black, Ruff, uv and CPython manifests
+and 20 additional paths is tested both as a file and as a directory. The
+test supplies a root and a nested set of ignore rules. These exercise
+anchoring, negated patterns, character classes, escaped prefixes, Unicode
+and traversal outside the nested ignore directory. The driver constructs
+the rules directly. Reading a project's ignore files and formatting source
+through the whole CLI remain separate integration checks.
+
+Run from this directory with the wheels staged as above.
+
+```bash
+ignore=(python3.14 -BS verify_ignore.py --wheels "$work/wheels")
+"${ignore[@]}" --prepare "$work/ignore"
+for mode in opt plain asan; do
+    case "$mode" in
+        opt)   flags=(--opt-level 3) ;;
+        plain) flags=(--opt-level 0 --plain-native) ;;
+        asan)  flags=(--opt-level 3 --sanitize) ;;
+    esac
+    ../../target/release/imre build "$work/ignore/driver.py" --no-cache --reachable-only \
+        --site-packages "$work/ignore/site" --runtime ../../target/release/libimre_runtime.a \
+        --clang "$(command -v clang)" "${flags[@]}" -o "$work/ignore/$mode"
+    ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 "${ignore[@]}" \
+        --program "$work/ignore/$mode" --output "$work/ignore/$mode.json"
+    cmp ignore.json "$work/ignore/$mode.json"
+done
+```

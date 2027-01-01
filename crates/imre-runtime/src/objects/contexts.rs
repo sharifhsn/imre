@@ -183,7 +183,12 @@ pub extern "C" fn imre_context_yield() {
     // SAFETY: CURRENT is installed only while this native generator is running.
     let signal = unsafe { &*yielder }.suspend(());
     CURRENT.set(yielder);
-    replace_pending(signal);
+    // The common next() transition exchanges no exception. Leave the
+    // ownership cell alone in that case. An injected exception or a
+    // pending caller error still needs the full exchange.
+    if signal.is_some() || super::exceptions::imre_error_pending() != 0 {
+        replace_pending(signal);
+    }
 }
 
 fn exit(manager: &Manager, error: Signal) -> bool {

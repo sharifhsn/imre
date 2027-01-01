@@ -381,8 +381,11 @@ taskset -c 0 python3.14 -B benchmarks/integer_modes.py \
 Use `--apps` in place of `--checkout` to reuse staged application sources.
 Repeat `--case` to select workloads. The optional `--case private_words`
 runs an eight-element rolling history over a million iterations. This
-isolates private integer list storage and is excluded from the application
-standings and the default run. For quick wall comparisons use
+isolates private integer list storage. Use `--case sum_words` and
+`--case sum_wide` to compare [integer reductions](codon_native/results/2027-01-01/integers/words/reductions/README.md)
+over mutable lists of small and heap integers. All three probes are
+excluded from the application standings and the default run.
+For quick wall comparisons use
 `--skip-instructions`. Each complete six-round block visits every order of
 the three native engines. The process time, program's inner timer, CPython
 output check, peak RSS and instrumented instruction counts are distinct

@@ -1,0 +1,221 @@
+{
+  "args": [],
+  "expected": "1005518848",
+  "cpython": {
+    "wall_s": 0.09,
+    "user_s": 0.06,
+    "sys_s": 0.0,
+    "peak_kib": 7168
+  },
+  "python_source": "0463fccf30c65b46addbdf22db7fe102d566385b7a6f3402c34bc2a5ee235146",
+  "codon_source": "0463fccf30c65b46addbdf22db7fe102d566385b7a6f3402c34bc2a5ee235146",
+  "native": {
+    "default": {
+      "bytes": 5119328,
+      "sha256": "decb2030945205398d8a8423822f4bad314e28ab3e6a80254480f0fe9f95e20e",
+      "ir_calls": {
+        "low_word": 0,
+        "wrap_word": 0,
+        "imre_int_retain": 1,
+        "imre_int_release": 1
+      },
+      "process": {
+        "wall_s": 0.03,
+        "user_s": 0.01,
+        "sys_s": 0.0,
+        "peak_kib": 3360
+      }
+    },
+    "wrap64": {
+      "bytes": 5074320,
+      "sha256": "d27b4137b2d1acb143ba513a8bb579b9f42a2f4a41d9490485dcc9b13dd45d90",
+      "ir_calls": {
+        "low_word": 9,
+        "wrap_word": 8,
+        "imre_int_retain": 1,
+        "imre_int_release": 1
+      },
+      "process": {
+        "wall_s": 0.0,
+        "user_s": 0.0,
+        "sys_s": 0.0,
+        "peak_kib": 3248
+      }
+    },
+    "codon": {
+      "bytes": 28512,
+      "sha256": "03e50f4bf41733071d266a176eb65a84fa91f93942c2d5661f96eab958b926b7",
+      "process": {
+        "wall_s": 0.01,
+        "user_s": 0.01,
+        "sys_s": 0.0,
+        "peak_kib": 7184
+      }
+    },
+    "portable": {
+      "bytes": 28512,
+      "sha256": "7bdc763d498975a51aea2847c2f5d5b425804f0d7541a95ebc637d4b2da9c1ca",
+      "process": {
+        "wall_s": 0.01,
+        "user_s": 0.0,
+        "sys_s": 0.0,
+        "peak_kib": 7056
+      }
+    }
+  },
+  "profiles": {
+    "default": {
+      "instructions": 33516760,
+      "observed_calls": {
+        "_rjem_malloc": 34,
+        "_rjem_realloc": 11,
+        "_rjem_sdallocx": 30,
+        "imre_list_release": 1
+      },
+      "top_self": [
+        [
+          "imre_runtime::sum_ints::<core::slice::iter::Iter<imre_runtime::Int>>",
+          32561152
+        ],
+        [
+          "imre_list_append",
+          159700
+        ],
+        [
+          "0x000000000000e870",
+          108099
+        ],
+        [
+          "main",
+          105568
+        ],
+        [
+          "0x000000000000a220",
+          85235
+        ],
+        [
+          "0x000000000000ae90",
+          45750
+        ],
+        [
+          "0x0000000000013780",
+          34459
+        ],
+        [
+          "<imre_runtime::Int>::add",
+          30720
+        ],
+        [
+          "imre_list_set",
+          26624
+        ],
+        [
+          "0x0000000000024740",
+          26313
+        ]
+      ]
+    },
+    "wrap64": {
+      "instructions": 38679209,
+      "observed_calls": {
+        "_rjem_malloc": 34,
+        "_rjem_realloc": 11,
+        "_rjem_sdallocx": 30,
+        "imre_list_release": 1
+      },
+      "top_self": [
+        [
+          "imre_list_sum_word",
+          37763072
+        ],
+        [
+          "imre_list_append",
+          159700
+        ],
+        [
+          "main",
+          122972
+        ],
+        [
+          "0x000000000000e870",
+          107748
+        ],
+        [
+          "0x000000000000a220",
+          85235
+        ],
+        [
+          "0x000000000000ae90",
+          45750
+        ],
+        [
+          "0x0000000000013780",
+          34459
+        ],
+        [
+          "imre_list_set",
+          26624
+        ],
+        [
+          "0x0000000000024740",
+          26219
+        ],
+        [
+          "base_alloc_impl",
+          15147
+        ]
+      ]
+    },
+    "portable": {
+      "instructions": 30202657,
+      "observed_calls": {
+        "GC_malloc_kind": 3,
+        "seq_alloc_atomic": 3
+      },
+      "top_self": [
+        [
+          "main",
+          16803692
+        ],
+        [
+          "0x000000000000a220",
+          4121211
+        ],
+        [
+          "0x000000000000ae90",
+          3247480
+        ],
+        [
+          "0x000000000000e870",
+          1909616
+        ],
+        [
+          "0x0000000000163280",
+          840465
+        ],
+        [
+          "0x000000000000a0a0",
+          657961
+        ],
+        [
+          "GC_mark_from",
+          556067
+        ],
+        [
+          "0x0000000000164e30",
+          546264
+        ],
+        [
+          "__kmp_env_initialize(char const*)",
+          204831
+        ],
+        [
+          "0x0000000000024740",
+          169722
+        ]
+      ]
+    }
+  },
+  "wrap_wins": 5,
+  "paired_wall_ratio": 0.7845490467798372
+}

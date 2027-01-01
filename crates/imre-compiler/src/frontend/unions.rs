@@ -2406,6 +2406,14 @@ impl Checker<'_> {
         let [value] = args.as_slice() else {
             return None;
         };
+        if matches!(
+            (op, truth),
+            (Builtin::IsNone, false) | (Builtin::Bool, true)
+        ) && records::true_scalar(self.types, value.ty).is_some()
+            && let Some(proof) = self.projected_getter(value, read)
+        {
+            return Some(proof);
+        }
         if truth
             && read.attr().as_str() == "name"
             && let Builtin::IsInstance(classes) = op

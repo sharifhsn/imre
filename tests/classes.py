@@ -536,7 +536,31 @@ CACHE_FIELD = """class Item:
 print(Item(None).cached(Item(None), None))
 """
 
+GUARDED_PROPERTY = (FIXTURES / "guarded_property_append.py").read_text()
+
 REJECTED = {
+    "mutating_property": GUARDED_PROPERTY.replace(
+        'return self._name', 'old = self._name\n        self._name = None\n        return old'
+    ),
+    "mutating_override": GUARDED_PROPERTY.replace("self.name = name", "self._name = name").replace(
+        "class Inherited(Profile):\n    pass",
+        """class Inherited(Profile):
+    @property
+    def name(self) -> str | None:
+        old = self._name
+        self._name = None
+        return old
+
+    @name.setter
+    def name(self, value: str | None) -> None:
+        self._name = value""",
+    ),
+    "intervening_setter": GUARDED_PROPERTY.replace(
+        'if self.name:', 'if self.name:\n            self.name = None'
+    ),
+    "second_operand_after_call": GUARDED_PROPERTY.replace(
+        'items.append(self.name)', 'items.insert(clear(self), self.name)'
+    ).replace('def run(name:', 'def clear(profile: Profile) -> int:\n    profile.name = None\n    return 0\n\n\ndef run(name:'),
     "absent_nullable_fill": CACHE_FIELD.replace('self.value = "ready"', 'self.value = fallback'),
     "absent_other_owner": CACHE_FIELD.replace('self.value = "ready"', 'alias.value = "ready"'),
     "absent_intervening_store": CACHE_FIELD.replace(

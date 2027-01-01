@@ -97,6 +97,81 @@ impl<'a> Checker<'a> {
         })
     }
 
+    /// A trivial property exposes its backing field without running
+    /// arbitrary Python. Prove the exact getter and storage before
+    /// transferring a guard to the next eagerly evaluated operand.
+    pub(super) fn projected_getter(
+        &self,
+        value: &Expr,
+        read: ast::ExprAttribute<'_>,
+    ) -> Option<records::PresentField> {
+        let slot = self.stored_name(read.value().as_name_expr()?.id())?;
+        let name = read.attr().as_str();
+        let class = self.every_record_call(value, slot, |layout, function| {
+            self.backing_field_type(layout, function, name) == Some(value.ty)
+        })?;
+        Some(records::PresentField::Getter {
+            slot,
+            class,
+            storage: value.ty,
+            read: read.range(),
+        })
+    }
+
+    fn backing_field_type(&self, class: usize, function: usize, name: &str) -> Option<Type> {
+        if !self.has_property(class, name) {
+            return None;
+        }
+        let signature = self.classes.methods[class].get(name)?;
+        let context = signature.method?;
+        if signature.id != function
+            || self
+                .classes
+                .cached_properties
+                .contains_key(&(context.class, context.index))
+        {
+            return None;
+        }
+        let layout = &self.classes.declarations.definitions[class];
+        if layout.attribute_delegate.is_some()
+            || ["__getattribute__", "__getattr__"]
+                .iter()
+                .any(|&name| layout.concrete_methods.contains(name))
+        {
+            return None;
+        }
+        let owner = &self.classes.declarations.definitions[context.class];
+        let getter = owner.methods[context.index].node();
+        let [decorator] = getter.decorator_list().as_array()?;
+        if !self.graph.reads_builtin(
+            owner.method_origins[context.index].module,
+            decorator.expression(),
+            "property",
+        ) {
+            return None;
+        }
+        let this = getter
+            .parameters()
+            .iter_non_variadic()
+            .next()?
+            .name()
+            .as_str();
+        let body = getter.body();
+        let body = body.slice(usize::from(function_text::docstring_literal(body).is_some())..);
+        let [ret] = body.as_array()?;
+        let field = crate::classes::receiver_field(ret.as_return_stmt()?.value()?, this)?;
+        if self.has_property(class, field) {
+            return None;
+        }
+        let ty = if let Some(slot) = self.setup_field(Type::Class(class), field) {
+            slot.shared.is_none().then_some(slot.ty)?
+        } else {
+            let (index, ty) = self.declared_field(class, field)?;
+            (!layout.fields[index].weak_proxy).then_some(ty)?
+        };
+        Some(ty)
+    }
+
     /// Discard the setter's return value. An override can remove the setter.
     pub(super) fn direct_setter(
         &mut self,

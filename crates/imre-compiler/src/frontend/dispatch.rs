@@ -438,6 +438,92 @@ impl Checker<'_> {
         Ok(())
     }
 
+    /// Recognize a unary call or precisely the dispatch tree emitted below.
+    /// A block with other setup, conversions, arbitrary tests or a missing
+    /// alternative cannot transfer a proof from one access to another.
+    pub(super) fn every_record_call(
+        &self,
+        value: &Expr,
+        owner: usize,
+        mut accepts: impl FnMut(usize, usize) -> bool,
+    ) -> Option<usize> {
+        let local = |expr: &Expr, slot| matches!(expr.kind, ExprKind::Local(id) if id == slot);
+        let ExprKind::Scope {
+            body,
+            value: ret,
+            clear,
+        } = &value.kind
+        else {
+            let ExprKind::Call(function, args) = &value.kind else {
+                return None;
+            };
+            let [receiver] = args.values.as_slice() else {
+                return None;
+            };
+            let Type::Class(class) = receiver.ty else {
+                return None;
+            };
+            return (local(receiver, owner)
+                && !self.classes.has_concrete_subclasses(class)
+                && accepts(class, *function))
+            .then_some(class);
+        };
+        let [Statement::Assign(slot, receiver)] = body.as_slice() else {
+            return None;
+        };
+        let Type::Class(base) = receiver.ty else {
+            return None;
+        };
+        if clear != &[*slot] || !local(receiver, owner) || *slot == owner {
+            return None;
+        }
+        let mut layouts = self
+            .classes
+            .declarations
+            .concrete_layouts(base)
+            .filter(|&class| self.classes.dispatch_target(base, class))
+            .peekable();
+        let mut rest = ret.as_ref();
+        loop {
+            let class = layouts.next()?;
+            let last = layouts.peek().is_none();
+            let call = if last {
+                rest
+            } else {
+                let ExprKind::Conditional(test, yes, no) = &rest.kind else {
+                    return None;
+                };
+                let ExprKind::Builtin(Builtin::ExactRecord(tag), args) = &test.kind else {
+                    return None;
+                };
+                if *tag != class || !matches!(args.as_slice(),[x] if local(x,*slot)) {
+                    return None;
+                }
+                rest = no;
+                yes
+            };
+            let ExprKind::Call(function, args) = &call.kind else {
+                return None;
+            };
+            let [view] = args.values.as_slice() else {
+                return None;
+            };
+            let ExprKind::Builtin(Builtin::RecordView, inputs) = &view.kind else {
+                return None;
+            };
+            if view.ty != Type::Class(class)
+                || !matches!(inputs.as_slice(),[x] if local(x,*slot))
+                || call.ty != value.ty
+                || !accepts(class, *function)
+            {
+                return None;
+            }
+            if last {
+                return Some(base);
+            }
+        }
+    }
+
     /// Evaluates the receiver once. Only the selected branch evaluates arguments
     /// or default factories. The record header already carries its concrete layout.
     pub(super) fn dispatch_record(

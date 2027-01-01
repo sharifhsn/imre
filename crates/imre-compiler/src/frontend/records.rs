@@ -814,6 +814,12 @@ impl Checker<'_> {
 pub(super) enum PresentField {
     Read((usize, usize), TextRange),
     EnumName(usize, TextRange),
+    Getter {
+        slot: usize,
+        class: usize,
+        storage: Type,
+        read: TextRange,
+    },
     Projection {
         owner: (usize, usize),
         receiver: Type,
@@ -829,7 +835,7 @@ impl PresentField {
         match self {
             Self::Read(owner, at) => owner == (slot, field) && at == read,
             Self::Namespace(owner) => owner == (slot, field),
-            Self::Projection { .. } | Self::EnumName(..) => false,
+            Self::Projection { .. } | Self::Getter { .. } | Self::EnumName(..) => false,
         }
     }
 }
@@ -946,6 +952,15 @@ impl Checker<'_> {
         let Some(&index) = self.names.get(name.id()) else {
             return false;
         };
+        // Lookup on an exact builtin has no descriptor callbacks.
+        // Invoking the method may still mutate the receiver. Only the
+        // first operand, before the call, can use a field fact.
+        if matches!(
+            self.locals[index],
+            Type::ListInt | Type::List(_) | Type::Set(_) | Type::Str | Type::Bytes
+        ) {
+            return true;
+        }
         let Type::Class(class) = self.locals[index] else {
             return false;
         };
@@ -1168,6 +1183,7 @@ impl Checker<'_> {
 
     fn immediate_field_operand<'a>(&self, body: ast::Suite<'a>) -> Option<ast::Expr<'a>> {
         match body.first() {
+            Some(stmt) if let ast::StmtKind::Expr(value) = stmt.classify() => Some(value.value()),
             items0 if let Some(ast::StmtKind::Return(ret)) = items0.map(|node| node.classify()) => {
                 ret.value()
             }
@@ -2030,19 +2046,40 @@ impl Checker<'_> {
         receiver: Option<Expr>,
         expected: Option<Type>,
     ) -> Result<Expr, String> {
-        if self.classes.has_concrete_subclasses(class)
+        let guarded = receiver.as_ref().and_then(|value| {
+            let ExprKind::Local(slot) = value.kind else {
+                return None;
+            };
+            self.present_fields.iter().find_map(|proof| match *proof {
+                PresentField::Getter {
+                    slot: owner,
+                    class: base,
+                    storage,
+                    read,
+                } if owner == slot && class == base && attribute.range() == read => Some(storage),
+                _ => None,
+            })
+        });
+        let value = if self.classes.has_concrete_subclasses(class)
             && let Some(receiver) = receiver
         {
-            return self.dispatch_record(
-                class,
-                receiver,
-                &attribute,
-                |checker, layout, receiver| {
-                    checker.concrete_attribute(attribute, layout, Some(receiver), expected)
-                },
-            );
+            self.dispatch_record(class, receiver, &attribute, |checker, layout, receiver| {
+                checker.concrete_attribute(attribute, layout, Some(receiver), expected)
+            })?
+        } else {
+            self.concrete_attribute(attribute, class, receiver, expected)?
+        };
+        // Keep both calls, including their exceptions and source locations.
+        // Only project the result after the concrete descriptor has run.
+        if guarded == Some(value.ty)
+            && let Some(ty) = self.types.payload(value.ty)
+        {
+            return Ok(Expr {
+                ty,
+                kind: ExprKind::Unwrap(Box::new(value)),
+            });
         }
-        self.concrete_attribute(attribute, class, receiver, expected)
+        Ok(value)
     }
 
     /// A subclass may supply its own plain data or a property for inherited data.

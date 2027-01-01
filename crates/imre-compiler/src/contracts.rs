@@ -55,6 +55,7 @@ impl Builtin {
         use HeapEffect::{PreservesLists, PreservesOwners, Unknown};
 
         match self {
+            Self::WordField(_) => Contract::new(false, PreservesLists),
             Self::Bool => Contract::new(
                 args.first().is_some_and(|e| {
                     matches!(
@@ -1283,6 +1284,11 @@ impl Builtin {
                 && (matches!(key.ty, Type::Class(_)) || types.is_stream_handle(key.ty))),
             Self::WeakProxyTarget => {
                 matches!(result, Type::Class(class) if signature(&[Type::WeakProxy(class)], result))
+            }
+            Self::WordField(index) => {
+                module.policy.wraps_integers()
+                    && result == Type::Int
+                    && matches!(args,[owner] if module.word_field(owner.ty, *index))
             }
             Self::RegexGroupDict => {
                 matches!(args, [receiver]

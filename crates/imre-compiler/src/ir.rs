@@ -779,6 +779,8 @@ pub(crate) struct HttpMember {
 }
 
 pub(crate) struct ClassMetadata {
+    /// Raw signed storage for the public fixed integer fields of an isolated class.
+    pub word_fields: bool,
     pub name: String,
     /// Immutable tuple storage can still carry checked display methods.
     pub tuple_type: Option<Type>,
@@ -2190,6 +2192,9 @@ pub(crate) enum Builtin {
     BindConstructorKeywords,
     /// A new nominal record whose arguments initialize its complete checked layout.
     RecordFromFields,
+    /// A load from an untagged signed field. Its result is an ordinary
+    /// integer at any consumer that requires the canonical representation.
+    WordField(usize),
     /// Check the return type of __str__ or __repr__ before crossing the formatter ABI.
     ExceptionFormatterResult(bool),
     ExceptionArgs,

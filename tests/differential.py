@@ -14,6 +14,8 @@ ROOT = Path(__file__).resolve().parent
 # The owning suites also exercise these fixtures. Reuse the boundary cases
 # here to compare the specialized loops and layouts with ordinary lowering.
 SPECIALIZATIONS = (
+    "paths/fnmatch_py314.py",
+    "callables/prefix_wrapper.py",
     "classes/scoped_receiver.py",
     "classes/receiver_override.py",
     "unions/delete_text.py",
@@ -465,6 +467,14 @@ def wrapped_reference(source):
                 print(signed(q), r, (signed(q), r), file=result)
                 print(signed(q), file=result)
             print(product, delta, total, file=result)
+            print(total, hash(total), x, file=result)
+            if y:
+                field = signed(x // y)
+                print(field, file=result)
+            else:
+                field = x
+                print("unchanged", field, file=result)
+            print(field ^ y, file=result)
     for start, stop, step in [
         (2**63 - 5, 2**63 - 1, 3),
         (-2**63 + 4, -2**63, -3),

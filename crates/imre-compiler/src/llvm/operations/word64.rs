@@ -98,7 +98,11 @@ impl Emitter<'_, '_> {
             ExprKind::Unary(..)
             | ExprKind::Binary(..)
             | ExprKind::Builtin(
-                Builtin::IntegerPower | Builtin::IntHash | Builtin::Abs | Builtin::Int(_),
+                Builtin::IntegerPower
+                | Builtin::IntHash
+                | Builtin::Abs
+                | Builtin::Int(_)
+                | Builtin::WordField(_),
                 ..,
             ) => false,
             // Other producers currently leave an integer owner, including
@@ -188,9 +192,14 @@ impl Emitter<'_, '_> {
         // Equality of an immediate with another tagged value already takes
         // one comparison. Decode only when we have arithmetic to combine.
         if !self.word_frame
-            && ![left, right]
-                .iter()
-                .any(|v| matches!(v.kind, ExprKind::Binary(..) | ExprKind::Unary(..)))
+            && ![left, right].iter().any(|v| {
+                matches!(
+                    v.kind,
+                    ExprKind::Binary(..)
+                        | ExprKind::Unary(..)
+                        | ExprKind::Builtin(Builtin::WordField(_), _)
+                )
+            })
         {
             return None;
         }
@@ -201,7 +210,7 @@ impl Emitter<'_, '_> {
         ))
     }
 
-    fn word_operator(&mut self, op: Binary, a: &str, b: &str) -> String {
+    pub(super) fn word_operator(&mut self, op: Binary, a: &str, b: &str) -> String {
         // Choose an opcode only. This is not an assertion that overflow
         // cannot occur. Never add nsw/nuw to these operations.
         let op = match op {
@@ -238,6 +247,13 @@ impl Emitter<'_, '_> {
 
     pub(super) fn word_builtin(&mut self, op: &Builtin, args: &[Expr]) -> Option<String> {
         Some(match (op, args) {
+            (Builtin::WordField(field), [owner]) => {
+                let owner = self.operand(owner);
+                let slot = self.field_pointer(&owner.value, *field);
+                let word = self.instruction(format!("load i64, ptr {slot}"));
+                self.release_operand(&owner);
+                word
+            }
             (Builtin::IntegerPower, [base, exp, rest @ ..])
                 if base.ty == Type::Int && exp.ty == Type::Int =>
             {

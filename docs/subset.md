@@ -1106,6 +1106,19 @@ between them, local stores and loop targets stay untagged. The ordinary
 entry converts at the boundary for callbacks. An unsupported callee
 disqualifies callers transitively. The plain native path is independent.
 
+The optimized LLVM backend also stores non-nullable integer slots of
+eligible fixed-layout classes as raw signed words. A field read can feed
+arithmetic directly. The record descriptor marks these bits as free of
+references, including zero and the most negative integer. No field retain
+or release is necessary. An augmented assignment snapshots the old value
+before running the right operand. If that operand mutates the field or
+raises, the normal Python evaluation order still applies.
+
+This selection happens after specialization. Inherited layouts, records
+exposed through opaque operations, generated equality and representation
+methods, and classes with unrecognized writers keep the existing layout.
+Optional integers keep their separate encoding for absence.
+
 Other calls, fields and containers can still carry a
 tagged integer owner, including a heap allocation for some negative words.
 Specialized library routines and aggregate producers can still compute

@@ -635,7 +635,12 @@ impl Verifier<'_> {
                 }
                 Ok(())
             }
-            ExprKind::Field(receiver, field) => self.field(receiver.ty, *field, value.ty),
+            ExprKind::Field(receiver, field) => {
+                if self.module.word_field(receiver.ty, *field) {
+                    return Err("a raw integer field cannot be read as a tagged owner".into());
+                }
+                self.field(receiver.ty, *field, value.ty)
+            }
             ExprKind::Builtin(operation, args) => {
                 match operation {
                     Builtin::BoxedResultCallable(adapter) => {

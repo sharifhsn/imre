@@ -114,6 +114,11 @@ enum WordKind {
     Nullable = 256,
 }
 
+impl WordKind {
+    // Descriptor only. Canonical integer Values still use WordKind::Int.
+    const SIGNED_FIELD: u32 = 15;
+}
+
 impl Type {
     /// Classifies the type once for LLVM values, retain/release calls, and field descriptors.
     fn word_kind(self) -> WordKind {
@@ -6589,6 +6594,7 @@ impl Emitter<'_, '_> {
             }
             Builtin::HashStr => self.call("imre_string_hash", returns, &[&args[0].value]),
             Builtin::HashBytes => self.call("imre_bytes_hash", returns, &[&args[0].value]),
+            Builtin::WordField(_) => unreachable!("word fields lower through word_builtin"),
             Builtin::FractionHash(numerator, denominator) => {
                 let [n, d] = [numerator, denominator].map(|index| {
                     let pointer = self.field_pointer(&args[0].value, *index);
@@ -11783,6 +11789,13 @@ impl Emitter<'_, '_> {
     }
 
     fn initialize_field(&mut self, receiver: &Value, field: usize, item: &Operand) {
+        if self.module.word_field(receiver.ty, field) {
+            let word = self.decode_i64(&item.value);
+            let slot = self.field_pointer(receiver, field);
+            self.line(format!("store i64 {word}, ptr {slot}"));
+            self.release_operand(item);
+            return;
+        }
         self.acquire_field_owner(item);
         let pointer = self.field_pointer(receiver, field);
         self.write_field(&pointer, &item.value);
@@ -11803,6 +11816,12 @@ impl Emitter<'_, '_> {
     /// Transfers an already-owned field and then releases the previous word.
     fn replace_field(&mut self, receiver: &Value, field: usize, value: &Value) {
         let pointer = self.field_pointer(receiver, field);
+        if self.module.word_field(receiver.ty, field) {
+            let word = self.decode_i64(value);
+            self.line(format!("store i64 {word}, ptr {pointer}"));
+            self.release(value);
+            return;
+        }
         // No old owner can be present if *all* writers, not just
         // the RHS of this assignment, store immediate integers. The
         // initialization sentinel and optional absence own nothing.
@@ -12522,7 +12541,15 @@ fn record_layouts(
             .iter()
             .copied()
             .chain(extra.into_iter().flatten())
-            .map(|ty| format!("i32 {}", representation_kind(ty, &module.types)))
+            .enumerate()
+            .map(|(index, field)| {
+                let kind = if module.word_field(ty, index) {
+                    WordKind::SIGNED_FIELD
+                } else {
+                    representation_kind(field, &module.types)
+                };
+                format!("i32 {kind}")
+            })
             .collect::<Vec<_>>()
             .join(", ");
         let count = fields.len();

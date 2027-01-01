@@ -512,6 +512,7 @@ pub(super) fn metadata(classes: &ClassInfo, graph: &SourceGraph) -> Vec<ir::Clas
         .iter()
         .enumerate()
         .map(|(id, class)| ir::ClassMetadata {
+            word_fields: false,
             name: class.name.clone(),
             attribute_type: classes.attribute_uses[id]
                 .get()

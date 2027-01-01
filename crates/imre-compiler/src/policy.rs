@@ -3,6 +3,7 @@
 //! Keep eligibility proofs independent of permission to change program results.
 //! Every non-default policy must be part of the serialized cache key.
 
+pub(crate) mod fields;
 pub(crate) mod words;
 use crate::ir::{Binary, Expr, ExprKind, Type, WrappingOp};
 

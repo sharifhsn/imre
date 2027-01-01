@@ -6,6 +6,27 @@ class Counter:
         self.value = n
 
 
+def change(cell: Counter, value: int) -> int:
+    cell.value = ~value
+    return value
+
+
+def record(x: int, y: int) -> None:
+    cell = Counter(x)
+    alias = cell
+    old = [cell.value]
+    cell.value += change(alias, y)
+    print(alias.value, hash(cell.value), old[0])
+    alias.value = x
+    try:
+        cell.value //= y
+    except ZeroDivisionError:
+        print("unchanged", alias.value)
+    else:
+        print(alias.value)
+    print(Counter(alias.value).value ^ y)
+
+
 def mix(x: int, y: int) -> int:
     return (x + y) * (x - y) ^ (~x & y)
 
@@ -74,6 +95,7 @@ def run() -> None:
             print(x << shift, x >> shift, cell.value)
         for y in values:
             pair(x, y)
+            record(x, y)
 
 
     boundary(9223372036854775803, 9223372036854775807, 3)

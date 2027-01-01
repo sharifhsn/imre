@@ -517,6 +517,30 @@ impl Emitter<'_, '_> {
             } => self.iter_next(*iterator, *key, *value, *ready, *kind),
             Statement::Break | Statement::Continue | Statement::Exhaust => self.loop_transfer(stmt),
             Statement::Move(target, source) => self.move_local(*target, *source),
+            Statement::SetField(receiver, field, rhs)
+                if self.module.word_field(receiver.ty, *field) =>
+            {
+                // Python evaluates the RHS before the target. No reference
+                // to the old or new integer survives across either evaluation.
+                let word = self.word_operand(rhs);
+                let receiver = self.operand(receiver);
+                let slot = self.field_pointer(&receiver.value, *field);
+                self.line(format!("store i64 {word}, ptr {slot}"));
+                self.release_operand(&receiver);
+            }
+            Statement::AugmentField(receiver, field, op, rhs)
+                if self.module.word_field(receiver.ty, *field) =>
+            {
+                // Augmented assignment snapshots the original address and
+                // value before the RHS can mutate the aliased receiver.
+                let receiver = self.operand(receiver);
+                let slot = self.field_pointer(&receiver.value, *field);
+                let left = self.instruction(format!("load i64, ptr {slot}"));
+                let right = self.word_operand(rhs);
+                let word = self.word_operator(*op, &left, &right);
+                self.line(format!("store i64 {word}, ptr {slot}"));
+                self.release_operand(&receiver);
+            }
             Statement::SetField(receiver, field, rhs) => {
                 let value = self.operand(rhs);
                 let receiver = self.operand(receiver);

@@ -453,6 +453,9 @@ fn process_program(
             .compilation
             .native_inputs(graph, options.entry_profile.as_deref()));
     }
+    if !options.plain_native && module.policy.wraps_integers() {
+        Passes::new(module).run("signed integer fields", policy::fields::specialize)?;
+    }
     stage_mark("emit-llvm:start");
     output.emit_fixed(&graph, &mut fixed, options, program);
     stage_mark("emit-llvm:done");

@@ -4,6 +4,8 @@
 //! per record field. Only temporary owners carry their own kind. Bit 256 marks
 //! a nullable value; optional booleans use 0=None, 1=False, and 2=True.
 //! Bare float words hold all binary64 bits; nullable floats instead own an Rc<f64>.
+//! A signed machine-integer field holds all i64 bits directly. It can
+//! never use zero as absence or carry an integer owner.
 
 use crate::{StrOwner, Word};
 use smallvec::SmallVec;
@@ -26,11 +28,14 @@ impl WordKind {
     pub(super) const OBJECT: Self = Self(5);
 
     // Private to Words. A deferred list stores a plan instead of element words.
+    // Only the compiler's fixed-word layout can emit this non-nullable
+    // kind. Ordinary Python integers retain the tagged kind 2.
+    const SIGNED_WORD: u32 = 15;
     const DEFERRED: Self = Self(u16::MAX);
     const STRUCT_ROWS: Self = Self(u16::MAX - 1);
 
     pub(super) fn new(kind: u32) -> Self {
-        if kind & !NULLABLE > 14 {
+        if kind & !NULLABLE > 14 && kind != Self::SIGNED_WORD {
             fail("SystemError", "invalid concrete word representation");
         }
         Self(kind as u16)
@@ -42,7 +47,7 @@ impl WordKind {
 
     /// These representations can be copied and dropped as raw machine words.
     pub(super) fn is_bitwise_copy(self) -> bool {
-        matches!(self.base(), 0 | 1 | 10) || self.raw() == 7
+        matches!(self.base(), 0 | 1 | 10 | Self::SIGNED_WORD) || self.raw() == 7
     }
 
     pub(super) fn can_queue_release(self) -> bool {
@@ -87,7 +92,7 @@ impl WordKind {
             0 => word == 0,
             1 => word <= if nullable { 2 } else { 1 },
             2..=6 | 8..=14 => word != 0 || nullable,
-            7 => true,
+            7 | Self::SIGNED_WORD => true,
             _ => unreachable!(),
         };
         if !valid {
@@ -114,7 +119,7 @@ impl WordKind {
         // SAFETY: the caller supplies each handle's exact allocation kind.
         unsafe {
             match self.base() {
-                0 | 1 | 10 => {}
+                0 | 1 | 10 | Self::SIGNED_WORD => {}
                 2 => {
                     if word & 1 == 0 {
                         crate::imre_int_retain(word);
@@ -143,7 +148,7 @@ impl WordKind {
         // SAFETY: the caller transfers the exact owned reference selected here.
         unsafe {
             match self.base() {
-                0 | 1 | 10 => {}
+                0 | 1 | 10 | Self::SIGNED_WORD => {}
                 2 => drop(Int(word)),
                 3 | 11 => StrOwner::decrement_strong_count(word as *const Str),
                 4 => crate::imre_list_release(word as *const List),
@@ -677,6 +682,24 @@ impl Drop for Words {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn signed_fields_own_no_pointer_bits() {
+        let kind = WordKind::new(WordKind::SIGNED_WORD);
+        assert!(kind.is_bitwise_copy());
+        assert!(!kind.can_queue_release());
+        for number in [0_i64, 8, -8, i64::MAX, i64::MIN, i64::MIN + 4] {
+            // SAFETY: initialized untagged integers carry no pointer owner.
+            unsafe {
+                let mut field = 0;
+                let value = kind.acquire(number as Word);
+                value.clone().initialize_record_field(&mut field);
+                drop(value);
+                assert_eq!(kind.read_record_field(&field) as i64, number);
+                kind.release(field);
+            }
+        }
+    }
 
     #[test]
     fn repeated_nullable_words_keep_each_alias_alive() {

@@ -116,20 +116,22 @@ fn closed_body(f: &Function, mut calls: impl FnMut(usize)) -> bool {
 }
 
 pub(crate) fn word_operation(op: Binary, left: &Expr, right: &Expr) -> bool {
-    left.ty == Type::Int
-        && right.ty == Type::Int
-        && matches!(
-            op,
-            Binary::Wrap64(_)
-                | Binary::Add
-                | Binary::Subtract
-                | Binary::Multiply
-                | Binary::LeftShift
-                | Binary::RightShift
-                | Binary::FloorDivide
-                | Binary::Modulo
-                | Binary::BitAnd
-                | Binary::BitOr
-                | Binary::BitXor
-        )
+    left.ty == Type::Int && right.ty == Type::Int && word_operator(op)
+}
+
+pub(super) fn word_operator(op: Binary) -> bool {
+    matches!(
+        op,
+        Binary::Wrap64(_)
+            | Binary::Add
+            | Binary::Subtract
+            | Binary::Multiply
+            | Binary::LeftShift
+            | Binary::RightShift
+            | Binary::FloorDivide
+            | Binary::Modulo
+            | Binary::BitAnd
+            | Binary::BitOr
+            | Binary::BitXor
+    )
 }

@@ -4949,11 +4949,25 @@ impl<'a> Loader<'a> {
 
     fn scan(&mut self, id: ModuleId) -> Result<(), String> {
         let is_entry = self.is_entry(id);
-        let selected = self
+        let mut selected = None;
+        if let Some((text, expected)) = self
             .target_platform
-            .and_then(|platform| platform::select(&self.session, id, &self.modules[id], platform));
-        if let Some(text) = &selected {
-            self.modules[id].parsed = self.session.replace_source(id, text.clone())?;
+            .and_then(|platform| platform::select(&self.session, id, &self.modules[id], platform))
+            && let Ok(parsed) = self.session.replace_source(id, text.clone())
+        {
+            // Validate the same arena ty and the compiler will use. If a
+            // layout would move or lose a statement, restore the original
+            // snapshot before binding any names.
+            if !parsed.has_syntax_errors()
+                && parsed.suite().iter().map(|node| node.range()).eq(expected)
+            {
+                self.modules[id].parsed = parsed;
+                selected = Some(text);
+            } else {
+                self.modules[id].parsed = self
+                    .session
+                    .replace_source(id, self.modules[id].source.to_owned())?;
+            }
         }
         let parsed = self.modules[id].parsed.clone();
         let suite = parsed.suite();

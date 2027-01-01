@@ -919,6 +919,21 @@ simplefilter("ignore", DeprecationWarning)
 
 
 def platform_examples():
+    providers = {"selected": 'print("provider")\n\ndef value() -> int: return 42\n'}
+    select = '''from sys import platform as target
+if target == "not-a-real-target":
+    from missing import value
+elif target.endswith("never"):
+    from missing_again import value
+else:
+    from selected import value
+'''
+    yield "platform-import-only", {**providers, "library": select}, "from library import value\nprint(value())\n", b"provider\n42\n", None, True
+    dynamic = select.replace('target == "not-a-real-target"', 'test()').replace(
+        'if test():', 'def test() -> bool:\n    print("guard")\n    return False\nif test():'
+    )
+    yield "platform-dynamic-import", {**providers, "library": dynamic}, "import library\n", b"guard\nprovider\n", None, False
+
     # Resolve the guard in an imported module. A taken operand can
     # publish effects, even when a later comparison is always false.
     yield "platform-guard", '''import sys

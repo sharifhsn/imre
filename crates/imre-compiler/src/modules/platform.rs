@@ -137,6 +137,40 @@ impl Guard<'_> {
     }
 }
 
+/// Every alternative publishes imports. Only the selected imports should
+/// participate in resolution, including the initializers of their providers.
+/// Mixed import/value chains retain the existing conditional binding rules.
+fn import_arms(branch: ast::StmtIf<'_>) -> bool {
+    branch
+        .body()
+        .iter()
+        .chain(branch.elif_else_clauses().iter().flat_map(|arm| arm.body()))
+        .all(|stmt| match stmt.classify() {
+            ast::StmtKind::Import(i) => !i.is_lazy(),
+            ast::StmtKind::ImportFrom(i) => !i.is_lazy(),
+            _ => false,
+        })
+}
+
+/// The first condition may have effects or depend on runtime state. Leave
+/// its evaluation and body untouched. A target-proven suffix can become a
+/// single else block, keeping the selected import at its original position.
+fn static_tail<'a>(guard: &Guard<'_>, branch: ast::StmtIf<'a>) -> Option<ast::Suite<'a>> {
+    if guard.truth(branch.test()).is_some() || branch.elif_else_clauses().first()?.test().is_none()
+    {
+        return None;
+    }
+    for clause in branch.elif_else_clauses() {
+        if let Some(test) = clause.test()
+            && !guard.truth(test)?
+        {
+            continue;
+        }
+        return Some(clause.body());
+    }
+    Some(Default::default())
+}
+
 fn erase(text: &mut [u8]) {
     for byte in text {
         if !matches!(*byte, b'\r' | b'\n') {
@@ -186,7 +220,7 @@ pub(super) fn select(
     id: ModuleId,
     module: &SourceModule,
     platform: &str,
-) -> Option<String> {
+) -> Option<(String, Vec<TextRange>)> {
     let guard = Guard {
         session,
         id,
@@ -197,21 +231,22 @@ pub(super) fn select(
     let mut expected = Vec::new();
     for stmt in module.parsed.suite() {
         if let ast::StmtKind::If(branch) = stmt.classify()
-            && branch
-                .body()
-                .iter()
-                .chain(
-                    branch
-                        .elif_else_clauses()
-                        .iter()
-                        .flat_map(|part| part.body()),
-                )
-                .any(|item| {
-                    matches!(
-                        item.classify(),
-                        ast::StmtKind::FunctionDef(_) | ast::StmtKind::ClassDef(_)
+            && (import_arms(branch)
+                || branch
+                    .body()
+                    .iter()
+                    .chain(
+                        branch
+                            .elif_else_clauses()
+                            .iter()
+                            .flat_map(|part| part.body()),
                     )
-                })
+                    .any(|item| {
+                        matches!(
+                            item.classify(),
+                            ast::StmtKind::FunctionDef(_) | ast::StmtKind::ClassDef(_)
+                        )
+                    }))
             && let Some(selected) = guard.selected(branch)
         {
             let bytes = parser.get_or_insert_with(|| module.source.as_bytes().to_vec());
@@ -226,6 +261,24 @@ pub(super) fn select(
             } else {
                 erase(&mut bytes[begin..end]);
             }
+        } else if let ast::StmtKind::If(branch) = stmt.classify()
+            && import_arms(branch)
+            && let Some(selected) = static_tail(&guard, branch)
+        {
+            let bytes = parser.get_or_insert_with(|| module.source.as_bytes().to_vec());
+            let start = branch.elif_else_clauses().first()?.start().to_usize();
+            let end = stmt.end().to_usize();
+            let last = if let (Some(first), Some(last)) = (selected.first(), selected.last()) {
+                let header = &mut bytes[start..first.start().to_usize()];
+                erase(header);
+                header.get_mut(..5)?.copy_from_slice(b"else:");
+                erase(&mut bytes[last.end().to_usize()..end]);
+                last.end()
+            } else {
+                erase(&mut bytes[start..end]);
+                branch.body().last()?.end()
+            };
+            expected.push(TextRange::new(stmt.start(), last));
         } else {
             expected.push(stmt.range());
         }
@@ -238,19 +291,37 @@ pub(super) fn select(
         return None;
     }
     let text = String::from_utf8(parser).ok()?;
-    // Refuse any layout that would lose a statement or change its span.
-    let parsed = imre_ast::indentation::prepare(&text).parse_module().ok()?;
-    parsed
-        .suite()
-        .iter()
-        .map(|node| node.range())
-        .eq(expected)
-        .then_some(text)
+    Some((text, expected))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn conditional_imports_keep_the_runtime_guard_and_target_specific_fallback() {
+        let text = "import sys\nif probe():\n    from custom import Impl\nelif sys.platform == 'win32':\n    from windows import Impl\nelif sys.platform == 'darwin':\n    from apple import Impl\nelse:\n    from unix import Impl\n";
+        for (os, expected) in [
+            ("windows", "windows"),
+            ("macos", "apple"),
+            ("linux", "unix"),
+        ] {
+            let graph = super::super::SourceGraph::single_for_target(text, true, Some(os)).unwrap();
+            let module = &graph.modules[graph.entry];
+            let branch = module.parsed.suite().at(1).as_if_stmt().unwrap();
+            assert_eq!(&module.source[branch.test().range()], "probe()");
+            assert_eq!(
+                &module.source[branch.body().at(0).range()],
+                "from custom import Impl"
+            );
+            let [other] = branch.elif_else_clauses().as_array().unwrap();
+            assert!(other.test().is_none());
+            assert_eq!(
+                &module.source[other.body().at(0).range()],
+                format!("from {expected} import Impl")
+            );
+        }
+    }
 
     #[test]
     fn select_for_the_executable_target_and_keep_the_original_source() {

@@ -1,0 +1,17 @@
+[package]
+name = "imre-opt"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+imre-ir = { path = "../imre-ir" }
+imre-analysis = { path = "../imre-analysis" }
+
+[dev-dependencies]
+imre-frontend = { path = "../imre-frontend" }
+
+[lints]
+workspace = true

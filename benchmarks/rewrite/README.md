@@ -185,3 +185,22 @@ taskset -c 4 python3.14 -B benchmarks/rewrite/compare.py --base "$BASE" \
     --compiler "$NEW" --apps "$BASE/sources" --clang "$CLANG" --time "$TIMER" \
     --output "$PWD/frame" --case primes --case go --rounds 6
 ```
+
+## Zero test on a count
+
+[Paired primes data](count-demand) use the same comparison command with
+`--case primes --rounds 12`. Baseline denotes the first native binary.
+The candidate includes frame placement. The two batches reused the same
+Codon binary. The kernel column excludes process startup. Every invocation
+printed 669. Each candidate won all 12 paired wall and kernel measurements
+against both peers.
+
+| Policy | Baseline ms | Candidate ms | Codon ms | Candidate kernel ms | Codon kernel ms | Candidate instructions | File bytes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Python | 80.13 | 8.95 | 36.31 | 6.52 | 26.93 | 94,854,019 | 21,544 |
+| wrap64 | 27.97 | 5.25 | 38.52 | 3.35 | 27.28 | 20,622,840 | 16,608 |
+
+The optimizer shortened one reduction. These results depend on how often
+the reduction reaches a nonzero value early. The same pass selected zero
+reductions on Go and the default generated C matched the frame-placement
+version byte for byte. The Go gap remains.

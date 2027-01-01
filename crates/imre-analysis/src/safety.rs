@@ -1,0 +1,49 @@
+//! Preconditions for eliding evaluation. A value being dead is insufficient.
+//! If a callback, exception or mutation is possible, evaluation must remain.
+use crate::{Frame, Kind};
+use imre_ir::{Binary, Body, Compare, Op, Unary, Unwind, Value};
+
+impl Frame {
+    /// Proven total and free of externally visible effects in this solve.
+    /// Restrict this property to closed, built-in scalar operations. A
+    /// custom numeric protocol might mutate state or have an arbitrary exit.
+    pub fn discardable(&self, body: &Body, v: Value) -> bool {
+        if matches!(body.inst(v).unwind, Unwind::Handler(_)) {
+            return false;
+        }
+        let args = body.args(v);
+        let ints = || {
+            args.iter()
+                .all(|&x| self.fact(x).kind().is_some_and(Kind::integer))
+        };
+        match body.op(v) {
+            Op::None
+            | Op::Builtin(_)
+            | Op::Bool(_)
+            | Op::Int(_)
+            | Op::Float(_)
+            | Op::Str(_)
+            | Op::Unbound(_) => true,
+            Op::ReadLocal(_) => !self.fact(args[0]).has(Kind::Unbound),
+            Op::Truth | Op::Unary(Unary::Not) => matches!(
+                self.fact(args[0]).kind(),
+                Some(Kind::Bool | Kind::Int | Kind::Float | Kind::None)
+            ),
+            Op::Unary(_) => ints(),
+            Op::Compare(
+                Compare::Lt | Compare::Le | Compare::Gt | Compare::Ge | Compare::Eq | Compare::Ne,
+            ) => ints(),
+            Op::Binary(op) | Op::Augment(op) if ints() => match op {
+                Binary::Add
+                | Binary::Sub
+                | Binary::Mul
+                | Binary::And
+                | Binary::Or
+                | Binary::Xor => true,
+                Binary::Rem | Binary::FloorDiv => self.fact(args[1]).interval.excludes(0),
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+}

@@ -250,3 +250,29 @@ per-symbol bits or serialized index fields were added. This is conservative
 for class reads dominated by a class-local assignment. Reflection on a
 module namespace will need additional exposure of bindings, even those
 with no lexical reads in other scopes.
+
+## Loop demand and observable work
+
+[Julia #19543](https://github.com/JuliaLang/julia/pull/19543) discusses
+the observable effects of short-circuiting operations on generators. A
+syntactically plausible replacement of a count with a search can suppress a
+later exception, mutation or advancement of a shared iterator. Imre needs
+positive proofs of totality, purity and private iteration even if the sole
+consumer tests against zero.
+
+[LLVM #162281](https://github.com/llvm/llvm-project/pull/162281) captures
+a domain trap in dependence analysis. A local no-overflow property does
+not license monotonicity on an entire iteration space. Imre proves
+direction over **all** live backedges and in wrap64 also bounds the
+accumulated distance before choosing a layout. Crossing the sign bit is
+safe for this demand. Returning to zero is not.
+
+[LLVM #195027](https://github.com/llvm/llvm-project/pull/195027) explores
+speculative hoisting of invariant bound loads with alias guards and where
+to put versioning relative to vectorization. [LLVM #231205](https://github.com/llvm/llvm-project/pull/231205)
+uses a profitability heuristic and excludes convergent cases when
+specializing likely trip counts. Imre presently requires one immutable
+range value and a nonescaping cursor. It never guesses a mutable bound
+or clones an arbitrary body. The only new branch is on a backedge that
+can actually move the reduction away from zero. The extra branch can
+still cost time on inputs where the test always fails.

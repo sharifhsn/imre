@@ -182,3 +182,24 @@ managed storage. The conservative analysis still treats every store as
 a possible escape. The fast targeted Rust test set now includes 33 tests.
 All 16 end-to-end cases also passed again at both optimization levels
 with UBSan traps in both modes. See [paired measurements](../../benchmarks/rewrite/README.md#frame-placement).
+
+## Semantic loop optimization
+
+At O1 and higher, `imre-opt` consumes a converged analysis. It identifies
+natural loops with a finite private range, checks each possible path
+through one iteration and derives the interval of the accumulator's
+change relative to its header value. A zero-initialized integer with
+one direction of change and only a zero test on return permits an early
+return when all remaining operations are proven discardable. A signed
+range has at most 2^64 − 1 terms. In wrapping mode the proof is restricted
+to unit steps or zero to exclude a full turn. Nested cycles, shared
+cursors, possible effects and possible failures reject the transform.
+See the [research notes](research.md#loop-demand-and-observable-work).
+
+Edits use edge splitting with typed handles. Every edited body must
+verify, and analysis starts over before representation selection. O0
+remains an independent reference for semantic transforms. Four Rust
+optimization tests and all 19 end-to-end cases passed, including a later
+division by zero and a count returning to zero through wrapping. The
+[paired results](../../benchmarks/rewrite/README.md#zero-test-on-a-count)
+cover both policies.

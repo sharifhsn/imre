@@ -738,6 +738,7 @@ dependencies = [
  "imre-frontend",
  "imre-ir",
  "imre-layout",
+ "imre-opt",
  "tempfile",
 ]
 
@@ -775,6 +776,15 @@ name = "imre-libc-compat"
 version = "0.2.2"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "imre-opt"
+version = "0.2.2"
+dependencies = [
+ "imre-analysis",
+ "imre-frontend",
+ "imre-ir",
 ]
 
 [[package]]

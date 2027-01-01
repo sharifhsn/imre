@@ -57,9 +57,9 @@ fn run() -> Result<(), String> {
                     _ => return Err(HELP.into()),
                 }
             }
-            let p = compile(&path)?;
+            let mut p = compile(&path)?;
             let start = Instant::now();
-            let a = imre_analysis::analyze(&p, policy)?;
+            let a = solve(&mut p, policy, command == "plan")?;
             if env::var_os("IMRE_TIMINGS").is_some() {
                 eprintln!("analysis_us={}", start.elapsed().as_micros());
             }
@@ -259,4 +259,19 @@ fn layout(p: &imre_layout::Plan<'_>, dump: bool) {
         }
     }
     println!("layout words={words} arbitrary={wide} binary_word={raw} binary_checked={checked}");
+}
+
+fn solve(
+    p: &mut Program,
+    policy: ir::Policy,
+    optimize: bool,
+) -> Result<imre_analysis::Analysis, String> {
+    if !optimize {
+        return imre_analysis::analyze(p, policy);
+    }
+    let (a, changes) = imre_opt::optimize(p, policy)?;
+    if env::var_os("IMRE_TIMINGS").is_some() {
+        eprintln!("specialize {changes:?}");
+    }
+    Ok(a)
 }

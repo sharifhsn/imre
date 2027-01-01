@@ -22,6 +22,32 @@ def lines(*rows):
 
 
 SAME = {
+    "reductions": """
+        def any_hit(start, stop):
+            count = 0
+            for i in range(start, stop):
+                if (i & 7) == 2:
+                    count += 1
+                    continue
+                if (i & 7) == 6:
+                    count += 1
+            return not (0 == count)
+        def none_hit(n):
+            count = 0
+            for i in range(2, n, 2):
+                if n % i == 0:
+                    count -= 1
+            return not count
+        def observed(n):
+            count = 0
+            for i in range(n):
+                count += 1
+                print(i)
+            return count == 0
+        for i in range(-10, 50):
+            print(any_hit(-1, i), any_hit(3, i), none_hit(i))
+        print(observed(4))
+    """,
     "rotating-phis": """
         a, b, c = 1, 2, 3
         for i in range(1, 60, 3):
@@ -112,6 +138,18 @@ SAME = {
 X = 2**63 - 1
 MIN = -(2**63)
 CASES = {
+    "full-turn": (
+        """
+        def turns(n):
+            s = 0
+            for i in range(n):
+                s += 4611686018427387904
+            return s == 0
+        print(turns(0), turns(1), turns(4), turns(8))
+        """,
+        [],
+        lines((True, False, True, True)),
+    ),
     "abi-overflow": (
         """
         import sys
@@ -161,6 +199,18 @@ CASES = {
     ),
 }
 ERRORS = {
+    "later-error": (
+        """
+        def later(n):
+            count = 0
+            for i in range(n):
+                if 20 // (3 - i):
+                    count += 1
+            return count == 0
+        print(later(6))
+        """,
+        "ZeroDivisionError",
+    ),
     "zero-division": ("print(7//0)", "ZeroDivisionError"),
     "negative-shift": ("print(-3 << -1)", "ValueError"),
     "zero-step": ("for i in range(1, 2, 0): print(i)", "ValueError"),

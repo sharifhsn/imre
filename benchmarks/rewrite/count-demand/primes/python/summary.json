@@ -1,0 +1,156 @@
+{
+  "case": "primes",
+  "policy": "python",
+  "expected": "669",
+  "cpu": [
+    4
+  ],
+  "source": "3b31986f8d2d9e30dfa5d76350e554b234114d329e13393d24f245d135fb4310",
+  "args": [
+    "5000"
+  ],
+  "compiler": "c43855c11230d737404c1738a0b45c59efea7d33b9791be7b0b7f24004611ca7",
+  "clang": "7965eca808fd8808a3825e361d85dd4cfa086e8593bcbd9bb9518753c65be3de",
+  "candidate": {
+    "bytes": 21544,
+    "sha256": "366edffd7bcbe7069284b1ffc02478f25d20f889778b863d9a5e313e8156de49",
+    "ir_calls": {
+      "low_word": 0,
+      "wrap_word": 0,
+      "imre_int_retain": 0,
+      "imre_int_release": 0,
+      "GC_malloc": 10,
+      "GC_malloc_atomic": 1,
+      "GC_realloc": 1,
+      "__gmpz_init": 9,
+      "int_add": 4,
+      "int_mul": 0,
+      "int_sub": 0,
+      "int_rem": 0
+    }
+  },
+  "process": {
+    "wall_s": 0.0,
+    "user_s": 0.0,
+    "sys_s": 0.0,
+    "peak_kib": 1280
+  },
+  "baseline": "68192f74b67142a5f5d37b8ff53c39f84e164f7416fbb6b9dbc026a46822215a",
+  "codon": "e0a28a648931bc7809e03549ee2019519c11a3162789fcd365445847e68ef319",
+  "median": {
+    "wall_ns": {
+      "candidate": 8952246.0,
+      "baseline": 80133128.5,
+      "codon": 36311052.5
+    },
+    "execution_ns": {
+      "candidate": 6521701.5,
+      "baseline": 77166677.0,
+      "codon": 26926875.0
+    }
+  },
+  "profile": {
+    "instructions": 94854019,
+    "observed_calls": {},
+    "top_self": [
+      [
+        "main",
+        59559182
+      ],
+      [
+        "int_add",
+        34529770
+      ],
+      [
+        "0x0000000000163280",
+        114882
+      ],
+      [
+        "0x000000000000a220",
+        89606
+      ],
+      [
+        "0x000000000000f230",
+        76112
+      ],
+      [
+        "0x0000000000064ff0",
+        55096
+      ],
+      [
+        "0x000000000000e870",
+        50314
+      ],
+      [
+        "0x000000000000ae90",
+        48820
+      ],
+      [
+        "0x0000000000013780",
+        36146
+      ],
+      [
+        "__strtoul_internal",
+        27162
+      ]
+    ],
+    "physical_methods": {
+      "main": {
+        "symbol": "main",
+        "static_instructions": 830,
+        "instructions": 59559182,
+        "executed_opcodes": {
+          "add": 3127743,
+          "addsd": 2,
+          "andpd": 1,
+          "call": 1569667,
+          "cmove": 1563869,
+          "cmovge": 1,
+          "cmovs": 1563868,
+          "cmp": 3133428,
+          "cmpl": 1,
+          "cs": 4998,
+          "cvtsi2sdq": 4,
+          "div": 1563868,
+          "inc": 4,
+          "ja": 4,
+          "jb": 3,
+          "jbe": 4,
+          "je": 6261152,
+          "jge": 1564539,
+          "jle": 1,
+          "jmp": 1568206,
+          "jne": 1563891,
+          "jnp": 1,
+          "jns": 4999,
+          "jp": 1,
+          "lea": 56,
+          "mov": 15697797,
+          "movabs": 1,
+          "movapd": 36,
+          "movsd": 1,
+          "movzbl": 12,
+          "mulsd": 2,
+          "neg": 1,
+          "not": 1,
+          "or": 3133407,
+          "pop": 6,
+          "push": 6,
+          "ret": 1,
+          "sar": 1563868,
+          "setg": 1568867,
+          "setl": 4999,
+          "shr": 1563868,
+          "sub": 5000,
+          "subsd": 1,
+          "test": 6260477,
+          "ucomisd": 18,
+          "xor": 6270500,
+          "xorps": 2
+        },
+        "integer_call_sites": 25,
+        "integer_calls": 1569535
+      }
+    }
+  }
+}

@@ -178,6 +178,42 @@ impl Default for Builder {
 }
 
 impl Builder {
+    /// Open a verified revision for rewriting. Preserve every existing
+    /// instruction and edge ID, rebuilding the packed slices only once.
+    /// Callers publish the new revision only after verification succeeds.
+    pub fn edit(body: &Body) -> Self {
+        let mut builder = Self::new();
+        for v in body.values() {
+            let inst = body.inst(v);
+            let new = builder.alloc(inst.op, body.args(v), body.span(v), inst.unwind);
+            debug_assert_eq!(v, new);
+        }
+        builder.blocks = body
+            .blocks()
+            .map(|b| Draft {
+                params: body.params(b).to_vec(),
+                ops: body.ops(b).to_vec(),
+                end: Some((body.term(b), body.end_span(b))),
+            })
+            .collect();
+        builder.edges = body
+            .edges()
+            .map(|e| (body.target(e), body.inputs(e).to_vec()))
+            .collect();
+        builder
+    }
+
+    /// Interpose a fresh, unterminated block. The returned continuation
+    /// carries the original argument tuple to the original destination.
+    /// This is only for ordinary edges, never handler or resume entries.
+    pub fn split_edge(&mut self, edge: EdgeId) -> (BlockId, EdgeId) {
+        let block = self.block();
+        let old = std::mem::replace(&mut self.edges[edge.index()], (block, vec![]));
+        let next = EdgeId::at(self.edges.len());
+        self.edges.push(old);
+        (block, next)
+    }
+
     pub fn new() -> Self {
         Self {
             body: Body {

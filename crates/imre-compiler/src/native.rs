@@ -177,9 +177,9 @@ pub(super) fn drive(command: &str, mut args: impl Iterator<Item = String>) -> Re
         }
         paths.push(dest);
     }
-    let program = compile(&source)?;
+    let mut program = compile(&source)?;
     let start = Instant::now();
-    let analysis = imre_analysis::analyze(&program, opts.policy)?;
+    let analysis = crate::solve(&mut program, opts.policy, opts.level != "0")?;
     timing("analysis", start);
     if let Some(issue) = analysis.issues.first() {
         return Err(program.display(issue));

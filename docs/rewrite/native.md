@@ -84,7 +84,7 @@ on rounding boundaries. See [status](status.md) for compatibility results.
 ## Verification
 
 ```sh
-cargo test --locked --profile edit -p imre-ir -p imre-analysis -p imre-layout -p imre-frontend -p imre-codegen
+cargo test --locked --profile edit -p imre-ir -p imre-analysis -p imre-layout -p imre-frontend -p imre-codegen -p imre-opt
 python3.14 tests/rewrite/numeric_runtime.py --clang clang --sanitize
 python3.14 tests/rewrite/native.py --compiler target/edit/imre --clang clang --ubsan
 ```

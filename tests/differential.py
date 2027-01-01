@@ -469,12 +469,48 @@ def general_cases(modes, levels):
     return cases
 
 
+def check_frontend(compiler, path, reject):
+    # Match the scope chosen by the native build. Rejected cast targets
+    # lose their literal-domain proof only in reachable builds.
+    scope = ["--reachable-only"] if not reject or path.stem == "bad_cast_storage" else []
+    checked = run([compiler, "check", str(path), *scope])
+    if reject:
+        assert checked.returncode == 1 and checked.stderr and not checked.stdout, (path.stem, checked)
+    else:
+        assert checked.returncode == 0, (path.stem, checked.stderr)
+    return checked
+
+
+def check_programs(compiler, temporary, rejected, cases):
+    from concurrent.futures import ThreadPoolExecutor
+
+    def check(item):
+        name, source, reject = item
+        # Imports, repeated --fixture arguments and duplicate stems must
+        # not see one another's temporary files.
+        with tempfile.TemporaryDirectory(dir=temporary) as directory:
+            path = Path(directory) / f"{name}.py"
+            path.write_text(source)
+            check_frontend(compiler, path, reject)
+
+    jobs = [(name, source, True) for name, source in rejected.items()]
+    jobs.extend((name, source, False) for name, source, *_ in cases)
+    cores = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count()
+    with ThreadPoolExecutor(max_workers=min(4, cores or 1)) as pool:
+        list(pool.map(check, jobs))
+    print(f"Passed {len(jobs)} frontend checks ({len(rejected)} rejected programs, no execution)")
+
+
 def main() -> None:
     if not __debug__:
         raise SystemExit("validation requires Python assertions")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compiler", required=True, type=Path)
-    parser.add_argument("--runtime", required=True, type=Path)
+    parser.add_argument("--runtime", type=Path)
+    parser.add_argument(
+        "--check-only", action="store_true",
+        help="check acceptance and rejection with the frontend, skipping native builds and execution",
+    )
     parser.add_argument("--python", default=sys.executable)
     parser.add_argument("--clang", default="clang")
     parser.add_argument("--lto-linker", type=Path)
@@ -488,7 +524,13 @@ def main() -> None:
     args = parser.parse_args()
     compiler = str(args.compiler.resolve())
     python = os.path.abspath(args.python) if os.path.dirname(args.python) else args.python
-    build_flags = ["--runtime", str(args.runtime.resolve()), "--clang", args.clang, "--quiet"]
+    if not args.check_only and not args.runtime:
+        parser.error("--runtime is required for native comparisons")
+    if args.check_only and (args.sanitize or args.target or args.lto_linker):
+        parser.error("--check-only cannot verify sanitizer, cross-target or link behavior")
+    build_flags = []
+    if args.runtime:
+        build_flags = ["--runtime", str(args.runtime.resolve()), "--clang", args.clang, "--quiet"]
     if args.sanitize:
         build_flags.append("--sanitize")
     if args.lto_linker is not None:
@@ -512,14 +554,18 @@ def main() -> None:
         for mode in ("cpython", *modes):
             (temporary / mode).mkdir()
         rejected = {} if args.fixture else REJECTED
+        cases = [] if args.fixture else general_cases(modes, levels)
+        # Also compare the optimized fixtures in a single-level sanitizer run.
+        for fixture in args.fixture or SPECIALIZATIONS:
+            path = ROOT / "fixtures" / fixture
+            cases.append((f"{path.parent.name}_{path.stem}", path.read_text(), "", None, comparisons or modes))
+        if args.check_only:
+            check_programs(compiler, temporary, rejected, cases)
+            return
         for name, source in rejected.items():
             path = temporary / f"{name}.py"
             path.write_text(source)
-            # Cast targets lose their literal-domain proof only in closed
-            # reachable builds. Compare the same analysis mode on both sides.
-            scope = ["--reachable-only"] if name == "bad_cast_storage" else []
-            checked = run([compiler, "check", str(path), *scope])
-            assert checked.returncode == 1 and checked.stderr and not checked.stdout, (name, checked)
+            checked = check_frontend(compiler, path, True)
             passed += 1
             for mode, flags in comparisons.items():
                 binary = temporary / f"{name}-{mode}"
@@ -529,11 +575,6 @@ def main() -> None:
                 assert refused.returncode == 1 and not binary.exists(), (name, mode, refused)
                 assert refused.stderr == checked.stderr and not refused.stdout, (name, mode, refused, checked)
                 passed += 1
-        cases = [] if args.fixture else general_cases(modes, levels)
-        # Also compare the optimized fixtures in a single-level sanitizer run.
-        for fixture in args.fixture or SPECIALIZATIONS:
-            path = ROOT / "fixtures" / fixture
-            cases.append((f"{path.parent.name}_{path.stem}", path.read_text(), "", None, comparisons or modes))
         for name, source, stdin, expected_error, builds in cases:
             path = temporary / f"{name}.py"
             path.write_text(source)

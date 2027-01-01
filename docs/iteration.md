@@ -85,6 +85,33 @@ or optimizer change to distinguish it from a shared lowering problem.
   --clang "$CLANG" --fixture classes/scoped_receiver.py --opt-levels 3 --sanitize
 ```
 
+## Fast frontend coverage
+
+Check the accepted programs and expected diagnostics before linking. Use
+the same compiler as the native comparison. No runtime archive is required.
+
+```sh
+"$CP" -IB tests/differential.py --compiler "$IMRE" --check-only
+"$CP" -IB tests/differential.py --compiler "$IMRE" --check-only \
+  --fixture iterator_pipelines/callback_producers.py \
+  --fixture callables/wrapper_metadata.py
+```
+
+The checker uses up to four processes and respects CPU affinity on Linux.
+Each input has a private directory. Expected rejections must produce a
+diagnostic and exit 1. Positive inputs use the reachable definitions that
+an ordinary native build would compile. A default all-definitions check
+can reject unreachable code, which gives a misleading failure here.
+
+During the flat AST migration this sweep covered 227 accepted inputs and
+34 expected rejections, including the decorated generator that the Rust
+unit suite missed. On an x86-64 Linux edit build one serial pass took
+74.0 seconds and a three-CPU pass took 21.6 seconds. These are individual
+workflow measurements with concurrent Rust work. Use them to budget a
+check, not to predict a speedup. Both skip LLVM, linking and execution.
+Keep the native checks above for values, error text, ownership and
+optimizer changes.
+
 ## AddressSanitizer scope
 
 Use `tests/real_cli_replay.py` for isolated acceptance cases. The default

@@ -601,7 +601,7 @@ pub(super) fn pack_layout(
             &expr,
             match reads.access {
                 Access::TuplePack => {
-                    "a variadic positional parameter supports truth tests, integer reads, iteration, expansion, and len"
+                    "a variadic positional parameter supports truth tests, integer reads, slices, iteration, expansion, and len"
                 }
                 _ => {
                     "a variadic object parameter supports truth tests, iteration, expansion, and len"
@@ -1048,10 +1048,14 @@ impl<'ast> Visitor<'ast> for Reads<'_, 'ast> {
             }
             ast::ExprKind::Subscript(subscript)
                 if subscript.ctx() == ast::ExprContext::Load
-                    && matches!(self.access, Access::TuplePack)
-                    && !subscript.slice().is_slice_expr() =>
+                    && matches!(self.access, Access::TuplePack) =>
             {
-                self.allow(subscript.value());
+                if self.allow(subscript.value()) && subscript.slice().is_slice_expr() {
+                    // A full (including clipped) slice can return the
+                    // argument tuple itself. It may escape, even if the only
+                    // use of the pack looks syntactically like a read.
+                    self.tuple_reads = false;
+                }
             }
             ast::ExprKind::Subscript(subscript)
                 if subscript.ctx() == ast::ExprContext::Load

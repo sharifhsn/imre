@@ -48,6 +48,7 @@ SPECIALIZATIONS = (
     "callables/absent_callback.py",
     "callables/container_arguments.py",
     "callables/inherited_factory.py",
+    "callables/pack_slices.py",
     "classes/sequence_alias.py",
     "classes/dispatch_exits.py",
     "classes/collection_protocols.py",

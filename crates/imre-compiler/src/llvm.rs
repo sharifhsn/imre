@@ -6636,6 +6636,22 @@ impl Emitter<'_, '_> {
                 });
                 self.call("imre_fraction_hash", Type::Int, &[&n, &d])
             }
+            Builtin::HashTuple => {
+                let value = &args[0].value;
+                // Every top-level union member is a tuple. Its descriptor
+                // carries the concrete length and layout of the borrowed root.
+                let tuple = if matches!(value.ty, Type::Union(_)) {
+                    let address = self.instruction(format!("and i64 {}, -8", value.operand));
+                    self.instruction(format!("inttoptr i64 {address} to ptr"))
+                } else {
+                    value.operand.clone()
+                };
+                Value {
+                    ty: Type::Int,
+                    operand: self.checked_instruction(format!("call i64 @imre_tuple_hash(ptr {tuple})")),
+                    small_integer: false,
+                }
+            }
             Builtin::HashRecord => Value {
                 ty: Type::Int,
                 operand: self.checked_instruction(format!(
@@ -12796,6 +12812,7 @@ declare i64 @imre_string_hash(ptr)
 declare i64 @imre_bytes_hash(ptr)
 declare void @imre_prepare_record_key(ptr)
 declare i64 @imre_projected_hash(ptr)
+declare i64 @imre_tuple_hash(ptr)
 declare i64 @imre_fraction_hash(i64, i64)
 declare ptr @imre_subprocess_shell_output(ptr, i32, i64, i64, ptr)
 declare ptr @imre_popen_config(ptr)

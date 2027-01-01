@@ -2378,6 +2378,13 @@ first hash reads the whole string. Comparing equal keys from different
 allocations can still require a full comparison. The public `hash(str)` uses
 a separate cache that respects Python's hash seed and Unicode representation.
 
+The public `hash(tuple_value)` follows the CPython 3.14 64-bit tuple
+algorithm for fixed, variadic and nested plain tuples of integers, booleans,
+strings, bytes and `None`. Each member of a closed union must meet this
+contract. This walk borrows the rooted tuple and uses an explicit stack.
+It respects the same string and bytes hash seed as scalar hashing. Mutable
+payloads and arbitrary user-defined hash methods are outside this projection.
+
 For integer values, `d[k] = d.get(k, initial) + delta` and subtraction can
 use one key lookup. The dictionary and scalar key must be the same bound
 locals on both sides. The initial value and delta must be bound integer

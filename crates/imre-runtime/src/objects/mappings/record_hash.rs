@@ -149,3 +149,110 @@ pub unsafe extern "C" fn imre_projected_hash(record: *const Word) -> Word {
         0,
     )
 }
+
+// CPython 3.14 tuplehash. The hash table's private probe hash has a
+// different contract. Python observes this signed result directly.
+const PRIME1: u64 = 11_400_714_785_074_694_791;
+const PRIME2: u64 = 14_029_467_366_897_019_727;
+const PRIME5: u64 = 2_870_177_450_012_600_261;
+
+fn lane(acc: u64, hash: i64) -> u64 {
+    acc.wrapping_add((hash as u64).wrapping_mul(PRIME2))
+        .rotate_left(31)
+        .wrapping_mul(PRIME1)
+}
+
+fn finish_tuple(acc: u64, len: usize) -> i64 {
+    let result = acc.wrapping_add(len as u64 ^ (PRIME5 ^ 3_527_539));
+    if result == u64::MAX {
+        1_546_275_796
+    } else {
+        result as i64
+    }
+}
+
+/// # Safety
+/// The root owns fully initialized tuples with compiler-checked scalar
+/// leaves. They cannot contain back edges, invoke Python or mutate here.
+unsafe fn tuple_hash(root: *const Word) -> Result<i64, Error> {
+    // Never recurse on the native stack. Borrow children from the live
+    // root and accumulate each child's final hash as a single parent lane.
+    let mut parents = smallvec::SmallVec::<[_; 4]>::new();
+    let (mut value, mut index, mut acc) = (root, 0, PRIME5);
+    'tuple: loop {
+        // SAFETY: each child is a rooted tuple with a matching descriptor.
+        let layout = unsafe { descriptor(value) };
+        while index < layout.len() {
+            // SAFETY: index is in bounds for the kinds and their live fields.
+            let mut kind = WordKind::new(unsafe { *layout.kinds.add(index) });
+            // SAFETY: this kind describes the exact slot being read.
+            let mut word = unsafe { kind.read_record_field(value.add(index)) };
+            index += 1;
+            let nullable = kind.raw() & NULLABLE != 0;
+            if kind.base() == 0 || (nullable && word == 0) {
+                acc = lane(acc, 0xfca8_6420);
+                continue;
+            }
+            if nullable && kind.base() == 1 {
+                // Optional booleans reserve zero for absence.
+                word -= 1;
+            }
+            if kind.base() == 9 {
+                (word, kind) = crate::objects::unions::member(word);
+            }
+            // SAFETY: only the following immutable kinds are admitted.
+            // All handles remain borrowed from the argument throughout.
+            let hash = unsafe {
+                match kind.base() {
+                    1 => word as i64,
+                    2 => crate::python_hash::integer_hash(&Int::borrow(word)),
+                    3 => crate::string_cache::python_hash(&StrOwner::borrow(word)),
+                    6 => {
+                        parents.try_reserve(1).map_err(|_| Error::memory_error())?;
+                        parents.push((value, index, acc));
+                        value = word as *const Word;
+                        index = 0;
+                        acc = PRIME5;
+                        continue 'tuple;
+                    }
+                    8 => crate::python_hash::bytes(&*(word as *const Bytes)),
+                    _ => unreachable!("compiler checked the tuple hash projection"),
+                }
+            };
+            acc = lane(acc, hash);
+        }
+        let hash = finish_tuple(acc, layout.len());
+        let Some((parent, next, saved)) = parents.pop() else {
+            return Ok(hash);
+        };
+        (value, index, acc) = (parent, next, lane(saved, hash));
+    }
+}
+
+/// # Safety
+/// The compiler roots an immutable tuple of the kinds accepted by tuple_hash.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_tuple_hash(value: *const Word) -> Word {
+    // SAFETY: this helper has the same preconditions as tuple_hash.
+    crate::finish(unsafe { tuple_hash(value) }.and_then(try_integer), 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tuple_mixing_matches_cpython() {
+        assert_eq!(finish_tuple(PRIME5, 0), 5_740_354_900_026_072_187);
+        assert_eq!(
+            finish_tuple(lane(lane(PRIME5, 3), 3), 2),
+            5_972_319_052_856_130_739
+        );
+        assert_eq!(
+            finish_tuple(lane(lane(PRIME5, -3), -3), 2),
+            -3_109_635_571_688_166_519
+        );
+        let special = u64::MAX.wrapping_sub(1 ^ (PRIME5 ^ 3_527_539));
+        assert_eq!(finish_tuple(special, 1), 1_546_275_796);
+    }
+}

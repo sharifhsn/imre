@@ -653,6 +653,7 @@ impl Builtin {
             | Self::JsonEncoderEncode(_)
             | Self::DiagnosticField(_)
             | Self::HashRecord
+            | Self::HashTuple
             | Self::FractionHash(_, _)
             | Self::JsonGet { .. }
             | Self::JsonGetReceiver

@@ -82,6 +82,7 @@ SPECIALIZATIONS = (
     "primitives/predicate_result.py",
     "primitives/inline_xor.py",
     "primitives/word_proofs.py",
+    "primitives/tuple_hash.py",
     "primitives/optional_loop_result.py",
     "primitives/masked_arithmetic.py",
     "primitives/low_bits.py",

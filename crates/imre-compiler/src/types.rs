@@ -1016,6 +1016,51 @@ impl Types {
         )
     }
 
+    /// Python's visible tuple hash differs from the private hash used
+    /// by native tables. Only inspect layouts with immutable built-in
+    /// leaves. A record with its own equality or hash must run that code.
+    pub(crate) fn tuple_hash_projection(&self, ty: Type) -> bool {
+        let tuple = |t| self.is_plain_tuple(t) || matches!(t, Type::VarTuple(_));
+        let mut pending = if tuple(ty) {
+            vec![ty]
+        } else if let Some(arms) = self.members(ty)
+            && arms.iter().copied().all(tuple)
+        {
+            arms
+        } else {
+            return false;
+        };
+        // Repeated types in a shared tuple shape need only one visit.
+        let mut seen = HashSet::new();
+        while let Some(item) = pending.pop() {
+            if !seen.insert(item) {
+                continue;
+            }
+            match item {
+                Type::None
+                | Type::Bool
+                | Type::BoolLiteral(_)
+                | Type::Int
+                | Type::IntLiteral(_)
+                | Type::Str
+                | Type::StrLiteral(_)
+                | Type::Bytes => {}
+                Type::Optional(_) => pending.push(self.payload(item).unwrap()),
+                Type::Union(_) => pending.extend(self.members(item).unwrap()),
+                Type::Tuple(_) | Type::VarTuple(_) => {
+                    // Spreads can have a fixed prefix and suffix of different
+                    // types. Check every part, including the repeated element.
+                    let Some(parts) = self.tuple_parts(item) else {
+                        return false;
+                    };
+                    pending.extend(parts.into_iter().map(|(ty, _)| ty));
+                }
+                _ => return false,
+            }
+        }
+        true
+    }
+
     /// Hash keys have immutable value semantics. Tuple and frozen record fields
     /// may be nullable, including nested immutable records.
     pub(crate) fn hashable_key(&self, ty: Type) -> bool {

@@ -2642,6 +2642,7 @@ pub(crate) enum Builtin {
     HashStr,
     HashBytes,
     HashRecord,
+    HashTuple,
     FractionHash(usize, usize),
     /// For a nonliteral key the second operand is its string owner.
     JsonGet {

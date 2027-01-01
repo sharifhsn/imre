@@ -20116,6 +20116,7 @@ impl<'a> Checker<'a> {
             };
             let builtin = match args[0].ty {
                 Type::Int => Builtin::IntHash,
+                ty if self.types.tuple_hash_projection(ty) => Builtin::HashTuple,
                 Type::Deque(_) => {
                     return Ok(calls::type_error(
                         Type::Int,

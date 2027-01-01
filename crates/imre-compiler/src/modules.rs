@@ -926,30 +926,51 @@ pub(crate) fn frozen_default(
     .then_some(default.value())
 }
 
-/// A literal attribute query on these sealed names is constant.
-pub(crate) fn has_sys_attribute(
-    call: ast::ExprCall<'_>,
-    resolve: impl FnOnce(ast::Expr<'_>) -> Option<Binding>,
-) -> bool {
-    let Some((owner, ast::ExprKind::StringLiteral(attr))) = call
-        .arguments()
-        .args()
-        .as_array()
-        .map(|[node0, node1]| (node0, node1.classify()))
-    else {
-        return false;
-    };
-    resolve(owner) == Some(Binding::IntrinsicModule(IntrinsicModule::Sys))
-        && matches!(
-            IntrinsicModule::Sys.symbol(attr.value().to_str()),
-            Some(Binding::Intrinsic(
-                Intrinsic::SysIntern { .. }
-                    | Intrinsic::SysEncoding(_)
-                    | Intrinsic::SysImplementation
-                    | Intrinsic::SysException
-                    | Intrinsic::SysExit
-            ))
-        )
+impl SourceGraph {
+    /// A missing intrinsic is not evidence of absence. Fold only attributes
+    /// with a defined presence on the executable target. The same answer
+    /// must drive reachability and evaluation of the expression as a value.
+    pub(crate) fn sys_attribute_present(
+        &self,
+        call: ast::ExprCall<'_>,
+        resolve: impl FnOnce(ast::Expr<'_>) -> Option<Binding>,
+    ) -> Option<bool> {
+        let [owner, attr] = call.arguments().args().as_array()?;
+        if !call.arguments().keywords().is_empty()
+            || resolve(owner) != Some(Binding::IntrinsicModule(IntrinsicModule::Sys))
+        {
+            return None;
+        }
+        let ast::ExprKind::StringLiteral(attr) = attr.classify() else {
+            return None;
+        };
+        let name = attr.value().to_str();
+        match name {
+            "getandroidapilevel" => Some(self.target_platform? == "android"),
+            "getwindowsversion" | "winver" | "dllhandle" => Some(self.target_platform? == "win32"),
+            "_emscripten_info" => Some(self.target_platform? == "emscripten"),
+            "frozen" => Some(false),
+            _ => matches!(
+                IntrinsicModule::Sys.symbol(name),
+                Some(Binding::Intrinsic(
+                    Intrinsic::SysIntern { .. }
+                        | Intrinsic::SysEncoding(_)
+                        | Intrinsic::SysImplementation
+                        | Intrinsic::SysException
+                        | Intrinsic::SysExit
+                        | Intrinsic::SysPlatform
+                        | Intrinsic::SysFlags
+                        | Intrinsic::SysVersion
+                        | Intrinsic::SysVersionInfo
+                        | Intrinsic::SysMaxSize
+                        | Intrinsic::SysHexversion
+                        | Intrinsic::SysBuiltinModuleNames
+                        | Intrinsic::SysStdlibModuleNames
+                ))
+            )
+            .then_some(true),
+        }
+    }
 }
 
 impl IntrinsicModule {
@@ -3063,6 +3084,8 @@ impl SourceModule {
 }
 
 pub(crate) struct SourceGraph {
+    /// Same executable target used by declaration selection and constant guards.
+    target_platform: Option<&'static str>,
     pub(crate) decorated_functions: HashSet<DefinitionId>,
     pub(crate) open_literal_domains: std::sync::OnceLock<HashSet<(ModuleId, usize)>>,
     /// Fixed at graph construction, in the checked resolver's search order.
@@ -4915,6 +4938,7 @@ impl<'a> Loader<'a> {
         self.inputs.missing.dedup();
         let command_path_count = self.command_path.paths.len();
         let mut graph = SourceGraph {
+            target_platform: self.target_platform,
             decorated_functions: HashSet::new(),
             open_literal_domains: std::sync::OnceLock::new(),
             command_path_count,

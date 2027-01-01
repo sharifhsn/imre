@@ -463,8 +463,12 @@ impl Checker<'_> {
         {
             return Ok(Some(Expr::boolean(value)));
         }
-        if hasattr && crate::modules::has_sys_attribute(call, |expr| self.resolve(expr)) {
-            return Ok(Some(Expr::boolean(true)));
+        if hasattr
+            && let Some(value) = self
+                .graph
+                .sys_attribute_present(call, |expr| self.resolve(expr))
+        {
+            return Ok(Some(Expr::boolean(value)));
         }
         match binding {
             Some(Binding::Intrinsic(Intrinsic::SysDisplayHook)) => {

@@ -561,12 +561,8 @@ impl SourceGraph {
             ast::ExprKind::Call(call) if self.reads_builtin(module, call.func(), "getattr") => {
                 super::frozen_default(call, |expr| self.resolve(module, expr))
             }
-            ast::ExprKind::Call(call)
-                if self.reads_builtin(module, call.func(), "hasattr")
-                    && call.arguments().keywords().is_empty()
-                    && super::has_sys_attribute(call, |expr| self.resolve(module, expr)) =>
-            {
-                Some(true)
+            ast::ExprKind::Call(call) if self.reads_builtin(module, call.func(), "hasattr") => {
+                self.sys_attribute_present(call, |expr| self.resolve(module, expr))
             }
             ast::ExprKind::UnaryOp(op) if op.op() == ast::UnaryOp::Not => {
                 Some(!self.target_condition(module, op.operand())?)
@@ -2946,6 +2942,42 @@ run()
                 statement: 1,
             };
             assert!(graph.includes(other), "pruned {live}");
+        }
+    }
+
+    #[test]
+    fn target_attributes_require_proof_of_both_owner_and_platform() {
+        let source = r#"
+import sys as runtime
+
+def other() -> None:
+    print(globals())
+
+def run() -> None:
+    if hasattr(runtime, "getandroidapilevel"):
+        other()
+
+run()
+"#;
+        let retained = |source: &str, target| {
+            let graph = super::SourceGraph::single_for_target(source, true, Some(target)).unwrap();
+            graph.includes(super::DefinitionId {
+                module: graph.entry,
+                statement: 1,
+            })
+        };
+        assert!(!retained(source, "linux"));
+        assert!(retained(source, "android"));
+        assert!(retained(source, "unknown"));
+        let windows = source.replace("getandroidapilevel", "getwindowsversion");
+        assert!(!retained(&windows, "macos"));
+        assert!(retained(&windows, "windows"));
+        for live in [
+            source.replace("getandroidapilevel", "arbitrary"),
+            source.replace("def run()", "def run(runtime)"),
+            source.replace("def run()", "def run(hasattr)"),
+        ] {
+            assert!(retained(&live, "linux"), "pruned {live}");
         }
     }
 

@@ -1933,6 +1933,12 @@ remain available when the program accesses them.
 
 `sys.getdefaultencoding()` and `sys.getfilesystemencoding()` return the native text encoding (`"utf-8"`). The native standard streams expose that encoding as `.encoding`, including through `sys.__stdin__`, `sys.__stdout__` and `sys.__stderr__`.
 
+Literal `hasattr(sys, name)` tests on the resolved module can use known native
+exports or the executable target. This covers `getandroidapilevel`, the Windows
+attributes `getwindowsversion`, `winver` and `dllhandle`, and `_emscripten_info`.
+Unknown platforms and unrecognized attributes have no assumed presence.
+Attribute presence alone does not implement the corresponding operation.
+
 `sys.platform` gives the target platform name; `os.name` gives its OS interface (`posix` or `nt`). `sys.stdout.write(text)` and `sys.stderr.write(text)` return the number of Unicode characters written. Each stream’s `flush()` flushes that stream.
 
 `platform.python_implementation()` returns `"Imre"`. `platform.python_version()`

@@ -463,6 +463,10 @@ impl Emitter<'_, '_> {
 
     pub(super) fn emit_statement(&mut self, stmt: &Statement) {
         match stmt {
+            Statement::Assign(slot, expr) if self.word_snapshots.get(*slot) == Some(&true) => {
+                let word = self.word_operand(expr);
+                self.line(format!("store i64 {word}, ptr %snapshot{slot}"));
+            }
             Statement::Assign(slot, expr) => {
                 let Some(previous_small) = self.prepare_assignment(*slot, expr) else {
                     return;

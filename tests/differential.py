@@ -475,6 +475,7 @@ def wrapped_reference(source):
                 field = x
                 print("unchanged", field, file=result)
             print(field ^ y, file=result)
+            print(signed(~y + field), file=result)
     for start, stop, step in [
         (2**63 - 5, 2**63 - 1, 3),
         (-2**63 + 4, -2**63, -3),

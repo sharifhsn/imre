@@ -613,6 +613,7 @@ fn emit_program(
         word_indices: Vec::new(),
         word_functions: crate::policy::words::WordFunctions::select(module, plain_native),
         word_frame: false,
+        word_snapshots: Vec::new(),
         private_update_keys: Vec::new(),
         line_slots: Vec::new(),
         line_read: line_views::Read::Bytes,
@@ -977,6 +978,7 @@ struct Emitter<'a, 'units> {
     word_indices: Vec<(usize, String)>,
     word_functions: crate::policy::words::WordFunctions,
     word_frame: bool,
+    word_snapshots: Vec<bool>,
     private_update_keys: Vec<bool>,
     line_slots: Vec<bool>,
     line_read: line_views::Read,
@@ -2678,6 +2680,7 @@ impl Emitter<'_, '_> {
         self.stable_frame = !self.projected_calls.is_empty() && projections::stable_frame(function);
         self.prepare_local_storage(function, borrows);
         self.word_frame = self.word_functions.contains(function_id);
+        self.word_snapshots = crate::policy::fields::snapshots(self.module, function);
         debug_assert!(
             !self.word_frame
                 || (label_parser.is_none()
@@ -2884,6 +2887,12 @@ impl Emitter<'_, '_> {
             );
         }
         for (slot, &ty) in function.locals.iter().enumerate() {
+            if self.word_snapshots.get(slot) == Some(&true) {
+                // Keep raw bits separate from the tagged cleanup slot, which
+                // stays at its initial zero and disappears during optimization.
+                self.body
+                    .stack_slot(format_args!("%snapshot{slot}"), "i64", Some("0"));
+            }
             if self.byte_output_owners.get(slot) == Some(&Some(slot)) {
                 self.body.stack_slot(
                     format_args!("%byte_window{slot}"),

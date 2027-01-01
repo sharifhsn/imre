@@ -25,6 +25,10 @@ def record(x: int, y: int) -> None:
     else:
         print(alias.value)
     print(Counter(alias.value).value ^ y)
+    previous = cell.value
+    alias.value = ~y
+    cell.value += previous
+    print(alias.value)
 
 
 def mix(x: int, y: int) -> int:

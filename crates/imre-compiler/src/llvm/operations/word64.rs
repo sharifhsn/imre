@@ -19,6 +19,9 @@ impl Emitter<'_, '_> {
     pub(super) fn word_operand(&mut self, expr: &Expr) -> String {
         debug_assert!(expr.ty == Type::Int);
         match &expr.kind {
+            ExprKind::Local(slot) if self.word_snapshots.get(*slot) == Some(&true) => {
+                return self.instruction(format!("load i64, ptr %snapshot{slot}"));
+            }
             ExprKind::Local(slot) if self.word_frame => {
                 return self.instruction(format!("load i64, ptr %local{slot}"));
             }

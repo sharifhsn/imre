@@ -151,6 +151,39 @@ pub(crate) fn specialize(module: &mut Module) {
     }
 }
 
+/// A local can carry a value between raw fields across arbitrary calls.
+/// Count all source reads and writes, including implicit writes on cleanup.
+/// Parameter bindings, aliases that escape, or even one tagged use prevent
+/// the projection. Never substitute a later re-read for the saved value.
+pub(crate) fn snapshots(module: &Module, f: &ir::Function) -> Vec<bool> {
+    if !module.policy.wraps_integers() || !f.locals.contains(&Type::Int) {
+        return Vec::new();
+    }
+    let (mut reads, mut writes) = f.local_uses();
+    let mut selected = vec![false; reads.len()];
+    ir::walk_nodes(&f.body, &mut |node, _| match node {
+        Node::Statement(Statement::Assign(slot, expr))
+            if matches!(expr.kind, ExprKind::Builtin(Builtin::WordField(_), _)) =>
+        {
+            writes[*slot] -= 1;
+            selected[*slot] = true;
+        }
+        Node::Statement(
+            Statement::SetField(owner, index, value)
+            | Statement::AugmentField(owner, index, _, value),
+        ) if module.word_field(owner.ty, *index)
+            && let ExprKind::Local(slot) = value.kind =>
+        {
+            reads[slot] -= 1;
+        }
+        _ => {}
+    });
+    for (i, allowed) in selected.iter_mut().enumerate() {
+        *allowed &= reads[i] == 0 && writes[i] == 0;
+    }
+    selected
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -190,6 +223,34 @@ print(bump(Counter(1), 2))
             });
         }
         assert!(reads > 0);
+    }
+
+    #[test]
+    fn only_field_to_field_snapshots_remain_raw() {
+        let module = lower(
+            "class Cell:
+    def __init__(self, value: int):
+        self.value = value
+
+def save(cell: Cell, replacement: int) -> int:
+    old = cell.value
+    observed = cell.value
+    cell.value = replacement
+    cell.value += old
+    return observed
+
+print(save(Cell(5), 17))
+",
+        );
+        assert_eq!(
+            module
+                .functions
+                .iter()
+                .flat_map(|f| snapshots(&module, f))
+                .filter(|v| *v)
+                .count(),
+            1
+        );
     }
 
     #[test]

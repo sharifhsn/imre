@@ -1,0 +1,1908 @@
+{
+  "commit": "c74d7a312d57e556293d51c8844caca1968f6b7a",
+  "sources": [
+    {
+      "path": "crates/imre-compiler/src/analysis.rs",
+      "sha256": "f94525743cdcb6f4f42b1d8de5bb008557991a07a687115e60a523c68d1db3fe",
+      "tests": [
+        "5191 adding_a_package_child_refreshes_an_earlier_import_lookup",
+        "5214 a_proved_builtin_import_keeps_the_adjacent_ty_error",
+        "5249 enabling_diagnostics_invalidates_quiet_checks"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/analysis/closed_program_tests.rs",
+      "sha256": "c9337b4398a5872216316e3ef8a073c11c916c704c88a16627cf6605eef5af2d",
+      "tests": [
+        "4 closed_checker_preserves_exact_reachable_return_contracts",
+        "46 closed_return_contracts_cover_imports_and_include_untaken_branches",
+        "76 closed_return_waits_for_its_operand",
+        "94 source_arguments_follow_the_selected_callable",
+        "127 source_arguments_capture_inherited_methods_at_lookup",
+        "151 bound_calls_check_both_keywords",
+        "179 source_arguments_check_display_operands_before_contextual_widening",
+        "209 call_aliases_and_nested_operands",
+        "243 unannotated_raise_stops_only_later_argument_checks",
+        "264 annotations_constrain_first_party_scalar_stores",
+        "308 source_stores_and_results_preserve_declared_types",
+        "355 evaluated_scalar_aliases_keep_exact_arms_without_widening_plain_annotations",
+        "376 explicitly_written_bool_and_int_union_arms_keep_both_contracts",
+        "402 module_qualified_class_value_uses_its_python_binding",
+        "426 a_dormant_async_method_preserves_an_unrelated_definitions_field_contract",
+        "454 an_inferred_loop_local_accepts_none_and_its_written_scalar",
+        "489 rebound_imported_cells_keep_their_storage_through_checking",
+        "538 dormant_import_preserves_the_next_call_diagnostic",
+        "555 an_intrinsic_import_needs_no_typeshed_stub",
+        "577 native_storage_does_not_prove_a_new_type_contract",
+        "600 a_cold_call_checks_the_imported_functions_required_arguments",
+        "636 a_dormant_module_call_keeps_its_required_imported_argument",
+        "667 native_lowering_locates_the_eval_call",
+        "681 exec_is_rejected_at_the_call_even_in_a_cold_branch",
+        "701 a_resolved_guarded_call_keeps_the_earlier_declaration_diagnostic",
+        "721 an_unavailable_provider_layout_preserves_the_callers_argument_contract",
+        "758 quoted_annotations_use_a_linked_class_reexported_for_type_checking",
+        "780 an_eager_union_resolves_class_literals_in_a_graph_with_declarations",
+        "810 a_guarded_builtin_alias_uses_the_selected_stub",
+        "835 a_written_guarded_alias_requires_an_exported_member",
+        "880 a_guarded_reexport_resolves_to_its_linked_class_without_running_the_module",
+        "931 quoted_method_result_keeps_the_class_scope_binding",
+        "989 python_instances_keep_their_declared_class_in_fields_and_containers",
+        "1042 only_the_builtin_inventory_supplies_a_string_tuple"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/analysis/incremental_tests.rs",
+      "sha256": "5189be933cd0eb87696bf623a5f6ea38f52ae33651758dec58590919fa3c993b",
+      "tests": [
+        "37 a_global_statement_changes_ownership_of_an_unmoved_target",
+        "63 body_and_unrelated_export_reuse_importer_diagnostics",
+        "119 ty_rechecks_an_importer_when_a_used_parameter_is_renamed",
+        "149 reachable_invalid_edits_and_import_topology_match_clean_diagnostics",
+        "208 scalar_hints_follow_edited_asts_and_are_retained_only_on_demand",
+        "253 quiet_never_checks_follow_an_imported_enum_and_failed_revisions",
+        "286 a_saved_initializer_call_is_rechecked_after_rebinding",
+        "313 edited_parameter_defaults_are_rechecked",
+        "340 unread_import_effects_cannot_admit_an_uninitialized_local",
+        "422 a_named_import_does_not_consume_its_providers_other_imports"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/analysis/inferred_shapes.rs",
+      "sha256": "0b7c87d7b75fad62ca5bb34e1405e0bb804cfa05638b9bcfbb6ce2f5ec9f3019",
+      "tests": [
+        "751 initializer_fields_count_shared_tuple_elements_at_each_occurrence",
+        "771 optional_walrus_writes_are_definite_on_the_path_that_reaches_them",
+        "789 optional_walrus_writes_do_not_leak_into_the_other_arm",
+        "800 repr_returns_a_scalar_for_nested_arguments",
+        "812 bounds_tuples_yielded_by_zip_and_enumerate",
+        "827 bounds_flat_wrapping_and_aliases",
+        "857 chained_pop_calls_visit_each_unknown_receiver_once",
+        "869 dictionary_iteration_counts_only_key_nesting",
+        "894 conditional_dictionary_bindings_keep_key_depth",
+        "906 bounds_nesting_through_unpack_targets",
+        "929 tuple_indices_and_unpacking_keep_the_selected_field_depth",
+        "959 popping_from_a_known_list_returns_an_element",
+        "984 starred_targets_use_only_the_captured_tuple_fields",
+        "1015 independent_and_rebound_names_stay_shallow",
+        "1025 tuple_fields_capture_names_before_their_assignment_expressions",
+        "1061 list_copies_and_projections_preserve_nested_pop_shapes"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/analysis/name_lookup.rs",
+      "sha256": "1310ec8632f579690cdfa90040922a33649f6ed18ed15c0328df4188201408d8",
+      "tests": [
+        "312 lookups_follow_the_scope_and_time_of_execution",
+        "355 a_node_index_or_companion_stub_is_not_binding_evidence"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/analysis/stores.rs",
+      "sha256": "0fc514680dc4ee30113b7308a3f36f270569fdf2a90d5614007db0f5cd3da962",
+      "tests": [
+        "824 slot_requirements_refresh_after_edits"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/analysis/tuple_displays.rs",
+      "sha256": "e1892bfa0085118b84d911da159ca7b197657293d5442f8c3584b15d94f86caf",
+      "tests": [
+        "458 check_class_base_spreads_in_the_enclosing_scope",
+        "507 bound_fixed_tuple_doubling_inside_an_if_without_bounding_mutable_inputs",
+        "532 mutable_or_variable_width_sources_do_not_acquire_a_fixed_tuple_layout"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/blockers.rs",
+      "sha256": "ca4ce23b950e948ca4fb63a7c9285a1bc75d3fd4f7d701be3f5ae1c6b3459593",
+      "tests": [
+        "2527 a_layout_failure_names_the_class_and_the_first_reason_of_its_lineage",
+        "2547 a_diagnostic_names_its_location_chain_outermost_first",
+        "2584 a_ty_diagnostic_and_an_unlocated_refusal_are_recognized",
+        "2619 columns_count_characters_and_sites_count_bytes",
+        "2629 code_lines_skip_blank_and_comment_lines",
+        "2648 a_definition_is_the_top_level_function_or_class_member",
+        "2659 definitions_are_functions_and_class_members",
+        "2667 definitions_only_a_type_checker_sees_are_not_counted",
+        "2675 relative_imports_resolve_against_the_importing_package"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/borrows.rs",
+      "sha256": "a78297fc8c1ece7674d6c1abecaf6568b0eee2528ad4b6018dd8ac6ae21277d1",
+      "tests": [
+        "618 scoped_aliases_require_a_live_local_throughout_their_uses",
+        "657 every_definition_must_reach_a_stable_parameter",
+        "686 unknown_callbacks_disable_projection_and_buffer_borrows",
+        "709 callback_target_joins_distinguish_edge_preservation_from_readonly",
+        "766 expression_scopes_include_definitions_and_parameter_cleanup",
+        "793 fresh_initialization_does_not_authorize_calls_on_existing_receivers",
+        "863 mutation_in_transitive_expression_scope_and_constructor_arguments_is_seen",
+        "904 optional_float_boxes_and_fresh_local_sources_keep_owners",
+        "959 only_appends_to_a_fresh_private_list_preserve_the_input_length",
+        "969 only_private_accumulators_preserve_incoming_list_elements",
+        "1003 a_constructor_that_publishes_its_receiver_cannot_create_private_state",
+        "1044 scalar_table_updates_keep_disjoint_rows_but_never_snapshot_storage",
+        "1103 scalarized_zip_scan_borrows_records_through_expression_scopes",
+        "1136 returning_a_borrowed_record_acquires_an_independent_owner",
+        "1165 exception_and_finally_paths_keep_caller_roots_without_local_owners",
+        "1206 borrowed_to_owned_move_acquires_before_releasing_the_old_slot",
+        "1249 record_list_proof_follows_recursive_calls_and_rejects_breaking_writes",
+        "1345 unknown_or_recursive_calls_keep_the_owned_fallback",
+        "1385 readonly_sequence_views_share_nested_loops_but_not_sibling_branches",
+        "1426 list_length_snapshots_are_shared_only_by_dominated_nested_loops",
+        "1454 cleared_and_moved_alias_lengths_keep_identity_guards_and_original_fallbacks",
+        "1506 transitive_generator_append_keeps_live_sequence_reads",
+        "1522 transitive_append_keeps_borrowing_but_disables_length_snapshots",
+        "1564 different_parameter_aliases_and_bytes_lengths_are_not_snapshotted"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/borrows/slices.rs",
+      "sha256": "d104094ddf529e1d00d88245552e0121f819f8bed443164194e8ea3f02bba48c",
+      "tests": [
+        "177 suffix_requires_stable_owners_and_a_private_cursor"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/build_cache.rs",
+      "sha256": "191353f05e75cb01e40f4bc2c5a147bbd607bd00e9dd362d220621a7b5c85397",
+      "tests": [
+        "782 missing_package_metadata_is_distinct_from_present_metadata"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/build_output.rs",
+      "sha256": "79a80a9f93df22a40c1a2ae1664476979b415f179d8093be32c55d009c6138d8",
+      "tests": [
+        "170 one_changed_module_is_identified_in_the_default_summary",
+        "184 plain_logs_and_terminal_labels_escape_user_controls",
+        "197 short_hits_and_longer_builds_show_readable_times"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/callables.rs",
+      "sha256": "34a3114e944ce49486176ff4328b9601a0edbd8808c74300e9da9f15892279ae",
+      "tests": [
+        "521 nested_and_entry_constructions_join_by_exact_signature"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/case_membership.rs",
+      "sha256": "3ee702458472c3b232bf53c81133c488096e3759280fd515bdf15fde722f478b",
+      "tests": [
+        "348 three_byte_prefixes_require_three_ascii_bytes_in_every_key",
+        "379 guards_case_membership_with_an_independent_miss",
+        "395 preserves_a_converted_miss_and_computed_set_receiver",
+        "411 probes_only_infallible_prefix_operations",
+        "428 preserves_mutable_or_empty_keys"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/character_locals.rs",
+      "sha256": "3a8b6fe7a9f9eb3ffcd26733b108f265976f6eec65e53467b70726986721ade7",
+      "tests": [
+        "209 reading_the_iterator_itself_requires_its_shared_position",
+        "233 only_restarts_cursors_rooted_by_a_stable_source",
+        "257 repeated_scalar_scans_can_promote_only_stable_private_cursors",
+        "294 allocates_the_saved_cursor_start_before_initializing_it",
+        "310 byte_iteration_borrows_only_a_direct_utf8_encode",
+        "325 scalarizes_character_comparisons_and_ord_but_preserves_escaping_strings"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/character_locals/indexed.rs",
+      "sha256": "8d88de060742f13848df765f7f382327a32458b482c1af486fdcb15c8cb98bb9",
+      "tests": [
+        "269 scalar_reads_share_a_cursor_and_only_unproved_bounds_need_checked_reads",
+        "291 direct_comparison_uses_distinct_string_cursors",
+        "307 paired_reads_stream_once_per_source_only_when_unconditional",
+        "331 prefix_batches_require_a_pure_scalar_reduction",
+        "354 rebinding_either_operand_or_skipping_indices_precludes_cursor_reuse"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/classes.rs",
+      "sha256": "30208888bf67af96c19970a6789dcdf707e7ec8cd280427a140516a92d7536a3",
+      "tests": [
+        "4796 creating_a_bound_method_in_a_hook_does_not_authorize_calls_or_leaks",
+        "4817 a_saved_method_in_a_hook_has_a_distinct_slot",
+        "4829 population_loops_cannot_initialize_slots_or_rebind_the_receiver",
+        "4859 a_base_loop_cannot_publish_an_incomplete_subclass",
+        "4881 literal_slots_retain_tuple_and_exact_fixed_fields",
+        "4912 partial_conflicting_private_and_inherited_slots_stay_closed"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/classes/dataclasses.rs",
+      "sha256": "9b8f8177535a93866cd6f4b784f060e6d2981593a52dd71fcfce45dedc51c7c2",
+      "tests": [
+        "427 imported_decorator_aliases_preserve_keyword_only_and_factory_contracts",
+        "481 generated_initializer_can_bind_a_field_named_self",
+        "512 parenthesized_annotations_do_not_silently_become_dataclass_fields",
+        "527 descriptors_are_classified_without_erasing_source_decorators"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/classes/inheritance.rs",
+      "sha256": "f86af508917644c0f5ec1c8d37054c4a95e77e85d7763f30b1691c01615e5999",
+      "tests": [
+        "1519 constructor_float_expressions_and_chained_local_keep_fixed_fields",
+        "1548 unresolved_field_keeps_its_declaring_store_in_subclasses",
+        "1564 unsupported_layouts_fail_at_the_declaration",
+        "1602 property_uses_its_original_instance_method"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/classes/init_children.rs",
+      "sha256": "b4d5f87e98e2995eb532f2ff4fd9831c7c471e3e6136bce057fc120570472805",
+      "tests": [
+        "153 a_deferred_child_back_reference_needs_the_final_slot"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/cli.rs",
+      "sha256": "f1d5f71af9d290473d97befabd769206d48473106369631e0bc6e941b7060386",
+      "tests": [
+        "531 profiles_restrict_even_strict_checks_and_reject_conflicting_flags",
+        "547 plain_native_is_an_opt_in_codegen_mode",
+        "562 integer_wrapping_requires_an_explicit_option",
+        "586 watch_is_a_check_option",
+        "599 all_blockers_is_a_check_option_and_its_report_file_implies_it",
+        "624 source_is_positional_only_on_the_command_line",
+        "637 dynamic_entry_flags_are_rejected_on_every_command",
+        "653 site_packages_resolves_sorted_declarative_paths_and_rejects_code",
+        "683 extensionless_console_script_checks_imported_contracts",
+        "722 selected_site_source_ownership_survives_alias_ordering"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/cranelift.rs",
+      "sha256": "479b3f5cb5b99bdd3c89455a65d5e4c151b9e7d10d7423480de310f4984dfa59",
+      "tests": [
+        "647 both_backends_consume_identical_integer_decisions",
+        "683 unsupported_program_does_not_use_llvm"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/digit_sums.rs",
+      "sha256": "c33d5b20d14cd587e8aa949909e01b2c467ed1e388cfd618b41a9f04e71d6404",
+      "tests": [
+        "261 independent_subtotals_use_the_checked_digit_maps",
+        "281 extra_uses_effects_and_partial_terms_keep_the_original_lists"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/effects.rs",
+      "sha256": "3b302aa4fecbcb191e1eaacb0d4bf7b453efcb42897d89544ecee357c6d0a01f",
+      "tests": [
+        "281 local_and_final_analysis_agree_on_packed_list_allocations",
+        "323 unknown_callbacks_keep_escaping_error_checks",
+        "340 callbacks_require_every_target_and_evaluated_child_to_be_infallible",
+        "418 transitive_calls_converge_and_uncertain_cycles_stay_fallible",
+        "445 proven_sequence_pulls_preserve_deferred_read_errors",
+        "470 fixed_fields_preserve_receiver_argument_and_initializer_errors",
+        "518 scopes_handlers_finally_and_iterator_steps_remain_fallible",
+        "570 native_loops_and_default_arguments_keep_their_errors",
+        "606 builtin_module_names_preserves_checked_calls",
+        "631 codegen_checks_fallible_calls_but_not_fixed_field_call_chains",
+        "658 allocation_errors_escape_user_functions",
+        "684 loop_else_errors_are_part_of_the_function_summary"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/frontend.rs",
+      "sha256": "81e4488cbd7694c70df0f818235acd0eccf219c996aeb67fa0bcd1e3e77ea436",
+      "tests": [
+        "21217 direct_annotation_errors_retain_the_original_source",
+        "21248 list_copy_rejects_arguments",
+        "21256 checked_conversions_keep_their_operand_fault_sites",
+        "21307 unsupported_operations_keep_their_source_and_explain_a_rewrite",
+        "21337 fixed_open_diagnostics_preserve_literal_errors",
+        "21366 an_untaken_append_still_checks_the_next_call_argument",
+        "21381 an_untaken_append_still_checks_the_argument_itself",
+        "21396 an_opaque_operand_cannot_hide_an_independent_bad_write",
+        "21416 a_file_context_checks_its_body_and_successors",
+        "21441 fractions_use_python_numeric_equality",
+        "21452 a_closed_false_guard_can_skip_private_temporaries_but_not_change_scope",
+        "21463 unreachable_returns_do_not_widen_a_fixed_result_or_change_local_scope",
+        "21494 reachable_literal_bindings_follow_the_known_instance_branch",
+        "21523 earlier_functions_must_not_observe_a_future_exception_binding",
+        "21541 type_guard_is_a_checked_declaration_in_full_module_mode",
+        "21549 annotations_do_not_create_literal_or_guard_evidence",
+        "21560 recursive_depth_counts_ancestors_and_descendants_but_not_siblings",
+        "21603 long_call_chains_can_be_checked_with_or_without_a_cycle",
+        "21623 literal_string_comprehensions_keep_inline_iteration",
+        "21632 literal_membership_and_find_presence_filter_the_guarded_split",
+        "21646 split_find_filter_requires_literal_whole_field_presence",
+        "21671 plain_native_keeps_intermediate_containers",
+        "21700 byte_split_fuses_only_the_immediately_consumed_list",
+        "21714 splitlines_fuses_only_the_immediately_consumed_list",
+        "21747 literal_integer_rows_do_not_allocate_the_table_or_tuples",
+        "21764 small_literal_string_loops_elide_container_allocations",
+        "21778 other_string_list_loops_keep_their_containers",
+        "21791 fields_can_own_a_concrete_subclass_of_the_declared_type",
+        "21803 deeply_nested_field_graphs_preserve_cycle_detection"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/frontend/argparse/registration.rs",
+      "sha256": "832986044eb10817734c62c87436648996fd6ead57aaa692297bb910e4cca01c",
+      "tests": [
+        "264 count_only_actual_members_in_their_decimal_spelling"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/frontend/assignments.rs",
+      "sha256": "a1f43d2ba43b034b0107d84597520dbfc3b91941ff51030f03294a2a95b4d544",
+      "tests": [
+        "830 subcommand_fields_stay_inside_their_conditional_arm",
+        "847 snapshots_merge_assignments_across_word_boundaries"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/frontend/callables.rs",
+      "sha256": "4f6274c3ce245cdba2222c02b5222a64ad7f2cd66aba482fa4adaa12a0a7b93e",
+      "tests": [
+        "1726 callable_search_visits_shared_shapes_once",
+        "1736 a_trailing_declaration_preserves_a_raising_call_operand",
+        "1749 a_type_checking_only_raise_preserves_the_physical_argument_error",
+        "1765 stored_provider_callable_selects_its_own_unsolved_signature",
+        "1797 callable_parameter_owns_its_argument_in_a_checked_file",
+        "1813 a_copied_callable_keeps_its_declared_argument",
+        "1835 a_reassigned_callable_keeps_its_declared_argument"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/frontend/caller_cache.rs",
+      "sha256": "e01e910f4aabac19b7aa6c0d12789126bdfc4f6bad1c5370a562194edf3d31a1",
+      "tests": [
+        "381 moving_only_the_call_rechecks_availability",
+        "407 adding_an_import_rejects_its_unsupported_body_after_a_caller_edit",
+        "437 handler_class_slots_survive_a_cached_default_edit",
+        "458 a_cached_declared_function_keeps_its_real_return_completion",
+        "513 records_only_defaults_consumed_by_the_argument_binder",
+        "544 a_starred_operand_tracks_only_the_default_actually_copied",
+        "559 an_effect_or_binding_edit_lowers_callers_again_and_errors_use_current_ranges",
+        "630 bodies_creating_helpers_or_types_run_again",
+        "653 ruff_preserves_the_caller_passing_compute"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/frontend/calls.rs",
+      "sha256": "df4d29301d78d7ef2875704c9b0b0675e36f321d147450787971102771f180fa",
+      "tests": [
+        "2069 duplicate_display_receiver_preserves_other_argument_checks",
+        "2078 source_displays_bind_original_values_in_evaluation_order",
+        "2105 source_displays_require_a_complete_unambiguous_binding"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/frontend/comprehensions.rs",
+      "sha256": "e7b04f31721018a82eea928f35a17df1c37717e11e0cd4f6132a90bdd977254d",
+      "tests": [
+        "932 local_dictionary_pairs_avoid_a_second_lookup",
+        "957 provisional_displays_check_their_types_without_emitting_loops_or_functions",
+        "1010 outer_await_acquires_a_synchronous_generator_iterator_in_its_caller",
+        "1023 synchronous_consumer_requires_a_synchronous_generator_protocol",
+        "1042 unrelated_guard_keeps_context_for_bound_method_inference",
+        "1061 character_lookup_fusion_requires_an_exact_pure_comprehension",
+        "1084 comprehensions_can_consume_split_fields_one_at_a_time",
+        "1119 bytes_field_cursors_require_a_private_unlimited_single_byte_split",
+        "1137 split_integer_conversion_requires_one_unfiltered_decimal_projection",
+        "1158 split_consumers_absorb_only_literal_ascii_strip_characters",
+        "1189 fixed_integer_unpacks_consume_inline_file_lines_without_a_list",
+        "1208 decoded_character_fusion_requires_the_exact_decode_input",
+        "1230 an_entry_comprehension_before_a_nonreturning_call_has_one_inline_append",
+        "1252 decoded_gather_validates_in_its_caller_before_reading_the_nonempty_mapping",
+        "1306 contextual_nested_displays_preserve_private_target_types",
+        "1319 later_targets_are_local_even_before_their_binding",
+        "1329 recursive_comprehension_calls_share_a_stack_growth_entry",
+        "1339 comprehension_targets_do_not_invalidate_outer_optional_facts",
+        "1352 constructor_self_shadowing_preserves_partial_object_restriction",
+        "1374 literal_outer_range_bounds_reach_the_entry_owned_loop"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/frontend/comprehensions/slices.rs",
+      "sha256": "7f77154979b0673dc265e3b47c5e2516a77e18e3e37d8561b968843c663b8600",
+      "tests": [
+        "87 readonly_reverse_integer_reductions_do_not_materialize_the_slice",
+        "105 effects_dynamic_bounds_and_other_slice_shapes_keep_the_snapshot"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/frontend/consuming_lists.rs",
+      "sha256": "dcf5f90eeb22986e59bdf930f40dd7bb20d5b23ee9f0c13b269e832aa6a27261",
+      "tests": [
+        "236 sorted_split_only_streams_private_fields_in_lexical_order",
+        "249 only_a_private_single_pass_split_streams_its_fields",
+        "260 only_private_once_consumed_objects_transfer_their_owner",
+        "276 finalizable_fields_keep_their_original_lifetime"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/frontend/dataclass_values/passive.rs",
+      "sha256": "362466c1944df4c97cfcd753bfc2e26d1651d039f0db66766ade9a570b028818",
+      "tests": [
+        "108 only_defer_provably_unused_container_equality"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/frontend/default_callbacks.rs",
+      "sha256": "d03bb3944db6101caa3712916b66166b964f3136d5bdac4efe70351d4e623387",
+      "tests": [
+        "213 specialize_a_default_only_in_a_closed_call_graph"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/frontend/default_inputs.rs",
+      "sha256": "49edd56d6be7ab126cd1f253bce63011b86973df5d301a978b536615d2e2b904",
+      "tests": [
+        "256 only_closed_calls_can_prove_omission",
+        "287 qualified_reflection_and_nested_super_are_observable"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/frontend/dictionary_iteration.rs",
+      "sha256": "c1be854f50f7be3bad052b7a533159ed4134b819e9db8bd38556576bc2097474",
+      "tests": [
+        "108 iterate_values_only_across_inert_operations_and_stable_loop_bindings"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/frontend/documents.rs",
+      "sha256": "16b2884b1a7755783e446e9caaf99495529d5d160278a53c86980653a2f0ae28",
+      "tests": [
+        "628 mutable_documents_cannot_detach_read_only_aliases",
+        "648 generated_toml_record_checks_the_callers_document"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/frontend/enums.rs",
+      "sha256": "833f4759f74d271352a558984382ceaac22c04ff29e1f4039b52770e16273045",
+      "tests": [
+        "1120 exhaustive_unguarded_members_and_none_close_only_the_actual_domain",
+        "1133 assert_never_requires_a_semantic_proof_even_when_ty_diagnostics_are_ignored",
+        "1163 nominal_stores_preserve_identity_and_require_explicit_string_projection",
+        "1186 rejects_dynamic_class_definitions_and_shadowed_auto"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/frontend/fstrings.rs",
+      "sha256": "cff65d66f7e465462be195e66c11dde2f7d39676440f2920f8ca38527c904dc7",
+      "tests": [
+        "312 dynamic_spec_keeps_the_following_list_contract",
+        "334 dynamic_scalar_spec_keeps_the_fixed_float_sibling",
+        "417 field_member_repr_checks_initializer_reads"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/frontend/fstrings/template.rs",
+      "sha256": "bb71f7c902b2a078a4a1c5925df9dbed9372ba8fa2634b344f751e71baa7e7c4",
+      "tests": [
+        "335 literal_templates_need_no_runtime_parser"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/frontend/function_scope.rs",
+      "sha256": "251114e1c8ff98ab2dbc6eaf9c6a03e300dbf85bb30e30fa958f0705c1654789",
+      "tests": [
+        "118 scalar_script_values_may_shadow_builtin_functions"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/frontend/inference.rs",
+      "sha256": "23c81e75fdce442d18d9f16a13c031280e890617db747543f38689d4036a08e4",
+      "tests": [
+        "4036 guarded_sequence_annotations_use_the_same_layouts_as_eager_imports",
+        "4056 annotated_callers_also_supply_sequence_layouts",
+        "4075 imported_field_chains_do_not_require_recursive_member_lookup",
+        "4095 inferred_fields_preserve_exact_types_and_inherited_offsets",
+        "4121 inferred_fields_learn_from_subclass_only_calls",
+        "4129 inferred_fields_share_inherited_none_default_evidence",
+        "4143 inferred_fields_require_consistent_constructor_and_store_types",
+        "4178 inferred_fields_recheck_cycles_through_container_layouts",
+        "4185 fresh_list_joins_direct_conditional_and_loop_constructors",
+        "4210 fresh_list_cannot_join_past_another_reference",
+        "4242 nonconstructor_insertions_require_a_common_class_annotation",
+        "4266 a_provisional_method_result_preserves_the_first_argument_supplier",
+        "4304 a_saved_method_uses_its_later_inferred_return",
+        "4330 a_polymorphic_receiver_is_rejected_and_a_fixed_receiver_checks_its_argument",
+        "4354 a_module_list_default_requires_a_stable_binding_and_exact_layout",
+        "4379 method_defaults_reuse_only_a_single_exact_module_binding",
+        "4403 initializer_revisits_argument_after_return_discovery",
+        "4421 a_none_default_accepts_a_guarded_record",
+        "4433 an_inferred_set_uses_string_storage_and_native_insertion",
+        "4460 an_imported_native_leaf_keeps_its_settled_return",
+        "4468 an_independent_opaque_result_does_not_hide_a_checked_operand",
+        "4485 inferred_arguments_do_not_hide_an_invalid_operation_in_another_body",
+        "4507 a_discarded_pending_call_does_not_hide_a_checked_operand",
+        "4524 a_return_replaced_by_finally_does_not_supply_a_forwarded_argument",
+        "4591 a_terminating_argument_supplies_neither_its_value_nor_a_later_argument",
+        "4619 inferred_returns_require_a_single_type",
+        "4655 a_typed_callback_reports_the_inferred_return_at_the_argument",
+        "4678 unsupported_generator_reports_the_yield_site"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/frontend/inference/fields.rs",
+      "sha256": "96e14093b8cc4cf1674a825a55f57c44e29e30c06c06768040a65a36ce15f9b7",
+      "tests": [
+        "746 hidden_slots_do_not_participate_in_field_widening"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/frontend/inference/forwarding.rs",
+      "sha256": "8d42063219c2280f44c8406235b255f278c92c880d906ff3dfd3d69e2d8b83bd",
+      "tests": [
+        "124 infer_higher_order_inputs_from_checked_sibling_operands",
+        "139 forwarding_still_checks_explicit_contracts"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/frontend/iterables.rs",
+      "sha256": "010f65e886ef0a034dc63d2ca389fd5508d06733a4615dec8b494af4d3bc6c4d",
+      "tests": [
+        "815 numeric_sum_requires_known_nonempty_input_for_unboxed_result",
+        "829 mapped_string_digits_use_the_bulk_list_path",
+        "841 mapped_strings_keep_requested_optional_element_storage",
+        "852 mapped_int_unpack_uses_fixed_lowering",
+        "863 mapped_whitespace_unpack_keeps_the_iterator_arity_check"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/frontend/joined_lines.rs",
+      "sha256": "b598ece800841969bfe06b4e1afed997410248cafcbf517a255ed3c328343401",
+      "tests": [
+        "236 indirect_reads_keep_the_original_list",
+        "253 only_the_unobserved_collector_can_transfer_its_joined_string",
+        "269 only_private_joined_outputs_can_coalesce_boundaries"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/frontend/json.rs",
+      "sha256": "e988bb510857c9f87dd48abb061eefb8642869738daba29b9319216bdd3053a0",
+      "tests": [
+        "1499 only_nested_updates_choose_mutable_storage_at_parse",
+        "1531 nullable_json_roots_and_fields_project_null_once",
+        "1557 mixed_comparisons_keep_the_following_constructor_check",
+        "1585 json_schemas_resolve_class_receivers_instead_of_same_named_definitions",
+        "1595 json_schema_expressions_do_not_use_annotation_only_names",
+        "1614 json_schemas_keep_required_fields_and_fresh_defaults_distinct",
+        "1654 json_rejects_computed_constructor_writes_without_restricting_other_classes"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/frontend/list_fill.rs",
+      "sha256": "8dcc2744145906392fb4f3571065760b416f08bf48e0dc28f1581d5446527859",
+      "tests": [
+        "130 typed_fill_requires_a_complete_unobservable_overwrite"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/frontend/namespace_items/directory.rs",
+      "sha256": "3d2ac44c1c236c71a259987c75d24b8648e63a663b1e07167150f6406d6e6456",
+      "tests": [
+        "192 static_directories_require_a_closed_namespace_and_dead_import"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/frontend/native_generators.rs",
+      "sha256": "53ec329342bba7871c8ef23352a09cef4dfd531a38bc8ba3025a7f1520774845",
+      "tests": [
+        "918 close_unwinds_past_only_handlers_that_cannot_match_generator_exit",
+        "934 fused_file_producer_needs_no_context_but_callbacks_keep_theirs"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/frontend/numeric.rs",
+      "sha256": "176732c7afdc2980d3a180ccec5eed6dd818dbf70e5206994f10c4dcea321367",
+      "tests": [
+        "196 an_annotated_buffer_can_be_indexed_without_copying",
+        "214 a_view_parameter_cannot_assert_an_unknown_backing_precision"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/frontend/paths.rs",
+      "sha256": "82b53ed4d92a4383950b78cab69ce9ea8a652d835a13e79cef4fefcca7439a09",
+      "tests": [
+        "1426 only_default_glob_options_skip_regex_construction"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/frontend/phase.rs",
+      "sha256": "672d66ee2fe3be13eb135211b2edd11298fdc94ebc744b0428b8fd761e6bd146",
+      "tests": [
+        "447 quoted_alias_errors_preserve_the_definition_location"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/frontend/pipelines.rs",
+      "sha256": "8603455dcbf31be65c2e8009d850b1283a5efdf759164c12f9cf5faf30b08253",
+      "tests": [
+        "4468 native_iteration_and_unpacking_check_the_following_contracts"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/frontend/power_bounds.rs",
+      "sha256": "e862493a0b508a300bb566de72786d53e2ff9ea0fbf0a066b5356ac37fc62332",
+      "tests": [
+        "263 exclusive_upper_bounds_prove_whole_number_exponents"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/frontend/powers.rs",
+      "sha256": "422c55808f7b09769bfc28e58842a49eb75766113ec1fa31cf8b5928ab08fa4b",
+      "tests": [
+        "187 wide_literal_offsets_do_not_materialize_a_runtime_power"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/frontend/python_ast.rs",
+      "sha256": "3f59566e7069f8fdb75e9fe1f74f5e072709f896f8069dd9aac653aa1581e63b",
+      "tests": [
+        "337 projections_and_mutations_work_without_narrowing_the_receiver"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/frontend/records.rs",
+      "sha256": "b34057a9d6cfd933971db9921c2d9a0eab293ac16ce18f606451faefb1343543",
+      "tests": [
+        "4049 inherited_visit_is_reachable_without_naming_its_target",
+        "4061 the_selected_visitor_still_checks_its_node_parameter",
+        "4079 a_missing_handler_does_not_discard_the_visit"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/frontend/recursive_records.rs",
+      "sha256": "d11c59a2b486826898a7b6b361f13e26c6883a257c1b9aed22222bee43c97b2f",
+      "tests": [
+        "387 a_link_can_store_an_earlier_owner_but_cannot_be_written_again"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/frontend/row_joins.rs",
+      "sha256": "b3a6e4d31fe6666dd2c3c55121c5bf882a802a4df5534c33caf8fb654486f2bf",
+      "tests": [
+        "286 integer_lists_use_the_bulk_writer_only_when_specialization_is_enabled",
+        "303 an_adapter_must_run_its_own_pulls",
+        "313 fixed_row_polls_for_each_field_and_exhaustion",
+        "328 wide_mixed_rows_use_a_list_without_per_field_stack_buffers",
+        "338 fuse_decimal_conversion_of_the_loop_binding"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/frontend/sequences.rs",
+      "sha256": "447dcb9d704fd4ad74c70cf310dc88663d7775eca23447d951edeb5d1b850c65",
+      "tests": [
+        "1185 a_local_tuple_binding_cannot_authorize_a_sequence_escape",
+        "1195 a_cast_cannot_hide_a_mutable_constructor_input",
+        "1205 shadowing_still_checks_outer_iterables_and_free_captures"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/frontend/socket.rs",
+      "sha256": "a490ad320ee8687e3b37e148a925d42ac17d6a4eee09de88bbac810b5c43b2c5",
+      "tests": [
+        "341 native_address_and_timeout_calls_match_the_runtime_abi"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/frontend/statements.rs",
+      "sha256": "ae8a5b839cdde0930ae358f3157d2c99f166c699d5607a4199e06f8434305f71",
+      "tests": [
+        "536 closed_missing_name_is_catchable_but_builtin_mutation_is_not_assumed_away"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/frontend/stdlib.rs",
+      "sha256": "40bf00d7a80b2bb59641b10cd6912c7c304b594bb8e1fc4dc0b5de6aafec9ed1",
+      "tests": [
+        "1898 decimal_join_requires_an_unfiltered_direct_byte_conversion",
+        "1925 decimal_join_borrows_only_contiguous_slices",
+        "1950 repeat_join_only_for_an_invariant_string_and_bounded_count",
+        "1979 sorted_accepts_the_bound_binary_stream",
+        "1999 numeric_formats_are_literal_and_bounded"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/frontend/string_lists.rs",
+      "sha256": "d5bcedaba003fa2a44428d84cc1913bf164f53a49a9aeccd9dcf5708ff71a6e7",
+      "tests": [
+        "508 joined_word_filter_requires_default_split_and_pure_membership",
+        "530 character_set_filter_requires_exact_strings_and_a_pure_predicate"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/frontend/sys.rs",
+      "sha256": "591fc0b7d72f94c457703732f48d9b2c6b363585a5f12296d68d56f4318eef7c",
+      "tests": [
+        "919 sealed_stdin_and_conditional_files_use_the_native_stream"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/frontend/text.rs",
+      "sha256": "7913b91e442f586a8c971a86ef398ca53fdf8ece51bcd847ccf10fc55353008e",
+      "tests": [
+        "1087 compare_only_contiguous_exact_string_slices"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/frontend/truthiness.rs",
+      "sha256": "70bec072038d7171711d191d03c177a2335da209e3eb5add9b11635779238abe",
+      "tests": [
+        "496 joins_only_reachable_boolean_value_exits"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/frontend/unbound_locals.rs",
+      "sha256": "a5976de54c69ff28ca0c98e2c199b8275d0b03c7d37d22a08b30d4728947cb74",
+      "tests": [
+        "564 conditional_loop_store_uses_a_checked_native_read"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/frontend/unpacking.rs",
+      "sha256": "b69f4b945b001d5c80a8f5647e3df7f26a70ddf1798f5c5f23203b11ffcc9ba1",
+      "tests": [
+        "2430 conversion_of_fresh_text_retains_the_assignment_line_without_carets",
+        "2446 mapped_whitespace_fields_borrow_the_prefix_and_one_extra",
+        "2462 fixed_list_unpack_exposes_split_fields_without_a_slice",
+        "2484 unpack_elides_only_an_immediate_literal_window_of_matching_width",
+        "2509 nested_json_assignment_names_the_read_only_view_and_the_store",
+        "2519 rebinding_an_inferred_global_reports_the_type_of_the_rhs",
+        "2537 annotated_list_parameter_keeps_its_element_contract"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/frontend/zip_sums.rs",
+      "sha256": "09a958d2dc947b111934d8a8a63d1d0c14480fa4b9b53ef34b7ebfb8314a902f",
+      "tests": [
+        "231 three_sums_share_one_zip_and_one_difference"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/guarded_text.rs",
+      "sha256": "9e74c563e212e1376f06d73707c6e6cafcb5d7b7b5240530204c728eaca06d3c",
+      "tests": [
+        "179 delaying_an_unchanged_local_needs_no_extra_owner",
+        "202 only_total_single_use_projections_cross_a_guard"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/guarded_text/filtered_sets.rs",
+      "sha256": "5a7ed301377379e6be113a0778a0760733182c2220696ab40aea5b4a087e4114",
+      "tests": [
+        "98 only_omit_an_empty_set_if_the_guard_owns_every_read"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/integer_updates.rs",
+      "sha256": "737fc6b29a752ded62796f5c92b24330dba8d144151df30d165ef6e5c269839f",
+      "tests": [
+        "185 intermediate_products_batch_only_when_unobservable",
+        "209 forward_only_private_integer_values",
+        "238 private_lookup_keeps_batched_word_counting_available"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/json_predicates.rs",
+      "sha256": "7b5d10294f5c2c0e17e86b69a6d0db2c765bda69cabd85a4aa21716cb0980c01",
+      "tests": [
+        "79 only_private_predicate_inputs_project",
+        "90 only_compatible_line_consumers_can_discard_the_bytes"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/json_rows.rs",
+      "sha256": "18b544285f8e193094dedc3f5ee31c49cdce751e2d423fab44e5c6570f2ea25f",
+      "tests": [
+        "230 bind_fields_only_for_stable_roots_and_scalar_consumers",
+        "245 only_private_unique_field_displays_avoid_a_second_dictionary"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/lib.rs",
+      "sha256": "f287924990f887d5aceaacf43f5391d81c47cfeedf40ba80446e24e2009036cb",
+      "tests": [
+        "963 syntax_errors_point_at_the_insertion_site",
+        "990 diagnostics_use_character_columns_and_display_widths",
+        "1010 argument_diagnostics_follow_the_declaration_across_revisions",
+        "1038 missing_arguments_show_the_required_parameter",
+        "1052 errors_explain_conflicts_and_only_suggest_unambiguous_fixes",
+        "1084 plain_native_keeps_scalar_arithmetic_and_checked_subscripts",
+        "1122 private_complex_loop_keeps_checked_fallbacks_in_both_modes",
+        "1150 rejects_builtin_subclasses_at_the_base_expression",
+        "1160 default_expressions_are_checked_at_the_function_definition",
+        "1173 selected_disk_source_uses_physical_bytes_and_decoded_spans",
+        "1212 a_callback_preserves_later_operand_diagnostics",
+        "1238 exact_integer_bisect_uses_checked_list_search",
+        "1250 bounded_integer_bisect_uses_checked_list_search",
+        "1263 native_integer_tuple_bisect_uses_flat_search",
+        "1281 inference_outcomes_survive_a_directory_rename",
+        "1363 comments_do_not_change_normalized_intrinsic_imports",
+        "1388 set_construction_uses_dictionary_keys",
+        "1400 module_list_writes_respect_the_element_declaration",
+        "1422 mixed_appends_respect_declared_module_list_storage",
+        "1446 list_index_checks_its_arguments_in_source_order",
+        "1471 indexed_store_respects_declared_module_list_storage",
+        "1491 native_bytearray_construction_preserves_argument_and_return_contracts",
+        "1520 an_existing_aliased_mutable_return_keeps_its_owner",
+        "1529 a_declared_and_a_mutating_consumer_can_share_an_inferred_producer",
+        "1542 mutable_document_arguments_preserve_independent_any_parameters",
+        "1572 unsupported_handle_comparisons_are_diagnosed_before_lowering",
+        "1588 unsupported_operations_on_shared_tuple_types_have_bounded_diagnostics",
+        "1605 incremental_checks_recover_when_a_custom_iterator_becomes_a_native_method",
+        "1639 nonconvergent_list_hints_preserve_diagnostics_and_later_checks",
+        "1666 reject_starred_tuple_displays_before_expanding_their_fields",
+        "1690 deep_source_returns_a_diagnostic_but_wide_displays_compile",
+        "1757 joins_conditional_writes_in_boolean_conditions",
+        "1768 nested_conditional_values_join_assignments_from_every_arm",
+        "1775 nested_boolean_exits_preserve_only_guaranteed_writes",
+        "1782 elif_chains_count_toward_branch_depth",
+        "1797 limits_exception_handlers_per_try_statement",
+        "1812 finally_updates_only_breaks_that_pass_through_it",
+        "1839 joins_elif_exits_through_an_exhaustive_type_guard",
+        "1856 joins_chained_comparison_exits_after_the_first_two_operands",
+        "1863 a_nonreturning_rhs_leaves_the_handler_store_unconstrained",
+        "1889 joins_only_falling_exception_handler_exits",
+        "1897 key_sort_checks_the_detached_list_before_using_it",
+        "1917 sealed_exception_fields_keep_runtime_guards_and_reject_unknown_attributes",
+        "1939 deadline_exceptions_keep_exact_byte_fields_through_category_proofs",
+        "1955 sealed_imports_work_without_filesystem_modules",
+        "1978 limits_semantic_snapshots_for_loop_transfers",
+        "1994 limits_match_flow_snapshots_within_the_enclosing_scope",
+        "2012 context_manager_depth_counts_flat_and_nested_items",
+        "2033 materializing_a_stored_map_repairs_the_incremental_check",
+        "2067 module_functions_take_precedence_over_builtin_calls",
+        "2088 generic_io_annotations_use_typed_stream_reads",
+        "2105 file_iterators_pull_typed_lines_and_keep_reads_in_the_loop",
+        "2137 unused_intrinsic_import_does_not_initialize_arguments",
+        "2145 nested_finally_emission_stays_bounded",
+        "2180 loop_else_joins_break_assignments_after_finally",
+        "2221 a_discarded_exception_call_cannot_hide_an_unsupported_initializer",
+        "2237 failed_initializers_report_the_same_operation_in_local_and_installed_source",
+        "2266 an_installed_exception_class_read_checks_the_selected_attribute",
+        "2297 incremental_checks_distinguish_exception_class_attributes",
+        "2319 handler_flow_checks_unbound_reads_unless_the_handler_always_raises",
+        "2356 a_later_iteration_can_read_a_deleted_local",
+        "2374 loop_break_does_not_restore_a_deleted_exception_target"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/list_bounds.rs",
+      "sha256": "00e72124f41520efe28be2bd07c942d7103c18e92ff39d75ba7ef20025c662bf",
+      "tests": [
+        "549 digits_and_slices_keep_bounds_through_a_private_helper",
+        "584 all_call_sites_join_bounds_and_bind_keyword_arguments",
+        "600 unknown_calls_alias_mutation_and_later_argument_effects_drop_facts",
+        "639 loop_backedges_reject_rebound_and_mutated_sources",
+        "670 recursive_unknown_call_site_cannot_bootstrap_a_parameter_fact",
+        "693 address_taken_functions_cannot_inherit_only_direct_call_bounds",
+        "716 noninteger_storage_and_arbitrary_precision_literals_keep_generic_reads"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/list_specialization.rs",
+      "sha256": "a9146de2de44d9a0cf15c216d9adc22eedf3d42a21a20ca4b50efa1c9b4cf0ed",
+      "tests": [
+        "715 proves_only_dominated_reads_from_stable_range_windows",
+        "765 certifies_closed_tail_ranges_after_a_scalar_cursor_scan",
+        "772 bounds_integer_updates_after_successful_scalar_pulls",
+        "798 opens_a_spare_append_window_only_for_one_write_per_pull",
+        "814 buffers_only_unobserved_appends_to_one_stable_list",
+        "864 only_stable_inputs_borrow_words_in_the_loop_body",
+        "891 finds_loops_through_nested_expression_and_statement_scopes",
+        "942 versions_triples_with_hidden_extend_receiver_and_retains_fallback",
+        "962 versions_arithmetic_list_comprehension_inside_expression_scope",
+        "987 while_scan_budget_uses_the_current_cursor_and_preserves_checked_access",
+        "1037 while_versioning_rejects_trivial_loops_callbacks_and_unstable_sources",
+        "1077 nested_list_loops_only_version_the_leaf",
+        "1090 rejects_unknown_aliases_mutation_and_calls",
+        "1127 guards_each_input_against_known_destination_aliases",
+        "1140 reserves_the_maximum_append_count_of_exclusive_arms"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/list_specialization/selection.rs",
+      "sha256": "21291259f6ced4b854837f1ed837d0cee85e53b92c1e5a044314e777ec844998",
+      "tests": [
+        "133 copy_only_an_unobserved_selection_into_a_fresh_list"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/llvm.rs",
+      "sha256": "915b918de420c3788820c21da7654d4e05a405f7fe96088bc10bedf89065acd9",
+      "tests": [
+        "14699 a_single_module_random_stream_requires_a_closed_single_thread_entry",
+        "14716 recursion_on_a_separate_path_does_not_count_bounded_leaf_frames",
+        "14744 active_frame_cells_stay_on_the_thread_that_owns_them",
+        "14763 recursive_entry_passes_the_checked_signature_to_one_python_frame",
+        "14790 character_membership_shares_only_stable_character_lookups",
+        "14799 repeated_scatter_add_requires_an_invariant_delta",
+        "14813 integer_list_updates_fuse_only_inert_addends",
+        "14839 integer_list_update_reuses_only_stable_storage",
+        "14873 integer_dictionary_updates_keep_effectful_operands_after_lookup",
+        "14886 integer_dictionary_get_updates_fuse_both_operations",
+        "14904 dictionary_get_updates_require_matching_locals_and_inert_operands",
+        "14918 sorted_integer_sets_use_a_snapshot_without_an_iterator",
+        "14939 set_constructor_copies_the_keys_of_an_exact_mapping",
+        "14946 set_constructors_iterate_concrete_sequences",
+        "14953 nested_json_sort_only_borrows_pure_field_keys",
+        "14973 unread_module_patterns_are_validated_without_building_matchers",
+        "14994 ascii_fullmatch_predicates_need_neither_pattern_nor_match_objects",
+        "15020 fixed_patterns_compile_once_across_search_sites",
+        "15052 constant_latin1_encoding_decodes_the_buffer_directly",
+        "15061 bytes_text_allocation_errors_escape_nested_calls",
+        "15075 log_record_repr_checks_for_field_allocation_failure",
+        "15100 exception_field_display_checks_for_allocation_failure",
+        "15118 boxed_equality_checks_errors_before_using_the_result",
+        "15130 record_allocation_errors_escape_nested_calls",
+        "15151 immutable_tuple_literals_use_lazy_roots",
+        "15185 extended_positive_literals_need_no_root_or_bigint_parser",
+        "15204 repeated_bytes_and_heap_integer_constants_share_typed_roots",
+        "15230 printed_additions_keep_checked_operations_in_order",
+        "15243 bounded_ascii_reads_can_share_a_concat_allocation",
+        "15262 list_addition_plans_only_unobservable_copies",
+        "15276 effectful_list_addition_keeps_the_snapshot_and_polled_copy",
+        "15289 string_allocation_precedes_later_addition_operands",
+        "15306 computed_strings_can_keep_their_buffer_for_a_literal_suffix",
+        "15322 literal_wrappers_transfer_only_computed_text",
+        "15344 long_concat_literals_use_rooted_fragments_and_the_direct_append",
+        "15363 string_constants_are_rooted_once_and_cleared_before_main_returns",
+        "15427 field_replacement_uses_all_writers_including_aliases",
+        "15449 bounded_global_arithmetic_carries_borrowed_operand_facts",
+        "15465 global_counter_owns_the_old_value_across_a_call",
+        "15493 checked_integer_reads_borrow_only_until_a_possible_writer",
+        "15525 fixed_len_alias_emits_the_same_function_as_a_direct_call",
+        "15533 fixed_len_callback_reads_the_item_length_directly",
+        "15545 integer_list_literals_batch_pairs_and_append_the_odd_element",
+        "15554 conditional_integer_list_is_released_only_when_present_at_exit",
+        "15562 factorials_guard_unknown_inputs_and_fold_proven_ones",
+        "15585 bounded_permutations_require_a_taggable_product",
+        "15601 bounded_combinations_preserve_the_checked_fallback",
+        "15617 split_membership_only_borrows_across_a_plain_local_load",
+        "15631 temporary_split_fields_can_use_the_original_text",
+        "15667 ascii_affix_tuples_inspect_one_boundary",
+        "15682 transient_literal_operands_borrow_the_pool_root",
+        "15707 integer_bit_length_uses_the_canonical_integer_handle",
+        "15713 adjacent_local_handoffs_emit_a_move",
+        "15761 read_only_tuple_lookups_use_scratch_and_subscriptions_own_their_keys",
+        "15789 short_field_borrows_end_before_mutating_defaults",
+        "15811 named_tuple_keys_materialize_at_the_single_insertion",
+        "15824 immediate_tuple_probes_borrow_local_components",
+        "15839 named_probe_preserves_tuple_producer_calls",
+        "15849 repeated_insertions_keep_one_owned_tuple",
+        "15866 empty_pure_paths_check_the_constructor_result",
+        "15890 path_component_accessors_propagate_allocation_errors",
+        "15917 path_prefix_accessors_propagate_allocation_errors",
+        "15955 indexed_ord_checks_the_scalar_result_without_allocating_a_character",
+        "15977 ordinary_sort_checks_permutation_allocation_failure",
+        "15995 mapping_insertions_propagate_errors_through_user_functions",
+        "16027 structural_comparisons_raise_at_the_comparison_and_at_its_caller",
+        "16050 hash_allocation_errors_precede_use_of_the_result",
+        "16100 tuple_key_lookup_errors_precede_use_of_the_result",
+        "16142 sorted_key_union_fuses_only_local_dictionary_reads",
+        "16153 sorted_rows_require_only_generated_field_assignments",
+        "16164 sorted_rows_fall_back_for_observable_code_and_ordinary_dicts",
+        "16214 dictionary_checks_distinguish_integer_errors_from_valid_zero_words",
+        "16241 default_list_subscriptions_check_allocation_and_counter_misses_return_zero",
+        "16260 optional_float_real_returns_the_incoming_owner",
+        "16273 exact_integer_owners_keep_nullable_record_and_optional_cleanup_separate",
+        "16312 integer_fast_results_are_odd_only_after_the_overflow_guard",
+        "16356 suspended_list_pipeline_cursors_use_native_arithmetic",
+        "16369 string_list_membership_checks_before_converting_the_fallback",
+        "16381 immediate_checked_reads_borrow_handles_but_escaping_reads_keep_owners",
+        "16409 integer_arithmetic_borrows_only_while_the_element_is_rooted",
+        "16425 proven_sequence_reads_acquire_the_static_element_without_an_error_poll",
+        "16467 bounded_accumulator_identity_keeps_native_and_fallback_arithmetic_without_extra_uses",
+        "16486 guarded_reads_borrow_stable_list_storage_once",
+        "16512 string_lengths_in_loop_conditions_and_bodies_cache_only_unwritten_parameters",
+        "16527 integer_divmod_computes_both_fields_once",
+        "16548 integer_divmod_keeps_bounded_arithmetic_and_respects_rebinding",
+        "16565 float_divmod_uses_one_native_remainder_operation",
+        "16573 mutable_bytearray_operations_use_native_storage",
+        "16580 lowers_integer_bytes_and_hex_conversions",
+        "16592 guarded_list_reductions_load_contiguous_elements_for_different_terms",
+        "16637 bounded_reduction_proofs_do_not_request_forced_vectorization",
+        "16668 byte_output_requires_a_private_list_and_one_terminal_conversion",
+        "16705 sequence_literals_transfer_temporary_items_and_retain_borrowed_owners",
+        "16714 integer_lists_take_temporaries_and_retain_borrowed_items",
+        "16723 string_lists_take_temporaries_and_retain_borrowed_items",
+        "16732 adjacent_integer_local_appends_share_one_capacity_check",
+        "16764 append_pair_requires_adjacent_pure_locals_of_the_same_integer_list",
+        "16795 division_checks_the_word_before_ownership_and_polls_only_on_fallback",
+        "16811 native_power_of_two_division_uses_python_signed_shift_and_mask",
+        "16835 native_division_keeps_fallbacks_without_a_positive_power_of_two_proof",
+        "16861 bounded_nonnegative_division_uses_a_single_comparison",
+        "16878 comparison_division_requires_nonnegative_and_strict_upper_bounds",
+        "16891 another_fallible_operand_reuses_the_scopes_list_cleanup",
+        "16907 conditional_offsets_require_bounded_operands_and_results",
+        "16928 assignment_cleanup_uses_the_same_slots_evaluated_small_value",
+        "16944 assignment_cleanup_retains_unknown_and_expression_rebound_owners",
+        "16956 assignment_cleanup_rejects_hidden_scope_replacement_after_the_read"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/llvm/affine.rs",
+      "sha256": "a2ae81f08e0d4d68f4268d5bfb3ea7530f062bb97488ad99a8b403a35804225a",
+      "tests": [
+        "643 conditional_counts_require_a_stable_test_and_one_integer_output"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/llvm/byte_prepend.rs",
+      "sha256": "dce1b57cd68a32feeaa391172be462629047f43b6fb312694058022ae69e92cc",
+      "tests": [
+        "126 no_temporary_bytes_or_lists_in_private_prepend_loop",
+        "142 every_access_must_be_accounted_for",
+        "157 one_list_spread_is_not_one_byte"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/llvm/callables.rs",
+      "sha256": "679a951ce76b2efdd80c7d4fcef9a6028a93b55dcedbf15b57099872131efce1",
+      "tests": [
+        "652 call_borrows_only_fields_preserved_by_later_operands_and_the_callee",
+        "692 child_borrows_follow_the_owner_edge_across_calls",
+        "728 only_a_later_write_needs_to_preserve_an_owner",
+        "745 known_infallible_target_avoids_dispatch_and_redundant_callable_owners",
+        "772 immediately_consumed_map_and_filter_call_known_functions_directly",
+        "793 unused_higher_order_functions_still_define_the_callable_layout"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/llvm/character_filters.rs",
+      "sha256": "83edc633e4cff7fdd46329cbb653b95f837700e784bf86ca9a465e42964edf52",
+      "tests": [
+        "89 only_ascii_membership_sums_over_strings_scan_bytes"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/llvm/conditionals.rs",
+      "sha256": "4d2348e2d272af0bf4c1824966900306873d43ff2d4ebd4c62788d3a72df05fc",
+      "tests": [
+        "97 integer_abs_builtin_emits_its_slow_path",
+        "108 checked_absolute_value_guards_heap_words_before_testing_overflow",
+        "144 recognizes_only_pure_same_local_integer_absolute_values"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/llvm/decimal_rows.rs",
+      "sha256": "7ed8f404733f14c663e21492d3f8729c8ab64dbbf78e894aaaf1023a1544bf50",
+      "tests": [
+        "100 a_suffix_that_can_mutate_the_source_must_run_after_the_row_is_rendered"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/llvm/disabled_logging.rs",
+      "sha256": "c522359330a99be517cb7302a8da3f4836c6a508e12fbfc503e614cc0223ddeb",
+      "tests": [
+        "195 decimal_formatting_is_guarded_before_testing_the_level"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/llvm/float_arithmetic.rs",
+      "sha256": "0706ecaddeef51bef458072c32b3b09a9aedec2bc4613b5d61bba6a8bda35767",
+      "tests": [
+        "155 unaliased_contiguous_statistics_reuse_the_borrowed_slice",
+        "178 float_conversion_keeps_the_runtime_exception_path",
+        "194 guarded_float_ops_preserve_checked_edges"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/llvm/float_records.rs",
+      "sha256": "5384a34ac551ec14eb727e1644b2cc6d19d061e5515f342ab03d66916609ea1f",
+      "tests": [
+        "362 only_numeric_private_maps_and_folds_can_stream"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/llvm/float_rows.rs",
+      "sha256": "232abbf9ec845d65bb219fd7b7fe73c6b292773daec62c62c96373af38f4c1b9",
+      "tests": [
+        "267 require_stable_containers_and_fresh_row_locals"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/llvm/int_buffers.rs",
+      "sha256": "7ac75a943135374d41fc84b748ca9d602373769d61fd3b1f2fb305de84be8905",
+      "tests": [
+        "770 offset_checks_add_to_decoded_indices_and_keep_oversized_cancellation",
+        "808 mixed_integer_updates_share_storage_until_an_operand_can_grow_it",
+        "842 adjacent_item_groups_end_before_an_alias_can_resize_the_list",
+        "884 a_field_capture_can_root_a_fixed_loop_but_not_a_resizing_one",
+        "910 updating_an_integer_field_does_not_invalidate_a_borrowed_list",
+        "923 repeated_field_loads_require_read_only_scalar_code",
+        "957 swap_requires_both_reads_from_the_same_list_in_reverse_order",
+        "977 a_final_return_allows_an_update_view_but_an_earlier_escape_does_not"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/llvm/int_buffers/calls.rs",
+      "sha256": "ad8534ae05c782d5d5e942b62a01d4de9c88565e7af51e3baae17697ac7185c5",
+      "tests": [
+        "187 fresh_lists_forward_their_views_but_unproven_arguments_use_the_checked_entry",
+        "237 large_update_helpers_keep_the_regular_inlining_heuristic",
+        "251 reject_escaping_uses_rebinding_and_nonterminal_effects"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/llvm/integer_regions.rs",
+      "sha256": "7464ad30266b34fe5bb2339fa587e384184e4b715c395f1d5c8a188b46ceb947",
+      "tests": [
+        "405 intervals_admit_full_width_differences_but_reject_overflowing_nodes",
+        "443 summaries_keep_old_local_definitions_and_exclude_effects_and_large_dags",
+        "471 guarded_comparison_exposes_only_bool_and_retains_the_original_call",
+        "506 effectful_arguments_are_captured_once_before_the_guarded_paths"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/llvm/integer_regions/assignments.rs",
+      "sha256": "d686061d4ace8406e68bb98baaa521d7449e4bd7375a5adc26cd9a7f00749618",
+      "tests": [
+        "199 stop_before_a_product_can_overflow_or_a_call_can_observe_locals"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/llvm/integer_workers.rs",
+      "sha256": "785e2309ef91db8819d5b16463c861e4cb8d970f4d7c282128f95b26fefd79ea",
+      "tests": [
+        "649 only_independent_private_lists_can_run_on_workers",
+        "671 scans_require_a_disjoint_interval_and_divisors_need_a_reaching_definition",
+        "705 worker_producer_keeps_original_exception_path"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/llvm/integer_workers/division.rs",
+      "sha256": "e2cac05a10be83261a9446d6d2ed560d84260741fcdfb77e3c0eea828e57c309",
+      "tests": [
+        "84 positive_divisors_are_exact_at_the_ends_of_quotient_intervals"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/llvm/labels.rs",
+      "sha256": "6d184eee9d0c50a2a9e0aa850352320c7231b1475d6c86e7ffd3357a744982bc",
+      "tests": [
+        "362 share_decimal_labels_only_when_identity_is_unobserved",
+        "374 cache_list_results_only_at_private_unpacking_sites",
+        "399 share_only_immutable_results_of_deterministic_parsers"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/llvm/line_views.rs",
+      "sha256": "f6c58261de553a08f50accbb58b6403a9ce74128495492e466f00953fb003537",
+      "tests": [
+        "417 trimmed_lines_keep_the_original_eof_test_and_require_a_private_input"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/llvm/operations/comparisons.rs",
+      "sha256": "4eab57ae32b9d368824cc7f47603b9aae47276288ff7a9baca053b0f13673936",
+      "tests": [
+        "288 equality_needs_two_heap_candidates_for_the_slow_path"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/llvm/operations/dictionaries.rs",
+      "sha256": "d6d21a9bb533085cd3e4d3cc140d6fb7be194f936b5070c37fb78a526683a038",
+      "tests": [
+        "742 only_consume_keys_with_no_other_reads",
+        "773 take_an_owned_word_only_for_an_immediate_matching_guarded_read",
+        "803 combine_only_matching_pure_float_updates",
+        "837 snapshot_only_an_immediately_guarded_bucket",
+        "867 combine_only_matching_pure_set_updates",
+        "891 fill_integer_ranges_only_for_exact_stores",
+        "914 reserve_distinct_range_keys_only",
+        "956 reserve_counted_loops_only_for_stable_bounds_and_distinct_steps",
+        "979 split_histograms_keep_the_scalar_continuation",
+        "1006 only_materialize_a_split_target_with_another_reader",
+        "1028 histograms_batch_only_invariant_increments"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/llvm/operations/indexed_walk.rs",
+      "sha256": "53b093590c74019f5a9c9ed063256ee767634e08a607ee8576b1d1974e2509c7",
+      "tests": [
+        "190 snapshot_only_invariant_integer_loop_inputs"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/llvm/operations/iteration.rs",
+      "sha256": "0361de5d0a12392a471e1753d3ecc5cc092275ad5091d76c8025da438f4c5946",
+      "tests": [
+        "702 readiness_guard_preserves_the_cold_raise",
+        "725 indexed_stores_borrow_only_across_read_only_integer_expressions"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/llvm/operations/join.rs",
+      "sha256": "d4dd6c33869cf8cbd2e968c4aabf7fef4757c5a78f43c6454c623e48389a5f8a",
+      "tests": [
+        "128 no_normal_successor_terminates_the_join",
+        "148 terminated_arms_supply_neither_phi_inputs_nor_owners"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/llvm/operations/list_parts/filter.rs",
+      "sha256": "43971d3be93f08ca7ef509a75642c9355cbc88eac6d552d824fa69f6e1d90e06",
+      "tests": [
+        "300 defer_only_private_rows_with_length_only_consumers"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/llvm/operations/modular.rs",
+      "sha256": "fab594940b4ab53b117cfc25b32628373528eda8b31f0ac2bfe16e92813883ba",
+      "tests": [
+        "568 isolate_only_an_unchanged_integer_local",
+        "584 only_pure_low_bit_recurrences_batch",
+        "606 compose_only_index_independent_affine_low_bits",
+        "629 only_pure_masked_byte_updates_batch",
+        "649 known_small_inputs_can_wrap_under_a_mask_without_a_loop"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/llvm/operations/nested_walk.rs",
+      "sha256": "7eda896f0bb3ff129158bf3dc12078476a6cf585dae55d264e2dcfb7bb725fc5",
+      "tests": [
+        "462 nested_writes_resume_at_the_current_statement",
+        "482 final_stores_share_the_walk_view_and_fast_return_rejoins_frame_exit",
+        "527 a_resize_after_the_walk_never_reads_the_old_buffer",
+        "559 a_resize_inside_the_walk_requires_fresh_views"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/llvm/operations/sift.rs",
+      "sha256": "e81ebc7b9fb529ab79be4a5a56777f224536cf4c39d7548fe881f32771e85382",
+      "tests": [
+        "224 sift_requires_an_exact_order_and_stable_views"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/llvm/operations/string_dispatch.rs",
+      "sha256": "f4c96b1e68293ebc5d4336137c2e5933b1787750a993c64b2eac034df18e0756",
+      "tests": [
+        "109 length_selection_stops_at_the_first_nonliteral_test"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/llvm/posixpath.rs",
+      "sha256": "fbbe3257b7ab1b0d995eb06dce888157c61758b82eebb801f5018b7ab1d3f555",
+      "tests": [
+        "137 check_path_allocation_errors_before_using_outputs"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/llvm/projections.rs",
+      "sha256": "208ec2503ad6a34c6902209ae336ded90cf4ba19835983c29a65e3f44e2e8472",
+      "tests": [
+        "286 a_fresh_record_can_flow_to_an_optional_parameter",
+        "319 reuse_only_expensive_closed_operations_with_a_single_key"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/llvm/records.rs",
+      "sha256": "92e91c7a233d5e99f3a3a412780a66aa5d01f1954e38f1b5e796fa65f0073757",
+      "tests": [
+        "315 hidden_owner_flags_survive_missing_display_names",
+        "331 nullable_scalar_named_tuple_has_sized_allocation_and_leaf_cleanup",
+        "349 a_computed_field_replacement_transfers_its_temporary_owner",
+        "378 grouped_rows_transfer_fields_and_only_build_empty_lists_on_misses",
+        "405 reading_a_tuple_field_only_needs_its_llvm_type",
+        "420 repr_checks_for_failure_before_using_the_result",
+        "437 loop_record_replacement_requires_only_resource_free_field_stores"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/llvm/recursive_entry.rs",
+      "sha256": "bb633d914fdfaab6994f3054b4dbdb2633ac2c00ec3b4f06b845cd249981d0b4",
+      "tests": [
+        "242 path_compression_requires_exact_forwarding_and_stores",
+        "261 word_keys_preserve_recursive_paths_without_testing_their_low_bits",
+        "284 an_early_record_return_requires_a_pure_equal_key_path"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/llvm/runtime.rs",
+      "sha256": "28b022958bad8b1aa149b74be958fd1a92d340b84f58927cfdb60351f937a168",
+      "tests": [
+        "184 native_setter_rejects_tagged_index"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/llvm/scalar_scans.rs",
+      "sha256": "26952a507a3553fe3ca970010420e404bc38b21aca64b979dbd609a73e7839e4",
+      "tests": [
+        "269 periods_must_be_proven_for_every_definition"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/llvm/stdlib.rs",
+      "sha256": "3c8b5dadd2ed6a37095d8bf7fd00e7c6ca517df66070da43e7420974f3567cf3",
+      "tests": [
+        "243 fallible_string_joins_propagate_errors_from_every_storage_kind",
+        "254 checked_math_fabs_uses_the_float_intrinsic",
+        "270 checked_math_sqrt_uses_the_checked_numeric_operation",
+        "286 checked_trigonometric_calls_lower_without_object_operations",
+        "300 float_copysign_uses_the_llvm_intrinsic",
+        "307 eager_sort_string_operations_and_numeric_formats_lower_together",
+        "329 fixed_format_fields_use_the_source_specification",
+        "358 dynamic_and_large_float_precisions_use_native_formatting",
+        "374 only_bounded_hex_fields_can_use_integer_scratch",
+        "382 literal_format_can_bind_one_nested_width",
+        "391 missing_spec_converts_every_supported_scalar_before_emission",
+        "400 formatting_supports_integer_lists_in_literal_and_dynamic_named_fields",
+        "410 sorting_and_formatting_reject_unproved_dynamic_operations"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/llvm/string_enums.rs",
+      "sha256": "a34065497b9de260e773718dcbaf93e4541205fd927863f20269c2a62aab6c70",
+      "tests": [
+        "207 tags_and_nullable_tags_pass_as_scalar_words",
+        "235 only_the_single_infallible_exhaustive_callsite_is_inlined"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/llvm/struct_runs.rs",
+      "sha256": "9b7df906ae15059f6502e8f8ce27f82580abefb2125c0f3e6b72f5ff76182a4e",
+      "tests": [
+        "793 modular_index_batches_require_independent_pure_row_projections",
+        "818 run_folds_require_a_pure_independent_float_term"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/llvm/structs.rs",
+      "sha256": "5fa71149bca0c2b23ed4d4c6b08ffd7b8d9ca659640757e2f711340e7ddee5f2",
+      "tests": [
+        "470 packed_build_and_scan_have_no_per_row_record_allocations"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/llvm/text.rs",
+      "sha256": "ae9ccff0b844c14ea60f7026ca5a0819e8471f29e430a963521247e43f63e38e",
+      "tests": [
+        "458 unquote_borrows_only_an_immediately_selected_tail",
+        "480 only_selects_the_first_field_of_an_ephemeral_explicit_split",
+        "499 only_ephemeral_right_splits_with_literal_selection_are_fused"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/llvm/units.rs",
+      "sha256": "2bbd4d93f2e3637fc547943c308bd98a63b54b6fd7e5b83e327a0788d4d6dcd4",
+      "tests": [
+        "570 loop_helpers_are_local_to_the_unit_that_calls_them",
+        "602 arithmetic_definitions_follow_calls_in_their_own_unit",
+        "635 tagged_floor_division_is_defined_only_in_its_calling_unit",
+        "661 sequence_layout_follows_inline_reads",
+        "703 a_missing_key_links_the_foreign_repr_discovered_after_its_body",
+        "736 adapters_and_literal_roots_declare_only_their_foreign_uses",
+        "769 async_calls_and_exception_types_are_visible_to_their_callers",
+        "794 literal_body_and_caller_abi_invalidate_their_own_units"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/loop_fusion.rs",
+      "sha256": "34bbc82eca8ed32a56969d3f130c91dd9394eb3629eafc018b24bd3521e6bf2e",
+      "tests": [
+        "469 forwards_private_rows_and_preserves_observable_lists"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/loop_fusion/nullable.rs",
+      "sha256": "20f38d1985b6b462b2e15b31cf8d0554f04966964fbf5c420cb865803c88623e",
+      "tests": [
+        "335 only_skip_proven_absent_and_unobserved_rows"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/loop_fusion/periodic.rs",
+      "sha256": "cd7ee5df4d538e7970f4bf73cd472327dba1610b2a8aabddedfd7a7462f1e3d3",
+      "tests": [
+        "180 proves_each_scalar_repeats_without_loop_carried_dependencies"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/loop_fusion/records.rs",
+      "sha256": "ee465507862a1e7fba0d2fdeeb030bc8a4d9b6bbfa6a9ee56436962f8030c382",
+      "tests": [
+        "354 virtual_rows_require_a_pure_initializer_and_field_only_uses"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/main.rs",
+      "sha256": "031ec96fd98ed5e12a7d3c28429f1d8f62dd13205da8d771d5bcee676748431a",
+      "tests": [
+        "1176 private_link_inputs_match_the_native_arch_and_abi",
+        "1191 dangling_output_links_share_their_destinations_identity",
+        "1207 allocator_selects_the_sibling_runtime"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/modules.rs",
+      "sha256": "4d8e1af0c0be4be615b27c206971b3059f4a7cfab45e9a79aab3b01c425e8b4b",
+      "tests": [
+        "8009 print_function_is_a_future_directive_without_a_runtime_value",
+        "8045 dots_in_entry_basenames_do_not_name_packages_or_shadow_imports",
+        "8062 installed_archive_precedes_an_intrinsic_without_a_competing_source",
+        "8083 an_earlier_declaration_allows_the_selected_runtime_source",
+        "8102 adding_source_beside_a_lone_stub_invalidates_the_intrinsic_import",
+        "8124 missing_local_provider_is_a_search_input_not_a_failed_compilation",
+        "8158 optional_imports_in_dependencies_fail_even_when_the_module_exists",
+        "8195 mixed_dotted_imports_retain_the_checked_package_and_selected_children",
+        "8235 later_package_imports_are_visible_with_a_separate_type_declaration",
+        "8264 a_local_package_owns_its_bundled_child_name",
+        "8286 signature_declarations_reject_executable_or_open_signatures",
+        "8315 native_declarations_follow_package_ownership_and_preserve_initializers",
+        "8425 source_ownership_follows_the_winning_search_entry",
+        "8452 changing_an_extension_root_invalidates_the_compiled_source",
+        "8476 namespace_portions_track_directory_changes_and_concrete_module_precedence",
+        "8513 checked_discovery_sources_are_independent_of_search_roots",
+        "8559 project_import_config_uses_its_own_declarations",
+        "8584 distinct_packages_cannot_supply_the_same_static_module_initializer"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/modules/entry_profile.rs",
+      "sha256": "23482c49a76d4b05a787213c2e38d4454b35d5f8559507fe7e93131b490bdb0f",
+      "tests": [
+        "148 builtin_inventory_is_sorted_and_backed_by_fixed_operations",
+        "180 empty_profile_still_requires_a_fixed_class_base",
+        "199 excluded_suite_traps_and_remains_an_input",
+        "252 correlated_optional_argument_requires_the_callee_fallback_profile"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/modules/platform.rs",
+      "sha256": "f9a318a51df6c6b6279085d9cfff447808f26b7235356c01a963a919422cde92",
+      "tests": [
+        "301 conditional_imports_keep_the_runtime_guard_and_target_specific_fallback",
+        "326 select_for_the_executable_target_and_keep_the_original_source"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/modules/reachability.rs",
+      "sha256": "fe9fdce6e4d22bbd49d1320b4c03c52ea5877aeb86c96d7277de44c5b4fb3719",
+      "tests": [
+        "2915 class_data_mixin_retains_the_kind_of_an_unused_static_helper",
+        "2942 a_freezer_guard_requires_the_resolved_sys_module_and_literal_default",
+        "2974 target_attributes_require_proof_of_both_owner_and_platform",
+        "3010 implementation_guards_require_the_resolved_sys_module",
+        "3048 version_guards_need_the_resolved_module_and_a_literal_index",
+        "3065 version_prefix_ternaries_only_prune_resolved_pure_tests",
+        "3091 module_identity_lambda_requires_a_fixed_unary_call",
+        "3124 implementation_guards_preserve_dynamic_elif",
+        "3146 missing_record_key_roots_only_its_display_methods",
+        "3185 only_platform_methods_without_definition_time_effects_can_be_skipped",
+        "3222 follows_native_logging_calls",
+        "3247 follows_adapter_event_calls",
+        "3268 follows_aliases_and_methods_transitively",
+        "3297 imported_main_and_unused_methods_do_not_hide_class_initialization",
+        "3332 postponed_typed_dict_references_do_not_construct_a_runtime_class",
+        "3360 only_inert_unread_module_storage_can_be_skipped",
+        "3433 cold_lambda_defaults_preserve_definition_time_evaluation",
+        "3442 a_parameter_can_shadow_a_pruned_function_without_lowering_its_body",
+        "3449 state_and_replacement_protocols_follow_the_receiver",
+        "3467 bound_native_methods_do_not_retain_unrelated_methods_with_the_same_name",
+        "3496 typed_index_roots_survive_aliases_without_admitting_unrelated_methods",
+        "3520 typed_copy_discovers_a_second_implicit_call_in_the_runtime_branch",
+        "3543 typed_index_can_require_nested_container_display",
+        "3558 sys_index_protocol_follows_argument_binding",
+        "3580 hash_length_binding_roots_the_implicit_index_callback",
+        "3604 literal_text_methods_do_not_root_unrelated_source_methods",
+        "3664 skipped_bodies_must_be_valid_python",
+        "3677 reachable_only_checks_import_bindings_but_can_skip_cold_calls",
+        "3697 a_declaration_in_an_unused_function_cannot_supply_a_runtime_value",
+        "3714 cold_tuple_defaults_and_field_options_do_not_hide_definition_errors",
+        "3730 conditional_class_method_roots_its_runtime_callee_when_used",
+        "3764 dataclasses_see_inherited_defaults",
+        "3791 nested_membership_and_calls_fit_the_default_test_thread",
+        "3802 reflected_alias_keeps_the_forward_slot_with_no_explicit_attribute_read",
+        "3810 reachable_lengths_can_infer_their_numeric_return",
+        "3818 live_classes_cannot_hide_unsupported_protocols",
+        "3836 custom_dataclass_equality_must_match_generated_semantics",
+        "3869 attrgetter_reads_dotted_properties_methods_and_module_exports",
+        "3894 unused_defaults_can_read_an_earlier_module_literal",
+        "3904 retains_definition_time_side_effects",
+        "3914 unused_subclasses_require_ordinary_ancestors",
+        "3936 unused_method_overloads_can_only_skip_unobserved_registration",
+        "3959 unused_slot_lists_must_build_a_valid_class_namespace",
+        "3986 unused_classes_still_check_base_resolution_and_class_body_stores",
+        "4009 unused_integer_enums_require_distinct_literal_members",
+        "4023 unused_typing_records_must_have_valid_fields_and_no_eager_code",
+        "4042 implicit_dispatch_registration_is_live_with_its_dispatcher",
+        "4065 unused_patterns_and_factories_still_check_import_time_work",
+        "4102 validated_type_aliases_do_not_construct_their_parameters",
+        "4126 eager_typing_aliases_validate_their_arguments_even_when_unused",
+        "4144 checks_cache_options_before_omitting_an_unused_function",
+        "4155 checked_identity_decorators_do_not_require_a_dynamic_function_value",
+        "4198 generic_decorators_require_the_original_class_object",
+        "4247 unused_declarations_still_check_decorator_binding_and_application"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/modules/type_aliases.rs",
+      "sha256": "2876ddf9e3c3b8792dd26c92a568e6605484dea7273a1e4636cc525e3ecd372f",
+      "tests": [
+        "1994 eager_aliases_check_each_operation_and_the_class_lineage",
+        "2038 explicit_object_base_requires_the_builtin",
+        "2047 standard_enum_is_inert_as_an_argument_but_not_a_subscription",
+        "2063 eager_tuple_arms_do_not_run_arbitrary_subscriptions",
+        "2072 an_eager_union_requires_ordinary_metaclasses_throughout",
+        "2083 eager_subscriptions_require_the_original_generic_and_parameter"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/modules/type_aliases/applications.rs",
+      "sha256": "5be91343f519ffd7afa320ab8243fc564a95bebcf43c70cd4c9be5a7858ecee2",
+      "tests": [
+        "255 partial_arguments_keep_their_owner_and_validate_both_layouts",
+        "285 custom_subscription_is_never_erased"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/numbered_keys.rs",
+      "sha256": "417e916f93e23fbe1bc4a62b17a957f49f72d4461b3647bf86fa6393fe8f1709",
+      "tests": [
+        "156 only_matching_guarded_keys_share_the_inserted_value"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/pair_tables.rs",
+      "sha256": "231dfd7e12d5bf391f0d496d19b23555086ae53e23191cc04db062f96e91a63a",
+      "tests": [
+        "564 flat_rows_keep_a_snapshot_only_for_single_field_observers",
+        "593 independent_rows_can_be_unused_or_live_across_calls",
+        "626 a_shared_parameter_links_only_its_own_callers_and_aliases",
+        "658 an_indirect_caller_keeps_the_result_layout_ordinary",
+        "679 escaping_rows_keep_normal_identity_and_readers_use_a_stable_view"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/policy.rs",
+      "sha256": "6cebca896cd715419ba057c1a54ca89a4827f9ee135d067e6ce1e4dfd4bc305c",
+      "tests": [
+        "117 canonical_signed_literals",
+        "142 machine_integer_chain_has_a_single_result_boundary",
+        "172 isolated_tagged_update_has_a_wrapping_wide_path",
+        "189 local_integer_loops_call_each_other_without_materializing_handles",
+        "208 unsupported_callees_keep_the_checked_call_chain",
+        "216 raw_conversions_and_power_bypass_big_integer_construction"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/policy/arrays.rs",
+      "sha256": "89d16048cb0ddcc09af7aab0f0ae0b51eb31f431a9d6f0d61678e65fe6967ac6",
+      "tests": [
+        "112 reads_and_updates_stay_private",
+        "119 an_alias_resize_or_rebinding_prevents_the_layout"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/policy/fields.rs",
+      "sha256": "4ff525467a6df03196708438ff5038869185e7700e1bdf1d1d2f1241cdf72c5d",
+      "tests": [
+        "254 optional_presence_never_borrows_an_integer_payload_bit",
+        "304 isolated_record_reads_have_no_borrowed_owner",
+        "330 only_field_to_field_snapshots_remain_raw",
+        "358 typed_lists_and_checked_display_share_the_selected_layout",
+        "388 inherited_prefixes_keep_their_common_abi"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/policy/fields/bounds.rs",
+      "sha256": "a8ca6ce514e335c83875322d95bb70bed259af772c9a8b8799223250dd2364c6",
+      "tests": [
+        "263 bounded_updates_require_every_writer_and_no_list_escape"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/range_specialization.rs",
+      "sha256": "ee251e1f12f408a8f1bc5032604a89999200873d80fd680272a2639a16136d96",
+      "tests": [
+        "176 guard_proves_final_increment_and_index_without_erasing_target_ownership",
+        "247 effectful_scoped_stop_is_captured_once_after_its_own_loop_rewrite",
+        "285 nested_body_and_else_loops_are_not_cloned_recursively",
+        "317 existing_proofs_and_unsupported_controls_remain_unchanged"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/ranges.rs",
+      "sha256": "4486a95023b445bf87e72c1fe8b9cc5baa19e92d2ffcf0d4cd427ba3745692d7",
+      "tests": [
+        "1744 recover_only_mathematically_exact_wrapped_operations",
+        "1785 native_inputs_follow_formal_order_and_all_record_writers",
+        "1868 native_optional_field_proves_only_the_unwrapped_payload",
+        "1904 global_literal_ranges_include_teardown_and_all_writers",
+        "1936 boolean_values_preserve_nested_guard_ranges",
+        "1957 scoped_expansion_preserves_index_range_proofs",
+        "1985 scoped_integer_owners_include_moves_and_cleanup",
+        "2038 moved_and_cleared_slots_reset_only_exact_integers",
+        "2069 suspended_pipeline_cleanup_preserves_nonnegative_list_cursors",
+        "2101 scoped_cleanup_restores_integers_on_every_loop_exit",
+        "2139 scoped_branch_writes_join_every_normal_successor",
+        "2190 scoped_comparison_keeps_the_earlier_operand_snapshot",
+        "2229 scoped_while_tests_participate_in_the_fixed_point",
+        "2270 conditional_results_join_only_the_selected_branch_ranges",
+        "2286 conditional_unknown_arm_prevents_small_integer_proof",
+        "2298 heap_indices_and_arithmetic_survive_loop_widening",
+        "2355 guards_refine_successors_but_not_prior_operands",
+        "2408 loop_growth_breaks_and_continues_invalidate_small_facts",
+        "2452 range_targets_reset_but_rebound_exit_values_remain_unknown",
+        "2505 range_control_proofs_include_final_increment",
+        "2572 small_locals_reject_parameters_and_any_unknown_replacement",
+        "2600 small_locals_propagate_move_owners_until_stable",
+        "2623 small_locals_reject_unreachable_writes_without_facts",
+        "2640 mapping_iteration_invalidates_integer_outputs",
+        "2676 heap_reads_stay_unknown_while_length_snapshots_survive_mutation",
+        "2715 signed_rounding_and_analysis_overflow_are_conservative",
+        "2751 bitwise_intervals_enclose_every_signed_result",
+        "2792 loop_else_transfers_join_the_enclosing_loop"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/record_copies.rs",
+      "sha256": "f2af083f0607253dbe1004eb944bdc1d035cd53715462c9c4dc77a8f2e6dbcb9",
+      "tests": [
+        "453 reconstructible_copies_only_disappear_for_a_nonescaping_reader"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/reductions.rs",
+      "sha256": "fca124962e1e10e31f500e4d5a9f0c9268782c30f23ae2614234d537203de24f",
+      "tests": [
+        "502 canonical_comprehension_reduction_keeps_a_checked_fallback",
+        "554 reverse_iteration_and_negative_terms_use_the_same_trip_bound",
+        "579 only_the_exact_pre_advance_read_loses_its_bounds_check",
+        "613 prefix_scopes_and_branches_keep_the_same_cursor_and_source_proof",
+        "659 continue_and_break_after_cursor_advance_only_reduce_the_budget",
+        "682 rejects_unknown_terms_nonzero_start_and_unstable_induction",
+        "760 expression_hidden_cleanup_invalidates_cursor_identity",
+        "802 budget_has_one_term_of_headroom_and_rejects_unbounded_growth"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/reductions/existence.rs",
+      "sha256": "633bf186139bc9957f9dffacc50b634b52339fec952e50e9a2031a87cb272372",
+      "tests": [
+        "108 a_wrapping_counter_requires_a_trip_bound",
+        "134 skip_only_unobservable_iterations"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/reductions/repeated.rs",
+      "sha256": "976b9a1deede687dada80b18a7315b5edb44f706623fe80e41bc70329f7a61e0",
+      "tests": [
+        "440 share_only_unobserved_records_with_field_initializers",
+        "480 unpack_requires_pure_dispatch_and_unmodified_results",
+        "513 query_requires_stable_inputs_and_no_cleanup_effects",
+        "536 repeat_only_private_independent_numeric_work"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/reductions/repeated/additive.rs",
+      "sha256": "a840e3c0cd821005ba49772a21de635cce0f3ee60b341339b19796d93d7e49b0",
+      "tests": [
+        "185 scale_only_stable_read_only_integer_queries"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/reductions/repeated/periodic.rs",
+      "sha256": "2d7299e9c738ce6cafa6a6fa7f72769d8d01a1b5e70ce24f07d6541d781b54cb",
+      "tests": [
+        "162 a_call_must_only_accumulate_its_one_integer_argument"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/single_emission_tests.rs",
+      "sha256": "82a3d4909bb764d378211785b83df387a82cf48d3a40541e1c0e09e6b380fabb",
+      "tests": [
+        "37 eager_builtin_operands_stop_at_a_nonreturning_call",
+        "76 stopped_layout_belongs_to_the_original_call_and_arguments",
+        "115 textwrap_functions_compile_for_fixed_string_callers",
+        "131 an_escaping_bound_method_keeps_its_default_and_fixed_callable",
+        "142 an_unused_aggregate_return_does_not_change_a_bound_callback",
+        "167 bound_callbacks_preserve_parameter_contracts",
+        "188 bound_wrapper_emits_once_with_its_fixed_callable_layout",
+        "215 a_file_build_records_the_root_of_its_source_package",
+        "238 parsed_json_key_preserves_a_later_declared_argument_diagnostic",
+        "266 a_pickle_reducer_is_rejected_before_emission",
+        "291 interleaved_import_preserves_another_modules_list_contract",
+        "311 eager_comprehension_exports_only_guaranteed_assignments",
+        "338 testing_a_stored_value_can_call_bool_again"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/slice_sum_validation.rs",
+      "sha256": "f029d5fee912b201287e7861b832ed530e424fef2f3851c221b78d29acc88cdf",
+      "tests": [
+        "66 bounded_slice_sums"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/sorted_rows.rs",
+      "sha256": "a3bcd5f6194b006ec92c40c1a9d881328cb2a604c7f927e226ce9d4c1fcdfdcb",
+      "tests": [
+        "149 only_field_ordered_list_builds_are_fused_after_checking"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/split_fields.rs",
+      "sha256": "77d74da3a34b6e2b4f2a5d4eb5e34397ebe1bcdcf846be092f69b08aa996da8d",
+      "tests": [
+        "184 parse_numbers_from_an_existing_column_only_if_the_split_is_private",
+        "197 repeated_labels_require_private_lists_and_unobserved_field_identity",
+        "237 repeated_set_keys_and_nested_record_loops_share_column_spans",
+        "264 replaces_only_private_projections_with_bounded_indices"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/split_fields/disjoint.rs",
+      "sha256": "a85a92d057ebab8dd8f71a33baaf5ba119bc4213a611479ad2d05e26b58ee6de",
+      "tests": [
+        "120 only_unobserved_lists_become_delimiter_scans",
+        "149 borrow_private_fields_without_moving_observable_operations"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/split_fields/edit.rs",
+      "sha256": "04d01f1a7e874aea8b1ab74b08df1b58ef75fc14497562e934f19d9769d30a69",
+      "tests": [
+        "264 private_edits_require_a_dominating_read_and_the_original_delimiter"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/split_fields/output.rs",
+      "sha256": "8040dd776f74beed20b8d9c5d6d630ad9f3c9ca88462eac86afd9ad3106840e1",
+      "tests": [
+        "107 delimited_writes_keep_escaping_and_mutated_lists"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/syntax.rs",
+      "sha256": "fb5bf8dfc0daddd72fa355c27afb0eab5e37dd0e8912af3c4edac63b6934eaed",
+      "tests": [
+        "380 capture_keeps_the_revision_and_distinguishes_identical_offsets",
+        "410 typed_ids_cannot_escape_their_tree",
+        "419 receiver_binding_preserves_nested_operands_and_keyword_order"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/truth_results.rs",
+      "sha256": "83cde5b1d327d87c0c7c1c0e2f720cd1bcf8c9207d2cbad9276cf7bbf23e5fc0",
+      "tests": [
+        "144 project_only_the_test_and_preserve_the_value_abi",
+        "176 stored_results_do_not_create_an_extra_entry"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/tuples.rs",
+      "sha256": "478daca1040b218308056241b919f07c891c7a44fb20f0add45b329b4a1775e5",
+      "tests": [
+        "524 reordered_producer_arguments_keep_evaluation_order_and_parameter_types",
+        "592 cleared_unpacking_roots_do_not_materialize_tuples",
+        "645 scoped_tuple_constructor_publishes_after_rhs_cleanup",
+        "690 divmod_scalarization_keeps_single_operand_evaluation",
+        "711 fixed_tuple_sum_uses_scalar_components",
+        "746 fixed_tuple_sum_preserves_source_start_and_conversion_order",
+        "796 fixed_tuple_sum_keeps_escaping_aggregate",
+        "822 expression_scope_scalarizes_tuple_and_keeps_failure_cleanup"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/tuples/arguments.rs",
+      "sha256": "366b173a94f405782d2e7ca10f80ad5358f162e8882000a0f48427763bd0e4ac",
+      "tests": [
+        "233 known_arity_can_read_the_selected_field_without_an_owned_local",
+        "257 conditional_reassignment_keeps_the_selected_local",
+        "279 variants_still_enter_their_python_frames",
+        "289 trailing_local_arguments_need_no_temporary_owners",
+        "300 forwarding_fields_only_reconstructs_a_tuple_for_a_borrowed_join",
+        "342 unproven_reads_and_tuple_identity_keep_the_original_call",
+        "359 code_growth_is_bounded_across_many_small_readers"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/types.rs",
+      "sha256": "83ed103d41cd5bc49fb0bfd5d1b3dfed91eed40b3f8a13f3a1fe31adaa6e250d",
+      "tests": [
+        "4109 flow_joins_never_introduce_or_drop_stored_tags",
+        "4154 tagged_container_arms_are_canonical_and_invariant",
+        "4175 tuple_views_only_admit_words_already_in_the_target_representation",
+        "4194 tuple_elements_can_own_resources_through_contexts_and_suspended_frames",
+        "4207 shared_tuple_descriptions_stop_expanding"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/types/recursive.rs",
+      "sha256": "deef95b69f04d2e8fe0b87a253ffd2415c542f58c7f609dd0dfd9a0e4ee57c56",
+      "tests": [
+        "116 recursion_uses_one_identity_and_only_its_back_edges",
+        "142 ordinary_lists_keep_structural_identity_after_a_failed_resolution",
+        "157 a_list_cannot_own_itself_without_a_traceable_field"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/verify.rs",
+      "sha256": "01cdf29b7754f80f65ccdffeb1ded2d2e6c647bcefd720ac08fc341e2faaf762",
+      "tests": [
+        "904 mutable_global_cannot_be_read_as_fixed",
+        "930 rejects_inference_markers_in_storage_and_executable_operations",
+        "944 list_spread_requires_a_display_and_an_operand",
+        "960 checks_format_field_labels_and_types_before_emission",
+        "992 extra_attributes_depend_on_checked_uses_and_exact_payloads",
+        "1029 checks_type_identities_before_using_shape_accessors",
+        "1048 checks_call_permutations_types_and_results",
+        "1102 checks_bound_targets_and_indirect_signatures",
+        "1141 checks_the_awaited_result_of_a_coroutine_callback",
+        "1167 weak_proxy_upgrade_returns_its_referent_class",
+        "1179 callable_context_returns_the_bound_method_receiver_class",
+        "1225 checks_sumprod_float_result_requires_a_nonempty_list_literal",
+        "1274 checks_specialized_shapes_and_bounds_without_reproving_them",
+        "1313 visits_hidden_scopes_and_reports_the_failing_stage",
+        "1348 rejects_inconsistent_expression_storage"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/wasi_support.rs",
+      "sha256": "965ae5537ac88322dd874c75708aad97db908f5866a9cc1cdf4016fc4b2b5045",
+      "tests": [
+        "360 finds_modules_attributes_and_aliases",
+        "389 supported_programs_have_no_uses",
+        "396 sockets_warn_only_before_preview_2",
+        "406 threads_warn_only_without_threads",
+        "415 every_entry_has_a_reason"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/wasm_parts.rs",
+      "sha256": "2c465919473141a32827c6faa0d08787f587ff9927c3ae1b2b5c3daf493b5337",
+      "tests": [
+        "158 plain_programs_need_no_parts",
+        "163 literals_and_imports_select_parts",
+        "180 link_args_name_symbols"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/watch.rs",
+      "sha256": "d2d279bb9238dfdccb01f7a52935a2a9deaae4017b13ed8022f31c55fac246b0",
+      "tests": [
+        "370 selected_source_follows_the_open_handle",
+        "397 a_later_source_keeps_shadowed_native_candidates_out_of_the_watch",
+        "427 creating_or_editing_an_entry_profile_invalidates_the_check",
+        "454 edits_and_new_imports_in_watched_directories_reuse_the_subscription",
+        "489 edits_between_loading_and_subscribing_suppress_stale_results"
+      ]
+    },
+    {
+      "path": "crates/imre-compiler/src/write_parts.rs",
+      "sha256": "8faba5790e12bf7f28b2d603be484a99792c202a12530cf8c6290816f24a8b28",
+      "tests": [
+        "216 percent_rows_preserve_argument_order_and_checked_conversions",
+        "235 fixed_rows_print_fragments_without_a_temporary_list",
+        "255 fuse_only_discarded_writes_in_source_order"
+      ]
+    }
+  ]
+}

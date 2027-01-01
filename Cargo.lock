@@ -1134,6 +1134,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "imre-ir"
+version = "0.2.2"
+
+[[package]]
 name = "imre-libc-compat"
 version = "0.2.2"
 dependencies = [

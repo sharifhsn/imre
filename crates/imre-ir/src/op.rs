@@ -1,0 +1,183 @@
+use crate::{Class, Func, Keywords, Symbol};
+
+// Parameter and constant identities are logical. Even arbitrarily long integer
+// literals need just one symbol, regardless of storage and overflow policy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Op {
+    Param,
+    None,
+    Bool(bool),
+    Int(Symbol),
+    Float(Symbol),
+    Str(Symbol),
+    Function(Func),
+    Class(Class),
+    Builtin(Builtin),
+    Unbound(Symbol),
+    ReadLocal(Symbol),
+    LoadGlobal(Symbol),
+    StoreGlobal(Symbol),
+    DeleteGlobal(Symbol),
+    Get(Symbol),
+    Set(Symbol),
+    Delete(Symbol),
+    Unary(Unary),
+    Binary(Binary),
+    Augment(Binary),
+    Compare(Compare),
+    Truth,
+    Call,
+    CallNamed(Keywords),
+    List,
+    Tuple,
+    SetLiteral,
+    Dict,
+    Index,
+    SetIndex,
+    DeleteIndex,
+    Unpack(u32),
+    Iter,
+    Advance,
+    Ready,
+    Item,
+    /// Read the pending exception at a handler entry.
+    Exception,
+    /// Read the incoming value on a generator resume edge.
+    Sent,
+    /// A reachable source construct without native semantics is a diagnostic.
+    Unsupported(Symbol),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Builtin {
+    Print,
+    Range,
+    Len,
+    Int,
+    Bool,
+    Float,
+    Str,
+    Abs,
+    Min,
+    Max,
+    Pow,
+    Divmod,
+    Hash,
+    List,
+    Tuple,
+    Set,
+    Dict,
+    Enumerate,
+    Zip,
+    Sum,
+    All,
+    Any,
+    Iter,
+    Next,
+    GetAttr,
+    SetAttr,
+    HasAttr,
+    DelAttr,
+    Id,
+    Type,
+    IsInstance,
+    Argv,
+    Time,
+    Sqrt,
+    Log,
+    Seed,
+    Random,
+    RandRange,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Binary {
+    Add,
+    Sub,
+    Mul,
+    MatMul,
+    TrueDiv,
+    FloorDiv,
+    Rem,
+    Pow,
+    And,
+    Or,
+    Xor,
+    Shl,
+    Shr,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Unary {
+    Pos,
+    Neg,
+    Invert,
+    Not,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Compare {
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    Is,
+    IsNot,
+    In,
+    NotIn,
+}
+
+impl Op {
+    /// Potential language failure prior to any proof. Allocation failures
+    /// for internal compiler metadata are outside the program's semantics.
+    pub const fn fallible(self) -> bool {
+        use Op::*;
+        !matches!(
+            self,
+            Param
+                | None
+                | Bool(_)
+                | Int(_)
+                | Float(_)
+                | Str(_)
+                | Function(_)
+                | Class(_)
+                | Builtin(_)
+                | Unbound(_)
+                | Ready
+                | Item
+                | Exception
+                | Sent
+                | Compare(crate::Compare::Is | crate::Compare::IsNot)
+        )
+    }
+
+    pub fn accepts(self, arity: usize) -> bool {
+        use Op::*;
+        match self {
+            Param | None | Bool(_) | Int(_) | Float(_) | Str(_) | Function(_) | Class(_)
+            | Builtin(_) | Unbound(_) | LoadGlobal(_) | DeleteGlobal(_) | Sent | Exception
+            | Unsupported(_) => arity == 0,
+            ReadLocal(_) | StoreGlobal(_) | Get(_) | Delete(_) | Unary(_) | Truth | Unpack(_)
+            | Iter | Advance | Ready | Item => arity == 1,
+            Set(_) | Binary(_) | Augment(_) | Compare(_) | Index | DeleteIndex => arity == 2,
+            SetIndex => arity == 3,
+            Call | CallNamed(_) => arity >= 1,
+            Dict => arity.is_multiple_of(2),
+            Tuple | List | SetLiteral => true,
+        }
+    }
+
+    pub fn symbol(self) -> Option<Symbol> {
+        use Op::*;
+        match self {
+            Int(n) | Float(n) | Str(n) | Unbound(n) | ReadLocal(n) | LoadGlobal(n)
+            | StoreGlobal(n) | DeleteGlobal(n) | Get(n) | Set(n) | Delete(n) | Unsupported(n) => {
+                Some(n)
+            }
+            _ => Option::None,
+        }
+    }
+}

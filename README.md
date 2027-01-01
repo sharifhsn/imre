@@ -1,5 +1,12 @@
 # <img src="docs/assets/imre-mark.svg" width="24" height="24" alt=""> Imre
 
+> [!IMPORTANT]
+> Public main is undergoing a [breaking compiler rewrite](docs/rewrite/architecture.md).
+> See the [current support and verification record](docs/rewrite/status.md).
+> The examples, build instructions and historical results below describe
+> [the pre-rewrite compiler](https://github.com/sharifhsn/imre/tree/pre-rewrite-2027-01-01)
+> until individually revalidated.
+
 Imre compiles a subset of Python ahead of time into standalone native programs.
 
 > [!WARNING]

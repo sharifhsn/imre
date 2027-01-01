@@ -1,0 +1,122 @@
+//! The representation-independent program. No parser, type checker, runtime
+//! layout or LLVM dependencies belong in this crate.
+#![forbid(unsafe_code)]
+
+mod body;
+mod graph;
+mod names;
+mod op;
+mod policy;
+mod verify;
+
+pub use body::*;
+pub use graph::*;
+pub use names::*;
+pub use op::*;
+pub use policy::*;
+pub use verify::*;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Span {
+    /// Half-open byte offsets in the UTF-8 source owned by the function.
+    pub start: u32,
+    pub end: u32,
+}
+
+impl Span {
+    pub fn new(start: u32, end: u32) -> Self {
+        Self { start, end }
+    }
+    pub fn range(self) -> std::ops::Range<usize> {
+        self.start as usize..self.end as usize
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Problem {
+    pub file: File,
+    pub span: Span,
+    pub message: String,
+}
+
+impl Problem {
+    pub fn new(file: File, span: Span, message: impl Into<String>) -> Self {
+        Self {
+            file,
+            span,
+            message: message.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Source {
+    pub name: String,
+    pub text: std::sync::Arc<str>,
+}
+
+impl Source {
+    /// Compute user-visible columns only for diagnostics, never on the hot path.
+    pub fn position(&self, at: u32) -> (usize, usize) {
+        let prefix = &self.text[..self.text.floor_char_boundary(at as usize)];
+        let line = 1 + prefix.bytes().filter(|b| *b == b'\n').count();
+        let col = prefix
+            .rsplit('\n')
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .count()
+            + 1;
+        (line, col)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Function {
+    pub file: File,
+    pub name: Symbol,
+    pub params: Vec<Symbol>,
+    pub body: Body,
+}
+
+#[derive(Debug, Clone)]
+pub struct ClassDef {
+    pub name: Symbol,
+    pub bases: Vec<Class>,
+    pub methods: Vec<(Symbol, Func)>,
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct Program {
+    pub names: Names,
+    pub files: Vec<Source>,
+    pub functions: Vec<Function>,
+    pub classes: Vec<ClassDef>,
+    /// Keyword names in source order, following all positional arguments.
+    pub keywords: Vec<Vec<Symbol>>,
+}
+
+impl Program {
+    pub const ENTRY: Func = Func::new(0);
+
+    pub fn function(&self, f: Func) -> &Function {
+        &self.functions[f.index()]
+    }
+    pub fn class(&self, c: Class) -> &ClassDef {
+        &self.classes[c.index()]
+    }
+    pub fn name(&self, s: Symbol) -> &str {
+        self.names.get(s)
+    }
+    pub fn at(&self, f: Func, v: Value, msg: impl Into<String>) -> Problem {
+        let fun = self.function(f);
+        Problem::new(fun.file, fun.body.span(v), msg)
+    }
+    pub fn display(&self, issue: &Problem) -> String {
+        let Some(source) = self.files.get(issue.file.index()) else {
+            return format!("Imre: {}", issue.message);
+        };
+        let (line, col) = source.position(issue.span.start);
+        format!("{}:{line}:{col}: Imre: {}", source.name, issue.message)
+    }
+}

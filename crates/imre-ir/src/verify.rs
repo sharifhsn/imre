@@ -1,0 +1,176 @@
+use crate::{BlockId, Body, EdgeId, Graph, Op, Program, Span, Term, Unwind, Value};
+
+/// The graph is also the reusable def-use legality index for consumers.
+pub fn verify_body(body: &Body) -> Result<Graph, String> {
+    let mut used = vec![false; body.edges().len()];
+    let mut handler = vec![false; body.edges().len()];
+    let mut resume = vec![false; body.edges().len()];
+    let valid = |v: Value| v.index() < body.values().len();
+    let mut edge = |e: EdgeId| -> Result<(), String> {
+        let Some(seen) = used.get_mut(e.index()) else {
+            return Err(format!("invalid edge {e:?}"));
+        };
+        if std::mem::replace(seen, true) {
+            return Err(format!("repeated edge {e:?}"));
+        }
+        let b = body.target(e);
+        if b == Body::ENTRY || b.index() >= body.blocks().len() {
+            return Err(format!("invalid target {b:?} of {e:?}"));
+        }
+        if body.params(b).len() != body.inputs(e).len() {
+            return Err(format!("edge argument count mismatch on {e:?}"));
+        }
+        Ok(())
+    };
+
+    for b in body.blocks() {
+        for &v in body.ops(b) {
+            let inst = body.inst(v);
+            if inst.op == Op::Param || !inst.op.accepts(body.args(v).len()) {
+                return Err(format!("illegal opcode or arity at {v:?}"));
+            }
+            if inst.op.fallible() == (inst.unwind == Unwind::Infallible) {
+                return Err(format!("incorrect exception continuation at {v:?}"));
+            }
+            if let Unwind::Handler(e) = inst.unwind {
+                edge(e)?;
+                handler[e.index()] = true;
+            }
+        }
+        for e in body.term(b).edges() {
+            edge(e)?;
+        }
+        if let Term::Yield {
+            resume: ok, throw, ..
+        } = body.term(b)
+        {
+            handler[throw.index()] = true;
+            resume[ok.index()] = true;
+        }
+    }
+    if used.contains(&false) {
+        return Err("orphan edge".into());
+    }
+
+    let graph = Graph::compute(body)?;
+    for e in body.edges() {
+        for &v in body.inputs(e) {
+            if !valid(v) || !graph.available_on(v, e) {
+                return Err(format!("{v:?} does not dominate {e:?}"));
+            }
+        }
+    }
+    for b in body.blocks() {
+        let preds = graph.incoming(b);
+        for &v in body.ops(b) {
+            let args = body.args(v);
+            for &arg in args {
+                if !valid(arg) || !graph.available_before(arg, v) {
+                    return Err(format!("{arg:?} does not dominate {v:?}"));
+                }
+            }
+            match body.op(v) {
+                Op::Exception if preds.is_empty() || !preds.iter().all(|e| handler[e.index()]) => {
+                    return Err(format!("exception outside handler in {b:?}"));
+                }
+                Op::Sent if preds.is_empty() || !preds.iter().all(|e| resume[e.index()]) => {
+                    return Err(format!("sent value outside resume in {b:?}"));
+                }
+                Op::Ready | Op::Item if body.op(args[0]) != Op::Advance => {
+                    return Err(format!("invalid step projection at {v:?}"));
+                }
+                Op::Item if !item_edge(body, &graph, b, args[0]) => {
+                    return Err(format!("item without success edge at {v:?}"));
+                }
+                _ => (),
+            }
+        }
+        if let Some(v) = body.term(b).operand()
+            && (!valid(v) || !graph.available_at_end(v, b))
+        {
+            return Err(format!("{v:?} does not dominate terminator of {b:?}"));
+        }
+    }
+    Ok(graph)
+}
+
+// An Item is the unwrapped payload on the non-exhausted branch. This
+// invariant is part of the iterator protocol, independent of its storage.
+fn item_edge(body: &Body, graph: &Graph, b: BlockId, step: Value) -> bool {
+    !graph.incoming(b).is_empty()
+        && graph.incoming(b).iter().all(|&edge| {
+            matches!(body.term(graph.source(edge)), Term::Branch { condition, yes, .. }
+            if yes == edge && body.values().len() > condition.index()
+                && body.op(condition) == Op::Ready && body.args(condition) == [step])
+        })
+}
+
+pub fn verify(program: &Program) -> Result<Vec<Graph>, String> {
+    let names = &program.names;
+    if program.functions.is_empty() || !program.function(Program::ENTRY).params.is_empty() {
+        return Err("missing parameterless module entry".into());
+    }
+    for class in &program.classes {
+        if !names.contains(class.name)
+            || class
+                .bases
+                .iter()
+                .any(|b| b.index() >= program.classes.len())
+            || class
+                .methods
+                .iter()
+                .any(|&(n, f)| !names.contains(n) || f.index() >= program.functions.len())
+        {
+            return Err("invalid class member".into());
+        }
+    }
+    for keys in &program.keywords {
+        let mut seen = std::collections::HashSet::new();
+        if keys.iter().any(|&k| !names.contains(k) || !seen.insert(k)) {
+            return Err("invalid or repeated keyword name".into());
+        }
+    }
+
+    let mut graphs = Vec::with_capacity(program.functions.len());
+    for fun in &program.functions {
+        let Some(file) = program.files.get(fun.file.index()) else {
+            return Err("invalid file".into());
+        };
+        let span_ok = |s: Span| file.text.get(s.range()).is_some();
+        let body = &fun.body;
+        if !names.contains(fun.name)
+            || fun.params.iter().any(|&n| !names.contains(n))
+            || fun.params.len() != body.params(Body::ENTRY).len()
+        {
+            return Err("invalid function signature".into());
+        }
+        if body.blocks().any(|b| !span_ok(body.end_span(b))) {
+            return Err("invalid terminator span".into());
+        }
+        for v in body.values() {
+            let op = body.op(v);
+            if !span_ok(body.span(v)) || op.symbol().is_some_and(|s| !names.contains(s)) {
+                return Err(format!("invalid source span or symbol at {v:?}"));
+            }
+            match op {
+                Op::Function(f) if f.index() >= program.functions.len() => {
+                    return Err("invalid callee".into());
+                }
+                Op::Class(c) if c.index() >= program.classes.len() => {
+                    return Err("invalid class".into());
+                }
+                Op::CallNamed(k)
+                    if program
+                        .keywords
+                        .get(k.index())
+                        .is_none_or(|keys| keys.len() >= body.args(v).len()) =>
+                {
+                    return Err("invalid keyword arguments".into());
+                }
+                _ => (),
+            }
+        }
+        graphs.push(verify_body(body).map_err(|e| format!("{}: {e}", program.name(fun.name)))?);
+    }
+    Ok(graphs)
+}

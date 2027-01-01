@@ -1,4 +1,4 @@
-use crate::{Database, ENTRY, span, ssa::Ssa};
+use crate::{ENTRY, span, ssa::Ssa};
 use imre_ir::*;
 use ruff_python_ast as ast;
 use std::collections::HashSet;
@@ -26,7 +26,7 @@ pub(super) fn translate<'db>(
     source: Source,
     suite: ast::Suite<'_>,
     index: &'db SemanticIndex<'db>,
-    db: &'db Database,
+    nested: &[ast::name::Name],
 ) -> Result<Program, Problem> {
     let mut ir = Program::default();
     let end = Span::new(0, source.text.len() as u32);
@@ -34,18 +34,10 @@ pub(super) fn translate<'db>(
 
     // Module bindings that cannot be observed from another scope are ordinary
     // SSA locals. Global declarations and reads through other scopes share cells.
-    let mut shared = HashSet::new();
-    for scope in index.scope_ids() {
-        let scope = scope.file_scope_id(db);
-        if scope.is_global() {
-            continue;
-        }
-        for symbol in index.place_table(scope).symbols() {
-            if !symbol.is_local() && !symbol.is_nonlocal() {
-                shared.insert(ir.names.intern(symbol.name().as_str()));
-            }
-        }
-    }
+    let shared = nested
+        .iter()
+        .map(|name| ir.names.intern(name.as_str()))
+        .collect();
     let entry = ir.names.intern("__main__");
     let mut unit = Unit {
         ir,

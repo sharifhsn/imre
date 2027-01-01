@@ -220,3 +220,33 @@ apply it to an embedded host or another allocator's objects. Related
 isolation in JIT hosts. Weak references, prompt finalization, foreign roots
 and unregistered threads require further lifetime machinery. Check runtime
 dependencies independently for purely scalar programs.
+
+## Which module bindings need shared storage?
+
+[ty's treatment of nested writes](https://github.com/astral-sh/ruff/pull/31143)
+separates visibility from class membership. Writing a global in a method
+does not define a field. A class may also read a module name before binding
+a class-local name with the same spelling. And an enclosing function's
+cell trumps ordinary global lookup. [Class scope in generic aliases](https://github.com/astral-sh/ruff/pull/29915)
+illustrates why walking raw parents by name can get even a simple
+unqualified load wrong. Reuse ty's visible ancestor and declaration rules.
+
+[Reaching definitions](https://github.com/astral-sh/ruff/pull/28422)
+carry information about absence and completeness. [Deferred evaluation](https://github.com/astral-sh/ruff/pull/29685)
+also affects which definition may reach a read. Deriving a final value
+or definite initialization directly from the file symbol table would
+conflate lexical lookup and execution order. Keep the new Salsa query
+lexical. Use sorted names as its result so unrelated row numbering changes
+do not propagate as changes to the set. The call graph, memory effects
+and liveness stay in Imre, where the entry and policy are known.
+
+The [implementation in ty](https://github.com/sharifhsn/ruff/commit/e793e7ab155be35c8f5d569eaf187df9fd4ea1fe)
+uses the same indexed flat rows and scope runs as other place queries.
+A first attempt classified every method definition as a possible module
+read because ty records a use for overload discovery. The class lookup
+test caught that. Looking up actual name expressions in the indexed
+class runs excludes synthetic identifier uses and member ordinals. No
+per-symbol bits or serialized index fields were added. This is conservative
+for class reads dominated by a class-local assignment. Reflection on a
+module namespace will need additional exposure of bindings, even those
+with no lexical reads in other scopes.

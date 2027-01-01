@@ -150,8 +150,9 @@ flat AST in [the experimental fork](https://github.com/sharifhsn/ruff).
 Remove old parser versions, intermediate trees, conversions and temporary
 adapters. Prefer compact IDs, side tables for
 source ranges and direct arena traversal. Study prior discussions and
-rejected designs. Modify the fork when warranted. Evaluate keeping
-Imre-specific analyses in the same incremental query graph as ty while
+rejected designs. Develop ty directly in the same fork as Ruff. Use ty
+for shared lexical and semantic queries such as [nested module lookup](rewrite/research.md#which-module-bindings-need-shared-storage).
+Keep investigating deeper integration of whole-program facts while
 preserving parallelism, dependency precision, diagnostics and semantics.
 Record cold, warm, single-edit and Rust development timings, peak memory
 and artifact sizes for the baseline and rewrite checkpoints.

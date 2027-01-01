@@ -128,6 +128,7 @@ impl Session {
         if let Some(error) = index.semantic_syntax_errors().first() {
             return Err(Problem::new(ENTRY, range(error.range), error.to_string()));
         }
-        lower::translate(source, parsed.suite(), index, db)
+        let shared = ty_python_core::nested_module_references(db, program_file);
+        lower::translate(source, parsed.suite(), index, shared)
     }
 }

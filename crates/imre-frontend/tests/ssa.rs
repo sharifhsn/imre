@@ -124,3 +124,27 @@ fn comprehension_iteration_is_scoped_and_reuses_the_for_protocol() {
     let returned = b.values().find(|&v| b.op(v) == Op::Tuple).unwrap();
     assert_eq!(b.args(b.args(returned)[1]), b.params(Body::ENTRY));
 }
+
+#[test]
+fn scope_edits_change_module_storage_without_spilling_shadowed_names() {
+    let mut session = Session::new().unwrap();
+    for (param, body, shared) in [
+        ("x", "return x", false),
+        ("", "return x", true),
+        ("x", "def inner(): return x\n return inner", false),
+        ("", "global x\n x = 2", true),
+        ("", "return 3", false),
+    ] {
+        let text = format!("x=1\ndef outer({param}):\n {body}\n");
+        let p = session.compile(source(&text)).unwrap();
+        verify(&p).unwrap();
+        let module = &p.function(Program::ENTRY).body;
+        assert_eq!(
+            module
+                .values()
+                .any(|v| matches!(module.op(v), Op::StoreGlobal(name) if p.name(name)=="x")),
+            shared,
+            "{text}"
+        );
+    }
+}

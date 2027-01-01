@@ -119,3 +119,26 @@ exclude integer components of unions, container layouts and dead bodies.
 They do not measure executed instructions. The 29 tests for IR, analysis,
 layout and frontend include linked call, field, element, alias and policy
 tests. See [native expansion decisions](research.md#native-expansion-decision).
+
+## Module storage and ty
+
+The first compiler query on the [ty fork](https://github.com/sharifhsn/ruff/commit/e793e7ab155be35c8f5d569eaf187df9fd4ea1fe)
+replaces the frontend's independent scan for cross-scope references.
+The [design note](research.md#which-module-bindings-need-shared-storage)
+explains class lookup and overloads. Use `cargo test -p ty_python_core --lib`
+in the fork. All 111 tests passed. With debug assertions off for that
+crate and `TY_PREINDEX_VERIFY=1`, the index_bench example reproduced the
+1,161,283-byte vendored stub index and round-tripped all 13 entries.
+The scoped Clippy check retained pre-existing warnings in other files.
+The dependency-wide deny-warnings run failed on four existing bare URLs
+in ruff_python_ast/src/nodes.rs using Rust 1.101.
+
+The edit build of imre-compiler after changing the dependency revision
+took 147.11 s (766,080 KiB peak RSS). The next targeted test build took
+2.68 s. All 30 tests passed, including an edit sequence that changes
+the module storage required for a name without exposing a shadowed local.
+The four plans above retain the same counts. Go's sorted symbol ordinals
+change. Its function actions match after eliding those ordinals. Black's
+entry file still has 89 pending sites. Reading a captured cell still
+needs closure lowering. This query identifies which module bindings are
+observable from nested code, independently of closure representation.

@@ -131,8 +131,10 @@ pub(super) fn local_assignments(
                     let before = self.inside_loop;
                     self.inside_loop = true;
                     self.visit_body(&s.body);
-                    self.inside_loop = before;
+                    // A break (including from finally) bypasses else. A
+                    // local first assigned there also needs a presence flag.
                     self.visit_body(&s.orelse);
+                    self.inside_loop = before;
                 }
                 ast::Stmt::For(_) | ast::Stmt::While(_) => {
                     let before = self.inside_loop;

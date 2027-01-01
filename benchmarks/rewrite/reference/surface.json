@@ -1,0 +1,117 @@
+{
+  "revision": "c74d7a312d57e556293d51c8844caca1968f6b7a",
+  "assets": {
+    "benchmarks": 548,
+    "docs": 251,
+    "tests": 2523
+  },
+  "source": {
+    "imre-ast": {
+      "rust_files": 37,
+      "lines": 8141,
+      "largest": {
+        "crates/imre-ast/src/python_ast/lower.rs": 1120,
+        "crates/imre-ast/src/executable.rs": 732,
+        "crates/imre-ast/src/tokenizer.rs": 574,
+        "crates/imre-ast/src/comprehension.rs": 562,
+        "crates/imre-ast/src/source_encoding.rs": 464
+      }
+    },
+    "imre-compiler": {
+      "rust_files": 420,
+      "lines": 272419,
+      "largest": {
+        "crates/imre-compiler/src/frontend.rs": 21816,
+        "crates/imre-compiler/src/llvm.rs": 16999,
+        "crates/imre-compiler/src/modules.rs": 8603,
+        "crates/imre-compiler/src/analysis.rs": 5284,
+        "crates/imre-compiler/src/classes.rs": 4925
+      }
+    },
+    "imre-libc-compat": {
+      "rust_files": 4,
+      "lines": 634,
+      "largest": {
+        "crates/imre-libc-compat/src/wasi/sockets.rs": 288,
+        "crates/imre-libc-compat/src/wasi.rs": 250,
+        "crates/imre-libc-compat/src/wasi_layout.rs": 74,
+        "crates/imre-libc-compat/src/lib.rs": 22
+      }
+    },
+    "imre-opt-cjk": {
+      "rust_files": 1,
+      "lines": 128,
+      "largest": {
+        "crates/imre-opt-cjk/src/lib.rs": 128
+      }
+    },
+    "imre-opt-names": {
+      "rust_files": 1,
+      "lines": 25,
+      "largest": {
+        "crates/imre-opt-names/src/lib.rs": 25
+      }
+    },
+    "imre-opt-normalization": {
+      "rust_files": 1,
+      "lines": 67,
+      "largest": {
+        "crates/imre-opt-normalization/src/lib.rs": 67
+      }
+    },
+    "imre-regex": {
+      "rust_files": 4,
+      "lines": 2509,
+      "largest": {
+        "crates/imre-regex/src/lib.rs": 2062,
+        "crates/imre-regex/src/replacement.rs": 239,
+        "crates/imre-regex/src/casefold.rs": 115,
+        "crates/imre-regex/src/named.rs": 93
+      }
+    },
+    "imre-runtime": {
+      "rust_files": 311,
+      "lines": 129579,
+      "largest": {
+        "crates/imre-runtime/src/objects/mappings.rs": 6861,
+        "crates/imre-runtime/src/lib.rs": 5222,
+        "crates/imre-runtime/src/objects/exceptions.rs": 3614,
+        "crates/imre-runtime/src/objects.rs": 3407,
+        "crates/imre-runtime/src/objects/files.rs": 2585
+      }
+    },
+    "imre-runtime-jemalloc": {
+      "rust_files": 1,
+      "lines": 7,
+      "largest": {
+        "crates/imre-runtime-jemalloc/src/lib.rs": 7
+      }
+    }
+  },
+  "old_ir_tokens": {
+    "ExprKind::": {
+      "files": 355,
+      "occurrences": 7543
+    },
+    "Builtin::": {
+      "files": 251,
+      "occurrences": 3744
+    },
+    "Statement::": {
+      "files": 200,
+      "occurrences": 2569
+    },
+    "Type::": {
+      "files": 349,
+      "occurrences": 13453
+    },
+    "GlobalGet(": {
+      "files": 19,
+      "occurrences": 64
+    },
+    "WordField(": {
+      "files": 7,
+      "occurrences": 16
+    }
+  }
+}

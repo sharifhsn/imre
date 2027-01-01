@@ -1,0 +1,102 @@
+# Rewrite measurements
+
+Use the [reference](../../docs/rewrite/audit.md) to compare a replacement
+compiler with a known program. The data here come from January 1, 2027.
+Run the harnesses in this checkout with an explicit compiler path. Rebuild
+the old product in a separate worktree at `pre-rewrite-2027-01-01`.
+The compiler used the Cargo edit profile, the native jemalloc runtime used
+dist, the program used O3 and the host was Linux x86-64 with a four CPU
+quota and 16 GiB memory limit. See the executable hashes in
+[tools.json](reference/tools.json). The exact old compiler and runtime
+were preserved locally before the rewrite. The runtime sources were
+unchanged between its build and the reference commit.
+
+## Runtime
+
+CPython 3.14.5 gave 669 for primes 5000 (0.62 s) and 3162 for Go
+(32.71 s). Each native program matched. Codon timing and instruction
+counts come from different compilations. Times are 12-round process
+medians on CPU 4. Callgrind requires a portable Codon build. Go uses
+the upstream typed Codon port. The binary size excludes shared libraries.
+RSS is a separate GNU time sample. Measurements overlapped work on other
+cores. Do not infer a small timing difference from these samples.
+
+| Workload | Policy or compiler | Wall ms | Instructions | Binary bytes | Peak KiB |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Primes | Python semantics | 10.885 | 77,384,340 | 5,121,144 | 3,220 |
+| Primes | wrap64 | 12.795 | 25,707,079 | 5,078,720 | 3,068 |
+| Primes | Codon 0.20.9 | 59.579 | 200,789,183 | 112,544 | 7,228 |
+| Go | Python semantics | 3,288.039 | 11,681,017,600 | 5,301,224 | 5,544 |
+| Go | wrap64 | 4,293.102 | 11,618,021,030 | 5,261,816 | 5,572 |
+| Go | Codon 0.20.9 | 2,022.772 | 4,495,459,012 | 62,856 | 8,636 |
+
+Each Imre policy beat Codon in 12 of 12 primes trials and 0 of 12 Go
+trials. Go wrapping won 5 of 12 against default, with median paired ratio
+1.11. It cut instructions by only 0.54%. Both Go modes recorded 1,310,561
+jemalloc malloc calls and 6,694,925 list retains. These are observed calls
+at specific entry points. They exclude inlined work. The [Go profiles](reference/go/summary.json)
+include disassembly attribution, allocation and ownership counts, alongside
+[raw times](reference/go/samples.json). The [primes profiles](reference/primes/summary.json)
+and [samples](reference/primes/samples.json) illustrate why a reduction in
+instructions is insufficient evidence of faster end-to-end execution.
+
+## Compiling a Python program
+
+[Bundled toolchain](reference/cache.json), Clang and LLD 18.1.8, CPU 2,
+one sample per cell, milliseconds. Each cold build uses a fresh application
+cache. Each repeat removes the output executable. Each edit also appends
+`print(207)` and checks a fresh CPython result. All repeats report an
+actual artifact hit and all edits a miss. The AST edit reused its traversal
+object. Normalization removes only the finite elapsed time field on the
+two timed upstream programs. Process peak RSS from GNU time measures the
+maximum, not the sum of simultaneous children.
+
+| Program | Policy | Check | Cold | Repeat | Edit | Cold peak KiB |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Go | Python | 749.1 | 2,694.5 | 28.1 | 3,442.7 | 177,780 |
+| Go | wrap64 | — | 3,533.8 | 32.0 | 4,173.4 | 178,236 |
+| Primes | Python | 93.0 | 745.4 | 53.8 | 521.8 | 176,756 |
+| Primes | wrap64 | — | 853.3 | 21.0 | 647.9 | 177,368 |
+| AST expression fixture | Python | 377.5 | 1,719.7 | 30.6 | 1,091.8 | 179,352 |
+
+The [explicit Clang series](reference/explicit-clang.json) uses a custom
+toolchain option that disables the reference artifact cache. Its Go cold,
+repeat and edit times were 11.16, 7.89 and 6.68 seconds in default mode.
+Load and linker differ between series. Black 26.12.0 via CPython ran the
+`--code` probe. Imre failed at the decorator at `black/__init__.py:281`
+after 59.47 seconds checking and 61.01 seconds building. A separate check
+under heavier load took 218.23 seconds to fail there. Reporting earlier
+failure cannot demonstrate a speedup. The [AST differential suite](../../docs/python_ast.md)
+matched on 386 cases and 1,127,237 records in a fresh reference rerun.
+The suite exercises the native parser independently of Python compilation.
+
+## Reproduction
+
+Use a trusted Codon checkout at `e0cf82cc62ac48e70a458a2d4c6886410482be51`,
+Codon 0.20.9, CPython 3.14.5, GNU time, binutils and Callgrind. Provide
+absolute executable and archive paths. Choose available cores on the host.
+For the bundled compiler place the native `imre-toolchain` containing Clang
+and LLD next to the executable and remove custom compiler and loader
+environment variables. For Black set `BLACK` to a directory containing
+`site` with the unpacked pure Python wheels specified by
+[the real CLI suite](../../tests/entry_diagnostic.py) and `stdlib` with
+CPython's `token.py` and `tokenize.py`.
+
+```sh
+export OMP_NUM_THREADS=1 RAYON_NUM_THREADS=1
+python3.14 -IB benchmarks/rewrite/surface.py > surface.json
+taskset -c 4 python3.14 -B benchmarks/integer_modes.py --checkout "$CODON_SRC" \
+    --compiler "$OLD" --runtime "$RT" --codon "$CODON" --clang "$CLANG" \
+    --output "$PWD/integers" --rounds 12 --time "$TIMER" --case primes --case go
+taskset -c 2 python3.14 -IB benchmarks/rewrite/measure.py --compiler "$BUNDLED" \
+    --runtime "$RT" --time "$TIMER" --apps "$PWD/integers/sources" --cache-trace \
+    --case go --case primes --case ast --output cache.json
+taskset -c 2 python3.14 -IB benchmarks/rewrite/measure.py --compiler "$OLD" \
+    --runtime "$RT" --time "$TIMER" --apps "$PWD/integers/sources" \
+    --clang "$CLANG" --black "$BLACK" --output explicit-clang.json
+```
+
+An unsupported program produces a report and nonzero exit. The last
+command therefore fails on the reference revision. Keep every result.
+Compare only successful, correct runs with the same flags, toolchain,
+mode, inputs and cache configuration.

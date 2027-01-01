@@ -1,0 +1,183 @@
+# Design investigation
+
+These are design inputs, checked against source, papers and change history
+before replacing the frontend or IR. Linked PRs include proposals and bug
+reports. An open or rejected patch is evidence of the problem and tradeoffs,
+never a claim that a project ships the proposed solution.
+
+## Choosing the boundary of the IR
+
+**Codon.** [Capture analysis](https://github.com/exaloop/codon/blob/e0cf82cc62ac48e70a458a2d4c6886410482be51/codon/cir/analyze/dataflow/capture.cpp#L42)
+and [#33](https://github.com/exaloop/codon/pull/33) separate escape via a return, another argument
+and external state. Keep that distinction. `a.children.append(b)` gives a
+path from `a` to `b` even when neither leaves this caller. A Boolean
+“captured” loses the ability to free a group. Version
+[e0cf82c](https://github.com/exaloop/codon/tree/e0cf82cc62ac48e70a458a2d4c6886410482be51)
+also has [member narrowing](https://github.com/exaloop/codon/blob/e0cf82cc62ac48e70a458a2d4c6886410482be51/codon/parser/visitors/typecheck/narrowing.cpp).
+[#892](https://github.com/exaloop/codon/pull/892) illustrates the difference between a local variable
+and a path with a mutable prefix. History matters here. [f2e65832](https://github.com/exaloop/codon/commit/f2e65832)
+corrected assumptions about temporary identities in capture analysis.
+[5cc2834c](https://github.com/exaloop/codon/commit/5cc2834c) reduced
+reaching-definition storage. Use body-local dense IDs and sparse dependencies
+across bodies. Preserve high-level loops and methods, avoiding the temptation
+to infer Python lifetime or integer semantics from Codon's narrower model.
+
+**Ruff and ty.** Micha Reiser's [flat AST proposal](https://github.com/astral-sh/ruff/pull/29817)
+uses four-byte edges, a builder and separate location storage. The PR
+reports gains for lint and increased instruction-cache pressure for the
+formatter. Recovery during failed patterns, moving subtrees and clients
+which owned nodes complicate a purely mechanical conversion. Only measure
+our workload on the [actual fork](https://github.com/sharifhsn/ruff/blob/591ce9d856ba5c02ddc33de5245d77cdc51380cf/crates/ruff_python_ast/src/arena/mod.rs#L85).
+Use one owner per file revision. An ID is meaningless across replacement
+of its arena. Consume that syntax directly, preserve diagnostic spans,
+and give an observable Python `ast` object a separate, lazy identity when
+required. A user's Python AST may mutate. The parser's tree must stay
+immutable. Share the underlying rows until semantics require an overlay.
+
+The [index API](https://github.com/sharifhsn/ruff/blob/591ce9d856ba5c02ddc33de5245d77cdc51380cf/crates/ty_python_core/src/lib.rs#L86)
+exposes scope-level facts that can remain unchanged after a file edit.
+[Salsa](https://salsa-rs.github.io/salsa/reference/algorithm.html) supports backdating equal results. Use those for names
+and binding evidence. In [#29648](https://github.com/astral-sh/ruff/pull/29648) (proposal) and
+[#30010](https://github.com/astral-sh/ruff/pull/30010) (merged) loss of cycle evidence and the need for
+a bounded sticky cutoff are concrete hazards. Do not overload a type
+checker's `Any` or cycle recovery with an allocation proof. Place immutable
+semantic bodies and summaries at the query boundary. Solve each mutually
+dependent region internally. Adding a Salsa key to every value use would
+duplicate the hot dependency graph and retain transient states. Revisit an
+index extension when a measured missing fact is intrinsically lexical.
+
+**Julia, Zig and SSA.** [Julia's IR](https://github.com/JuliaLang/julia/blob/cab7ded6af95e9481af7f2bd30da9bce1ef9ed4e/Compiler/src/ssair/ir.jl#L305) and [its SSA
+documentation](https://docs.julialang.org/en/v1/devdocs/ssair/) separate instruction streams, types and
+locations, and use Pi nodes and Upsilon/PhiC for path facts and exceptions.
+[Zig AIR](https://github.com/ziglang/zig/blob/18ce961fca33704095d3d09ddbc34703164812d0/src/Air.zig#L22) puts uncommon operands in extra data.
+[InternPool](https://github.com/ziglang/zig/blob/18ce961fca33704095d3d09ddbc34703164812d0/src/InternPool.zig#L240) makes the cost of concurrency and interning
+visible. Use per-body arrays, intern structural keys, and favor block
+arguments over multiple kinds of phi instructions. [Braun et al.](https://pp.ipd.kit.edu/uploads/publikationen/braun13cc.pdf)
+give a direct construction with incomplete phis for unsealed loops. Keep
+the environments or parameters needed by each edge, simplify trivial joins
+only after all predecessors are known. A discarded switch case still altered
+liveness in [#24433](https://github.com/ziglang/zig/pull/24433). [#25594](https://github.com/ziglang/zig/pull/25594) (closed without
+merging) shows why concatenation optimization must respect array semantics.
+[#18814](https://github.com/ziglang/zig/pull/18814) made invalidation opt-in while its bookkeeping cost
+was investigated. Measure bytes per instruction and dependency edge, along
+with invalidation fanout.
+
+## Choosing the solver and specialization discipline
+
+[Abstract interpretation](https://www.di.ens.fr/~cousot/COUSOTpapers/publications.www/CousotCousot-POPL-77-ACM-p238--252-1977.pdf) gives an order on approximations,
+transfer, convergence and widening. A finite native machine type alone
+gives an impractically long chain. Widen changing bounds locally on feedback,
+with exact alternatives for small sums, deterministic budgets and sticky
+top. [Reps, Horwitz and Sagiv](https://research.cs.wisc.edu/wpis/papers/popl95.pdf) exploit distributivity and finite
+facts to match calls and returns. A pair of independently possible operands
+can produce a result neither path produces separately. Our intervals and
+heap products do not generally distribute over union. Use finite contexts
+and summary dependencies, reserve pure reachability for the distributive
+parts. Never let two calls share a return *proof* without joining their
+inputs.
+
+[Julia's inference](https://github.com/JuliaLang/julia/blob/cab7ded6af95e9481af7f2bd30da9bce1ef9ed4e/Compiler/src/abstractinterpretation.jl#L671), [backedges](https://github.com/JuliaLang/julia/blob/cab7ded6af95e9481af7f2bd30da9bce1ef9ed4e/Compiler/src/typeinfer.jl#L185) and
+[effect domains](https://github.com/JuliaLang/julia/blob/cab7ded6af95e9481af7f2bd30da9bce1ef9ed4e/Compiler/src/effects.jl#L6) show how to preserve argument-sensitive
+information while limiting recursive growth. [The language paper](https://arxiv.org/pdf/1209.5145)
+and [groundedness analysis](https://arxiv.org/pdf/2109.01950) explain why a predictable return
+type alone leaves internal dispatch. Specialize when it removes an actual
+unknown operation. Resist inlining a whole call tree for one stable result.
+[#54323](https://github.com/JuliaLang/julia/pull/54323) improved convergence on cycles, then
+[#64716](https://github.com/JuliaLang/julia/pull/64716) showed that one component-wide merge misses
+per-frame overrides. Iterate individual edges inside a component.
+[#65048](https://github.com/JuliaLang/julia/pull/65048) (unmerged) explored keeping unchanged arguments
+under a recursion limit. Separate axes make this possible without assuming
+all arguments remain precise. An AOT binary cannot count on a JIT to repair
+a mistaken inference.
+
+[MLIR](https://arxiv.org/pdf/2002.11054) supports semantic levels and explicit legality at conversion.
+Its [solver](https://github.com/llvm/llvm-project/blob/55439dfae4e450ebf04a21898cdaff7a7ae6efa1/mlir/include/mlir/Analysis/DataFlowFramework.h#L159) associates dependencies with anchors,
+including [sparse value propagation](https://github.com/llvm/llvm-project/blob/55439dfae4e450ebf04a21898cdaff7a7ae6efa1/mlir/include/mlir/Analysis/DataFlow/SparseAnalysis.h#L103). LLVM's
+[Attributor](https://github.com/llvm/llvm-project/blob/55439dfae4e450ebf04a21898cdaff7a7ae6efa1/llvm/include/llvm/Transforms/IPO/Attributor.h#L17) records dependencies and handles failure to
+converge. Use a common queue and typed columns. Publish assumptions only
+through a checked guard, declared policy or converged proof. A direct call
+can still invoke callbacks ([#237632](https://github.com/llvm/llvm-project/pull/237632)). The open
+[#226086](https://github.com/llvm/llvm-project/pull/226086) and [#250639](https://github.com/llvm/llvm-project/pull/250639) illustrate
+result arity and region-exit corner cases. Make normal, unwind, exhausted
+and resume edges independently verifiable. Two small purpose-built IR
+levels meet these needs without requiring an MLIR toolchain to edit the
+solver. [MemorySSA](https://llvm.org/docs/MemorySSA.html) suggests sparse clobber links, and
+[bufferization](https://github.com/llvm/llvm-project/blob/55439dfae4e450ebf04a21898cdaff7a7ae6efa1/mlir/docs/Bufferization.md#L43) distinguishes alias from equivalence.
+A possible overlap blocks some rewrites. It cannot authorize in-place reuse.
+
+**Partial evaluation.** In [RPython translation](https://rpython.readthedocs.io/en/latest/translation.html) and the
+[annotator](https://github.com/pypy/pypy/blob/19a27c1d1dc7eb6fd84aeb49e6f36876cd1425d2/rpython/annotator/annrpython.py#L36), an operation blocked on missing information
+can be revisited through explicit dependencies. The [tracing optimizer](https://github.com/pypy/pypy/blob/19a27c1d1dc7eb6fd84aeb49e6f36876cd1425d2/rpython/jit/metainterp/optimizeopt/virtualize.py#L20)
+keeps virtual objects until their values must escape. [#6001](https://github.com/pypy/pypy/pull/6001)
+records failures involving unrolling and virtualizables. A tracing JIT
+can materialize state at a side exit. Ahead of time we must prove every
+observer is covered or emit the residual native case, including cleanup
+on exceptions. Open Python execution is outside this architecture.
+
+[OCaml Flambda's model](https://ocaml.org/manual/5.3/flambda.html), [inlining policy](https://github.com/ocaml/ocaml/blob/77027fddf98cbdf351eb214077d98346259b3c89/middle_end/flambda/inlining_decision.ml#L50),
+[closure unboxing](https://github.com/ocaml/ocaml/blob/77027fddf98cbdf351eb214077d98346259b3c89/middle_end/flambda/unbox_closures.ml) and [Flambda 2 flow analysis](https://github.com/oxcaml/oxcaml/blob/d820faa344346e8bfbaa127abdb75b628606ac03/middle_end/flambda2/simplify/flow/flow_analysis.ml#L75)
+separate knowledge of a closure environment from cloning its code. Retain
+known targets and bound receivers through wrappers and model both return
+and exception continuations. Charge growth against eliminated calls, tests
+and allocations. In the open [#8958](https://github.com/ocaml/ocaml/pull/8958) reconstructing a matched
+block raises physical identity questions. [#15156](https://github.com/ocaml/ocaml/pull/15156) (open)
+highlights evaluation order during allocation. In Python, evaluating
+two arguments in a different order or reusing a tuple can be directly
+observable. A residual call is preferable to losing an effect.
+
+## Establishing lifetime evidence
+
+[Rust MIR's framework](https://github.com/rust-lang/rust/blob/8fa4b7bfca30a67e44bb3fd5bb0ce33099975313/compiler/rustc_mir_dataflow/src/framework/mod.rs#L87) computes entry states to convergence
+and supports replay inside blocks. Its [borrow analysis](https://github.com/rust-lang/rust/blob/8fa4b7bfca30a67e44bb3fd5bb0ce33099975313/compiler/rustc_borrowck/src/dataflow.rs#L148),
+[drop elaboration](https://github.com/rust-lang/rust/blob/8fa4b7bfca30a67e44bb3fd5bb0ce33099975313/compiler/rustc_mir_transform/src/elaborate_drops.rs#L27) and [Polonius rules](https://rust-lang.github.io/polonius/rules/loans.html) make
+invalidation, initialization and killing a loan distinct. [#98981](https://github.com/rust-lang/rust/pull/98981)
+clarifies dataflow terminology. [#35608](https://github.com/rust-lang/rust/pull/35608) was closed without
+merging, with disappointing optimization results despite plausible MIR
+transformations. Require measured incremental benefit above LLVM. Borrow
+inference here cannot impose an affine source language on Python.
+
+[Swift SIL](https://github.com/swiftlang/swift/blob/6228f6664b2322eb531f7f50b416650618600585/docs/SIL/SIL.md#L58), [value kinds](https://github.com/swiftlang/swift/blob/6228f6664b2322eb531f7f50b416650618600585/include/swift/SIL/SILValue.h#L150) and
+[the OSSA verifier](https://github.com/swiftlang/swift/blob/6228f6664b2322eb531f7f50b416650618600585/lib/SIL/Verifier/SILOwnershipVerifier.cpp#L222) keep ownership constraints explicit
+through optimizations. [#34452](https://github.com/swiftlang/swift/pull/34452) documents forwarding uses.
+In [#87915](https://github.com/swiftlang/swift/pull/87915) a direct producer check missed guaranteed
+values forwarded from local borrows. Track origin through projections,
+join arguments, and forwarded returns. Require a valid root through *every*
+last use and consider both re-entrant destruction and source writes.
+Failing this test should cost one retained owner, never a dangling pointer.
+
+[mypyc's native types](https://github.com/python/mypy/blob/1498dd3a726e4c955c6e099cb8902cd6f6776b86/mypyc/ir/rtypes.py#L59), [dataflow](https://github.com/python/mypy/blob/1498dd3a726e4c955c6e099cb8902cd6f6776b86/mypyc/analysis/dataflow.py#L94) and
+[late RC insertion](https://github.com/python/mypy/blob/1498dd3a726e4c955c6e099cb8902cd6f6776b86/mypyc/transform/refcount.py#L1) demonstrate edge-sensitive cleanup. The
+runtime can rely on CPython, while Imre must supply the native contract.
+[#22426](https://github.com/python/mypy/pull/22426) shows that materializing a set per operation can
+dominate large functions. [#22421](https://github.com/python/mypy/pull/22421) guards overflow even in
+low-level container allocation. The open [#22721](https://github.com/python/mypy/pull/22721) considers
+proving acyclicity of native classes. A field type alone cannot exclude
+a back edge through a container, closure or exception.
+
+[Counting Immutable Beans](https://arxiv.org/pdf/1908.05647) uses borrowed parameter inference
+and reuse after a uniqueness check. [Perceus](https://www.microsoft.com/en-us/research/wp-content/uploads/2020/11/perceus-tr-v4.pdf) derives precise
+RC with explicit control flow, drop specialization and reuse. Preserve
+the edge calculus. Reject unconstrained reuse on mutable graphs, escaping
+views, identity observations, weak references or finalizer callbacks.
+Uniqueness at one instruction says little about a subsequent Python call.
+Plan the region first, then insert and verify the necessary owners.
+
+## Constraints outside the solver
+
+[LLVM undefined behavior](https://llvm.org/docs/UndefinedBehavior.html) rules out emitting a poison-producing
+operation and hoping a later selection, branch or overflow check makes it
+safe. Explicitly separate exceptional operands before division, shifts and
+partial conversions. Relaxation changes language semantics only at named
+policy points. A wrapping integer option does not authorize overflow in
+allocation sizes, indices, source positions or object metadata.
+
+The [development study](../iteration.md) records the Ohm toolchain mismatch
+and a selective test history. The strongest idea to take from a fast
+feedback tool is to measure edit-to-diagnostic across the actual crate
+boundary. Cost includes dependency invalidation, linking and any repeated
+analysis. Keep kernel tests runnable without a parser, host LLVM library
+or native runtime. Use a single controlled Cargo target per profile, publish
+raw invocation fingerprints and inspect failures. A copied compiler binary
+without provenance is unsuitable evidence for a performance decision.
+
+[Decision and adversarial review](architecture.md)

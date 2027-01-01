@@ -7,7 +7,23 @@ compatibility.
 
 ## Priorities
 
-1. **Beat Codon on every applicable benchmark.** Review current Imre,
+Ordinary feature development is suspended for the architectural rewrite.
+The [reference audit](rewrite/audit.md), [research](rewrite/research.md),
+[decision and invariants](rewrite/architecture.md) and [measurements](../benchmarks/rewrite/README.md)
+supersede earlier implementation and migration plans. The old compiler is
+available from the verified recovery tag. Intermediate revisions may break
+builds. Keep tests, benchmarks and adverse evidence independent. Commit
+recoverable checkpoints to public main. Remove superseded implementations
+and abandon a design when counterexamples or profiles warrant it.
+
+1. **Build a coherent whole-program compiler.** Use semantic SSA with
+   explicit failure paths, a common fixed point, bounded specialization,
+   selective capabilities, late layout and verified physical lowering.
+   Keep edits cheap and measurements reproducible.
+2. **Restore correctness and coverage.** Stress the architecture with
+   Go, numerical loops, Black and dependencies, and the AST differential
+   suite. Restore remaining behavior against the independent tests.
+3. **Beat Codon on every applicable benchmark.** Review current Imre,
    Codon's current implementation and its change history. Evaluate each
    applicable optimization independently. Run both compilers on comparable
    inputs, validate the full result against an independent reference and
@@ -16,18 +32,18 @@ compatibility.
    changes to shared code. See the [method](../benchmarks/codon_native/README.md),
    [architecture notes](../benchmarks/codon_native/ARCHITECTURE.md),
    [initial results](../benchmarks/codon_native/results/2026-12-31/README.md) and
-   [current release comparison](../benchmarks/codon_native/results/2027-01-01/README.md).
-2. **Compile and run unmodified Black in parallel with that work.** Preserve
+   [reference release comparison](../benchmarks/codon_native/results/2027-01-01/README.md).
+4. **Compile and run unmodified Black.** Preserve
    the upstream parser, semantic equivalence check and stability check. Use
    CPython Black as the oracle for files, modes, diagnostics, exit status
    and repeat formatting. Test real repositories. [The Black harness](../benchmarks/black/README.md)
    separates tokenization, syntax trees, visitors and safety checks from
    the full command line.
-3. **Exceed Ruff formatting performance.** Once Black is correct and the
+5. **Exceed Ruff formatting performance.** Once Black is correct and the
    Codon goal is met, time full formatting runs, including startup and I/O,
    on fresh copies of the same repositories. Record output differences
    between Ruff and Black independently of the Imre correctness comparison.
-4. **Run unmodified pytest and substantially improve on CPython pytest.**
+6. **Run unmodified pytest and substantially improve on CPython pytest.**
    After the higher priorities, use real test suites to exercise assertion
    rewriting, discovery, decorators, fixtures, plugins and execution. Compare
    collected node IDs, outcomes, assertion introspection, tracebacks, other
@@ -39,14 +55,13 @@ compatibility.
 
 Every accepted feature needs a general native implementation. The checked
 IR expresses the semantics, including operand evaluation order, failure
-edges and ownership. Structural recognition belongs in optional
-[specialization passes](design.md#specialization-and-safety). A failed
+edges and ownership. Optional specialization consumes shared semantic facts. A failed
 proof leaves ordinary lowering available. Turning those passes off must
 preserve accepted programs and observable results. Never substitute an
 interpreter, a universal Python object representation, a package-specific
 branch or a benchmark shortcut.
 
-Review existing recognizers as new examples arrive. In particular, test
+Review generality as examples arrive. In particular, test
 an operation across module and function boundaries, with local aliases,
 reordered keyword arguments, equivalent control flow and values outside
 the fast path. Check that a source transformation only affects optimization
@@ -55,8 +70,7 @@ also exercise assumptions behind a rewrite.
 
 Keep native scalar payloads and fixed record layouts. Resolve known members
 by direct offset. Where names vary at runtime, generate metadata describing
-names, slots, payload kinds and presence. Generalize the current integer
-attribute path around those descriptors and a shared implementation.
+names, slots, payload kinds and presence. Use one schema for every payload kind.
 Use typed dictionaries for extra names and closed tagged unions for
 mixed payloads. Allocate extra storage only on the first observable write
 that needs it. Static programs must carry no extra dynamic storage.
@@ -112,8 +126,7 @@ must eventually expose the same mutable object. Editing via an alias must
 update every observer, while rebinding a parent field must leave a retained
 old list intact. Test cycles, cross-file references, missing fields and
 exceptional exits. Full mutation support can follow the Black work.
-Use the flat parser in the Ruff fork. Continue the migration of compiler
-consumers so they can share compact rows and ranges with the parser. See [implementation and limitations](python_ast.md).
+Use the flat parser in the Ruff fork and share its compact rows and ranges. See [implementation and limitations](python_ast.md).
 
 ## Evidence to keep with a change
 
@@ -132,16 +145,16 @@ consumers so they can share compact rows and ranges with the parser. See [implem
 
 ## Whole-compiler representation work
 
-Move **all** parser, AST, semantic and ty dependencies together to the
+Keep **all** parser, AST, semantic and ty dependencies together on the
 flat AST in [the experimental fork](https://github.com/sharifhsn/ruff).
 Remove old parser versions, intermediate trees, conversions and temporary
-adapters as their consumers move. Prefer compact IDs, side tables for
+adapters. Prefer compact IDs, side tables for
 source ranges and direct arena traversal. Study prior discussions and
 rejected designs. Modify the fork when warranted. Evaluate keeping
 Imre-specific analyses in the same incremental query graph as ty while
 preserving parallelism, dependency precision, diagnostics and semantics.
 Record cold, warm, single-edit and Rust development timings, peak memory
-and artifact sizes for the baseline and migration stages.
+and artifact sizes for the baseline and rewrite checkpoints.
 
 Measure current wrapping arithmetic first. Use comparable signed-width
 Codon and independent CPython outputs. Compare time, instructions, generated

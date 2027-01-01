@@ -32,6 +32,7 @@ SPECIALIZATIONS = (
     "paths/split_protocol.py",
     "exceptions/pickle_categories.py",
     "exceptions/function_argument.py",
+    "exceptions/constructor_argument.py",
     "iterator_pipelines/sequence_enumerate.py",
     "iterator_pipelines/sequence_producers.py",
     "iterator_pipelines/callback_producers.py",
@@ -214,6 +215,39 @@ def integer_input() -> str:
 
 
 REJECTED = {
+    "bound_method_through_factory_upcast": """
+from typing import Callable
+
+
+class Base:
+    pass
+
+
+class Derived(Base):
+    pass
+
+
+class Failure(Exception):
+    def __init__(self, name: str, action: Callable[[], Base]) -> None:
+        super().__init__(name, action)
+
+
+class Owner:
+    def make(self) -> Derived:
+        return Derived()
+
+
+def widen(action: Callable[[], Derived]) -> Callable[[], Base]:
+    return action
+
+
+def show(action: Callable[[], Base]) -> None:
+    print(Failure("use", action).args)
+
+
+show(Base)
+show(widen(Owner().make))
+""",
     "bound_callback_in_exception": """from typing import Callable
 
 

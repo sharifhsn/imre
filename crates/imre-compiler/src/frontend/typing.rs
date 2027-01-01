@@ -865,8 +865,12 @@ pub(super) fn validate_functions(
                 })
         })
         .collect();
-    if !tuple_functions.is_subset(&safe) {
-        return Err("boxed tuple fields require known unbound source functions".into());
+    let factories = targets.factory_layouts(types);
+    if tuple_functions
+        .difference(&safe)
+        .any(|ty| !factories.contains(ty))
+    {
+        return Err("boxed tuple fields require known unbound source functions or a closed set of class constructors".into());
     }
     // A provider may be routed through an alias or a mutable mapping.
     // Repacking an erased owner into a tagged union is sound only if
@@ -953,6 +957,6 @@ pub(super) fn validate_functions(
         );
     }
     reflected.retain(|ty| safe.contains(ty));
-    types.set_reflected_functions(reflected, direct, providers);
+    types.set_reflected_functions(reflected, direct, providers, factories);
     Ok(())
 }

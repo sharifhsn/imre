@@ -79,6 +79,7 @@ pub(super) fn adapters(emitter: &mut Emitter<'_, '_>) {
         ("binary_reader", "i32 0, i32 6", 2),
         ("callable", "i32 0, i32 6", 2),
         ("class_factory", "i32 0, i32 11", 2),
+        ("bound_class", "i32 0, i32 11", 2),
         ("callable_enum", "i32 0, i32 10", 2),
         ("callable_object", "i32 0, i32 5", 2),
         ("callable_list", "i32 0, i32 4", 2),
@@ -98,6 +99,11 @@ pub(super) fn adapters(emitter: &mut Emitter<'_, '_>) {
             "python_function" | "linked_function" | "reflected_closure" | "cache_callable"
         ) {
             "@semantics_python_function"
+        } else if name == "class_factory" {
+            // A class object owns its qualified name in the second word.
+            // Bound methods can have the same layout and a different repr.
+            output.entry_buffer().push_str("@semantics_class_factory = private constant { i32, i32, ptr, i64, ptr, i64, ptr } { i32 4, i32 0, ptr null, i64 0, ptr null, i64 0, ptr null }\n");
+            "@semantics_class_factory"
         } else {
             "null"
         };
@@ -358,7 +364,7 @@ impl Emitter<'_, '_> {
             .as_ref()
             .is_some_and(|r| r.ty == Type::BuiltinClass)
         {
-            "class_factory"
+            "bound_class"
         } else if scalar {
             "callable_enum"
         } else if receiver.as_ref().is_some_and(|r| {

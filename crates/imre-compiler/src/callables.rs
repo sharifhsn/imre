@@ -50,6 +50,9 @@ pub(crate) struct TargetCollector {
     adapters: AdaptedEntries,
     wrapped: Vec<(Type, Target)>,
     open: HashSet<Type>,
+    /// Destination to original signatures for covariant result views.
+    /// They remain open for devirtualization, even when storage is safe.
+    result_views: HashMap<Type, Vec<Type>>,
     wrapper_owners: Vec<(usize, Type)>,
     source_frames: Vec<bool>,
     pub(crate) constructors: BTreeMap<(usize, Option<usize>), Type>,
@@ -83,7 +86,10 @@ impl TargetCollector {
             // A result upcast does not change the actual function entry. A
             // singleton constructed at the wider signature is no longer a
             // complete proof of this call's targets.
-            self.open.insert(value.ty);
+            self.result_views
+                .entry(value.ty)
+                .or_default()
+                .push(source.ty);
         }
         if let ExprKind::Builtin(
             ir::Builtin::DefaultCallable(adapter) | ir::Builtin::BoxedResultCallable(adapter),
@@ -146,6 +152,56 @@ impl TargetCollector {
         }
     }
 
+    /// Owning a constructor in a tuple or mapping only requires an acyclic
+    /// record with a class name. It does not authorize metadata access via
+    /// the function ABI or identify a unique direct callee.
+    pub(crate) fn factory_layouts(&self, types: &crate::types::Types) -> HashSet<Type> {
+        if self.constructors.is_empty() {
+            return HashSet::new();
+        }
+        self.constructors
+            .values()
+            .chain(self.result_views.keys())
+            .copied()
+            .filter(|&ty| self.only_factories(ty, types))
+            .collect()
+    }
+
+    fn only_factories(&self, ty: Type, types: &crate::types::Types) -> bool {
+        let Some((params, Type::Class(_))) = types.signature(ty) else {
+            return false;
+        };
+        let mut work = vec![ty];
+        let mut seen = HashSet::new();
+        let mut produced = false;
+        while let Some(view) = work.pop() {
+            if !seen.insert(view) {
+                continue;
+            }
+            if self.open.contains(&view)
+                || self.wrapped.iter().any(|(sig, _)| *sig == view)
+                || self.adapters.contains_key(&view)
+                || types.dispatcher(view).is_some()
+                || !matches!(types.signature(view), Some((inputs, Type::Class(_))) if inputs == params)
+            {
+                return false;
+            }
+            let sources = self.constructed.get(&view);
+            if let Some(parents) = self.result_views.get(&view) {
+                work.extend(parents.iter().copied());
+            } else if sources.is_none_or(Vec::is_empty) {
+                return false;
+            }
+            for target in sources.into_iter().flatten() {
+                if target.bound || types.constructor_key(target.function, view).is_none() {
+                    return false;
+                }
+                produced = true;
+            }
+        }
+        produced
+    }
+
     pub(crate) fn keep_source_frames(&mut self, frames: Vec<bool>) {
         if !self.wrapper_owners.is_empty() {
             self.source_frames = frames;
@@ -157,6 +213,7 @@ impl TargetCollector {
     /// assumptions used for container ownership or erased callbacks.
     pub(crate) fn metadata_sources(&self, ty: Type, types: &crate::types::Types) -> bool {
         !self.open.contains(&ty)
+            && !self.result_views.contains_key(&ty)
             && !self.wrapped.iter().any(|(signature, _)| *signature == ty)
             && self
                 .constructed
@@ -180,6 +237,7 @@ impl TargetCollector {
     /// target. A runtime entry point or a wrapper still prevents the proof.
     pub(crate) fn only_plain_sources(&self, ty: Type, source: impl Fn(usize) -> bool) -> bool {
         !self.open.contains(&ty)
+            && !self.result_views.contains_key(&ty)
             && !self.wrapped.iter().any(|(signature, _)| *signature == ty)
             && self
                 .stored_targets(ty)
@@ -230,7 +288,8 @@ impl TargetCollector {
             .filter(|target| !target.bound || types.is_source_closure(target.function))
             .map(|target| target.function)
             .collect();
-        self.constructed.retain(|ty, _| !self.open.contains(ty));
+        self.constructed
+            .retain(|ty, _| !self.open.contains(ty) && !self.result_views.contains_key(ty));
         self.deduplicate();
         Layouts {
             targets: Targets(self.constructed, self.adapters),

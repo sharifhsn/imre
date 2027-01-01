@@ -2439,6 +2439,10 @@ including `None`, booleans, integers, strings, bytes, and fixed tuples of those
 values. The `super().__init__` form accepts zero arguments, one string, or
 multiple supported values. A fixed tuple can retain an unbound source
 function when every target of its signature has compatible metadata.
+A closed set of class constructors can also be retained. The compiler
+follows result upcasts and checks every original constructor entry.
+Printing the tuple shows the qualified class name. This storage proof
+does not grant access to a function's metadata or an erased call ABI.
 An isolated class whose initializer only forwards two or more typed
 parameters to `super().__init__` can retain the tuple layout directly.
 Constant indexes then recover strings, bytes, booleans, integers and

@@ -162,7 +162,10 @@ pub(super) fn contains_callable(mut ty: Type, types: &Types) -> bool {
     loop {
         // The declaration reader boxes only owners proven to be noncapturing.
         if !matches!(ty, Type::AnnotationValue(_)) && types.constructor_base(ty).is_none() {
-            if matches!(ty, Type::Callable(_)) && !types.is_plain_callback(ty) {
+            if matches!(ty, Type::Callable(_))
+                && !types.is_plain_callback(ty)
+                && !types.is_stored_factory(ty)
+            {
                 return true;
             }
             let children = types.children(ty);

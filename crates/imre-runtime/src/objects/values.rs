@@ -17,6 +17,7 @@ use super::{Bytes, Int, List, Object, Storage, Str, fail, object};
 const GENERATED_EQ: u32 = 1;
 const GENERATED_REPR: u32 = 2;
 const TUPLE: u32 = 1;
+const CLASS_OBJECT: u32 = 4;
 const MODULE_SPEC: u32 = 2;
 
 /// Compares an exact immutable tuple lexicographically. The checker excludes
@@ -1331,6 +1332,18 @@ unsafe fn fields_repr(
         .unwrap_or_else(|| fail("SystemError", "internal records have no representation"));
     // SAFETY: checked descriptors contain valid names, flags, and field arrays.
     unsafe {
+        if semantics.kind == CLASS_OBJECT {
+            // Only a constructor adapter carries this descriptor. The
+            // rooted record owns its class name and the entry stays opaque.
+            let kind = WordKind::new(11);
+            write_scalar(
+                output,
+                kind.read_record_field(payload.add(1)),
+                kind,
+                check_digits,
+            )?;
+            return Ok(None);
+        }
         if semantics.kind != TUPLE && semantics.flags & GENERATED_REPR == 0 {
             let name = text(semantics.qualified_name, semantics.qualified_name_len);
             write!(

@@ -2149,7 +2149,9 @@ fn lower_graph(
                         let ty = function.locals[slot];
                         callables::handler_signature(ty, &types)
                             .or_else(|| callables::list_signature(ty, &types))
-                            .is_some_and(|item| !types.is_plain_callback(item))
+                            .is_some_and(|item| {
+                                !types.is_plain_callback(item) && !types.is_stored_factory(item)
+                            })
                     })
                     .then_some(id)
             })
@@ -2227,11 +2229,12 @@ fn lower_graph(
         let unbound = helpers.unbound_locals.borrow();
         if !uncalled.is_empty()
             || stored_callbacks.into_iter().any(|ty| {
-                !callable_targets
-                    .only_plain_sources(ty, |id| plain_source(id) || unbound.contains(&id))
+                !types.is_stored_factory(ty)
+                    && !callable_targets
+                        .only_plain_sources(ty, |id| plain_source(id) || unbound.contains(&id))
             })
             || dictionaries.into_iter().any(|(ty, writes)| {
-                if !writes.needs_targets {
+                if !writes.needs_targets || types.is_stored_factory(ty) {
                     return false;
                 }
                 // Constructor views have a fixed native entry and no bound

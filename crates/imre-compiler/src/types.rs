@@ -204,6 +204,8 @@ struct Storage {
     closure_entries: HashSet<usize>,
     coroutine_targets: HashMap<usize, CoroutineTarget>,
     plain_callbacks: HashSet<Type>,
+    /// Exact constructor adapters safe to store, never erased functions.
+    stored_factories: HashSet<Type>,
     wrapper_copies: HashSet<Type>,
     directly_reflected: HashSet<usize>,
     object_providers: HashSet<usize>,
@@ -755,8 +757,10 @@ impl Types {
         safe: HashSet<Type>,
         direct: HashSet<usize>,
         providers: HashSet<usize>,
+        factories: HashSet<Type>,
     ) {
         let mut storage = self.0.borrow_mut();
+        storage.stored_factories = factories;
         storage.plain_callbacks = safe;
         storage.directly_reflected = direct;
         storage.object_providers = providers;
@@ -775,6 +779,9 @@ impl Types {
     pub(crate) fn needs_function_metadata(&self, ty: Type, id: usize) -> bool {
         let storage = self.0.borrow();
         storage.plain_callbacks.contains(&ty) || storage.directly_reflected.contains(&id)
+    }
+    pub(crate) fn is_stored_factory(&self, ty: Type) -> bool {
+        self.0.borrow().stored_factories.contains(&ty)
     }
     pub(crate) fn is_plain_callback(&self, ty: Type) -> bool {
         self.0.borrow().plain_callbacks.contains(&ty)

@@ -2665,6 +2665,10 @@ fn signature(
             matches!(value, ast::Expr::Subscript(subscript) if annotations::sequence_annotation(graph.resolve_type(module, &subscript.value))));
         let empty_sequence = sequence
             && matches!(parameter.default.as_deref(), Some(ast::Expr::Tuple(tuple)) if tuple.elts.is_empty());
+        let empty_iterable = matches!(parameter.default.as_deref(),
+            Some(ast::Expr::Tuple(tuple)) if tuple.elts.is_empty())
+            && matches!(parameter.annotation(), Some(ast::Expr::Subscript(sub))
+                if graph.resolve_type(module, &sub.value) == Some(Binding::Intrinsic(Intrinsic::Iterable)));
         let default = parameter.default.as_deref().map(|value| {
             graph
                 .earlier_initializer(module, value)
@@ -2785,6 +2789,14 @@ fn signature(
             receiver
         } else {
             annotation.map(|value| {
+                // An empty tuple is one valid iterable owner. Preserve its
+                // identity and permit the same closed alternatives as Collection.
+                if empty_iterable && let ast::Expr::Subscript(sub) = value {
+                    let item = annotation_in_class(&sub.slice, graph, module, classes, types, owner)?;
+                    if collection_layout(types, item) {
+                        return Ok(types.collection(item));
+                    }
+                }
                     if let ast::Expr::Subscript(sequence) = value
                         && (annotations::sequence_annotation(graph.resolve_type(module, &sequence.value))
                             || (method.is_none() && parameter.default.is_none()
@@ -2956,6 +2968,7 @@ annotation_in_class(value, graph,module,classes,types,owner)
                     && let Some(item) = types.sequence_tuple_element(ty)
                     && let Some(ast::Expr::Subscript(sub)) = parameter.annotation()
                     && (empty_sequence
+                        || empty_iterable
                         || annotations::collection_annotation(
                             graph.resolve_type(module, &sub.value),
                         ))
@@ -3615,6 +3628,15 @@ fn record_constructor_type(
     Ok(types.record_constructor(base, args))
 }
 
+fn collection_layout(types: &Types, item: Type) -> bool {
+    matches!(
+        item,
+        Type::Str | Type::Bytes | Type::Int | Type::Bool | Type::Class(_) | Type::Enum(_)
+    ) || types.is_plain_tuple(item)
+        || types.text_enum_values(item)
+        || types.exact_record_union(item).is_some()
+}
+
 /// A nominal base already represents every concrete subclass. Remove
 /// redundant direct arms before asking for disjoint runtime tags. Keep
 /// None and unrelated arms, and leave value inference unchanged.
@@ -4147,17 +4169,7 @@ fn annotation_with_aliases(
         ast::Expr::Subscript(value)
             if annotations::collection_annotation(graph.resolve_type(module, &value.value))
                 && let item = nested(&value.slice)?
-                && (matches!(
-                    item,
-                    Type::Str
-                        | Type::Bytes
-                        | Type::Int
-                        | Type::Bool
-                        | Type::Class(_)
-                        | Type::Enum(_)
-                ) || types.is_plain_tuple(item)
-                    || types.text_enum_values(item)
-                    || types.exact_record_union(item).is_some()) =>
+                && collection_layout(types, item) =>
         {
             // Preserve the concrete owner and item order. A different kind
             // of collection, such as a set or mapping, cannot coerce to
@@ -13069,6 +13081,26 @@ impl<'a> Checker<'a> {
                     }
                     if receiver.ty == Type::Bytes {
                         return self.bytes_membership(key, receiver, compare.ops[0], expression);
+                    }
+                    if let Some(item @ (Type::Int | Type::Str)) =
+                        self.types.collection_item(receiver.ty).or_else(|| {
+                            self.types
+                                .var_tuple_element(receiver.ty)
+                                .filter(|&ty| ty == Type::Int)
+                        })
+                    {
+                        let key = if item == Type::Str {
+                            Self::string_value(key)
+                        } else {
+                            key
+                        };
+                        self.expect(item, key.ty, expression)?;
+                        let found = self.collection_contains(key, receiver, item);
+                        return Ok(if compare.ops[0] == ast::CmpOp::NotIn {
+                            Expr::not(found)
+                        } else {
+                            found
+                        });
                     }
                     if let Some(fields) = self.types.fields(receiver.ty) {
                         let scalar = match key.ty {

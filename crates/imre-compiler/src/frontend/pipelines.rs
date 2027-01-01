@@ -517,7 +517,7 @@ impl Checker<'_> {
         let mut scope = calls::ArgumentScope::default();
         let list = scope.hold(self, list);
         let needle = scope.hold(self, Self::enum_text(value));
-        let (index, _) = self.list_search(
+        let (index, _) = self.sequence_search(
             &mut scope,
             list,
             needle,
@@ -541,13 +541,68 @@ impl Checker<'_> {
         // Membership evaluates the needle first, unlike list.index.
         let needle = scope.hold(self, needle);
         let list = scope.hold(self, list);
-        let (index, end) = self.list_search(&mut scope, list, needle, true, vec![]);
+        let (index, end) = self.sequence_search(&mut scope, list, needle, true, vec![]);
+        scope.finish(compare(Compare::Less, index, end))
+    }
+
+    /// Membership evaluates the key before the container. Selecting a
+    /// sequence or set arm must never reevaluate either expression.
+    pub(super) fn collection_contains(&mut self, needle: Expr, owner: Expr, item: Type) -> Expr {
+        let mut scope = calls::ArgumentScope::default();
+        let needle = scope.hold(self, needle);
+        let owner = scope.hold(self, owner);
+        let found = self.collection_contains_arm(&needle, &owner, item);
+        scope.finish(found)
+    }
+
+    fn collection_contains_arm(&mut self, needle: &Expr, owner: &Expr, item: Type) -> Expr {
+        let builtin = |op, key: Expr, value: Expr| Expr {
+            ty: Type::Bool,
+            kind: ExprKind::Builtin(op, vec![key, value]),
+        };
+        let branch = |test: Expr, yes: Expr, no: Expr| Expr {
+            ty: Type::Bool,
+            kind: ExprKind::Conditional(Box::new(test), Box::new(yes), Box::new(no)),
+        };
+        if self.types.set_collection_item(owner.ty).is_some() {
+            let (test, set, sequence) = self.collection_members(owner, item);
+            return branch(
+                test,
+                builtin(Builtin::SetContains, needle.clone(), set),
+                self.collection_contains_arm(needle, &sequence, item),
+            );
+        }
+        if self.types.sequence_union_element(owner.ty).is_some() {
+            let (test, list, tuple) =
+                self.protocol_members(owner, self.types.list(item), self.types.var_tuple(item));
+            let list_test = if item == Type::Int {
+                let key = Expr {
+                    ty: self.types.optional(Type::Int),
+                    kind: ExprKind::Present(Box::new(needle.clone())),
+                };
+                builtin(Builtin::IntListContains, key, list)
+            } else {
+                builtin(Builtin::StringListContains, needle.clone(), list)
+            };
+            return branch(
+                test,
+                list_test,
+                self.collection_contains_arm(needle, &tuple, item),
+            );
+        }
+        if item == Type::Str {
+            return builtin(Builtin::StringTupleContains, needle.clone(), owner.clone());
+        }
+        debug_assert_eq!(self.types.var_tuple_element(owner.ty), Some(Type::Int));
+        let mut scope = calls::ArgumentScope::default();
+        let tuple = scope.hold(self, owner.clone());
+        let (index, end) = self.sequence_search(&mut scope, tuple, needle.clone(), false, vec![]);
         scope.finish(compare(Compare::Less, index, end))
     }
 
     /// Hold the length only after evaluating both operands. This is safe
     /// for a search whose comparisons cannot mutate the list.
-    fn list_search(
+    fn sequence_search(
         &mut self,
         scope: &mut calls::ArgumentScope,
         list: Expr,
@@ -566,9 +621,17 @@ impl Checker<'_> {
         scope.clear.push(cursor);
         scope.body.push(Statement::Assign(cursor, Expr::integer(0)));
         let index = self.local(cursor);
+        let (ty, get) = if let Some(item) = self.types.var_tuple_element(list.ty) {
+            (item, Builtin::TupleIndex)
+        } else {
+            (
+                self.types.element(list.ty).expect("checked list search"),
+                Builtin::ListGet(None),
+            )
+        };
         let item = Expr {
-            ty: self.types.element(list.ty).expect("checked list search"),
-            kind: ExprKind::Builtin(Builtin::ListGet(None), vec![list, index.clone()]),
+            ty,
+            kind: ExprKind::Builtin(get, vec![list, index.clone()]),
         };
         scope.body.push(Statement::While(
             compare(Compare::Less, index.clone(), end.clone()),

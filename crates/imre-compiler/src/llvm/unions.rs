@@ -2,37 +2,7 @@
 
 use super::*;
 
-fn tag(ty: Type) -> u8 {
-    match ty {
-        Type::Str => 0,
-        Type::Bytes => 1,
-        // These Object owners occupy disjoint closed unions.
-        Type::ByteArray
-        | Type::ListInt
-        | Type::List(_)
-        | Type::Dict(_)
-        | Type::FrozenStrings
-        | Type::FrozenInts
-        | Type::Float
-        | Type::ObjectValue => 2,
-        // Both stream arms have Object ownership and stay truthy after
-        // close. Their pair never coexists with other owners of tags 3 or 6.
-        // Regex pairs also own always-true Objects. Only patterns
-        // can share their union with the raw str and bytes alternatives.
-        Type::RegexPattern | Type::RegexMatch | Type::Set(_) => 3,
-        Type::RegexBytesPattern | Type::RegexBytesMatch => 6,
-        Type::Exception | Type::LogRecord | Type::TextIO | Type::BuiltinClass => 3,
-        Type::Class(_)
-        | Type::Tuple(_)
-        | Type::VarTuple(_)
-        | Type::Callable(_)
-        | Type::FunctionValue => 4,
-        Type::Enum(_) | Type::IntEnum(_) => 5,
-        Type::Path | Type::BinaryIO => 6,
-        Type::Int => 7,
-        _ => unreachable!("closed native union member"),
-    }
-}
+use crate::types::native_union_tag as tag;
 
 impl Emitter<'_, '_> {
     fn scalar_union_helpers(&mut self) {
@@ -95,6 +65,56 @@ impl Emitter<'_, '_> {
 
     /// The low bits select the concrete member. A nullable
     /// source preserves its absent zero word when transitioning into a union.
+    /// Tag 2 owns an Object. A specialized int list needs a view, including
+    /// when its other alternatives are not collections. Preserve the one
+    /// absent word across optional widening and narrowing in both directions.
+    fn int_list_member(
+        &mut self,
+        value: &Value,
+        word: &str,
+        returns: Type,
+        inject: bool,
+    ) -> String {
+        let (sum, list) = if inject {
+            (returns, value.ty)
+        } else {
+            (value.ty, returns)
+        };
+        let sum = self.module.types.payload(sum).unwrap_or(sum);
+        debug_assert!(
+            self.module
+                .types
+                .members(sum)
+                .is_some_and(|m| m.contains(&Type::ListInt))
+        );
+        let absent = (list != Type::ListInt).then(|| {
+            let present = self.instruction(format!("icmp ne i64 {word}, 0"));
+            let current = self.body.current.clone();
+            let (convert, end) = (self.label(), self.label());
+            self.branch(&present, &convert, &end);
+            self.start(&convert);
+            (current, end)
+        });
+        let converted = if inject {
+            let view = self.instruction(format!("call ptr @imre_box_value(i32 4, i64 {word})"));
+            let address = self.instruction(format!("ptrtoint ptr {view} to i64"));
+            self.reference(value, "release");
+            self.instruction(format!("or i64 {address}, {}", tag(Type::ListInt)))
+        } else {
+            self.instruction(format!("call i64 @imre_union_into_int_list(i64 {word})"))
+        };
+        if let Some((empty, end)) = absent {
+            let present = self.body.current.clone();
+            self.jump(&end);
+            self.start(&end);
+            self.instruction(format!(
+                "phi i64 [ 0, %{empty} ], [ {converted}, %{present} ]"
+            ))
+        } else {
+            converted
+        }
+    }
+
     pub(super) fn union_inject(&mut self, value: Value, returns: Type) -> Value {
         let source = self.module.types.payload(value.ty).unwrap_or(value.ty);
         // Words 1 and 2 are not tagged live addresses. Reuse optional bool's
@@ -116,13 +136,7 @@ impl Emitter<'_, '_> {
         let tag = tag(source);
         let word = self.word(&value);
         let operand = if source == Type::ListInt {
-            debug_assert_eq!(value.ty, source);
-            debug_assert_eq!(self.module.types.collection_input(returns), Some(Type::Int));
-            // Tag 2 owns an Object. The int list keeps its specialized allocation inside that view.
-            let view = self.instruction(format!("call ptr @imre_box_value(i32 4, i64 {word})"));
-            let address = self.instruction(format!("ptrtoint ptr {view} to i64"));
-            self.reference(&value, "release");
-            self.instruction(format!("or i64 {address}, {tag}"))
+            self.int_list_member(&value, &word, returns, true)
         } else if source == Type::BuiltinClass {
             self.instruction(format!("call i64 @imre_union_from_class(i64 {word})"))
         } else if source == Type::ObjectValue {
@@ -201,15 +215,8 @@ impl Emitter<'_, '_> {
                     "call i64 @imre_union_into_class(i64 {})",
                     value.operand
                 ))
-            } else if returns == Type::ListInt {
-                debug_assert_eq!(
-                    self.module.types.collection_input(value.ty),
-                    Some(Type::Int)
-                );
-                self.instruction(format!(
-                    "call i64 @imre_union_into_int_list(i64 {})",
-                    value.operand
-                ))
+            } else if self.module.types.payload(returns).unwrap_or(returns) == Type::ListInt {
+                self.int_list_member(&value, &value.operand, returns, false)
             } else if returns == Type::Int {
                 self.integer_member_word(&value.operand, false)
             } else if self.module.types.payload(returns) == Some(Type::Int) {

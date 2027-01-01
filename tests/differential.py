@@ -82,6 +82,8 @@ SPECIALIZATIONS = (
     "classes/typed_module_defaults.py",
     "classes/context_regions.py",
     "paths/metadata_source.py",
+    "unions/sequence_elements.py",
+    "iterator_pipelines/empty_iterable.py",
     "primitives/set_defaults.py",
     "primitives/sliced_moments.py",
     "primitives/guarded_float.py",

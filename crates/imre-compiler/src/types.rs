@@ -1644,6 +1644,36 @@ impl Types {
                     .collect();
                 Type::Union(self.intern(Shape::Union(ordered)))
             }
+            choices @ [_, _, ..]
+                if declared
+                    && choices
+                        .iter()
+                        .any(|&ty| matches!(ty, Type::List(_) | Type::ListInt))
+                    && choices.iter().all(|&ty| {
+                        matches!(
+                            ty,
+                            Type::Str
+                                | Type::Bytes
+                                | Type::Path
+                                | Type::ByteArray
+                                | Type::List(_)
+                                | Type::ListInt
+                        )
+                    }) =>
+            {
+                // These pointer owners each have a native truth/ownership
+                // protocol. An exact list carries its original element layout,
+                // including nested unions. Do not conflate two mutable layouts.
+                let mut ordered = choices.to_vec();
+                ordered.sort_by_key(|&ty| native_union_tag(ty));
+                if ordered
+                    .windows(2)
+                    .any(|p| native_union_tag(p[0]) == native_union_tag(p[1]))
+                {
+                    return None;
+                }
+                Type::Union(self.intern(Shape::Union(ordered)))
+            }
             [Type::Str, other] | [other, Type::Str]
                 if matches!(
                     other,
@@ -3872,9 +3902,64 @@ impl TypeDescription<'_> {
     }
 }
 
+/// Shared with native emission. Equal tags alone cannot distinguish two
+/// storage layouts. Such pairs need an explicit secondary discriminator.
+pub(crate) fn native_union_tag(ty: Type) -> u8 {
+    match ty {
+        Type::Str => 0,
+        Type::Bytes => 1,
+        // These Object owners occupy disjoint closed unions.
+        Type::ByteArray
+        | Type::ListInt
+        | Type::List(_)
+        | Type::Dict(_)
+        | Type::FrozenStrings
+        | Type::FrozenInts
+        | Type::Float
+        | Type::ObjectValue => 2,
+        // Both stream arms have Object ownership and stay truthy after
+        // close. Their pair never coexists with other owners of tags 3 or 6.
+        // Regex pairs also own always-true Objects. Only patterns
+        // can share their union with the raw str and bytes alternatives.
+        Type::RegexPattern | Type::RegexMatch | Type::Set(_) => 3,
+        Type::RegexBytesPattern | Type::RegexBytesMatch => 6,
+        Type::Exception | Type::LogRecord | Type::TextIO | Type::BuiltinClass => 3,
+        Type::Class(_)
+        | Type::Tuple(_)
+        | Type::VarTuple(_)
+        | Type::Callable(_)
+        | Type::FunctionValue => 4,
+        Type::Enum(_) | Type::IntEnum(_) => 5,
+        Type::Path | Type::BinaryIO => 6,
+        Type::Int => 7,
+        _ => unreachable!("closed native union member"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tagged_container_arms_are_canonical_and_invariant() {
+        let types = Types::default();
+        let text = types.list(Type::Str);
+        let nested = types.list(types.declared_union(&[Type::Int, Type::Str]).unwrap());
+        let values = types
+            .declared_union(&[nested, Type::Str, Type::Bytes])
+            .unwrap();
+        assert_eq!(
+            types.declared_union(&[Type::Bytes, nested, Type::Str]),
+            Some(values)
+        );
+        assert_eq!(
+            types.members(values).unwrap(),
+            [Type::Str, Type::Bytes, nested]
+        );
+        for other in [Type::ListInt, text, Type::ByteArray] {
+            assert!(types.declared_union(&[nested, Type::Str, other]).is_none());
+        }
+    }
 
     #[test]
     fn tuple_views_only_admit_words_already_in_the_target_representation() {

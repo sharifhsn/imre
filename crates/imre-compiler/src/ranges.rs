@@ -44,6 +44,7 @@ impl IntRange {
 #[derive(Default)]
 pub(crate) struct RangeFacts<'ir> {
     intervals: IntegerFacts,
+    native: native::Bounds,
     cursors: HashMap<*const Statement, Interval>,
     guarded_entries: HashMap<*const Statement, Vec<bool>>,
     ir: PhantomData<&'ir Function>,
@@ -69,6 +70,12 @@ impl RangeFacts<'_> {
 
     pub(crate) fn integer(&self, expression: &Expr) -> Option<IntRange> {
         self.intervals.get(expression)
+    }
+
+    /// Unlike a proof for a particular read, this holds for the old
+    /// contents of a field at any replacement, even through an alias.
+    pub(crate) fn small_field(&self, owner: Type, field: usize) -> bool {
+        self.native.field_value(owner, field).small().is_some()
     }
 
     /// A rewrite may query these facts only on original expressions before moving them.
@@ -272,6 +279,7 @@ fn with_inputs<'ir>(
     }
     RangeFacts {
         intervals: IntegerFacts(analyzer.intervals),
+        native: analyzer.bounds,
         cursors: analyzer.cursors,
         guarded_entries: analyzer.guarded_entries,
         ir: PhantomData,

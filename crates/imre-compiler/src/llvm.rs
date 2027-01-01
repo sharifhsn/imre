@@ -11630,7 +11630,8 @@ impl Emitter<'_, '_> {
     /// acquired value remains alive if later evaluation replaces the source field.
     fn get_field(&mut self, receiver: &Value, field: usize, ty: Type) -> Value {
         let pointer = self.field_pointer(receiver, field);
-        let value = self.field_value(&pointer, ty);
+        let mut value = self.field_value(&pointer, ty);
+        value.small_integer = ty == Type::Int && self.ranges.small_field(receiver.ty, field);
         self.retain(&value);
         self.owned(value)
     }
@@ -11664,6 +11665,10 @@ impl Emitter<'_, '_> {
     /// Acquires before publishing and releases afterward, including self-aliasing
     /// replacement. Zero-initialized owning fields are valid cleanup sentinels.
     fn set_field(&mut self, receiver: &Value, field: usize, value: &Value) {
+        if value.ty == Type::Int && self.ranges.small_field(receiver.ty, field) {
+            let pointer = self.field_pointer(receiver, field);
+            return self.write_field(&pointer, value);
+        }
         self.retain(value);
         self.replace_field(receiver, field, value);
     }
@@ -11700,6 +11705,14 @@ impl Emitter<'_, '_> {
     /// Transfers an already-owned field and then releases the previous word.
     fn replace_field(&mut self, receiver: &Value, field: usize, value: &Value) {
         let pointer = self.field_pointer(receiver, field);
+        // No old owner can be present if *all* writers, not just
+        // the RHS of this assignment, store immediate integers. The
+        // initialization sentinel and optional absence own nothing.
+        if self.module.types.payload(value.ty).unwrap_or(value.ty) == Type::Int
+            && self.ranges.small_field(receiver.ty, field)
+        {
+            return self.write_field(&pointer, value);
+        }
         let old = self.field_value(&pointer, value.ty);
         self.write_field(&pointer, value);
         if old.ty == Type::Int {
@@ -15143,6 +15156,28 @@ print(show("x"))
             .unwrap()
             .0
             .to_owned()
+    }
+
+    #[test]
+    fn field_replacement_uses_all_writers_including_aliases() {
+        let body = |initial: &str| {
+            function_body(&format!(
+                r#"
+class Cell:
+    def __init__(self, start: int):
+        self.value = start
+
+def put(cell: Cell, change: int):
+    cell.value = change
+
+a = Cell({initial})
+put(a, 3)
+print(a.value)
+"#
+            ))
+        };
+        assert!(!body("7").contains("call void @release_int("));
+        assert!(body("18446744073709551616").contains("call void @release_int("));
     }
 
     #[test]

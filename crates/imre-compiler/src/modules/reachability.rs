@@ -167,6 +167,18 @@ impl<'a> Visitor<'a> for References<'_, '_> {
             return;
         }
         if let ast::ExprKind::Call(call) = expr.classify()
+            && call
+                .arguments()
+                .args()
+                .iter()
+                .any(ast::Expr::is_starred_expr)
+            && let Some(def) = self
+                .graph
+                .variadic_body(self.graph.resolve(self.module, call.func()))
+        {
+            self.found.definitions.insert(def);
+        }
+        if let ast::ExprKind::Call(call) = expr.classify()
             && let ast::ExprKind::Call(factory) = call.func().classify()
             && self.graph.resolve(self.module, factory.func())
                 == Some(Binding::Intrinsic(Intrinsic::AttrGetter))

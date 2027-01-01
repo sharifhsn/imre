@@ -2948,12 +2948,16 @@ impl SourceModule {
         Some((name, slot))
     }
 
-    /// Strict checking includes unused bundled functions. A unary POSIX
+    /// Strict checking includes unused bundled functions. A POSIX
     /// path operation can be checked on text when no caller provides a
     /// layout. An actual call takes precedence, including bytes and custom
     /// path-like objects. Never supply a default for a user declaration.
     pub(crate) fn path_input_default(&self, function: &str) -> bool {
-        self.is_bundled(PATH_METADATA) && matches!(function, "_get_sep" | "isabs" | "splitdrive")
+        self.is_bundled(PATH_METADATA)
+            && matches!(
+                function,
+                "_get_sep" | "isabs" | "splitdrive" | "join" | "_check_arg_types"
+            )
     }
 
     /// The public stub for this private fixed implementation, after import selection.
@@ -3171,6 +3175,18 @@ impl SourceGraph {
         let module = &self.modules[*self.by_name.get(owner)?];
         match module.bindings.get(name)? {
             Binding::Definition(def) if module.bundled => Some(*def),
+            _ => None,
+        }
+    }
+
+    /// The native lexical primitive takes a fixed argument vector.
+    /// With a spread, compile the Python loop over the bound *args
+    /// instead. Keep reachability and lowering on the same declaration.
+    pub(crate) fn variadic_body(&self, binding: Option<Binding>) -> Option<DefinitionId> {
+        match binding? {
+            Binding::Intrinsic(Intrinsic::PosixPath(PosixPathOperation::Join)) => {
+                self.bundled_definition(PATH_METADATA, "join")
+            }
             _ => None,
         }
     }
@@ -4548,6 +4564,9 @@ fn checked_stdlib_owner(module: IntrinsicModule, name: &str) -> Option<&'static 
     match (module, name) {
         (IntrinsicModule::Contextlib, "suppress") => Some(CONTEXTLIB_SUPPRESS),
         (IntrinsicModule::Inspect, "cleandoc") => Some("inspect"),
+        (IntrinsicModule::GenericPath, "_check_arg_types") if os::symbol("stat").is_some() => {
+            Some(PATH_METADATA)
+        }
         (IntrinsicModule::PosixPath | IntrinsicModule::OsPath, "isabs" | "splitdrive")
             if os::symbol("stat").is_some() =>
         {
@@ -6710,6 +6729,8 @@ impl<'a> Loader<'a> {
                     | IntrinsicModule::PosixPath => imports.is_none_or(|names| {
                         names.iter().any(|a| {
                             checked_stdlib_owner(provider, a.name().as_str()) == Some(PATH_METADATA)
+                                || (provider != IntrinsicModule::GenericPath
+                                    && a.name().as_str() == "join")
                         })
                     }),
                     _ => false,

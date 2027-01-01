@@ -3193,6 +3193,9 @@ impl Inference {
                             && !self.pending.borrow()[signature.id].used_as_value
                         {
                             self.learn_parameter(signature.id, 0, Type::Str);
+                            if signature.params.len() == 2 {
+                                self.learn_parameter(signature.id, 1, types.var_tuple(Type::Str));
+                            }
                         }
                     }
                 }

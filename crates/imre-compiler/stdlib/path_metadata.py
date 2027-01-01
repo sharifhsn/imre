@@ -23,3 +23,17 @@ def getatime(filename: str | bytes | Path) -> float:
 def getctime(filename: str | bytes | Path) -> float:
     """Return the metadata change time of a file, reported by os.stat()."""
     return os.stat(filename).st_ctime
+
+
+def _check_arg_types(funcname, *args):
+    hasstr = hasbytes = False
+    for s in args:
+        if isinstance(s, str):
+            hasstr = True
+        elif isinstance(s, bytes):
+            hasbytes = True
+        else:
+            raise TypeError(f'{funcname}() argument must be str, bytes, or '
+                            f'os.PathLike object, not {s.__class__.__name__!r}') from None
+    if hasstr and hasbytes:
+        raise TypeError("Can't mix strings and bytes in path components") from None

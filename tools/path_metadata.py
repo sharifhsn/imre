@@ -31,6 +31,7 @@ def extract(path: Path) -> str:
         if header != f"def {name}(filename):":
             raise ValueError(header)
         sections.append(f"def {name}(filename: str | bytes | Path) -> {result}:\n{body}")
+    sections.append(functions["_check_arg_types"])
     return "\n\n\n".join(sections) + "\n"
 
 

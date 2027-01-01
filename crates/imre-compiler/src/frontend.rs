@@ -16606,6 +16606,11 @@ impl<'a> Checker<'a> {
             _ => {}
         }
         if calls::starred(call) {
+            if let Some(definition) = self.graph.variadic_body(binding)
+                && let Some(signature) = self.functions.get(&definition)
+            {
+                return self.source_call(call, signature, None, 0);
+            }
             match binding {
                 Some(Binding::Intrinsic(Intrinsic::Combinatorial(ir::Combinatorial::Product))) => {
                     return self.starred_product(call);

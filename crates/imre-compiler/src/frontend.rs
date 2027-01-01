@@ -14960,19 +14960,7 @@ impl<'a> Checker<'a> {
                     && owner.attr().as_str() == "__class__"
                 {
                     let receiver = self.expr(owner.value())?;
-                    if matches!(receiver.ty, Type::PythonAst(_)) && member_name == "__name__" {
-                        return Ok(python_ast::class_name(receiver));
-                    }
-                    if self.types.is_line_stream(receiver.ty) {
-                        return Ok(self.stream_class_text(receiver, member_name == "__module__"));
-                    }
-                    if let Type::Class(base) = receiver.ty
-                        && !self.unittest_case(base)
-                    {
-                        let value = self.instance_class(base, receiver, owner)?;
-                        return Ok(Self::class_name_part(value, attribute));
-                    }
-                    if let Some(text) = self.testcase_class_text(receiver, attribute)? {
+                    if let Some(text) = self.instance_class_metadata(receiver, owner, attribute)? {
                         return Ok(text);
                     }
                 }

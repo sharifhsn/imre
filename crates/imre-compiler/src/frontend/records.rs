@@ -693,6 +693,68 @@ impl Checker<'_> {
         })
     }
 
+    /// An exact scalar needs no class object for its metadata. Preserve
+    /// evaluation of the receiver and dispatch only when its tag varies.
+    /// Source classes must still pass the ordinary descriptor checks.
+    pub(super) fn instance_class_metadata(
+        &mut self,
+        receiver: Expr,
+        owner: ast::ExprAttribute<'_>,
+        attribute: ast::ExprAttribute<'_>,
+    ) -> Result<Option<Expr>, String> {
+        let member = attribute.attr().as_str();
+        if matches!(receiver.ty, Type::PythonAst(_)) && member == "__name__" {
+            return Ok(Some(python_ast::class_name(receiver)));
+        }
+        if self.types.is_line_stream(receiver.ty) {
+            return Ok(Some(
+                self.stream_class_text(receiver, member == "__module__"),
+            ));
+        }
+        if let Type::Class(base) = receiver.ty {
+            if self.unittest_case(base) {
+                return self.testcase_class_text(receiver, attribute);
+            }
+            let value = self.instance_class(base, receiver, owner)?;
+            return Ok(Some(Self::class_name_part(value, attribute)));
+        }
+        if let Some(value) =
+            self.map_protocol_arms(&receiver, &attribute, "class metadata", |cx, arm| {
+                cx.instance_class_metadata(arm, owner, attribute)?
+                    .ok_or_else(|| {
+                        cx.unsupported_builtin("class metadata for this union member", &attribute)
+                    })
+            })?
+        {
+            return Ok(Some(value));
+        }
+        let name = match receiver.ty {
+            Type::StrLiteral(_) => "str",
+            Type::IntLiteral(_) => "int",
+            Type::None => "NoneType",
+            Type::ByteArray => "bytearray",
+            Type::PlainObject => "object",
+            _ => {
+                let Some(name) = receiver.ty.builtin_scalar_name() else {
+                    return Ok(None);
+                };
+                name
+            }
+        };
+        Ok(Some(Expr {
+            ty: Type::Str,
+            kind: ExprKind::Scope {
+                body: vec![Statement::Expr(receiver)],
+                value: Box::new(unpacking::string(if member == "__module__" {
+                    "builtins"
+                } else {
+                    name
+                })),
+                clear: vec![],
+            },
+        }))
+    }
+
     pub(super) fn class_name_part(receiver: Expr, attribute: ast::ExprAttribute<'_>) -> Expr {
         Expr {
             ty: Type::Str,

@@ -26,12 +26,28 @@ The builder publishes a parent after its children and drops the whole
 destination on error. The compact input and destination coexist while this
 conversion runs. Peak memory still includes both.
 
-The compiler's source frontend and its matching ty semantic model still
-use the earlier fork revision. Its precomputed declaration index cannot be
-interchanged with a different parser's IDs. Keep one revision per connected
-set of consumers until the compiler's indexed nodes, visitors and rewrites
-can move together. This temporary overlap adds a second Cargo dependency
-graph. It does not select a second parser at runtime on failure.
+The standalone runtime now uses the flat parser throughout, including
+tokenization, the indentation lexer and Python literal rendering. Check
+with `cargo tree -p imre-runtime --edges normal`. The default `compiler`
+feature of `imre-ast` still enables the earlier syntax visitors on the
+compiler side. The runtime opts out of it. A combined workspace build can
+unify features, so inspect the actual deployment package separately.
+
+The [first stage and baselines](../benchmarks/codon_native/results/2027-01-01/frontend/README.md)
+track linked size, live checks, native edits and peak memory. The next
+stage moves indexed nodes, their consumers and ty. Preserve the benefit of
+[stub replay](https://github.com/sharifhsn/ruff/commit/51d6e409) and
+[star import handling](https://github.com/sharifhsn/ruff/commit/c91f079d).
+Regenerate the index against the new arena. IDs are meaningful only inside
+the matching parsed module. Retain the source-indexing path on a cache miss.
+
+[Per-definition inference](https://github.com/astral-sh/ruff/pull/12269)
+explains why storing the same expression map at every granularity is costly.
+Use incremental semantic queries for facts about names, uses and definitions.
+Represent layout, lifetime and dispatch decisions separately where they
+depend on the set of reachable callers. [Child-reference validation](https://github.com/astral-sh/ruff/pull/30624)
+explains how checking IDs on insertion can avoid repeating the same checks
+on each edge. Keep external ID validation, rollback and diagnostic ranges.
 
 A borrowed view combines a file reference and an ID. Check numeric IDs at
 the file boundary. A child handle is meaningful only in its original file.

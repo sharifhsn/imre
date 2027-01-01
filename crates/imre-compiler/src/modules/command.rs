@@ -103,13 +103,20 @@ impl Loader<'_> {
         if !roots.is_empty() {
             self.archive_roots += roots.len();
             self.search_roots.splice(..0, roots);
-            // No dependencies have been resolved yet. Check the original source
-            // against the extended roots, retaining its offsets and diagnostics.
-            self.session = Session::new(&self.root, &self.search_roots)?;
-            let module = &mut self.modules[entry];
-            module.parsed =
-                self.session
-                    .add(&module.path, &module.source, crate::SourceKind::Command)?;
+            // The sealed prelude can already have loaded bundled Python
+            // implementations (e.g. os.path). Rebuild the semantic file index
+            // in module order without rerunning their imports or initializers.
+            let mut session = Session::new(&self.root, &self.search_roots)?;
+            for (id, module) in self.modules.iter_mut().enumerate() {
+                let kind = if id == entry {
+                    crate::SourceKind::Command
+                } else {
+                    debug_assert!(module.bundled);
+                    crate::SourceKind::File
+                };
+                module.parsed = session.add(&module.path, &module.source, kind)?;
+            }
+            self.session = session;
         }
         Ok(())
     }

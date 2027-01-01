@@ -32,6 +32,13 @@ def check_command_path(root, ok, refused):
        f"import os as fs, sys; sys.path = [fs.fsdecode({os.fsencode(root)!r})"
        f" + {('/' + first.name)!r}] + sys.path; " + query,
        expected=f"{first} 42\n".encode())
+    if sys.platform in ("linux", "darwin"):
+        # The sealed prefix can already have a Python implementation in the
+        # module graph. Use it after extending the search roots and importing.
+        ok("-I", "-c",
+           f"import os as fs, sys; sys.path = [{str(first)!r}] + sys.path; "
+           + query + "; print(fs.path.getsize('reports.py'))",
+           expected=f"{first} 42\n{(root / 'reports.py').stat().st_size}\n".encode())
     ok("-I", "-c",
        "from os import fsdecode as decode; import sys; "
        f"sys.path = [decode(filename={os.fsencode(first)!r})] + sys.path; " + query,

@@ -350,8 +350,9 @@ pub(crate) fn open_at<E>(
     mut dispatch: impl FnMut() -> std::result::Result<(), E>,
 ) -> std::result::Result<io::Result<OwnedFd>, E> {
     loop {
+        dispatch()?;
         match open_at_once(path, flags, mode, dir_fd) {
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => dispatch()?,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             result => return Ok(result),
         }
     }
@@ -604,10 +605,13 @@ fn transfer<E: From<Error>>(
     mut dispatch: impl FnMut() -> std::result::Result<(), E>,
 ) -> std::result::Result<usize, E> {
     loop {
+        // A signal received after the last Python operation can already be
+        // pending. In that case the kernel need not interrupt a new blocking
+        // read or write. Poll before the first attempt as well as on EINTR.
+        dispatch()?;
         if let Some(count) = syscall()? {
             return Ok(count);
         }
-        dispatch()?;
     }
 }
 
@@ -1052,4 +1056,39 @@ pub extern "C" fn imre_os_set_inheritable(fd: Word, value: Word) {
         c_int(fd).and_then(|fd| INHERITABLE.update(fd, c_int(value)? != 0)),
         (),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pending_interrupt_prevents_a_new_blocking_transfer() {
+        let result: Result<usize> = transfer(
+            || panic!("pending interrupt must be delivered first"),
+            || Err(Error::without_args(Kind::KeyboardInterrupt)),
+        );
+        assert!(result.is_err());
+        let result = open_at(c"unused", 0, 0, libc::AT_FDCWD, || Err(()));
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn poll_before_retry_and_never_replay_a_short_transfer() {
+        let polls = std::cell::Cell::new(0);
+        let mut attempts = 0;
+        let result: Result<usize> = transfer(
+            || {
+                attempts += 1;
+                assert_eq!(polls.get(), attempts);
+                Ok((attempts == 2).then_some(1))
+            },
+            || {
+                polls.set(polls.get() + 1);
+                Ok(())
+            },
+        );
+        assert_eq!(result.ok(), Some(1));
+        assert_eq!(polls.get(), 2);
+    }
 }

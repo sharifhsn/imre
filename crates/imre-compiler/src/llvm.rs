@@ -8181,6 +8181,15 @@ impl Emitter<'_, '_> {
                 }
             }
             Builtin::InspectSentinel => self.call("imre_inspect_sentinel", returns, &[]),
+            Builtin::IsFactorySlot(slot) => {
+                let name=self.output.global_ref(format!("module_value_{slot}"));
+                let ptr=self.instruction(format!("load ptr, ptr @{name}"));
+                Value {
+                    ty: Type::Bool,
+                    operand: self.instruction(format!("icmp eq ptr {}, {ptr}",args[0].value.operand)),
+                    small_integer:false,
+                }
+            }
             Builtin::IsCoroutineFunction => {
                 self.callable_uses.inspected = true;
                 let table = self.output.global_ref("coroutine_targets".to_owned());

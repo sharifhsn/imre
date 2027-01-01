@@ -3079,10 +3079,12 @@ impl Types {
         Some((class, reduced.then_some(signature)))
     }
 
+    pub(crate) fn constructor_global(&self, key: (usize, Option<usize>)) -> usize {
+        self.0.borrow().constructor_slots[&key]
+    }
     pub(crate) fn constructor_slot(&self, function: usize, ty: Type) -> Option<(usize, usize)> {
         let key = self.constructor_key(function, ty)?;
-        let storage = self.0.borrow();
-        Some((storage.constructor_slots[&key], key.0))
+        Some((self.constructor_global(key), key.0))
     }
 
     /// A module cache keeps its declaration's identity when bound to another name.

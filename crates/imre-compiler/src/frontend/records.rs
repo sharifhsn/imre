@@ -2481,7 +2481,6 @@ impl Checker<'_> {
             || (class != base && !declared.bases.contains(&base))
             || !declared.can_instantiate()
             || declared.enum_members.is_some()
-            || declared.deprecated_forwards.contains_key("__init__")
         {
             return Err(invalid());
         }

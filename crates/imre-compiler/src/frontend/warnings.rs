@@ -68,53 +68,19 @@ impl Checker<'_> {
         mut args: ir::CallArgs,
         scope: &mut calls::ArgumentScope,
     ) -> ir::CallArgs {
-        let message = unpacking::string(message.to_owned());
         args.values = args
             .values
             .into_iter()
             .map(|arg| scope.hold(self, arg))
             .collect();
-        let line = self.source_line(start);
-        let module = if self.module == self.graph.entry {
-            "__main__"
-        } else {
-            self.graph.modules[self.module].name.as_str()
-        };
-        let test = Expr {
-            ty: Type::Bool,
-            kind: ExprKind::Builtin(
-                Builtin::CheckDeprecation { line },
-                vec![unpacking::string(module), message.clone()],
-            ),
-        };
-        let (root, environment) = self.linecache_search();
-        let text = Expr {
-            ty: Type::Str,
-            kind: ExprKind::Builtin(
-                Builtin::WarningFormat {
-                    entry: self.linecache_entry(),
-                    environment,
-                },
-                vec![
-                    message,
-                    unpacking::string("DeprecationWarning"),
-                    unpacking::string(self.source_filename()),
-                    unpacking::string(line.to_string()),
-                    Expr::integer(line),
-                    Expr::none(),
-                    root,
-                    unpacking::string("\n"),
-                ],
-            ),
-        };
-        let emit = Statement::Expr(Expr {
-            ty: Type::None,
-            kind: ExprKind::Builtin(
-                Builtin::WarningWrite { stdout: false },
-                vec![Expr::none(), text],
-            ),
-        });
-        scope.body.push(Statement::If(test, vec![emit], vec![]));
+        scope.body.push(deprecation(
+            self.graph,
+            self.types,
+            self.module,
+            &self.source_filename(),
+            self.source_line(start),
+            message,
+        ));
         args
     }
 
@@ -415,4 +381,154 @@ impl Checker<'_> {
             ),
         }))
     }
+}
+
+fn deprecation(
+    graph: &SourceGraph,
+    types: &Types,
+    module: ModuleId,
+    filename: &str,
+    line: u32,
+    message: &str,
+) -> Statement {
+    let message = unpacking::string(message.to_owned());
+    let module = if module == graph.entry {
+        "__main__"
+    } else {
+        graph.modules[module].name.as_str()
+    };
+    let test = Expr {
+        ty: Type::Bool,
+        kind: ExprKind::Builtin(
+            Builtin::CheckDeprecation { line },
+            vec![unpacking::string(module), message.clone()],
+        ),
+    };
+    let (root, environment) = linecache::search(graph);
+    let text = Expr {
+        ty: Type::Str,
+        kind: ExprKind::Builtin(
+            Builtin::WarningFormat {
+                entry: linecache::entry(types),
+                environment,
+            },
+            vec![
+                message,
+                unpacking::string("DeprecationWarning"),
+                unpacking::string(filename.to_owned()),
+                unpacking::string(line.to_string()),
+                Expr::integer(line),
+                Expr::none(),
+                root,
+                unpacking::string("\n"),
+            ],
+        ),
+    };
+    let emit = Statement::Expr(Expr {
+        ty: Type::None,
+        kind: ExprKind::Builtin(
+            Builtin::WarningWrite { stdout: false },
+            vec![Expr::none(), text],
+        ),
+    });
+    Statement::If(test, vec![emit], vec![])
+}
+
+/// Insert warnings only for concrete class factories selected by the
+/// checked program. A shorter positional view and the full constructor
+/// can have different ABIs. Compare the actual adapter, never its result
+/// type or the bound context of a function with the same signature.
+pub(super) fn warn_factory_invocations(
+    graph: &SourceGraph,
+    classes: &Classes,
+    types: &Types,
+    targets: &crate::callables::TargetCollector,
+    functions: &mut [ir::Function],
+    owners: &[ModuleId],
+    entry: &mut ir::Function,
+) -> StdResult<(), Report> {
+    let mut warnings = HashMap::<Type, Vec<_>>::new();
+    for (&key, &ty) in &targets.constructors {
+        let class = &classes.definitions[key.0];
+        if let Some(message) = class.deprecated_forwards.get("__init__") {
+            warnings
+                .entry(ty)
+                .or_default()
+                .push((types.constructor_global(key), message, class));
+        }
+    }
+    if warnings.is_empty() {
+        return Ok(());
+    }
+    for (f, &module) in functions
+        .iter_mut()
+        .zip(owners)
+        .chain([(entry, &graph.entry)])
+    {
+        let original_locals = f.locals.len();
+        let mut error = None;
+        ir::walk_expressions_mut(&mut f.body, &mut |value| {
+            let ExprKind::Invoke { callable, args } = &value.kind else {
+                return;
+            };
+            let Some(cases) = warnings.get(&callable.ty) else {
+                return;
+            };
+            // The walker enters an expression before visiting its operands.
+            // The replacement invocation reads the fresh rooted target.
+            if matches!(callable.kind, ExprKind::Local(id) if id >= original_locals) {
+                return;
+            }
+            let Some(origin) = args.site.fixed() else {
+                let class = cases[0].2;
+                error.get_or_insert_with(|| {
+                    graph.modules[class.definition.module].diagnostic(
+                        class.node.as_ref(),
+                        "a deprecated factory callback needs a positioned call site",
+                    )
+                });
+                return;
+            };
+            let returns = value.ty;
+            let line = origin.line;
+            let filename = origin.frame.filename.clone();
+            let ExprKind::Invoke { callable, mut args } =
+                std::mem::replace(value, Expr::none()).kind
+            else {
+                unreachable!()
+            };
+            let mut scope = calls::ArgumentScope::default();
+            let mut hold = |arg: Expr| {
+                let slot = f.locals.len();
+                let ty = arg.ty;
+                f.locals.push(ty);
+                scope.body.push(Statement::Assign(slot, arg));
+                scope.clear.push(slot);
+                Expr::local(slot, ty)
+            };
+            let target = hold(*callable);
+            args.values = args.values.into_iter().map(hold).collect();
+            for &(slot, message, _) in cases {
+                scope.body.push(Statement::If(
+                    Expr {
+                        ty: Type::Bool,
+                        kind: ExprKind::Builtin(Builtin::IsFactorySlot(slot), vec![target.clone()]),
+                    },
+                    vec![deprecation(graph, types, module, &filename, line, message)],
+                    vec![],
+                ));
+            }
+            *value = scope.finish(Expr {
+                ty: returns,
+                kind: ExprKind::Invoke {
+                    callable: Box::new(target),
+                    args,
+                },
+            });
+        });
+        if let Some(error) = error {
+            return Err(error);
+        }
+    }
+    Ok(())
 }

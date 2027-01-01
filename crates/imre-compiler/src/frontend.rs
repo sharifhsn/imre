@@ -2277,6 +2277,15 @@ fn lower_graph(
         .extend_layouts(&mut classes.fields);
     let mut globals = globals.into_types();
     types.reserve_constructor_globals(&mut globals, &callable_targets.constructors);
+    warnings::warn_factory_invocations(
+        graph,
+        classes.declarations,
+        &types,
+        &callable_targets,
+        &mut functions,
+        &owners,
+        &mut entry,
+    )?;
     callable_targets.keep_source_frames(python_frames);
     let mut lowered = (
         ir::Module {

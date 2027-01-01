@@ -785,6 +785,18 @@ impl Verifier<'_> {
                             same(field.ty, *expected)?;
                         }
                     }
+                    Builtin::IsFactorySlot(slot) => {
+                        let [arg] = args.as_slice() else {
+                            return Err("factory identity needs one callable".into());
+                        };
+                        let &ty = self
+                            .module
+                            .globals
+                            .get(*slot)
+                            .ok_or("invalid constructor slot")?;
+                        same(arg.ty, ty)?;
+                        same(value.ty, Type::Bool)?;
+                    }
                     Builtin::GlobalGet(slot) | Builtin::MutableGlobalGet(slot) => {
                         let ty = *self
                             .module

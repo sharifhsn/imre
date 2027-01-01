@@ -699,6 +699,43 @@ stopped use compute directly
 
 
 def forwarding_examples():
+    calls = """from collections.abc import Callable
+from library import Legacy, Parent
+from warnings import simplefilter
+
+
+def regular(value: int) -> Parent:
+    return Parent(value + 1)
+
+
+def build(factory: Callable[[int], Parent] | type[Parent], value: int) -> Parent:
+    return factory(value)
+
+
+def fail() -> int:
+    raise ValueError("argument")
+
+
+def run() -> None:
+    simplefilter("always", DeprecationWarning)
+    print(build(regular, 1).n)
+    print(build(Parent, 2).n)
+    print(build(Legacy, 3).n)
+    try:
+        build(Legacy, fail())
+    except ValueError as exc:
+        print(str(exc))
+    simplefilter("error", DeprecationWarning)
+    print(build(regular, 4).n)
+    try:
+        build(Legacy, 5)
+    except DeprecationWarning as warning:
+        print(str(warning))
+
+
+run()
+"""
+    yield "forward-factory", FORWARD_PARENT, calls, b"24\n24\n34\nargument\n54\nuse Parent\n", ("use Parent",), True
     messages = ("use Parent", "use compute directly")
     slotted = changed(FORWARD_PARENT, "class Parent:\n", 'class Parent:\n    __slots__ = ("n",)\n')
     yield "forward-default", FORWARD_PARENT, FORWARD_CALLS, FORWARD_OUTPUT, messages, True

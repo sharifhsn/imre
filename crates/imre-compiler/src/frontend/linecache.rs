@@ -5,12 +5,7 @@ use ir::LinecacheOperation as Op;
 
 impl Checker<'_> {
     pub(super) fn linecache_entry(&self) -> Type {
-        self.types.tuple(vec![
-            Type::Int,
-            Type::Float,
-            self.types.list(Type::Str),
-            Type::Str,
-        ])
+        entry(self.types)
     }
 
     pub(super) fn linecache_mapping(&self) -> Expr {
@@ -82,19 +77,31 @@ impl Checker<'_> {
 
     /// Direct linecache calls and implicit warning source lookup search the same paths.
     pub(super) fn linecache_search(&self) -> (Expr, bool) {
-        let command = self.graph.command_startup.as_ref().map(|(flags, _)| flags);
-        let path = if command.is_none() {
-            self.graph.modules[self.graph.entry]
-                .path
-                .parent()
-                .and_then(std::path::Path::to_str)
-                .unwrap_or("")
-        } else {
-            ""
-        };
-        (
-            unpacking::string(path),
-            !command.is_some_and(|flags| flags.ignore_environment),
-        )
+        search(self.graph)
     }
+}
+
+pub(super) fn entry(types: &Types) -> Type {
+    types.tuple(vec![
+        Type::Int,
+        Type::Float,
+        types.list(Type::Str),
+        Type::Str,
+    ])
+}
+pub(super) fn search(graph: &SourceGraph) -> (Expr, bool) {
+    let command = graph.command_startup.as_ref().map(|(flags, _)| flags);
+    let path = if command.is_none() {
+        graph.modules[graph.entry]
+            .path
+            .parent()
+            .and_then(std::path::Path::to_str)
+            .unwrap_or("")
+    } else {
+        ""
+    };
+    (
+        unpacking::string(path),
+        !command.is_some_and(|flags| flags.ignore_environment),
+    )
 }

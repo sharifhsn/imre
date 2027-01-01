@@ -1863,6 +1863,8 @@ pub(crate) enum Builtin {
     ClassNameView,
     /// Read the retained nominal class from its checked constructor.
     ConstructorClass,
+    /// Compare a live callable to a possibly uninitialized factory singleton.
+    IsFactorySlot(usize),
     ClassNamePart {
         module: bool,
     },

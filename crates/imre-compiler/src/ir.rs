@@ -1419,6 +1419,8 @@ pub(crate) enum ExprKind {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WrappingOp {
+    FloorDivide,
+    LeftShift,
     Add,
     Subtract,
     Multiply,
@@ -1443,6 +1445,8 @@ impl WrappingOp {
             Self::Add => Binary::Add,
             Self::Subtract => Binary::Subtract,
             Self::Multiply => Binary::Multiply,
+            Self::FloorDivide => Binary::FloorDivide,
+            Self::LeftShift => Binary::LeftShift,
         }
     }
 }
@@ -1474,12 +1478,12 @@ impl Binary {
             Self::Subtract | Self::Wrap64(WrappingOp::Subtract) => "-",
             Self::Multiply | Self::Wrap64(WrappingOp::Multiply) => "*",
             Self::Divide => "/",
-            Self::FloorDivide => "//",
+            Self::FloorDivide | Self::Wrap64(WrappingOp::FloorDivide) => "//",
             Self::Modulo => "%",
             Self::BitAnd => "&",
             Self::BitOr => "|",
             Self::BitXor => "^",
-            Self::LeftShift => "<<",
+            Self::LeftShift | Self::Wrap64(WrappingOp::LeftShift) => "<<",
             Self::RightShift => ">>",
             Self::Power => "**",
             Self::MatrixMultiply => "@",

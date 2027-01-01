@@ -70,6 +70,7 @@ mod objects;
 mod python_hash;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod run_start;
+mod word64;
 
 mod prefix_words;
 
@@ -2196,11 +2197,25 @@ fn parse_decimal_int(original: &str) -> Result<Option<Int>> {
 }
 
 fn parse_decimal_int_with_limit(original: &str, limit: u32) -> Result<Option<Int>> {
+    parse_decimal_with(original, limit, Int::small, |source| {
+        BigInt::parse_bytes(source.as_bytes(), 10)
+            .map(Int::try_new)
+            .transpose()
+            .map_err(|_| Error::allocation())
+    })
+}
+
+fn parse_decimal_with<T>(
+    original: &str,
+    limit: u32,
+    small_value: impl Fn(i64) -> Option<T>,
+    wide: impl FnOnce(&str) -> Result<Option<T>>,
+) -> Result<Option<T>> {
     // A short ASCII integer needs no normalization. Its byte length also bounds
     // its digit count, including leading zeros.
     if (limit == 0 || original.len() <= limit as usize)
         && let Ok(value) = original.parse::<i64>()
-        && let Some(value) = Int::small(value)
+        && let Some(value) = small_value(value)
     {
         return Ok(Some(value));
     }
@@ -2229,7 +2244,7 @@ fn parse_decimal_int_with_limit(original: &str, limit: u32) -> Result<Option<Int
         Cow::Owned(normalized)
     };
     let digits = source.strip_prefix(['+', '-']).unwrap_or(&source);
-    let small = source.parse::<i64>().ok().and_then(Int::small);
+    let small = source.parse::<i64>().ok().and_then(small_value);
     if small.is_none()
         && (digits.is_empty()
             || digits.starts_with('_')
@@ -2246,10 +2261,7 @@ fn parse_decimal_int_with_limit(original: &str, limit: u32) -> Result<Option<Int
     if let Some(value) = small {
         return Ok(Some(value));
     }
-    BigInt::parse_bytes(source.as_bytes(), 10)
-        .map(Int::try_new)
-        .transpose()
-        .map_err(|_| Error::allocation())
+    wide(&source)
 }
 
 fn finish_input(line: Result<Str>) -> *const Str {

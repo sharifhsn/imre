@@ -1666,7 +1666,10 @@ impl Binary {
             | Self::FloorDivide
             | Self::Modulo
             | Self::LeftShift
-            | Self::RightShift => true,
+            | Self::RightShift
+            | Self::Wrap64(crate::ir::WrappingOp::FloorDivide | crate::ir::WrappingOp::LeftShift) => {
+                true
+            }
             Self::Wrap64(_)
             | Self::Add
             | Self::Subtract

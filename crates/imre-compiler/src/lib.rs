@@ -428,6 +428,7 @@ fn process_program(
         cache.filter(|_| !options.plain_native && options.policy == OptimizationPolicy::default());
     let mut fixed = checked_lower_with(&mut graph, cache)?;
     let (module, owners) = &mut fixed.ir;
+    options.policy.normalize(module);
     let program = callables::layouts(module, std::mem::take(&mut fixed.callables))?;
     verify::module(module).map_err(|error| format!("invalid native IR after lowering: {error}"))?;
     let Some(output) = output else {

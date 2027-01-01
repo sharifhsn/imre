@@ -1067,23 +1067,37 @@ in a guard leaves later cases inspecting the original subject.
 
 ## Optional wrapping arithmetic
 
-The default is Python integer arithmetic. An explicit
-`-C int-overflow=wrap64` on `build` or `run` changes the result of each
-native binary integer addition, subtraction or multiplication to its signed
-64-bit residue. This includes the corresponding augmented assignments to
-variables, fields and items. For example, `(2**63 - 1) + 1` becomes
-`-9223372036854775808`. A wrapped intermediate can change comparison results
-and control flow. The mode can change a correct answer into an incorrect
-one for an application that needs Python integers.
+The default is exact Python integer arithmetic. Supply
+`-C int-overflow=wrap64` to `build` or `run` to opt into signed word
+arithmetic. The last explicit choice wins. Use `-C int-overflow=python`
+to restore the default. Native cache keys include the policy.
 
-Integer literals, conversions, shifts, division, unary operators, mixed
-floating arithmetic, library internals and storage keep their ordinary
-semantics. This is an operator policy. It does not change all integers to
-a fixed-width storage type or assume that overflow is impossible. LLVM
-instructions wrap by definition. A wide result is represented using the
-usual integer owner. The last explicit choice wins and
-`-C int-overflow=python` restores ordinary arithmetic. Measure the two modes
-separately and exclude wrapping runs from Python-compatible scores.
+A word is the low 64 bits interpreted as a signed two's complement value.
+Thus `(2**63 - 1) + 1` becomes `-9223372036854775808`. A wrapped
+intermediate can change branches, keys, exceptions and the final answer.
+Keep these measurements separate from Python-compatible scores.
+
+| Operation on native integers | Behavior under `wrap64` |
+| --- | --- |
+| Literals and supported decimal text, decimal bytes and hexadecimal text conversions | Validate syntax and applicable digit limits, then take the signed residue. |
+| `int(float)` | Truncate finite values toward zero, then take the residue. NaN raises `ValueError` and infinity raises `OverflowError`. |
+| `+`, `-`, `*`, unary negation, `abs`, corresponding augmented assignments | Reduce each intermediate. Negating or taking the absolute value of the minimum word returns that word. |
+| Bitwise operators and shifts | Shift counts below zero raise `ValueError`. Left shifts by 64 or more return zero. Right shifts sign-extend and saturate at a count of 63. |
+| `//`, `%`, `divmod` | Use floor rounding and give a nonzero remainder the divisor's sign. Zero divisors raise `ZeroDivisionError`. The minimum word divided by −1 gives the minimum word and remainder zero. |
+| Integer `**` and two-argument `pow` | For a nonnegative integer exponent, multiply modulo 2⁶⁴ by repeated squaring. Statically negative exponents use floating power. Modular `pow` applies its modulus to the mathematical power of the normalized operands. |
+| Integer comparisons and hashing | Compare signed values. Integer hashes use the signed remainder modulo 2⁶¹ − 1 and map −1 to −2. |
+| True division and mixed float operations | Promote normalized operands using the existing Python rules. Floating results remain floating point. |
+| Direct `for` over `range` | Use signed bounds and stride. A step that would leave the signed interval exhausts the range. Reassigning the loop target does not change the cursor. |
+
+Code generation guards invalid division and shift operands before emitting
+the corresponding LLVM instructions. It never assumes that a wrapping
+operation cannot overflow. Consecutive word operations can consume raw
+`i64` values. Generic calls, fields and containers can still carry a
+tagged integer owner, including a heap allocation for some negative words.
+Specialized library routines and aggregate producers can still compute
+exact integers internally. The mode is experimental. In particular, check
+applications that rely on signs inferred for variable exponents or values
+produced by library calls before using their results.
 
 ## Binary64 numbers
 

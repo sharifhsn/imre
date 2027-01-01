@@ -11761,7 +11761,7 @@ impl<'a> Checker<'a> {
             }
             let (operation, ty) = self.power_operation(&left, &right, false, &node)?;
             if let Some(literal) = powers::constant_integer_power(&left, &right) {
-                return Ok(literal);
+                return Ok(self.graph.policy.literal(literal));
             }
             return Ok(Expr {
                 ty,
@@ -11824,7 +11824,7 @@ impl<'a> Checker<'a> {
         if let Some(op) = bitwise {
             self.expect(Type::Int, left, node)?;
             self.expect(Type::Int, right, node)?;
-            return Ok((op, Type::Int));
+            return Ok((self.graph.policy.arithmetic(op, Type::Int), Type::Int));
         }
         if op == ast::Operator::Mult {
             if matches!(left, Type::Deque(_)) || matches!(right, Type::Deque(_)) {
@@ -12877,7 +12877,7 @@ impl<'a> Checker<'a> {
             }
         }
         if let Some(literal) = literals::unsigned_scalar(expression, self.source)? {
-            return Ok(literal);
+            return Ok(self.graph.policy.literal(literal));
         }
         let (ty, kind) = match expression {
             ast::Expr::NumberLiteral(_) if self.graph.command_startup.is_some() => {
@@ -13088,8 +13088,10 @@ impl<'a> Checker<'a> {
                 (ty, ExprKind::Tuple(values))
             }
             ast::Expr::UnaryOp(unary) => {
-                if let Some(literal) = literals::signed_number(expression, |ty| ty == Type::Float) {
-                    return Ok(literal);
+                if let Some(literal) = literals::signed_number(expression, |ty| {
+                    ty == Type::Float || (ty == Type::Int && self.graph.policy.wraps_integers())
+                }) {
+                    return Ok(self.graph.policy.literal(literal));
                 }
                 let value = if unary.op == ast::UnaryOp::Not {
                     self.condition_at(&unary.operand, None)?

@@ -13,6 +13,7 @@ mod nested_walk;
 mod sequences;
 mod sift;
 mod string_dispatch;
+mod word64;
 
 pub(super) use iteration::LoopEdges;
 use join::ValueJoin;
@@ -219,6 +220,18 @@ impl Emitter<'_, '_> {
         {
             return value;
         }
+        if self.module.policy.wraps_integers()
+            && expr.ty == Type::Int
+            && word64::word_operation(op, left, right)
+            && (self.plain_native
+                || matches!(op, Binary::Wrap64(_))
+                || self.ranges.integer(expr).is_none()
+                || self.ranges.integer(left).is_none()
+                || self.ranges.integer(right).is_none())
+        {
+            let raw = self.word_binary_expression(op, left, right);
+            return self.encode_i64(&raw);
+        }
         let (a, b) = if !self.plain_native && left.ty == Type::Int && right.ty == Type::Int {
             let a = self.integer_operand(left, Some(right));
             let b = self.integer_operand(right, None);
@@ -355,6 +368,12 @@ impl Emitter<'_, '_> {
     }
 
     fn emit_builtin(&mut self, op: &Builtin, args: &[Expr], returns: Type) -> Value {
+        if self.module.policy.wraps_integers()
+            && returns == Type::Int
+            && let Some(raw) = self.word_builtin(op, args)
+        {
+            return self.encode_i64(&raw);
+        }
         // A single bare %s applied to exact text has no conversion effects.
         // Escapes, flags, packs and dynamic templates use the normal formatter.
         if let (Builtin::PercentFormat, [template, text]) = (op, args)

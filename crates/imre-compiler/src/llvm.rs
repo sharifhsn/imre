@@ -605,6 +605,7 @@ fn emit_program(
         fixed_int_lists: Vec::new(),
         list_call_plans: Default::default(),
         integer_loop_reads: Vec::new(),
+        word_indices: Vec::new(),
         private_update_keys: Vec::new(),
         line_slots: Vec::new(),
         line_read: line_views::Read::Bytes,
@@ -960,6 +961,7 @@ struct Emitter<'a, 'units> {
     fixed_int_lists: Vec<bool>,
     list_call_plans: int_buffers::calls::Plans,
     integer_loop_reads: Vec<usize>,
+    word_indices: Vec<(usize, String)>,
     private_update_keys: Vec<bool>,
     line_slots: Vec<bool>,
     line_read: line_views::Read,
@@ -2607,6 +2609,7 @@ impl Emitter<'_, '_> {
         (self.line_slots, self.line_read) = line_views::select(function, self);
         self.fixed_int_lists = int_buffers::fixed_locals(function, &self.list_call_plans);
         self.integer_loop_reads.clear();
+        self.word_indices.clear();
         self.private_update_keys.clear();
         let lists = function.locals.contains(&Type::ListInt);
         let updates = self.unobserved_identity
@@ -3940,7 +3943,18 @@ impl Emitter<'_, '_> {
             };
         }
         match op {
-            Binary::Wrap64(op) => self.wrapping_integer(op, left, right),
+            Binary::Wrap64(_) => self.word_binary(op, left, right),
+            Binary::Modulo
+            | Binary::RightShift
+            | Binary::BitAnd
+            | Binary::BitOr
+            | Binary::BitXor
+                if self.module.policy.wraps_integers()
+                    && left.ty == Type::Int
+                    && right.ty == Type::Int =>
+            {
+                self.word_binary(op, left, right)
+            }
             Binary::Power | Binary::MatrixMultiply => {
                 unreachable!("fixed operator was checked")
             }
@@ -4897,6 +4911,11 @@ impl Emitter<'_, '_> {
             && left.ty == Type::Int
             && right.ty == Type::Int
         {
+            if self.module.policy.wraps_integers()
+                && let Some(result) = self.word_comparison(left, right, op)
+            {
+                return Some(result);
+            }
             let left = self.integer_operand(left, Some(right));
             let right = self.integer_operand(right, None);
             let result = self.compare(op, &left.value, &right.value);
@@ -14061,6 +14080,12 @@ declare i32 @imre_optional_str_equal(i64, i64)
 declare i64 @imre_int_parse(ptr)
 declare i64 @imre_int_parse_bytes(ptr)
 declare i64 @imre_int_parse_hex(ptr)
+declare void @imre_i64_zero_divisor()
+declare void @imre_i64_negative_shift()
+declare i64 @imre_i64_parse(ptr)
+declare i64 @imre_i64_parse_hex(ptr)
+declare i64 @imre_i64_parse_bytes(ptr)
+declare i64 @imre_i64_from_float(double)
 declare ptr @imre_input()
 declare ptr @imre_getpass(ptr, ptr, ptr)
 declare ptr @imre_input_select_stdout()

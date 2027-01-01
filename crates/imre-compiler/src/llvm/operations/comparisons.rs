@@ -256,6 +256,12 @@ impl Emitter<'_, '_> {
         if known {
             return direct(self);
         }
+        if self.module.policy.wraps_integers() {
+            let a = self.decode_i64(left);
+            let b = self.decode_i64(right);
+            let cmp = order.signed_predicate();
+            return Value::condition(self.instruction(format!("icmp {cmp} i64 {a}, {b}")));
+        }
         let tags = self.body().instruction(format!("{combine} i64 {x}, {y}"));
         let tagged = self.body().instruction(format!("trunc i64 {tags} to i1"));
         ValueJoin::select(

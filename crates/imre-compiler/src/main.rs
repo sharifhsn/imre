@@ -58,7 +58,7 @@ Build options:
   --target TRIPLE  --lto-linker PATH  --allocator system|jemalloc
   --gc-sections (default)  --no-gc-sections  --verbose-link
   --keep-debug              Retain native debug sections in optimized Linux builds
-  -C int-overflow=python|wrap64 (default python, wrap64 changes binary int +, - and *)
+  -C int-overflow=python|wrap64 (default python, wrap64 selects signed 64-bit arithmetic)
   -C relro-level=full|partial|off (Linux, default full)
   -C strip=none|debuginfo|symbols (Linux or WebAssembly, symbols also removes native names)
   -C link-arg=ARG (repeatable, passes one argument to Clang)

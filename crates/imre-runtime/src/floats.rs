@@ -374,6 +374,11 @@ pub extern "C" fn imre_float_int(value: f64) -> Word {
 
 /// Truncate a finite float and preserve Python's distinct NaN and infinity errors.
 pub(super) fn float_to_integer(value: f64) -> Result<BigInt> {
+    check_integer_input(value)?;
+    Ok(BigInt::from_f64(value).unwrap())
+}
+
+pub(super) fn check_integer_input(value: f64) -> Result<()> {
     if value.is_nan() {
         return Err(Error::new(
             Kind::ValueError,
@@ -386,7 +391,7 @@ pub(super) fn float_to_integer(value: f64) -> Result<BigInt> {
             "cannot convert float infinity to integer",
         ));
     }
-    Ok(BigInt::from_f64(value).unwrap())
+    Ok(())
 }
 
 /// Validates Python's decimal grammar before Rust performs correctly rounded

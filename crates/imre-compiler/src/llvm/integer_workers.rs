@@ -192,9 +192,9 @@ impl Worker {
                             && let Some((source, index)) = &frame.factorial
                             && *source == slot
                         {
-                            return Some(self.divide_factorial(&a, &b, index, *op));
+                            return Some(self.divide_factorial(&a, &b, index, math));
                         }
-                        let op = if *op == Binary::Modulo {
+                        let op = if math == Binary::Modulo {
                             "urem"
                         } else {
                             "udiv"

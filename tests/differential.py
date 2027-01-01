@@ -383,12 +383,44 @@ def wrapped_reference(source):
         and len(node.value.elts) > 1
     )
     result = io.StringIO()
+    values = list(map(signed, values))
     for x in values:
+        print(signed(-x), x, ~x, signed(abs(x)), signed(x**5), signed(pow(x, 4)), file=result)
+        for shift in (0, 1, 42, 62, 63, 64, 65, 127):
+            shifted = signed(x << shift)
+            print(shifted, x >> shift, shifted, file=result)
         for y in values:
             total, delta, product = map(signed, (x + y, x - y, x * y))
             print(total, delta, product, signed(product + y) // 3, file=result)
             print(x, y, x < y, total < 0, x >> 2, file=result)
+            mixed = signed(total * delta) ^ (~x & y)
+            print(mixed, x | y, x ^ y, x == y, x >= y, hash(y), file=result)
+            if y:
+                q, r = divmod(x, y)
+                print(signed(q), r, (signed(q), r), file=result)
+                print(signed(q), file=result)
             print(product, delta, total, file=result)
+    for start, stop, step in [
+        (2**63 - 5, 2**63 - 1, 3),
+        (-2**63 + 4, -2**63, -3),
+        (0, -2**63, -2**63),
+        (4, 1, 2),
+    ]:
+        seq = range(start, stop, step)
+        for i in seq:
+            print(i, file=result)
+        print("end", len(seq), file=result)
+    print(0, -(2**63), signed((-3)**41), 0.25, file=result)
+    print(-1, -1, file=result)
+    print(-(2**63), 1234, 1, file=result)
+    for value in [0.0, -1.5, 9223372036854775808.0, -18446744073709555712.0, 1.0e100]:
+        print(signed(int(value)), file=result)
+    for n in (-1, 0):
+        for op in (lambda k: 3 << k, lambda k: 7 >> k, lambda k: -7 // k, lambda k: 3 % k):
+            try:
+                print(op(n), file=result)
+            except (ValueError, ZeroDivisionError) as error:
+                print(str(error), file=result)
     return result.getvalue().encode()
 
 

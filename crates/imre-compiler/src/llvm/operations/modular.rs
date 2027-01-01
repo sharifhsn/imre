@@ -205,30 +205,16 @@ impl<'a> ByteFold<'a> {
 }
 
 impl Emitter<'_, '_> {
-    /// Inputs remain borrowed until both words are read. LLVM add/sub/mul
-    /// without no-wrap flags define the full modulo-2^64 result, even for
-    /// negative values and products larger than a machine word.
-    pub(in crate::llvm) fn wrapping_integer(
-        &mut self,
-        op: crate::ir::WrappingOp,
-        left: &Value,
-        right: &Value,
-    ) -> Value {
-        use crate::ir::WrappingOp;
-        let opcode = match op {
-            WrappingOp::Add => "add",
-            WrappingOp::Subtract => "sub",
-            WrappingOp::Multiply => "mul",
-        };
-        let [a, b] = [left, right].map(|value| {
-            if value.small_integer {
-                self.instruction(format!("ashr i64 {}, 1", value.operand))
-            } else {
-                self.output.local_helper("low_word", LOW_WORD);
-                self.instruction(format!("call i64 @low_word(i64 {})", value.operand))
-            }
-        });
-        let word = self.instruction(format!("{opcode} i64 {a}, {b}"));
+    pub(in crate::llvm) fn decode_i64(&mut self, value: &Value) -> String {
+        if value.small_integer {
+            self.instruction(format!("ashr i64 {}, 1", value.operand))
+        } else {
+            self.output.local_helper("low_word", LOW_WORD);
+            self.instruction(format!("call i64 @low_word(i64 {})", value.operand))
+        }
+    }
+
+    pub(in crate::llvm) fn encode_i64(&mut self, word: &str) -> Value {
         self.output.local_helper("wrap_word", WRAP_WORD);
         Value {
             ty: Type::Int,
@@ -529,6 +515,9 @@ exit:
 // Preserve the high signed bit even though immediates have only 63 bits.
 // The wide arm constructs one canonical integer from tagged zero and the
 // signed result. Dropping the bit or attaching nsw would both be incorrect.
+// The runtime's 10 tag omits the leading bit of a positive signed
+// word in [2^62, 2^63). It is immediate, just like an odd tagged value.
+// Only the most-negative quarter of the i64 domain needs an owner here.
 const WRAP_WORD: &str = "
 define internal i64 @wrap_word(i64 %raw) alwaysinline {
   %bits = shl i64 %raw, 1
@@ -539,6 +528,13 @@ small:
   %tagged = or i64 %bits, 1
   ret i64 %tagged
 wide:
+  %positive = icmp sge i64 %raw, 0
+  br i1 %positive, label %extended, label %negative
+extended:
+  %payload = shl i64 %raw, 2
+  %immediate = or i64 %payload, 2
+  ret i64 %immediate
+negative:
   %owner = call i64 @imre_int_offset(i64 1, i64 %raw)
   ret i64 %owner
 }
@@ -552,6 +548,14 @@ small:
   %raw = ashr i64 %value, 1
   ret i64 %raw
 wide:
+  %second = and i64 %value, 2
+  %extended = icmp ne i64 %second, 0
+  br i1 %extended, label %positive, label %owner
+positive:
+  %payload = lshr i64 %value, 2
+  %immediate = or i64 %payload, 4611686018427387904
+  ret i64 %immediate
+owner:
   %low = call i64 @imre_int_low_word(i64 %value)
   ret i64 %low
 }

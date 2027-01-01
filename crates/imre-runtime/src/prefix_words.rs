@@ -187,8 +187,8 @@ pub(super) fn number(n: &Int) -> BigInt {
 pub unsafe extern "C" fn imre_int_low_word(value: Word) -> u64 {
     // SAFETY: the input remains live throughout this immutable borrow.
     let n = unsafe { Int::borrow(value) };
-    if let Some(small) = n.as_small() {
-        return small as u64;
+    if let Some(word) = n.as_inline() {
+        return word as u64;
     }
     if n.is_prefix() {
         return row(&n, &mut MaybeUninit::uninit())[0];
@@ -511,6 +511,8 @@ mod tests {
             assert_eq!(item.as_small(), None);
             assert_eq!(item.as_extended(), Some(n));
             assert_eq!(*item.big(), BigInt::from(n));
+            // SAFETY: the extended value remains rooted through this read.
+            assert_eq!(unsafe { imre_int_low_word(item.0) }, n as u64);
             assert_eq!(item.bits(), 63);
             assert_eq!(item.bit_count().to_i64(), Some(i64::from(n.count_ones())));
             assert!(item.cmp(&Int::new(BigInt::from(n))).is_eq());

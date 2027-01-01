@@ -9,7 +9,6 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use num_bigint::BigInt;
-use num_traits::Zero;
 
 use crate::{Error, Kind, Str};
 
@@ -36,11 +35,17 @@ pub unsafe extern "C" fn imre_int_parse_bytes(value: *const crate::Bytes) -> Wor
 }
 
 fn decimal_bytes(bytes: &[u8]) -> crate::Result<crate::Int> {
+    decimal_bytes_with(bytes, crate::parse_decimal_int_with_limit)
+}
+pub(super) fn decimal_bytes_with<T>(
+    bytes: &[u8],
+    parse: impl FnOnce(&str, u32) -> crate::Result<Option<T>>,
+) -> crate::Result<T> {
     // The digit limit applies to the prefix before an embedded NUL.
     let prefix = bytes.split(|&byte| byte == 0).next().unwrap_or_default();
     if let Ok(ascii) = std::str::from_utf8(prefix)
         && ascii.is_ascii()
-        && let Some(value) = crate::parse_decimal_int_with_limit(ascii, decimal_digit_limit())?
+        && let Some(value) = parse(ascii, decimal_digit_limit())?
         && prefix.len() == bytes.len()
     {
         return Ok(value);
@@ -60,15 +65,33 @@ pub(crate) fn parse_radix(source: &str, base: u32) -> crate::Result<crate::Int> 
 
 /// Return `None` for invalid syntax so callers can display the original Python object.
 pub(crate) fn try_parse_radix(source: &str, base: u32) -> crate::Result<Option<crate::Int>> {
-    let prefix = source.split('\0').next().unwrap_or_default();
-    parse_radix_digits(prefix, base, prefix.len() != source.len())
+    parse_radix_with(source, base, |negative, digits, base| {
+        let normalized = if digits.contains('_') {
+            let mut text = String::new();
+            text.try_reserve_exact(digits.len())
+                .map_err(|_| Error::allocation())?;
+            text.extend(digits.chars().filter(|&ch| ch != '_'));
+            Cow::Owned(text)
+        } else {
+            Cow::Borrowed(digits)
+        };
+        let Some(value) = BigInt::parse_bytes(normalized.as_bytes(), base) else {
+            return Ok(None);
+        };
+        crate::Int::try_new(if negative { -value } else { value })
+            .map(Some)
+            .map_err(|_| Error::allocation())
+    })
 }
 
-fn parse_radix_digits(
+pub(super) fn parse_radix_with<T>(
     source: &str,
     mut base: u32,
-    has_nul: bool,
-) -> crate::Result<Option<crate::Int>> {
+    build: impl FnOnce(bool, &str, u32) -> crate::Result<Option<T>>,
+) -> crate::Result<Option<T>> {
+    let (source, has_nul) = source
+        .split_once('\0')
+        .map_or((source, false), |(prefix, _)| (prefix, true));
     let source = source.trim();
     let source = if source.is_ascii() {
         Cow::Borrowed(source)
@@ -123,24 +146,16 @@ fn parse_radix_digits(
     if has_nul {
         return Ok(None);
     }
-    let normalized = if digits.contains('_') {
-        let mut text = String::new();
-        text.try_reserve_exact(digits.len())
-            .map_err(|_| Error::allocation())?;
-        text.extend(digits.chars().filter(|&ch| ch != '_'));
-        Cow::Owned(text)
-    } else {
-        Cow::Borrowed(digits)
-    };
-    let Some(value) = BigInt::parse_bytes(normalized.as_bytes(), base) else {
-        return Ok(None);
-    };
-    if guessed && !prefixed && digits.starts_with('0') && !value.is_zero() {
+    // In base zero the leading-zero restriction applies to the original
+    // magnitude, even if reduction would discard all its nonzero bits.
+    if guessed
+        && !prefixed
+        && digits.starts_with('0')
+        && digits.bytes().any(|b| !matches!(b, b'0' | b'_'))
+    {
         return Ok(None);
     }
-    crate::Int::try_new(if negative { -value } else { value })
-        .map(Some)
-        .map_err(|_| Error::allocation())
+    build(negative, digits, base)
 }
 
 /// Record the interpreter setting before any user code can change the environment.

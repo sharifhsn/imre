@@ -92,35 +92,73 @@ impl Emitter<'_, '_> {
                 self.repeated_indexed_add(body, target, cursor, stop);
             }
         }
+        // A Python range is a sequence of mathematical offsets, even when
+        // its three inputs and all observable elements are signed words. A
+        // positive step past MAX (or a negative step past MIN) has necessarily
+        // crossed every possible stop. Wrapping that *hidden* cursor and
+        // comparing it again could turn a finite range into an infinite loop.
+        let machine = self.module.policy.wraps_integers() && !small_cursor;
+        let raw = if machine {
+            let [initial, limit, stride] = [cursor, stop, step].map(|slot| {
+                let value = self.borrow_slot(slot);
+                self.decode_i64(&value)
+            });
+            let slot = self.entry_alloca("i64");
+            self.line(format!("store i64 {initial}, ptr {slot}"));
+            Some((slot, limit, stride))
+        } else {
+            None
+        };
         self.branch(&zero.operand, &fail, &condition);
         self.start(&fail);
         self.checked_line("call void @imre_range_step_zero()");
         self.body.end("unreachable");
         self.start(&condition);
         self.check_interrupt();
-        let mut current = self.borrow_slot(cursor);
-        current.small_integer |= small_cursor;
-        let mut stop_value = self.borrow_slot(stop);
-        stop_value.small_integer |= args[1].small_integer;
-        let mut step_value = self.borrow_slot(step);
-        step_value.small_integer |= args[2].small_integer;
-        let positive = self.compare(Compare::Greater, &step_value, &small(0));
-        let below = self.compare(Compare::Less, &current, &stop_value);
-        let above = self.compare(Compare::Greater, &current, &stop_value);
-        let test = self.instruction(format!(
-            "select i1 {}, i1 {}, i1 {}",
-            positive.operand, below.operand, above.operand
-        ));
-        self.branch(&test, &body_label, &exhausted);
-        self.start(&body_label);
-        if !self.plain_native {
-            self.advance_affine(body, target, cursor, stop, (!unit_step).then_some(step));
-            if unit_step {
-                self.advance_scalar_sum(body, Some([target, cursor, stop]));
+        let mut local_word = false;
+        if let Some((slot, limit, stride)) = &raw {
+            let cur = self.instruction(format!("load i64, ptr {slot}"));
+            let positive = self.instruction(format!("icmp sgt i64 {stride}, 0"));
+            let below = self.instruction(format!("icmp slt i64 {cur}, {limit}"));
+            let above = self.instruction(format!("icmp sgt i64 {cur}, {limit}"));
+            let test = self.instruction(format!("select i1 {positive}, i1 {below}, i1 {above}"));
+            self.branch(&test, &body_label, &exhausted);
+            self.start(&body_label);
+            let visible = self.encode_i64(&cur);
+            self.store(target, &visible);
+            // Rebinding the visible loop variable must not change the cursor.
+            // In its absence, the same raw SSA value dominates the whole body.
+            let mut written = false;
+            ir::walk_writes(body, |slot, _| written |= slot == target);
+            if !written && !self.plain_native {
+                self.word_indices.push((target, cur));
+                local_word = true;
             }
+        } else {
+            let mut current = self.borrow_slot(cursor);
+            current.small_integer |= small_cursor;
+            let mut stop_value = self.borrow_slot(stop);
+            stop_value.small_integer |= args[1].small_integer;
+            let mut step_value = self.borrow_slot(step);
+            step_value.small_integer |= args[2].small_integer;
+            let positive = self.compare(Compare::Greater, &step_value, &small(0));
+            let below = self.compare(Compare::Less, &current, &stop_value);
+            let above = self.compare(Compare::Greater, &current, &stop_value);
+            let test = self.instruction(format!(
+                "select i1 {}, i1 {}, i1 {}",
+                positive.operand, below.operand, above.operand
+            ));
+            self.branch(&test, &body_label, &exhausted);
+            self.start(&body_label);
+            if !self.plain_native {
+                self.advance_affine(body, target, cursor, stop, (!unit_step).then_some(step));
+                if unit_step {
+                    self.advance_scalar_sum(body, Some([target, cursor, stop]));
+                }
+            }
+            let current = self.load(cursor, small_cursor);
+            self.store(target, &current);
         }
-        let current = self.load(cursor, small_cursor);
-        self.store(target, &current);
         self.loops.push(NativeLoop {
             target: LoopTarget {
                 edges: LoopEdges {
@@ -133,9 +171,12 @@ impl Emitter<'_, '_> {
             raw_subtotal: None,
         });
         self.block(body);
+        if local_word {
+            self.word_indices.pop();
+        }
         self.loops.pop();
         if !self.body.terminated {
-            if unit_step && !self.plain_native {
+            if raw.is_none() && unit_step && !self.plain_native {
                 self.batch_modular_writes(body, target, cursor, stop);
                 if small_cursor {
                     self.masked_recurrence(body, target, cursor, stop);
@@ -144,17 +185,35 @@ impl Emitter<'_, '_> {
             self.jump(&increment);
         }
         self.start(&increment);
-        let mut current = self.borrow_slot(cursor);
-        current.small_integer |= small_cursor;
-        let mut step_value = self.borrow_slot(step);
-        step_value.small_integer |= args[2].small_integer;
-        let next = if small_cursor {
-            self.small_binary(Binary::Add, &current, &step_value, false, None)
+        if let Some((slot, _, stride)) = raw {
+            let cur = self.instruction(format!("load i64, ptr {slot}"));
+            if unit_step {
+                // cur < limit <= i64::MAX
+                let next = self.instruction(format!("add i64 {cur}, 1"));
+                self.line(format!("store i64 {next}, ptr {slot}"));
+                self.jump(&condition);
+            } else {
+                let pair = self.instruction(format!(
+                    "call {{ i64, i1 }} @llvm.sadd.with.overflow.i64(i64 {cur}, i64 {stride})"
+                ));
+                let next = self.instruction(format!("extractvalue {{ i64, i1 }} {pair}, 0"));
+                let past = self.instruction(format!("extractvalue {{ i64, i1 }} {pair}, 1"));
+                self.line(format!("store i64 {next}, ptr {slot}"));
+                self.branch(&past, &exhausted, &condition);
+            }
         } else {
-            self.binary(Binary::Add, &current, &step_value)
-        };
-        self.store(cursor, &next);
-        self.jump(&condition);
+            let mut current = self.borrow_slot(cursor);
+            current.small_integer |= small_cursor;
+            let mut step_value = self.borrow_slot(step);
+            step_value.small_integer |= args[2].small_integer;
+            let next = if small_cursor {
+                self.small_binary(Binary::Add, &current, &step_value, false, None)
+            } else {
+                self.binary(Binary::Add, &current, &step_value)
+            };
+            self.store(cursor, &next);
+            self.jump(&condition);
+        }
         if !orelse.is_empty() {
             self.start(&exhausted);
             self.block(orelse);

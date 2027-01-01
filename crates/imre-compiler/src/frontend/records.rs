@@ -2508,15 +2508,7 @@ impl Checker<'_> {
                     self.coerce(arg, p.ty, at)?
                 } else if (p.kind.accepts_positional() || p.kind == ParameterKind::KeywordOnly)
                     && let Some(default) = &p.default
-                    && matches!(
-                        default.kind,
-                        ExprKind::None
-                            | ExprKind::Int(_)
-                            | ExprKind::Bool(_)
-                            | ExprKind::Float(_)
-                            | ExprKind::Str(_)
-                            | ExprKind::Bytes(_)
-                    )
+                    && calls::literal_default(default)
                     && default.ty == p.ty
                 {
                     default.clone()

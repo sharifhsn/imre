@@ -38,6 +38,7 @@ SPECIALIZATIONS = (
     "callables/sequence_forward_alias.py",
     "callables/absent_callback.py",
     "callables/container_arguments.py",
+    "callables/inherited_factory.py",
     "classes/sequence_alias.py",
     "iterator_pipelines/forward_enumerate.py",
     "iterator_pipelines/sequence_spread.py",

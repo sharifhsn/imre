@@ -66,6 +66,21 @@ pub(super) fn has_entry_defaults(
     })
 }
 
+/// Adapters have no closure environment. Only scalar literals and their
+/// optional representations can be copied into a fresh call body.
+pub(super) fn literal_default(value: &Expr) -> bool {
+    match &value.kind {
+        ExprKind::Int(_)
+        | ExprKind::Str(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Float(_)
+        | ExprKind::Bytes(_)
+        | ExprKind::None => true,
+        ExprKind::Present(v) | ExprKind::Absent(v) => literal_default(v),
+        _ => false,
+    }
+}
+
 /// Loading a default from module storage is valid only when the name
 /// still denotes the exact object captured at definition time. Mutations
 /// of that object are visible through the default on every later call.

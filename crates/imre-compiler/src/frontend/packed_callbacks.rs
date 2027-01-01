@@ -205,19 +205,6 @@ pub(super) fn finish<'a>(
     Ok(())
 }
 
-fn literal_default(value: &Expr) -> bool {
-    match &value.kind {
-        ExprKind::Int(_)
-        | ExprKind::Str(_)
-        | ExprKind::Bool(_)
-        | ExprKind::Float(_)
-        | ExprKind::Bytes(_)
-        | ExprKind::None => true,
-        ExprKind::Present(v) | ExprKind::Absent(v) => literal_default(v),
-        _ => false,
-    }
-}
-
 impl Checker<'_> {
     fn packed_value(&self, value: Expr, expected: Type) -> StdResult<Expr, &'static str> {
         if value.ty == expected {
@@ -299,7 +286,7 @@ impl Checker<'_> {
                         kind: ExprKind::Conditional(Box::new(test), Box::new(a), Box::new(b)),
                     };
                     let mut value = if let Some(default) = &p.default {
-                        if default.ty != p.ty || !literal_default(default) {
+                        if default.ty != p.ty || !calls::literal_default(default) {
                             return Err("callback requires a scalar default");
                         }
                         default.clone()

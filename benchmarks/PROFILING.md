@@ -332,3 +332,30 @@ keeps the optimizer and source fixed, compares physical instructions and
 records all process and CPU samples. Two changes reduced the representative
 instruction count from 12.715 to 12.496 billion. The last change had no
 convincing wall-clock win across 36 pairs. Retain Codon's lead on this case.
+
+## Comparing integer policies
+
+Use a trusted checkout of [Codon e0cf82cc](https://github.com/exaloop/codon/commit/e0cf82cc62ac48e70a458a2d4c6886410482be51)
+and CPython 3.14.5. The harness invokes that checkout's `bench/refresh.py`
+to stage each program. Set the five paths to the checkout, compiler, matching
+distribution runtime archive, Clang 18 and Codon 0.20.9. Use a fresh output
+directory and one available CPU. Install GNU time, binutils and Valgrind
+for Linux instruction attribution.
+
+```bash
+export OMP_NUM_THREADS=1 RAYON_NUM_THREADS=1 PYTHONHASHSEED=0
+taskset -c 0 python3.14 -B benchmarks/integer_modes.py \
+  --checkout "$CHECKOUT" --compiler "$IMRE" --runtime "$RUNTIME" \
+  --clang "$CLANG" --codon "$CODON" --output "$OUT" --rounds 12
+```
+
+Use `--apps` in place of `--checkout` to reuse staged application sources.
+Repeat `--case` to select workloads. For quick wall comparisons use
+`--skip-instructions`. Each complete six-round block visits every order of
+the three native engines. The process time, program's inner timer, CPython
+output check, peak RSS and instrumented instruction counts are distinct
+observations. Go's disassembly joins physical addresses by executable and
+maps generated symbols through that build's function table. Inspect the
+LLVM and per-method opcode counts alongside the raw traces. Compare the
+[pre-extension baseline](codon_native/results/2027-01-01/integers/README.md)
+with future modes only after checking source hashes and semantics.

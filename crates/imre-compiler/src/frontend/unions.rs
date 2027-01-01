@@ -1354,6 +1354,54 @@ impl Checker<'_> {
         })
     }
 
+    /// Capture both operands before testing either tag. A successful
+    /// concatenation has the narrower spelling when one input is exact.
+    /// The two mismatches have different Python exceptions.
+    pub(super) fn text_addition(
+        &mut self,
+        left: Expr,
+        right: Expr,
+        node: ast::SyntaxNode<'_>,
+    ) -> Result<Expr, String> {
+        fn add(
+            checker: &mut Checker<'_>,
+            a: &Expr,
+            b: &Expr,
+            node: ast::SyntaxNode<'_>,
+        ) -> Result<Expr, String> {
+            if let Some(value) =
+                checker.map_protocol_arms(a, &node, "concatenation", |cx, arm| {
+                    add(cx, &arm, b, node)
+                })?
+            {
+                return Ok(value);
+            }
+            if let Some(value) =
+                checker.map_protocol_arms(b, &node, "concatenation", |cx, arm| {
+                    add(cx, a, &arm, node)
+                })?
+            {
+                return Ok(value);
+            }
+            if a.ty == b.ty {
+                return checker.binary_expr(ast::Operator::Add, a.clone(), b.clone(), node);
+            }
+            let message = if a.ty == Type::Str {
+                r#"can only concatenate str (not "bytes") to str"#
+            } else {
+                "can't concat str to bytes"
+            };
+            Ok(calls::type_error(a.ty, vec![], message.to_owned()))
+        }
+
+        let mut scope = calls::ArgumentScope::default();
+        let a = scope.hold(self, left);
+        let b = scope.hold(self, right);
+        let value = add(self, &a, &b, node)?;
+        scope.clear.reverse();
+        Ok(scope.finish(value))
+    }
+
     pub(super) fn number_arithmetic(
         &mut self,
         op: ast::Operator,

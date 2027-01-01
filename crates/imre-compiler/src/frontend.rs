@@ -11230,6 +11230,12 @@ impl<'a> Checker<'a> {
         let region = TextRange::new(first.start(), last.end());
         body.iter().all(|stmt| match stmt.classify() {
             ast::StmtKind::Expr(s) => narrowing::expression_assignments(s.value()).is_empty(),
+            // A dead return cannot contribute a result type. Its operand
+            // can still create a local via a named expression. Leave
+            // suspension and module-level diagnostics to the usual checks.
+            ast::StmtKind::Return(s) if !self.module_scope && self.generator_item.is_none() => s
+                .value()
+                .is_none_or(|value| narrowing::expression_assignments(value).is_empty()),
             ast::StmtKind::Raise(s) => s
                 .exc()
                 .iter()
@@ -12109,6 +12115,14 @@ impl<'a> Checker<'a> {
                 .all(|ty| matches!(ty, Type::Int | Type::Float) || ty == self.types.int_or_float())
         {
             return self.number_arithmetic(op, left, right, node);
+        }
+        if op == ast::Operator::Add
+            && (self.types.is_text_bytes_union(left.ty) || self.types.is_text_bytes_union(right.ty))
+            && [left.ty, right.ty].into_iter().all(|ty| {
+                matches!(ty, Type::Str | Type::Bytes) || self.types.is_text_bytes_union(ty)
+            })
+        {
+            return self.text_addition(left, right, node);
         }
         let (op, ty) = self.binary_op(op, left.ty, right.ty, node)?;
         let value = Expr {
@@ -21450,6 +21464,37 @@ mod tests {
         super::lower(&graph).unwrap();
         let observes_name = format!("index = 42\n{}", source.replace("return i", "return index"));
         let graph = SourceGraph::single_with_mode(&observes_name, true).unwrap();
+        assert!(super::lower(&graph).is_err());
+    }
+
+    #[test]
+    fn unreachable_returns_do_not_widen_a_fixed_result_or_change_local_scope() {
+        use crate::modules::SourceGraph;
+        let source = r#"
+def mark(value: str) -> str:
+    print(value)
+    return value
+
+def prefix(value: str):
+    if isinstance(mark(value), bytes):
+        return b"prefix"
+    else:
+        return "prefix"
+
+def need(text: str) -> str:
+    return text + "!"
+
+print(need(prefix("checked")))
+"#;
+        let graph = SourceGraph::single_with_mode(source, true).unwrap();
+        super::lower(&graph).unwrap();
+        let graph = SourceGraph::single_with_mode(source, false).unwrap();
+        let error = super::lower(&graph)
+            .err()
+            .expect("strict checking keeps both alternatives");
+        assert!(error.contains("expected str, got str | bytes"), "{error}");
+        let shadows = "outer = 7\ndef f(text: str):\n    if isinstance(text, bytes):\n        return (outer := 8)\n    return outer\nprint(f('s'))\n";
+        let graph = SourceGraph::single_with_mode(shadows, true).unwrap();
         assert!(super::lower(&graph).is_err());
     }
 

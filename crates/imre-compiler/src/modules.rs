@@ -2951,7 +2951,7 @@ impl SourceModule {
     /// layout. An actual call takes precedence, including bytes and custom
     /// path-like objects. Never supply a default for a user declaration.
     pub(crate) fn path_input_default(&self, function: &str) -> bool {
-        self.is_bundled(PATH_METADATA) && function == "splitdrive"
+        self.is_bundled(PATH_METADATA) && matches!(function, "_get_sep" | "isabs" | "splitdrive")
     }
 
     /// The public stub for this private fixed implementation, after import selection.
@@ -4512,7 +4512,7 @@ fn checked_stdlib_owner(module: IntrinsicModule, name: &str) -> Option<&'static 
     match (module, name) {
         (IntrinsicModule::Contextlib, "suppress") => Some(CONTEXTLIB_SUPPRESS),
         (IntrinsicModule::Inspect, "cleandoc") => Some("inspect"),
-        (IntrinsicModule::PosixPath | IntrinsicModule::OsPath, "splitdrive")
+        (IntrinsicModule::PosixPath | IntrinsicModule::OsPath, "isabs" | "splitdrive")
             if os::symbol("stat").is_some() =>
         {
             Some(PATH_METADATA)

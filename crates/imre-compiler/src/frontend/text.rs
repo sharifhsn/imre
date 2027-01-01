@@ -757,6 +757,76 @@ impl Checker<'_> {
         })
     }
 
+    /// Both arguments may be independently selected str/bytes unions.
+    /// Evaluate both in order and branch only on the stored values. CPython
+    /// raises on mismatched kinds even when the prefix or suffix is empty.
+    pub(super) fn union_affix(
+        &mut self,
+        receiver: Expr,
+        argument: Expr,
+        name: &str,
+        at: &impl Ranged,
+    ) -> Result<Expr, String> {
+        let accepts = |ty| {
+            matches!(ty, Type::Str | Type::StrLiteral(_) | Type::Bytes)
+                || self.types.is_text_bytes_union(ty)
+        };
+        if !accepts(receiver.ty) || !accepts(argument.ty) {
+            return Err(error(
+                self.source,
+                at,
+                "a dynamic affix requires str or bytes operands",
+            ));
+        }
+        let mut scope = calls::ArgumentScope::default();
+        let text = scope.hold(self, receiver);
+        let affix = scope.hold(self, argument);
+        let suffix = name == "endswith";
+        let check = |text: Expr, affix: Expr| {
+            let bytes = text.ty == Type::Bytes;
+            if bytes != (affix.ty == Type::Bytes) {
+                let (expected, actual) = if bytes {
+                    ("bytes", "str")
+                } else {
+                    ("str", "bytes")
+                };
+                return calls::type_error(
+                    Type::Bool,
+                    vec![text, affix],
+                    format!(
+                        "{name} first arg must be {expected} or a tuple of {expected}, not {actual}"
+                    ),
+                );
+            }
+            let op = if bytes {
+                Builtin::BytesAffix { suffix }
+            } else {
+                Builtin::Text(if suffix {
+                    TextOperation::EndsWith
+                } else {
+                    TextOperation::StartsWith
+                })
+            };
+            Expr {
+                ty: Type::Bool,
+                kind: ExprKind::Builtin(
+                    op,
+                    vec![Self::string_value(text), Self::string_value(affix)],
+                ),
+            }
+        };
+        let select = |checker: &mut Self, text: Expr| {
+            let value = checker
+                .map_protocol_arms(&affix, at, name, |_, arm| Ok(check(text.clone(), arm)))?;
+            Ok(value.unwrap_or_else(|| check(text, affix.clone())))
+        };
+        let result = match self.map_protocol_arms(&text, at, name, select)? {
+            Some(value) => value,
+            None => select(self, text)?,
+        };
+        Ok(scope.finish(result))
+    }
+
     /// Checks the bounded native signatures while retaining source evaluation order.
     pub(super) fn text_method(
         &mut self,
@@ -769,6 +839,9 @@ impl Checker<'_> {
             && let Some([argument]) = call.arguments().args().as_array()
         {
             let affix = self.expr(argument)?;
+            if self.types.is_text_bytes_union(affix.ty) {
+                return self.union_affix(receiver, affix, name, &argument);
+            }
             let op = if name == "startswith" {
                 TextOperation::StartsWith
             } else {

@@ -19161,11 +19161,18 @@ impl<'a> Checker<'a> {
                     kind: ExprKind::Builtin(builtin, args),
                 });
             }
-            if receiver.ty == Type::Bytes
+            if (receiver.ty == Type::Bytes || self.types.is_text_bytes_union(receiver.ty))
                 && matches!(member_name, "startswith" | "endswith")
+                && call.arguments().keywords().is_empty()
                 && let Some([arg]) = call.arguments().args().as_array()
             {
-                let affix = self.expr_expected(arg, Type::Bytes)?;
+                let affix = self.expr(arg)?;
+                if self.types.is_text_bytes_union(receiver.ty)
+                    || self.types.is_text_bytes_union(affix.ty)
+                {
+                    return self.union_affix(receiver, affix, member_name, &arg);
+                }
+                let affix = self.coerce(affix, Type::Bytes, &arg)?;
                 return Ok(Expr {
                     ty: Type::Bool,
                     kind: ExprKind::Builtin(

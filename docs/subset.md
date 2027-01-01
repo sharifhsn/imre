@@ -1677,6 +1677,14 @@ explains why POSIX keeps its simple drive operation. The
 [path conversion review](https://github.com/python/cpython/pull/118355#discussion_r1589992630)
 explains why the result must retain the converted input type.
 
+The POSIX `isabs` entry points compile CPython's Python definitions of
+`isabs` and `_get_sep` from the same library file. A path provider runs once.
+Ordinary `startswith` and `endswith` calls can use a single text or byte
+affix when the receiver, the argument or both have type `str | bytes`.
+Imre evaluates the receiver before the argument and raises `TypeError`
+for a mismatched pair, including empty strings. Calls on known matching
+types use their direct operations.
+
 The target's native user and group ID functions support literal
 `hasattr(os, "geteuid")` and immediate calls such as
 `getattr(os, "getuid")()` when the named export exists. This does not

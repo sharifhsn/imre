@@ -3,6 +3,20 @@
 import os
 
 
+def _get_sep(path):
+    if isinstance(path, bytes):
+        return b'/'
+    else:
+        return '/'
+
+
+def isabs(s):
+    """Test whether a path is absolute"""
+    s = os.fspath(s)
+    sep = _get_sep(s)
+    return s.startswith(sep)
+
+
 def splitdrive(p):
     """Split a pathname into drive and path. On Posix, drive is always
     empty."""

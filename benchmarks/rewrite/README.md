@@ -204,3 +204,23 @@ The optimizer shortened one reduction. These results depend on how often
 the reduction reaches a nonzero value early. The same pass selected zero
 reductions on Go and the default generated C matched the frame-placement
 version byte for byte. The Go gap remains.
+
+## Checked arithmetic in callers
+
+[Paired Python-policy data](inline-arithmetic) use `--case go --case primes
+--mode python --rounds 12`. Only the Python runtime header changed.
+In Go, disassembly previously showed 24 calls to int_add, six to int_sub and
+two to int_mul. After splitting out the GMP cases only the wide helpers
+remain out of line. Go file size grew from 48,152 to 48,200 bytes.
+
+| Input | First native ms | Candidate ms | Codon ms | Prior instructions | Candidate instructions |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Go | 1,823.39 | 1,527.94 | 1,219.01 | 7,747,505,059 | 6,523,024,521 |
+| Primes | 81.97 | 8.07 | 35.99 | 94,854,019 | 74,426,344 |
+
+The prior instruction counts use each workload's last measured revision
+before the split. The paired timing baseline remains the first native build,
+so its gap includes earlier changes. In both workloads the new binary beat
+the first native build 12/12. It beat Codon 12/12 for primes and 0/12 for
+Go. The wide and small integer differential tests and native sanitizer suite
+passed again. The wrapping implementation does not include this header.

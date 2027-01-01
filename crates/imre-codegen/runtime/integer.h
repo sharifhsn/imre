@@ -69,13 +69,20 @@ static inline word int_hash(integer x) {
     return n == -1 ? -2 : n;
 }
 
-#define INT_CHECKED(fn,check,wide) \
-static inline integer fn(integer x, integer y) { \
-    word value; \
-    if (!x.z && !y.z && !check(x.w,y.w,&value)) return small(value); \
+// Keep only the word operation and its guards in the caller. In particular,
+// constants and proven word arguments can erase one or both pointer tests.
+#define INT_WIDE(fn,wide) \
+static __attribute__((cold,noinline)) integer fn##_wide(integer x, integer y) { \
     mpz_ptr z=fresh_z(); \
     wide(z,as_z(x),as_z(y)); \
     return normalize(z); \
+}
+#define INT_CHECKED(fn,check,wide) \
+INT_WIDE(fn,wide) \
+static inline integer fn(integer x, integer y) { \
+    word value; \
+    if (!x.z && !y.z && !check(x.w,y.w,&value)) return small(value); \
+    return fn##_wide(x,y); \
 }
 INT_CHECKED(int_add,__builtin_add_overflow,mpz_add)
 INT_CHECKED(int_sub,__builtin_sub_overflow,mpz_sub)
@@ -83,16 +90,16 @@ INT_CHECKED(int_mul,__builtin_mul_overflow,mpz_mul)
 #undef INT_CHECKED
 
 #define INT_BITS(fn,op,wide) \
+INT_WIDE(fn,wide) \
 static inline integer fn(integer x, integer y) { \
     if (!x.z && !y.z) return small(x.w op y.w); \
-    mpz_ptr z=fresh_z(); \
-    wide(z,as_z(x),as_z(y)); \
-    return normalize(z); \
+    return fn##_wide(x,y); \
 }
 INT_BITS(int_xor,^,mpz_xor)
 INT_BITS(int_and,&,mpz_and)
 INT_BITS(int_or,|,mpz_ior)
 #undef INT_BITS
+#undef INT_WIDE
 
 static inline integer int_floor(integer x, integer y) {
     if (!x.z && !y.z && !(x.w==INT64_MIN && y.w==-1)) return small(floor64(x.w,y.w));

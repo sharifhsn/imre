@@ -11884,7 +11884,7 @@ impl Emitter<'_, '_> {
         }
         let old = self.field_value(&pointer, value.ty);
         self.write_field(&pointer, value);
-        if old.ty == Type::Int {
+        if matches!(old.ty, Type::Int | Type::IntLiteral(_)) {
             // This raw field word can still be the zero initialization sentinel.
             // It has not been registered as an owned canonical integer.
             self.void_call("release_int", &[&old]);

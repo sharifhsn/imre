@@ -18,3 +18,10 @@ def direct(item: tuple[Literal["a", "rc"], int]) -> int:
 print(forward(None))
 print(forward(("a", 12)))
 print(direct(("rc", 14)))
+
+
+def number(item: tuple[str, Literal[1, 2]]) -> int:
+    return item[1]
+
+
+print(number(("init", 2)))

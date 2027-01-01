@@ -1054,8 +1054,14 @@ impl Reachable {
                         ) => {}
                     // The only erased try statement is a verified declaration
                     // import. Its fallback has no reachable references.
-                    ast::StmtKind::Try(_)
-                        if source.type_guards.binary_search(&statement).is_ok() => {}
+                    ast::StmtKind::Try(guard)
+                        if source.type_guards.binary_search(&statement).is_ok() =>
+                    {
+                        // ty sees both bindings in e.g. an import followed by
+                        // a TypeVar fallback. The loader proved the import
+                        // succeeds. Keep checking the import and all later uses.
+                        found.skipped[module].extend(guard.handlers().iter().map(|h| h.range()));
+                    }
                     // The runtime arm defines one inert class. Its conditional
                     // binding stays a RuntimeClass, so a live read still fails.
                     ast::StmtKind::If(branch)

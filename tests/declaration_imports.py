@@ -406,6 +406,20 @@ from typing import override
 
 
 def decorator_examples():
+    guarded = '''from typing import TypeVar
+try:
+    from typing import AnyStr
+except ImportError:
+    AnyStr = TypeVar("AnyStr", str, bytes)
+
+def answer() -> int:
+    return 42
+'''
+    use = "from library import answer\nprint(answer())\n"
+    yield "sealed-typevar-fallback", guarded, use, b"42\n", None, True
+    # A later executed statement must not disappear with the handler.
+    yield "sealed-bad-call", guarded, use.replace("answer()", "answer(1)"), b"", "TypeError", False
+
     entry = "from library import Record\nprint(Record().live())\n"
     files = {"library": DECORATED_METHOD, "markers": MARKERS}
     yield "unused-markers", files, entry, b"42\n", None, True

@@ -34,15 +34,22 @@ entry:
   ret i1 %ok
 }
 
+; The caller has either proved a bounded entry or just checked the limit.
+define internal void @active_recursion_charge() alwaysinline {
+entry:
+  %counter = load ptr, ptr @active.depth
+  %depth = load i32, ptr %counter
+  %next = add nuw i32 %depth, 1
+  store i32 %next, ptr %counter
+  ret void
+}
+
 define internal void @active_recursion_enter() alwaysinline {
 entry:
   %ok = call i1 @active_recursion_available()
   br i1 %ok, label %enter, label %full, !prof !1
 enter:
-  %counter = load ptr, ptr @active.depth
-  %depth = load i32, ptr %counter
-  %next = add nuw i32 %depth, 1
-  store i32 %next, ptr %counter
+  call void @active_recursion_charge()
   ret void
 full:
   ; The runtime counts rejected entries too. Normal cleanup releases them.

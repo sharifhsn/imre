@@ -2404,10 +2404,9 @@ fn lower_graph(
         },
         owners,
     );
-    // Acyclic siblings of a recursive call tree never share its stack.
-    // The ordinary default-limit proof still applies to those functions.
-    // Preserve the full stack for observers, a changed limit, generators
-    // or any callback that can reenter outside the direct call graph.
+    // Unknown callable entry, a mutable recursion limit, generators and
+    // stack observers all require the original frame policy. Display hooks
+    // are known entry points even if a runtime formatter makes the call.
     if !graph.plain_native
         && !names
         && !count
@@ -2416,17 +2415,18 @@ fn lower_graph(
         && !lowered.0.recursive_functions.is_empty()
         && callable_targets.constructed.is_empty()
         && graph.modules.iter().all(|m| m.archive.is_none())
-        && lowered
+    {
+        let hooks = lowered
             .0
             .class_metadata
             .iter()
-            .all(|m| m.repr_method.is_none())
-    {
-        let required = recursive_stack_members(&call_graph, &lowered.0.recursive_functions);
-        // The module entry, after the last source function, remains counted.
-        for (frame, keep) in lowered.0.source_frames.iter_mut().zip(required) {
-            if !keep {
-                *frame = None;
+            .flat_map(|m| [m.repr_method, m.str_method])
+            .flatten();
+        let requirements = recursion_frames(&call_graph, &lowered.0.recursive_functions, hooks);
+        // Helpers remain frameless. The separate module entry stays checked.
+        for (frame, required) in lowered.0.source_frames.iter_mut().zip(requirements) {
+            if frame.is_some() {
+                *frame = required;
             }
         }
     }
@@ -3451,30 +3451,45 @@ annotation_in_class(value, graph,module,classes,types,owner)
     })
 }
 
-/// Any stack that can repeat a function contains a back-edge target.
-/// A live frame on such a stack is a caller of one of those targets or
-/// reachable from one. Keep the two traversals independent so a sibling
-/// reached from a common ancestor does not inherit an unrelated cycle.
-fn recursive_stack_members(graph: &[HashSet<usize>], entries: &HashSet<usize>) -> Vec<bool> {
-    let mut callers = vec![Vec::new(); graph.len()];
-    for (caller, callees) in graph.iter().enumerate() {
-        for &callee in callees {
-            callers[callee].push(caller);
+/// Every repeated path crosses a back-edge target. The targets, their
+/// descendants, and code reachable from a runtime callback can run at
+/// arbitrary depth. Callers in the acyclic prefix contribute one frame
+/// each but cannot themselves fail entry. Preserve that prefix count
+/// wherever an erased call can enter a display hook. Without such hooks,
+/// siblings off the recursive paths can omit their frames altogether.
+fn recursion_frames(
+    graph: &[HashSet<usize>],
+    entries: &HashSet<usize>,
+    hooks: impl Iterator<Item = usize>,
+) -> Vec<Option<ir::SourceFrame>> {
+    use ir::SourceFrame::{Bounded, Depth};
+
+    let mut pending: Vec<_> = hooks.collect();
+    let mut required = vec![None; graph.len()];
+    if pending.is_empty() {
+        let mut callers = vec![Vec::new(); graph.len()];
+        for (caller, callees) in graph.iter().enumerate() {
+            for &callee in callees {
+                callers[callee].push(caller);
+            }
         }
-    }
-    let mut required = vec![false; graph.len()];
-    let mut pending: Vec<_> = entries.iter().copied().collect();
-    while let Some(id) = pending.pop() {
-        if !std::mem::replace(&mut required[id], true) {
-            pending.extend(&graph[id]);
+        pending.extend(entries);
+        while let Some(id) = pending.pop() {
+            if required[id].is_none() {
+                required[id] = Some(Bounded);
+                pending.extend(&callers[id]);
+            }
         }
+    } else {
+        required.fill(Some(Bounded));
     }
-    let mut seen = vec![false; graph.len()];
+    // Traverse downward from the roots only. Starting from their callers
+    // would give unrelated siblings the same depth as the recursive path.
     pending.extend(entries);
     while let Some(id) = pending.pop() {
-        if !std::mem::replace(&mut seen[id], true) {
-            required[id] = true;
-            pending.extend(&callers[id]);
+        if !matches!(required[id], Some(Depth)) {
+            required[id] = Some(Depth);
+            pending.extend(&graph[id]);
         }
     }
     required
@@ -21457,10 +21472,33 @@ print(choose("x"))
             HashSet::from([3]),
         ];
         let entries = super::recursive_call_entries(&graph);
-        assert_eq!(
-            super::recursive_stack_members(&graph, &entries),
-            [true, true, true, true, false, false, false],
-        );
+        use crate::ir::SourceFrame::{Bounded, Depth};
+        assert!(matches!(
+            super::recursion_frames(&graph, &entries, std::iter::empty()).as_slice(),
+            [
+                Some(Bounded),
+                Some(Depth),
+                Some(Depth),
+                Some(Depth),
+                None,
+                None,
+                None
+            ]
+        ));
+        // A formatter may reach 4 through an erased callback from anywhere,
+        // including inside the recursive cycle. Its calls must still check.
+        assert!(matches!(
+            super::recursion_frames(&graph, &entries, std::iter::once(4)).as_slice(),
+            [
+                Some(Bounded),
+                Some(Depth),
+                Some(Depth),
+                Some(Depth),
+                Some(Depth),
+                Some(Depth),
+                Some(Bounded)
+            ]
+        ));
     }
 
     #[test]

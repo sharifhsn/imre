@@ -381,7 +381,7 @@ impl Emitter<'_, '_> {
     }
 
     fn emit_builtin(&mut self, op: &Builtin, args: &[Expr], returns: Type) -> Value {
-        if self.module.policy.wraps_integers()
+        if (self.module.policy.wraps_integers() || matches!(op, Builtin::WordField(_)))
             && returns == Type::Int
             && let Some(raw) = self.word_builtin(op, args)
         {

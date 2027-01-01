@@ -692,6 +692,9 @@ impl std::fmt::Display for Type {
 #[derive(Clone)]
 pub(crate) enum SourceFrame {
     Depth,
+    /// The source call contributes to the depth seen by its callees,
+    /// but every path to this entry is within the fixed recursion limit.
+    Bounded,
     Module(String),
 }
 

@@ -614,6 +614,7 @@ fn emit_program(
         word_functions: crate::policy::words::WordFunctions::select(module, plain_native),
         word_frame: false,
         word_frame_id: 0,
+        has_word_fields: module.class_metadata.iter().any(|meta| meta.word_fields),
         word_snapshots: Vec::new(),
         private_update_keys: Vec::new(),
         line_slots: Vec::new(),
@@ -980,6 +981,7 @@ struct Emitter<'a, 'units> {
     word_functions: crate::policy::words::WordFunctions,
     word_frame: bool,
     word_frame_id: usize,
+    has_word_fields: bool,
     word_snapshots: Vec<bool>,
     private_update_keys: Vec<bool>,
     line_slots: Vec<bool>,
@@ -2688,7 +2690,9 @@ impl Emitter<'_, '_> {
         self.prepare_local_storage(function, borrows);
         self.word_frame = self.word_functions.contains(function_id);
         self.word_frame_id = function_id;
-        self.word_snapshots = crate::policy::fields::snapshots(self.module, function);
+        if self.has_word_fields {
+            self.word_snapshots = crate::policy::fields::snapshots(self.module, function);
+        }
         debug_assert!(
             !self.word_frame
                 || (label_parser.is_none()
@@ -3019,7 +3023,11 @@ impl Emitter<'_, '_> {
         }
         let leave_frame = match frame {
             Some(ir::SourceFrame::Module(name)) => Some(self.enter_frame(Some(name))),
-            Some(ir::SourceFrame::Depth) => Some(self.enter_frame(None)),
+            Some(ir::SourceFrame::Bounded) if self.active_frames => {
+                self.line("call void @active_recursion_charge()");
+                Some("call void @active_recursion_leave()")
+            }
+            Some(ir::SourceFrame::Depth | ir::SourceFrame::Bounded) => Some(self.enter_frame(None)),
             None => None,
         };
         if let Some(views) = self.list_call_plans.get(&function_id) {
@@ -7346,7 +7354,7 @@ impl Emitter<'_, '_> {
                     Some(ir::SourceFrame::Module(_)) => {
                         self.enter_frame(Some(name));
                     }
-                    Some(ir::SourceFrame::Depth) => {
+                    Some(ir::SourceFrame::Depth | ir::SourceFrame::Bounded) => {
                         self.enter_frame(None);
                     }
                     None => unreachable!("unused generator frames were removed"),
@@ -7358,7 +7366,7 @@ impl Emitter<'_, '_> {
                     Some(ir::SourceFrame::Module(_)) => {
                         self.line("call void @imre_named_frame_leave()")
                     }
-                    Some(ir::SourceFrame::Depth) => self.line("call void @imre_recursion_leave()"),
+                    Some(ir::SourceFrame::Depth | ir::SourceFrame::Bounded) => self.line("call void @imre_recursion_leave()"),
                     None => unreachable!("unused generator frames were removed"),
                 }
                 none()

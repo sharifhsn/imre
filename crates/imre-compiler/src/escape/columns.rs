@@ -595,13 +595,7 @@ fn make_clone(
     sink.functions.push(clone);
     // Frames are empty or one per function followed by the entry frame.
     if !sink.source_frames.is_empty() {
-        let frame = match &sink.source_frames[callee] {
-            None => None,
-            Some(crate::ir::SourceFrame::Depth) => Some(crate::ir::SourceFrame::Depth),
-            Some(crate::ir::SourceFrame::Module(name)) => {
-                Some(crate::ir::SourceFrame::Module(name.clone()))
-            }
-        };
+        let frame = sink.source_frames[callee].clone();
         sink.source_frames.insert(id, frame);
     }
     if sink.recursive_functions.contains(&callee) {

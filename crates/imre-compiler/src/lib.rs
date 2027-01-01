@@ -454,7 +454,7 @@ fn process_program(
             .compilation
             .native_inputs(graph, options.entry_profile.as_deref()));
     }
-    if !options.plain_native && module.policy.wraps_integers() {
+    if !options.plain_native && policy::fields::applicable(module) {
         Passes::new(module).run("signed integer fields", policy::fields::specialize)?;
     }
     if std::env::var_os("IMRE_IR_DUMP").is_some_and(|v| !v.is_empty() && v != "0") {

@@ -194,13 +194,7 @@ pub(super) fn split(module: &mut Module) -> Split {
         module.functions.push(clone);
         // Frames are empty or one per function followed by the entry frame.
         if !module.source_frames.is_empty() {
-            let frame = match &module.source_frames[id] {
-                None => None,
-                Some(crate::ir::SourceFrame::Depth) => Some(crate::ir::SourceFrame::Depth),
-                Some(crate::ir::SourceFrame::Module(name)) => {
-                    Some(crate::ir::SourceFrame::Module(name.clone()))
-                }
-            };
+            let frame = module.source_frames[id].clone();
             module.source_frames.insert(clone_id, frame);
         }
         if module.recursive_functions.contains(&id) {

@@ -81,6 +81,7 @@ SPECIALIZATIONS = (
     "primitives/integer_modes.py",
     "primitives/predicate_result.py",
     "primitives/inline_xor.py",
+    "primitives/word_proofs.py",
     "primitives/masked_arithmetic.py",
     "primitives/low_bits.py",
     "primitives/factorial.py",

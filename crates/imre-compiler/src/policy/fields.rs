@@ -15,8 +15,28 @@ impl Module {
     }
 }
 
+mod bounds;
+
+pub(crate) fn applicable(module: &Module) -> bool {
+    module.policy.wraps_integers()
+        || (!module.class_metadata.is_empty()
+            && module.functions.iter().chain([&module.entry]).any(|f| {
+                !ir::all_nodes(&f.body, &mut |node, _| {
+                    !matches!(
+                        node,
+                        Node::Statement(Statement::AugmentField(
+                            _,
+                            _,
+                            ir::Binary::BitXor | ir::Binary::BitAnd | ir::Binary::BitOr,
+                            _
+                        ))
+                    )
+                })
+            }))
+}
+
 pub(crate) fn specialize(module: &mut Module) {
-    debug_assert!(module.policy.wraps_integers());
+    let wrapping = module.policy.wraps_integers();
     let mut selected: Vec<_> = module
         .class_metadata
         .iter()
@@ -31,14 +51,12 @@ pub(crate) fn specialize(module: &mut Module) {
                 && meta.enum_members.is_empty()
                 && meta.http_members.is_empty()
                 && meta.attribute_type.is_none()
-                && meta.repr_method.is_none()
-                && meta.str_method.is_none()
-                && !meta.toml_hash
                 && !meta.fields.iter().any(|field| field.name.starts_with('<'))
+                && !meta.toml_hash
                 && module.class_fields[id]
                     .iter()
                     .take(meta.fields.len())
-                    .any(|ty| *ty == Type::Int)
+                    .any(|ty| *ty == Type::Int || (!wrapping && *ty == Type::ListInt))
         })
         .collect();
     // A base view and every concrete subclass must agree about each
@@ -110,7 +128,10 @@ pub(crate) fn specialize(module: &mut Module) {
                                 | Builtin::UnionInject
                                 | Builtin::IsNone
                                 | Builtin::ExactRecord(_)
-                        ) {
+                        ) && !matches!((op, args.as_slice()), (Builtin::Append, [list, item])
+                            if !wrapping && matches!(item.ty, Type::Class(_))
+                                && module.types.element(list.ty) == Some(item.ty))
+                        {
                             exclude(expr.ty);
                             for arg in args {
                                 exclude(arg.ty);
@@ -124,13 +145,19 @@ pub(crate) fn specialize(module: &mut Module) {
             true
         });
     }
+    if !wrapping {
+        bounds::restrict(module, &mut selected);
+    }
     for ((meta, ok), created) in module
         .class_metadata
         .iter_mut()
         .zip(selected)
         .zip(constructed)
     {
-        meta.word_fields = ok && created;
+        // Keep records with display hooks on their original ABI. The
+        // ordinary IR for those hooks is included in the all-uses proof
+        // for read-only source lists, like any other checked method.
+        meta.word_fields = ok && created && meta.repr_method.is_none() && meta.str_method.is_none();
     }
     let metadata = &module.class_metadata;
     if !metadata.iter().any(|m| m.word_fields) {
@@ -156,7 +183,7 @@ pub(crate) fn specialize(module: &mut Module) {
 /// Parameter bindings, aliases that escape, or even one tagged use prevent
 /// the projection. Never substitute a later re-read for the saved value.
 pub(crate) fn snapshots(module: &Module, f: &ir::Function) -> Vec<bool> {
-    if !module.policy.wraps_integers() || !f.locals.contains(&Type::Int) {
+    if !f.locals.contains(&Type::Int) {
         return Vec::new();
     }
     let (mut reads, mut writes) = f.local_uses();

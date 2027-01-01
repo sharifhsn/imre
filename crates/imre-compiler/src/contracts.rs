@@ -1292,9 +1292,7 @@ impl Builtin {
                     || signature(&[Type::ExceptionClass, Type::ExceptionClasses], Type::Bool)
             }
             Self::WordField(index) => {
-                module.policy.wraps_integers()
-                    && result == Type::Int
-                    && matches!(args,[owner] if module.word_field(owner.ty, *index))
+                result == Type::Int && matches!(args,[owner] if module.word_field(owner.ty, *index))
             }
             Self::RegexGroupDict => {
                 matches!(args, [receiver]

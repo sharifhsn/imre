@@ -10,12 +10,25 @@ def mix(x: int, y: int) -> int:
     return (x + y) * (x - y) ^ (~x & y)
 
 
+def chain(x: int, y: int) -> int:
+    step = 0
+    while step < 3:
+        x = mix(y=y, x=x)
+        step += 1
+    return x if x < 0 else ~x
+
+
+def floor(x: int, y: int) -> int:
+    return x // y
+
+
 def pair(x: int, y: int) -> None:
     print(x + y, x - y, x * y, (x * y + y) // 3)
     print(x, y, x < y, (x + y) < 0, x >> 2)
     print(mix(x, y), x | y, x ^ y, x == y, x >= y, hash(y))
+    print(chain(x, y))
     if y != 0:
-        print(x // y, x % y, divmod(x, y))
+        print(floor(x, y), x % y, divmod(x, y))
         qs = [x]
         qs[0] //= y
         print(qs[0])
@@ -82,7 +95,7 @@ def run() -> None:
         except ValueError as err:
             print(str(err))
         try:
-            print(-7 // n)
+            print(floor(-7, n))
         except ZeroDivisionError as err:
             print(str(err))
         try:

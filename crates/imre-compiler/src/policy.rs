@@ -3,6 +3,7 @@
 //! Keep eligibility proofs independent of permission to change program results.
 //! Every non-default policy must be part of the serialized cache key.
 
+pub(crate) mod words;
 use crate::ir::{Binary, Expr, ExprKind, Type, WrappingOp};
 
 /// Source-level integer semantics. This is independent of optimization level.
@@ -149,7 +150,18 @@ mod tests {
             .next()
             .unwrap();
         assert_eq!(body.matches("call i64 @wrap_word(").count(), 1, "{body}");
+        assert!(body.contains("call i64 @fn_0.words("));
+        let body = ir
+            .split_once("define internal i64 @fn_0.words(")
+            .unwrap()
+            .1
+            .split_once("\n}")
+            .unwrap()
+            .0;
         assert!(body.contains("call void @imre_i64_negative_shift()"));
+        for conversion in ["@wrap_word(", "@low_word(", "@imre_int_"] {
+            assert!(!body.contains(conversion), "{body}");
+        }
         assert!(!body.contains("call i64 @imre_int_binary("));
         assert!(!body.contains("mul nsw i64"));
         assert!(body.contains("and i64") && body.contains(", 63"));
@@ -157,7 +169,9 @@ mod tests {
 
     #[test]
     fn isolated_tagged_update_has_a_wrapping_wide_path() {
-        let ir = wrapped("def update(x:int,y:int)->int:\n    return x+y\nprint(update(1,2))\n");
+        let ir = wrapped(
+            "def update(x:int,y:int,label:str)->int:\n    print(label)\n    return x+y\nprint(update(1,2,'sum'))\n",
+        );
         let helper = ir
             .split_once("define internal i64 @int_word_add(")
             .unwrap()
@@ -168,6 +182,33 @@ mod tests {
         assert!(helper.contains("llvm.sadd.with.overflow.i64"));
         assert!(helper.contains("add i64 %x_wide, %y_wide"));
         assert!(!helper.contains("poison") && !helper.contains("imre_int_binary"));
+    }
+
+    #[test]
+    fn local_integer_loops_call_each_other_without_materializing_handles() {
+        let source = "def step(x:int,y:int)->int:\n    return x*3+y\ndef check(n:int)->bool:\n    x=0\n    for i in range(n):\n        x=step(y=i,x=x)\n    return x<0\nprint(check(30))\n";
+        let ir = wrapped(source);
+        let body = ir
+            .split_once("define internal i1 @fn_1.words(")
+            .unwrap()
+            .1
+            .split_once("\n}")
+            .unwrap()
+            .0;
+        assert!(body.contains("call i64 @fn_0.words("), "{body}");
+        for conversion in ["@wrap_word(", "@low_word(", "@imre_int_"] {
+            assert!(!body.contains(conversion), "{body}");
+        }
+        let python = crate::compile(source, &crate::CompileOptions::default()).unwrap();
+        assert!(!python.contains(".words("));
+    }
+
+    #[test]
+    fn unsupported_callees_keep_the_checked_call_chain() {
+        let ir = wrapped(
+            "def outer(x:int)->int:\n    return display(x)+1\ndef display(x:int)->int:\n    print(x)\n    return x\nprint(outer(4))\n",
+        );
+        assert!(!ir.contains(".words("));
     }
 
     #[test]

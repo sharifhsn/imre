@@ -1092,7 +1092,14 @@ Keep these measurements separate from Python-compatible scores.
 Code generation guards invalid division and shift operands before emitting
 the corresponding LLVM instructions. It never assumes that a wrapping
 operation cannot overflow. Consecutive word operations can consume raw
-`i64` values. Generic calls, fields and containers can still carry a
+`i64` values. The optimizer selects nonrecursive functions with integer
+parameters, integer or Boolean locals, integer or Boolean results, supported
+scalar operations and a closed set of compatible callees. Direct calls
+between them, local stores and loop targets stay untagged. The ordinary
+entry converts at the boundary for callbacks. An unsupported callee
+disqualifies callers transitively. The plain native path is independent.
+
+Other calls, fields and containers can still carry a
 tagged integer owner, including a heap allocation for some negative words.
 Specialized library routines and aggregate producers can still compute
 exact integers internally. The mode is experimental. In particular, check

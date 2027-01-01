@@ -18,11 +18,18 @@ pub(crate) fn specialize(module: &mut Module) {
     let small_cursors = ranges::analyze(module).into_small_cursors();
     // A fill consumed by a scalar fold already guards its length. Cloning
     // the loop here would split one private producer across two branches.
+    // No tagged-cursor fast arm is needed in a native word frame.
+    // Re-evaluate the plan after the remaining IR passes for code generation.
+    let words = crate::policy::words::WordFunctions::select(module, false);
     let preserve: Vec<_> = module
         .functions
         .iter()
         .chain([&module.entry])
-        .map(|f| crate::reductions::float_records::Plan::analyze(module, f).is_some())
+        .enumerate()
+        .map(|(id, f)| {
+            words.contains(id)
+                || crate::reductions::float_records::Plan::analyze(module, f).is_some()
+        })
         .collect();
     for (function, preserve) in module
         .functions

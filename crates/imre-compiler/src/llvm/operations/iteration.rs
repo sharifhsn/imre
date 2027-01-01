@@ -59,24 +59,39 @@ impl Emitter<'_, '_> {
             [_, _, step] => matches!(&step.kind, ExprKind::Int(n) if n == "1"),
             _ => false,
         };
-        let mut args = args.iter().map(|arg| self.expr(arg)).collect::<Vec<_>>();
-        if args.len() == 1 {
-            args.insert(0, small(0));
-        }
-        if args.len() == 2 {
-            args.push(small(1));
-        }
-        for (slot, value) in [cursor, stop, step].into_iter().zip(&args) {
-            self.store(slot, value);
-        }
-        let zero = self.compare(Compare::Equal, &args[2], &small(0));
+        // The visible target and the three private loop slots follow the
+        // caller's representation. The hidden cursor stays independent.
+        let (args, words, zero) = if self.word_frame {
+            let mut values = args.iter().map(|arg| self.word_operand(arg));
+            let first = values.next().expect("range stop");
+            let (start, limit) = match values.next() {
+                Some(stop) => (first, stop),
+                None => ("0".to_owned(), first),
+            };
+            let stride = values.next().unwrap_or_else(|| "1".to_owned());
+            let zero = self.instruction(format!("icmp eq i64 {stride}, 0"));
+            (Vec::new(), Some([start, limit, stride]), zero)
+        } else {
+            let mut args = args.iter().map(|arg| self.expr(arg)).collect::<Vec<_>>();
+            if args.len() == 1 {
+                args.insert(0, small(0));
+            }
+            if args.len() == 2 {
+                args.push(small(1));
+            }
+            for (slot, value) in [cursor, stop, step].into_iter().zip(&args) {
+                self.store(slot, value);
+            }
+            let zero = self.compare(Compare::Equal, &args[2], &small(0));
+            (args, None, zero.operand)
+        };
         let [fail, condition, body_label, increment, end] = std::array::from_fn(|_| self.label());
         let exhausted = if orelse.is_empty() {
             end.clone()
         } else {
             self.label()
         };
-        if !self.plain_native {
+        if !self.plain_native && !self.word_frame {
             if let Some(table) =
                 crate::ranges::distinct_range_keys(body, target, &self.module.functions)
             {
@@ -99,9 +114,11 @@ impl Emitter<'_, '_> {
         // comparing it again could turn a finite range into an infinite loop.
         let machine = self.module.policy.wraps_integers() && !small_cursor;
         let raw = if machine {
-            let [initial, limit, stride] = [cursor, stop, step].map(|slot| {
-                let value = self.borrow_slot(slot);
-                self.decode_i64(&value)
+            let [initial, limit, stride] = words.unwrap_or_else(|| {
+                [cursor, stop, step].map(|slot| {
+                    let value = self.borrow_slot(slot);
+                    self.decode_i64(&value)
+                })
             });
             let slot = self.entry_alloca("i64");
             self.line(format!("store i64 {initial}, ptr {slot}"));
@@ -109,7 +126,7 @@ impl Emitter<'_, '_> {
         } else {
             None
         };
-        self.branch(&zero.operand, &fail, &condition);
+        self.branch(&zero, &fail, &condition);
         self.start(&fail);
         self.checked_line("call void @imre_range_step_zero()");
         self.body.end("unreachable");
@@ -124,15 +141,19 @@ impl Emitter<'_, '_> {
             let test = self.instruction(format!("select i1 {positive}, i1 {below}, i1 {above}"));
             self.branch(&test, &body_label, &exhausted);
             self.start(&body_label);
-            let visible = self.encode_i64(&cur);
-            self.store(target, &visible);
-            // Rebinding the visible loop variable must not change the cursor.
-            // In its absence, the same raw SSA value dominates the whole body.
-            let mut written = false;
-            ir::walk_writes(body, |slot, _| written |= slot == target);
-            if !written && !self.plain_native {
-                self.word_indices.push((target, cur));
-                local_word = true;
+            if self.word_frame {
+                self.line(format!("store i64 {cur}, ptr %local{target}"));
+            } else {
+                let visible = self.encode_i64(&cur);
+                self.store(target, &visible);
+                // Rebinding the visible loop variable must not change the cursor.
+                // In its absence, the same raw SSA value dominates the whole body.
+                let mut written = false;
+                ir::walk_writes(body, |slot, _| written |= slot == target);
+                if !written && !self.plain_native {
+                    self.word_indices.push((target, cur));
+                    local_word = true;
+                }
             }
         } else {
             let mut current = self.borrow_slot(cursor);

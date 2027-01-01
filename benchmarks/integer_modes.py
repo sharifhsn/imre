@@ -55,6 +55,11 @@ def machine_code(directory, mode):
                 names[name] = qualname
     if set(names.values()) != {"Board.useful", "Board.move"}:
         raise ValueError("Go method mapping changed")
+    return symbol_counts(directory, mode, names)
+
+
+def symbol_counts(directory, mode, names):
+    """Count instructions by physical symbol, including code inlined by LLVM."""
     counts = Counter()
     callgrind(directory / f"{mode}.cg", counts)
     physical = {}
@@ -194,6 +199,8 @@ def case(name, options):
             record["profiles"][key] = attribution(callgrind(trace, None))
             if name == "go" and key != "portable":
                 record["profiles"][key]["physical_methods"] = machine_code(output, key)
+            if name == "primes" and key != "portable":
+                record["profiles"][key]["physical_methods"] = symbol_counts(output, key, {"main": "main"})
     (output / "summary.json").write_text(json.dumps(record, indent=2) + "\n")
     print(name, samples["median"], paired(samples), flush=True)
 

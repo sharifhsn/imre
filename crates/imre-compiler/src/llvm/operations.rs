@@ -14,6 +14,9 @@ mod sequences;
 mod sift;
 mod string_dispatch;
 mod word64;
+mod word_frames;
+use crate::policy::words::word_operation;
+pub(super) use modular::{LOW_WORD, WRAP_WORD};
 
 pub(super) use iteration::LoopEdges;
 use join::ValueJoin;
@@ -222,7 +225,7 @@ impl Emitter<'_, '_> {
         }
         if self.module.policy.wraps_integers()
             && expr.ty == Type::Int
-            && word64::word_operation(op, left, right)
+            && word_operation(op, left, right)
             && (self.plain_native
                 || matches!(op, Binary::Wrap64(_))
                 || self.ranges.integer(expr).is_none()
@@ -344,6 +347,17 @@ impl Emitter<'_, '_> {
                 }
             }
             ExprKind::Unwrap(value) => self.unwrap_optional(value, expr.ty),
+            ExprKind::Call(id, args)
+                if self.word_functions.contains(*id)
+                    && args.values.iter().all(|v| v.ty == Type::Int) =>
+            {
+                let raw = self.word_call(*id, args);
+                if expr.ty == Type::Bool {
+                    Value::condition(raw)
+                } else {
+                    self.encode_i64(&raw)
+                }
+            }
             ExprKind::Call(id, args) => {
                 self.native_call(NativeCallTarget::Function(*id), args, expr.ty)
             }

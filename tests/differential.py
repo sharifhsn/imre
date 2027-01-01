@@ -395,6 +395,10 @@ def wrapped_reference(source):
             print(x, y, x < y, total < 0, x >> 2, file=result)
             mixed = signed(total * delta) ^ (~x & y)
             print(mixed, x | y, x ^ y, x == y, x >= y, hash(y), file=result)
+            word = x
+            for _ in range(3):
+                word = signed((word + y) * (word - y)) ^ (~word & y)
+            print(min(word, ~word), file=result)
             if y:
                 q, r = divmod(x, y)
                 print(signed(q), r, (signed(q), r), file=result)

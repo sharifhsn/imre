@@ -178,6 +178,47 @@ impl<'units> Output<'units> {
         text
     }
 
+    /// Keep the public callable ABI for address-taken, indirect and
+    /// unplanned uses. The wrapper does not own its input integers.
+    pub(super) fn finish_words(&mut self, id: usize, function: &Function, attrs: &str, code: &str) {
+        let name = self.function_name(id);
+        let body = format!("{name}.words");
+        let owner = self.function_owner(id);
+        let indices = 0..function.params.len();
+        let params = indices
+            .clone()
+            .map(|i| format!("i64 %arg{i}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        if !indices.is_empty() {
+            self.local_helper("low_word", operations::LOW_WORD);
+        }
+        let returns = function.returns.llvm();
+        if function.returns == Type::Int {
+            self.local_helper("wrap_word", operations::WRAP_WORD);
+        }
+        self.define_function(owner, &name, returns, &params, attrs, |out| {
+            writeln!(out, "entry:").unwrap();
+            let args = indices
+                .map(|i| {
+                    writeln!(out, "  %word{i} = call i64 @low_word(i64 %arg{i})").unwrap();
+                    format!("i64 %word{i}")
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            writeln!(out, "  %result = call {returns} @{body}({args})").unwrap();
+            if function.returns == Type::Int {
+                writeln!(out, "  %tagged = call i64 @wrap_word(i64 %result)").unwrap();
+                writeln!(out, "  ret i64 %tagged").unwrap();
+            } else {
+                writeln!(out, "  ret {returns} %result").unwrap();
+            }
+        });
+        self.define_function(owner, &body, returns, &params, attrs, |out| {
+            out.push_str(code)
+        });
+    }
+
     /// Finish the checked function in its owning unit as soon as its frame is complete.
     pub(super) fn finish_function(
         &mut self,
@@ -349,12 +390,20 @@ impl<'units> Output<'units> {
 
     /// A foreign use can appear after its body has finished, including a class descriptor.
     pub fn function_ref(&mut self, module: &Module, id: usize) -> String {
+        self.function_entry(module, id, "")
+    }
+
+    pub(super) fn word_function_ref(&mut self, module: &Module, id: usize) -> String {
+        self.function_entry(module, id, ".words")
+    }
+
+    fn function_entry(&mut self, module: &Module, id: usize, suffix: &str) -> String {
         let (owner, local) = self.function_location(id);
-        let target = self.function_name(id);
+        let target = self.function_name(id) + suffix;
         if self.current == owner {
             return target;
         }
-        let symbol = self.numbered("fn", id, (owner, local));
+        let symbol = self.numbered("fn", id, (owner, local)) + suffix;
         let users = self.users.entry(symbol.clone()).or_default();
         if users.insert(self.current) {
             let function = &module.functions[id];

@@ -606,6 +606,8 @@ fn emit_program(
         list_call_plans: Default::default(),
         integer_loop_reads: Vec::new(),
         word_indices: Vec::new(),
+        word_functions: crate::policy::words::WordFunctions::select(module, plain_native),
+        word_frame: false,
         private_update_keys: Vec::new(),
         line_slots: Vec::new(),
         line_read: line_views::Read::Bytes,
@@ -727,20 +729,26 @@ fn emit_program(
                     .output
                     .local_helper("shared_record", include_str!("llvm/shared_record.ll"));
             }
-            emitter.output.finish_function(
-                id,
-                function,
-                attrs,
-                &emitter.body.code,
-                stack_layout
-                    .as_deref()
-                    .map(|layout| (layout, returning_arm.as_deref().unwrap_or_default())),
+            if emitter.word_frame {
                 emitter
-                    .list_call_plans
-                    .get(&id)
-                    .map(Vec::as_slice)
-                    .unwrap_or_default(),
-            );
+                    .output
+                    .finish_words(id, function, attrs, &emitter.body.code);
+            } else {
+                emitter.output.finish_function(
+                    id,
+                    function,
+                    attrs,
+                    &emitter.body.code,
+                    stack_layout
+                        .as_deref()
+                        .map(|layout| (layout, returning_arm.as_deref().unwrap_or_default())),
+                    emitter
+                        .list_call_plans
+                        .get(&id)
+                        .map(Vec::as_slice)
+                        .unwrap_or_default(),
+                );
+            }
             emitter.body.code.clear();
         }
     }
@@ -962,6 +970,8 @@ struct Emitter<'a, 'units> {
     list_call_plans: int_buffers::calls::Plans,
     integer_loop_reads: Vec<usize>,
     word_indices: Vec<(usize, String)>,
+    word_functions: crate::policy::words::WordFunctions,
+    word_frame: bool,
     private_update_keys: Vec<bool>,
     line_slots: Vec<bool>,
     line_read: line_views::Read,
@@ -2662,9 +2672,17 @@ impl Emitter<'_, '_> {
         self.mapping_words = 0;
         self.stable_frame = !self.projected_calls.is_empty() && projections::stable_frame(function);
         self.prepare_local_storage(function, borrows);
+        self.word_frame = self.word_functions.contains(function_id);
+        debug_assert!(
+            !self.word_frame
+                || (label_parser.is_none()
+                    && stack_layout.is_none()
+                    && !self.list_call_plans.contains_key(&function_id))
+        );
         let mut cleanup_slots: Vec<_> = (0..self.locals.len())
             .filter(|&slot| {
-                self.owns_slot(slot)
+                !self.word_frame
+                    && self.owns_slot(slot)
                     && self.may_own_reference(self.locals[slot], self.small_locals[slot])
             })
             .collect();
@@ -2853,7 +2871,11 @@ impl Emitter<'_, '_> {
             self.body.stack_slot(
                 "%function_return",
                 function.returns.llvm(),
-                Some(function.returns.initial()),
+                Some(if self.word_frame {
+                    "0"
+                } else {
+                    function.returns.initial()
+                }),
             );
         }
         for (slot, &ty) in function.locals.iter().enumerate() {
@@ -2866,7 +2888,8 @@ impl Emitter<'_, '_> {
             }
             // Parameters initialize exactly once below. ASan can relocate their
             // argument stores into its prologue, ahead of a default initializer.
-            let initial = (!function.params.contains(&slot)).then(|| ty.initial());
+            let initial = (!function.params.contains(&slot))
+                .then(|| if self.word_frame { "0" } else { ty.initial() });
             self.body
                 .stack_slot(format_args!("%local{slot}"), ty.llvm(), initial);
         }
@@ -2899,7 +2922,10 @@ impl Emitter<'_, '_> {
                 operand: format!("%arg{i}"),
                 small_integer: false,
             };
-            if !self.borrowed_params[slot] && !self.resource_types.contains(&value.ty) {
+            if !self.word_frame
+                && !self.borrowed_params[slot]
+                && !self.resource_types.contains(&value.ty)
+            {
                 self.retain(&value);
             }
             // Retains are infallible; every parameter is initialized before
@@ -2984,7 +3010,12 @@ impl Emitter<'_, '_> {
             && function.returns == Type::Int
             && cleanup_slots.iter().all(|&i| self.locals[i] == Type::Int))
         .then_some("walk.return");
-        let walked = self.emit_function(function, walk_exit);
+        let walked = if self.word_frame {
+            self.word_block(&function.body);
+            false
+        } else {
+            self.emit_function(function, walk_exit)
+        };
         if !self.body.terminated {
             self.jump(&self.return_exit.clone());
         }
@@ -3152,7 +3183,11 @@ impl Emitter<'_, '_> {
     }
 
     fn block(&mut self, statements: &[Statement]) {
-        self.emit_block(statements);
+        if self.word_frame {
+            self.word_block(statements)
+        } else {
+            self.emit_block(statements)
+        }
     }
 
     fn move_local(&mut self, target: usize, source: usize) {

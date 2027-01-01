@@ -5,6 +5,7 @@
 //! the next argument, which may replace or release its storage.
 use super::{Binary, Builtin, Emitter, Expr, ExprKind, Type, UnaryOp, Value};
 use crate::ir::WrappingOp;
+use crate::policy::words::word_operation;
 
 fn update(op: Binary) -> bool {
     matches!(
@@ -18,6 +19,18 @@ impl Emitter<'_, '_> {
     pub(super) fn word_operand(&mut self, expr: &Expr) -> String {
         debug_assert!(expr.ty == Type::Int);
         match &expr.kind {
+            ExprKind::Local(slot) if self.word_frame => {
+                return self.instruction(format!("load i64, ptr %local{slot}"));
+            }
+            ExprKind::Call(id, args)
+                if self.word_functions.contains(*id)
+                    && args.values.iter().all(|v| v.ty == Type::Int) =>
+            {
+                return self.word_call(*id, args);
+            }
+            ExprKind::Conditional(test, yes, no) if self.word_frame => {
+                return self.word_select(test, yes, no);
+            }
             ExprKind::Local(slot)
                 if let Some((_, value)) =
                     self.word_indices.iter().rev().find(|(id, _)| id == slot) =>
@@ -44,6 +57,10 @@ impl Emitter<'_, '_> {
             }
             _ => {}
         }
+        assert!(
+            !self.word_frame,
+            "a word frame must not decode a raw local as a tag"
+        );
         let input = if self.plain_native {
             self.operand(expr)
         } else {
@@ -77,6 +94,7 @@ impl Emitter<'_, '_> {
         let tagged = |expr: &Expr| match &expr.kind {
             ExprKind::Int(_) => expr.tagged_integer_literal().is_some(),
             ExprKind::Local(slot) => !self.word_indices.iter().any(|(id, _)| slot == id),
+            ExprKind::Call(id, _) if self.word_functions.contains(*id) => false,
             ExprKind::Unary(..)
             | ExprKind::Binary(..)
             | ExprKind::Builtin(
@@ -169,9 +187,10 @@ impl Emitter<'_, '_> {
         }
         // Equality of an immediate with another tagged value already takes
         // one comparison. Decode only when we have arithmetic to combine.
-        if ![left, right]
-            .iter()
-            .any(|v| matches!(v.kind, ExprKind::Binary(..) | ExprKind::Unary(..)))
+        if !self.word_frame
+            && ![left, right]
+                .iter()
+                .any(|v| matches!(v.kind, ExprKind::Binary(..) | ExprKind::Unary(..)))
         {
             return None;
         }
@@ -276,25 +295,6 @@ impl Emitter<'_, '_> {
             _ => return None,
         })
     }
-}
-
-pub(super) fn word_operation(op: Binary, left: &Expr, right: &Expr) -> bool {
-    left.ty == Type::Int
-        && right.ty == Type::Int
-        && matches!(
-            op,
-            Binary::Wrap64(_)
-                | Binary::Add
-                | Binary::Subtract
-                | Binary::Multiply
-                | Binary::LeftShift
-                | Binary::RightShift
-                | Binary::FloorDivide
-                | Binary::Modulo
-                | Binary::BitAnd
-                | Binary::BitOr
-                | Binary::BitXor
-        )
 }
 
 // The frontend separates negative integer powers (which return float).

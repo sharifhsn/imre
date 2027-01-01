@@ -250,6 +250,19 @@ impl Emitter<'_, '_> {
 
     pub(super) fn word_builtin(&mut self, op: &Builtin, args: &[Expr]) -> Option<String> {
         Some(match (op, args) {
+            (Builtin::Len, [list]) if self.word_frame && list.ty == Type::ListInt => {
+                let slot = crate::policy::arrays::receiver(list).unwrap();
+                self.word_functions.arrays(self.word_frame_id)[slot].to_string()
+            }
+            (
+                Builtin::ListGet(_)
+                | Builtin::ListGetStable(_)
+                | Builtin::ListGetBounded { .. }
+                | Builtin::SequenceGetInBounds,
+                [list, index],
+            ) if self.word_frame && list.ty == Type::ListInt => {
+                self.word_array_read(op, list, index)
+            }
             (Builtin::WordField(field), [owner]) => {
                 let owner = self.operand(owner);
                 let slot = self.field_pointer(&owner.value, *field);

@@ -443,7 +443,7 @@ def wrapped_reference(source):
     values = next(
         ast.literal_eval(node.value) for node in ast.walk(ast.parse(source))
         if isinstance(node, ast.Assign) and isinstance(node.value, ast.List)
-        and len(node.value.elts) > 1
+        and isinstance(node.targets[0], ast.Name) and node.targets[0].id == "values"
     )
     result = io.StringIO()
     values = list(map(signed, values))
@@ -476,6 +476,27 @@ def wrapped_reference(source):
                 print("unchanged", field, file=result)
             print(field ^ y, file=result)
             print(signed(~y + field), file=result)
+            results = []
+            for offset in (-4, 3):
+                buf = [x, y, ~x, signed(-y)]
+                for step in range(7):
+                    at = (step + offset) % 4
+                    buf[at] = signed(buf[at] + buf[(at + 1) % 4]) ^ y
+                    buf[step % 2] = signed(buf[at] * x)
+                results.append(signed(4 + buf[offset]))
+            print(*results, file=result)
+    for index in (-2**63, -3, -2, -1, 1, 2, 2**63 - 1):
+        for d in (0, 2):
+            for augment in (False, True):
+                buf = [4, 5]
+                try:
+                    if augment:
+                        buf[index] += 8 // d
+                    else:
+                        buf[index] = 8 // d
+                    print(buf[-1], file=result)
+                except (IndexError, ZeroDivisionError) as error:
+                    print(str(error), file=result)
     for start, stop, step in [
         (2**63 - 5, 2**63 - 1, 3),
         (-2**63 + 4, -2**63, -3),

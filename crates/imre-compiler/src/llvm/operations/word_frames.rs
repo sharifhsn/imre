@@ -125,6 +125,39 @@ impl Emitter<'_, '_> {
         self.instruction(format!("phi i64 {}", arms.join(", ")))
     }
 
+    /// Normalize a signed Python subscript before forming an inbounds
+    /// pointer. A negative index can safely add this small positive length.
+    /// Only the error path needs the portable integer diagnostic ABI.
+    fn array_address(&mut self, list: &Expr, index: &Expr, assignment: bool) -> String {
+        let slot = crate::policy::arrays::receiver(list).unwrap();
+        let len = self.word_functions.arrays(self.word_frame_id)[slot];
+        let raw = self.word_operand(index);
+        let negative = self.instruction(format!("icmp slt i64 {raw}, 0"));
+        let offset = self.instruction(format!("select i1 {negative}, i64 {len}, i64 0"));
+        let at = self.instruction(format!("add i64 {raw}, {offset}"));
+        let valid = self.instruction(format!("icmp ult i64 {at}, {len}"));
+        let (ok, bad) = (self.label(), self.label());
+        self.body.conditional(&valid, &ok, &bad, Some(true));
+        self.start(&bad);
+        let value = self.encode_i64(&raw);
+        self.line(format!(
+            "call void @imre_list_index_error(i64 {}, i32 {})",
+            value.operand,
+            u32::from(assignment)
+        ));
+        self.release(&value);
+        self.propagate_pending(None);
+        self.start(&ok);
+        self.instruction(format!(
+            "getelementptr inbounds i64, ptr %local{slot}, i64 {at}"
+        ))
+    }
+
+    pub(super) fn word_array_read(&mut self, op: &Builtin, list: &Expr, index: &Expr) -> String {
+        let address = self.at_builtin_origin(op, |e| e.array_address(list, index, false));
+        self.instruction(format!("load i64, ptr {address}"))
+    }
+
     pub(in crate::llvm) fn word_block(&mut self, body: &[Statement]) {
         for stmt in body {
             if self.body.terminated {
@@ -135,6 +168,35 @@ impl Emitter<'_, '_> {
                     // The IR verifier confines the scratch slots to the scope.
                     // Neither scalar type needs cleanup on normal or abrupt exits.
                     self.word_block(body);
+                }
+                Statement::Assign(
+                    slot,
+                    Expr {
+                        kind: ExprKind::List(items),
+                        ..
+                    },
+                ) => {
+                    for (index, item) in items.iter().enumerate() {
+                        let word = self.word_operand(item);
+                        let address = self.instruction(format!(
+                            "getelementptr inbounds i64, ptr %local{slot}, i64 {index}"
+                        ));
+                        self.line(format!("store i64 {word}, ptr {address}"));
+                    }
+                }
+                Statement::SetItem(_, list, index, rhs) => {
+                    let word = self.word_operand(rhs);
+                    let address = self.array_address(list, index, true);
+                    self.line(format!("store i64 {word}, ptr {address}"));
+                }
+                Statement::AugmentItem(list, index, op, rhs) => {
+                    // The element read (including its possible IndexError)
+                    // precedes the RHS of an augmented assignment.
+                    let address = self.array_address(list, index, false);
+                    let old = self.instruction(format!("load i64, ptr {address}"));
+                    let right = self.word_operand(rhs);
+                    let word = self.word_operator(*op, &old, &right);
+                    self.line(format!("store i64 {word}, ptr {address}"));
                 }
                 Statement::Assign(slot, expr) if expr.ty == Type::Bool => {
                     let bit = self.word_test(expr);

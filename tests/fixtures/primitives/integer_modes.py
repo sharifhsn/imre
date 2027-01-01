@@ -78,6 +78,28 @@ def boundary(start: int, stop: int, step: int) -> None:
         print("end", seen)
 
 
+def ring(x: int, y: int, index: int) -> int:
+    buf = [x, y, ~x, -y]
+    for step in range(7):
+        current = (step + index) & 3
+        buf[current] += buf[(current + 1) & 3]
+        buf[current - 4] ^= y
+        buf[step & 1] = buf[current] * x
+    return len(buf) + buf[index]
+
+
+def write(index: int, d: int) -> int:
+    buf = [4, 5]
+    buf[index] = 8 // d
+    return buf[-1]
+
+
+def update(index: int, d: int) -> int:
+    buf = [4, 5]
+    buf[index] += 8 // d
+    return buf[-1]
+
+
 def run() -> None:
     values = [
         -170141183460469231731687303715884105731,
@@ -100,7 +122,18 @@ def run() -> None:
         for y in values:
             pair(x, y)
             record(x, y)
+            print(ring(x, y, -4), ring(x, y, 3))
 
+    for index in [-9223372036854775808, -3, -2, -1, 1, 2, 9223372036854775807]:
+        for d in [0, 2]:
+            try:
+                print(write(index, d))
+            except (IndexError, ZeroDivisionError) as error:
+                print(str(error))
+            try:
+                print(update(index, d))
+            except (IndexError, ZeroDivisionError) as error:
+                print(str(error))
 
     boundary(9223372036854775803, 9223372036854775807, 3)
     boundary(-9223372036854775804, -9223372036854775808, -3)

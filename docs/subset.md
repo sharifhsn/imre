@@ -1100,11 +1100,21 @@ Code generation guards invalid division and shift operands before emitting
 the corresponding LLVM instructions. It never assumes that a wrapping
 operation cannot overflow. Consecutive word operations can consume raw
 `i64` values. The optimizer selects nonrecursive functions with integer
-parameters, integer or Boolean locals, integer or Boolean results, supported
-scalar operations and a closed set of compatible callees. Direct calls
+parameters, integer or Boolean results, supported operations and a closed
+set of compatible callees. Direct calls
 between them, local stores and loop targets stay untagged. The ordinary
 entry converts at the boundary for callbacks. An unsupported callee
 disqualifies callers transitively. The plain native path is independent.
+
+In addition to integer and Boolean locals, these frames can hold private
+integer lists as contiguous arrays of signed words. Each list needs a
+single top-level literal initialization. Together they can use up to
+128 elements per frame. Length, indexed reads, replacement and supported
+augmented assignments operate directly on this storage. Negative indices
+are normalized and bounds are checked before computing an address. A
+failed read in an augmented assignment precedes evaluation of its right
+operand. Aliasing, rebinding, resizing, passing a list to another function
+or otherwise exposing its identity prevents this optimization.
 
 The optimized LLVM backend also stores non-nullable integer slots of
 eligible fixed-layout classes as raw signed words. A field read can feed

@@ -613,6 +613,7 @@ fn emit_program(
         word_indices: Vec::new(),
         word_functions: crate::policy::words::WordFunctions::select(module, plain_native),
         word_frame: false,
+        word_frame_id: 0,
         word_snapshots: Vec::new(),
         private_update_keys: Vec::new(),
         line_slots: Vec::new(),
@@ -978,6 +979,7 @@ struct Emitter<'a, 'units> {
     word_indices: Vec<(usize, String)>,
     word_functions: crate::policy::words::WordFunctions,
     word_frame: bool,
+    word_frame_id: usize,
     word_snapshots: Vec<bool>,
     private_update_keys: Vec<bool>,
     line_slots: Vec<bool>,
@@ -2680,6 +2682,7 @@ impl Emitter<'_, '_> {
         self.stable_frame = !self.projected_calls.is_empty() && projections::stable_frame(function);
         self.prepare_local_storage(function, borrows);
         self.word_frame = self.word_functions.contains(function_id);
+        self.word_frame_id = function_id;
         self.word_snapshots = crate::policy::fields::snapshots(self.module, function);
         debug_assert!(
             !self.word_frame
@@ -2887,6 +2890,12 @@ impl Emitter<'_, '_> {
             );
         }
         for (slot, &ty) in function.locals.iter().enumerate() {
+            if self.word_frame && ty == Type::ListInt {
+                let len = self.word_functions.arrays(function_id)[slot];
+                debug_assert!(len > 0);
+                self.line(format!("%local{slot} = alloca [{len} x i64], align 8"));
+                continue;
+            }
             if self.word_snapshots.get(slot) == Some(&true) {
                 // Keep raw bits separate from the tagged cleanup slot, which
                 // stays at its initial zero and disappears during optimization.

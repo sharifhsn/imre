@@ -8,7 +8,10 @@ use crate::ir::{
 };
 use ruff_python_ast::UnaryOp;
 #[derive(Default)]
-pub(crate) struct WordFunctions(Vec<bool>);
+pub(crate) struct WordFunctions {
+    selected: Vec<bool>,
+    arrays: std::collections::BTreeMap<usize, Vec<usize>>,
+}
 
 impl WordFunctions {
     pub(crate) fn select(module: &Module, plain: bool) -> Self {
@@ -17,6 +20,7 @@ impl WordFunctions {
         }
         let n = module.functions.len();
         let mut eligible = vec![true; n];
+        let mut arrays = std::collections::BTreeMap::new();
         let mut callers = vec![Vec::new(); n];
         let mut rejected = Vec::new();
         for (id, f) in module.functions.iter().enumerate() {
@@ -26,9 +30,20 @@ impl WordFunctions {
                 || !f
                     .locals
                     .iter()
-                    .all(|ty| matches!(ty, Type::Int | Type::Bool))
-                || !closed_body(f, |callee| callers[callee].push(id))
+                    .all(|ty| matches!(ty, Type::Int | Type::Bool | Type::ListInt))
             {
+                eligible[id] = false;
+                rejected.push(id);
+                continue;
+            }
+            let plan = super::arrays::fixed(f);
+            if let Some(slots) = plan
+                && closed_body(f, !slots.is_empty(), |callee| callers[callee].push(id))
+            {
+                if !slots.is_empty() {
+                    arrays.insert(id, slots);
+                }
+            } else {
                 eligible[id] = false;
                 rejected.push(id);
             }
@@ -42,15 +57,22 @@ impl WordFunctions {
                 }
             }
         }
-        Self(eligible)
+        Self {
+            selected: eligible,
+            arrays,
+        }
     }
 
     pub(crate) fn contains(&self, id: usize) -> bool {
-        self.0.get(id).copied().unwrap_or(false)
+        self.selected.get(id).copied().unwrap_or(false)
+    }
+
+    pub(crate) fn arrays(&self, id: usize) -> &[usize] {
+        self.arrays.get(&id).map_or(&[], Vec::as_slice)
     }
 }
 
-fn closed_body(f: &Function, mut calls: impl FnMut(usize)) -> bool {
+fn closed_body(f: &Function, arrays: bool, mut calls: impl FnMut(usize)) -> bool {
     ir::all_nodes(&f.body, &mut |node, _| {
         let Node::Expression(expr) = node else {
             if let Node::Statement(Statement::Return(value)) = node {
@@ -61,6 +83,15 @@ fn closed_body(f: &Function, mut calls: impl FnMut(usize)) -> bool {
             }
             if let Node::Statement(Statement::Assign(slot, value)) = node {
                 return value.ty == f.locals[*slot];
+            }
+            if arrays
+                && let Node::Statement(
+                    Statement::SetItem(ir::ItemOrder::Assignment, list, ..)
+                    | Statement::AugmentItem(list, ..),
+                ) = node
+            {
+                // fixed() accounts for all operands and operation kinds.
+                return super::arrays::receiver(list).is_some();
             }
             return matches!(
                 node,
@@ -78,6 +109,18 @@ fn closed_body(f: &Function, mut calls: impl FnMut(usize)) -> bool {
         };
         match (&expr.kind, expr.ty) {
             (ExprKind::Bool(_), Type::Bool) | (ExprKind::None, Type::None) => true,
+            (ExprKind::Local(_) | ExprKind::List(_), Type::ListInt) => arrays,
+            (
+                ExprKind::Builtin(
+                    Builtin::Len
+                    | Builtin::ListGet(_)
+                    | Builtin::ListGetStable(_)
+                    | Builtin::ListGetBounded { .. }
+                    | Builtin::SequenceGetInBounds,
+                    args,
+                ),
+                Type::Int,
+            ) => arrays && args.first().and_then(super::arrays::receiver).is_some(),
             (ExprKind::Compare(values, ops), Type::Bool) => {
                 !ops.is_empty()
                     && values.iter().all(|v| v.ty == Type::Int)

@@ -518,7 +518,7 @@ exit:
 // The runtime's 10 tag omits the leading bit of a positive signed
 // word in [2^62, 2^63). It is immediate, just like an odd tagged value.
 // Only the most-negative quarter of the i64 domain needs an owner here.
-const WRAP_WORD: &str = "
+pub(super) const WRAP_WORD: &str = "
 define internal i64 @wrap_word(i64 %raw) alwaysinline {
   %bits = shl i64 %raw, 1
   %back = ashr i64 %bits, 1
@@ -540,7 +540,7 @@ negative:
 }
 ";
 
-const LOW_WORD: &str = "
+pub(super) const LOW_WORD: &str = "
 define internal i64 @low_word(i64 %value) alwaysinline {
   %tag = trunc i64 %value to i1
   br i1 %tag, label %small, label %wide

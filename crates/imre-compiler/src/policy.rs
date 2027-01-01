@@ -156,6 +156,21 @@ mod tests {
     }
 
     #[test]
+    fn isolated_tagged_update_has_a_wrapping_wide_path() {
+        let ir = wrapped("def update(x:int,y:int)->int:\n    return x+y\nprint(update(1,2))\n");
+        let helper = ir
+            .split_once("define internal i64 @int_word_add(")
+            .unwrap()
+            .1
+            .split_once("\n}")
+            .unwrap()
+            .0;
+        assert!(helper.contains("llvm.sadd.with.overflow.i64"));
+        assert!(helper.contains("add i64 %x_wide, %y_wide"));
+        assert!(!helper.contains("poison") && !helper.contains("imre_int_binary"));
+    }
+
+    #[test]
     fn raw_conversions_and_power_bypass_big_integer_construction() {
         let source = "def parse(s:str,f:float)->int:\n    return int(s)**5 + int(f)\nprint(parse('42',3.5))\n";
         let ir = wrapped(source);

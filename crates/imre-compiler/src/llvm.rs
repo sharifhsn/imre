@@ -14269,7 +14269,8 @@ heap:
 /// Overflow promotes an unbounded input. For a bounded operation it violates the
 /// range proof, so the immediate result carries the same poison as a signed no-wrap operation.
 fn write_integer_arithmetic(output: &mut String, op: Binary) {
-    let (op, intrinsic, number) = match op {
+    let wrapping = matches!(op, Binary::Wrap64(_));
+    let (op, intrinsic, number) = match op.under_no_overflow() {
         Binary::Add => ("add", "sadd", 0),
         Binary::Subtract => ("sub", "ssub", 1),
         Binary::Multiply => ("mul", "smul", 2),
@@ -14280,29 +14281,58 @@ fn write_integer_arithmetic(output: &mut String, op: Binary) {
     } else {
         ("%a", "")
     };
+    // At an existing owner boundary the immediate encoding can be
+    // updated directly. Keep the wide fallback cold and make its policy
+    // explicit. The wrapping path never asserts a no-overflow proof.
+    let (prefix, parameters, bounded, result, fallback) = if wrapping {
+        (
+            "word_",
+            "",
+            "false",
+            "%result",
+            format!(
+                r#"  %x_wide = call i64 @low_word(i64 %a)
+  %y_wide = call i64 @low_word(i64 %b)
+  %raw = {op} i64 %x_wide, %y_wide
+  %slow = call i64 @wrap_word(i64 %raw)"#
+            ),
+        )
+    } else {
+        (
+            "",
+            ", i1 %bounded",
+            "%bounded",
+            "%exact",
+            format!("  %slow = call i64 @imre_int_binary(i64 %a, i64 %b, i32 {number}) cold"),
+        )
+    };
+    let assumption = if wrapping {
+        ""
+    } else {
+        "  %exact = select i1 %overflow, i64 poison, i64 %result\n"
+    };
     write!(
         output,
         r#"
-define internal i64 @int_{op}(i64 %a, i64 %b, i1 %bounded) alwaysinline {{
+define internal i64 @int_{prefix}{op}(i64 %a, i64 %b{parameters}) alwaysinline {{
 entry:
   %both = and i64 %a, %b
   %tag = and i64 %both, 1
   %small = icmp eq i64 %tag, 1
-  %immediate = or i1 %bounded, %small
+  %immediate = or i1 {bounded}, %small
   br i1 %immediate, label %fast, label %big, !prof !1
 fast:
 {decode}  %right = sub i64 %b, 1
   %pair = call {{ i64, i1 }} @llvm.{intrinsic}.with.overflow.i64(i64 {left}, i64 %right)
   %result = extractvalue {{ i64, i1 }} %pair, 0
   %overflow = extractvalue {{ i64, i1 }} %pair, 1
-  %promote = select i1 %bounded, i1 false, i1 %overflow
+  %promote = select i1 {bounded}, i1 false, i1 %overflow
   br i1 %promote, label %big, label %done, !prof !0
 done:
-  %exact = select i1 %overflow, i64 poison, i64 %result
-  %encoded = or i64 %exact, 1
+{assumption}  %encoded = or i64 {result}, 1
   ret i64 %encoded
 big:
-  %slow = call i64 @imre_int_binary(i64 %a, i64 %b, i32 {number}) cold
+{fallback}
   ret i64 %slow
 }}
 "#

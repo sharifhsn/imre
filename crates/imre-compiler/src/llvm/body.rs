@@ -1,6 +1,7 @@
 //! Instruction output and basic-block state for one LLVM function.
 
 use super::{Binary, IntRange};
+use crate::ir::WrappingOp;
 use std::fmt::{Arguments, Display, Write as _};
 
 /// Write a function directly into its owning unit, including both delimiters.
@@ -34,6 +35,9 @@ impl IntegerFunctions {
             Binary::FloorDivide => 8,
             Binary::Modulo => 16,
             Binary::RightShift => 32,
+            Binary::Wrap64(WrappingOp::Add) => 64,
+            Binary::Wrap64(WrappingOp::Subtract) => 128,
+            Binary::Wrap64(WrappingOp::Multiply) => 256,
             _ => unreachable!("no checked integer helper for this operation"),
         }
     }
@@ -56,7 +60,14 @@ impl IntegerFunctions {
         if uses(Binary::RightShift) {
             super::write_shift_helper(output, Binary::RightShift);
         }
-        for op in [Binary::Add, Binary::Subtract, Binary::Multiply] {
+        for op in [
+            Binary::Add,
+            Binary::Subtract,
+            Binary::Multiply,
+            Binary::Wrap64(WrappingOp::Add),
+            Binary::Wrap64(WrappingOp::Subtract),
+            Binary::Wrap64(WrappingOp::Multiply),
+        ] {
             if uses(op) {
                 super::write_integer_arithmetic(output, op);
             }
@@ -197,6 +208,9 @@ impl FunctionBody {
         bounded: bool,
     ) -> super::Value {
         let helper = match op {
+            Binary::Wrap64(WrappingOp::Add) => "int_word_add",
+            Binary::Wrap64(WrappingOp::Subtract) => "int_word_sub",
+            Binary::Wrap64(WrappingOp::Multiply) => "int_word_mul",
             super::Binary::Add => "int_add",
             super::Binary::Subtract => "int_sub",
             super::Binary::Multiply => "int_mul",
@@ -206,7 +220,7 @@ impl FunctionBody {
             _ => unreachable!("expected checked integer operation"),
         };
         let proof = match op {
-            super::Binary::FloorDivide | super::Binary::Modulo | super::Binary::RightShift => "",
+            Binary::Wrap64(_) | Binary::FloorDivide | Binary::Modulo | Binary::RightShift => "",
             _ if bounded => ", i1 true",
             _ => ", i1 false",
         };

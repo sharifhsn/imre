@@ -4,6 +4,14 @@
 //! a null sentinel or an owner. Consume a borrowed source before evaluating
 //! the next argument, which may replace or release its storage.
 use super::{Binary, Builtin, Emitter, Expr, ExprKind, Type, UnaryOp, Value};
+use crate::ir::WrappingOp;
+
+fn update(op: Binary) -> bool {
+    matches!(
+        op,
+        Binary::Wrap64(WrappingOp::Add | WrappingOp::Subtract | WrappingOp::Multiply)
+    )
+}
 
 impl Emitter<'_, '_> {
     /// Only the outer consumer materializes a portable integer handle.
@@ -57,6 +65,40 @@ impl Emitter<'_, '_> {
         self.word_operator(op, &a, &b)
     }
 
+    /// Keep an isolated update between two tagged values in the same
+    /// representation. Never interrupt a chain, raw induction variable,
+    /// conversion or other arithmetic producer just to use this path.
+    pub(super) fn tagged_word_update(
+        &mut self,
+        op: Binary,
+        left: &Expr,
+        right: &Expr,
+    ) -> Option<Value> {
+        let tagged = |expr: &Expr| match &expr.kind {
+            ExprKind::Int(_) => expr.tagged_integer_literal().is_some(),
+            ExprKind::Local(slot) => !self.word_indices.iter().any(|(id, _)| slot == id),
+            ExprKind::Unary(..)
+            | ExprKind::Binary(..)
+            | ExprKind::Builtin(
+                Builtin::IntegerPower | Builtin::IntHash | Builtin::Abs | Builtin::Int(_),
+                ..,
+            ) => false,
+            // Other producers currently leave an integer owner, including
+            // checked field reads, globals, list items and ordinary calls.
+            // integer_operand protects the first value across the second.
+            _ => true,
+        };
+        if self.plain_native || !update(op) || !tagged(left) || !tagged(right) {
+            return None;
+        }
+        let a = self.integer_operand(left, Some(right));
+        let b = self.integer_operand(right, None);
+        let result = self.word_binary(op, &a.value, &b.value);
+        self.release_operand(&a);
+        self.release_operand(&b);
+        Some(result)
+    }
+
     /// Evaluate an augmented store after staging its receiver and RHS.
     pub(in crate::llvm) fn word_binary(
         &mut self,
@@ -64,6 +106,15 @@ impl Emitter<'_, '_> {
         left: &Value,
         right: &Value,
     ) -> Value {
+        if !self.plain_native && update(op) {
+            self.output
+                .local_helper("low_word", super::modular::LOW_WORD);
+            self.output
+                .local_helper("wrap_word", super::modular::WRAP_WORD);
+            return self
+                .body
+                .integer_arithmetic(op, &left.operand, &right.operand, false);
+        }
         let a = self.decode_i64(left);
         let b = self.decode_i64(right);
         let result = self.word_operator(op, &a, &b);

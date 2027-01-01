@@ -229,6 +229,9 @@ impl Emitter<'_, '_> {
                 || self.ranges.integer(left).is_none()
                 || self.ranges.integer(right).is_none())
         {
+            if let Some(result) = self.tagged_word_update(op, left, right) {
+                return result;
+            }
             let raw = self.word_binary_expression(op, left, right);
             return self.encode_i64(&raw);
         }

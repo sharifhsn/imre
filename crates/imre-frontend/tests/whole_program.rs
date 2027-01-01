@@ -91,3 +91,54 @@ fn invalid_call_does_not_masquerade_as_bottom() {
             .any(|e| e.message.contains("unexpected keyword"))
     );
 }
+
+#[test]
+fn a_single_integer_policy_connects_calls_fields_and_indexed_values() {
+    use imre_layout::{Action, Layout, NumberPath, Ty};
+    let p = program(
+        "class C:\n def __init__(self,n): self.data=[n]\n def get(self): return self.data[0]+1\ndef f(n): return C(n).get()\nprint(f(9223372036854775808))",
+    );
+    for (mode, ty, path) in [
+        (Integers::Python, Ty::INTEGER, NumberPath::Checked),
+        (Integers::Wrap64, Ty::WORD, NumberPath::Word),
+    ] {
+        let a = solve(&p, mode);
+        let plan = imre_layout::lower(&p, &a).unwrap();
+        let field = plan.slot(Place::Field(Class::new(0), p.names.find("data").unwrap()));
+        assert_eq!(plan.types.get(field), &Layout::List(ty));
+        let f = Func::new(3);
+        let param = p.function(f).body.params(Body::ENTRY)[0];
+        assert_eq!(plan.body(f).ty(param), ty);
+        assert_eq!(plan.body(f).result, ty);
+        assert!(
+            plan.body(Func::new(2))
+                .values
+                .iter()
+                .flatten()
+                .any(|i| matches!(i.action,Action::Binary(Binary::Add,k) if k==path))
+        );
+    }
+}
+
+#[test]
+fn aliases_choose_one_element_abi_even_with_different_ranges() {
+    let p = program(
+        "def read(a): return a[0]\nx=[1]\ny=[9223372036854775808]\nprint(read(x), read(y))",
+    );
+    let a = solve(&p, Integers::Python);
+    let plan = imre_layout::lower(&p, &a).unwrap();
+    let arrays: Vec<_> = plan
+        .body(Program::ENTRY)
+        .values
+        .iter()
+        .flatten()
+        .filter(|v| matches!(v.action, imre_layout::Action::List))
+        .map(|v| v.ty)
+        .collect();
+    assert_eq!(arrays.len(), 2);
+    assert_eq!(arrays[0], arrays[1]);
+    assert_eq!(
+        *plan.types.get(arrays[0]),
+        imre_layout::Layout::List(imre_layout::Ty::INTEGER)
+    );
+}

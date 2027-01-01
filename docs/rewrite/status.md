@@ -96,3 +96,26 @@ The first run passed 27 tests in 5.77 seconds including compilation.
 A recursive graph test checks equal effects across policies, a mutable
 integer field and stable children. It does not yet prove an emitted borrow
 or a performance win.
+
+## First physical plan
+
+Use `imre plan FILE --dump -C int-overflow=python` or
+`-C int-overflow=wrap64`. The plan selects actions, concrete slot and ABI
+layouts, integer evidence, nullable pointers, finite variants and container
+storage. It unifies the storage of arrays visible through the same aliases.
+The physical verifier checks conversions, branch conditions, reachable
+edges, call bindings and arithmetic preconditions. Additional work is needed
+for full lifetime verification and broader protocol dispatch.
+
+| Source | Mode | Word values | Wide-capable values | Word binary operations | Checked binary operations |
+| --- | --- | ---: | ---: | ---: | ---: |
+| primes | Python | 9 | 33 | 0 | 3 |
+| primes | wrap64 | 42 | 0 | 3 | 0 |
+| Go | Python | 383 | 236 | 14 | 30 |
+| Go | wrap64 | 619 | 0 | 44 | 0 |
+
+These counts describe scalar SSA values including block arguments. They
+exclude integer components of unions, container layouts and dead bodies.
+They do not measure executed instructions. The 29 tests for IR, analysis,
+layout and frontend include linked call, field, element, alias and policy
+tests. See [native expansion decisions](research.md#native-expansion-decision).

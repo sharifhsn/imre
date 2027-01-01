@@ -5,7 +5,7 @@ use imre_frontend::Session;
 use imre_ir::{self as ir, Op, Program, Source};
 use std::{env, process::ExitCode, time::Instant};
 
-const HELP: &str = "Usage: imre inspect FILE [--dump]\n  Inspect verified semantic SSA before reachability or native lowering.\n       imre analyze FILE [--dump] [-C int-overflow=python|wrap64]";
+const HELP: &str = "Usage: imre inspect FILE [--dump]\n  Inspect verified semantic SSA before reachability or native lowering.\n       imre analyze|plan FILE [--dump] [-C int-overflow=python|wrap64]";
 
 fn main() -> ExitCode {
     match run() {
@@ -28,7 +28,7 @@ fn run() -> Result<(), String> {
             println!("{HELP}");
             Ok(())
         }
-        Some("analyze") => {
+        Some(command @ ("analyze" | "plan")) => {
             let path = args.next().ok_or(HELP)?;
             let mut policy = ir::Policy::default();
             let mut dump = false;
@@ -45,9 +45,13 @@ fn run() -> Result<(), String> {
             if env::var_os("IMRE_TIMINGS").is_some() {
                 eprintln!("analysis_us={}", start.elapsed().as_micros());
             }
-            report(&p, &a, dump);
+            report(&p, &a, dump && command == "analyze");
             if !a.issues.is_empty() {
                 return Err(format!("{} unresolved analysis sites", a.issues.len()));
+            }
+            if command == "plan" {
+                let p = imre_layout::lower(&p, &a).map_err(|e| p.display(&e))?;
+                layout(&p, dump);
             }
             Ok(())
         }
@@ -192,4 +196,49 @@ fn report(p: &Program, a: &imre_analysis::Analysis, dump: bool) {
         a.issues.len(),
         a.stats
     );
+}
+
+fn layout(p: &imre_layout::Plan<'_>, dump: bool) {
+    use imre_layout::{Action, NumberPath, Ty};
+    let (mut words, mut wide, mut raw, mut checked) = (0, 0, 0, 0);
+    if dump {
+        for (id, ty) in p.types.rows() {
+            println!("{id:?} {ty:?}");
+        }
+        for (slot, ty) in &p.slots {
+            println!("{slot:?} = {ty:?}");
+        }
+    }
+    for (i, body) in p.bodies.iter().enumerate() {
+        let Some(body) = body else {
+            continue;
+        };
+        if dump {
+            println!(
+                "fn {} {:?}",
+                p.program.name(p.program.functions[i].name),
+                body.result
+            );
+        }
+        for (v, inst) in body.values.iter().enumerate() {
+            let Some(inst) = inst else {
+                continue;
+            };
+            if inst.ty == Ty::WORD {
+                words += 1;
+            }
+            if inst.ty == Ty::INTEGER {
+                wide += 1;
+            }
+            match inst.action {
+                Action::Binary(_, NumberPath::Word) => raw += 1,
+                Action::Binary(_, NumberPath::Checked) => checked += 1,
+                _ => (),
+            }
+            if dump {
+                println!(" {v} {inst:?}");
+            }
+        }
+    }
+    println!("layout words={words} arbitrary={wide} binary_word={raw} binary_checked={checked}");
 }

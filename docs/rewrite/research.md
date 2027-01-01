@@ -181,3 +181,42 @@ raw invocation fingerprints and inspect failures. A copied compiler binary
 without provenance is unsuitable evidence for a performance decision.
 
 [Decision and adversarial review](architecture.md)
+
+## Native expansion decision
+
+Use Clang as an LLVM builder through a restricted typed C serialization
+of the physical plan. This delegates platform calling conventions, register
+aggregates, debug locations and sanitizer instrumentation to Clang. The cost
+is parsing generated C, which needs timing against direct LLVM construction.
+Every source effect has a sequenced SSA instruction. Never embed an unevaluated
+source expression as a C argument. Emit unsigned modular operations, explicit
+guards and [checked arithmetic](https://clang.llvm.org/docs/LanguageExtensions.html#checked-arithmetic-builtins).
+[LLVM 251343](https://github.com/llvm/llvm-project/pull/251343) explores
+loop bounds derived from incoming edges. Imre cannot require that optimization
+for correctness. The [masked division review](https://github.com/llvm/llvm-project/pull/251004)
+objects to exposing poison even for masked lanes. Inspect emitted LLVM and
+use [UBSan](https://clang.llvm.org/docs/UndefinedBehaviorSanitizer.html).
+
+For the first Linux implementation use GMP for arbitrary-precision results
+behind checked small arithmetic. [Lean 16014](https://github.com/leanprover/lean4/pull/16014)
+is an open proposal for checked repeated squaring. Avoid computing an unused
+last square. Keep the slow path for signed Python results and preserve
+negative-exponent semantics, which differ from Lean naturals. Prefer the
+established parser for large values until a profile justifies alternatives
+like the open [decimal conversion proposal](https://github.com/leanprover/lean4/pull/17417).
+
+Use Boehm GC for the subset of escaping or cyclic managed allocations
+without observable finalization. [Codon's runtime](https://github.com/exaloop/codon/blob/e0cf82cc62ac48e70a458a2d4c6886410482be51/codon/runtime/lib.cpp#L482)
+distinguishes scanned and pointer-free memory. [BDWGC 80](https://github.com/bdwgc/bdwgc/pull/80)
+discusses memory regressions while changing thread-local allocators.
+Stay with the [public interface](https://www.hboehm.info/gc/gcinterface.html).
+Atomic memory can be uncleared and must never contain live pointers.
+[GMP's custom allocation contract](https://gmplib.org/manual/Custom-Allocation.html)
+explicitly allows internal pointers. Its allocations require scanning,
+must succeed or terminate and need hooks installed before the first GMP use.
+This is a process-wide contract for standalone programs. Do not silently
+apply it to an embedded host or another allocator's objects. Related
+[Codon 812](https://github.com/exaloop/codon/pull/812) discusses symbol
+isolation in JIT hosts. Weak references, prompt finalization, foreign roots
+and unregistered threads require further lifetime machinery. Check runtime
+dependencies independently for purely scalar programs.

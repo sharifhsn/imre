@@ -1,0 +1,246 @@
+use crate::{Layout, Ty, Types};
+use imre_analysis::{Analysis, Fact, Kind, Place, Site, method_owner};
+use imre_ir::{Op, Program};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Equate storage for *aliased aggregates* across arguments, returns, heap
+/// slots and SSA joins. A local scalar copy is free to pick another ABI.
+#[derive(Default)]
+struct Groups {
+    parent: BTreeMap<Site, Site>,
+    members: BTreeMap<Site, Vec<Site>>,
+}
+
+impl Groups {
+    fn root(&self, mut s: Site) -> Site {
+        while let Some(&p) = self.parent.get(&s) {
+            s = p;
+        }
+        s
+    }
+    fn build(a: &Analysis) -> Self {
+        let mut this = Groups::default();
+        let mut sites = BTreeSet::new();
+        for fact in a.memory.values().chain(
+            a.frames
+                .iter()
+                .flat_map(|f| f.values.iter().chain([&f.result])),
+        ) {
+            let Some(ids) = fact.sites.as_slice() else {
+                continue;
+            };
+            for (i, &left) in ids.iter().enumerate() {
+                let Some(k) = a.value(left).kind() else {
+                    continue;
+                };
+                if !matches!(
+                    k,
+                    Kind::Tuple(_)
+                        | Kind::List
+                        | Kind::Set
+                        | Kind::Dict
+                        | Kind::Range
+                        | Kind::Iterator
+                ) {
+                    continue;
+                }
+                sites.insert(left);
+                for &right in &ids[..i] {
+                    if a.value(right).kind() != Some(k) {
+                        continue;
+                    }
+                    let x = this.root(left);
+                    let y = this.root(right);
+                    if x != y {
+                        this.parent.insert(x.max(y), x.min(y));
+                    }
+                }
+            }
+        }
+        for site in sites {
+            this.members.entry(this.root(site)).or_default().push(site);
+        }
+        this
+    }
+
+    fn members(&self, s: Site) -> &[Site] {
+        self.members.get(&self.root(s)).map_or(&[], Vec::as_slice)
+    }
+}
+
+pub(super) struct Selector<'a> {
+    pub p: &'a Program,
+    pub a: &'a Analysis,
+    pub types: Types,
+    groups: Groups,
+    aggregates: BTreeMap<Site, Ty>,
+    active: BTreeSet<Site>,
+}
+
+impl<'a> Selector<'a> {
+    pub fn new(p: &'a Program, a: &'a Analysis) -> Self {
+        Self {
+            p,
+            a,
+            types: Types::default(),
+            groups: Groups::build(a),
+            aggregates: BTreeMap::new(),
+            active: BTreeSet::new(),
+        }
+    }
+
+    pub fn choose(&mut self, fact: &Fact) -> Result<Ty, String> {
+        let kinds = fact
+            .kinds
+            .as_slice()
+            .ok_or("unbounded value alternatives")?;
+        match kinds {
+            [] => Err("unresolved value".into()),
+            [k] => self.single(fact, *k),
+            [Kind::None, Kind::Record(c)] => {
+                self.types.insert(Layout::Record(*c));
+                Ok(self.types.insert(Layout::Nullable(*c)))
+            }
+            _ => {
+                let mut tags = Vec::with_capacity(kinds.len());
+                for &k in kinds {
+                    tags.push((k, self.single(fact, k)?));
+                }
+                Ok(self.types.insert(Layout::Variant(tags)))
+            }
+        }
+    }
+
+    fn single(&mut self, fact: &Fact, k: Kind) -> Result<Ty, String> {
+        let ty = match k {
+            Kind::None => Ty::NONE,
+            Kind::Unbound => Ty::UNBOUND,
+            Kind::Bool => Ty::BOOL,
+            Kind::Int => {
+                if self.a.policy.wrap() || fact.interval.word() {
+                    Ty::WORD
+                } else {
+                    Ty::INTEGER
+                }
+            }
+            Kind::Float => Ty::FLOAT,
+            Kind::Str => Ty::TEXT,
+            Kind::Argv => Ty::ARGV,
+            Kind::Record(c) => self.types.insert(Layout::Record(c)),
+            Kind::Method(f) => self.types.insert(Layout::Record(
+                method_owner(self.p, f).ok_or("unbound method target")?,
+            )),
+            Kind::Module(_) | Kind::Native(_) | Kind::Class(_) | Kind::Function(_) => Ty::ERASED,
+            Kind::Range
+            | Kind::Iterator
+            | Kind::Tuple(_)
+            | Kind::List
+            | Kind::Set
+            | Kind::Dict
+            | Kind::Step
+            | Kind::Member(_) => {
+                let sites = fact.sites.as_slice().ok_or("unbounded storage roots")?;
+                let root = sites
+                    .iter()
+                    .copied()
+                    .find(|&s| {
+                        let candidate = self.a.value(s).kind();
+                        match k {
+                            Kind::Step => candidate == Some(Kind::Iterator),
+                            Kind::Member(_) => {
+                                matches!(candidate, Some(Kind::Set | Kind::Dict | Kind::List))
+                            }
+                            _ => candidate == Some(k),
+                        }
+                    })
+                    .ok_or_else(|| format!("no allocation root for {k:?}"))?;
+                let base = self.aggregate(self.groups.root(root))?;
+                if k == Kind::Step {
+                    let Layout::Iterator { item, .. } = self.types.get(base) else {
+                        return Err("step of non-iterator".into());
+                    };
+                    self.types.insert(Layout::Step(*item))
+                } else {
+                    base
+                }
+            }
+        };
+        Ok(ty)
+    }
+
+    fn slot_type(&mut self, root: Site, slot: impl Fn(Site) -> Place) -> Result<Ty, String> {
+        let mut combined = Fact::default();
+        for &member in self.groups.members(root) {
+            if let Some(f) = self.a.memory.get(&slot(member)) {
+                combined.join(f, false, self.a.policy.wrap());
+            }
+        }
+        if combined.bottom() {
+            return Ok(Ty::ERASED);
+        }
+        self.choose(&combined)
+    }
+
+    fn aggregate(&mut self, root: Site) -> Result<Ty, String> {
+        if let Some(&ty) = self.aggregates.get(&root) {
+            return Ok(ty);
+        }
+        if !self.active.insert(root) {
+            return Err("self-referential container requires a named recursive layout".into());
+        }
+        let layout = match self.a.value(root).kind() {
+            Some(Kind::Tuple(n)) => {
+                let parts = (0..n)
+                    .map(|i| self.slot_type(root, |s| Place::Component(s, i)))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Layout::Tuple(parts)
+            }
+            Some(Kind::List) => Layout::List(self.slot_type(root, Place::Element)?),
+            Some(Kind::Set) => Layout::Set(self.slot_type(root, Place::Element)?),
+            Some(Kind::Dict) => Layout::Dict(
+                self.slot_type(root, Place::Key)?,
+                self.slot_type(root, Place::Element)?,
+            ),
+            Some(Kind::Range) => {
+                let mut ty = Ty::WORD;
+                if !self.a.policy.wrap() {
+                    for &s in self.groups.members(root) {
+                        let body = &self.p.function(s.function).body;
+                        let frame = self.a.frame(s.function);
+                        if body.args(s.value)[1..]
+                            .iter()
+                            .any(|&v| !frame.fact(v).interval.word())
+                        {
+                            ty = Ty::INTEGER;
+                        }
+                    }
+                }
+                Layout::Range(ty)
+            }
+            Some(Kind::Iterator) => {
+                let mut inputs = Fact::default();
+                for &s in self.groups.members(root) {
+                    let body = &self.p.function(s.function).body;
+                    let source = match body.op(s.value) {
+                        Op::Iter => body.args(s.value)[0],
+                        Op::Call | Op::CallNamed(_) => body.args(s.value)[1],
+                        _ => return Err("invalid iterator origin".into()),
+                    };
+                    inputs.join(
+                        self.a.frame(s.function).fact(source),
+                        false,
+                        self.a.policy.wrap(),
+                    );
+                }
+                let source = self.choose(&inputs)?;
+                let item = self.slot_type(root, Place::Element)?;
+                Layout::Iterator { source, item }
+            }
+            _ => return Err("cannot determine aggregate layout".into()),
+        };
+        let ty = self.types.insert(layout);
+        self.aggregates.insert(root, ty);
+        self.active.remove(&root);
+        Ok(ty)
+    }
+}

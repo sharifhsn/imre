@@ -727,6 +727,7 @@ dependencies = [
  "imre-analysis",
  "imre-frontend",
  "imre-ir",
+ "imre-layout",
  "tempfile",
 ]
 
@@ -736,6 +737,7 @@ version = "0.2.2"
 dependencies = [
  "imre-analysis",
  "imre-ir",
+ "imre-layout",
  "ruff_db",
  "ruff_python_ast",
  "ruff_text_size",
@@ -749,6 +751,14 @@ dependencies = [
 [[package]]
 name = "imre-ir"
 version = "0.2.2"
+
+[[package]]
+name = "imre-layout"
+version = "0.2.2"
+dependencies = [
+ "imre-analysis",
+ "imre-ir",
+]
 
 [[package]]
 name = "imre-libc-compat"

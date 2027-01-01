@@ -1,0 +1,12 @@
+//! Assign concrete storage and native actions to a verified semantic revision.
+//! No parser and no backend. The only source of value and heap information
+//! is the shared solve.
+#![forbid(unsafe_code)]
+
+mod physical;
+mod selection;
+mod storage;
+mod verify;
+
+pub use physical::*;
+pub use storage::*;

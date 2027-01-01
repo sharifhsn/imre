@@ -1,0 +1,2182 @@
+{
+  "imre_revision": "9ee51c4ed4f6bdbdbf7d3b9e739f30e58cb55673",
+  "codon_revision": "e0cf82cc62ac48e70a458a2d4c6886410482be51",
+  "dirty": false,
+  "host": "Linux-6.18.64-x86_64-with-glibc2.41",
+  "python": "3.14.5 (main, Jun  2 2026, 22:25:17) [Clang 22.1.3 ]",
+  "affinity": [
+    1
+  ],
+  "omp_threads": 1,
+  "sha256": {
+    "imre": "6fce44f8a71567c4d2757f16249750987a37a9135db4fdaaf5bad72375155a9c",
+    "libimre_runtime_jemalloc.a": "1936fe7dc8bb9566924478e2b6ee5583262cf2b7768dad42c0986e47e2b164ca",
+    "codon": "4688133fdfd655e94a74a88e6715dcecfa2c4916d2fe94115e1bf02114283390",
+    "codon_applications.py": "15dcde11a89e3db795d10460c925c3413f9b94d7ed2d207f87290add5bf36530",
+    "refresh.py": "2b9015cc0709a23fe87431b4c0046cc4241f550de0699b47d71a79b7e19459db",
+    "libcodonrt.so": "e4b8e15a2c9f4a87e7bdf043193b1500b3e5e276de5c963c5e4dee3d47611a91",
+    "libcodonc.so": "ac2209750f491266364d9efce8f4bf0993e42ccda7a55c99ce6d107541644d18",
+    "libcodon_jupyter.so": "5f52719b723194123c6443e72147b3d08baecf18ad04260c359620d9e7ee9934"
+  },
+  "samples": 6,
+  "build_only": false,
+  "quick": false,
+  "taq_as_words": false,
+  "imre_link_flags": [],
+  "codon_builds": {
+    "compiler": "4688133fdfd655e94a74a88e6715dcecfa2c4916d2fe94115e1bf02114283390",
+    "libraries": {
+      "libcodonrt.so": "e4b8e15a2c9f4a87e7bdf043193b1500b3e5e276de5c963c5e4dee3d47611a91",
+      "libcodonc.so": "ac2209750f491266364d9efce8f4bf0993e42ccda7a55c99ce6d107541644d18",
+      "libcodon_jupyter.so": "5f52719b723194123c6443e72147b3d08baecf18ad04260c359620d9e7ee9934"
+    },
+    "stdlib": "51d9260f2ab75d578f05c438b49da0be29387af2a8f14457e605ca29366d1044",
+    "machine": "x86_64",
+    "flags": [
+      "-release"
+    ]
+  },
+  "cases": {
+    "binary_trees": {
+      "python_source": {
+        "original": "bench/codon/binary_trees.py",
+        "sha256": "bd162f270580171cf6d35daf4c53378b63571bc0b1c65aa51b414a2d83adb17e",
+        "adaptations": [
+          "Uses a monotonic high-resolution wall timer."
+        ]
+      },
+      "codon_source": {
+        "original": "bench/codon/binary_trees.codon",
+        "sha256": "4b7620a3d7136153c7ba38ee6a3bcae3a30d484aaab82cc69c5d8b40527acaa7",
+        "adaptations": [
+          "Uses a monotonic high-resolution wall timer."
+        ]
+      },
+      "sources": {
+        "python.py": "9f1b607108c6f91412056937abc52dc26489ec2b631bbf30b70890e7f62d8040",
+        "codon.codon": "faf2dd52ab77b75ef164171dfb3d0178c1804d96e5d1c7fd73648d2b35014d54"
+      },
+      "imre": {
+        "command": [
+          "imre",
+          "build",
+          "python.py",
+          "--opt-level",
+          "3",
+          "--no-cache",
+          "--clang",
+          "clang-18",
+          "--runtime",
+          "libimre_runtime_jemalloc.a",
+          "-o",
+          "imre"
+        ],
+        "returncode": 0
+      },
+      "codon": {
+        "command": [
+          "codon",
+          "build",
+          "-release",
+          "codon.codon",
+          "-o",
+          "codon"
+        ],
+        "returncode": 0,
+        "reused": true,
+        "build_sha256": "b48f4b9cdadec73d032e5397622ad73c78270deffb197cdc24af11a720cda8cb"
+      },
+      "codon_serial": {
+        "command": [
+          "codon",
+          "build",
+          "-release",
+          "python.py",
+          "-o",
+          "codon_serial"
+        ],
+        "returncode": 1,
+        "reused": true,
+        "build_sha256": "781fd3db57383cfe33b3ac9d1b226b9cff1e8cd52509e5195b5fcd833132e54b"
+      },
+      "binaries": {
+        "imre": "c5ca76a8cb4fead81133f063eac0d1b9aeae6ba3fb86d85974421646e6ee2dbb",
+        "codon": "f21a4b97b45ed14201377be356239fdcd389be1efa8dffc6bda922025fe7f33b"
+      },
+      "arguments": [
+        "20"
+      ],
+      "reused_reference": true,
+      "status": "validated",
+      "stdout_sha256": "68214dd619ccae7ce5997f3f000ef0ce75fa09e5e46eba75f6dca0d7c4a38e73",
+      "native_stdout_sha256": {
+        "imre": "68214dd619ccae7ce5997f3f000ef0ce75fa09e5e46eba75f6dca0d7c4a38e73",
+        "codon": "68214dd619ccae7ce5997f3f000ef0ce75fa09e5e46eba75f6dca0d7c4a38e73"
+      },
+      "byte_exact": {
+        "imre": true,
+        "codon": true
+      },
+      "image_sha256": null,
+      "samples_wall_execution_ns": {
+        "imre": [
+          [
+            3336718427,
+            3307848671
+          ],
+          [
+            2642912692,
+            2603331411
+          ],
+          [
+            2747080895,
+            2720543014
+          ],
+          [
+            4165577671,
+            4135610195
+          ],
+          [
+            2897418545,
+            2864141618
+          ],
+          [
+            3057017231,
+            3030796805
+          ]
+        ],
+        "codon": [
+          [
+            26380030274,
+            26320355177
+          ],
+          [
+            19423141502,
+            19352707386
+          ],
+          [
+            30936600480,
+            30883762121
+          ],
+          [
+            28033405979,
+            27983661413
+          ],
+          [
+            26473328190,
+            26383006811
+          ],
+          [
+            28182488733,
+            28076936960
+          ]
+        ]
+      },
+      "orders": [
+        [
+          "imre",
+          "codon"
+        ],
+        [
+          "codon",
+          "imre"
+        ],
+        [
+          "imre",
+          "codon"
+        ],
+        [
+          "codon",
+          "imre"
+        ],
+        [
+          "imre",
+          "codon"
+        ],
+        [
+          "codon",
+          "imre"
+        ]
+      ],
+      "median": {
+        "wall_ns": {
+          "imre": 2977217888.0,
+          "codon": 27253367084.5
+        },
+        "execution_ns": {
+          "imre": 2947469211.5,
+          "codon": 27183334112.0
+        }
+      }
+    },
+    "chaos": {
+      "python_source": {
+        "original": "bench/codon/chaos.py",
+        "sha256": "d412da468d8d41c5d6b3429028de85270c0482c382086ab622944dfd198497f0",
+        "adaptations": [
+          "Uses a monotonic high-resolution wall timer."
+        ]
+      },
+      "codon_source": {
+        "original": "bench/codon/chaos.codon",
+        "sha256": "e04a995d988704a5b84eb24c8b65cb630e11f6015b08d35d0b34530e58e0168a",
+        "adaptations": [
+          "Uses a monotonic high-resolution wall timer.",
+          "Uses Latin-1 PPM output, matching the existing Python implementation."
+        ]
+      },
+      "sources": {
+        "python.py": "d05ad4efbbbccd082f7049ec6f2715703a46ea8d027dc90c9dda5330b72e626b",
+        "codon.codon": "1704e4ead30e430840aa3aebe542e22d7bead1d79d6800a32ef58a06017b8c09"
+      },
+      "imre": {
+        "command": [
+          "imre",
+          "build",
+          "python.py",
+          "--opt-level",
+          "3",
+          "--no-cache",
+          "--clang",
+          "clang-18",
+          "--runtime",
+          "libimre_runtime_jemalloc.a",
+          "-o",
+          "imre"
+        ],
+        "returncode": 0
+      },
+      "codon": {
+        "command": [
+          "codon",
+          "build",
+          "-release",
+          "codon.codon",
+          "-o",
+          "codon"
+        ],
+        "returncode": 0,
+        "reused": true,
+        "build_sha256": "12d17d47c2234bd46d9037d0340e301d9d50c8f48d9bcc63778ca60e01b7d010"
+      },
+      "codon_serial": {
+        "command": [
+          "codon",
+          "build",
+          "-release",
+          "python.py",
+          "-o",
+          "codon_serial"
+        ],
+        "returncode": 1,
+        "reused": true,
+        "build_sha256": "1f409d1517ca6dbc77fc4ccc65717dbf9759b5fff4b710d9656d826f23e7d9c8"
+      },
+      "binaries": {
+        "imre": "e31a290272f1945dd119a926334b1605a68f931c0f2bc92501cbb5b33afcca87",
+        "codon": "54a4d93f9353ceb5b9c5cafe3c9412418c74af1f0c2d86f7441c8eeed228cc84"
+      },
+      "arguments": [
+        "chaos.ppm"
+      ],
+      "reused_reference": true,
+      "status": "validation-failed",
+      "error": "codon produced a different image"
+    },
+    "fannkuch": {
+      "python_source": {
+        "original": "bench/codon/fannkuch.py",
+        "sha256": "84ae6cd2d2c0a80999a00fbaeeca789df1cc9ebef5acb81228d3c563a2c1edfe",
+        "adaptations": [
+          "Uses a monotonic high-resolution wall timer."
+        ]
+      },
+      "codon_source": {
+        "original": "bench/codon/fannkuch.codon",
+        "sha256": "d4d0f581d9ebfd5285523c3037c7ea8bcdc6b4cf2dddfbb95404a910adcfaa9a",
+        "adaptations": [
+          "Uses a monotonic high-resolution wall timer."
+        ]
+      },
+      "sources": {
+        "python.py": "84ae6cd2d2c0a80999a00fbaeeca789df1cc9ebef5acb81228d3c563a2c1edfe",
+        "codon.codon": "d4d0f581d9ebfd5285523c3037c7ea8bcdc6b4cf2dddfbb95404a910adcfaa9a"
+      },
+      "imre": {
+        "command": [
+          "imre",
+          "build",
+          "python.py",
+          "--opt-level",
+          "3",
+          "--no-cache",
+          "--clang",
+          "clang-18",
+          "--runtime",
+          "libimre_runtime_jemalloc.a",
+          "-o",
+          "imre"
+        ],
+        "returncode": 0
+      },
+      "codon": {
+        "command": [
+          "codon",
+          "build",
+          "-release",
+          "codon.codon",
+          "-o",
+          "codon"
+        ],
+        "returncode": 0,
+        "reused": true,
+        "build_sha256": "67a3ba84bf214e6c49d6f3d2910d507baa8c69e2be7d1fa1bd3a03985745df1e"
+      },
+      "codon_serial": {
+        "command": [
+          "codon",
+          "build",
+          "-release",
+          "python.py",
+          "-o",
+          "codon_serial"
+        ],
+        "returncode": 0,
+        "reused": true,
+        "build_sha256": "13c80a63a245395f1c4488cf77e30f60c3be49fab7b63962d7766ad6ec48e76b"
+      },
+      "binaries": {
+        "imre": "b4f7667dba1e6f479be471a6cc5bf1bc903f3ef7a09eaa239d70a103ba1c9c69",
+        "codon": "068e9e1140db66dad03ecb340063dfd407ac4cad5baeec884d499188d997da04",
+        "codon_serial": "a697347c980d129b3b7a729e50d291a78bc5e8d4971bb1e1e1bd679a40307ce7"
+      },
+      "arguments": [
+        "11"
+      ],
+      "reused_reference": true,
+      "status": "validated",
+      "stdout_sha256": "1a3aba7d1dab35fb0ef32ea152023d9f308323f8d804b90242509b0ec7c68f76",
+      "native_stdout_sha256": {
+        "imre": "1a3aba7d1dab35fb0ef32ea152023d9f308323f8d804b90242509b0ec7c68f76",
+        "codon": "1a3aba7d1dab35fb0ef32ea152023d9f308323f8d804b90242509b0ec7c68f76",
+        "codon_serial": "1a3aba7d1dab35fb0ef32ea152023d9f308323f8d804b90242509b0ec7c68f76"
+      },
+      "byte_exact": {
+        "imre": true,
+        "codon": true,
+        "codon_serial": true
+      },
+      "image_sha256": null,
+      "samples_wall_execution_ns": {
+        "imre": [
+          [
+            8809514568,
+            8798248053
+          ],
+          [
+            9871722403,
+            9855306864
+          ],
+          [
+            7551617530,
+            7539257765
+          ],
+          [
+            8945758805,
+            8929311752
+          ],
+          [
+            8090046019,
+            8075757265
+          ],
+          [
+            9993072836,
+            9981904984
+          ]
+        ],
+        "codon": [
+          [
+            24227299352,
+            24193975449
+          ],
+          [
+            34777795405,
+            34757605314
+          ],
+          [
+            31367204876,
+            31337827444
+          ],
+          [
+            35165716838,
+            35129527807
+          ],
+          [
+            20025954092,
+            19998466492
+          ],
+          [
+            19936973621,
+            19923155308
+          ]
+        ],
+        "codon_serial": [
+          [
+            15825528764,
+            15802624464
+          ],
+          [
+            15719164196,
+            15683596134
+          ],
+          [
+            11832700352,
+            11797971725
+          ],
+          [
+            12183596538,
+            12150738239
+          ],
+          [
+            11796570794,
+            11766747713
+          ],
+          [
+            11270744705,
+            11252707481
+          ]
+        ]
+      },
+      "orders": [
+        [
+          "imre",
+          "codon",
+          "codon_serial"
+        ],
+        [
+          "imre",
+          "codon_serial",
+          "codon"
+        ],
+        [
+          "codon",
+          "imre",
+          "codon_serial"
+        ],
+        [
+          "codon",
+          "codon_serial",
+          "imre"
+        ],
+        [
+          "codon_serial",
+          "imre",
+          "codon"
+        ],
+        [
+          "codon_serial",
+          "codon",
+          "imre"
+        ]
+      ],
+      "median": {
+        "wall_ns": {
+          "imre": 8877636686.5,
+          "codon": 27797252114.0,
+          "codon_serial": 12008148445.0
+        },
+        "execution_ns": {
+          "imre": 8863779902.5,
+          "codon": 27765901446.5,
+          "codon_serial": 11974354982.0
+        }
+      }
+    },
+    "float": {
+      "python_source": {
+        "original": "bench/codon/float.py",
+        "sha256": "9048d147ef211e0ccdde178b05f22f2e9a894ce6a525afc37ef6ff1c2e85c173",
+        "adaptations": [
+          "Uses a monotonic high-resolution wall timer."
+        ]
+      },
+      "codon_source": {
+        "original": "bench/codon/float.py",
+        "sha256": "9048d147ef211e0ccdde178b05f22f2e9a894ce6a525afc37ef6ff1c2e85c173",
+        "adaptations": [
+          "Uses a monotonic high-resolution wall timer."
+        ]
+      },
+      "sources": {
+        "python.py": "9048d147ef211e0ccdde178b05f22f2e9a894ce6a525afc37ef6ff1c2e85c173"
+      },
+      "imre": {
+        "command": [
+          "imre",
+          "build",
+          "python.py",
+          "--opt-level",
+          "3",
+          "--no-cache",
+          "--clang",
+          "clang-18",
+          "--runtime",
+          "libimre_runtime_jemalloc.a",
+          "-o",
+          "imre"
+        ],
+        "returncode": 0
+      },
+      "codon": {
+        "command": [
+          "codon",
+          "build",
+          "-release",
+          "python.py",
+          "-o",
+          "codon"
+        ],
+        "returncode": 0,
+        "reused": true,
+        "build_sha256": "34ab921a858d2b13faf5bd0e1da3c2a78f9c5b8b09a40276898b54d8cbee6e2b"
+      },
+      "binaries": {
+        "imre": "bdcc6e503ea4ad5222d95e922760cb15847a10152c2e163f83654a257c9a0d9e",
+        "codon": "d8ef5c9990cdcf1f03cb50a8c87066537c90f9d280719af8656feddcd5b4c882"
+      },
+      "arguments": [],
+      "reused_reference": true,
+      "status": "validated",
+      "stdout_sha256": "ed39f7901280bc313912a440af2cf4155c8318f3ce1e5d37e90fb6f22a3fe9a4",
+      "native_stdout_sha256": {
+        "imre": "ed39f7901280bc313912a440af2cf4155c8318f3ce1e5d37e90fb6f22a3fe9a4",
+        "codon": "ed39f7901280bc313912a440af2cf4155c8318f3ce1e5d37e90fb6f22a3fe9a4"
+      },
+      "byte_exact": {
+        "imre": true,
+        "codon": true
+      },
+      "image_sha256": null,
+      "samples_wall_execution_ns": {
+        "imre": [
+          [
+            309170261,
+            302871466
+          ],
+          [
+            352466070,
+            339154959
+          ],
+          [
+            316024644,
+            306516409
+          ],
+          [
+            310258157,
+            303875446
+          ],
+          [
+            361682252,
+            358657598
+          ],
+          [
+            364889195,
+            358052492
+          ]
+        ],
+        "codon": [
+          [
+            1753314246,
+            1706597090
+          ],
+          [
+            1914837580,
+            1866105318
+          ],
+          [
+            1795957612,
+            1751023293
+          ],
+          [
+            1596031888,
+            1554565191
+          ],
+          [
+            1937654072,
+            1872184277
+          ],
+          [
+            1692231391,
+            1614977360
+          ]
+        ]
+      },
+      "orders": [
+        [
+          "imre",
+          "codon"
+        ],
+        [
+          "codon",
+          "imre"
+        ],
+        [
+          "imre",
+          "codon"
+        ],
+        [
+          "codon",
+          "imre"
+        ],
+        [
+          "imre",
+          "codon"
+        ],
+        [
+          "codon",
+          "imre"
+        ]
+      ],
+      "median": {
+        "wall_ns": {
+          "imre": 334245357.0,
+          "codon": 1774635929.0
+        },
+        "execution_ns": {
+          "imre": 322835684.0,
+          "codon": 1728810191.5
+        }
+      }
+    },
+    "go": {
+      "python_source": {
+        "original": "bench/codon/go.py",
+        "sha256": "35b9089fddc7bc85448478fcfce766fe49f3452f4f07d2fbc78a25d106295e1f",
+        "adaptations": [
+          "Uses a monotonic high-resolution wall timer.",
+          "Prints the sum of selected moves to validate observable work."
+        ]
+      },
+      "codon_source": {
+        "original": "bench/codon/go.codon",
+        "sha256": "a43841a1723f5425a32372b0785f9a6e8fdc1f6a54aabc7fde7d38d67357dc09",
+        "adaptations": [
+          "Uses a monotonic high-resolution wall timer.",
+          "Prints the sum of selected moves to validate observable work."
+        ]
+      },
+      "sources": {
+        "python.py": "12ace3a9a23259542b2f2bd77b55e5f5953f4bf2d19a15fdf877ae9c3764fbff",
+        "codon.codon": "f30105b61daa824a84f9696cbcab2c1adffa9d4d0ac2aa8959147f025a88161d"
+      },
+      "imre": {
+        "command": [
+          "imre",
+          "build",
+          "python.py",
+          "--opt-level",
+          "3",
+          "--no-cache",
+          "--clang",
+          "clang-18",
+          "--runtime",
+          "libimre_runtime_jemalloc.a",
+          "-o",
+          "imre"
+        ],
+        "returncode": 0
+      },
+      "codon": {
+        "command": [
+          "codon",
+          "build",
+          "-release",
+          "codon.codon",
+          "-o",
+          "codon"
+        ],
+        "returncode": 0,
+        "reused": true,
+        "build_sha256": "645f37dbef20438f4444fbd9c5264c964bc33c507654429e80f7703416f3937c"
+      },
+      "codon_serial": {
+        "command": [
+          "codon",
+          "build",
+          "-release",
+          "python.py",
+          "-o",
+          "codon_serial"
+        ],
+        "returncode": 1,
+        "reused": true,
+        "build_sha256": "4bec2437da8daa5006a8b9283fc6da5ab63306f6888e35da25f9735b92a5d237"
+      },
+      "binaries": {
+        "imre": "931286f4f446c0b8c5ee99b13619c77a5906f62b042ebd212520d4bcfe0fd24f",
+        "codon": "756d74c3412e2dbdc02ce71173c6fa7b7b5c3bef87cd6f03a02816017ce9a05f"
+      },
+      "arguments": [],
+      "reused_reference": true,
+      "status": "validated",
+      "stdout_sha256": "77f1eef97df6f4e1652c65c9396783635527a076d7059680c0d9d5771286aece",
+      "native_stdout_sha256": {
+        "imre": "77f1eef97df6f4e1652c65c9396783635527a076d7059680c0d9d5771286aece",
+        "codon": "77f1eef97df6f4e1652c65c9396783635527a076d7059680c0d9d5771286aece"
+      },
+      "byte_exact": {
+        "imre": true,
+        "codon": true
+      },
+      "image_sha256": null,
+      "samples_wall_execution_ns": {
+        "imre": [
+          [
+            2665746077,
+            2659878969
+          ],
+          [
+            2730550119,
+            2707729340
+          ],
+          [
+            2789951447,
+            2776932478
+          ],
+          [
+            3882830659,
+            3874058008
+          ],
+          [
+            3449609112,
+            3440662384
+          ],
+          [
+            3579384084,
+            3549013853
+          ]
+        ],
+        "codon": [
+          [
+            1658066092,
+            1643964767
+          ],
+          [
+            1609262284,
+            1594742775
+          ],
+          [
+            1779250961,
+            1742482662
+          ],
+          [
+            1736423337,
+            1701059103
+          ],
+          [
+            1911738723,
+            1881626368
+          ],
+          [
+            1730567754,
+            1700638771
+          ]
+        ]
+      },
+      "orders": [
+        [
+          "imre",
+          "codon"
+        ],
+        [
+          "codon",
+          "imre"
+        ],
+        [
+          "imre",
+          "codon"
+        ],
+        [
+          "codon",
+          "imre"
+        ],
+        [
+          "imre",
+          "codon"
+        ],
+        [
+          "codon",
+          "imre"
+        ]
+      ],
+      "median": {
+        "wall_ns": {
+          "imre": 3119780279.5,
+          "codon": 1733495545.5
+        },
+        "execution_ns": {
+          "imre": 3108797431.0,
+          "codon": 1700848937.0
+        }
+      }
+    },
+    "mandelbrot": {
+      "python_source": {
+        "original": "bench/codon/mandelbrot.py",
+        "sha256": "32f389d6ec0d9f79ae81d6b29562726201ad1e5a78702c3feb1835dac8004e77",
+        "adaptations": [
+          "Uses a monotonic high-resolution wall timer."
+        ]
+      },
+      "codon_source": {
+        "original": "bench/codon/mandelbrot.py",
+        "sha256": "32f389d6ec0d9f79ae81d6b29562726201ad1e5a78702c3feb1835dac8004e77",
+        "adaptations": [
+          "Uses a monotonic high-resolution wall timer.",
+          "Uses the existing CPU Python implementation; the CUDA version requires NVIDIA hardware."
+        ]
+      },
+      "sources": {
+        "python.py": "1011880406cdd9c655d9d848b39470bc75ad3ab3072d77aadcb5e98a89559c08"
+      },
+      "imre": {
+        "command": [
+          "imre",
+          "build",
+          "python.py",
+          "--opt-level",
+          "3",
+          "--no-cache",
+          "--clang",
+          "clang-18",
+          "--runtime",
+          "libimre_runtime_jemalloc.a",
+          "-o",
+          "imre"
+        ],
+        "returncode": 0
+      },
+      "codon": {
+        "command": [
+          "codon",
+          "build",
+          "-release",
+          "python.py",
+          "-o",
+          "codon"
+        ],
+        "returncode": 0,
+        "reused": true,
+        "build_sha256": "87f4515802154203484168ca8e542d615b96117848a61c58f2d31143987fc62e"
+      },
+      "binaries": {
+        "imre": "0160b1f58b108a43a88ef62bae07552628277c2384b550c2f02ad165cb289b86",
+        "codon": "d616a677a50a6b3b520f9a53bf52068c70a5174d2369fd77e2f98f34029be0ae"
+      },
+      "arguments": [],
+      "reused_reference": true,
+      "status": "validated",
+      "stdout_sha256": "2b7f7a9fbce26783d9b97a25013ca5d553fdb807d4423f6da3994a8ba4de7ee7",
+      "native_stdout_sha256": {
+        "imre": "2b7f7a9fbce26783d9b97a25013ca5d553fdb807d4423f6da3994a8ba4de7ee7",
+        "codon": "2b7f7a9fbce26783d9b97a25013ca5d553fdb807d4423f6da3994a8ba4de7ee7"
+      },
+      "byte_exact": {
+        "imre": true,
+        "codon": true
+      },
+      "image_sha256": null,
+      "samples_wall_execution_ns": {
+        "imre": [
+          [
+            49210572051,
+            48461959247
+          ],
+          [
+            56088166927,
+            55511485897
+          ],
+          [
+            57031930006,
+            56507113491
+          ],
+          [
+            44457795439,
+            44088253383
+          ],
+          [
+            47898047521,
+            47457735579
+          ],
+          [
+            50284185513,
+            49783199162
+          ]
+        ],
+        "codon": [
+          [
+            88783490613,
+            88609562874
+          ],
+          [
+            75705591002,
+            75556726933
+          ],
+          [
+            65484258830,
+            65323328018
+          ],
+          [
+            93298710513,
+            93122390270
+          ],
+          [
+            90609854611,
+            90166447401
+          ],
+          [
+            90087700905,
+            89841079473
+          ]
+        ]
+      },
+      "orders": [
+        [
+          "imre",
+          "codon"
+        ],
+        [
+          "codon",
+          "imre"
+        ],
+        [
+          "imre",
+          "codon"
+        ],
+        [
+          "codon",
+          "imre"
+        ],
+        [
+          "imre",
+          "codon"
+        ],
+        [
+          "codon",
+          "imre"
+        ]
+      ],
+      "median": {
+        "wall_ns": {
+          "imre": 49747378782.0,
+          "codon": 89435595759.0
+        },
+        "execution_ns": {
+          "imre": 49122579204.5,
+          "codon": 89225321173.5
+        }
+      }
+    },
+    "nbody": {
+      "python_source": {
+        "original": "bench/codon/nbody.py",
+        "sha256": "e391030a30e25bdcbd8ba6b5e8532154c255cd69e722233009693f87f5e8006d",
+        "adaptations": [
+          "Uses a monotonic high-resolution wall timer."
+        ]
+      },
+      "codon_source": {
+        "original": "bench/codon/nbody.py",
+        "sha256": "e391030a30e25bdcbd8ba6b5e8532154c255cd69e722233009693f87f5e8006d",
+        "adaptations": [
+          "Uses a monotonic high-resolution wall timer."
+        ]
+      },
+      "sources": {
+        "python.py": "e391030a30e25bdcbd8ba6b5e8532154c255cd69e722233009693f87f5e8006d"
+      },
+      "imre": {
+        "command": [
+          "imre",
+          "build",
+          "python.py",
+          "--opt-level",
+          "3",
+          "--no-cache",
+          "--clang",
+          "clang-18",
+          "--runtime",
+          "libimre_runtime_jemalloc.a",
+          "-o",
+          "imre"
+        ],
+        "returncode": 0
+      },
+      "codon": {
+        "command": [
+          "codon",
+          "build",
+          "-release",
+          "python.py",
+          "-o",
+          "codon"
+        ],
+        "returncode": 0,
+        "reused": true,
+        "build_sha256": "585da2b791403918ade5dc340f1f89779dc410f5ae4cd9a051e5c573976ec863"
+      },
+      "binaries": {
+        "imre": "b073ee1ace438dadc470465a4c323db2a04c8c5dcb7892fbd17f09c085af7288",
+        "codon": "7d3bbb454137b15acdf605d0124d436c2f2a65c482294bbe71818f4ad202ed4b"
+      },
+      "arguments": [
+        "10000000"
+      ],
+      "reused_reference": true,
+      "status": "validated",
+      "stdout_sha256": "e473085053fd677668b7e4bebc63a3c1634f3cadaf2af7fdc907ae358dc5c118",
+      "native_stdout_sha256": {
+        "imre": "e473085053fd677668b7e4bebc63a3c1634f3cadaf2af7fdc907ae358dc5c118",
+        "codon": "e473085053fd677668b7e4bebc63a3c1634f3cadaf2af7fdc907ae358dc5c118"
+      },
+      "byte_exact": {
+        "imre": true,
+        "codon": true
+      },
+      "image_sha256": null,
+      "samples_wall_execution_ns": {
+        "imre": [
+          [
+            4531555413,
+            4516179562
+          ],
+          [
+            3262680678,
+            3250971794
+          ],
+          [
+            3278534024,
+            3264577866
+          ],
+          [
+            3322714782,
+            3308251858
+          ],
+          [
+            3483420850,
+            3474662304
+          ],
+          [
+            3192724069,
+            3184671879
+          ]
+        ],
+        "codon": [
+          [
+            7137691355,
+            7106485844
+          ],
+          [
+            6673346198,
+            6650675058
+          ],
+          [
+            3918953593,
+            3874504566
+          ],
+          [
+            3900506057,
+            3872177839
+          ],
+          [
+            4392614372,
+            4355833292
+          ],
+          [
+            3682366073,
+            3656986237
+          ]
+        ]
+      },
+      "orders": [
+        [
+          "imre",
+          "codon"
+        ],
+        [
+          "codon",
+          "imre"
+        ],
+        [
+          "imre",
+          "codon"
+        ],
+        [
+          "codon",
+          "imre"
+        ],
+        [
+          "imre",
+          "codon"
+        ],
+        [
+          "codon",
+          "imre"
+        ]
+      ],
+      "median": {
+        "wall_ns": {
+          "imre": 3300624403.0,
+          "codon": 4155783982.5
+        },
+        "execution_ns": {
+          "imre": 3286414862.0,
+          "codon": 4115168929.0
+        }
+      }
+    },
+    "set_partition": {
+      "python_source": {
+        "original": "bench/codon/set_partition.py",
+        "sha256": "613ef399703dfdabef82c8ef4f3b8a851fd740926ff5225b0da4829715d0be49",
+        "adaptations": [
+          "Uses a monotonic high-resolution wall timer."
+        ]
+      },
+      "codon_source": {
+        "original": "bench/codon/set_partition.py",
+        "sha256": "613ef399703dfdabef82c8ef4f3b8a851fd740926ff5225b0da4829715d0be49",
+        "adaptations": [
+          "Uses a monotonic high-resolution wall timer."
+        ]
+      },
+      "sources": {
+        "python.py": "93ac3e7dbb57681854ddfbd90ce5273e04bdc4fb518f754a0a69769b4c38a62d"
+      },
+      "imre": {
+        "command": [
+          "imre",
+          "build",
+          "python.py",
+          "--opt-level",
+          "3",
+          "--no-cache",
+          "--clang",
+          "clang-18",
+          "--runtime",
+          "libimre_runtime_jemalloc.a",
+          "-o",
+          "imre"
+        ],
+        "returncode": 0
+      },
+      "codon": {
+        "command": [
+          "codon",
+          "build",
+          "-release",
+          "python.py",
+          "-o",
+          "codon"
+        ],
+        "returncode": 0,
+        "reused": true,
+        "build_sha256": "7464098c8f7fcb221f307b84d61190e61644e4cac4d21fe6819335e5f5db6140"
+      },
+      "binaries": {
+        "imre": "06a2713c55a7deff54938418fd7678a8e7c8b6951f0a479d9ab5b7cd6496d97b",
+        "codon": "195e28f0ac299b3127c0aa64daca21aed0d588578256ac5269100a60b7e0d68f"
+      },
+      "arguments": [
+        "15"
+      ],
+      "reused_reference": true,
+      "status": "validated",
+      "stdout_sha256": "0f8e7efb613b137ec196827a3e7f9f2140e7342a34f2a36eb1e3131c4c4297be",
+      "native_stdout_sha256": {
+        "imre": "0f8e7efb613b137ec196827a3e7f9f2140e7342a34f2a36eb1e3131c4c4297be",
+        "codon": "0f8e7efb613b137ec196827a3e7f9f2140e7342a34f2a36eb1e3131c4c4297be"
+      },
+      "byte_exact": {
+        "imre": true,
+        "codon": true
+      },
+      "image_sha256": null,
+      "samples_wall_execution_ns": {
+        "imre": [
+          [
+            17650787642,
+            17645639285
+          ],
+          [
+            17556920564,
+            17542939698
+          ],
+          [
+            17607125199,
+            17599864449
+          ],
+          [
+            16787928721,
+            16781663268
+          ],
+          [
+            22694170818,
+            22685466255
+          ],
+          [
+            24441565937,
+            24411906450
+          ]
+        ],
+        "codon": [
+          [
+            16861737412,
+            16836603165
+          ],
+          [
+            16743019598,
+            16714612722
+          ],
+          [
+            19281007063,
+            19255464792
+          ],
+          [
+            13314240686,
+            13299299479
+          ],
+          [
+            20916744288,
+            20893555641
+          ],
+          [
+            21344466136,
+            21320115328
+          ]
+        ]
+      },
+      "orders": [
+        [
+          "imre",
+          "codon"
+        ],
+        [
+          "codon",
+          "imre"
+        ],
+        [
+          "imre",
+          "codon"
+        ],
+        [
+          "codon",
+          "imre"
+        ],
+        [
+          "imre",
+          "codon"
+        ],
+        [
+          "codon",
+          "imre"
+        ]
+      ],
+      "median": {
+        "wall_ns": {
+          "imre": 17628956420.5,
+          "codon": 18071372237.5
+        },
+        "execution_ns": {
+          "imre": 17622751867.0,
+          "codon": 18046033978.5
+        }
+      }
+    },
+    "spectral_norm": {
+      "python_source": {
+        "original": "bench/codon/spectral_norm.py",
+        "sha256": "1877aa28e65ec64b694bd8898f31cec091eed2c4f060b1a4638f5555f61d510a",
+        "adaptations": [
+          "Uses a monotonic high-resolution wall timer."
+        ]
+      },
+      "codon_source": {
+        "original": "bench/codon/spectral_norm.py",
+        "sha256": "1877aa28e65ec64b694bd8898f31cec091eed2c4f060b1a4638f5555f61d510a",
+        "adaptations": [
+          "Uses a monotonic high-resolution wall timer."
+        ]
+      },
+      "sources": {
+        "python.py": "1877aa28e65ec64b694bd8898f31cec091eed2c4f060b1a4638f5555f61d510a"
+      },
+      "imre": {
+        "command": [
+          "imre",
+          "build",
+          "python.py",
+          "--opt-level",
+          "3",
+          "--no-cache",
+          "--clang",
+          "clang-18",
+          "--runtime",
+          "libimre_runtime_jemalloc.a",
+          "-o",
+          "imre"
+        ],
+        "returncode": 0
+      },
+      "codon": {
+        "command": [
+          "codon",
+          "build",
+          "-release",
+          "python.py",
+          "-o",
+          "codon"
+        ],
+        "returncode": 0,
+        "reused": true,
+        "build_sha256": "9529c453ff7f8df6035136af30ac289f48d472a1129f69c449b766b16b89667b"
+      },
+      "binaries": {
+        "imre": "62137f3ad02082492ea3f015aad5b62b9115b38c7202f25ed76a8ba306eb701a",
+        "codon": "298f425d43a58620af4826f91a733da6c7bc88d80c098935c53b587c03ee7c28"
+      },
+      "arguments": [],
+      "reused_reference": true,
+      "status": "validated",
+      "stdout_sha256": "0a76136d6884bd7a9db180f2e3eff24ff3a52b145058f8d6c54ffe74d736d606",
+      "native_stdout_sha256": {
+        "imre": "0a76136d6884bd7a9db180f2e3eff24ff3a52b145058f8d6c54ffe74d736d606",
+        "codon": "0a76136d6884bd7a9db180f2e3eff24ff3a52b145058f8d6c54ffe74d736d606"
+      },
+      "byte_exact": {
+        "imre": true,
+        "codon": true
+      },
+      "image_sha256": null,
+      "samples_wall_execution_ns": {
+        "imre": [
+          [
+            50044748,
+            46425104
+          ],
+          [
+            58199193,
+            49946547
+          ],
+          [
+            64723137,
+            48300982
+          ],
+          [
+            51325459,
+            47594070
+          ],
+          [
+            61014652,
+            55518150
+          ],
+          [
+            47921292,
+            43880463
+          ]
+        ],
+        "codon": [
+          [
+            761125159,
+            749813318
+          ],
+          [
+            885084576,
+            869928598
+          ],
+          [
+            870316143,
+            852373838
+          ],
+          [
+            781180655,
+            769613266
+          ],
+          [
+            922208762,
+            873641491
+          ],
+          [
+            1439445045,
+            1361823797
+          ]
+        ]
+      },
+      "orders": [
+        [
+          "imre",
+          "codon"
+        ],
+        [
+          "codon",
+          "imre"
+        ],
+        [
+          "imre",
+          "codon"
+        ],
+        [
+          "codon",
+          "imre"
+        ],
+        [
+          "imre",
+          "codon"
+        ],
+        [
+          "codon",
+          "imre"
+        ]
+      ],
+      "median": {
+        "wall_ns": {
+          "imre": 54762326.0,
+          "codon": 877700359.5
+        },
+        "execution_ns": {
+          "imre": 47947526.0,
+          "codon": 861151218.0
+        }
+      }
+    },
+    "primes": {
+      "python_source": {
+        "original": "bench/codon/primes.py",
+        "sha256": "3b31986f8d2d9e30dfa5d76350e554b234114d329e13393d24f245d135fb4310",
+        "adaptations": [
+          "Uses a monotonic high-resolution wall timer."
+        ]
+      },
+      "codon_source": {
+        "original": "bench/codon/primes.codon",
+        "sha256": "32366f93d58c686bb4781fea893d655e565fe056ac65dfe04edd2dd2c695d885",
+        "adaptations": [
+          "Uses a monotonic high-resolution wall timer."
+        ]
+      },
+      "sources": {
+        "python.py": "3b31986f8d2d9e30dfa5d76350e554b234114d329e13393d24f245d135fb4310",
+        "codon.codon": "32366f93d58c686bb4781fea893d655e565fe056ac65dfe04edd2dd2c695d885"
+      },
+      "imre": {
+        "command": [
+          "imre",
+          "build",
+          "python.py",
+          "--opt-level",
+          "3",
+          "--no-cache",
+          "--clang",
+          "clang-18",
+          "--runtime",
+          "libimre_runtime_jemalloc.a",
+          "-o",
+          "imre"
+        ],
+        "returncode": 0
+      },
+      "codon": {
+        "command": [
+          "codon",
+          "build",
+          "-release",
+          "codon.codon",
+          "-o",
+          "codon"
+        ],
+        "returncode": 0,
+        "reused": true,
+        "build_sha256": "6c3cfe2aa58315b59f97ba15f1a98ccaef1cdf97b38c088c43d05c4f584baf4e"
+      },
+      "codon_serial": {
+        "command": [
+          "codon",
+          "build",
+          "-release",
+          "python.py",
+          "-o",
+          "codon_serial"
+        ],
+        "returncode": 0,
+        "reused": true,
+        "build_sha256": "c1c49b37627870d13ad5374ee4cc4504ba12ff6f967a7651c2840e11654a5ac0"
+      },
+      "binaries": {
+        "imre": "c2ab221ec3700eb2692f4176f57be52eb3dde849609e4286f24c919f22b7c84f",
+        "codon": "7f3373fd8d9c3333a5344bef3c8c10e94f80cb2529fcbb822d7def2c69092feb",
+        "codon_serial": "e0a28a648931bc7809e03549ee2019519c11a3162789fcd365445847e68ef319"
+      },
+      "arguments": [
+        "100000"
+      ],
+      "reused_reference": true,
+      "status": "validated",
+      "stdout_sha256": "454df0b799320283814e09c66752efdf334c0205f55f6334c40896e9a48f0712",
+      "native_stdout_sha256": {
+        "imre": "454df0b799320283814e09c66752efdf334c0205f55f6334c40896e9a48f0712",
+        "codon": "454df0b799320283814e09c66752efdf334c0205f55f6334c40896e9a48f0712",
+        "codon_serial": "454df0b799320283814e09c66752efdf334c0205f55f6334c40896e9a48f0712"
+      },
+      "byte_exact": {
+        "imre": true,
+        "codon": true,
+        "codon_serial": true
+      },
+      "image_sha256": null,
+      "samples_wall_execution_ns": {
+        "imre": [
+          [
+            6174588018,
+            6157865286
+          ],
+          [
+            3633272749,
+            3625747919
+          ],
+          [
+            5817174212,
+            5809492111
+          ],
+          [
+            3473902970,
+            3469926357
+          ],
+          [
+            3751764834,
+            3748752356
+          ],
+          [
+            2724236264,
+            2721254587
+          ]
+        ],
+        "codon": [
+          [
+            17987857770,
+            17906418085
+          ],
+          [
+            19213051055,
+            19193444014
+          ],
+          [
+            20198970510,
+            20135577202
+          ],
+          [
+            13938702388,
+            13925338030
+          ],
+          [
+            11780927993,
+            11753075838
+          ],
+          [
+            11879722890,
+            11867413998
+          ]
+        ],
+        "codon_serial": [
+          [
+            18238530836,
+            18178947926
+          ],
+          [
+            21339046866,
+            21326701164
+          ],
+          [
+            15995324404,
+            15975869894
+          ],
+          [
+            13875055639,
+            13831225634
+          ],
+          [
+            13713270828,
+            13702447414
+          ],
+          [
+            11444344805,
+            11431857824
+          ]
+        ]
+      },
+      "orders": [
+        [
+          "imre",
+          "codon",
+          "codon_serial"
+        ],
+        [
+          "imre",
+          "codon_serial",
+          "codon"
+        ],
+        [
+          "codon",
+          "imre",
+          "codon_serial"
+        ],
+        [
+          "codon",
+          "codon_serial",
+          "imre"
+        ],
+        [
+          "codon_serial",
+          "imre",
+          "codon"
+        ],
+        [
+          "codon_serial",
+          "codon",
+          "imre"
+        ]
+      ],
+      "median": {
+        "wall_ns": {
+          "imre": 3692518791.5,
+          "codon": 15963280079.0,
+          "codon_serial": 14935190021.5
+        },
+        "execution_ns": {
+          "imre": 3687250137.5,
+          "codon": 15915878057.5,
+          "codon_serial": 14903547764.0
+        }
+      }
+    },
+    "word_count": {
+      "python_source": {
+        "original": "bench/codon/word_count.py",
+        "sha256": "783c5625a72623c1b2856ccbe8ec8241f0a807937ac0334d3942ca67b1d5272f",
+        "adaptations": [
+          "Uses a monotonic high-resolution wall timer."
+        ]
+      },
+      "codon_source": {
+        "original": "bench/codon/word_count.py",
+        "sha256": "783c5625a72623c1b2856ccbe8ec8241f0a807937ac0334d3942ca67b1d5272f",
+        "adaptations": [
+          "Uses a monotonic high-resolution wall timer."
+        ]
+      },
+      "sources": {
+        "python.py": "783c5625a72623c1b2856ccbe8ec8241f0a807937ac0334d3942ca67b1d5272f"
+      },
+      "imre": {
+        "command": [
+          "imre",
+          "build",
+          "python.py",
+          "--opt-level",
+          "3",
+          "--no-cache",
+          "--clang",
+          "clang-18",
+          "--runtime",
+          "libimre_runtime_jemalloc.a",
+          "-o",
+          "imre"
+        ],
+        "returncode": 0
+      },
+      "codon": {
+        "command": [
+          "codon",
+          "build",
+          "-release",
+          "python.py",
+          "-o",
+          "codon"
+        ],
+        "returncode": 0,
+        "reused": true,
+        "build_sha256": "f7d4d7057c604abf070b626434a3c18f77c2707c67f7f2b054bb5d137eabcd97"
+      },
+      "binaries": {
+        "imre": "ad3dd3fefda5be8286159872a15d3297ebd16c1a95cccc7ae2fa9664e3f3cb57",
+        "codon": "ffbe89bf5b32faff330401db0d9527a64a39751989941e39bb3255cc5302846c"
+      },
+      "input_sha256": "064c5894b1b848f1a1eb6dbb05821235233bb40b8faf77329bf20d9f9abc4239",
+      "input_bytes": 16777211,
+      "arguments": [
+        "words.txt"
+      ],
+      "reused_reference": true,
+      "status": "validated",
+      "stdout_sha256": "4d3d207fa2fe18636f8570df6418f3842f4873c5374e889c1916691b146c27db",
+      "native_stdout_sha256": {
+        "imre": "4d3d207fa2fe18636f8570df6418f3842f4873c5374e889c1916691b146c27db",
+        "codon": "4d3d207fa2fe18636f8570df6418f3842f4873c5374e889c1916691b146c27db"
+      },
+      "byte_exact": {
+        "imre": true,
+        "codon": true
+      },
+      "image_sha256": null,
+      "samples_wall_execution_ns": {
+        "imre": [
+          [
+            435755605,
+            425055742
+          ],
+          [
+            418749314,
+            408588409
+          ],
+          [
+            417637777,
+            407552719
+          ],
+          [
+            547448828,
+            536141634
+          ],
+          [
+            407867649,
+            397450447
+          ],
+          [
+            422257321,
+            413020849
+          ]
+        ],
+        "codon": [
+          [
+            607333493,
+            594914675
+          ],
+          [
+            589375195,
+            577550888
+          ],
+          [
+            632261889,
+            620026588
+          ],
+          [
+            830535096,
+            816981077
+          ],
+          [
+            665649520,
+            652694702
+          ],
+          [
+            601007562,
+            588661909
+          ]
+        ]
+      },
+      "orders": [
+        [
+          "imre",
+          "codon"
+        ],
+        [
+          "codon",
+          "imre"
+        ],
+        [
+          "imre",
+          "codon"
+        ],
+        [
+          "codon",
+          "imre"
+        ],
+        [
+          "imre",
+          "codon"
+        ],
+        [
+          "codon",
+          "imre"
+        ]
+      ],
+      "median": {
+        "wall_ns": {
+          "imre": 420503317.5,
+          "codon": 619797691.0
+        },
+        "execution_ns": {
+          "imre": 410804629.0,
+          "codon": 607470631.5
+        }
+      }
+    },
+    "sum": {
+      "sources": {
+        "sum.py": "dd36126daae0548c29ee6b28d1e9732eb5e0b83f7148d57d067a1182ec2e98aa"
+      },
+      "imre": {
+        "command": [
+          "imre",
+          "build",
+          "sum.py",
+          "--opt-level",
+          "3",
+          "--no-cache",
+          "--clang",
+          "clang-18",
+          "--runtime",
+          "libimre_runtime_jemalloc.a",
+          "-o",
+          "imre"
+        ],
+        "returncode": 0
+      },
+      "codon": {
+        "command": [
+          "codon",
+          "build",
+          "-release",
+          "sum.py",
+          "-o",
+          "codon"
+        ],
+        "returncode": 0,
+        "reused": true,
+        "build_sha256": "33d7e5859befe6849dca40b7a61592c5a2f9a230e93bfb659dd5298b23e0cdf3"
+      },
+      "binaries": {
+        "imre": "974ac8a7755e487a8dc70eadc15604b2842d5857761f5bfe0df2d86cf1816a86",
+        "codon": "aff6ba002fd9809147a80a6ed453c4ccff6cc6ba35c0b05294faf7fd8c249327"
+      },
+      "arguments": [],
+      "reused_reference": true,
+      "status": "validated",
+      "stdout_sha256": "d0dc5feab5ad9b5cd8ee8ff8061a41cc854b6181bed3017af211ef7ddfc9b648",
+      "native_stdout_sha256": {
+        "imre": "d0dc5feab5ad9b5cd8ee8ff8061a41cc854b6181bed3017af211ef7ddfc9b648",
+        "codon": "d0dc5feab5ad9b5cd8ee8ff8061a41cc854b6181bed3017af211ef7ddfc9b648"
+      },
+      "byte_exact": {
+        "imre": true,
+        "codon": true
+      },
+      "image_sha256": null,
+      "samples_wall_execution_ns": {
+        "imre": [
+          [
+            3831811,
+            90122
+          ],
+          [
+            3472398,
+            57459
+          ],
+          [
+            2935579,
+            55790
+          ],
+          [
+            2736991,
+            54836
+          ],
+          [
+            2488621,
+            50783
+          ],
+          [
+            2831720,
+            58651
+          ]
+        ],
+        "codon": [
+          [
+            11312187,
+            40054
+          ],
+          [
+            11092087,
+            39339
+          ],
+          [
+            11261377,
+            42439
+          ],
+          [
+            9908193,
+            36955
+          ],
+          [
+            8969318,
+            38147
+          ],
+          [
+            9720446,
+            36240
+          ]
+        ]
+      },
+      "orders": [
+        [
+          "imre",
+          "codon"
+        ],
+        [
+          "codon",
+          "imre"
+        ],
+        [
+          "imre",
+          "codon"
+        ],
+        [
+          "codon",
+          "imre"
+        ],
+        [
+          "imre",
+          "codon"
+        ],
+        [
+          "codon",
+          "imre"
+        ]
+      ],
+      "median": {
+        "wall_ns": {
+          "imre": 2883649.5,
+          "codon": 10500140.0
+        },
+        "execution_ns": {
+          "imre": 56624.5,
+          "codon": 38743.0
+        }
+      }
+    },
+    "taq": {
+      "python_source": {
+        "original": "bench/codon/taq.py",
+        "sha256": "b82285eb55c9243898b765ae9b686dbb4d14cc2ec626b3b77453a929bdb020af",
+        "adaptations": [
+          "Uses a monotonic high-resolution wall timer."
+        ]
+      },
+      "codon_source": {
+        "original": "bench/codon/taq.py",
+        "sha256": "b82285eb55c9243898b765ae9b686dbb4d14cc2ec626b3b77453a929bdb020af",
+        "adaptations": [
+          "Uses a monotonic high-resolution wall timer."
+        ]
+      },
+      "sources": {
+        "python.py": "b82285eb55c9243898b765ae9b686dbb4d14cc2ec626b3b77453a929bdb020af"
+      },
+      "imre": {
+        "command": [
+          "imre",
+          "build",
+          "python.py",
+          "--opt-level",
+          "3",
+          "--no-cache",
+          "--clang",
+          "clang-18",
+          "--runtime",
+          "libimre_runtime_jemalloc.a",
+          "-o",
+          "imre"
+        ],
+        "returncode": 0
+      },
+      "codon": {
+        "command": [
+          "codon",
+          "build",
+          "-release",
+          "python.py",
+          "-o",
+          "codon"
+        ],
+        "returncode": 0,
+        "reused": true,
+        "build_sha256": "e78de8735faa77a69afe32d487e0e08f95a2cd7ff7556fb0a84c5fa8a0667dc7"
+      },
+      "binaries": {
+        "imre": "f9ebf9bdafee4fbdcd225ad3f42d934409e5f03801e327ad1f31edbb9d8bb3bd",
+        "codon": "e38b876a98d703802b906271f40924e765e0a16a50f5f8fbf52a2939bbf049b2"
+      },
+      "input_sha256": "f4d74447666b9455689d9cc4fcc9c45eed4f6533ac862c8ddd227195f5b804f4",
+      "input_bytes": 1148193949,
+      "arguments": [
+        "taq.txt"
+      ],
+      "reused_reference": true,
+      "status": "validated",
+      "stdout_sha256": "a6c23e4ab4be215e16d1c5ba1e364842d630d4ac5428f53f42e8eb2d39f3263c",
+      "native_stdout_sha256": {
+        "imre": "a6c23e4ab4be215e16d1c5ba1e364842d630d4ac5428f53f42e8eb2d39f3263c",
+        "codon": "a6c23e4ab4be215e16d1c5ba1e364842d630d4ac5428f53f42e8eb2d39f3263c"
+      },
+      "byte_exact": {
+        "imre": true,
+        "codon": true
+      },
+      "image_sha256": null,
+      "samples_wall_execution_ns": {
+        "imre": [
+          [
+            7392886812,
+            7174005032
+          ],
+          [
+            8235622190,
+            7902150154
+          ],
+          [
+            7297498170,
+            6949168205
+          ],
+          [
+            10124178931,
+            9648424864
+          ],
+          [
+            9802343497,
+            9314052105
+          ],
+          [
+            8444427799,
+            7978568554
+          ]
+        ],
+        "codon": [
+          [
+            9498952410,
+            9482065678
+          ],
+          [
+            11130128853,
+            11104818583
+          ],
+          [
+            14019411918,
+            13987500429
+          ],
+          [
+            17895182272,
+            17868384361
+          ],
+          [
+            18951065103,
+            18911570549
+          ],
+          [
+            18199860301,
+            18148287296
+          ]
+        ]
+      },
+      "orders": [
+        [
+          "imre",
+          "codon"
+        ],
+        [
+          "codon",
+          "imre"
+        ],
+        [
+          "imre",
+          "codon"
+        ],
+        [
+          "codon",
+          "imre"
+        ],
+        [
+          "imre",
+          "codon"
+        ],
+        [
+          "codon",
+          "imre"
+        ]
+      ],
+      "median": {
+        "wall_ns": {
+          "imre": 8340024994.5,
+          "codon": 15957297095.0
+        },
+        "execution_ns": {
+          "imre": 7940359354.0,
+          "codon": 15927942395.0
+        }
+      }
+    }
+  },
+  "selected": [
+    "binary_trees",
+    "chaos",
+    "fannkuch",
+    "float",
+    "go",
+    "mandelbrot",
+    "nbody",
+    "set_partition",
+    "spectral_norm",
+    "primes",
+    "word_count",
+    "sum",
+    "taq"
+  ],
+  "complete": true,
+  "source_reports": [
+    {
+      "sha256": "215c1ca22f4bb92517f95e86b457b843d78c8ee88d8936cabd24f58f70157531",
+      "complete": false,
+      "retained": [
+        "binary_trees",
+        "chaos",
+        "fannkuch",
+        "float",
+        "go",
+        "mandelbrot",
+        "nbody",
+        "set_partition",
+        "spectral_norm"
+      ]
+    },
+    {
+      "sha256": "518555491010d8be60502c304dd318c7a6111db02d0f6dfb9fce77c9a2e2d215",
+      "complete": true,
+      "retained": [
+        "primes",
+        "word_count",
+        "sum"
+      ]
+    },
+    {
+      "sha256": "b031db4ce21536ee83965c78a8cfa27b4f16ffc9d0140de44d2e680177d60a56",
+      "complete": true,
+      "retained": [
+        "taq"
+      ]
+    }
+  ],
+  "imre_build": {
+    "repository": "sharifhsn/imre",
+    "run": 53095745871,
+    "artifact": 18385045051,
+    "digest": "sha256:0fcd03737097965247ee36eb7b6a8243462f81ecea49de532390708839b8f4ea",
+    "source_tree": "134186b36dc7b2b31ba45093640aaa6cfa21d199"
+  },
+  "clang": "Debian clang 18.1.8",
+  "cpython_sha256": "c27397da5541f67655be462e128ca3d3eb6e0a8eb0d39036896c9042529f4304"
+}

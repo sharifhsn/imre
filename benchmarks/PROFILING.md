@@ -229,7 +229,7 @@ executable or the compiler itself.
 
 ### Board game instruction profile, 1 January 2027
 
-The Go program came from the application harness above. The three
+The Go program came from the application harness above. The five
 diagnostic builds used the same Clang 18, runtime archive and CPU target.
 The runtime was the release jemalloc archive from revision `2ab23419`
 with SHA-256
@@ -243,12 +243,18 @@ exclusive instructions.
 | Before copy propagation | 13,252,095,947 | 2,509,275,954 | 1,555,130,295 | 981,070,290 |
 | Bounded copies | 13,030,819,403 | 2,440,365,432 | 1,497,276,550 | 886,346,262 |
 | Also omit ownership for proven fields | 12,984,118,592 | 2,440,365,432 | 1,464,718,681 | 886,346,262 |
+| Borrow children across non-mutating calls | 12,827,475,939 | 2,346,530,598 | 1,434,907,257 | 886,346,262 |
+| Also normalize immediate XOR inputs | 12,737,595,547 | 2,346,530,598 | 1,434,907,257 | 805,154,238 |
 
-The combined change removed 2.02% of the executed instructions on this
+The combined changes removed 3.88% of the executed instructions on this
 input. These are development checkpoints with intervening front-end work.
 To isolate the compiler changes, use `ddf4a1981` as the baseline, then
-`d25bd0178` for the copy analysis and `fd5571811` for ownership.
-Use the same runtime for all three builds. Validate independently with ordinary release runs before
+`d25bd0178` for the copy analysis, `fd5571811` for ownership, `d3f2f6212`
+for borrowing and `505da79d4` for XOR. The XOR profile used a trial
+LLVM module. Its executable and the compiler-generated one had the same
+`.text` SHA-256
+`9cd9c772fe114b21af2d2a829bd8e5745498592a3fafa74f3ee8d6fd0141a591`.
+Use the same runtime for all five builds. Validate independently with ordinary release runs before
 claiming a speedup. Memory allocation, cache and branch behavior can all
 affect time differently from instruction count.
 

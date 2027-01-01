@@ -12,7 +12,6 @@ enum Key {
     Value(Site),
     Memory(Place),
     Return(Func),
-    Effects(Func),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -30,6 +29,7 @@ struct Solver<'a> {
     users: HashMap<Key, Vec<Task>>,
     changes: HashMap<Key, usize>,
     messages: HashSet<Site>,
+    local_effects: Vec<std::collections::BTreeSet<Obs>>,
 }
 
 pub fn analyze(p: &Program, policy: Policy) -> Result<Analysis, String> {
@@ -47,6 +47,7 @@ pub fn analyze(p: &Program, policy: Policy) -> Result<Analysis, String> {
         users: HashMap::new(),
         changes: HashMap::new(),
         messages: HashSet::new(),
+        local_effects: vec![Default::default(); p.functions.len()],
     };
     s.activate(entry);
     let n = p
@@ -90,6 +91,11 @@ pub fn analyze(p: &Program, policy: Policy) -> Result<Analysis, String> {
             }
         }
     }
+    // Values, calls and abstract memory determine reachability. Observation
+    // sets cannot currently change a transfer or prune an exceptional edge.
+    // Close them once before publishing any proof that depends on them.
+    s.out.calls = crate::CallGraph::new(&s.out.frames);
+    s.out.calls.propagate(s.local_effects, &mut s.out.frames);
     s.out.exposure = crate::lifetime::summarize(p, &s.out);
     s.out.initialized = crate::presence::summarize(p, &s.out);
     Ok(s.out)
@@ -138,7 +144,6 @@ impl<'a> Solver<'a> {
             Key::Value(v) => &mut self.out.frames[v.function.index()].values[v.value.index()],
             Key::Memory(slot) => self.out.memory.entry(slot).or_default(),
             Key::Return(f) => &mut self.out.frames[f.index()].result,
-            Key::Effects(_) => unreachable!(),
         };
         let count = self.changes.entry(key).or_default();
         // Only a cell with repeatedly expanding integer bounds pays the
@@ -157,24 +162,7 @@ impl<'a> Solver<'a> {
     }
 
     fn effect(&mut self, effect: Obs) {
-        let f = self.current.function;
-        if self.out.frames[f.index()].effects.insert(effect) {
-            self.notify(Key::Effects(f));
-        }
-    }
-
-    fn observe(&mut self, f: Func) {
-        self.watch(Key::Effects(f));
-        if f == self.current.function {
-            return;
-        }
-        let effects = self.out.frame(f).effects.clone();
-        let this = &mut self.out.frames[self.current.function.index()].effects;
-        let old = this.len();
-        this.extend(effects);
-        if old != this.len() {
-            self.notify(Key::Effects(self.current.function));
-        }
+        self.local_effects[self.current.function.index()].insert(effect);
     }
 
     fn read(&mut self, slot: Place) -> Fact {
@@ -343,10 +331,10 @@ impl<'a> Solver<'a> {
                     .all(|k| matches!(k, Kind::Int | Kind::Bool | Kind::Float | Kind::None))
             }),
             Op::StoreGlobal(_) => false,
-            Op::Call | Op::CallNamed(_) => match args[0].kind() {
-                Some(Kind::Function(f)) => self.out.frame(f).effects.contains(&Obs::Raise),
-                _ => true,
-            },
+            // An ordinary resolved function contributes its own raises via
+            // the call edge. Native, constructor and dynamic binding can
+            // additionally fail in the caller.
+            Op::Call | Op::CallNamed(_) => !matches!(args[0].kind(), Some(Kind::Function(_))),
             _ => true,
         }
     }

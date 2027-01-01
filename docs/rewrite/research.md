@@ -333,3 +333,23 @@ had to restore synchronization formerly supplied by the Python import
 machinery. Imre emits direct single-threaded initialization guards. Adding
 concurrency will require per-module synchronization, coordination for
 cyclic imports and cleanup on caught initialization failures.
+
+## Closing recursive effects
+
+[Julia #54323](https://github.com/JuliaLang/julia/pull/54323) highlights a
+distinction between uncertainty about termination and other effects.
+The review questions relaxing conservative bits without converging the
+cycle first. [Julia #56551](https://github.com/JuliaLang/julia/pull/56551)
+explains why the optimizer needs complete call graph information at cycle
+completion. [ty #21722](https://github.com/astral-sh/ruff/pull/21722)
+illustrates that sorting diagnostics cannot repair an unstable solve.
+
+Imre's target and memory transfers currently do not prune exceptional
+edges using tentative effects. Accumulate possible local observations
+while discovering values and targets. Collapse the resulting call graph
+into strongly connected components, then close observations in callee-first
+order. Each component shares one sorted immutable slice. This is exact for
+a union of possible effects. It cannot establish termination, determine
+whether a write occurs on all paths or decide which exceptions a handler
+catches. A future transfer consuming effects must subscribe to that fact
+or operate on a fresh revision after closure.

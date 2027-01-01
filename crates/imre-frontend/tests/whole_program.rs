@@ -325,3 +325,55 @@ late=9
     assert!(slots.contains(&"read.x".into()), "{slots:?}");
     assert!(!slots.contains(&"global.late".into()), "{slots:?}");
 }
+
+#[test]
+fn effects_close_over_recursive_groups_without_crossing_sibling_edges() {
+    let p = program(
+        "
+flag=0
+other=0
+def left(n):
+ global flag
+ if n==0:
+  flag=5
+  return 1
+ return right(n-1)
+def right(n):
+ if n<0: return 0
+ return left(n-1)
+def sibling():
+ global other
+ other=3
+def dead():
+ right(1)
+sibling()
+print(left(9))
+",
+    );
+    let a = solve(&p, Integers::Python);
+    let slot = |n: &str| Place::Global(File::at(0), p.names.find(n).unwrap());
+    let f = |n: &str| {
+        Func::at(
+            p.functions
+                .iter()
+                .position(|f| p.name(f.name) == n)
+                .unwrap(),
+        )
+    };
+    let (left, right, sibling) = (f("left"), f("right"), f("sibling"));
+    assert_eq!(a.calls.component(left), a.calls.component(right));
+    assert_ne!(a.calls.component(left), a.calls.component(sibling));
+    assert_eq!(a.calls.component(f("dead")), None);
+    let g = a.calls.component(left).unwrap();
+    assert!(a.calls.order[g.index()].recursive);
+    assert_eq!(a.frame(left).effects, a.frame(right).effects);
+    for (i, component) in a.calls.order.iter().enumerate() {
+        assert!(component.callees.iter().all(|g| g.index() < i));
+    }
+    assert!(a.frame(right).may_write(slot("flag")));
+    assert!(!a.frame(right).may_write(slot("other")));
+    assert!(a.frame(sibling).may_write(slot("other")));
+    assert!(!a.frame(sibling).may_write(slot("flag")));
+    assert!(a.frame(Program::ENTRY).may_write(slot("other")));
+    assert!(a.frame(Program::ENTRY).may_write(slot("flag")));
+}

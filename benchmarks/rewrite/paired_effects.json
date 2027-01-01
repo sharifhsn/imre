@@ -1,0 +1,156 @@
+{
+  "site": {
+    "source_files": 133,
+    "source_digest": "f012cc37c035343191c5d7ab4bcff941fc3f87dce9dfbcdaa4ff15657bdf3d9b",
+    "distributions": [
+      "black-26.12.0",
+      "click-8.5.1",
+      "mypy_extensions-1.2.0",
+      "packaging-26.4",
+      "pathspec-1.1.1",
+      "platformdirs-4.16.0",
+      "pytokens-0.4.1"
+    ]
+  },
+  "entry": "b6692209acdaab2bb10ffaac2ea48278760c89e8cb3bf3f6ffa34c370a4c78e8",
+  "reference": "x = 1\n\n",
+  "compilers": {
+    "before": "49021d516c6cf1fb8073f7457e41a5c7551f4ac3e4d57124201cca5478894205",
+    "after": "81caa38bbfe3ec382c7b2b1560019e7890ab672281b065e90b9b39623e850b6c"
+  },
+  "python": "3.14.5",
+  "cpu_affinity": [
+    3
+  ],
+  "observations": {
+    "before": {
+      "counts": "analysis policy:v1:int=python live=122/2086 blocks=398 calls=950 slots=4333 issues=1723",
+      "diagnostics": "1f468aebd8b2a197d0332ffcf1c943bd6191f96ea0bdb855511bbc1516efc700",
+      "dump": "e89621dfb80a228d064bc89fda063f676f41777338dee92db5dd3a190249f28c",
+      "dump_bytes": 8708898,
+      "statistics": "{ transfers: 1368, changes: 25850, subscriptions: 13400, widenings: 5, peak_queue: 96 }"
+    },
+    "after": {
+      "counts": "analysis policy:v1:int=python live=122/2086 blocks=398 calls=950 slots=4333 issues=1723",
+      "diagnostics": "1f468aebd8b2a197d0332ffcf1c943bd6191f96ea0bdb855511bbc1516efc700",
+      "dump": "e89621dfb80a228d064bc89fda063f676f41777338dee92db5dd3a190249f28c",
+      "dump_bytes": 8708898,
+      "statistics": "{ transfers: 694, changes: 18411, subscriptions: 12930, widenings: 5, peak_queue: 86 }"
+    }
+  },
+  "rounds": [
+    {
+      "before": {
+        "frontend_us": 1824740,
+        "verify_us": 637466,
+        "analysis_us": 30402812,
+        "graph_rss_kib": 49680,
+        "wall_ns": 34072776518
+      },
+      "after": {
+        "frontend_us": 1520135,
+        "verify_us": 259466,
+        "analysis_us": 1017716,
+        "graph_rss_kib": 50588,
+        "wall_ns": 4082656853
+      }
+    },
+    {
+      "after": {
+        "frontend_us": 1444453,
+        "verify_us": 285986,
+        "analysis_us": 1043273,
+        "graph_rss_kib": 50700,
+        "wall_ns": 4200320847
+      },
+      "before": {
+        "frontend_us": 1464618,
+        "verify_us": 259774,
+        "analysis_us": 21363170,
+        "graph_rss_kib": 49936,
+        "wall_ns": 24385364107
+      }
+    },
+    {
+      "before": {
+        "frontend_us": 1451578,
+        "verify_us": 328969,
+        "analysis_us": 36252115,
+        "graph_rss_kib": 50480,
+        "wall_ns": 39205307034
+      },
+      "after": {
+        "frontend_us": 1716213,
+        "verify_us": 193934,
+        "analysis_us": 1136913,
+        "graph_rss_kib": 50236,
+        "wall_ns": 4464955509
+      }
+    },
+    {
+      "after": {
+        "frontend_us": 1574801,
+        "verify_us": 314200,
+        "analysis_us": 1139813,
+        "graph_rss_kib": 50204,
+        "wall_ns": 4415679892
+      },
+      "before": {
+        "frontend_us": 1834882,
+        "verify_us": 468368,
+        "analysis_us": 21183139,
+        "graph_rss_kib": 50056,
+        "wall_ns": 24022845641
+      }
+    },
+    {
+      "before": {
+        "frontend_us": 634434,
+        "verify_us": 142684,
+        "analysis_us": 17314797,
+        "graph_rss_kib": 49680,
+        "wall_ns": 18560865944
+      },
+      "after": {
+        "frontend_us": 640872,
+        "verify_us": 151769,
+        "analysis_us": 441490,
+        "graph_rss_kib": 50308,
+        "wall_ns": 1677227992
+      }
+    },
+    {
+      "after": {
+        "frontend_us": 812453,
+        "verify_us": 171531,
+        "analysis_us": 432769,
+        "graph_rss_kib": 50212,
+        "wall_ns": 1860360032
+      },
+      "before": {
+        "frontend_us": 629865,
+        "verify_us": 129789,
+        "analysis_us": 27295170,
+        "graph_rss_kib": 50136,
+        "wall_ns": 29226613078
+      }
+    }
+  ],
+  "medians": {
+    "before": {
+      "frontend_us": 1458098.0,
+      "verify_us": 294371.5,
+      "analysis_us": 24329170.0,
+      "graph_rss_kib": 49996.0,
+      "wall_ns": 26805988592.5
+    },
+    "after": {
+      "frontend_us": 1482294.0,
+      "verify_us": 226700.0,
+      "analysis_us": 1030494.5,
+      "graph_rss_kib": 50272.0,
+      "wall_ns": 4141488850.0
+    }
+  },
+  "equivalent": true
+}

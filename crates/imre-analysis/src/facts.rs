@@ -56,7 +56,7 @@ pub struct Frame {
     pub blocks: Vec<bool>,
     pub edges: Vec<bool>,
     pub result: Fact,
-    pub effects: BTreeSet<Observation>,
+    pub effects: crate::Effects,
     pub calls: BTreeMap<Value, Vec<Call>>,
 }
 
@@ -91,6 +91,7 @@ pub struct Statistics {
 
 #[derive(Debug, Clone)]
 pub struct Analysis {
+    pub calls: crate::CallGraph,
     pub policy: Policy,
     pub frames: Vec<Frame>,
     pub memory: BTreeMap<Place, Fact>,
@@ -111,12 +112,13 @@ impl Analysis {
                 blocks: vec![false; fun.body.blocks().len()],
                 edges: vec![false; fun.body.edges().len()],
                 result: Fact::default(),
-                effects: BTreeSet::new(),
+                effects: crate::Effects::default(),
                 calls: BTreeMap::new(),
             })
             .collect();
         Self {
             policy,
+            calls: crate::CallGraph::default(),
             frames,
             memory: BTreeMap::new(),
             exposure: BTreeMap::new(),

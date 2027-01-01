@@ -152,7 +152,6 @@ impl Solver<'_> {
             function: callee,
             block: Body::ENTRY,
         });
-        self.observe(callee);
         self.watch(Key::Return(callee));
         self.out.frame(callee).result.clone()
     }

@@ -245,3 +245,39 @@ and 630,488,925 simulated instructions respectively. Codon executed
 inconclusive. The machine showed considerable timing variability while
 Rust checks ran on other cores. See raw per-round samples in the table's
 linked directory.
+
+## Black source graph and recursive effects
+
+[Six paired samples](paired_effects.json) compare the source module build
+`483ad3404` with the same driver and the new effect analysis, before line
+indexing. The probe uses unmodified Black 26.12.0 and `fast=False`.
+CPython 3.14.5 printed `x = 1` followed by two newlines. Both Imre
+revisions **failed to compile Black**. Only the package source directory
+was supplied to Imre. Each analyzer reported 1,723 unresolved sites.
+The 8,708,898 bytes of dumped facts including effects and the normalized
+diagnostics matched. The Go fact dumps also agreed.
+
+| Median | Before | After |
+| --- | ---: | ---: |
+| Analysis time | 24.329 s | 1.030 s |
+| Whole command | 26.806 s | 4.141 s |
+| Peak RSS | 49,996 KiB | 50,272 KiB |
+| Block transfers | 1,368 | 694 |
+
+All six pairs improved in both timings. These are fresh processes, edit
+profile, fixed core and alternating order. There were concurrent jobs on
+other cores and considerable variation. The change removed repeated
+callee effect merging from the value propagation queue. An exploratory
+Callgrind run of the earlier `format_str` probe counted 49,456,860,890
+instructions inclusive in Solver::observe out of 55,570,454,257 for the
+process. This explains the choice of optimization. Different probe and
+graph revisions make that run unsuitable as a timing baseline.
+
+Use the distributions listed in the JSON inside a directory of Python
+sources. Each invocation also verifies the driver with the host Python.
+
+```sh
+taskset -c 3 python3.14 -B benchmarks/rewrite/black_graph.py \
+    --site "$SITE" --time "$TIMER" --before "$BEFORE" --after "$AFTER" \
+    --rounds 6 --output paired_effects.json
+```

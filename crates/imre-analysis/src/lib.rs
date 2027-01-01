@@ -1,7 +1,9 @@
 //! Whole-program, representation-independent dataflow.
 #![forbid(unsafe_code)]
 
+mod calls;
 mod domain;
+pub use calls::*;
 
 pub use domain::*;
 mod interval;

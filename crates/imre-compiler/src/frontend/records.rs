@@ -1947,12 +1947,15 @@ impl Checker<'_> {
         receiver: Option<Expr>,
         expected: Option<Type>,
     ) -> Result<Expr, String> {
-        if matches!(
-            attribute.attr.as_str(),
+        let name = attribute.attr.as_str();
+        if receiver.is_some() && self.graph.receiver_method(name) && !name.starts_with("__") {
+            self.require_receiver_methods(class, name, attribute)?;
+        } else if matches!(
+            name,
             "__call__" | "__repr__" | "__getstate__" | "__setstate__" | "__replace__"
-        ) || self.graph.receiver_method(attribute.attr.as_str())
+        ) || self.graph.receiver_method(name)
         {
-            self.require_protocol(class, attribute.attr.as_str(), attribute)?;
+            self.require_protocol(class, name, attribute)?;
         }
         if self.mock_implementation_method(class, attribute.attr.as_str()) {
             return Err(error(
@@ -2179,12 +2182,15 @@ impl Checker<'_> {
         class: usize,
         receiver: Option<Expr>,
     ) -> Result<Expr, String> {
-        if matches!(
-            attribute.attr.as_str(),
+        let name = attribute.attr.as_str();
+        if receiver.is_some() && self.graph.receiver_method(name) && !name.starts_with("__") {
+            self.require_receiver_methods(class, name, attribute)?;
+        } else if matches!(
+            name,
             "__call__" | "__repr__" | "__getstate__" | "__setstate__" | "__replace__"
-        ) || self.graph.receiver_method(attribute.attr.as_str())
+        ) || self.graph.receiver_method(name)
         {
-            self.require_protocol(class, attribute.attr.as_str(), attribute)?;
+            self.require_protocol(class, name, attribute)?;
         }
         if self.mock_implementation_method(class, attribute.attr.as_str()) {
             return Err(error(

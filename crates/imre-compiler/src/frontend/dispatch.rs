@@ -88,6 +88,121 @@ impl ClassInfo<'_> {
         None
     }
 
+    /// A closed optional provider can reject construction before the
+    /// receiver is exposed. Only prune speculative dispatch through a base.
+    /// Direct construction still evaluates its arguments and the initializer
+    /// (including the original exception), and explicit method reads win.
+    fn dispatch_target(&self, base: usize, class: usize) -> bool {
+        if base == class || !self.graph.reachable_only() {
+            return true;
+        }
+        let unavailable = self.unavailable_layouts.get_or_init(|| {
+            if !self.graph.modules.iter().any(|module| {
+                module
+                    .snapshots
+                    .values()
+                    .any(|s| matches!(s, crate::modules::ModuleSnapshot::Absent { .. }))
+            }) {
+                return Vec::new();
+            }
+            self.declarations
+                .definitions
+                .iter()
+                .enumerate()
+                .map(|(id, decl)| {
+                    !decl.bases.is_empty()
+                        && decl.can_instantiate()
+                        && self.rejects_fresh_instance(id)
+                })
+                .collect()
+        });
+        !unavailable.get(class).copied().unwrap_or(false)
+    }
+
+    fn rejects_fresh_instance(&self, class: usize) -> bool {
+        if self.source_method(class, "__new__").is_some()
+            || self.source_method(class, "__del__").is_some()
+        {
+            return false;
+        }
+        let classes = &self.declarations.definitions;
+        for &id in std::iter::once(&class).chain(&classes[class].bases) {
+            let record = &classes[id];
+            if record.generated_initializer
+                || !record.node.decorator_list.is_empty()
+                || record
+                    .node
+                    .arguments
+                    .as_ref()
+                    .is_some_and(|a| a.args.len() > 1 || !a.keywords.is_empty())
+            {
+                return false;
+            }
+            let module = record.definition.module;
+            let Some((owner, init)) = self.source_method(id, "__init__") else {
+                return false;
+            };
+            if owner != record.definition {
+                continue;
+            }
+            if !init.decorator_list.is_empty() || init.is_async {
+                return false;
+            }
+            let mut statements = init.body.iter();
+            let Some(first) = statements.find(
+                |stmt| !matches!(stmt, ast::Stmt::Expr(e) if e.value.is_string_literal_expr()),
+            ) else {
+                return false;
+            };
+            if let ast::Stmt::If(guard) = first {
+                let [checks @ .., ast::Stmt::Raise(raise)] = guard.body.as_slice() else {
+                    return false;
+                };
+                return self.graph.absent_condition(module, &guard.test) == Some(true)
+                    && checks.iter().all(|stmt| {
+                        matches!(stmt, ast::Stmt::Assert(a)
+                        if self.graph.absent_condition(module, &a.test) == Some(true))
+                    })
+                    && raise.cause.is_none()
+                    && raise.exc.as_ref().is_some_and(|e| {
+                        matches!(
+                            self.graph.absent_value(module, e),
+                            Some(crate::modules::AbsentValue::Error(_))
+                        )
+                    });
+            }
+            // Follow only a straight, resolved super().__init__(...) prefix.
+            // Do not assume a child that bypasses or catches it is unavailable.
+            let Some(receiver) = init
+                .parameters
+                .posonlyargs
+                .iter()
+                .chain(&init.parameters.args)
+                .next()
+            else {
+                return false;
+            };
+            let safe = |arg: &ast::Expr| {
+                arg.as_name_expr()
+                    .is_some_and(|name| name.id.as_str() != receiver.name().as_str())
+            };
+            if let ast::Stmt::Expr(expr) = first
+                && let Some(call) = expr.value.as_call_expr()
+                && crate::classes::resolved_super_init(self.graph, module, call)
+                && call.arguments.args.iter().all(safe)
+                && call
+                    .arguments
+                    .keywords
+                    .iter()
+                    .all(|kw| kw.arg.is_some() && safe(&kw.value))
+            {
+                continue;
+            }
+            return false;
+        }
+        false
+    }
+
     pub(super) fn missing_key_reprs(&self, keys: HashSet<Type>, methods: &mut HashSet<MethodId>) {
         let mut pending: Vec<_> = keys.into_iter().collect();
         let mut seen = HashSet::new();
@@ -192,6 +307,24 @@ impl Checker<'_> {
                 &format!("missing reachable {name} implementation"),
             )
             .classify(Kind::MissingMethod((owner.module, method.start()))));
+        }
+        Ok(())
+    }
+
+    /// A virtual call or captured method can observe an override even if
+    /// its annotation only names a parent. An unrelated method with the
+    /// same spelling is not a dispatch target.
+    pub(super) fn require_receiver_methods(
+        &self,
+        class: usize,
+        name: &str,
+        at: &impl Ranged,
+    ) -> Result<(), String> {
+        self.require_protocol(class, name, at)?;
+        for target in self.classes.declarations.concrete_layouts(class) {
+            if target != class && self.classes.dispatch_target(class, target) {
+                self.require_protocol(target, name, at)?;
+            }
         }
         Ok(())
     }
@@ -312,6 +445,9 @@ impl Checker<'_> {
         let count = self.types.concrete_subclasses(base).len() + usize::from(includes_base);
         let mut alternatives = Vec::with_capacity(count);
         for class in self.classes.declarations.concrete_layouts(base) {
+            if !self.classes.dispatch_target(base, class) {
+                continue;
+            }
             let view = Expr {
                 ty: Type::Class(class),
                 kind: ExprKind::Builtin(Builtin::RecordView, vec![self.local(slot)]),

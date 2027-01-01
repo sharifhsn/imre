@@ -114,6 +114,23 @@ impl BooleanExits {
         and: bool,
         known: Option<bool>,
     ) {
+        // A presence test cannot introduce a second exit if the
+        // optional's tag was already established on entry. Keep the
+        // condition in the IR so its normal evaluation still occurs.
+        let known = known.or_else(|| {
+            let (value, present) = narrowing::none_identity(operand.as_compare_expr()?, true)?;
+            let slot = checker.stored_name(value.as_name_expr()?.id.as_str())?;
+            if !checker.assigned.contains(&slot) {
+                return None;
+            }
+            let payload = checker.types.payload(checker.locals[slot])?;
+            let narrowed = *checker.narrowed.get(&slot)?;
+            if narrowed == Type::None {
+                Some(!present)
+            } else {
+                (narrowed == payload).then_some(present)
+            }
+        });
         if !self.stopped && known != Some(and) {
             let mut branch = Flow::read(checker);
             checker.apply_facts(operand, !and);

@@ -471,6 +471,20 @@ impl SourceGraph {
             [value, ast::Expr::NoneLiteral(_)] | [ast::Expr::NoneLiteral(_), value] => value,
             _ => return None,
         };
+        let absent = matches!(
+            self.absent_value(module, operand)?,
+            super::AbsentValue::None
+        );
+        Some(absent == (*op == ast::CmpOp::Is))
+    }
+
+    /// A stable, checked result of a failed optional import. Require both
+    /// the provider and every consuming binding to keep this exact value.
+    pub(crate) fn absent_value(
+        &self,
+        module: ModuleId,
+        operand: &ast::Expr,
+    ) -> Option<&super::AbsentValue> {
         let name = operand.as_name_expr()?.id.as_str();
         let source = &self.modules[module];
         let &Binding::MemberValue(def, member) = source.bindings.get(name)? else {
@@ -500,8 +514,7 @@ impl SourceGraph {
                 return None;
             }
         }
-        let absent = matches!(values.get(member)?, super::AbsentValue::None);
-        Some(absent == (*op == ast::CmpOp::Is))
+        values.get(member)
     }
 
     /// Only fold tests whose operands are fixed by the resolved native modules.
@@ -1163,7 +1176,9 @@ impl Reachable {
                             let receiver_only = (source.is_python_source()
                                 && crate::classes::direct_record_protocol(method))
                                 || (!name.starts_with("__")
-                                    && literal_deprecation(graph, id.module, method));
+                                    && (literal_deprecation(graph, id.module, method)
+                                        || (source.is_python_source()
+                                            && direct_override(graph, id.module, method))));
                             if receiver_only {
                                 refs.found.receiver_methods.insert(name.to_owned());
                             }
@@ -1981,6 +1996,17 @@ fn imported_default(graph: &SourceGraph, module: ModuleId, default: &ast::Expr) 
         matches!(s, ast::Stmt::ImportFrom(import) if !import.is_lazy
             && import.names.iter().any(|a| a.asname.as_ref().unwrap_or(&a.name).as_str() == name.id.as_str()
                 && graph.session.has_binding_at(module, default, a.range(), &source.parsed))))
+}
+
+/// A plain @override method is still an ordinary instance method.
+/// A same-named call on another class does not use its body. Definition
+/// effects and explicit descriptor reads are handled separately above.
+fn direct_override(graph: &SourceGraph, module: ModuleId, method: &ast::StmtFunctionDef) -> bool {
+    !method.is_async
+        && method.type_params.is_none()
+        && !(method.parameters.posonlyargs.is_empty() && method.parameters.args.is_empty())
+        && matches!(method.decorator_list.as_slice(), [d]
+            if graph.resolve(module, &d.expression) == Some(Binding::Intrinsic(Intrinsic::Override)))
 }
 
 fn literal_deprecation(graph: &SourceGraph, module: ModuleId, func: &ast::StmtFunctionDef) -> bool {

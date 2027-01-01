@@ -331,6 +331,8 @@ struct ClassInfo<'a> {
     /// Fresh, nonescaping keyword packs split across one closure boundary.
     forwarded_packs: HashMap<(ModuleId, TextRange), keyword_forwarding::callbacks::Pack>,
     nonreturning_functions: HashSet<usize>,
+    /// One proof per layout when an optional native dependency is absent.
+    unavailable_layouts: std::cell::OnceCell<Vec<bool>>,
     cached: HashMap<usize, function_caches::Policy>,
     cached_properties: cached_properties::Slots,
     setup_fields: unittest_setup::Slots,
@@ -673,6 +675,7 @@ impl<'a> ClassInfo<'a> {
             forwarded_callbacks: HashMap::new(),
             forwarded_packs: HashMap::new(),
             nonreturning_functions: HashSet::new(),
+            unavailable_layouts: std::cell::OnceCell::new(),
             cached: HashMap::new(),
             cached_properties,
             setup_fields,
@@ -9510,21 +9513,31 @@ impl<'a> Checker<'a> {
                         }
                         match self.locals[slot] {
                             Type::Cursor(_) | Type::SimpleNamespace(_) => {}
-                            Type::Str
-                            | Type::Bytes
-                            | Type::ListInt
-                            | Type::List(_)
-                            | Type::TextIO
-                            | Type::BinaryIO
-                            | Type::StringIO
-                            | Type::BytesIO
-                            | Type::TextWrapper
-                            | Type::WeakKeyDict(_) => {
+                            ty if self.types.is_text_bytes_union(ty)
+                                || matches!(
+                                    ty,
+                                    Type::Str
+                                        | Type::Bytes
+                                        | Type::ListInt
+                                        | Type::List(_)
+                                        | Type::TextIO
+                                        | Type::BinaryIO
+                                        | Type::StringIO
+                                        | Type::BytesIO
+                                        | Type::TextWrapper
+                                        | Type::WeakKeyDict(_)
+                                ) =>
+                            {
+                                // Clear is a write in the ownership pass. A text
+                                // argument gets an independent owner, even when
+                                // narrowed to one arm at its last use.
                                 if self.module_scope
                                     || self.block_depth != 1
                                     || !self.local_functions.is_empty()
                                     || !self.named_generators.is_empty()
-                                    || self.fixed_formals.contains(&slot)
+                                    || (self.fixed_formals.contains(&slot)
+                                        && !self.types.is_text_bytes_union(ty)
+                                        && !matches!(ty, Type::Str | Type::Bytes))
                                 {
                                     return Err(error(
                                         self.source,
@@ -20061,6 +20074,19 @@ impl<'a> Checker<'a> {
             } else {
                 text
             });
+        }
+        if name == "len"
+            && let [value] = args.as_slice()
+            && self.types.is_text_bytes_union(value.ty)
+        {
+            self.reject_builtin_keywords(call)?;
+            return self.dispatch_builtin_argument(
+                Builtin::Len,
+                Type::Int,
+                ir::CallArgs::positional(args),
+                0,
+                call,
+            );
         }
         if name == "len"
             && let [value] = args.as_slice()

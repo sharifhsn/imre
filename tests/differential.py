@@ -15,6 +15,9 @@ ROOT = Path(__file__).resolve().parent
 # here to compare the specialized loops and layouts with ordinary lowering.
 SPECIALIZATIONS = (
     "classes/scoped_receiver.py",
+    "classes/receiver_override.py",
+    "unions/delete_text.py",
+    "unions/known_value.py",
     "classes/bound_factory.py",
     "classes/attribute_reads.py",
     "classes/typed_attributes.py",

@@ -669,6 +669,35 @@ def dependency_examples():
     same = changed(same, "print(exc.name)", "print(exc is failure)")
     yield "saved-identity", modules, same, b"argument\nTrue\n", None, True
 
+    # A receiver widened to Parent can only select layouts that could
+    # finish construction. The guard is inherited or forwarded, but a
+    # descendant can supply its own constructor and bypass it.
+    family = changed(OPTIONAL_BACKEND, "class Backend:", """from typing import override
+class Parent:
+    def compute(self) -> int:
+        return 1
+class Backend(Parent):
+    @override
+    def compute(self) -> int:
+        return eval("99")""")
+    family += """class Child(Backend):
+    def __init__(self, size: int) -> None:
+        self.out = (size, 2)
+    @override
+    def compute(self) -> int:
+        return self.out[0] + self.out[1]
+"""
+    pick = """from library import Parent, Child, Variant
+def observe(item: Parent) -> int:
+    return item.compute()
+print(observe(Parent()), observe(Child(5)))
+try:
+    Variant(7)
+except ModuleNotFoundError:
+    print("absent")
+"""
+    yield "receiver-guard", dict(modules, library=family), pick, b"1 7\nabsent\n", None, True
+
     # A real installed dependency, a different test or a shadowed name can
     # reach both stores. Refuse unsupported field changes on those paths.
     read = changed(START, "Variant(argument())", "print(Variant(argument()).out)")

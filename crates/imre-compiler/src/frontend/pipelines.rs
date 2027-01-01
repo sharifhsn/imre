@@ -2084,6 +2084,77 @@ impl<'s> Checker<'s> {
         Ok(scope.finish(result))
     }
 
+    /// Preserve receiver identity while pulling the argument. Subset
+    /// counts distinct matches. Superset and disjointness need just the
+    /// current item, and must leave the suffix of a cursor untouched.
+    pub(super) fn set_relation(
+        &mut self,
+        receiver: Expr,
+        method: &str,
+        arg: ast::Expr<'_>,
+    ) -> Result<Expr, String> {
+        let element = self.types.readable_set_element(receiver.ty).unwrap();
+        let input = self.expansion_input(arg, Some(element))?;
+        if let Iteration::Container {
+            iterable,
+            items: false,
+        } = &input
+            && matches!(receiver.ty, Type::Set(_))
+            && receiver.ty == iterable.ty
+            && method != "isdisjoint"
+        {
+            // The exact set comparison can reuse stored insertion hashes.
+            let relation = if method == "issubset" {
+                Compare::LessEqual
+            } else {
+                Compare::GreaterEqual
+            };
+            return Ok(compare(relation, receiver, iterable.clone()));
+        }
+        let mut scope = calls::ArgumentScope::default();
+        let left = scope.hold(self, receiver);
+        let input = self.prepare_iteration(input, &arg, false)?;
+        self.hint_empty_iteration(&input, Some(element));
+        self.expect(element, self.locals[input.value], &arg)?;
+
+        if method == "issubset" {
+            // CPython builds only the intersection. Even an empty receiver
+            // must pull the input, and the iterator can mutate the receiver.
+            let matched = self.collect_set_items(input, &arg, Some(left.clone()))?;
+            return Ok(scope.finish(compare(
+                Compare::Equal,
+                collection_length(matched),
+                collection_length(left),
+            )));
+        }
+        let result = self.hidden(Type::Bool);
+        let body = self.expand_items_after(
+            Iteration::Prepared(input),
+            &arg,
+            vec![Statement::Assign(result, Expr::boolean(true))],
+            |_, item| {
+                let member = Expr {
+                    ty: Type::Bool,
+                    kind: ExprKind::Builtin(Builtin::SetContains, vec![item, left.clone()]),
+                };
+                let stop = if method == "issuperset" {
+                    not(member)
+                } else {
+                    member
+                };
+                Ok(vec![Statement::If(
+                    stop,
+                    vec![
+                        Statement::Assign(result, Expr::boolean(false)),
+                        Statement::Break,
+                    ],
+                    vec![],
+                )])
+            },
+        )?;
+        Ok(scope.finish(Expr::scope(body, self.local(result), vec![result])))
+    }
+
     pub(super) fn intersect_set(
         &mut self,
         receiver: Expr,

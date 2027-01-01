@@ -2481,7 +2481,14 @@ The typed path supports `|` between direct `mapping.keys()` operands and sets of
 
 `set(cursor)` consumes a native iterator from its current position and owns each distinct element. `set` can also consume ranges, generator expressions and typed iterator pipelines directly. An empty `set()` in a conditional can take its element type from the other branch.
 
-Sets with the same checked element type support equality, inequality and f-string display. Union (`|`), intersection (`&`) and difference (`-`) on sets or dictionary key views return a fresh set. Symmetric difference, subset/superset comparisons, `remove`, `pop`, and `clear` are unsupported.
+Sets with the same checked element type support equality, inequality, subset and superset comparisons, and f-string display. Union (`|`), intersection (`&`) and difference (`-`) on sets or dictionary key views return a fresh set. Symmetric difference, `remove` and `pop` are unsupported.
+
+Direct calls to `issubset`, `issuperset` and `isdisjoint` on sets and
+frozensets accept one positional iterable with a matching element type.
+Superset and disjointness stop at the first counterexample. With a
+general iterable, subset tracks distinct matches and stops once a match
+completes the intersection. An empty receiver still consumes that
+iterable. Exceptions and mutations while pulling items remain observable.
 
 `s.intersection(iterable)` accepts one iterable with the same element type. It returns a new set and stops pulling from an iterator once a match completes the intersection.
 

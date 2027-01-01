@@ -19316,6 +19316,17 @@ impl<'a> Checker<'a> {
                 }
                 return Ok(value);
             }
+            if matches!(member_name, "issubset" | "issuperset" | "isdisjoint")
+                && matches!(
+                    receiver.ty,
+                    Type::Set(_) | Type::FrozenStrings | Type::FrozenInts
+                )
+                && call.arguments().args().len() == 1
+                && call.arguments().keywords().is_empty()
+                && !calls::starred(call)
+            {
+                return self.set_relation(receiver, member_name, call.arguments().args().at(0));
+            }
             if let Some(method) = self.unsupported_set_method(attribute, Some(receiver.ty)) {
                 return Err(self.unsupported_builtin(method, &call));
             }

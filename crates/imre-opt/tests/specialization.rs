@@ -4,14 +4,17 @@ use imre_ir::{Body, Func, Integers, Op, Policy, Program, Source, verify};
 use imre_opt::{Budget, specialize};
 use std::sync::Arc;
 
-fn program(text: &str) -> Program {
-    Session::new()
-        .unwrap()
-        .compile(Source {
-            name: "contexts.py".into(),
-            text: text.into(),
-        })
-        .unwrap()
+fn program(text: &str) -> imre_ir::VerifiedProgram {
+    imre_ir::VerifiedProgram::new(
+        Session::new()
+            .unwrap()
+            .compile(Source {
+                name: "contexts.py".into(),
+                text: text.into(),
+            })
+            .unwrap(),
+    )
+    .unwrap()
 }
 
 #[test]
@@ -134,6 +137,9 @@ fn verify_rejects_implementations_on_non_calls() {
         .values()
         .find(|&v| matches!(body.op(v), Op::Function(_)))
         .unwrap();
+    assert!(p.redirect(Program::ENTRY, value, version).is_err());
+    verify(&p).unwrap();
+    let mut p = p.into_inner();
     p.versions.select(Program::ENTRY, value, version);
     assert!(verify(&p).err().unwrap().contains("specialized call edge"));
 }
@@ -192,4 +198,44 @@ fn budget_charges_the_entire_recursive_family_atomically() {
     .unwrap();
     assert_eq!(s.versions, 2);
     assert_eq!(s.extra_rows, weight);
+}
+
+#[test]
+fn inactive_bodies_do_not_reserve_dense_fact_tables() {
+    let mut p = program(
+        "def unused(a):\n for x in a: print(x)\ndef identity(x):return x\nprint(identity(17))",
+    );
+    let (a, _) = specialize(&mut p, Policy::default(), None).unwrap();
+    let inactive = a.frame(Func::new(1));
+    assert!(!inactive.reachable());
+    assert!(inactive.values.is_empty() && inactive.blocks.is_empty() && inactive.edges.is_empty());
+    let live = a.frame(Func::new(2));
+    assert_eq!(
+        live.values.len(),
+        p.function(Func::new(2)).body.values().len()
+    );
+    assert_eq!(live.result.interval.single(), Some(17));
+}
+
+#[test]
+fn a_failed_edit_preserves_the_previous_revision_and_its_routes() {
+    let mut p = program("def f(x):return x\ndef constant():return 0\nprint(f(1),f('s'))");
+    specialize(&mut p, Policy::default(), None).unwrap();
+    let previous = p.function(Program::ENTRY).body.clone();
+    let replacement = (*p.function(Func::new(2)).body).clone();
+    let incompatible = (*p.function(Func::new(1)).body).clone();
+    assert!(p.replace_body(Program::ENTRY, incompatible).is_err());
+    assert!(
+        p.replace_body(Program::ENTRY, replacement)
+            .unwrap_err()
+            .contains("specialized call edge")
+    );
+    assert!(Arc::ptr_eq(&previous, &p.function(Program::ENTRY).body));
+    verify(&p).unwrap();
+    assert!(
+        imre_analysis::analyze_verified(&p, Policy::default())
+            .unwrap()
+            .issues
+            .is_empty()
+    );
 }

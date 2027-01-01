@@ -118,6 +118,10 @@ impl Solver<'_> {
             .versions
             .resolve(site.function, site.value, definition);
         call.callee = callee;
+        self.activate(Task {
+            function: callee,
+            block: Body::ENTRY,
+        });
         let body = &self.p.function(callee).body;
         for (&param, &input) in body.params(Body::ENTRY).iter().zip(&call.inputs) {
             let fact = match input {
@@ -140,10 +144,6 @@ impl Solver<'_> {
         if !calls.contains(&call) {
             calls.push(call);
         }
-        self.activate(Task {
-            function: callee,
-            block: Body::ENTRY,
-        });
         self.watch(Key::Return(callee));
         self.out.frame(callee).result.clone()
     }

@@ -18,4 +18,4 @@ mod presence;
 mod safety;
 pub use lifetime::Exposure;
 mod solver;
-pub use solver::analyze;
+pub use solver::{analyze, analyze_verified};

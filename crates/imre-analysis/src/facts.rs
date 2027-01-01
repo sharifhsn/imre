@@ -52,7 +52,9 @@ pub struct Call {
     pub inputs: Vec<Input>,
 }
 
-#[derive(Clone, Debug)]
+/// Inactive functions keep a header only. Materialize their dense rows
+/// once, when the entry becomes reachable, before binding its parameters.
+#[derive(Clone, Debug, Default)]
 pub struct Frame {
     pub(crate) at_most_once: Vec<bool>,
     pub values: Vec<Fact>,
@@ -64,21 +66,27 @@ pub struct Frame {
 }
 
 impl Frame {
+    pub(crate) fn allocate(&mut self, body: &imre_ir::Body) {
+        debug_assert!(self.blocks.is_empty());
+        self.values.resize_with(body.values().len(), Fact::default);
+        self.blocks.resize(body.blocks().len(), false);
+        self.edges.resize(body.edges().len(), false);
+    }
     /// True only for live blocks with at most one visit in the whole program.
     pub fn single_visit(&self, b: BlockId) -> bool {
         self.at_most_once.get(b.index()).copied().unwrap_or(false)
     }
     pub fn reachable(&self) -> bool {
-        self.blocks[0]
+        !self.blocks.is_empty()
     }
     pub fn fact(&self, value: Value) -> &Fact {
         &self.values[value.index()]
     }
     pub fn live(&self, b: BlockId) -> bool {
-        self.blocks[b.index()]
+        self.reachable() && self.blocks[b.index()]
     }
     pub fn taken(&self, e: EdgeId) -> bool {
-        self.edges[e.index()]
+        self.reachable() && self.edges[e.index()]
     }
     pub fn may_write(&self, slot: Place) -> bool {
         self.effects.contains(&Observation::Opaque)
@@ -113,19 +121,7 @@ pub struct Analysis {
 
 impl Analysis {
     pub(crate) fn new(p: &Program, policy: Policy) -> Self {
-        let frames = p
-            .functions
-            .iter()
-            .map(|fun| Frame {
-                at_most_once: Vec::new(),
-                values: vec![Fact::default(); fun.body.values().len()],
-                blocks: vec![false; fun.body.blocks().len()],
-                edges: vec![false; fun.body.edges().len()],
-                result: Fact::default(),
-                effects: crate::Effects::default(),
-                calls: BTreeMap::new(),
-            })
-            .collect();
+        let frames = vec![Frame::default(); p.functions.len()];
         Self {
             policy,
             hierarchy: crate::Hierarchy::new(p),

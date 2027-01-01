@@ -7,8 +7,8 @@
 //! recursive call which changes shape widens inside its own component.
 
 use super::Statistics;
-use imre_analysis::{Analysis, Call, Fact, Input, Kind, Place, Site, analyze};
-use imre_ir::{Func, Op, Policy, Program};
+use imre_analysis::{Analysis, Call, Fact, Input, Kind, Place, Site, analyze_verified as analyze};
+use imre_ir::{Func, Op, Policy, Program, VerifiedProgram};
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Copy)]
@@ -136,12 +136,12 @@ fn inputs(p: &Program, a: &Analysis) -> Vec<Entries> {
 /// Clone internal calls as a unit. A later-discovered target without a
 /// route naturally falls back to the original definition.
 fn copy_group(
-    p: &mut Program,
+    p: &mut VerifiedProgram,
     a: &Analysis,
     members: &[Func],
     entry: Func,
     sites: &[Site],
-) -> Func {
+) -> Result<Func, String> {
     let versions = members
         .iter()
         .map(|&f| (f, p.fork_function(f)))
@@ -150,25 +150,24 @@ fn copy_group(
         for (&v, calls) in &a.frame(f).calls {
             for call in calls {
                 if let Some(&target) = versions.get(&call.callee) {
-                    p.versions.select(version, v, target);
+                    p.redirect(version, v, target)?;
                 }
             }
         }
     }
     for site in sites {
-        p.versions
-            .select(site.function, site.value, versions[&entry]);
+        p.redirect(site.function, site.value, versions[&entry])?;
     }
-    versions[&entry]
+    Ok(versions[&entry])
 }
 
 fn split(
-    p: &mut Program,
+    p: &mut VerifiedProgram,
     a: &Analysis,
     budget: &mut Budget,
     stats: &mut Statistics,
     cache: &mut BTreeMap<Key, Func>,
-) -> bool {
+) -> Result<bool, String> {
     let mut counts = vec![1usize; p.functions.len()];
     for (_, root) in p.versions.iter() {
         counts[root.index()] += 1;
@@ -183,6 +182,7 @@ fn split(
         // A forwarding caller can become precise only after an earlier
         // split. Reuse the already selected source shape even if the
         // residual now has just one remaining call site.
+        let mut redirects = Vec::new();
         group.keys.retain(|(entry, shapes), sites| {
             if cache.is_empty() {
                 return true;
@@ -195,13 +195,16 @@ fn split(
                 group.residual = true;
             } else {
                 for site in sites.iter() {
-                    p.versions.select(site.function, site.value, existing);
+                    redirects.push((*site, existing));
                 }
                 changed = true;
                 stats.reused_calls += sites.len();
             }
             false
         });
+        for (site, existing) in redirects {
+            p.redirect(site.function, site.value, existing)?;
+        }
         if group.keys.len() < 2 && (!group.residual || group.keys.is_empty()) {
             continue;
         }
@@ -257,7 +260,7 @@ fn split(
                 continue;
             }
             let key = (p.versions.definition(entry), shapes);
-            let target = copy_group(p, a, &component.members, entry, &sites);
+            let target = copy_group(p, a, &component.members, entry, &sites)?;
             cache.insert(key, target);
             for (&i, &n) in &per_source {
                 counts[i] += n;
@@ -269,11 +272,11 @@ fn split(
             changed = true;
         }
     }
-    changed
+    Ok(changed)
 }
 
 pub fn specialize(
-    p: &mut Program,
+    p: &mut VerifiedProgram,
     policy: Policy,
     budget: Option<Budget>,
 ) -> Result<(Analysis, Statistics), String> {
@@ -282,7 +285,7 @@ pub fn specialize(
     let mut budget = budget.unwrap_or_else(|| Budget::for_program(p, &a));
     let mut cache = BTreeMap::new();
     for _ in 0..budget.rounds {
-        if !split(p, &a, &mut budget, &mut stats, &mut cache) {
+        if !split(p, &a, &mut budget, &mut stats, &mut cache)? {
             break;
         }
         drop(a);

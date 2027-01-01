@@ -54,21 +54,42 @@ impl Versions {
                 return Err("version and source signatures differ".into());
             }
         }
-        for (&caller, targets) in &self.routes {
-            let body = &p
+        for &caller in self.routes.keys() {
+            let fun = p
                 .functions
                 .get(caller.index())
-                .ok_or("missing version caller")?
-                .body;
-            for (&(site, definition), &version) in targets {
-                if version.index() >= p.functions.len()
-                    || definition != self.definition(version)
-                    || site.index() >= body.values().len()
-                    || !matches!(body.op(site), Op::Call | Op::CallNamed(_))
-                {
-                    return Err("invalid specialized call edge".into());
-                }
+                .ok_or("missing version caller")?;
+            self.check_caller(p, caller, &fun.body)?;
+        }
+        Ok(())
+    }
+    pub(super) fn check_caller(
+        &self,
+        p: &Program,
+        caller: Func,
+        body: &crate::Body,
+    ) -> Result<(), String> {
+        if let Some(routes) = self.routes.get(&caller) {
+            for (&(site, definition), &version) in routes {
+                self.check_route(p, body, site, definition, version)?;
             }
+        }
+        Ok(())
+    }
+    pub(super) fn check_route(
+        &self,
+        p: &Program,
+        body: &crate::Body,
+        site: Value,
+        definition: Func,
+        version: Func,
+    ) -> Result<(), String> {
+        if version.index() >= p.functions.len()
+            || definition != self.definition(version)
+            || site.index() >= body.values().len()
+            || !matches!(body.op(site), Op::Call | Op::CallNamed(_))
+        {
+            return Err("invalid specialized call edge".into());
         }
         Ok(())
     }

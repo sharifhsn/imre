@@ -35,6 +35,14 @@ struct Solver<'a> {
 
 pub fn analyze(p: &Program, policy: Policy) -> Result<Analysis, String> {
     imre_ir::verify(p)?;
+    solve(p, policy)
+}
+
+pub fn analyze_verified(p: &imre_ir::VerifiedProgram, policy: Policy) -> Result<Analysis, String> {
+    solve(p, policy)
+}
+
+fn solve(p: &Program, policy: Policy) -> Result<Analysis, String> {
     let entry = Task {
         function: Program::ENTRY,
         block: Body::ENTRY,
@@ -88,6 +96,9 @@ pub fn analyze(p: &Program, policy: Policy) -> Result<Analysis, String> {
     // never become a vacuous proof. Report the earliest unsatisfied use.
     for (i, f) in p.functions.iter().enumerate() {
         let function = Func::at(i);
+        if !s.out.frame(function).reachable() {
+            continue;
+        }
         for block in f.body.blocks() {
             let frame = s.out.frame(function);
             if !frame.live(block) {
@@ -133,7 +144,12 @@ impl<'a> Solver<'a> {
         }
     }
     fn activate(&mut self, key: Task) {
-        let live = &mut self.out.frames[key.function.index()].blocks[key.block.index()];
+        let frame = &mut self.out.frames[key.function.index()];
+        if !frame.reachable() {
+            debug_assert_eq!(key.block, Body::ENTRY);
+            frame.allocate(&self.p.function(key.function).body);
+        }
+        let live = &mut frame.blocks[key.block.index()];
         if !*live {
             *live = true;
             self.schedule(key);

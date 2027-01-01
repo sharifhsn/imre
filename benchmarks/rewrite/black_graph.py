@@ -67,6 +67,8 @@ def probe(opts, compiler, dump):
         "-I",
         opts.site,
     ]
+    if opts.stdlib:
+        cmd.extend(["--stdlib", opts.stdlib])
     if dump:
         cmd.append("--dump")
     start = time.perf_counter_ns()
@@ -87,6 +89,8 @@ def probe(opts, compiler, dump):
         .replace(os.fsencode(ENTRY), b"<entry>")
         .splitlines()
     )
+    if opts.stdlib:
+        lines = [line.replace(os.fsencode(opts.stdlib), b"<stdlib>") for line in lines]
     diagnostics = sorted(line for line in lines if b": Imre: " in line)
     if int(stable.split("issues=")[1]) != len(diagnostics) or bool(
         proc.returncode
@@ -115,11 +119,16 @@ def main():
     parser.add_argument("--before", required=True, type=Path)
     parser.add_argument("--after", required=True, type=Path)
     parser.add_argument("--site", required=True, type=Path)
+    parser.add_argument("--stdlib", type=Path, help="CPython source library root")
     parser.add_argument("--rounds", type=int, default=4)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--time", default="/usr/bin/time")
     opts = parser.parse_args()
     opts.site = opts.site.resolve()
+    if opts.stdlib:
+        opts.stdlib = opts.stdlib.resolve()
+        if not (opts.stdlib / "ast.py").is_file():
+            parser.error("expected CPython library with ast.py")
     if opts.rounds < 2 or opts.rounds % 2:
         parser.error("use a positive even number of rounds")
     builds = {"before": opts.before.resolve(), "after": opts.after.resolve()}
@@ -133,6 +142,8 @@ def main():
         "observations": {},
         "rounds": [],
     }
+    if opts.stdlib:
+        result["stdlib"] = fingerprint(opts.stdlib)
     for k, c in builds.items():
         _, stats, info = probe(opts, c, True)
         result["observations"][k] = {**info, "statistics": stats}
@@ -157,6 +168,8 @@ def main():
     result["equivalent"] = all(
         before[field] == after[field] for field in ("counts", "diagnostics", "dump")
     )
+    if opts.stdlib and result["stdlib"] != fingerprint(opts.stdlib):
+        raise ValueError("standard library changed during measurement")
     if result["site"] != fingerprint(opts.site) or any(
         digest(c.read_bytes()) != result["compilers"][k] for k, c in builds.items()
     ):

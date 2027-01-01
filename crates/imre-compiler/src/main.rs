@@ -87,7 +87,11 @@ fn run() -> Result<(), String> {
     }
 }
 
-fn compile(path: &str, mut roots: Vec<String>, stdlib: Option<&str>) -> Result<Program, String> {
+fn compile(
+    path: &str,
+    mut roots: Vec<String>,
+    stdlib: Option<&str>,
+) -> Result<ir::VerifiedProgram, String> {
     let t = Instant::now();
     let parent = std::path::Path::new(path)
         .parent()
@@ -98,7 +102,8 @@ fn compile(path: &str, mut roots: Vec<String>, stdlib: Option<&str>) -> Result<P
     let mut session = Session::project(&roots, stdlib)?;
     let program = session.compile_path(path)?;
     let indexed = t.elapsed();
-    ir::verify(&program).map_err(|err| format!("invalid semantic SSA: {err}"))?;
+    let program =
+        ir::VerifiedProgram::new(program).map_err(|err| format!("invalid semantic SSA: {err}"))?;
     if env::var_os("IMRE_TIMINGS").is_some() {
         eprintln!(
             "frontend_us={} verify_us={}",
@@ -278,7 +283,7 @@ fn layout(p: &imre_layout::Plan<'_>, dump: bool) {
 }
 
 fn solve(
-    p: &mut Program,
+    p: &mut ir::VerifiedProgram,
     policy: ir::Policy,
     optimize: bool,
 ) -> Result<imre_analysis::Analysis, String> {

@@ -2,13 +2,14 @@ use imre_frontend::Session;
 use imre_ir::{Integers, Policy, Source, verify};
 
 fn shortcuts(src: &str, mode: Integers) -> usize {
-    let mut program = Session::new()
+    let program = Session::new()
         .unwrap()
         .compile(Source {
             name: "sum.py".into(),
             text: src.into(),
         })
         .unwrap();
+    let mut program = imre_ir::VerifiedProgram::new(program).unwrap();
     let (a, report) = imre_opt::optimize(&mut program, Policy { integers: mode }).unwrap();
     verify(&program).unwrap();
     assert!(a.issues.is_empty(), "{:?}", a.issues);

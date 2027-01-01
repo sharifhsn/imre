@@ -380,3 +380,20 @@ The earlier 1,115 sites corresponded to 1,111 distinct diagnostic lines.
 Some newly separated calls expose additional unsupported operations.
 This graph still fails analysis. Rechecking all unchanged bodies per
 round also makes the rejection slower.
+
+## Verification lifetime and sparse reachability
+
+`VerifiedProgram` takes ownership of a fully checked program. The public
+interface allows read-only access, versioning a checked function, checking
+a single dispatch change and replacing a body after local verification.
+An unsuccessful edit preserves the old body. Each replacement checks
+source spans, operands, signature consistency, routes and dominance,
+including exceptional paths. Nothing holds on to the dominator tables
+of all functions. Rewriting still invalidates the old semantic solve.
+
+The solver gives every function a header and allocates the dense fact,
+block and edge tables before publishing its first arguments. An inactive
+function allocates no such rows. [Identical Black diagnostics and facts](../../benchmarks/rewrite/README.md#reusing-verification-across-context-changes)
+accompany a 32% drop in median analysis time. 61 scoped Rust tests,
+Clippy, 39 scripts and 18 packages passed. A deliberately invalid body
+replacement tests that verification remains mandatory after specialization.

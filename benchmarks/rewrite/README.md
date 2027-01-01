@@ -377,3 +377,29 @@ The wrapping version now executes fewer instructions than Codon while
 losing nine of twelve pairs on wall time. Timings include process startup.
 The median *kernel* ratios are 1.146 and 1.047 on Go, 0.197 and 0.111 on
 primes. All ratios are medians of per-round quotients.
+
+## Reusing verification across context changes
+
+[Six alternating pairs](paired_verification.json) compare the compiler
+at `ddd75899a` with a verified program and sparse frame allocation. Unlike
+the earlier effects comparison, these runs include a CPython 3.14.5
+standard library. The harness fingerprints its 1,050 Python files and
+the 133 package files separately. Each invocation starts a new process.
+The two 33,767,213-byte analysis dumps and normalized diagnostic sets
+including multiplicities match. There are still 1,264 unresolved sites.
+
+| Median | Before | After |
+| --- | ---: | ---: |
+| Analysis including context changes | 4.210 s | 2.850 s |
+| Whole command | 6.622 s | 5.051 s |
+| Peak RSS | 179,354 KiB | 160,236 KiB |
+
+```sh
+STDLIB=$(python3.14 -IB -c 'import sysconfig; print(sysconfig.get_path("stdlib"))')
+taskset -c 4 python3.14 -B benchmarks/rewrite/black_graph.py \
+    --before "$BEFORE" --after "$AFTER" --site "$SITE" --stdlib "$STDLIB" \
+    --time "$TIMER" --output paired_verification.json --rounds 6
+```
+
+These results describe compiler work up to rejection. Unmodified Black
+ran only in the CPython reference step.

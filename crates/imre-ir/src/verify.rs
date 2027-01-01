@@ -105,7 +105,7 @@ fn item_edge(body: &Body, graph: &Graph, b: BlockId, step: Value) -> bool {
         })
 }
 
-pub fn verify(program: &Program) -> Result<Vec<Graph>, String> {
+pub fn verify(program: &Program) -> Result<(), String> {
     program.versions.verify(program)?;
     let names = &program.names;
     if program.functions.is_empty() || !program.function(Program::ENTRY).params.is_empty() {
@@ -155,65 +155,130 @@ pub fn verify(program: &Program) -> Result<Vec<Graph>, String> {
         }
     }
 
-    let mut graphs = Vec::with_capacity(program.functions.len());
     for fun in &program.functions {
-        let Some(file) = program.files.get(fun.file.index()) else {
-            return Err("invalid file".into());
-        };
-        let span_ok = |s: Span| file.text.get(s.range()).is_some();
-        let body = &fun.body;
-        if !names.contains(fun.name)
-            || fun.params.iter().any(|&n| !names.contains(n))
-            || fun.params.len() != body.params(Body::ENTRY).len()
-            || fun.positional_only.saturating_add(fun.keyword_only) > fun.params.len()
-            || fun.defaults.iter().any(|n| !fun.params.contains(n))
-        {
-            return Err("invalid function signature".into());
-        }
-        if body.blocks().any(|b| !span_ok(body.end_span(b))) {
-            return Err("invalid terminator span".into());
-        }
-        for v in body.values() {
-            let op = body.op(v);
-            if !span_ok(body.span(v)) || op.symbol().is_some_and(|s| !names.contains(s)) {
-                return Err(format!("invalid source span or symbol at {v:?}"));
-            }
-            match op {
-                Op::ImportChild(n)
-                    if program.modules.get(&n).is_none_or(|m| m.parent.is_none()) =>
-                {
-                    return Err("missing parent for conditional import".into());
-                }
-                Op::Function(f)
-                    if program.versions.definition(f) != f
-                        || program
-                            .functions
-                            .get(f.index())
-                            .is_none_or(|fun| fun.defaults.len() != body.args(v).len()) =>
-                {
-                    return Err("invalid callee".into());
-                }
-                Op::Class(c)
-                    if program.classes.get(c.index()).is_none_or(|class| {
-                        class.file != fun.file
-                            || class.base_count.checked_add(class.members.len())
-                                != Some(body.args(v).len())
-                    }) =>
-                {
-                    return Err("invalid class or namespace operands".into());
-                }
-                Op::CallNamed(k)
-                    if program
-                        .keywords
-                        .get(k.index())
-                        .is_none_or(|keys| keys.len() >= body.args(v).len()) =>
-                {
-                    return Err("invalid keyword arguments".into());
-                }
-                _ => (),
-            }
-        }
-        graphs.push(verify_body(body).map_err(|e| format!("{}: {e}", program.name(fun.name)))?);
+        verify_function(program, fun)?;
     }
-    Ok(graphs)
+    Ok(())
+}
+
+fn verify_function(program: &Program, fun: &crate::Function) -> Result<(), String> {
+    let names = &program.names;
+    let Some(file) = program.files.get(fun.file.index()) else {
+        return Err("invalid file".into());
+    };
+    let span_ok = |s: Span| file.text.get(s.range()).is_some();
+    let body = &fun.body;
+    if !names.contains(fun.name)
+        || fun.params.iter().any(|&n| !names.contains(n))
+        || fun.params.len() != body.params(Body::ENTRY).len()
+        || fun.positional_only.saturating_add(fun.keyword_only) > fun.params.len()
+        || fun.defaults.iter().any(|n| !fun.params.contains(n))
+    {
+        return Err("invalid function signature".into());
+    }
+    if body.blocks().any(|b| !span_ok(body.end_span(b))) {
+        return Err("invalid terminator span".into());
+    }
+    for v in body.values() {
+        let op = body.op(v);
+        if !span_ok(body.span(v)) || op.symbol().is_some_and(|s| !names.contains(s)) {
+            return Err(format!("invalid source span or symbol at {v:?}"));
+        }
+        match op {
+            Op::ImportChild(n) if program.modules.get(&n).is_none_or(|m| m.parent.is_none()) => {
+                return Err("missing parent for conditional import".into());
+            }
+            Op::Function(f)
+                if program.versions.definition(f) != f
+                    || program
+                        .functions
+                        .get(f.index())
+                        .is_none_or(|fun| fun.defaults.len() != body.args(v).len()) =>
+            {
+                return Err("invalid callee".into());
+            }
+            Op::Class(c)
+                if program.classes.get(c.index()).is_none_or(|class| {
+                    class.file != fun.file
+                        || class.base_count.checked_add(class.members.len())
+                            != Some(body.args(v).len())
+                }) =>
+            {
+                return Err("invalid class or namespace operands".into());
+            }
+            Op::CallNamed(k)
+                if program
+                    .keywords
+                    .get(k.index())
+                    .is_none_or(|keys| keys.len() >= body.args(v).len()) =>
+            {
+                return Err("invalid keyword arguments".into());
+            }
+            _ => (),
+        }
+    }
+    verify_body(body).map_err(|e| format!("{}: {e}", program.name(fun.name)))?;
+    Ok(())
+}
+
+/// Own a verified revision. There is deliberately no DerefMut. Only the
+/// checked edits below preserve the proof, including source metadata,
+/// exceptional edges, dominance and the validity of dispatch routes.
+#[derive(Clone, Debug)]
+pub struct VerifiedProgram(Program);
+
+impl std::ops::Deref for VerifiedProgram {
+    type Target = Program;
+    fn deref(&self) -> &Program {
+        &self.0
+    }
+}
+
+impl VerifiedProgram {
+    pub fn new(program: Program) -> Result<Self, String> {
+        verify(&program)?;
+        Ok(Self(program))
+    }
+    pub fn into_inner(self) -> Program {
+        self.0
+    }
+
+    /// Shares an already verified body and signature. No declaration or
+    /// route previously referred to this fresh ID.
+    pub fn fork_function(&mut self, f: crate::Func) -> crate::Func {
+        self.0.fork_function(f)
+    }
+    pub fn redirect(
+        &mut self,
+        caller: crate::Func,
+        site: Value,
+        target: crate::Func,
+    ) -> Result<(), String> {
+        let Some(fun) = self.functions.get(caller.index()) else {
+            return Err("missing version caller".into());
+        };
+        self.versions.check_route(
+            self,
+            &fun.body,
+            site,
+            self.versions.definition(target),
+            target,
+        )?;
+        self.0.versions.select(caller, site, target);
+        Ok(())
+    }
+    /// A body rewrite may not invalidate an existing dispatch decision.
+    /// Definitions, signature and declaration-owned defaults stay intact.
+    pub fn replace_body(&mut self, f: crate::Func, body: Body) -> Result<(), String> {
+        let mut fun = self
+            .functions
+            .get(f.index())
+            .ok_or("missing function to replace")?
+            .clone();
+        fun.body = body.into();
+        verify_function(self, &fun)?;
+        self.versions.check_caller(self, f, &fun.body)?;
+        self.0.functions[f.index()] = fun;
+        Ok(())
+    }
 }

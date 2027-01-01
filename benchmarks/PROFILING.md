@@ -359,3 +359,8 @@ maps generated symbols through that build's function table. Inspect the
 LLVM and per-method opcode counts alongside the raw traces. Compare the
 [pre-extension baseline](codon_native/results/2027-01-01/integers/README.md)
 with future modes only after checking source hashes and semantics.
+
+
+See the [guarded workers](codon_native/results/2027-01-01/integers/guarded/README.md)
+and [signed-word operations](codon_native/results/2027-01-01/integers/words/README.md)
+for the subsequent measurements and the isolated Fannkuch repeat.

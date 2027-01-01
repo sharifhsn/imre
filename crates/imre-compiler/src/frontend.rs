@@ -574,8 +574,10 @@ impl<'a> ClassInfo<'a> {
             if class.can_instantiate() && !class.bases.is_empty() {
                 types.add_concrete_subclass(id, &class.bases);
             }
-            if let Some(base) = class.storage_base
-                && !fields[id].starts_with(&fields[base])
+            if class
+                .bases
+                .iter()
+                .any(|&base| !fields[id].starts_with(&fields[base]))
             {
                 return Err(graph.modules[class.definition.module].diagnostic(
                     &class.node(),
@@ -5651,6 +5653,11 @@ impl<'a> Checker<'a> {
         if let Type::Class(class) = receiver.ty
             && (self.classes.methods[class].contains_key(attribute.attr().as_str())
                 || self.implicit_documentation(class, attribute.attr().as_str())
+                // Abstract descriptors have no executable entry here.
+                // Dispatch through the finite set of concrete layouts.
+                || (self.classes.declarations.definitions[class]
+                    .abstract_methods.contains(attribute.attr().as_str()) &&
+                    self.classes.has_concrete_subclasses(class))
                 || (self.graph.receiver_method(attribute.attr().as_str())
                     && self.classes.declarations.definitions[class]
                         .concrete_methods
@@ -16309,6 +16316,11 @@ impl<'a> Checker<'a> {
                 && self.class_receiver.is_some()
             {
                 return self.class_super(call, method, owner);
+            }
+            if let Some(owner) = self.super_method_owner
+                && !method.attr().as_str().starts_with("__")
+            {
+                return self.instance_super(call, method, owner);
             }
             if let Some(owner) = self.super_method_owner
                 && let Some(storage) = self.classes.declarations.definitions[owner].storage_base

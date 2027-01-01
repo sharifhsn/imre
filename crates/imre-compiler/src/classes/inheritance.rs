@@ -103,6 +103,7 @@ pub(super) fn resolve<'syntax>(
                                 let second = layouts[next].as_ref().unwrap();
                                 if method_only_mixin(graph, second)
                                     || fieldless_sibling(parent, second)
+                                    || shared_layout_sibling(graph, parent, second)
                                     || class_data_mixin(graph, parent, second)
                                 {
                                     mixin = Some(next);
@@ -263,6 +264,42 @@ fn fieldless_sibling(left: &Class, right: &Class) -> bool {
         ast::StmtKind::Pass(_) => true,
         _ => false,
     })
+}
+
+/// Both branches inherit the same constructor and field prefix. Restrict
+/// the branches to descriptors whose C3 order can be resolved without
+/// executing a class body or merging independent instance layouts.
+fn shared_layout_sibling(graph: &SourceGraph, left: &Class, right: &Class) -> bool {
+    left.storage_base.is_some()
+        && left.storage_base == right.storage_base
+        && left.bases == right.bases
+        && [left, right].iter().all(|class| {
+            let node = class.node();
+            let module = class.definition.module;
+            class.dataclass.is_none()
+                && class.enum_members.is_none()
+                && class.exception_aliases.is_empty()
+                && class.custom_eq.is_none()
+                && !class.context_manager
+                && !class.mapping
+                && !class.fixed_slots
+                && class.allocation_guard.is_none()
+                && class.attribute_delegate.is_none()
+                && node.decorator_list().is_empty()
+                && matches!(node.arguments(), Some(args) if args.args().len() == 1 && args.keywords().is_empty())
+                && node.body().iter().all(|stmt| match stmt.classify() {
+                    ast::StmtKind::FunctionDef(method) => {
+                        !method.name().starts_with("__")
+                            && (method.decorator_list().is_empty()
+                             || matches!(method.decorator_list().as_array(), Some([d])
+                                if graph.reads_builtin(module, d.expression(), "property")
+                                || graph.reads_builtin(module, d.expression(), "staticmethod")))
+                    }
+                    ast::StmtKind::Expr(expr) => expr.value().is_string_literal_expr(),
+                    ast::StmtKind::Pass(_) => true,
+                    _ => false,
+                })
+        })
 }
 
 fn plain_mixin_root(graph: &SourceGraph, class: &Class) -> bool {

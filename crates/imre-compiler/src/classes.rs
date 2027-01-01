@@ -1452,6 +1452,16 @@ fn collect_class<'syntax>(
     let mut abstract_methods = base
         .map(|(_, parent)| parent.abstract_methods.clone())
         .unwrap_or_default();
+    // For a shared tail, the second sibling's own descriptors precede
+    // every inherited member of the first. Include pruned declarations
+    // so an unreachable body cannot expose the wrong descriptor.
+    let sibling_overrides: HashSet<_> = parents[1]
+        .filter(|(_, sibling)| !sibling.bases.is_empty())
+        .into_iter()
+        .flat_map(|(_, sibling)| sibling.node().body().iter())
+        .filter_map(|statement| statement.as_function_def_stmt().map(|m| m.name().as_str()))
+        .collect();
+    abstract_methods.retain(|name| !sibling_overrides.contains(name.as_str()));
     if direct_context {
         abstract_methods.insert("__exit__".to_owned());
     }
@@ -3193,6 +3203,12 @@ fn collect_class<'syntax>(
         }
         for (index, method) in base.methods.iter().enumerate() {
             if method.name.as_str() != "__init__" && !names.contains(method.name.as_str()) {
+                if position == 0
+                    && base.method_origins[index] != base.definition
+                    && sibling_overrides.contains(method.name.as_str())
+                {
+                    continue;
+                }
                 if base.method_kinds[index] == MethodKind::Class
                     && !graph.inherits_class_method(definition, method.name.as_str())
                 {

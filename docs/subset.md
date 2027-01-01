@@ -2093,6 +2093,16 @@ escape, including through a call to a base initializer.
 
 When a checked guard narrows an optional record stored in a mutable field, each subsequent attribute read checks the current field; clearing it through an alias produces the usual `AttributeError`.
 
+Two sibling classes can share one inherited layout when each adds only
+ordinary methods, read-only properties or static methods. Both must have
+the same single direct base, the same inherited constructor and the same
+field prefix. A child searches its first parent, then its second parent,
+then the common ancestors. A concrete property can satisfy an abstract
+declaration. Direct `super().method(...)` calls keep the receiver and
+start after the declaring class in that order. Combining independent
+constructors, extra storage on both arms or arbitrary descriptors remains
+unsupported.
+
 An instance method or getter can read `super().name` when the next
 descriptor is a plain property. Lookup starts after the class that defined
 the method in the receiver's method resolution order. The getter runs on

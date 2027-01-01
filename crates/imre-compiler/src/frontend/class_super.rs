@@ -1,5 +1,5 @@
 //! super() starts after the lexical owner in the actual receiver's MRO.
-//! The selected getter or class method still sees the original receiver.
+//! The selected descriptor still sees the original receiver.
 //! Keep these checked variants separate from the receiver's descriptors.
 use super::*;
 use crate::classes::MethodKind;
@@ -89,10 +89,11 @@ impl<'a> Visitor<'a> for Edges<'_, '_> {
                 self.lexical,
                 attr.attr().as_str(),
             )
-            && matches!(
-                (self.class_method, target.kind(self.classes)),
-                (true, MethodKind::Class) | (false, MethodKind::Property)
-            )
+            && match (self.class_method, target.kind(self.classes)) {
+                (true, MethodKind::Class) | (false, MethodKind::Property) => true,
+                (false, MethodKind::Instance) => !attr.attr().as_str().starts_with("__"),
+                _ => false,
+            }
             && !self.pending.contains(&target)
         {
             self.pending.push(target);
@@ -202,6 +203,38 @@ impl Checker<'_> {
             ));
         };
         self.read_property(signature, attr, self.local(0))
+    }
+
+    pub(super) fn instance_super(
+        &mut self,
+        call: ast::ExprCall<'_>,
+        method: ast::ExprAttribute<'_>,
+        lexical: usize,
+    ) -> Result<Expr, String> {
+        let receiver = self.class.expect("instance receiver");
+        if !self.assigned.contains(&0) || self.local(0).ty != Type::Class(receiver) {
+            return Err(error(
+                self.source,
+                &method,
+                "super() requires a bound first argument",
+            ));
+        }
+        let target = self.after_super(receiver, lexical, method)?;
+        if target.kind(self.classes.declarations) != MethodKind::Instance {
+            return Err(error(
+                self.source,
+                &method,
+                "super() requires a known base instance method",
+            ));
+        }
+        let Some(signature) = self.classes.super_methods.get(&target).cloned() else {
+            return Err(error(
+                self.source,
+                &method,
+                "missing parent method specialization",
+            ));
+        };
+        self.source_call(call, &signature, Some(self.local(0)), 1)
     }
 
     pub(super) fn class_super(

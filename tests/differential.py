@@ -55,6 +55,7 @@ SPECIALIZATIONS = (
     "classes/omitted.py",
     "classes/super_factory.py",
     "classes/super_property.py",
+    "classes/shared_layout_super.py",
     "callables/covariant_factory.py",
     "callables/cast_alias.py",
     "callables/open_literal.py",

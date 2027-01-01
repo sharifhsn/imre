@@ -296,7 +296,16 @@ REJECTED = {
             "    def get(self) -> int: return super().read()\n"
             "class Both(Storage, Cache): pass\n"
         ),
-    }, "super has no fixed native implementation"),
+    }, "super() needs a known parent descriptor"),
+    "second_base_constructor_override": ({
+        "main.py": (
+            "class Root:\n    def __init__(self, x: int): self.x = x\n"
+            "class Left(Root): pass\n"
+            "class Right(Root):\n    def __init__(self, x: int): super().__init__(x + 1)\n"
+            "class Both(Left, Right): pass\n"
+            "print(Both(1).x)\n"
+        ),
+    }, "multiple independent base classes are unsupported"),
     "second_base_has_storage": ({
         "main.py": (
             "class Left:\n    def __init__(self, x: int): self.left = x\n"

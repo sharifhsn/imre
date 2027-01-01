@@ -1,0 +1,126 @@
+//! Native compiler driver. Inspection does not certify native support.
+#![forbid(unsafe_code)]
+
+use imre_frontend::Session;
+use imre_ir::{self as ir, Op, Program, Source};
+use std::{env, process::ExitCode, time::Instant};
+
+const HELP: &str = "Usage: imre inspect FILE [--dump]\n  Inspect verified semantic SSA before reachability or native lowering.";
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> Result<(), String> {
+    let mut args = env::args().skip(1);
+    match args.next().as_deref() {
+        Some("-V" | "--version") => {
+            println!("imre {} (rewrite)", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
+        Some("-h" | "--help") => {
+            println!("{HELP}");
+            Ok(())
+        }
+        Some("inspect") => {
+            let path = args.next().ok_or(HELP)?;
+            let dump = match args.next().as_deref() {
+                Some("--dump") => true,
+                None => false,
+                _ => return Err(HELP.into()),
+            };
+            if args.next().is_some() {
+                return Err(HELP.into());
+            }
+            let p = compile(&path)?;
+            inspect(&p, dump);
+            Ok(())
+        }
+        _ => Err(HELP.into()),
+    }
+}
+
+fn compile(path: &str) -> Result<Program, String> {
+    let t = Instant::now();
+    let source = Source {
+        name: path.into(),
+        text: std::fs::read_to_string(path)
+            .map_err(|e| format!("{path}: {e}"))?
+            .into(),
+    };
+    let mut session = Session::new()?;
+    let program = session.compile(source.clone()).map_err(|e| {
+        let (line, col) = source.position(e.span.start);
+        format!("{path}:{line}:{col}: Imre: {}", e.message)
+    })?;
+    let indexed = t.elapsed();
+    ir::verify(&program).map_err(|err| format!("invalid semantic SSA: {err}"))?;
+    if env::var_os("IMRE_TIMINGS").is_some() {
+        eprintln!(
+            "frontend_us={} verify_us={}",
+            indexed.as_micros(),
+            (t.elapsed() - indexed).as_micros()
+        );
+    }
+    Ok(program)
+}
+
+fn inspect(p: &Program, dump: bool) {
+    let mut blocks = 0;
+    let mut values = 0;
+    let mut unsupported = 0;
+    for (i, fun) in p.functions.iter().enumerate() {
+        let body = &fun.body;
+        blocks += body.blocks().len();
+        values += body.values().len();
+        if dump {
+            println!("fn {i} {}", p.name(fun.name));
+        }
+        for b in body.blocks() {
+            if dump {
+                println!("  {b:?} {:?}", body.params(b));
+            }
+            for &v in body.ops(b) {
+                let op = body.op(v);
+                if let Op::Unsupported(reason) = op {
+                    unsupported += 1;
+                    let issue = p.at(
+                        ir::Func::at(i),
+                        v,
+                        format!("pending {} in {}", p.name(reason), p.name(fun.name)),
+                    );
+                    println!("{}", p.display(&issue));
+                }
+                if dump {
+                    let sym = op
+                        .symbol()
+                        .map(|s| format!(" {:?}", p.name(s)))
+                        .unwrap_or_default();
+                    println!(
+                        "    {v:?} = {op:?}{sym} {:?} {:?} {:?}",
+                        body.args(v),
+                        body.inst(v).unwind,
+                        body.span(v)
+                    );
+                }
+            }
+            if dump {
+                println!("    {:?}", body.term(b));
+                for e in body.outgoing(b) {
+                    println!("    {e:?} -> {:?} {:?}", body.target(e), body.inputs(e));
+                }
+            }
+        }
+    }
+    println!(
+        "semantic functions={} classes={} blocks={blocks} values={values} pending={unsupported}",
+        p.functions.len(),
+        p.classes.len()
+    );
+}

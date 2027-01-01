@@ -18,14 +18,11 @@ ruff_python_ast = { git = "https://github.com/sharifhsn/ruff.git", rev = "591ce9
 ruff_python_codegen = { git = "https://github.com/sharifhsn/ruff.git", rev = "591ce9d856ba5c02ddc33de5245d77cdc51380cf" }
 ruff_python_stdlib = { git = "https://github.com/sharifhsn/ruff.git", rev = "591ce9d856ba5c02ddc33de5245d77cdc51380cf" }
 ruff_python_parser = { git = "https://github.com/sharifhsn/ruff.git", rev = "591ce9d856ba5c02ddc33de5245d77cdc51380cf" }
-ruff_source_file = { git = "https://github.com/sharifhsn/ruff.git", rev = "591ce9d856ba5c02ddc33de5245d77cdc51380cf" }
 ruff_python_trivia = { git = "https://github.com/sharifhsn/ruff.git", rev = "591ce9d856ba5c02ddc33de5245d77cdc51380cf" }
 ruff_text_size = { git = "https://github.com/sharifhsn/ruff.git", rev = "591ce9d856ba5c02ddc33de5245d77cdc51380cf" }
 ruff_db = { git = "https://github.com/sharifhsn/ruff.git", rev = "591ce9d856ba5c02ddc33de5245d77cdc51380cf" }
-ty_python_semantic = { git = "https://github.com/sharifhsn/ruff.git", rev = "591ce9d856ba5c02ddc33de5245d77cdc51380cf" }
 ty_python_core = { git = "https://github.com/sharifhsn/ruff.git", rev = "591ce9d856ba5c02ddc33de5245d77cdc51380cf" }
 ty_module_resolver = { git = "https://github.com/sharifhsn/ruff.git", rev = "591ce9d856ba5c02ddc33de5245d77cdc51380cf" }
-ty_site_packages = { git = "https://github.com/sharifhsn/ruff.git", rev = "591ce9d856ba5c02ddc33de5245d77cdc51380cf" }
 ty_vendored = { git = "https://github.com/sharifhsn/ruff.git", rev = "591ce9d856ba5c02ddc33de5245d77cdc51380cf" }
 salsa = "=0.29.0"
 # Salsa's generated code and runtime must use matching internal macro rules.

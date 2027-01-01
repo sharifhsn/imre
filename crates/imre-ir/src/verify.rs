@@ -141,6 +141,8 @@ pub fn verify(program: &Program) -> Result<Vec<Graph>, String> {
         if !names.contains(fun.name)
             || fun.params.iter().any(|&n| !names.contains(n))
             || fun.params.len() != body.params(Body::ENTRY).len()
+            || fun.positional_only.saturating_add(fun.keyword_only) > fun.params.len()
+            || fun.defaults.iter().any(|n| !fun.params.contains(n))
         {
             return Err("invalid function signature".into());
         }
@@ -153,7 +155,12 @@ pub fn verify(program: &Program) -> Result<Vec<Graph>, String> {
                 return Err(format!("invalid source span or symbol at {v:?}"));
             }
             match op {
-                Op::Function(f) if f.index() >= program.functions.len() => {
+                Op::Function(f)
+                    if program
+                        .functions
+                        .get(f.index())
+                        .is_none_or(|fun| fun.defaults.len() != body.args(v).len()) =>
+                {
                     return Err("invalid callee".into());
                 }
                 Op::Class(c) if c.index() >= program.classes.len() => {

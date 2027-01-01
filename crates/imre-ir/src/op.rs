@@ -2,7 +2,7 @@ use crate::{Class, Func, Keywords, Symbol};
 
 // Parameter and constant identities are logical. Even arbitrarily long integer
 // literals need just one symbol, regardless of storage and overflow policy.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Op {
     Param,
     None,
@@ -13,6 +13,7 @@ pub enum Op {
     Function(Func),
     Class(Class),
     Builtin(Builtin),
+    Import(Symbol),
     Unbound(Symbol),
     ReadLocal(Symbol),
     LoadGlobal(Symbol),
@@ -36,6 +37,7 @@ pub enum Op {
     SetIndex,
     DeleteIndex,
     Unpack(u32),
+    Project(u32),
     Iter,
     Advance,
     Ready,
@@ -48,7 +50,7 @@ pub enum Op {
     Unsupported(Symbol),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Builtin {
     Print,
     Range,
@@ -90,7 +92,7 @@ pub enum Builtin {
     RandRange,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Binary {
     Add,
     Sub,
@@ -107,7 +109,7 @@ pub enum Binary {
     Shr,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Unary {
     Pos,
     Neg,
@@ -115,7 +117,7 @@ pub enum Unary {
     Not,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Compare {
     Eq,
     Ne,
@@ -157,23 +159,24 @@ impl Op {
     pub fn accepts(self, arity: usize) -> bool {
         use Op::*;
         match self {
-            Param | None | Bool(_) | Int(_) | Float(_) | Str(_) | Function(_) | Class(_)
-            | Builtin(_) | Unbound(_) | LoadGlobal(_) | DeleteGlobal(_) | Sent | Exception
-            | Unsupported(_) => arity == 0,
+            Param | None | Bool(_) | Int(_) | Float(_) | Str(_) | Import(_) | Builtin(_)
+            | Unbound(_) | LoadGlobal(_) | DeleteGlobal(_) | Sent | Exception | Unsupported(_) => {
+                arity == 0
+            }
             ReadLocal(_) | StoreGlobal(_) | Get(_) | Delete(_) | Unary(_) | Truth | Unpack(_)
-            | Iter | Advance | Ready | Item => arity == 1,
+            | Iter | Advance | Ready | Item | Project(_) => arity == 1,
             Set(_) | Binary(_) | Augment(_) | Compare(_) | Index | DeleteIndex => arity == 2,
             SetIndex => arity == 3,
             Call | CallNamed(_) => arity >= 1,
             Dict => arity.is_multiple_of(2),
-            Tuple | List | SetLiteral => true,
+            Tuple | List | SetLiteral | Function(_) | Class(_) => true,
         }
     }
 
     pub fn symbol(self) -> Option<Symbol> {
         use Op::*;
         match self {
-            Int(n) | Float(n) | Str(n) | Unbound(n) | ReadLocal(n) | LoadGlobal(n)
+            Int(n) | Float(n) | Str(n) | Unbound(n) | ReadLocal(n) | LoadGlobal(n) | Import(n)
             | StoreGlobal(n) | DeleteGlobal(n) | Get(n) | Set(n) | Delete(n) | Unsupported(n) => {
                 Some(n)
             }

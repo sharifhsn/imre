@@ -1,0 +1,244 @@
+use super::{Lower, binary, span};
+use imre_ir::*;
+use ruff_python_ast::{self as ast, Expr, ExprKind as E};
+
+fn compare(op: ast::CmpOp) -> Compare {
+    use ast::CmpOp as C;
+    match op {
+        C::Eq => Compare::Eq,
+        C::NotEq => Compare::Ne,
+        C::Lt => Compare::Lt,
+        C::LtE => Compare::Le,
+        C::Gt => Compare::Gt,
+        C::GtE => Compare::Ge,
+        C::Is => Compare::Is,
+        C::IsNot => Compare::IsNot,
+        C::In => Compare::In,
+        C::NotIn => Compare::NotIn,
+    }
+}
+
+impl<'ast> Lower<'_, 'ast, '_> {
+    pub(super) fn expr(&mut self, e: Expr<'ast>) -> Value {
+        let at = span(e);
+        match e.classify() {
+            E::Name(n) => self.load(n.id(), at),
+            E::NoneLiteral(_) => self.ssa.emit(Op::None, &[], at),
+            E::BooleanLiteral(b) => self.ssa.emit(Op::Bool(b.value()), &[], at),
+            E::StringLiteral(s) => {
+                let text = self.intern(s.value().to_str());
+                self.ssa.emit(Op::Str(text), &[], at)
+            }
+            E::NumberLiteral(n) => {
+                let op = match n.value() {
+                    ast::Number::Int(i) => Op::Int(self.intern(&i.to_string())),
+                    ast::Number::Float(x) => Op::Float(self.intern(&x.to_string())),
+                    ast::Number::Complex { .. } => return self.unsupported(at, "complex literal"),
+                };
+                self.ssa.emit(op, &[], at)
+            }
+            E::UnaryOp(u) => {
+                let op = match u.op() {
+                    ast::UnaryOp::UAdd => Unary::Pos,
+                    ast::UnaryOp::USub => Unary::Neg,
+                    ast::UnaryOp::Invert => Unary::Invert,
+                    ast::UnaryOp::Not => Unary::Not,
+                };
+                let v = self.expr(u.operand());
+                self.ssa.emit(Op::Unary(op), &[v], at)
+            }
+            E::BinOp(b) => {
+                let lhs = self.expr(b.left());
+                let rhs = self.expr(b.right());
+                self.ssa.emit(Op::Binary(binary(b.op())), &[lhs, rhs], at)
+            }
+            E::Attribute(get) => {
+                let base = self.expr(get.value());
+                let id = self.intern(get.attr().as_str());
+                self.ssa.emit(Op::Get(id), &[base], at)
+            }
+            E::Subscript(get) => {
+                let base = self.expr(get.value());
+                let index = self.expr(get.slice());
+                self.ssa.emit(Op::Index, &[base, index], at)
+            }
+            E::Call(call) => {
+                let mut args = vec![self.expr(call.func())];
+                args.extend(call.arguments().args().iter().map(|x| self.expr(x)));
+                let mut names = vec![];
+                for key in call.arguments().keywords() {
+                    let Some(name) = key.arg() else {
+                        return self.unsupported(at, "expanded keywords");
+                    };
+                    names.push(self.intern(name.as_str()));
+                    args.push(self.expr(key.value()));
+                }
+                let op = if names.is_empty() {
+                    Op::Call
+                } else {
+                    let id = Keywords::at(self.unit.ir.keywords.len());
+                    self.unit.ir.keywords.push(names);
+                    Op::CallNamed(id)
+                };
+                self.ssa.emit(op, &args, at)
+            }
+            E::BoolOp(boolop) => {
+                let join = self.ssa.block();
+                let out = self.ssa.builder.param(join, at);
+                let mut iter = boolop.values().iter().peekable();
+                while let Some(node) = iter.next() {
+                    let value = self.expr(node);
+                    if iter.peek().is_some() {
+                        self.ssa.short_circuit(
+                            value,
+                            boolop.op() == ast::BoolOp::Or,
+                            join,
+                            span(node),
+                        );
+                    } else {
+                        self.ssa.jump(join, &[value], at);
+                    }
+                }
+                self.ssa.enter(join);
+                out
+            }
+            E::Compare(c) => {
+                let mut left = self.expr(c.operands().at(0));
+                let mut join = None;
+                for (i, op) in c.ops().iter().enumerate() {
+                    let right = self.expr(c.operands().at(i + 1));
+                    let v = self.ssa.emit(Op::Compare(compare(op)), &[left, right], at);
+                    if i + 1 == c.ops().len() {
+                        let Some((join, out)) = join else {
+                            return v;
+                        };
+                        self.ssa.jump(join, &[v], at);
+                        self.ssa.enter(join);
+                        return out;
+                    }
+                    let &(target, _) = &*join.get_or_insert_with(|| {
+                        let target = self.ssa.block();
+                        (target, self.ssa.builder.param(target, at))
+                    });
+                    self.ssa.short_circuit(v, false, target, at);
+                    left = right;
+                }
+                unreachable!("valid comparison has an operator")
+            }
+            E::If(choice) => {
+                let v = self.expr(choice.test());
+                let condition = self.truth(v, span(choice.test()));
+                let yes = self.ssa.block();
+                let no = self.ssa.block();
+                let join = self.ssa.block();
+                let out = self.ssa.builder.param(join, at);
+                self.ssa.branch(condition, yes, no, at);
+                for (block, node) in [(yes, choice.body()), (no, choice.orelse())] {
+                    self.ssa.enter(block);
+                    let value = self.expr(node);
+                    self.ssa.jump(join, &[value], at);
+                }
+                self.ssa.enter(join);
+                out
+            }
+            E::Tuple(tuple) => {
+                let args: Vec<_> = tuple.elts().iter().map(|e| self.expr(e)).collect();
+                self.ssa.emit(Op::Tuple, &args, at)
+            }
+            E::ListComp(c) => self.list_comp(c),
+            E::List(list) => {
+                let args: Vec<_> = list.elts().iter().map(|e| self.expr(e)).collect();
+                self.ssa.emit(Op::List, &args, at)
+            }
+            E::Set(set) => {
+                let args: Vec<_> = set.elts().iter().map(|e| self.expr(e)).collect();
+                self.ssa.emit(Op::SetLiteral, &args, at)
+            }
+            E::Dict(dict) => {
+                let mut args = vec![];
+                for item in dict.items().iter() {
+                    let Some(key) = item.key else {
+                        return self.unsupported(at, "dictionary unpacking");
+                    };
+                    args.push(self.expr(key));
+                    args.push(self.expr(item.value));
+                }
+                self.ssa.emit(Op::Dict, &args, at)
+            }
+            E::Named(assign) => {
+                let v = self.expr(assign.value());
+                self.store(assign.target(), v);
+                v
+            }
+            _ => self.unsupported(at, "expression"),
+        }
+    }
+
+    fn list_comp(&mut self, c: ast::ExprListComp<'ast>) -> Value {
+        let at = span(c);
+        if c.generators().iter().any(|g| g.is_async()) {
+            return self.unsupported(at, "async comprehension");
+        }
+        // The first iterable belongs to the enclosing scope. Save outer SSA
+        // definitions, including unbound locals, across the inlined scope.
+        let first = self.expr(c.generators().at(0).iter());
+        let scope =
+            self.unit
+                .index
+                .node_scope(ty_python_core::scope::NodeWithScopeRef::ListComprehension(
+                    c,
+                ));
+        let mut saved = vec![];
+        for symbol in self
+            .unit
+            .index
+            .place_table(scope)
+            .symbols()
+            .filter(|s| s.is_local())
+        {
+            let key = self.intern(symbol.name().as_str());
+            let old = if self.locals.insert(key) {
+                None
+            } else {
+                Some(self.ssa.read(key, at))
+            };
+            saved.push((key, old));
+            let missing = self.ssa.emit(Op::Unbound(key), &[], at);
+            self.ssa.put(key, missing);
+        }
+        let list = self.ssa.emit(Op::List, &[], at);
+        self.comp_loop(c, 0, first, list);
+        for (key, old) in saved {
+            if let Some(value) = old {
+                self.ssa.put(key, value);
+            } else {
+                self.locals.remove(&key);
+            }
+        }
+        list
+    }
+
+    fn comp_loop(&mut self, c: ast::ExprListComp<'ast>, i: usize, source: Value, list: Value) {
+        let gen_ = c.generators().at(i);
+        let at = span(gen_);
+        let (header, exhausted) = self.begin_for(source, gen_.target(), at);
+        for test in gen_.ifs() {
+            let value = self.expr(test);
+            let truth = self.truth(value, span(test));
+            let keep = self.ssa.block();
+            self.ssa.branch(truth, keep, header, span(test));
+            self.ssa.enter(keep);
+        }
+        if let Some(next) = c.generators().get(i + 1) {
+            let source = self.expr(next.iter());
+            self.comp_loop(c, i + 1, source, list);
+        } else {
+            let value = self.expr(c.elt());
+            let append = self.intern("append");
+            let target = self.ssa.emit(Op::Get(append), &[list], at);
+            self.ssa.emit(Op::Call, &[target, value], at);
+        }
+        self.ssa.jump(header, &[], at);
+        self.ssa.enter(exhausted);
+    }
+}

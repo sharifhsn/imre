@@ -76,6 +76,9 @@ pub struct Function {
     pub file: File,
     pub name: Symbol,
     pub params: Vec<Symbol>,
+    pub defaults: Vec<Symbol>,
+    pub positional_only: usize,
+    pub keyword_only: usize,
     pub body: Body,
 }
 

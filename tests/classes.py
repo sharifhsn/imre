@@ -523,7 +523,25 @@ def invalid_slot_prefix(base: str, slots: str) -> str:
 
 FINAL_MAPPING = (FIXTURES / "finalclass_plain.py").read_text()
 
+CACHE_FIELD = """class Item:
+    def __init__(self, value: str | None):
+        self.value = value
+
+    def cached(self, alias: Item, fallback: str | None) -> str:
+        if self.value is None:
+            self.value = "ready"
+        return self.value
+
+
+print(Item(None).cached(Item(None), None))
+"""
+
 REJECTED = {
+    "absent_nullable_fill": CACHE_FIELD.replace('self.value = "ready"', 'self.value = fallback'),
+    "absent_other_owner": CACHE_FIELD.replace('self.value = "ready"', 'alias.value = "ready"'),
+    "absent_intervening_store": CACHE_FIELD.replace(
+        'return self.value', 'alias.value = None\n        return self.value'
+    ),
     "listid_base_equal": '''class Shape:
     def __init__(self, name: str) -> None:
         self.name = name

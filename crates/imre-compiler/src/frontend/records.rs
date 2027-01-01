@@ -811,19 +811,41 @@ pub(super) fn present_field(types: &Types, test: &Expr, truth: bool) -> Option<(
     Some((slot, *field))
 }
 
-/// Only the empty arm can carry an unchanged field to the following statement.
+/// A final direct store of a populated optional establishes its value
+/// even if the RHS ran arbitrary Python. Do not follow aliases or carry
+/// the fact across any later operation. A setter lowers to a call.
+fn stored_present(arm: &[Statement]) -> Option<(usize, usize)> {
+    let Statement::SetField(owner, field, value) = arm.last()? else {
+        return None;
+    };
+    let ExprKind::Local(slot) = owner.kind else {
+        return None;
+    };
+    matches!(value.kind, ExprKind::Present(_)).then_some((slot, *field))
+}
+
+/// Join proofs from all normal predecessors of the next statement.
+/// Only an empty arm can keep the proof from the original test.
 pub(super) fn fallthrough_field(types: &Types, body: &[Statement]) -> Option<(usize, usize)> {
     let [.., Statement::If(test, yes, no)] = body else {
-        return None;
+        return stored_present(body);
     };
     let exits =
         |arm: &[Statement]| matches!(arm.last(), Some(Statement::Raise(_) | Statement::Return(_)));
-    if no.is_empty() && exits(yes) {
-        present_field(types, test, false)
-    } else if yes.is_empty() && exits(no) {
-        present_field(types, test, true)
+    let proof = |arm: &[Statement], truth| {
+        if arm.is_empty() {
+            present_field(types, test, truth)
+        } else {
+            stored_present(arm)
+        }
+    };
+    if exits(yes) {
+        proof(no, false)
+    } else if exits(no) {
+        proof(yes, true)
     } else {
-        None
+        let field = proof(yes, true)?;
+        (proof(no, false)? == field).then_some(field)
     }
 }
 

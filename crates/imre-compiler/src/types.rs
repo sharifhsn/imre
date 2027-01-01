@@ -3568,6 +3568,61 @@ impl Types {
         }
     }
 
+    /// Facts use the original union's tags. Keep a join only when both
+    /// incoming views are subsets of that storage, including optional zero.
+    /// In particular, related classes need not share a concrete tag, and
+    /// an ABI-compatible callback is not proof of a different signature.
+    pub(crate) fn join_union_facts(&self, storage: Type, left: Type, right: Type) -> Option<Type> {
+        let payload = self.payload(storage).unwrap_or(storage);
+        let tags = self.members(payload)?;
+        let mut present = Vec::new();
+        let mut nullable = false;
+        for view in [left, right] {
+            if view == Type::None {
+                nullable = true;
+                continue;
+            }
+            let part = self.payload(view).unwrap_or(view);
+            nullable |= part != view;
+            for member in self.members(part).unwrap_or_else(|| vec![part]) {
+                if !tags.contains(&member) {
+                    return None;
+                }
+                if !present.contains(&member) {
+                    present.push(member);
+                }
+            }
+        }
+        if nullable && storage == payload {
+            return None;
+        }
+        if present.len() == tags.len() {
+            // Only the presence proof can survive a full set of tags.
+            return (!nullable && storage != payload).then_some(payload);
+        }
+        if let [one] = present.as_slice() {
+            return if nullable {
+                self.optional_union_member(storage, *one)
+                    .then(|| self.optional(*one))
+            } else {
+                Some(*one)
+            };
+        }
+        // Use declaration order so a change in predecessor order cannot
+        // change type identity or the selected ABI. Reject any normalization
+        // that would introduce or erase a tag.
+        let selected = tags
+            .into_iter()
+            .filter(|ty| present.contains(ty))
+            .collect::<Vec<_>>();
+        let view = self.declared_union(&selected)?;
+        let actual = self.members(view)?;
+        if actual.len() != selected.len() || !actual.iter().all(|ty| selected.contains(ty)) {
+            return None;
+        }
+        Some(if nullable { self.optional(view) } else { view })
+    }
+
     /// A projection must select one of the actual tags of the stored
     /// union. A related class or a callable with a similar ABI is not
     /// sufficient. An optional projection preserves the absent word.
@@ -3966,6 +4021,51 @@ pub(crate) fn native_union_tag(ty: Type) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flow_joins_never_introduce_or_drop_stored_tags() {
+        let types = Types::default();
+        let tags = [
+            Type::Str,
+            Type::Bytes,
+            Type::RegexPattern,
+            Type::RegexBytesPattern,
+            Type::None,
+        ];
+        let view = |mask: usize| {
+            let members = tags
+                .iter()
+                .enumerate()
+                .filter_map(|(bit, &ty)| (mask & (1 << bit) != 0).then_some(ty))
+                .collect::<Vec<_>>();
+            types.declared_union(&members).unwrap()
+        };
+        let all = (1 << tags.len()) - 1;
+        let storage = view(all);
+        for left in 1..all {
+            for right in 1..all {
+                let merged = types.join_union_facts(storage, view(left), view(right));
+                assert_eq!(
+                    merged,
+                    types.join_union_facts(storage, view(right), view(left))
+                );
+                if let Some(merged) = merged {
+                    assert_eq!(merged, view(left | right), "{left} {right}");
+                }
+            }
+        }
+        let patterns = view(12);
+        assert_eq!(
+            types.join_union_facts(storage, Type::None, patterns),
+            Some(view(28))
+        );
+        assert_eq!(
+            types.join_union_facts(storage, view(3), patterns),
+            Some(view(15))
+        );
+        assert_eq!(types.join_union_facts(storage, Type::Bool, patterns), None);
+        assert_eq!(types.join_union_facts(view(15), Type::None, patterns), None);
+    }
 
     #[test]
     fn tagged_container_arms_are_canonical_and_invariant() {

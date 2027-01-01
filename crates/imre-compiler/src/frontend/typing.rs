@@ -492,6 +492,87 @@ pub(super) fn cast_arguments(call: &ast::ExprCall) -> Option<(&ast::Expr, &ast::
     (!target.is_starred_expr() && !value.is_starred_expr()).then_some((target, value))
 }
 
+/// A cast is an identity call. A literal alias used at a reachable cast
+/// boundary can carry a value outside the annotation. Use ordinary scalar
+/// storage for that alias consistently across the module graph. Other
+/// aliases, even with the same literal set, retain their own proofs.
+pub(super) fn alias_layout(graph: &SourceGraph, alias: (ModuleId, usize), declared: Type) -> Type {
+    let storage = match declared {
+        Type::StrLiteral(_) => Type::Str,
+        Type::IntLiteral(_) => Type::Int,
+        Type::BoolLiteral(_) => Type::Bool,
+        _ => return declared,
+    };
+    if graph.reachable_only()
+        && graph
+            .open_literal_domains
+            .get_or_init(|| cast_targets(graph))
+            .contains(&alias)
+    {
+        storage
+    } else {
+        declared
+    }
+}
+
+fn cast_targets(graph: &SourceGraph) -> HashSet<(ModuleId, usize)> {
+    struct Targets<'g> {
+        graph: &'g SourceGraph,
+        module: ModuleId,
+        targets: HashSet<(ModuleId, usize)>,
+    }
+
+    impl<'a> Visitor<'a> for Targets<'_> {
+        fn visit_expr(&mut self, expression: &'a ast::Expr) {
+            if let ast::Expr::Call(call) = expression
+                && let Some((target, _)) = cast_arguments(call)
+                && matches!(target, ast::Expr::Name(_) | ast::Expr::Attribute(_))
+                && self.graph.resolve(self.module, &call.func)
+                    == Some(Binding::Intrinsic(Intrinsic::Cast))
+                && let Some(Binding::TypeAlias(owner, index)) =
+                    self.graph.resolve(self.module, target)
+                && matches!(
+                    self.graph.modules[owner].aliases[index],
+                    crate::modules::TypeAlias::Expression(_)
+                )
+            {
+                self.targets.insert((owner, index));
+            }
+            walk_expr(self, expression);
+        }
+    }
+
+    let mut uses = Targets {
+        graph,
+        module: graph.entry,
+        targets: HashSet::new(),
+    };
+    for (module, unit) in graph.modules.iter().enumerate() {
+        if !unit.is_python_source() {
+            continue;
+        }
+        uses.module = module;
+        for (statement, stmt) in unit.parsed.syntax().body.iter().enumerate() {
+            match stmt {
+                ast::Stmt::FunctionDef(_)
+                    if !graph.includes(DefinitionId { module, statement }) => {}
+                ast::Stmt::ClassDef(class) => {
+                    for member in &class.body {
+                        if let ast::Stmt::FunctionDef(function) = member
+                            && !graph.includes_method(module, function)
+                        {
+                            continue;
+                        }
+                        uses.visit_stmt(member);
+                    }
+                }
+                _ => uses.visit_stmt(stmt),
+            }
+        }
+    }
+    uses.targets
+}
+
 pub(super) fn quoted_cast_arguments(
     call: &ast::ExprCall,
 ) -> Option<(&ast::ExprStringLiteral, &ast::Expr)> {

@@ -3027,6 +3027,7 @@ impl SourceModule {
 
 pub(crate) struct SourceGraph {
     pub(crate) decorated_functions: HashSet<DefinitionId>,
+    pub(crate) open_literal_domains: std::sync::OnceLock<HashSet<(ModuleId, usize)>>,
     /// Fixed at graph construction, in the checked resolver's search order.
     pub(crate) filesystem_roots: Box<[PathBuf]>,
     pub(crate) command_path_count: usize,
@@ -3191,6 +3192,7 @@ impl SourceGraph {
     }
 
     pub(crate) fn include_implicit_methods(&mut self, methods: &HashSet<MethodId>) {
+        self.open_literal_domains.take();
         self.reachable = Some(Arc::new(reachability::Reachable::collect_with_methods(
             self, methods,
         )));
@@ -4852,6 +4854,7 @@ impl<'a> Loader<'a> {
         let command_path_count = self.command_path.paths.len();
         let mut graph = SourceGraph {
             decorated_functions: HashSet::new(),
+            open_literal_domains: std::sync::OnceLock::new(),
             command_path_count,
             filesystem_roots: self
                 .command_path

@@ -202,12 +202,25 @@ impl Checker<'_> {
             if let Type::Class(id) = ty {
                 for layout in self.classes.declarations.concrete_layouts(id) {
                     self.require_protocol(layout, "__repr__", at)?;
+                    // An exact base or sibling can still use its own default
+                    // descriptor even when a derived record overrides repr.
+                    if dataclass_values::can_format_concrete(
+                        Type::Class(layout),
+                        self.types,
+                        self.classes,
+                    ) {
+                        continue;
+                    }
                     let Some(method) = self.field_repr_method(layout) else {
                         return Ok(None);
                     };
                     methods.push(method);
                 }
-            } else if self.inherits_object_format(ty) || matches!(ty, Type::Optional(_)) {
+            } else if self.inherits_object_format(ty)
+                || matches!(ty, Type::Optional(_))
+                || self.types.sequence_union_element(ty).is_some()
+                || self.types.var_tuple_element(ty).is_some()
+            {
                 pending.extend(self.types.children(ty));
             } else if !ty.is_format_scalar() && !matches!(ty, Type::StrLiteral(_)) {
                 return Ok(None);

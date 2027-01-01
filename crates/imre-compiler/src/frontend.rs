@@ -35,6 +35,7 @@ mod assignments;
 mod asyncio;
 mod binary_struct;
 mod binascii;
+mod builtin_attributes;
 mod bytes;
 mod cache_paths;
 mod cached_properties;
@@ -2868,20 +2869,23 @@ fn signature(
                                 && !class_info.has_concrete_subclasses(m.class)
                                 && !function.name.as_str().starts_with("__")
                         });
+                        // A method reached via several receiver classes needs a
+                        // common signature. Keep the physical owner in its tag
+                        // for read-only arguments, including static overrides.
+                        let shared = method.is_some_and(|m| {
+                            element == Type::Str
+                                || (classes.definitions[m.class].initializer != Some(m.index)
+                                    && matches!(element, Type::Class(_))
+                                    && !types.is_value_struct(element))
+                        });
                         if matches!(tuple_reads, sequences::Layout::PreserveOwner) ||
-                            (matches!(tuple_reads, sequences::Layout::ListOrTuple) && parameter.default.is_none() && direct) {
+                            (matches!(tuple_reads, sequences::Layout::ListOrTuple) && parameter.default.is_none() && (direct || shared)) {
                             return Ok(types.sequence_union(list));
                         }
                         if matches!(tuple_reads, sequences::Layout::Specialize) && parameter.default.is_none() {
                             if direct {
                                 sequence_parameters.push((index, list));
-                            } else if element == Type::Str
-                                && method.is_some_and(|m| m.kind(classes) == crate::classes::MethodKind::Instance)
-                            {
-                                // Shared instance signatures cannot specialize independently
-                                // at each call. The read proof above permits either physical
-                                // owner. Keep their tag across every override and let the
-                                // ordinary signature checks reject incompatible declarations.
+                            } else if shared {
                                 return Ok(types.sequence_union(list));
                             } else if method.is_some_and(|m| classes.definitions[m.class].initializer == Some(m.index))
                             {
@@ -3834,7 +3838,7 @@ fn annotation_with_aliases(
                         invalid("recursive list aliases require fixed tuple back references")
                     });
             }
-            return annotation_with_aliases(
+            let declared = annotation_with_aliases(
                 value,
                 graph,
                 (origin, &module.source),
@@ -3842,7 +3846,8 @@ fn annotation_with_aliases(
                 types,
                 owner,
                 alias_depth + 1,
-            );
+            )?;
+            return Ok(typing::alias_layout(graph, (origin, index), declared));
         }
     }
     if let ast::Expr::StringLiteral(value) = expression {
@@ -5510,6 +5515,59 @@ impl<'a> Checker<'a> {
             "hex" => Some("float.hex"),
             _ => None,
         }
+    }
+
+    /// Select a dynamic record member before ordinary fixed-field access.
+    /// This lookup consumes the evaluated receiver exactly once, whether
+    /// the member came from Python syntax or a literal format template.
+    fn record_member(
+        &mut self,
+        receiver: Expr,
+        attribute: &ast::ExprAttribute,
+    ) -> Result<std::ops::ControlFlow<Expr, Expr>, String> {
+        if let Some(layouts) = self.types.exact_record_union(receiver.ty) {
+            return self
+                .read_union_attribute(layouts, receiver, attribute)
+                .map(std::ops::ControlFlow::Break);
+        }
+        if let Some(field) = self.setup_field(receiver.ty, attribute.attr.as_str()) {
+            return self
+                .read_setup_field(receiver, attribute, field)
+                .map(std::ops::ControlFlow::Break);
+        }
+        if let Type::Class(class) = receiver.ty
+            && let Some(ty) = self.interface_data_type(class, attribute.attr.as_str())
+        {
+            return self
+                .interface_data_read(attribute, class, receiver, ty)
+                .map(std::ops::ControlFlow::Break);
+        }
+        if let Type::Class(class) = receiver.ty
+            && (self.classes.methods[class].contains_key(attribute.attr.as_str())
+                || self.implicit_documentation(class, attribute.attr.as_str())
+                || (self.graph.receiver_method(attribute.attr.as_str())
+                    && self.classes.declarations.definitions[class]
+                        .concrete_methods
+                        .contains(attribute.attr.as_str()))
+                || (attribute.attr.as_str() == "__float__" && self.decimal_class(class))
+                || matches!(
+                    self.classes.declarations.definitions[class]
+                        .static_bindings
+                        .get(attribute.attr.as_str()),
+                    Some(
+                        crate::classes::ClassValue::Runtime { .. }
+                            | crate::classes::ClassValue::String(_)
+                            | crate::classes::ClassValue::ExceptionInteger(_)
+                            | crate::classes::ClassValue::DisabledHash
+                            | crate::classes::ClassValue::Strings { .. }
+                    )
+                ))
+        {
+            return self
+                .class_attribute(attribute, class, Some(receiver), None)
+                .map(std::ops::ControlFlow::Break);
+        }
+        Ok(std::ops::ControlFlow::Continue(receiver))
     }
 
     /// Read a field once, including when its value is the callee. A guard
@@ -8386,7 +8444,7 @@ impl<'a> Checker<'a> {
                 .last_mut()
                 .expect("break targets an active loop");
             if let Some(current) = current.as_ref() {
-                previous.retain_common(current);
+                previous.retain_common(current, self.types, &self.locals);
             }
             *current = Some(previous);
         }
@@ -11115,7 +11173,15 @@ impl<'a> Checker<'a> {
                 exit_fixed = joined.is_some();
             }
         }
-        let no_falls = if let Some(tail) = otherwise {
+        // A proven true condition excludes this fallback. The condition
+        // itself remains live (including calls and exceptions). Preserve
+        // any declarations that may affect reachable name resolution.
+        let no_falls = if self.graph.reachable_only()
+            && falls_at_cutoff.is_some()
+            && otherwise.is_some_and(|body| self.dead_suite_preserves_bindings(body))
+        {
+            false
+        } else if let Some(tail) = otherwise {
             let guards = self.present_fields.len();
             self.enter_namespace_guards(last_test, false, tail);
             self.present_fields.extend(else_field);
@@ -15233,40 +15299,10 @@ impl<'a> Checker<'a> {
                 {
                     return Err(self.unsupported_builtin("unittest.mock call tuple", attribute));
                 }
-                if let Some(layouts) = self.types.exact_record_union(receiver.ty) {
-                    return self.read_union_attribute(layouts, receiver, attribute);
-                }
-                if let Some(field) = self.setup_field(receiver.ty, attribute.attr.as_str()) {
-                    return self.read_setup_field(receiver, attribute, field);
-                }
-                if let Type::Class(class) = receiver.ty
-                    && let Some(ty) = self.interface_data_type(class, attribute.attr.as_str())
-                {
-                    return self.interface_data_read(attribute, class, receiver, ty);
-                }
-                if let Type::Class(class) = receiver.ty
-                    && (self.classes.methods[class].contains_key(attribute.attr.as_str())
-                        || self.implicit_documentation(class, attribute.attr.as_str())
-                        || (self.graph.receiver_method(attribute.attr.as_str())
-                            && self.classes.declarations.definitions[class]
-                                .concrete_methods
-                                .contains(attribute.attr.as_str()))
-                        || (attribute.attr.as_str() == "__float__" && self.decimal_class(class))
-                        || matches!(
-                            self.classes.declarations.definitions[class]
-                                .static_bindings
-                                .get(attribute.attr.as_str()),
-                            Some(
-                                crate::classes::ClassValue::Runtime { .. }
-                                    | crate::classes::ClassValue::String(_)
-                                    | crate::classes::ClassValue::ExceptionInteger(_)
-                                    | crate::classes::ClassValue::DisabledHash
-                                    | crate::classes::ClassValue::Strings { .. }
-                            )
-                        ))
-                {
-                    return self.class_attribute(attribute, class, Some(receiver), None);
-                }
+                let receiver = match self.record_member(receiver, attribute)? {
+                    std::ops::ControlFlow::Break(value) => return Ok(value),
+                    std::ops::ControlFlow::Continue(receiver) => receiver,
+                };
                 if let Type::Class(class) = receiver.ty
                     && self.native_mock(class)
                     && !Self::mock_state_member(attribute.attr.as_str())
@@ -19896,6 +19932,14 @@ impl<'a> Checker<'a> {
                 ty,
                 kind: ExprKind::Builtin(Builtin::Typing(op), args),
             });
+        }
+        if name == "hasattr"
+            && let [receiver, key] = args.as_slice()
+            && let ExprKind::Str(member) = &key.kind
+            && let Some(result) = self.builtin_presence(receiver, member)
+        {
+            self.reject_builtin_keywords(call)?;
+            return Ok(result);
         }
         if matches!(name, "getattr" | "setattr" | "delattr")
             && let Some(value) = self.late_attribute_builtin(name, &args, call)?

@@ -2386,6 +2386,52 @@ impl Checker<'_> {
         })
     }
 
+    /// Project the attribute onto existing type tags. Decline on any open
+    /// layout, or when Python subclass matching would accept an extra tag.
+    fn presence_tags(&self, ty: Type, key: &str) -> Option<(Vec<InstanceType>, usize)> {
+        if matches!(ty, Type::AnnotationValue(_)) {
+            return None;
+        }
+        let members = self.instance_members(ty);
+        let mut classes = Vec::new();
+        for &member in &members {
+            if builtin_attributes::present(member, key)? {
+                classes.push(InstanceType::Exact(member));
+            }
+        }
+        for &member in &members {
+            if self.instance_member_matches(ty, member, &classes)?
+                != builtin_attributes::present(member, key)?
+            {
+                return None;
+            }
+        }
+        Some((classes, members.len()))
+    }
+
+    pub(super) fn builtin_presence(&self, receiver: &Expr, key: &str) -> Option<Expr> {
+        let (classes, count) = self.presence_tags(receiver.ty, key)?;
+        Some(if classes.is_empty() || classes.len() == count {
+            self.evaluated_receiver(Some(receiver.clone()), Expr::boolean(!classes.is_empty()))
+        } else {
+            Expr {
+                ty: Type::Bool,
+                kind: ExprKind::Builtin(Builtin::IsInstance(classes), vec![receiver.clone()]),
+            }
+        })
+    }
+
+    fn presence_guard<'a>(&self, call: &'a ast::ExprCall) -> Option<(&'a ast::ExprName, &'a str)> {
+        if self.unshadowed_builtin(&call.func, "hasattr")
+            && call.arguments.keywords.is_empty()
+            && let [ast::Expr::Name(name), ast::Expr::StringLiteral(key)] =
+                call.arguments.args.as_slice()
+        {
+            return Some((name, key.value.to_str()));
+        }
+        None
+    }
+
     fn instance_members(&self, ty: Type) -> Vec<Type> {
         if matches!(ty, Type::AnnotationValue(_)) {
             return self.types.children(ty);
@@ -2492,6 +2538,9 @@ impl Checker<'_> {
             // successful result is None.
             ExprKind::Builtin(Builtin::Bool, args) if matches!(args.as_slice(), [arg] if arg.ty == Type::None) => {
                 Some(false)
+            }
+            ExprKind::Builtin(Builtin::IsNone, args) if matches!(args.as_slice(), [arg] if arg.ty == Type::None) => {
+                Some(true)
             }
             ExprKind::Bool(value) => Some(*value),
             ExprKind::Scope { value, .. } => self.instance_condition(value),
@@ -2670,6 +2719,13 @@ impl Checker<'_> {
                 HashMap::from([(name, vec![(layouts, true)])])
             }
             ast::Expr::Call(call)
+                if let Some((name, key)) = self.presence_guard(call)
+                    && let Some(&slot) = self.names.get(name.id.as_str())
+                    && let Some((classes, _)) = self.presence_tags(self.locals[slot], key) =>
+            {
+                HashMap::from([(name.id.to_string(), vec![(classes, truth)])])
+            }
+            ast::Expr::Call(call)
                 if self.unshadowed_builtin(&call.func, "callable")
                     && let [ast::Expr::Name(name)] = call.arguments.args.as_slice()
                     && call.arguments.keywords.is_empty()
@@ -2774,6 +2830,13 @@ impl Checker<'_> {
                 let (value, present) = narrowing::none_identity(compare, truth)?;
                 let (slot, mut members) = local(value.as_name_expr()?)?;
                 members.retain(|&ty| (ty != Type::None) == present);
+                Some((slot, members))
+            }
+            ast::Expr::Call(call) if let Some((name, key)) = self.presence_guard(call) => {
+                let (slot, mut members) = local(name)?;
+                members.retain(|&ty| {
+                    builtin_attributes::present(ty, key).is_none_or(|present| present == truth)
+                });
                 Some((slot, members))
             }
             ast::Expr::Call(call)

@@ -78,6 +78,8 @@ impl Flow {
 
     pub(super) fn join(&self, checker: &mut Checker<'_>) {
         intersect(
+            checker.types,
+            &checker.locals,
             &mut checker.assigned,
             &mut checker.narrowed,
             &self.assigned,
@@ -85,8 +87,10 @@ impl Flow {
         );
     }
 
-    pub(super) fn intersect(&mut self, other: &Self) {
+    pub(super) fn intersect(&mut self, other: &Self, checker: &Checker<'_>) {
         intersect(
+            checker.types,
+            &checker.locals,
             &mut self.assigned,
             &mut self.narrowed,
             &other.assigned,
@@ -115,7 +119,7 @@ impl BooleanExits {
             checker.apply_facts(operand, !and);
             branch.switch_arm(checker);
             if let Some(exit) = &mut self.exit {
-                exit.intersect(&branch);
+                exit.intersect(&branch, checker);
             } else {
                 self.exit = Some(branch);
             }
@@ -431,7 +435,9 @@ pub(super) fn forget_binding_writes(facts: &mut Narrowed, binding: &[Statement])
     }
 }
 
-pub(super) fn intersect(
+fn intersect(
+    types: &Types,
+    locals: &[Type],
     assigned: &mut Assigned,
     narrowed: &mut Narrowed,
     other_assigned: &Assigned,
@@ -441,8 +447,19 @@ pub(super) fn intersect(
     narrowed.intersect_paths(other_narrowed);
     if !narrowed.ptr_eq(other_narrowed) {
         for (slot, ty) in &narrowed.clone().slots {
-            if other_narrowed.get(slot) != Some(ty) {
-                narrowed.remove_mut(slot);
+            let other = other_narrowed.get(slot);
+            if other == Some(ty) {
+                continue;
+            }
+            narrowed.remove_mut(slot);
+            // A missing proof or an uninitialized local on either path
+            // must never establish a new readable value.
+            if let Some(&other) = other
+                && assigned.contains(slot)
+                && let Some(&storage) = locals.get(*slot)
+                && let Some(joined) = types.join_union_facts(storage, *ty, other)
+            {
+                narrowed.insert_mut(*slot, joined);
             }
         }
     }
@@ -455,8 +472,10 @@ pub(super) struct LocalState {
 }
 
 impl LocalState {
-    pub(super) fn retain_common(&mut self, other: &Self) {
+    pub(super) fn retain_common(&mut self, other: &Self, types: &Types, locals: &[Type]) {
         intersect(
+            types,
+            locals,
             &mut self.assigned,
             &mut self.narrowed,
             &other.assigned,
@@ -486,60 +505,7 @@ impl Checker<'_> {
     /// Intersects one normally completed branch with the exits checked so far.
     pub(super) fn merge_exit(&self, joined: &mut Option<LocalState>) {
         if let Some(exit) = joined {
-            let previous = exit.narrowed.clone();
-            exit.retain_common(&self.local_state());
-            // One normal exit can clear the binding while the other
-            // excludes some tags. The only added possibility is None.
-            // A missing fact on either path still drops the refinement.
-            if !previous.ptr_eq(&self.narrowed) {
-                for (&slot, &left) in &previous.slots {
-                    let Some(&right) = self.narrowed.get(&slot) else {
-                        continue;
-                    };
-                    // Distinct positive and negative isinstance edges
-                    // may still prove the same non-None storage. Forget
-                    // the selected tags, never the outer presence fact.
-                    // Require a fact on *both* exits, including the else
-                    // path through a test with no explicit else suite.
-                    if left != right
-                        && exit.assigned.contains(&slot)
-                        && let Some(payload @ Type::Union(_)) =
-                            self.types.payload(self.locals[slot])
-                        && let Some(tags) = self.types.members(payload)
-                        && tags.iter().all(|tag| {
-                            matches!(
-                                tag,
-                                Type::Class(_)
-                                    | Type::TextIO
-                                    | Type::BinaryIO
-                                    | Type::Str
-                                    | Type::Bytes
-                                    | Type::Bool
-                                    | Type::Int
-                                    | Type::Float
-                            )
-                        })
-                        && [left, right].into_iter().all(|arm| {
-                            tags.contains(&arm)
-                                || self.types.members(arm).is_some_and(|members| {
-                                    !members.is_empty() && members.iter().all(|m| tags.contains(m))
-                                })
-                        })
-                    {
-                        exit.narrowed.insert_mut(slot, payload);
-                        continue;
-                    }
-                    let other = match (left, right) {
-                        (Type::None, other) | (other, Type::None) => other,
-                        _ => continue,
-                    };
-                    if exit.assigned.contains(&slot)
-                        && self.types.optional_union_member(self.locals[slot], other)
-                    {
-                        exit.narrowed.insert_mut(slot, self.types.optional(other));
-                    }
-                }
-            }
+            exit.retain_common(&self.local_state(), self.types, &self.locals);
         } else {
             *joined = Some(self.local_state());
         }

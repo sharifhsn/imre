@@ -1599,6 +1599,17 @@ struct SequenceParameter {
     observed: Option<Type>,
 }
 
+impl SequenceParameter {
+    /// Containers may join without losing the actual record element type.
+    /// A cast changes neither owner nor element representation.
+    fn element(types: &Types, layout: Type) -> Option<Type> {
+        types
+            .element(layout)
+            .or_else(|| types.var_tuple_element(layout))
+            .or_else(|| types.sequence_union_element(layout))
+    }
+}
+
 enum MissingInput {
     Uncalled,
     NoneDefault,
@@ -1809,15 +1820,15 @@ impl Inference {
         // the actual storage and check the body against its actual element.
         // Never reinterpret a writable list or combine unrelated layouts.
         if let Type::Class(declared) = item
-            && let Some(Type::Class(element)) = types
-                .element(actual)
-                .or_else(|| types.sequence_union_element(actual))
+            && let Some(Type::Class(element)) = SequenceParameter::element(types, actual)
             && element != declared
             && !types.is_value_struct(item)
             && !types.is_value_struct(Type::Class(element))
             && (checker.classes.declarations.subclass(element, declared)
                 || checker.classes.declarations.subclass(declared, element))
-            && parameter.observed.is_none_or(|seen| seen == actual)
+            && parameter.observed.is_none_or(|seen| {
+                SequenceParameter::element(types, seen) == Some(Type::Class(element))
+            })
         {
             return Some(actual);
         }
@@ -1844,10 +1855,23 @@ impl Inference {
         let value = checker.coerce(value, member, site)?;
         let mut sequences = self.sequence_parameters.borrow_mut();
         let parameter = sequences.get_mut(&(id, index)).unwrap();
-        let layout = if parameter.observed.is_none_or(|seen| seen == member) {
-            member
+        let layout = if let Some(seen) = parameter.observed
+            && seen != member
+        {
+            let types = checker.types;
+            let element = SequenceParameter::element(types, member);
+            let list = if element == SequenceParameter::element(types, seen)
+                && let Some(element @ Type::Class(_)) = element
+            {
+                // Keep the proven common element when a later caller or
+                // inference pass widens the set of physical owners.
+                types.list(element)
+            } else {
+                parameter.declared_list
+            };
+            types.sequence_union(list)
         } else {
-            checker.types.sequence_union(parameter.declared_list)
+            member
         };
         parameter.observed = Some(layout);
         if self.parameter(id, index) != Some(layout) {

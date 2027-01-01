@@ -1746,17 +1746,20 @@ fn static_argument(
                                 "__eq__" | "__hash__" | "__getattribute__" | "__new__" | "__init__"))
                     });
             }
-            // Signed integer arguments are inert only as literal values.
-            // Do not extend this exception to arbitrary subscriptions.
+            // Literal values can be signed integers or bool singletons.
+            // Keep their domains distinct even where False == 0. Do not
+            // extend this exception to arbitrary subscriptions.
             if binding == Some(Binding::Intrinsic(Intrinsic::Literal)) {
                 let items = match &*s.slice {
                     ast::Expr::Tuple(t) => t.elts.as_slice(),
                     value => std::slice::from_ref(value),
                 };
                 if !items.is_empty()
-                    && items
-                        .iter()
-                        .all(|item| crate::frontend::integer_text(item).is_some())
+                    && (items.iter().all(|item| {
+                        item.is_none_literal_expr() || crate::frontend::integer_text(item).is_some()
+                    }) || items.iter().all(|item| {
+                        item.is_none_literal_expr() || matches!(item, ast::Expr::BooleanLiteral(_))
+                    }))
                 {
                     return true;
                 }

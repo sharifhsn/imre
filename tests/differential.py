@@ -47,6 +47,13 @@ SPECIALIZATIONS = (
     "classes/super_factory.py",
     "callables/covariant_factory.py",
     "callables/cast_alias.py",
+    "callables/open_literal.py",
+    "classes/sequence_override.py",
+    "classes/sequence_repr.py",
+    "unions/sequence_constructor.py",
+    "unions/short_circuit_join.py",
+    "unions/builtin_presence.py",
+    "fstrings/fields.py",
     "iterator_pipelines/producer_cleanup.py",
     "callables/effect_guard.py",
     "callables/compare_tag.py",
@@ -200,6 +207,17 @@ def integer_input() -> str:
 
 
 REJECTED = {
+    "distinct_literal_alias": (
+        "from typing import Literal, cast\n"
+        "Open = Literal['a', 'b']\nClosed = Literal['a', 'b']\n"
+        "def use(value: Closed) -> str:\n    return value\n"
+        "print(cast(Open, 'c'), use('c'))\n"
+    ),
+    "bad_cast_storage": (
+        "from typing import Literal, cast\nMode = Literal['a', 'b']\n"
+        "def use(value: Mode) -> str:\n    return value\n"
+        "print(use(cast(Mode, 1)))\n"
+    ),
     "wrong_return": 'def f() -> int:\n    return "wrong"\nf()\n',
     "wrong_argument": 'def f(x: int) -> None:\n    pass\nf("wrong")\n',
     "wrong_list_write": 'def f(x: list[int]) -> None:\n    x[0] = "wrong"\nf([0])\n',
@@ -458,7 +476,10 @@ def main() -> None:
         for name, source in rejected.items():
             path = temporary / f"{name}.py"
             path.write_text(source)
-            checked = run([compiler, "check", str(path)])
+            # Cast targets lose their literal-domain proof only in closed
+            # reachable builds. Compare the same analysis mode on both sides.
+            scope = ["--reachable-only"] if name == "bad_cast_storage" else []
+            checked = run([compiler, "check", str(path), *scope])
             assert checked.returncode == 1 and checked.stderr and not checked.stdout, (name, checked)
             passed += 1
             for mode, flags in comparisons.items():

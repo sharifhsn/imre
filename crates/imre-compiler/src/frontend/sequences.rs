@@ -897,6 +897,22 @@ impl<'ast> Visitor<'ast> for Reads<'_, 'ast> {
         walk_comprehension(self, clause);
     }
 
+    fn visit_f_string(&mut self, string: &'ast ast::FString) {
+        if matches!(self.access, Access::Sequence) {
+            for element in &string.elements {
+                if let ast::InterpolatedStringElement::Interpolation(field) = element
+                    && (field.conversion == ast::ConversionFlag::Repr
+                        || field.conversion == ast::ConversionFlag::None
+                            && field.debug_text.is_some()
+                            && field.format_spec.is_none())
+                {
+                    self.allow(&field.expression);
+                }
+            }
+        }
+        ruff_python_ast::visitor::walk_f_string(self, string);
+    }
+
     fn visit_expr(&mut self, expr: &'ast ast::Expr) {
         if let Some(plan) = imre_ast::comprehension::Plan::from_expr(expr) {
             self.allow_enumerate(plan.outer);
@@ -1033,7 +1049,7 @@ impl<'ast> Visitor<'ast> for Reads<'_, 'ast> {
                 if matches!(self.access, Access::Sequence)
                     && (self.graph.reads_builtin(self.module, &call.func, "sorted")
                         || (call.arguments.keywords.is_empty()
-                            && ["set", "tuple", "list"].iter().any(|&name| {
+                            && ["set", "tuple", "list", "repr"].iter().any(|&name| {
                                 self.constructors
                                     .as_ref()
                                     .is_some_and(|(_, free)| free.contains(name))

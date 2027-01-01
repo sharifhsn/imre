@@ -61,6 +61,29 @@ additional proof or a more general representation. It does not promise support.
 
 ### Current enforcement points
 
+- [Built-in attribute presence](../tools/builtin_attributes.py) uses CPython
+  3.14.5's instance surface for a small set of closed layouts. Regenerate
+  with `python3.14 -IB tools/builtin_attributes.py` and verify with
+  `--check`. For a literal name, evaluate the receiver once. If all its
+  tags agree, the answer is a constant. Otherwise reuse the existing
+  type test only if it selects exactly the tags that have the attribute.
+  The compiler owns the table. A positive answer does not imply native
+  support for calling the attribute. Instance dictionaries, user-defined
+  descriptors and dynamic names do not use this proof.
+- [Control-flow joins](../crates/imre-compiler/src/frontend/assignments.rs)
+  keep a narrowed local across two exits only if both paths establish it.
+  Merge subsets of the declared tags in the original storage order.
+  Explicit absence can survive the join. Unassigned locals and related
+  classes with different layout tags cannot supply a missing proof.
+- [Type aliases](../crates/imre-compiler/src/frontend/typing.rs) separate
+  scalar storage from a checked literal domain. A reachable `typing.cast`
+  to an evaluated literal alias is an unchecked promise. Its actual scalar
+  can lie outside the domain. Widen that alias in closed builds while
+  keeping unrelated aliases distinct and preserving storage checks.
+- [Format fields](../crates/imre-compiler/src/frontend/fstrings/template.rs)
+  follow parsed attribute and item selectors from a saved argument. An
+  expression used in two fields is evaluated once, but property getters
+  and item lookups still execute for each occurrence in formatting order.
 - [Class method inputs](../crates/imre-compiler/src/frontend/default_inputs.rs)
   keep the declared optional parameter in the signature. In a closed build,
   a use index can prove that all direct calls omit a guarded parameter. Only

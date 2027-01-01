@@ -216,7 +216,7 @@ impl Checker<'_> {
                 self.apply_facts(guard, false);
                 let mut next = Flow::read(self);
                 if !case.pattern.is_irrefutable() {
-                    next.intersect(&failure);
+                    next.intersect(&failure, self);
                 }
                 pending = Some(next);
             } else {
@@ -244,7 +244,7 @@ impl Checker<'_> {
         let falls = !exits.is_empty();
         if let Some(mut joined) = exits.pop() {
             for exit in exits {
-                joined.intersect(&exit);
+                joined.intersect(&exit, self);
             }
             joined.restore(self);
         } else {

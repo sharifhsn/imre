@@ -544,6 +544,18 @@ pub(super) fn class_object(graph: &SourceGraph, definition: &crate::classes::Cla
     annotations::class_value(&format!("{module}.{}", definition.name))
 }
 
+/// Diagnostics and descriptor binding for a named lookup on a saved
+/// receiver. The original expression supplies a site, never a second read.
+pub(super) fn member_site(at: &ast::Expr, name: &str) -> ast::ExprAttribute {
+    ast::ExprAttribute {
+        node_index: ast::AtomicNodeIndex::NONE,
+        range: at.range(),
+        value: Box::new(at.clone()),
+        attr: ast::Identifier::new(name, at.range()),
+        ctx: ast::ExprContext::Load,
+    }
+}
+
 impl Checker<'_> {
     /// For an ordinary source record the built-in __class__ descriptor
     /// returns its concrete type, even through an inherited method.

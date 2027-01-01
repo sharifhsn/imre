@@ -86,6 +86,130 @@ impl Checker<'_> {
         Ok(scope.finish(result))
     }
 
+    /// Formatting first binds every positional and named argument. Walk
+    /// selectors on the saved value in order, before converting the result
+    /// or evaluating a nested format specifier.
+    fn format_attribute(
+        &mut self,
+        value: Expr,
+        name: &str,
+        site: &ast::Expr,
+    ) -> Result<Expr, String> {
+        let attribute = records::member_site(site, name);
+        if value.ty == Type::BuiltinClass
+            && matches!(name, "__name__" | "__module__" | "__qualname__")
+        {
+            return Ok(Self::class_name_part(value, &attribute));
+        }
+        if let Type::Class(class) = value.ty {
+            if name == "__class__" {
+                return self.instance_class(class, value, &attribute);
+            }
+            for layout in self.classes.declarations.concrete_layouts(class) {
+                let record = &self.classes.declarations.definitions[layout];
+                if !self.graph.modules[record.definition.module].is_python_source()
+                    || self
+                        .classes
+                        .source_method(layout, "__getattribute__")
+                        .is_some()
+                    || record.static_bindings.contains_key("__getattribute__")
+                {
+                    return Err(error(
+                        self.source,
+                        site,
+                        "format fields require ordinary record lookup",
+                    ));
+                }
+                // Literal selectors have no source attribute node in the
+                // reachability graph. Request any property they actually use.
+                self.require_protocol(layout, name, &attribute)?;
+            }
+            let owner = match self.record_member(value, &attribute)? {
+                std::ops::ControlFlow::Break(value) => return Ok(value),
+                std::ops::ControlFlow::Continue(owner) => owner,
+            };
+            let (owner, field, ty) = self.field_value(&attribute, owner)?;
+            return Ok(self.loaded_field(&attribute, owner, field, ty));
+        }
+        Err(error(
+            self.source,
+            site,
+            "format attribute lookup requires a known class or record",
+        ))
+    }
+
+    fn format_item(
+        &mut self,
+        value: Expr,
+        key: Key,
+        name: &str,
+        site: &ast::Expr,
+    ) -> Result<Expr, String> {
+        if let Some((expected, ty)) = self.types.plain_dict(value.ty) {
+            let key = match key {
+                Key::Text(range) if expected == Type::Str => unpacking::string(&name[range]),
+                Key::Integer(n) if expected == Type::Int => Expr::integer(n),
+                _ => {
+                    return Err(error(
+                        self.source,
+                        site,
+                        "format key must match the dictionary key type",
+                    ));
+                }
+            };
+            return Ok(Expr {
+                ty,
+                kind: ExprKind::Builtin(Builtin::DictGet, vec![value, key]),
+            });
+        }
+        let Key::Integer(n) = key else {
+            return Err(error(
+                self.source,
+                site,
+                "format sequence indices must be integers",
+            ));
+        };
+        let index = Expr::integer(n);
+        if let Some(item) = self.types.sequence_union_element(value.ty) {
+            let mut scope = calls::ArgumentScope::default();
+            let owner = scope.hold(self, value);
+            let result = self.sequence_read(&owner, item, Some((&index, None)));
+            return Ok(scope.finish(result));
+        }
+        let (ty, operation) = if value.ty == Type::Str {
+            (Type::Str, Builtin::StringGet)
+        } else if matches!(value.ty, Type::Bytes | Type::ByteArray) {
+            (Type::Int, Builtin::BytesGet)
+        } else if let Some(ty) = self.types.element(value.ty) {
+            (ty, Builtin::ListGet(None))
+        } else if let Some(ty) = self.types.var_tuple_element(value.ty) {
+            (ty, Builtin::TupleIndex)
+        } else if self.types.is_plain_tuple(value.ty)
+            && let Some(fields) = self.types.fields(value.ty)
+        {
+            let Some(&ty) = fields.get(n) else {
+                return Ok(self.evaluated_receiver(
+                    Some(value),
+                    raise("IndexError", "tuple index out of range"),
+                ));
+            };
+            return Ok(Expr {
+                ty,
+                kind: ExprKind::Field(Box::new(value), n),
+            });
+        } else {
+            return Err(error(
+                self.source,
+                site,
+                "format item access requires a typed sequence or dictionary",
+            ));
+        };
+        Ok(Expr {
+            ty,
+            kind: ExprKind::Builtin(operation, vec![value, index]),
+        })
+    }
+
     /// A nested width or precision shares the outer call's saved arguments
     /// and numbering cursor. Render the converted value before its spec.
     fn literal_fields(
@@ -111,14 +235,8 @@ impl Checker<'_> {
             let Some(field) = row.field else { continue };
             parts.flush();
             let name = &template[field];
-            if name.contains(['.', '[']) {
-                return Err(error(
-                    self.source,
-                    call,
-                    "str.format does not support attribute or item access in fields",
-                ));
-            }
-            let index = match argument(name, next, &call.arguments) {
+            let mut cursor = name.find(['.', '[']).unwrap_or(name.len());
+            let index = match argument(&name[..cursor], next, &call.arguments) {
                 Ok(i) => i,
                 Err((kind, message)) => {
                     parts.values.push(raise(kind, message));
@@ -126,6 +244,34 @@ impl Checker<'_> {
                 }
             };
             let mut value = Self::string_value(values[index].clone());
+            if cursor < name.len() {
+                let args = &call.arguments;
+                let site = args
+                    .args
+                    .get(index)
+                    .unwrap_or_else(|| &args.keywords[index - args.args.len()].value);
+                loop {
+                    match format_grammar::field(name, &mut cursor) {
+                        Ok(None) => break,
+                        Ok(Some((true, Key::Text(span)))) => {
+                            value = self.format_attribute(value, &name[span], site)?;
+                        }
+                        Ok(Some((false, key))) => {
+                            value = self.format_item(value, key, name, site)?;
+                        }
+                        Ok(Some((true, Key::Integer(_)))) => {
+                            unreachable!("attribute names are text")
+                        }
+                        Err(message) => {
+                            parts.values.push(
+                                self.evaluated_receiver(Some(value), raise("ValueError", message)),
+                            );
+                            return Ok(parts.finish());
+                        }
+                    }
+                    value = Self::string_value(value);
+                }
+            }
             if self.types.format_sequence(value.ty)
                 && row.conversion.is_none()
                 && row.spec.as_ref().is_none_or(|s| s.is_empty())
@@ -189,15 +335,21 @@ mod tests {
     fn literal_templates_need_no_runtime_parser() {
         let source =
             "def label(word: str, n: int) -> str:\n    return '{0} {1:02x} {0}'.format(word, n)\n";
-        for template in ["'{0} {1:02x} {0}'", "'{0:{1}}'", "'{:{}}'"] {
+        for template in [
+            "'{0} {1:02x} {0}'",
+            "'{0:{1}}'",
+            "'{:{}}'",
+            "'{0[1]}'",
+            "'{0:{0[1]}}'",
+        ] {
             let changed = source.replace("'{0} {1:02x} {0}'", template);
             let llvm = crate::compile(&changed, &crate::CompileOptions::default()).unwrap();
             assert!(!llvm.contains("call ptr @imre_str_format"));
         }
         for (template, message) in [
             ("word", "requires a literal template"),
-            ("'{0[1]}'", "attribute or item access"),
-            ("'{0:{1[2]}}'", "attribute or item access"),
+            ("'{0[missing]}'", "format sequence indices"),
+            ("'{0:{1[2]}}'", "format item access"),
             ("'{0:{1:{0}}}'", "one level of nested fields"),
         ] {
             let changed = source.replace("'{0} {1:02x} {0}'", template);

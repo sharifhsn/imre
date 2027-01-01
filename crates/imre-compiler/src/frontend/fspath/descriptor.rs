@@ -9,13 +9,7 @@ pub(in crate::frontend) fn protocol_call(at: &ast::Expr, name: &str) -> ast::Exp
     ast::ExprCall {
         node_index: ast::AtomicNodeIndex::NONE,
         range_start: range.start(),
-        func: Box::new(ast::Expr::Attribute(ast::ExprAttribute {
-            node_index: ast::AtomicNodeIndex::NONE,
-            range,
-            value: Box::new(at.clone()),
-            attr: ast::Identifier::new(name, range),
-            ctx: ast::ExprContext::Load,
-        })),
+        func: Box::new(ast::Expr::Attribute(records::member_site(at, name))),
         arguments: ast::Arguments {
             range,
             node_index: ast::AtomicNodeIndex::NONE,

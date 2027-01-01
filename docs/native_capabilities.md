@@ -161,3 +161,13 @@ These links include proposals and historical alternatives. Review the discussion
 tests and actual pinned code when adopting a change. Broadening ty's public
 semantics is justified only by a demonstrated inference defect with independent
 upstream examples. Imre can implement storage and effect proofs without that fork.
+
+## Runtime regex compilation
+
+A pattern whose text or bytes become known at runtime can use the same
+parser and native matcher as a literal. Preserve argument evaluation order
+when reordering keywords. The representation tracks pattern kind and flags.
+Supported syntax errors use pattern diagnostics. Unsupported constructs
+still raise `NotImplementedError` or are rejected statically. A dynamic
+pattern does not establish a fixed layout for every possible capture or
+a replacement callable with nullable captures.

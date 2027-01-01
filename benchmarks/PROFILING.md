@@ -324,3 +324,11 @@ instructions. Of the counts labeled `fn_1.frame`, 1,091,412 came from
 21 instruction addresses in `imre_context_yield`. The physical count of
 `fn_1.frame` was 71,432,709 including recursive activations. A logical
 profile and a disassembly answer different questions here.
+
+## Attributing Go list costs
+
+The [three-runtime experiment](codon_native/results/2027-01-01/go/README.md)
+keeps the optimizer and source fixed, compares physical instructions and
+records all process and CPU samples. Two changes reduced the representative
+instruction count from 12.715 to 12.496 billion. The last change had no
+convincing wall-clock win across 36 pairs. Retain Codon's lead on this case.

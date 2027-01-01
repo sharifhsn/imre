@@ -377,3 +377,22 @@ The available Ohm installer advertised Rust 1.100.0 while this workspace
 requires 1.101. The measurements use the supported compiler. Reevaluate
 Ohm when it covers the workspace toolchain and compare identical source
 changes and cache states.
+
+## Warm edit measurements
+
+On January 1, twelve consecutive selected compiler changes from the
+`59953955e` to `44d9fd992` development sequence took 24.24, 56.23, 59.06,
+30.14, 69, 30.63, 43.64, 22.08, 63, 47.57, 28.28 and 26.67 seconds to
+produce a usable CLI with `cargo build --locked --offline --timings
+--profile edit -p imre-compiler --bin imre`. The median was 37.14 seconds.
+An edit spanning IR, contracts, LLVM and regex took 298 seconds and peaked
+at 2,144,420 KiB. Resource contention and edit scope varied. These are
+observations of the feedback loop, not matched before/after speedups.
+
+Keep Cargo's build directory fixed. Hard-link completed, immutable CLI or
+archive snapshots before starting longer checks. Stage a changed source file
+with a fresh modification time. Restoring the original timestamp when copying
+older source over a newer checkout can defeat a timestamp-based freshness
+check. Verify the rebuilt package and archive digest before using a snapshot.
+Keep generated compiler and target runtime artifacts isolated when editing
+the ABI.

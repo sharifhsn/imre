@@ -129,3 +129,32 @@ consumers so they can share compact rows and ranges with the parser. See [implem
   flags, execution commands, resource limits, raw samples and remaining
   limitations. Report correctness before speed and distinguish current
   measurements from historical results.
+
+## Whole-compiler representation work
+
+Move **all** parser, AST, semantic and ty dependencies together to the
+flat AST in [the experimental fork](https://github.com/sharifhsn/ruff).
+Remove old parser versions, intermediate trees, conversions and temporary
+adapters as their consumers move. Prefer compact IDs, side tables for
+source ranges and direct arena traversal. Study prior discussions and
+rejected designs. Modify the fork when warranted. Evaluate keeping
+Imre-specific analyses in the same incremental query graph as ty while
+preserving parallelism, dependency precision, diagnostics and semantics.
+Record cold, warm, single-edit and Rust development timings, peak memory
+and artifact sizes for the baseline and migration stages.
+
+Measure current wrapping arithmetic first. Use comparable signed-width
+Codon and independent CPython outputs. Compare time, instructions, generated
+code, allocation, reference-count traffic, memory and artifact size. Keep
+relaxed results separate from the default scoreboard. Implement a signed
+64-bit policy covering operations, powers, shifts, division, conversions,
+mixed numbers, hashing, loops, calls, fields and collections. Use native
+words without bigint management wherever the ABI permits. Document all
+edges, avoid LLVM undefined behavior and keep Python integer semantics by
+default. Preserve automatic proofs even when no assumptions are enabled.
+
+Share explicit policy selection, lowering and cache identity. Evaluate
+relaxed floats, proven or assumed bounds, reduced checks, closed-world
+knowledge, allocation and ownership separately. Require an observable
+contract, independent measurements and cache separation for each exposed
+assumption. Fix compiler defects directly.

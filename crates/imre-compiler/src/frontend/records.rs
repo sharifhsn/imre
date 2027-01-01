@@ -2698,6 +2698,42 @@ impl Checker<'_> {
         })
     }
 
+    /// The two declarations must share a most-specific nominal constructor.
+    /// Use its checked signature for both arms. Binding names, defaults,
+    /// covariance and the adapter for each concrete class still go through
+    /// the same validation as an explicit type[Base] annotation.
+    pub(super) fn conditional_constructor(&self, value: ast::ExprIf<'_>) -> Option<Type> {
+        let classes = self.classes.declarations;
+        let class = |arm: ast::Expr<'_>| {
+            if !matches!(
+                arm.classify(),
+                ast::ExprKind::Name(_) | ast::ExprKind::Attribute(_)
+            ) {
+                return None;
+            }
+            let Binding::Definition(def) = self.resolve(arm)? else {
+                return None;
+            };
+            classes.ids.get(&def).copied()
+        };
+        let a = class(value.body())?;
+        let b = class(value.orelse())?;
+        let shared = std::iter::once(a)
+            .chain(classes.definitions[a].bases.iter().copied())
+            .filter(|&parent| classes.subclass(b, parent));
+        let base = shared.clone().find(|&candidate| {
+            shared
+                .clone()
+                .all(|other| classes.subclass(candidate, other))
+        })?;
+        let init = self.classes.methods[base].get("__init__")?;
+        let params = init.params.iter().skip(1).map(|p| p.ty).collect::<Vec<_>>();
+        if params.contains(&Type::Unrepresented) {
+            return None;
+        }
+        Some(self.types.record_constructor(base, params))
+    }
+
     /// Build a capture-free constructor. Each call allocates the concrete subclass
     /// and runs its initializer; storing the class never retains a handler instance.
     pub(super) fn record_constructor_value(

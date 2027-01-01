@@ -7392,6 +7392,7 @@ impl<'a> Checker<'a> {
                 Vec::new(),
             ));
         }
+        let expected = expected.or_else(|| self.conditional_constructor(value));
         // An empty display obtains its invariant element type from its sibling
         // when no surrounding annotation supplied one.
         let mut sibling = None;

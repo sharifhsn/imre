@@ -14,6 +14,16 @@ class Child(Base):
         return self.n + 100
 
 
+class Alternate(Base):
+    def value(self) -> int:
+        return self.n - 100
+
+
+def selected(flag: bool) -> None:
+    factory = Child if flag else Alternate
+    print(factory(n=7).value(), factory is Child, factory is Alternate)
+
+
 def ordinary(n: int) -> Base:
     return Base(n + 1)
 
@@ -39,3 +49,5 @@ def combine(builder: Callable[[int], Child]) -> None:
 
 combine(child)
 combine(Child)
+selected(False)
+selected(True)

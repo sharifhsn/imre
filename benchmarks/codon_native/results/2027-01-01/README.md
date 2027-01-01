@@ -51,7 +51,10 @@ repeat. CPython supplied correctness oracles. These runs did not time it.
   comparison** on this release. The repeat rebuilt the application from
   identical source using the same compiler and runtime. See each file for
   binary hashes. [Later runtime experiments](partition/README.md) include
-  a 12-pair follow-up and smaller instruction-count probes.
+  a 12-pair follow-up and smaller instruction-count probes. The
+  [row-reuse build](partition/rows/README.md) subsequently beat Codon
+  in all 12 isolated pairs with Python integer semantics. That result
+  covers this workload alone on a newer revision.
 - **Sum** spent under 60 microseconds in the measured body of each engine
   at the median. Its 3.64× process ratio says little about arithmetic.
 - **Chaos** is excluded. The Imre binary matched the 2048×2048 CPython

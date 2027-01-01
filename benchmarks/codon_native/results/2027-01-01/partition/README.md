@@ -1,8 +1,11 @@
 # Set partition runtime experiments
 
 The [release comparison](../README.md) still counts this as a loss.
-The latest experiment won 8 of 12 pairs by process time, with only a
-1.1% difference between medians. The two median child user times were
+A [subsequent row-storage change](rows/README.md) won 12 of 12 isolated
+pairs and cut instructions on the diagnostic input by 6.17%.
+
+The earlier pending-exception experiment below won 8 of 12 pairs by
+process time, with only a 1.1% difference between medians. The two median child user times were
 17.210 and 17.206 seconds. Timing noise is large enough to reverse the
 ranking. [All samples](samples.json) include the four-way exploration
 and the subsequent losing repeat.

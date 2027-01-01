@@ -36,6 +36,7 @@ SPECIALIZATIONS = (
     "classes/generic_methods.py",
     "unions/factory_choices.py",
     "callables/sequence_forward_alias.py",
+    "callables/absent_callback.py",
     "callables/container_arguments.py",
     "classes/sequence_alias.py",
     "iterator_pipelines/forward_enumerate.py",

@@ -2218,8 +2218,12 @@ impl Inference {
     }
 
     fn widen_parameter(&self, id: usize, index: usize, ty: Type) {
-        self.pending.borrow_mut()[id].params[index] = Some(ty);
-        self.layout_changed();
+        // A nullable callback contract accepts an explicit None even
+        // when that is already the default. Only new information can
+        // invalidate inferred returns and schedule another round.
+        if self.pending.borrow_mut()[id].params[index].replace(ty) != Some(ty) {
+            self.layout_changed();
+        }
     }
 
     pub(super) fn layout_changed(&self) {

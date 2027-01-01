@@ -278,11 +278,7 @@ impl Emitter<'_, '_> {
 
     pub(super) fn emit_value(&mut self, expr: &Expr) -> Value {
         match &expr.kind {
-            ExprKind::Int(text) => text
-                .parse::<i64>()
-                .ok()
-                .and_then(crate::ir::tagged_integer)
-                .map(small)
+            ExprKind::Int(text) => super::inline_literal(text)
                 .unwrap_or_else(|| self.pooled_literal(text.as_bytes(), Type::Int)),
             ExprKind::Str(text) => Value {
                 ty: expr.ty,

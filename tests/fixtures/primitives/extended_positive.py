@@ -24,6 +24,9 @@ def inspect(n: int, ref: int) -> None:
 
 def run() -> None:
     random.seed(77)
+    for literal in [4611686018427387904, 4611686018427387905, 9223372036854775807]:
+        # Compare an inline source literal against a parsed decimal owner.
+        inspect(literal, int(str(literal)))
     high = 1 << 62
     for low in [0, 1, 2, 3, 4, 7, 8, 9, high - 2, high - 1]:
         ref = int(str(high + low))

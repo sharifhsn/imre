@@ -12618,6 +12618,21 @@ impl Compare {
     }
 }
 
+/// Match the runtime's two inline formats. Only odd words can be
+/// decoded by an arithmetic shift of one. The upper half of the
+/// nonnegative i64 domain carries bit 62 implicitly in the 10 tag.
+fn inline_literal(text: &str) -> Option<Value> {
+    let value = text.parse::<i64>().ok()?;
+    if crate::ir::tagged_integer(value).is_some() {
+        return Some(small(value));
+    }
+    (value > 0).then(|| Value {
+        ty: Type::Int,
+        operand: (((value as u64) << 2) | 2).to_string(),
+        small_integer: false,
+    })
+}
+
 fn small(value: i64) -> Value {
     Value {
         ty: Type::Int,
@@ -15112,6 +15127,25 @@ print(show("x"))
             .unwrap()
             .0;
         assert!(!init.contains("@imre_record_try_new"));
+    }
+
+    #[test]
+    fn extended_positive_literals_need_no_root_or_bigint_parser() {
+        let llvm = compile(
+            "def number(flag: bool) -> int:\n    if flag:\n        return 4611686018427387904\n    return 9223372036854775807\nprint(number(True), number(False))\n",
+            &CompileOptions::default(),
+        )
+        .unwrap();
+        assert!(!llvm.contains("call i64 @imre_int_literal"));
+        assert!(!llvm.lines().any(|line| line.starts_with("@literal_")));
+        let edge = super::inline_literal("4611686018427387904").unwrap();
+        assert_eq!(edge.operand, "2");
+        assert!(!edge.small_integer);
+        let last = super::inline_literal("9223372036854775807").unwrap();
+        assert_eq!(last.operand, (u64::MAX - 1).to_string());
+        assert!(!last.small_integer);
+        assert!(super::inline_literal("9223372036854775808").is_none());
+        assert!(super::inline_literal("-4611686018427387905").is_none());
     }
 
     #[test]

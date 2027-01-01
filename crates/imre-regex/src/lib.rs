@@ -267,6 +267,11 @@ pub fn small_ranges(members: &[u8; 256]) -> Option<[(u8, u8); 3]> {
 /// yields the same string as the complete match.
 pub fn collection(pattern: &FixedPattern, whole_capture: bool, bytes: bool) -> Option<Collection> {
     let hir = regex_syntax::Parser::new().parse(&pattern.source).ok()?;
+    // Literal extraction can include a consumed assertion. Only the match
+    // iterator knows how to restore its visible end and reuse the suffix.
+    if hir.properties().explicit_captures_len() + 1 != pattern.groups.len() {
+        return None;
+    }
     if whole_capture && pattern.groups.len() > 2 {
         let fields = pattern.groups.len() - 1;
         let program = capture_program(&hir, fields, bytes)?;
@@ -647,7 +652,7 @@ pub fn compile_pattern_with_line_mode(
         alphabet,
         dotall,
         if literal_guards {
-            Assertions::LiteralGuards
+            Assertions::Text
         } else {
             Assertions::Reject
         },
@@ -655,7 +660,7 @@ pub fn compile_pattern_with_line_mode(
     )
 }
 
-/// Only a direct text substitution can use a consuming lookahead suffix.
+/// Compile a substitution with the same assertion rules as other text searches.
 pub fn translate_substitution(
     pattern: &str,
     verbose: bool,
@@ -673,15 +678,7 @@ pub fn translate_substitution_with_flags(
     multiline: bool,
     dotall: bool,
 ) -> Result<FixedPattern, String> {
-    compile_fixed(
-        pattern,
-        verbose,
-        alphabet,
-        dotall,
-        Assertions::Substitution,
-        multiline,
-    )
-    .map(|(checked, ..)| checked)
+    translate_pattern_with_line_mode(pattern, verbose, alphabet, dotall, true, multiline)
 }
 
 fn compile_fixed(
@@ -715,8 +712,7 @@ pub fn compile_text(pattern: &str, verbose: bool) -> Result<(FixedPattern, Hir, 
 #[derive(Clone, Copy, PartialEq)]
 enum Assertions {
     Reject,
-    LiteralGuards,
-    Substitution,
+    Text,
     ValidateOnly,
 }
 
@@ -807,7 +803,7 @@ fn tokenize(
     let mut lookahead = false;
     while let Some(c) = next_token(&mut input, verbose)? {
         if lookahead && outer_prefixes.is_empty() {
-            return Err("positive lookahead must end the substitution pattern".into());
+            return Err("positive lookahead must end the pattern".into());
         }
         let previous_repeat = std::mem::take(&mut last_was_repeat);
         match c {
@@ -818,10 +814,8 @@ fn tokenize(
                     last_was_repeat = previous_repeat;
                     continue;
                 }
-                if matches!(
-                    assertions,
-                    Assertions::LiteralGuards | Assertions::Substitution
-                ) && escapes.alphabet != Alphabet::UnicodeIgnoreCase
+                if assertions == Assertions::Text
+                    && escapes.alphabet != Alphabet::UnicodeIgnoreCase
                     && extension
                     && input.next_if_eq(&'!').is_some()
                 {
@@ -852,7 +846,7 @@ fn tokenize(
                 if extension {
                     // Matching the suffix together with the prefix preserves
                     // branch choice and greedy retries such as a+(?=a).
-                    if assertions == Assertions::Substitution
+                    if assertions == Assertions::Text
                         && outer_prefixes.is_empty()
                         && input.next_if_eq(&'=').is_some()
                     {
@@ -1127,28 +1121,19 @@ fn may_match_empty(hir: &Hir) -> bool {
     }
 }
 
-/// Count Unicode scalars, since the engine's length bounds count UTF-8 bytes.
-fn fixed_width(hir: &Hir) -> Option<usize> {
-    match hir.kind() {
-        HirKind::Empty | HirKind::Look(_) => Some(0),
-        HirKind::Literal(text) => Some(str::from_utf8(&text.0).ok()?.chars().count()),
-        HirKind::Class(_) => Some(1),
-        HirKind::Concat(parts) => parts
-            .iter()
-            .try_fold(0usize, |n, part| n.checked_add(fixed_width(part)?)),
-        HirKind::Alternation(branches) => {
-            let n = fixed_width(branches.first()?)?;
-            branches
-                .iter()
-                .skip(1)
-                .all(|branch| fixed_width(branch) == Some(n))
-                .then_some(n)
-        }
-        HirKind::Repetition(rep) if rep.max == Some(rep.min) => {
-            fixed_width(&rep.sub)?.checked_mul(rep.min as usize)
-        }
-        HirKind::Repetition(_) | HirKind::Capture(_) => None,
+/// Only the start of the hidden suffix is observable. Its alternatives
+/// may consume different amounts, but the search resumes at that start.
+/// Bound the work per match and keep every Python capture in the prefix.
+fn terminal_assertion(hir: &Hir) -> bool {
+    fn bounded(hir: &Hir) -> bool {
+        // A never-matching class inserted to preserve branch order also
+        // makes maximum_len unknown. Check for unbounded repeats directly
+        // in that case. Atoms, including impossible classes, are bounded.
+        hir.properties().maximum_len().is_some()
+            || (!matches!(hir.kind(), HirKind::Repetition(rep) if rep.max.is_none())
+                && hir.kind().subs().iter().all(bounded))
     }
+    hir.properties().explicit_captures_len() == 0 && bounded(hir)
 }
 
 /// Check capture participation and the repetition restrictions of a fixed matcher.
@@ -1168,9 +1153,9 @@ fn fixed_pattern(
         }
         if !matches!(tail.kind(), HirKind::Capture(group)
             if group.name.as_deref() == Some(HIDDEN_SUFFIX)
-                && fixed_width(&group.sub).is_some_and(|n| n > 0))
+                && terminal_assertion(&group.sub))
         {
-            return Err("positive lookahead requires fixed width and no captures".into());
+            return Err("positive lookahead requires a bounded, capture-free suffix".into());
         }
     }
     let mut required = vec![false; parsed.groups.len()];
@@ -1794,20 +1779,34 @@ mod tests {
     }
 
     #[test]
-    fn positive_lookahead_is_private_to_consuming_text_substitutions() {
+    fn consuming_text_patterns_hide_a_terminal_lookahead() {
         use super::{Alphabet::Unicode, translate_substitution};
 
         let parse = |source| translate_substitution(source, false, Unicode, false);
+        let literal = parse("a(?=b)").unwrap();
+        assert!(super::collection(&literal, true, false).is_none());
+        assert!(super::collection(&literal, false, false).is_none());
         for source in [
             r"([A-Z])(?=[A-Z][a-z])",
             r"(?P<head>a+)(?=a)",
             r"(x)(?=(?:a|é){2})",
+            r"(?P<key>[^/]+)(?=/|\Z)",
+            r"(a)(?=\Z|[éx])",
+            r"(a)(?=é|ab)",
+            r"(a)(?=x|yy|\Z)",
+            r"(\r)(?=\n?\Z)",
+            r"(xy)(?=zz?|é|\Z)",
         ] {
             let pattern = parse(source).unwrap();
             assert_eq!(pattern.groups.len(), 2);
             assert!(super::replacement(r"\2", &pattern.groups).is_err());
-            assert!(translate(source, false).is_err());
-            assert!(super::compile_text(source, false).is_err());
+            for checked in [
+                translate(source, false).unwrap(),
+                super::compile_text(source, false).unwrap().0,
+            ] {
+                assert_eq!(checked.groups.len(), 2);
+                assert_eq!(checked.source, pattern.source);
+            }
         }
         for source in [
             "(?=a)",
@@ -1815,13 +1814,17 @@ mod tests {
             "a(?=b)c",
             "a(?=b)+",
             "a(?=b+)",
-            "a(?=é|ab)",
             "a(?=(b))",
             "(a(?=b))",
             "a|b(?=c)",
             "a(?=b)(?=c)",
+            r"a(?=x+|\Z)",
+            r"a(?=x?|y+|\Z)",
+            r"a(?=(x)|\Z)",
         ] {
             assert!(parse(source).is_err(), "{source}");
+            assert!(translate(source, false).is_err(), "{source}");
+            assert!(super::compile_text(source, false).is_err(), "{source}");
         }
     }
 

@@ -223,7 +223,7 @@ impl Pattern {
         }
     }
 
-    /// A terminal dollar or a substitution lookahead may inspect text
+    /// A terminal dollar or positive lookahead may inspect text
     /// beyond the Python-visible end. Resume matching at that end.
     fn restore_match_end(&mut self) {
         if let Some(slot) = self.suffix_slot
@@ -356,7 +356,23 @@ impl Pattern {
             };
             let hir = imre_regex::fixed_hir(source, bytes, self.flags & flags::MULTILINE != 0)
                 .map_err(unsupported)?;
-            let hir = Hir::concat(vec![hir, Hir::look(regex_syntax::hir::Look::End)]);
+            // Full matching constrains the *visible* prefix. A lazy
+            // prefix may have to retry until the absolute-end branch
+            // succeeds. Appending the anchor after the consumed suffix
+            // would incorrectly accept a match that ends too early.
+            let end = Hir::look(regex_syntax::hir::Look::End);
+            let hir = if let HirKind::Concat(parts) = hir.kind()
+                && matches!(parts.last().map(Hir::kind), Some(HirKind::Capture(group))
+                    if group.name.as_deref() == Some(imre_regex::HIDDEN_SUFFIX))
+            {
+                let HirKind::Concat(mut parts) = hir.into_kind() else {
+                    unreachable!()
+                };
+                parts.insert(parts.len() - 1, end);
+                Hir::concat(parts)
+            } else {
+                Hir::concat(vec![hir, end])
+            };
             let regex = Regex::builder()
                 .configure(Regex::config().utf8_empty(!bytes))
                 .build_from_hir(&hir)
@@ -367,7 +383,7 @@ impl Pattern {
         let FullPattern::Compiled(engine) = &mut self.full else {
             unreachable!()
         };
-        // A previous search may have populated the hidden newline slot.
+        // A previous search may have populated the hidden suffix slot.
         if let Some(slot) = self.suffix_slot {
             self.slots[slot] = None;
         }

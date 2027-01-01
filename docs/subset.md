@@ -854,8 +854,10 @@ These literal substitutions can match an empty needle once at each
 eligible character boundary. Other dynamic expressions, captures inside
 the assertions and arbitrary lookbehind remain unsupported.
 
-`re.sub` and `re.subn` also accept a final positive lookahead with fixed
-width and no captures. For example, `re.sub(r"([A-Z])(?=[A-Z][a-z])", r"\1_", "HTTPRequest")`
+Fixed text patterns with a consuming prefix can end in one bounded,
+capture-free positive lookahead. The assertion may include alternatives and
+`\Z`, as in `r"\r(?=\n?\Z)"`. The match excludes the asserted text, and
+`fullmatch` requires the prefix itself to reach the region end. For example, `re.sub(r"([A-Z])(?=[A-Z][a-z])", r"\1_", "HTTPRequest")`
 returns `"HTTP_Request"`. The two characters tested by the lookahead remain
 available for the next match.
 
@@ -896,9 +898,10 @@ capture types when the body leaves its loop target unchanged. After checking
 that a match is present, a literal subscript such as `match[1]` or
 `match["key"]` behaves like `group()` with the same argument.
 
-For a fixed text pattern with two or more required captures that cannot
-match empty input, `re.findall` and `Pattern.findall` can also collect
-the capture tuples from native iteration. Patterns with optional captures
+For a fixed text pattern that cannot match empty input and has no optional
+captures, `re.findall` and `Pattern.findall` can collect results from native
+iteration. They return whole matches with no captures, strings for one
+capture, and tuples for multiple captures. Patterns with optional captures
 still require a specialized collector.
 
 Within a block, a local bound to a fixed pattern or match keeps its capture

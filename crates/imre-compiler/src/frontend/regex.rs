@@ -865,13 +865,17 @@ impl Checker<'_> {
             });
         }
 
-        // With multiple compulsory captures findall returns exactly groups()
-        // for each match. Optional captures would need empty strings instead.
-        if !split && kind == Type::Str && layout.len() > 2 && layout.iter().all(|g| g.required) {
+        // With zero or one capture findall yields group 0 or 1 respectively.
+        // Multiple captures yield tuples. Missing captures need empty strings.
+        if !split && kind == Type::Str && layout.iter().all(|g| g.required) {
             let iterable = self.pattern_finditer(call, receiver, subject)?;
             let input = Iteration::Prepared(self.prepare_cursor(iterable, Type::RegexMatch));
             return self.collect_list_with(input, None, &call, |checker, row| {
-                Ok(checker.capture_tuple(&layout, kind, row))
+                Ok(if layout.len() <= 2 {
+                    Self::known_group(row, layout.len() - 1, kind)
+                } else {
+                    checker.capture_tuple(&layout, kind, row)
+                })
             });
         }
         if bound {
@@ -1382,21 +1386,25 @@ impl Checker<'_> {
         )
     }
 
+    fn known_group(receiver: Expr, index: usize, ty: Type) -> Expr {
+        Expr {
+            ty,
+            kind: ExprKind::Builtin(
+                Builtin::RegexCapture {
+                    operation: RegexCapture::Group,
+                    known: true,
+                },
+                vec![receiver, Expr::integer(index)],
+            ),
+        }
+    }
+
     fn capture_tuple(&mut self, groups: &CaptureLayout, group_type: Type, receiver: Expr) -> Expr {
         let slot = self.hidden(receiver.ty);
         let fields: Vec<_> = self
             .group_types(groups, group_type)
             .enumerate()
-            .map(|(index, ty)| Expr {
-                ty,
-                kind: ExprKind::Builtin(
-                    Builtin::RegexCapture {
-                        operation: RegexCapture::Group,
-                        known: true,
-                    },
-                    vec![self.local(slot), Expr::integer(index + 1)],
-                ),
-            })
+            .map(|(index, ty)| Self::known_group(self.local(slot), index + 1, ty))
             .collect();
         let ty = self
             .types

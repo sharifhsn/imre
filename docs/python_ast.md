@@ -82,7 +82,8 @@ Inspect `cargo tree --locked -p imre-compiler --edges normal` and
 The runtime opts out of the compiler-only code generator and standard
 library tables. Cargo can unify features in a workspace build.
 The [first migration stage](../benchmarks/codon_native/results/2027-01-01/frontend/README.md)
-records the earlier runtime-only baseline.
+records the earlier runtime-only baseline. The [compiler migration](../benchmarks/codon_native/results/2027-01-01/frontend/flat/README.md)
+measures the effect of moving semantic analysis to that graph as well.
 
 ## Python-facing handles
 

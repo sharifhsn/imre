@@ -1,5 +1,8 @@
 # Moving the runtime onto one parser
 
+The [next stage](flat/README.md) moves Imre’s compiler and ty to the same
+flat AST and measures fresh checks, live revisions, native builds and RSS.
+
 Compare [f03ced460](https://github.com/sharifhsn/imre/commit/f03ced4607f1da2b89fc82a637bdae1462cc747e)
 to [d4eab2658](https://github.com/sharifhsn/imre/commit/d4eab2658dc19b56963de5f62f99fd15b7036095).
 Linux x86-64, Rust 1.101, Clang and LLD 18.1.8, Python 3.14.5. The CLI

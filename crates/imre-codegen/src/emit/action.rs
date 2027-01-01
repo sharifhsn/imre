@@ -24,6 +24,57 @@ impl Emit<'_> {
             }
             Parameter => return Err("unexpected parameter in instruction stream".into()),
             Token | Argv => "0".into(),
+            DefineClass(c) => {
+                let info = self.p.program.class(*c);
+                for (&n, value) in info.members.iter().zip(&args[info.base_count..]) {
+                    let key = Place::ClassMember(*c, n);
+                    let s = slot(key);
+                    let rhs = self.convert(value, self.p.slot(key))?;
+                    writeln!(out, " {s}={rhs};").unwrap();
+                    if self.p.needs_flag(key) {
+                        writeln!(out, " has_{s}=true;").unwrap();
+                    }
+                }
+                "0".into()
+            }
+            Lookup { name, candidates } => {
+                let receiver = &args[0];
+                if matches!(self.layout(receiver.ty), Layout::Nullable(_)) {
+                    let message = quoted(&format!(
+                        "'NoneType' object has no attribute '{}'",
+                        text(*name)
+                    ));
+                    writeln!(
+                        out,
+                        " if (!{}) fail(\"AttributeError\",{message});",
+                        receiver.code
+                    )
+                    .unwrap();
+                }
+                for step in candidates {
+                    let key = step.slot;
+                    let prefix = if matches!(key, Place::Field(..)) {
+                        format!("{}->", receiver.code)
+                    } else {
+                        String::new()
+                    };
+                    let s = slot(key);
+                    let rhs = if step.bind {
+                        self.convert(receiver, dst)?
+                    } else {
+                        self.convert(&View::new(self.p.slot(key), format!("{prefix}{s}")), dst)?
+                    };
+                    if self.p.needs_flag(key) {
+                        write!(out, " if ({prefix}has_{s}) {{ {dest}={rhs}; }} else").unwrap();
+                    } else {
+                        writeln!(out, " {{ {dest}={rhs}; }}").unwrap();
+                        return Ok(());
+                    }
+                }
+                let message = quoted(&format!("missing attribute '{}'", text(*name)));
+                writeln!(out, " fail(\"AttributeError\",{message});").unwrap();
+                return Ok(());
+            }
             Loaded(key) => {
                 let m = self.p.program.modules[key];
                 if m.init != Program::ENTRY {
@@ -120,6 +171,15 @@ impl Emit<'_> {
                         format!("No module named '{}'", text(*n)),
                     ),
                     Place::Registered(n) => (String::new(), "KeyError", format!("'{}'", text(*n))),
+                    Place::ClassMember(c, n) => (
+                        String::new(),
+                        "AttributeError",
+                        format!(
+                            "type object '{}' has no attribute '{}'",
+                            text(self.p.program.class(*c).name),
+                            text(*n)
+                        ),
+                    ),
                     Place::Field(c, n) => {
                         let class = text(self.p.program.class(*c).name);
                         let receiver = &args[0];
@@ -207,7 +267,25 @@ impl Emit<'_> {
             New(_, ctor) => {
                 if let Some(call) = ctor {
                     let code = self.call(call, &args[0], &self.view(v), out)?;
-                    writeln!(out, " (void){code};").unwrap();
+                    let ty = self.p.body(call.callee).result;
+                    if ty == Ty::NONE {
+                        writeln!(out, " (void){code};").unwrap();
+                    } else {
+                        let result = View::new(ty, format!("init_{dest}"));
+                        writeln!(out, " {} {}={code};", t(ty), result.code).unwrap();
+                        let invalid = self.each(&result, |arm| {
+                            Ok(match self.layout(arm.ty) {
+                                Layout::None => "false".to_string(),
+                                Layout::Nullable(_) => format!("{}!=NULL", arm.code),
+                                _ => "true".to_string(),
+                            })
+                        })?;
+                        writeln!(
+                            out,
+                            " if ({invalid}) fail(\"TypeError\",\"__init__() must return None\");"
+                        )
+                        .unwrap();
+                    }
                 }
                 return Ok(());
             }

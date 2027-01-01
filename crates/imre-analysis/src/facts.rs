@@ -11,6 +11,7 @@ pub enum Place {
     Registered(Symbol),
     Default(Func, Symbol),
     Field(Class, Symbol),
+    ClassMember(Class, Symbol),
     Element(Site),
     Component(Site, u32),
     Key(Site),
@@ -53,6 +54,7 @@ pub struct Call {
 
 #[derive(Clone, Debug)]
 pub struct Frame {
+    pub(crate) at_most_once: Vec<bool>,
     pub values: Vec<Fact>,
     pub blocks: Vec<bool>,
     pub edges: Vec<bool>,
@@ -62,6 +64,10 @@ pub struct Frame {
 }
 
 impl Frame {
+    /// True only for live blocks with at most one visit in the whole program.
+    pub fn single_visit(&self, b: BlockId) -> bool {
+        self.at_most_once.get(b.index()).copied().unwrap_or(false)
+    }
     pub fn reachable(&self) -> bool {
         self.blocks[0]
     }
@@ -94,6 +100,8 @@ pub struct Statistics {
 pub struct Analysis {
     pub calls: crate::CallGraph,
     pub policy: Policy,
+    pub hierarchy: crate::Hierarchy,
+    pub deleted: BTreeSet<Place>,
     pub frames: Vec<Frame>,
     pub memory: BTreeMap<Place, Fact>,
     pub exposure: BTreeMap<Site, crate::Exposure>,
@@ -109,6 +117,7 @@ impl Analysis {
             .functions
             .iter()
             .map(|fun| Frame {
+                at_most_once: Vec::new(),
                 values: vec![Fact::default(); fun.body.values().len()],
                 blocks: vec![false; fun.body.blocks().len()],
                 edges: vec![false; fun.body.edges().len()],
@@ -119,6 +128,8 @@ impl Analysis {
             .collect();
         Self {
             policy,
+            hierarchy: crate::Hierarchy::new(p),
+            deleted: BTreeSet::new(),
             calls: crate::CallGraph::default(),
             frames,
             memory: BTreeMap::new(),
@@ -149,29 +160,6 @@ impl Analysis {
         }
         result
     }
-}
-
-/// Lookup in a statically known single-inheritance chain. Ambiguity or a
-/// cycle yields no direct target. Multiple inheritance needs C3 resolution.
-pub fn method(p: &Program, mut class: Class, name: Symbol) -> Option<Func> {
-    for _ in 0..p.classes.len() {
-        let def = p.class(class);
-        if let Some(&(_, f)) = def.methods.iter().rev().find(|(k, _)| *k == name) {
-            return Some(f);
-        }
-        let &[base] = def.bases.as_slice() else {
-            return None;
-        };
-        class = base;
-    }
-    None
-}
-
-pub fn method_owner(p: &Program, callee: Func) -> Option<Class> {
-    p.classes
-        .iter()
-        .position(|c| c.methods.iter().any(|&(_, f)| f == callee))
-        .map(Class::at)
 }
 
 pub(crate) fn alternatives(f: &Fact) -> &[Kind] {

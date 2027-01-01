@@ -23,6 +23,14 @@ pub enum NumberPath {
     Alternatives,
 }
 
+/// Storage precision and descriptor binding are independent. A Python
+/// function in a class binds self, the same value in a field does not.
+#[derive(Clone, Copy, Debug)]
+pub struct Candidate {
+    pub slot: Place,
+    pub bind: bool,
+}
+
 #[derive(Clone, Debug)]
 pub enum Action {
     Parameter,
@@ -34,7 +42,15 @@ pub enum Action {
     Argv,
     Local(Symbol),
     Loaded(Symbol),
-    Import { module: Symbol, conditional: bool },
+    DefineClass(Class),
+    Lookup {
+        name: Symbol,
+        candidates: Box<[Candidate]>,
+    },
+    Import {
+        module: Symbol,
+        conditional: bool,
+    },
     Load(Place),
     Store(Place),
     Delete(Place),
@@ -106,7 +122,7 @@ impl Plan<'_> {
     }
     /// Storage and all reads and writes must agree on the presence bit.
     pub fn needs_flag(&self, key: Place) -> bool {
-        !self.analysis.initialized.contains(&key)
+        !self.analysis.initialized.contains(&key) && !self.analysis.always_bound(self.program, key)
     }
     pub fn uses(&self, ty: Ty) -> bool {
         self.slots.values().any(|&s| s == ty)
@@ -128,7 +144,11 @@ pub fn lower<'a>(p: &'a Program, a: &'a Analysis) -> Result<Plan<'a>, Problem> {
     for (&slot, fact) in &a.memory {
         if matches!(
             slot,
-            Place::Global(..) | Place::Field(_, _) | Place::Default(..) | Place::Registered(_)
+            Place::Global(..)
+                | Place::ClassMember(..)
+                | Place::Field(_, _)
+                | Place::Default(..)
+                | Place::Registered(_)
         ) {
             slots.insert(slot, select.choose(fact).map_err(global)?);
         }
@@ -170,11 +190,75 @@ pub fn lower<'a>(p: &'a Program, a: &'a Analysis) -> Result<Plan<'a>, Problem> {
 }
 
 impl Selector<'_> {
+    fn attribute(&self, c: Class, name: Symbol, instance: bool) -> Result<Action, String> {
+        let mut candidates = Vec::new();
+        let field = Place::Field(c, name);
+        if instance {
+            self.direct_member(c, name, Op::Get(name))?;
+        }
+        if instance && self.a.memory.contains_key(&field) {
+            if self.a.initialized.contains(&field) {
+                return Ok(Action::Load(field));
+            }
+            candidates.push(Candidate {
+                slot: field,
+                bind: false,
+            });
+        }
+        for slot in self.a.class_path(self.p, c, name) {
+            let Some(binding) = self.a.memory.get(&slot) else {
+                continue;
+            };
+            if !instance && self.a.has_hook(self.p, slot, "__get__") {
+                return Err("class member requires descriptor dispatch".into());
+            }
+            let bind = instance && matches!(binding.kind(), Some(Kind::Function(_)));
+            if instance
+                && !bind
+                && binding
+                    .kinds
+                    .as_slice()
+                    .is_none_or(|kinds| kinds.iter().any(|k| matches!(k, Kind::Function(_))))
+            {
+                return Err("polymorphic descriptor needs guarded binding".into());
+            }
+            candidates.push(Candidate { slot, bind });
+        }
+        match candidates.as_slice() {
+            [] => Err(format!("missing member {}", self.p.name(name))),
+            [
+                Candidate {
+                    slot: slot @ Place::Field(..),
+                    ..
+                },
+            ] => Ok(Action::Load(*slot)),
+            _ => Ok(Action::Lookup {
+                name,
+                candidates: candidates.into_boxed_slice(),
+            }),
+        }
+    }
+
     fn field(&self, site: Site, n: Symbol) -> Result<Place, String> {
         let body = &self.p.function(site.function).body;
         let receiver = self.a.frame(site.function).fact(body.args(site.value)[0]);
         match receiver.without(Kind::None).kind() {
-            Some(Kind::Record(class)) => Ok(Place::Field(class, n)),
+            Some(Kind::Record(class)) => {
+                self.direct_member(class, n, body.op(site.value))?;
+                Ok(Place::Field(class, n))
+            }
+            Some(Kind::Class(c))
+                if matches!(
+                    self.p.name(n),
+                    "__bases__" | "__mro__" | "__dict__" | "__class__"
+                ) =>
+            {
+                Err(format!(
+                    "cannot statically replace class metadata for {}",
+                    self.p.name(self.p.class(c).name)
+                ))
+            }
+            Some(Kind::Class(c)) => Ok(Place::ClassMember(c, n)),
             Some(Kind::Module(m)) if self.p.modules.contains_key(&m) => {
                 Ok(Place::Global(self.p.modules[&m].file, n))
             }
@@ -206,6 +290,10 @@ impl Selector<'_> {
             Op::Str(n) => Action::Text(n),
             Op::Bool(b) => Action::Flag(b),
             Op::Function(f) => Action::Function(f),
+            Op::Class(c) => {
+                self.definition(c)?;
+                Action::DefineClass(c)
+            }
             Op::Import(n) | Op::ImportChild(n) if self.p.modules.contains_key(&n) => {
                 Action::Import {
                     module: n,
@@ -215,9 +303,7 @@ impl Selector<'_> {
             Op::Import(n) if self.a.memory.contains_key(&Place::Registered(n)) => {
                 Action::Load(Place::Registered(n))
             }
-            Op::None | Op::Builtin(_) | Op::Class(_) | Op::Import(_) | Op::Unbound(_) => {
-                Action::Token
-            }
+            Op::None | Op::Builtin(_) | Op::Import(_) | Op::Unbound(_) => Action::Token,
             Op::ReadLocal(n) => Action::Local(n),
             Op::LoadGlobal(n) => Action::Load(Place::Global(owner, n)),
             Op::StoreGlobal(n) => Action::Store(Place::Global(owner, n)),
@@ -225,8 +311,20 @@ impl Selector<'_> {
             Op::Get(n) | Op::From(n) if matches!(frame.fact(args[0]).kind(),Some(Kind::Module(m)) if self.p.modules.contains_key(&m)) => {
                 Action::Load(self.field(site, n)?)
             }
+            Op::Get(n)
+                if matches!(
+                    frame.fact(args[0]).without(Kind::None).kind(),
+                    Some(Kind::Class(_) | Kind::Record(_))
+                ) =>
+            {
+                match frame.fact(args[0]).without(Kind::None).kind() {
+                    Some(Kind::Class(c)) => self.attribute(c, n, false)?,
+                    Some(Kind::Record(c)) => self.attribute(c, n, true)?,
+                    _ => unreachable!(),
+                }
+            }
             Op::Get(n) | Op::From(n) => match fact.kind() {
-                Some(Kind::Member(_) | Kind::Method(_)) => Action::Receiver,
+                Some(Kind::Member(_) | Kind::Method(..)) => Action::Receiver,
                 Some(Kind::Argv) if matches!(frame.fact(args[0]).kind(), Some(Kind::Module(_))) => {
                     Action::Argv
                 }
@@ -246,10 +344,13 @@ impl Selector<'_> {
                     _ => return Err("multiple callees need a dispatch plan".into()),
                 };
                 match frame.fact(args[0]).kind() {
-                    Some(Kind::Function(_) | Kind::Method(_)) => {
+                    Some(Kind::Function(_) | Kind::Method(..)) => {
                         Action::Direct(binding.ok_or("missing call binding")?)
                     }
-                    Some(Kind::Class(c)) => Action::New(c, binding),
+                    Some(Kind::Class(c)) => {
+                        self.construct(c)?;
+                        Action::New(c, binding)
+                    }
                     Some(Kind::Native(Builtin::Iter)) if args.len() == 2 && op == Op::Call => {
                         Action::Iterator
                     }

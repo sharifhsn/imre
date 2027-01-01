@@ -5,6 +5,7 @@
 
 mod physical;
 mod placement;
+mod protocol;
 pub use placement::Allocation;
 mod selection;
 mod storage;

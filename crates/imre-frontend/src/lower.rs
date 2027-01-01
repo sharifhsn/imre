@@ -18,11 +18,34 @@ struct Unit<'ast, 'db> {
     shared: Option<HashSet<Symbol>>,
 }
 
+/// Straight-line class statements execute in a fresh ordered namespace.
+/// Rebinding replaces the value without moving the original name.
+#[derive(Default)]
+struct Namespace {
+    index: std::collections::HashMap<Symbol, usize>,
+    values: Vec<(Symbol, Value)>,
+}
+
+impl Namespace {
+    fn bind(&mut self, key: Symbol, value: Value) {
+        let i = *self.index.entry(key).or_insert(self.values.len());
+        if i == self.values.len() {
+            self.values.push((key, value))
+        } else {
+            self.values[i].1 = value
+        }
+    }
+    fn get(&self, key: Symbol) -> Option<Value> {
+        self.index.get(&key).map(|&i| self.values[i].1)
+    }
+}
+
 struct Lower<'a, 'ast, 'db> {
     unit: &'a mut Unit<'ast, 'db>,
     ssa: Ssa,
     scope: FileScopeId,
     locals: HashSet<Symbol>,
+    namespace: Option<Namespace>,
     loops: Vec<(BlockId, Option<BlockId>)>,
 }
 
@@ -120,6 +143,7 @@ impl<'ast> Unit<'ast, '_> {
             ssa,
             scope,
             locals,
+            namespace: None,
             loops: vec![],
         };
         if let Some(f) = node
@@ -189,7 +213,9 @@ impl<'ast> Lower<'_, 'ast, '_> {
 
     fn bind(&mut self, name: &str, value: Value, at: Span) {
         let id = self.intern(name);
-        if self.locals.contains(&id) {
+        if let Some(namespace) = &mut self.namespace {
+            namespace.bind(id, value);
+        } else if self.locals.contains(&id) {
             self.ssa.put(id, value);
         } else {
             self.ssa.emit(Op::StoreGlobal(id), &[value], at);
@@ -198,6 +224,9 @@ impl<'ast> Lower<'_, 'ast, '_> {
 
     fn load(&mut self, name: &str, at: Span) -> Value {
         let key = self.intern(name);
+        if let Some(value) = self.namespace.as_ref().and_then(|ns| ns.get(key)) {
+            return value;
+        }
         if self.locals.contains(&key) {
             let binding = self.ssa.read(key, at);
             return self.ssa.emit(Op::ReadLocal(key), &[binding], at);
@@ -261,6 +290,7 @@ fn builtin(name: &str) -> Option<Builtin> {
     use Builtin::*;
     Some(match name {
         "print" => Print,
+        "object" => Object,
         "range" => Range,
         "len" => Len,
         "int" => Int,

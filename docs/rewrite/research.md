@@ -373,3 +373,35 @@ Imre models a literal alias using a logical place with presence and source
 order. Static module identity does not establish that a binding has been
 published yet. Waiting for the value fixed point avoids diagnosing a
 missing name just because a dependent initializer is later in the queue.
+
+## Runtime classes and ancestor order
+
+[ty #28172](https://github.com/astral-sh/ruff/pull/28172) fixes an override
+missed when two generic specializations appeared as separate parents.
+The merge must compare runtime class identities and retain the first
+specialized payload. [#25703](https://github.com/astral-sh/ruff/pull/25703)
+illustrates an earlier attempt to shorten the lifetime of stored generic
+MROs. [#30908](https://github.com/astral-sh/ruff/pull/30908) explains when
+an ordering can be reused across generic applications. [#31094](https://github.com/astral-sh/ruff/pull/31094)
+tested a shared index buffer. That saved 0.09% of instructions while
+slowing the full SQLAlchemy check by a median 5.4% over 24 pairs. Keep
+the original merge and the shortcut for already ordered candidates.
+
+The [fork](https://github.com/sharifhsn/ruff/commit/2d95cb2ed8c6129a924bbc2408aa6ba3fe6312a9)
+extracts this kernel into `ty_mro`. ty supplies its runtime identity
+projection. Imre passes the class IDs discovered by the value solver.
+No annotation database or parser dependency is needed to compute a
+linearization. A source declaration is a usable identity only if its
+definition executes at most once. A source name alone cannot identify
+the object bound to a base expression. [ty #22291](https://github.com/astral-sh/ruff/pull/22291)
+also separates classes from their defining syntax.
+
+[Codon #715](https://github.com/exaloop/codon/pull/715) and
+[the virtual call table](https://github.com/exaloop/codon/blob/e0cf82cc62ac48e70a458a2d4c6886410482be51/codon/parser/visitors/typecheck/vtable.cpp)
+show why the compiler must retain both the class that supplies a method
+and the receiver's concrete class. A later definition can change which
+calls require runtime selection. [ty #26678](https://github.com/astral-sh/ruff/pull/26678)
+and [#26688](https://github.com/astral-sh/ruff/pull/26688) examine
+unproven writes and descriptors. Retain lower-priority reads until a
+higher-priority binding is proven present. Check for hooks on the raw
+descriptor value before using the result of binding.

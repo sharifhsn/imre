@@ -13,17 +13,18 @@ license = "MIT OR Apache-2.0"
 [workspace.dependencies]
 toml = { version = "=1.1.8", default-features = false, features = ["std", "parse", "preserve_order"] }
 # Parser, AST, source database and ty are one atomic frontend revision.
-ruff_python_literal = { git = "https://github.com/sharifhsn/ruff.git", rev = "3efc803316d80dace37d3d7ecb75dd1a90f52114" }
-ruff_python_ast = { git = "https://github.com/sharifhsn/ruff.git", rev = "3efc803316d80dace37d3d7ecb75dd1a90f52114" }
-ruff_python_codegen = { git = "https://github.com/sharifhsn/ruff.git", rev = "3efc803316d80dace37d3d7ecb75dd1a90f52114" }
-ruff_python_stdlib = { git = "https://github.com/sharifhsn/ruff.git", rev = "3efc803316d80dace37d3d7ecb75dd1a90f52114" }
-ruff_python_parser = { git = "https://github.com/sharifhsn/ruff.git", rev = "3efc803316d80dace37d3d7ecb75dd1a90f52114" }
-ruff_python_trivia = { git = "https://github.com/sharifhsn/ruff.git", rev = "3efc803316d80dace37d3d7ecb75dd1a90f52114" }
-ruff_text_size = { git = "https://github.com/sharifhsn/ruff.git", rev = "3efc803316d80dace37d3d7ecb75dd1a90f52114" }
-ruff_db = { git = "https://github.com/sharifhsn/ruff.git", rev = "3efc803316d80dace37d3d7ecb75dd1a90f52114" }
-ty_python_core = { git = "https://github.com/sharifhsn/ruff.git", rev = "3efc803316d80dace37d3d7ecb75dd1a90f52114" }
-ty_module_resolver = { git = "https://github.com/sharifhsn/ruff.git", rev = "3efc803316d80dace37d3d7ecb75dd1a90f52114" }
-ty_vendored = { git = "https://github.com/sharifhsn/ruff.git", rev = "3efc803316d80dace37d3d7ecb75dd1a90f52114" }
+ruff_python_literal = { git = "https://github.com/sharifhsn/ruff.git", rev = "2d95cb2ed8c6129a924bbc2408aa6ba3fe6312a9" }
+ruff_python_ast = { git = "https://github.com/sharifhsn/ruff.git", rev = "2d95cb2ed8c6129a924bbc2408aa6ba3fe6312a9" }
+ruff_python_codegen = { git = "https://github.com/sharifhsn/ruff.git", rev = "2d95cb2ed8c6129a924bbc2408aa6ba3fe6312a9" }
+ruff_python_stdlib = { git = "https://github.com/sharifhsn/ruff.git", rev = "2d95cb2ed8c6129a924bbc2408aa6ba3fe6312a9" }
+ruff_python_parser = { git = "https://github.com/sharifhsn/ruff.git", rev = "2d95cb2ed8c6129a924bbc2408aa6ba3fe6312a9" }
+ruff_python_trivia = { git = "https://github.com/sharifhsn/ruff.git", rev = "2d95cb2ed8c6129a924bbc2408aa6ba3fe6312a9" }
+ruff_text_size = { git = "https://github.com/sharifhsn/ruff.git", rev = "2d95cb2ed8c6129a924bbc2408aa6ba3fe6312a9" }
+ruff_db = { git = "https://github.com/sharifhsn/ruff.git", rev = "2d95cb2ed8c6129a924bbc2408aa6ba3fe6312a9" }
+ty_python_core = { git = "https://github.com/sharifhsn/ruff.git", rev = "2d95cb2ed8c6129a924bbc2408aa6ba3fe6312a9" }
+ty_module_resolver = { git = "https://github.com/sharifhsn/ruff.git", rev = "2d95cb2ed8c6129a924bbc2408aa6ba3fe6312a9" }
+ty_mro = { git = "https://github.com/sharifhsn/ruff.git", rev = "2d95cb2ed8c6129a924bbc2408aa6ba3fe6312a9" }
+ty_vendored = { git = "https://github.com/sharifhsn/ruff.git", rev = "2d95cb2ed8c6129a924bbc2408aa6ba3fe6312a9" }
 salsa = "=0.29.0"
 # Salsa's generated code and runtime must use matching internal macro rules.
 salsa-macro-rules = "=0.29.0"

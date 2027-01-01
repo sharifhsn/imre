@@ -1,6 +1,6 @@
 use super::{Obs, Solver};
-use crate::{Call, Fact, Interval, Kind, Member, Place, Site, alternatives, literal_word, method};
-use imre_ir::{Binary, Builtin, Compare, Op, Symbol, Unary};
+use crate::{Call, Fact, Interval, Kind, Member, Place, Site, alternatives, literal_word};
+use imre_ir::{Binary, Builtin, Class, Compare, Op, Symbol, Unary};
 
 impl Solver<'_> {
     pub(super) fn transfer(&mut self, site: Site, op: Op, args: &[Fact]) -> Fact {
@@ -27,7 +27,18 @@ impl Solver<'_> {
                 }
                 Fact::of(Kind::Function(f))
             }
-            Op::Class(c) => Fact::of(Kind::Class(c)),
+            Op::Class(c) => {
+                let info = self.p.class(c);
+                let (bases, values) = args.split_at(info.base_count);
+                if let Err(msg) = self.out.hierarchy.define(c, bases) {
+                    return self.unknown(site, format!("{msg} for {}", self.p.name(info.name)));
+                }
+                for (&n, value) in info.members.iter().zip(values) {
+                    self.observe_roots(value, Obs::Escape);
+                    self.write(Place::ClassMember(c, n), value);
+                }
+                Fact::of(Kind::Class(c))
+            }
             Op::Unbound(_) => Fact::of(Kind::Unbound),
             Op::ReadLocal(_) => {
                 let val = args[0].without(Kind::Unbound);
@@ -80,6 +91,7 @@ impl Solver<'_> {
                 for &k in alternatives(&args[0]) {
                     let slot = match k {
                         Kind::Record(class) => Place::Field(class, n),
+                        Kind::Class(class) => Place::ClassMember(class, n),
                         Kind::Module(m) if self.p.modules.contains_key(&m) => {
                             Place::Global(self.p.modules[&m].file, n)
                         }
@@ -276,6 +288,30 @@ impl Solver<'_> {
         result
     }
 
+    /// Read in MRO order. The same path feeds physical lookup. Subscribe
+    /// even to absent members so later writes can introduce a shadow.
+    pub(super) fn class_member(&mut self, c: Class, n: Symbol, instance: Option<&Fact>) -> Fact {
+        let mut value = Fact::default();
+        for key in self.out.class_path(self.p, c, n) {
+            let mut binding = self.read(key);
+            if let Some(receiver) = instance {
+                let kinds = binding.kinds.clone();
+                for &kind in kinds.as_slice().unwrap_or_default() {
+                    if let Kind::Function(f) = kind {
+                        binding = binding.without(kind);
+                        let bound = Fact {
+                            sites: receiver.sites.clone(),
+                            ..Fact::of(Kind::Method(f, c))
+                        };
+                        binding.join(&bound, false, self.out.policy.wrap());
+                    }
+                }
+            }
+            value.join(&binding, false, self.out.policy.wrap());
+        }
+        value
+    }
+
     pub(super) fn get(&mut self, site: Site, object: &Fact, name: Symbol) -> Fact {
         let mut out = Fact::default();
         let label = self.p.name(name);
@@ -304,15 +340,11 @@ impl Solver<'_> {
                         ),
                     }
                 }
+                Kind::Class(c) => self.class_member(c, name, None),
                 Kind::Record(c) => {
                     let mut value = self.read(Place::Field(c, name));
-                    if let Some(f) = method(self.p, c, name) {
-                        let m = Fact {
-                            sites: object.sites.clone(),
-                            ..Fact::of(Kind::Method(f))
-                        };
-                        value.join(&m, false, self.out.policy.wrap());
-                    }
+                    let inherited = self.class_member(c, name, Some(object));
+                    value.join(&inherited, false, self.out.policy.wrap());
                     value
                 }
                 Kind::Set | Kind::List | Kind::Dict => {

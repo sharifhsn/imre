@@ -182,6 +182,9 @@ impl<'ast> Lower<'_, 'ast, '_> {
         // The first iterable belongs to the enclosing scope. Save outer SSA
         // definitions, including unbound locals, across the inlined scope.
         let first = self.expr(c.generators().at(0).iter());
+        // Only the outermost iterable can see class-local names. The body
+        // has its own loop bindings and skips the class scope on lookup.
+        let namespace = self.namespace.take();
         let scope =
             self.unit
                 .index
@@ -215,6 +218,7 @@ impl<'ast> Lower<'_, 'ast, '_> {
                 self.locals.remove(&key);
             }
         }
+        self.namespace = namespace;
         list
     }
 

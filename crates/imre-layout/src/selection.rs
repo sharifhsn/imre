@@ -1,5 +1,5 @@
 use crate::{Layout, Ty, Types};
-use imre_analysis::{Analysis, Fact, Kind, Place, Site, method_owner};
+use imre_analysis::{Analysis, Fact, Kind, Place, Site};
 use imre_ir::Program;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -127,9 +127,7 @@ impl<'a> Selector<'a> {
             Kind::Str => Ty::TEXT,
             Kind::Argv => Ty::ARGV,
             Kind::Record(c) => self.types.insert(Layout::Record(c)),
-            Kind::Method(f) => self.types.insert(Layout::Record(
-                method_owner(self.p, f).ok_or("unbound method target")?,
-            )),
+            Kind::Method(_, c) => self.types.insert(Layout::Record(c)),
             Kind::Module(_)
             | Kind::ModuleRegistry
             | Kind::Native(_)

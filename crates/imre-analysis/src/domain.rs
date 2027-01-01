@@ -106,7 +106,8 @@ pub enum Kind {
     Class(Class),
     Record(Class),
     Function(Func),
-    Method(Func),
+    /// Target function and concrete receiver. The defining class may differ.
+    Method(Func, Class),
     Native(Builtin),
     Member(Member),
     Module(Symbol),
@@ -116,9 +117,13 @@ pub enum Kind {
 
 impl Kind {
     /// Unique within this program, with equality determined by identity.
-    /// Function definitions can run repeatedly and do not qualify.
+    /// Class storage additionally requires a single-visit proof in layout.
+    /// Repeatable function definitions do not qualify.
     pub fn singleton(self) -> bool {
-        matches!(self, Self::Module(_) | Self::ModuleRegistry)
+        matches!(
+            self,
+            Self::Module(_) | Self::ModuleRegistry | Self::Class(_)
+        )
     }
     pub fn integer(self) -> bool {
         matches!(self, Self::Int | Self::Bool)
@@ -202,7 +207,7 @@ impl Fact {
             Kind::Tuple(n) => Some(n != 0),
             Kind::Class(_)
             | Kind::Function(_)
-            | Kind::Method(_)
+            | Kind::Method(..)
             | Kind::Native(_)
             | Kind::Member(_)
             | Kind::Module(_)

@@ -22,6 +22,75 @@ def lines(*rows):
 
 
 SAME = {
+    "class-scope": """
+        size = 10
+        i = -5
+        class Values:
+            size = 3
+            i = 100
+            data = [size+i for i in range(size)]
+            def at(self, index):
+                return self.data[index]
+            last = i
+        print(len(Values.data), Values().at(1), i, Values.i, Values.last)
+    """,
+    "class-order": """
+        constant = 5
+        def trace(value):
+            print(value)
+            return value
+        class Item(object):
+            constant = trace(constant + 1)
+            raw: int
+            twice: int = constant * 2
+            constant = 10
+            def result(self, first=twice):
+                return first + self.constant
+        print(constant, Item.twice, Item.constant)
+        x = Item()
+        print(x.result(), Item.result(x))
+        x.constant = -5
+        print(Item.constant, x.result())
+        del x.constant
+        print(x.result())
+    """,
+    "class-shadow": """
+        class Root:
+            value = 4
+        class Left(Root):
+            pass
+        class Right(Root):
+            value = 5
+        class Both(Left, Right):
+            pass
+        a = Both()
+        b = Both()
+        print(a.value, b.value)
+        alias = Left
+        alias.value = 9
+        print(a.value, Both.value)
+        a.value = 1
+        del alias.value
+        print(a.value, b.value, Both.value)
+        del a.value
+        print(a.value)
+    """,
+    "class-callback": """
+        def decorate(original):
+            print("decorate")
+            return changed
+        def changed(obj,n):
+            return obj.seed - n
+        class Data:
+            seed=50
+            @decorate
+            def compute(self,n):
+                return self.seed+n
+            alias = compute
+        data=Data()
+        call = data.alias
+        print(data.compute(7), call(3), Data.compute(data,7))
+    """,
     "presence": """
         def initialize(item, value=20):
             item.left = value
@@ -216,6 +285,19 @@ CASES = {
     ),
 }
 ERRORS = {
+    "invalid-init": (
+        """
+        class C:
+            def __init__(self, condition):
+                print(condition)
+                if condition:
+                    return 42
+        first = C(False)
+        second = C(True)
+    """,
+        "TypeError",
+    ),
+    "deleted-class": ("class A:\n    x=1\ndel A.x\nprint(A.x)", "AttributeError"),
     "early-observation": (
         """
         class Incomplete:

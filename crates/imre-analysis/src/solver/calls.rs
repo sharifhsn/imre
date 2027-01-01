@@ -1,7 +1,5 @@
 use super::{Key, Obs, Solver, Task};
-use crate::{
-    Call, Fact, Input, Interval, Kind, Member, Place, Site, alternatives, method, method_owner,
-};
+use crate::{Call, Fact, Input, Interval, Kind, Member, Place, Site, alternatives};
 use imre_ir::{Body, Builtin, Func, Op, Program, Symbol, Value};
 
 pub fn bind(
@@ -70,45 +68,34 @@ impl Solver<'_> {
                 Kind::Class(c) => {
                     self.effect(Obs::Allocate(site));
                     let instance = Fact::object(Kind::Record(c), site);
-                    if let Some(f) = p.names.find("__init__").and_then(|n| method(p, c, n)) {
+                    let initializer = p
+                        .names
+                        .find("__init__")
+                        .map_or_else(Fact::default, |n| self.class_member(c, n, None));
+                    if let Some(Kind::Function(f)) = initializer.kind() {
                         match bind(p, f, Some(Input::Instance), operands, keywords) {
                             Ok(call) => {
                                 self.invoke(site, call, &instance);
                             }
                             Err(e) => return self.unknown(site, e),
                         }
+                    } else if !initializer.bottom() {
+                        return self.unknown(site, "unresolved initializer descriptor");
                     } else if !operands.is_empty() {
                         return self.unknown(site, "constructor arguments without initializer");
                     }
                     instance
                 }
-                Kind::Function(f) | Kind::Method(f) => {
-                    let receiver = matches!(kind, Kind::Method(_)).then_some(Input::Receiver);
-                    let value = if let Some(c) = receiver.and_then(|_| method_owner(p, f)) {
-                        let mut fact = Fact::default();
-                        for &root in target.sites.as_slice().unwrap_or_default() {
-                            self.watch(Key::Value(root));
-                            let allocation = self.out.value(root);
-                            for &candidate in alternatives(allocation) {
-                                if matches!(candidate, Kind::Record(_)) {
-                                    fact.join(
-                                        &Fact::object(candidate, root),
-                                        false,
-                                        self.out.policy.wrap(),
-                                    );
-                                }
-                            }
-                        }
-                        if fact.bottom() {
+                Kind::Function(f) | Kind::Method(f, _) => {
+                    let (receiver, value) = match kind {
+                        Kind::Method(_, class) => (
+                            Some(Input::Receiver),
                             Fact {
                                 sites: target.sites.clone(),
-                                ..Fact::of(Kind::Record(c))
-                            }
-                        } else {
-                            fact
-                        }
-                    } else {
-                        Fact::default()
+                                ..Fact::of(Kind::Record(class))
+                            },
+                        ),
+                        _ => (None, Fact::default()),
                     };
                     match bind(p, f, receiver, operands, keywords) {
                         Ok(call) => self.invoke(site, call, &value),

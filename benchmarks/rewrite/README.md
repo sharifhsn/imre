@@ -335,3 +335,20 @@ do
 done
 cmp before.sorted after.sorted
 ```
+
+## Inheritance regression check
+
+At the C3 integration checkpoint both Go modes returned 3162. The table
+compares the new executable with the [definite presence](#definite-presence)
+binary in each mode. Rebuild with the same Go input and Clang from that
+study, then use `objcopy -O binary --only-section=.text app text.bin` and
+`sha256sum text.bin`. Old and new hashes agree within each mode.
+
+| Policy | Earlier bytes | New bytes | SHA-256 of .text in both |
+| --- | ---: | ---: | --- |
+| Python | 43,552 | 43,576 | `1d12c2ac09390f0f1531c721a89baa5aa8619c9b04ce41995194b53377f79145` |
+| wrap64 | 30,008 | 30,024 | `991cc071632f2e1026f1cb2518878db8eda1eae89fb4ce147a35b34df609e670` |
+
+The ELF string table grew and the build ID changed. Raw images from
+`objcopy -O binary --remove-section=.note.gnu.build-id --strip-all`
+also matched. No timing improvement is claimed.

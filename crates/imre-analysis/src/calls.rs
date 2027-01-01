@@ -15,63 +15,66 @@ impl Group {
 }
 
 #[derive(Clone, Debug)]
-pub struct Component {
-    pub members: Vec<Func>,
+pub struct Component<N = Func> {
+    pub members: Vec<N>,
     pub callees: Vec<Group>,
     pub recursive: bool,
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct CallGraph {
+pub type CallGraph = Components<Func>;
+
+#[derive(Clone, Debug)]
+pub struct Components<N> {
     /// Callee groups always precede caller groups.
-    pub order: Vec<Component>,
+    pub order: Vec<Component<N>>,
     owner: Vec<Option<Group>>,
 }
 
-impl CallGraph {
-    pub fn component(&self, f: Func) -> Option<Group> {
-        self.owner[f.index()]
+impl<N> Default for Components<N> {
+    fn default() -> Self {
+        Self {
+            order: Vec::new(),
+            owner: Vec::new(),
+        }
     }
+}
 
-    pub(super) fn new(frames: &[Frame]) -> Self {
-        let mut callers = vec![vec![]; frames.len()];
-        let mut targets = vec![vec![]; frames.len()];
-        for (i, frame) in frames
-            .iter()
-            .enumerate()
-            .filter(|(_, frame)| frame.reachable())
-        {
-            let callees = &mut targets[i];
-            callees.extend(frame.calls.values().flatten().map(|call| call.callee));
-            callees.sort_unstable();
-            callees.dedup();
-            for f in callees.iter() {
-                callers[f.index()].push(Func::at(i));
+impl<N: Copy + Ord> Components<N> {
+    pub(super) fn build(
+        nodes: impl Iterator<Item = N>,
+        targets: &[Vec<N>],
+        index: fn(N) -> usize,
+    ) -> Self {
+        let mut callers = vec![vec![]; targets.len()];
+        let nodes: Vec<N> = nodes.collect();
+        for &node in &nodes {
+            for &next in &targets[index(node)] {
+                callers[index(next)].push(node);
             }
         }
         // Traverse the reverse graph first to obtain sink-first components.
-        let mut seen = vec![false; frames.len()];
+        let mut seen = vec![false; targets.len()];
         let mut finish = vec![];
         let mut stack = vec![];
-        for (i, frame) in frames.iter().enumerate() {
-            if !frame.reachable() || seen[i] {
+        for node in nodes {
+            if seen[index(node)] {
                 continue;
             }
-            stack.push((Func::at(i), false));
+            stack.push((node, false));
             while let Some((f, leaving)) = stack.pop() {
                 if leaving {
                     finish.push(f);
-                } else if !std::mem::replace(&mut seen[f.index()], true) {
+                } else if !std::mem::replace(&mut seen[index(f)], true) {
                     stack.push((f, true));
-                    stack.extend(callers[f.index()].iter().map(|&g| (g, false)));
+                    stack.extend(callers[index(f)].iter().map(|&g| (g, false)));
                 }
             }
         }
-        let mut owner = vec![None; frames.len()];
+        let mut owner = vec![None; targets.len()];
         let mut order = vec![];
         let mut search = vec![];
         for root in finish.into_iter().rev() {
-            if owner[root.index()].is_some() {
+            if owner[index(root)].is_some() {
                 continue;
             }
             let group = Group(u32::try_from(order.len()).unwrap());
@@ -79,17 +82,17 @@ impl CallGraph {
             let mut callees = vec![];
             search.push(root);
             while let Some(f) = search.pop() {
-                if let Some(existing) = owner[f.index()] {
+                if let Some(existing) = owner[index(f)] {
                     if existing != group {
                         callees.push(existing);
                     }
                     continue;
                 }
-                owner[f.index()] = Some(group);
+                owner[index(f)] = Some(group);
                 members.push(f);
-                search.extend(&targets[f.index()]);
+                search.extend(&targets[index(f)]);
             }
-            let recursive = members.len() > 1 || targets[root.index()].contains(&root);
+            let recursive = members.len() > 1 || targets[index(root)].contains(&root);
             members.sort_unstable();
             callees.sort_unstable();
             callees.dedup();
@@ -100,6 +103,35 @@ impl CallGraph {
             });
         }
         Self { order, owner }
+    }
+}
+
+impl CallGraph {
+    pub fn component(&self, f: Func) -> Option<Group> {
+        self.owner[f.index()]
+    }
+
+    pub(super) fn new(frames: &[Frame]) -> Self {
+        let mut targets = vec![vec![]; frames.len()];
+        for (i, frame) in frames
+            .iter()
+            .enumerate()
+            .filter(|(_, frame)| frame.reachable())
+        {
+            let callees = &mut targets[i];
+            callees.extend(frame.calls.values().flatten().map(|call| call.callee));
+            callees.sort_unstable();
+            callees.dedup();
+        }
+        Self::build(
+            frames
+                .iter()
+                .enumerate()
+                .filter(|(_, f)| f.reachable())
+                .map(|(i, _)| Func::at(i)),
+            &targets,
+            Func::index,
+        )
     }
 
     /// Solve E(f) = local(f) ∪ ⋃ E(callee) on the condensation DAG.

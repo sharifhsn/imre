@@ -377,3 +377,98 @@ print(left(9))
     assert!(a.frame(Program::ENTRY).may_write(slot("other")));
     assert!(a.frame(Program::ENTRY).may_write(slot("flag")));
 }
+
+#[test]
+fn inherited_methods_use_the_dynamic_receiver_and_c3_order() {
+    let p = program(
+        "class O:\n def step(self):return self.x\nclass A(O):pass\nclass B(O):x=6\nclass D(A,B):pass\nprint(D().step())",
+    );
+    let a = solve(&p, Integers::Python);
+    assert_eq!(
+        a.hierarchy.order(Class::new(3)),
+        [3, 1, 2, 0].map(Class::new)
+    );
+    let f = Func::new(1);
+    let receiver = p.function(f).body.params(Body::ENTRY)[0];
+    assert_eq!(
+        a.frame(f).fact(receiver).kind(),
+        Some(Kind::Record(Class::new(3)))
+    );
+    assert_eq!(a.frame(f).result.exact_int(), Some(6));
+    let plan = imre_layout::lower(&p, &a).unwrap();
+    assert_eq!(
+        plan.types.get(plan.body(f).ty(receiver)),
+        &imre_layout::Layout::Record(Class::new(3))
+    );
+}
+
+#[test]
+fn class_order_uses_actual_bindings_and_rejects_inconsistent_precedence() {
+    for tail in [
+        "class C(A,A):pass",
+        "class C(object,A):pass",
+        "class L(A,B):pass\nclass R(B,A):pass\nclass C(L,R):pass",
+    ] {
+        let p = program(&format!("class A:pass\nclass B:pass\n{tail}"));
+        let a = analyze(&p, Policy::default()).unwrap();
+        assert!(
+            a.issues.iter().any(|i| i.message.contains("inconsistent")),
+            "{tail}"
+        );
+    }
+}
+
+#[test]
+fn static_namespaces_require_single_execution() {
+    for (code, ok) in [
+        ("for i in range(3):pass\nclass A: x=2", true),
+        ("for i in range(3):\n class A: x=i", false),
+        ("def make():\n class A: pass\n return A\na=make()", true),
+        (
+            "def make():\n class A: pass\n return A\na=make()\nb=make()",
+            false,
+        ),
+    ] {
+        let p = program(code);
+        let a = solve(&p, Integers::Python);
+        assert_eq!(imre_layout::lower(&p, &a).is_ok(), ok, "{code}");
+    }
+}
+
+#[test]
+fn custom_hooks_cannot_disappear_into_builtin_actions() {
+    for (code, reason) in [
+        (
+            "class D:\n def __get__(self,obj,owner):return 12\nclass A:d=D()\nprint(A().d)",
+            "descriptor",
+        ),
+        (
+            "class D:\n def __set_name__(self,owner,name):print(name)\nclass A:d=D()",
+            "__set_name__",
+        ),
+        (
+            "class A:\n def __getattribute__(self,n):return 5\n x=7\nprint(A().x)",
+            "__getattribute__",
+        ),
+        (
+            "class A:\n def __setattr__(self,n,v):print(n)\na=A()\na.x=1",
+            "__setattr__",
+        ),
+        (
+            "class A:\n def __init__(self):print(12)\ndel A.__init__\na=A()",
+            "initializer",
+        ),
+        ("class A:\n def __new__(cls): return 4\na=A()", "__new__"),
+        (
+            "class A:\n def __init_subclass__(cls):print(3)\nclass B(A):pass",
+            "__init_subclass__",
+        ),
+    ] {
+        let p = program(code);
+        let a = solve(&p, Integers::Python);
+        let Err(issue) = imre_layout::lower(&p, &a) else {
+            panic!("silently lowered {code}")
+        };
+        assert!(issue.message.contains(reason), "{issue:?} for {code}");
+    }
+}

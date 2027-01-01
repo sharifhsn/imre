@@ -2,6 +2,8 @@
 #![forbid(unsafe_code)]
 
 mod calls;
+mod classes;
+pub use classes::{Hierarchy, Resolution};
 mod domain;
 pub use calls::*;
 
@@ -10,6 +12,7 @@ mod interval;
 pub use interval::*;
 mod facts;
 pub use facts::*;
+mod frequency;
 mod lifetime;
 mod presence;
 mod safety;

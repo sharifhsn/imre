@@ -98,7 +98,13 @@ fn method_defaults_keywords_and_return_loops() {
     let p = checked(
         "class Node:\n def walk(self, flag=True):\n  while flag:\n   if self.x: return self.walk(flag=False)\n  else: return self\n",
     );
-    assert_eq!(p.classes[0].methods[0].1, Func::new(1));
+    assert_eq!(p.name(p.classes[0].members[0]), "walk");
+    let body = &p.functions[0].body;
+    let def = body
+        .values()
+        .find(|&v| matches!(body.op(v), Op::Class(_)))
+        .unwrap();
+    assert_eq!(body.op(body.args(def)[0]), Op::Function(Func::new(1)));
     assert_eq!(p.name(p.functions[1].defaults[0]), "flag");
     assert_eq!(p.keywords[0], p.functions[1].defaults);
 }

@@ -113,6 +113,7 @@ pub fn analyze(p: &Program, policy: Policy) -> Result<Analysis, String> {
     // Close them once before publishing any proof that depends on them.
     s.out.calls = crate::CallGraph::new(&s.out.frames);
     s.out.calls.propagate(s.local_effects, &mut s.out.frames);
+    crate::frequency::solve(p, &mut s.out.frames);
     s.out.exposure = crate::lifetime::summarize(p, &s.out);
     s.out.initialized = crate::presence::summarize(p, &s.out);
     Ok(s.out)
@@ -179,6 +180,12 @@ impl<'a> Solver<'a> {
     }
 
     fn effect(&mut self, effect: Obs) {
+        if let Obs::Delete(key) = effect
+            && self.out.deleted.insert(key)
+            && matches!(key, Place::ClassMember(..))
+        {
+            self.notify(Key::Memory(key));
+        }
         self.local_effects[self.current.function.index()].insert(effect);
     }
 

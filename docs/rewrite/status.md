@@ -304,3 +304,45 @@ All 47 scoped Rust tests and Clippy passed. The 17 package and 25
 single-source cases passed differential checks with UBSan traps. Those
 checks found a disagreement between analysis and lowering about singleton
 identity. Both now use the same proof.
+
+## Class execution and inherited lookup
+
+The semantic class instruction takes evaluated bases and an ordered
+namespace. Assignments, imports, function defaults and decorators execute
+in order. A repeated binding retains its position. Class-local bindings
+are visible to the outermost iterable in a comprehension. The inner
+scope skips the class, and its loop target stays local. Verification
+found this issue while compiling CPython's `calendar`.
+
+The [fork's C3 implementation](research.md#runtime-classes-and-ancestor-order)
+orders the actual bases in the linked graph. Both ty and Imre use the
+same small library. Its reference test enumerates 64,000 merges. The
+two MRO tests and 65 class-filtered tests in ty passed, as did the kernel
+tests and Clippy. The local Rust build of the ty test driver took about
+nine minutes. A new Imre dependency pin took 124 seconds. An isolated
+frontend edit took five seconds. These were individual development builds.
+
+The solver subscribes to missing slots as well as populated ones.
+A class map lookup can see an earlier member again after deletion of
+an override. Ordinary instance attributes take priority over non-data
+descriptors. Bound methods retain the concrete receiver shape. The
+physical plan emits ordered tests only for candidates that can exist,
+and stops at a definite binding. A single-visit proof across guarded
+module entry, the call graph and control-flow cycles protects static
+class storage. A constructor checks non-None results after the call.
+
+At this checkpoint 51 Rust tests and Clippy passed. The native checks
+cover 31 scripts and 18 package cases, including a three-file diamond,
+a saved bound method, changing class and instance attributes, an
+aliased base, defaults, decorators and deletion. Unsupported cases include
+repeated class construction, control flow within the namespace, metaclasses,
+custom hooks, mutable initializer selection, and some dispatch involving
+multiple concrete receiver types. The compiler diagnoses several custom
+descriptor and attribute hooks that would invalidate direct access.
+Python's complete object protocol remains unfinished.
+
+On the same Black and CPython source graph the unresolved count became
+1,115. Class statement rejections fell from 1,191 to 20. There are
+73 unresolved or non-unique bases. Only 252 of 9,401 functions were
+marked live. Some unresolved class inputs now block entire definitions,
+so the count is not an estimate of remaining implementation work.

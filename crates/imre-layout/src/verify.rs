@@ -75,6 +75,39 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                             return Err(err("conditional import needs a package".into()));
                         }
                     }
+                    Action::DefineClass(c) => {
+                        if !frame.single_visit(b) {
+                            return Err(err(
+                                "repeated class construction requires per-definition storage"
+                                    .into(),
+                            ));
+                        }
+                        let info = p.program.class(*c);
+                        if inst.ty != Ty::ERASED || a.hierarchy.order(*c).first() != Some(c) {
+                            return Err(err("class has no resolved runtime identity".into()));
+                        }
+                        for (&n, &v) in info.members.iter().zip(&args[info.base_count..]) {
+                            let Some(&storage) = p.slots.get(&Place::ClassMember(*c, n)) else {
+                                return Err(err("missing class member storage".into()));
+                            };
+                            conversion(p, plan.ty(v), storage).map_err(err)?;
+                        }
+                    }
+                    Action::Lookup { candidates, .. } => {
+                        if candidates.is_empty() {
+                            return Err(err("empty lookup".into()));
+                        }
+                        for step in candidates {
+                            let Some(&ty) = p.slots.get(&step.slot) else {
+                                return Err(err("unallocated lookup candidate".into()));
+                            };
+                            if step.bind && ty != Ty::ERASED {
+                                return Err(err("binding requires a unique function".into()));
+                            }
+                            let source = if step.bind { plan.ty(args[0]) } else { ty };
+                            conversion(p, source, inst.ty).map_err(err)?;
+                        }
+                    }
                     Action::Delete(slot) => {
                         if !p.slots.contains_key(slot) || !p.needs_flag(*slot) {
                             return Err(err("deletion requires tracked storage".into()));

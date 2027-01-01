@@ -317,12 +317,6 @@ impl<'ast> Lower<'_, 'ast, '_> {
     fn class(&mut self, c: ast::StmtClassDef<'ast>) {
         let at = span(c);
         let name = self.intern(c.name().as_str());
-        let mut def = ClassDef {
-            file: self.unit.file,
-            name,
-            bases: vec![],
-            methods: vec![],
-        };
         let mut bindings = vec![];
         let decorators: Vec<_> = c
             .decorator_list()
@@ -334,38 +328,48 @@ impl<'ast> Lower<'_, 'ast, '_> {
                 self.unsupported(at, "class keywords");
             }
             for base in args.args() {
-                let resolved = base.as_name_expr().and_then(|n| {
-                    self.unit.ir.classes.iter().rposition(|def| {
-                        def.file == self.unit.file && self.unit.ir.name(def.name) == n.id()
-                    })
-                });
-                if let Some(index) = resolved {
-                    def.bases.push(Class::at(index));
-                    bindings.push(self.expr(base));
-                } else {
-                    self.unsupported(span(base), "dynamic base class");
-                }
+                bindings.push(self.expr(base));
             }
         }
+        let base_count = bindings.len();
+        let outer = self.namespace.replace(super::Namespace::default());
         for statement in c.body() {
             match statement.classify() {
                 S::FunctionDef(method) => {
-                    let key = self.intern(method.name().as_str());
                     let qualified =
                         self.intern(&format!("{}.{}", c.name().as_str(), method.name().as_str()));
-                    let (func, value) = self.callable(method, qualified);
-                    def.methods.push((key, func));
-                    bindings.push(value);
+                    let (_, value) = self.callable(method, qualified);
+                    self.bind(method.name().as_str(), value, span(method));
                 }
-                S::Pass(_) => (),
+                S::Pass(_)
+                | S::Assign(_)
+                | S::AnnAssign(_)
+                | S::AugAssign(_)
+                | S::Import(_)
+                | S::ImportFrom(_)
+                | S::ClassDef(_) => self.stmt(statement),
                 S::Expr(s) if s.value().is_string_literal_expr() => (),
+                S::Expr(expr) => {
+                    self.expr(expr.value());
+                }
                 _ => {
                     self.unsupported(span(statement), "class body statement");
                 }
             }
         }
+        let namespace = std::mem::replace(&mut self.namespace, outer).unwrap();
+        let mut members = Vec::with_capacity(namespace.values.len());
+        for (member, value) in namespace.values {
+            members.push(member);
+            bindings.push(value);
+        }
         let id = Class::at(self.unit.ir.classes.len());
-        self.unit.ir.classes.push(def);
+        self.unit.ir.classes.push(ClassDef {
+            file: self.unit.file,
+            name,
+            base_count,
+            members,
+        });
         let mut v = self.ssa.emit(Op::Class(id), &bindings, at);
         for d in decorators.into_iter().rev() {
             v = self.ssa.emit(Op::Call, &[d, v], at);

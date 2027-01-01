@@ -8,6 +8,38 @@ import textwrap
 from pathlib import Path
 
 CASES = {
+    "inherited": {
+        "base.py": """
+            class Parent:
+                factor = 6
+                def __init__(self, x):
+                    self.value = x
+                def scaled(self):
+                    return self.factor * self.value
+        """,
+        "other.py": """
+            from base import Parent
+            class Left(Parent):
+                pass
+            class Right(Parent):
+                factor = 7
+        """,
+        "app.py": """
+            import other
+            Alias = other.Left
+            class Child(Alias, other.Right):
+                def extra(self, count):
+                    self.extra_value = count
+                    return self.extra_value + self.scaled()
+            obj = Child(4)
+            print(Child.factor, obj.extra(3), other.Right.factor)
+            fn = obj.scaled
+            other.Right.factor = 9
+            print(fn(), other.Left.factor)
+            del other.Right.factor
+            print(fn(), Child.factor)
+        """,
+    },
     "shadowing": {
         "random.py": "def random(): return 17",
         "sys.py": "print('should not execute')",

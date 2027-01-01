@@ -53,6 +53,7 @@ fn name(f: Func) -> String {
 fn slot(key: Place) -> String {
     match key {
         Place::Global(file, n) => format!("g{}_{}", file.index(), n.index()),
+        Place::ClassMember(c, n) => format!("c{}_{}", c.index(), n.index()),
         Place::Registered(n) => format!("m{}", n.index()),
         Place::Field(_, n) => format!("f{}", n.index()),
         Place::Default(f, n) => format!("d{}_{}", f.index(), n.index()),

@@ -136,16 +136,13 @@ pub fn verify(program: &Program) -> Result<Vec<Graph>, String> {
         }
     }
     for class in &program.classes {
+        let mut seen = std::collections::HashSet::new();
         if !names.contains(class.name)
             || class.file.index() >= program.files.len()
             || class
-                .bases
+                .members
                 .iter()
-                .any(|b| b.index() >= program.classes.len())
-            || class
-                .methods
-                .iter()
-                .any(|&(n, f)| !names.contains(n) || f.index() >= program.functions.len())
+                .any(|&n| !names.contains(n) || !seen.insert(n))
         {
             return Err("invalid class member".into());
         }
@@ -194,8 +191,14 @@ pub fn verify(program: &Program) -> Result<Vec<Graph>, String> {
                 {
                     return Err("invalid callee".into());
                 }
-                Op::Class(c) if c.index() >= program.classes.len() => {
-                    return Err("invalid class".into());
+                Op::Class(c)
+                    if program.classes.get(c.index()).is_none_or(|class| {
+                        class.file != fun.file
+                            || class.base_count.checked_add(class.members.len())
+                                != Some(body.args(v).len())
+                    }) =>
+                {
+                    return Err("invalid class or namespace operands".into());
                 }
                 Op::CallNamed(k)
                     if program

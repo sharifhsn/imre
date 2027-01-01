@@ -88,8 +88,11 @@ pub struct Function {
 pub struct ClassDef {
     pub file: File,
     pub name: Symbol,
-    pub bases: Vec<Class>,
-    pub methods: Vec<(Symbol, Func)>,
+    /// The operands of Op::Class begin with the evaluated bases in
+    /// declaration order. Each remaining operand is the final binding of
+    /// one member. Runtime identity and dispatch are solved after linking.
+    pub base_count: usize,
+    pub members: Vec<Symbol>,
 }
 
 /// A Python source (or an empty namespace package) has one initializer.

@@ -301,7 +301,7 @@ impl Proof<'_> {
                     return;
                 };
                 let input = match (i, frame.fact(arg).kind()) {
-                    (0, Some(Kind::Method(f))) if f == call.callee => Input::Receiver,
+                    (0, Some(Kind::Method(f, _))) if f == call.callee => Input::Receiver,
                     (1.., Some(Kind::Record(c))) if c == class => Input::Value(arg),
                     _ => {
                         observed.extend(&*remaining);
@@ -367,7 +367,7 @@ fn aliases(body: &Body, frame: &Frame, param: Value, a: &Analysis) -> Vec<Alias>
             let args = body.args(v);
             let forward = match body.op(v) {
                 Op::ReadLocal(_) => true,
-                Op::Get(n) if matches!(frame.fact(v).kind(), Some(Kind::Method(_))) => {
+                Op::Get(n) if matches!(frame.fact(v).kind(), Some(Kind::Method(..))) => {
                     // A method stored in an instance field may carry some
                     // other receiver, even if the function ID is the same.
                     matches!(frame.fact(args[0]).kind(),Some(Kind::Record(c)) if !a.memory.contains_key(&Place::Field(c,n)))

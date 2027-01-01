@@ -57,6 +57,7 @@ pub enum Op {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Builtin {
     Print,
+    Object,
     Range,
     Len,
     Int,
@@ -149,7 +150,6 @@ impl Op {
                 | Float(_)
                 | Str(_)
                 | Function(_)
-                | Class(_)
                 | Builtin(_)
                 | Unbound(_)
                 | Ready

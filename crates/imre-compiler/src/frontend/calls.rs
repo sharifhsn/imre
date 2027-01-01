@@ -1197,18 +1197,23 @@ impl Checker<'_> {
                 });
                 continue;
             }
-            // Once every ordinary positional slot is filled, a mixed
-            // tail belongs entirely to the homogeneous *args tuple. As
-            // with a tuple display, consume each iterable before evaluating
-            // the next entry. Stage the tuple before any keyword effects.
+            // Once all ordinary positional slots have been filled, the
+            // remaining operands belong to *args. A runtime-sized expansion
+            // can establish a homogeneous pack for an unannotated function.
+            // Consume each operand in order, before subsequent keywords.
+            // A lone *arg followed by keywords has different staging rules
+            // and stays on the dedicated forwarding path above.
             let tail = &call.arguments().args().slice(at..);
             if packed.is_empty()
                 && !ordinary(positional)
                 && let Some(index) = pack
-                && default_owner.is_some()
-                && let Some(element) = self.types.var_tuple_element(params[index].ty)
-                && element != Type::ObjectValue
-                && call.arguments().args().len() > 1
+                && let Some((function, skip)) = default_owner
+                && (call.arguments().args().len() > 1 || call.arguments().keywords().is_empty())
+                && (matches!(self.types.var_tuple_element(params[index].ty), Some(t) if t != Type::ObjectValue)
+                    || self.inference.is_some_and(|inference| {
+                        inference.inferred_parameter(function, index + skip)
+                            && inference.parameter(function, index + skip).is_none()
+                    }))
                 && tail.iter().any(|item| {
                     let ast::ExprKind::Starred(star) = item.classify() else {
                         return false;
@@ -1234,7 +1239,15 @@ impl Checker<'_> {
                     (item, spread)
                 });
                 let value = self.collect_tuple(entries, None)?;
-                if self.types.var_tuple_element(value.ty) != Some(element) {
+                let expected = if let Some(inference) = self.inference
+                    && inference.inferred_parameter(function, index + skip)
+                {
+                    inference.learn_parameter(function, index + skip, value.ty);
+                    inference.parameter(function, index + skip)
+                } else {
+                    Some(params[index].ty)
+                };
+                if self.types.var_tuple_element(value.ty).is_none() || expected != Some(value.ty) {
                     return Err(error(
                         self.source,
                         &arg,
@@ -1247,33 +1260,6 @@ impl Checker<'_> {
                     value
                 });
                 break;
-            }
-            // A single runtime-width expansion into a homogeneous string
-            // pack has no trailing operands. Materialize it once, in order,
-            // using the same ownership rules as a starred tuple display.
-            if let ast::ExprKind::Starred(star) = arg.classify()
-                && let Some(0) = pack
-                && default_owner.is_some()
-                && self.types.var_tuple_element(params[0].ty) == Some(Type::Str)
-                && call.arguments().args().len() == 1
-                && call.arguments().keywords().is_empty()
-                && !star.value().is_tuple_expr()
-                && self
-                    .graph
-                    .session
-                    .tuple_spread_width(self.module, star.start())
-                    .is_none()
-            {
-                let value = self.collect_tuple([(arg, Some(star.value()))], None)?;
-                if self.types.var_tuple_element(value.ty) != Some(Type::Str) {
-                    return Err(error(
-                        self.source,
-                        &star,
-                        "variadic expansion requires an iterable of strings",
-                    ));
-                }
-                forwarded = Some(value);
-                continue;
             }
             let mut bind = |checker: &mut Self,
                             input: Supplied<'_>,

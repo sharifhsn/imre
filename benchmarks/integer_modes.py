@@ -18,6 +18,8 @@ from native_profile import digest
 
 
 CASES = {"primes": ["5000"], "fannkuch": ["9"], "set_partition": ["12"], "go": []}
+# Opt-in compiler probes have no bearing on the application standings.
+PROBES = {"private_words": Path(__file__).resolve().parent / "kernels" / "private_words.py"}
 # Count at one named layer. Nested allocator calls are not disjoint.
 COUNTERS = (
     "_rjem_malloc", "_rjem_calloc", "_rjem_realloc", "_rjem_sdallocx",
@@ -151,9 +153,9 @@ def case(name, options):
     output.mkdir()
     # Use the upstream Python program for all serial tests. The upstream
     # Go port declares types and includes the same deterministic checksum.
-    source = options.apps / name / "python.py"
+    source = PROBES.get(name, options.apps / name / "python.py")
     native = options.apps / name / "codon.codon" if name == "go" else source
-    operands = CASES[name]
+    operands = CASES.get(name, [])
     inputs = [sys.executable, "-IB", source, *operands]
     reference, python = memory(output, "cpython", inputs, options.time)
     record = {
@@ -222,6 +224,8 @@ def prepare(checkout, output, cases):
     suite = runpy.run_path(str(checkout / "bench/refresh.py"))
     root = output / "sources"
     for name in cases:
+        if name in PROBES:
+            continue
         target = root / name
         target.mkdir(parents=True)
         for backend in (("python", "codon") if name == "go" else ("python",)):
@@ -238,7 +242,7 @@ def main():
     for option in ("compiler", "runtime", "codon", "clang", "output"):
         parser.add_argument("--" + option, type=Path, required=True)
     parser.add_argument("--rounds", type=int, default=12)
-    parser.add_argument("--case", action="append", choices=CASES)
+    parser.add_argument("--case", action="append", choices=[*CASES, *PROBES])
     parser.add_argument("--valgrind", default="valgrind")
     parser.add_argument("--time", default="/usr/bin/time")
     parser.add_argument("--skip-instructions", action="store_true")

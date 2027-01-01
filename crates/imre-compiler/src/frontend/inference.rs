@@ -4253,6 +4253,30 @@ print(read())
     }
 
     #[test]
+    fn method_defaults_reuse_only_a_single_exact_module_binding() {
+        let good = "values = [1, 2]
+class C:
+    def read(self, data: list[int] = values) -> int: return data[0]
+print(C().read())
+";
+        let mut graph = SourceGraph::single(good).unwrap();
+        crate::checked_lower(&mut graph).unwrap();
+        for bad in [
+            good.replace("[1, 2]", "['one']"),
+            good.replace("print(C()", "values = [3]\nprint(C()"),
+            good.replace("class C:", "class C:\n    values = [3]"),
+            good.replace(
+                "print(C()",
+                "def reset():\n    global values\n    values = [3]\nreset()\nprint(C()",
+            ),
+        ] {
+            if let Ok(mut graph) = SourceGraph::single(&bad) {
+                assert!(crate::checked_lower(&mut graph).is_err(), "{bad}");
+            }
+        }
+    }
+
+    #[test]
     fn initializer_revisits_argument_after_return_discovery() {
         crate::check(
             r#"def keep(x, y=None):

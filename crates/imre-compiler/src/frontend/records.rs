@@ -2813,7 +2813,7 @@ impl Checker<'_> {
             .iter()
             .any(|p| p.kind == ParameterKind::KeywordRest);
         let scoped = rest || calls::unpacked_keywords(call);
-        if scoped || self.inference.is_some() {
+        if scoped || self.inference.is_some() || signature.module_defaults().next().is_some() {
             Ok(self
                 .bind_source(call, signature, receiver, 1, scoped.then_some(scope))?
                 .1)

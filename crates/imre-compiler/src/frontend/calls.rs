@@ -86,13 +86,17 @@ pub(super) fn stable_default(
     let ast::Stmt::Assign(assign) = &unit.parsed.syntax().body[id.statement] else {
         return false;
     };
-    let [target @ ast::Expr::Name(_)] = assign.targets.as_slice() else {
+    let [target @ ast::Expr::Name(name)] = assign.targets.as_slice() else {
         return false;
     };
     assign.end() < function.start()
-        && graph
-            .session
-            .has_binding_at(module, value, target.range(), &unit.parsed)
+        && !graph.session.needs_mutable_slot(module, name.id.as_str())
+        // A class body has its own use-def map. A name that skips the
+        // class namespace can still resolve to one prior module assignment.
+        // earlier_initializer also rejects possibly shadowed class locals.
+        && (graph.session.has_binding_at(module, value, target.range(), &unit.parsed)
+            || graph.earlier_initializer(module, value)
+                .is_some_and(|initial| std::ptr::eq(initial, assign.value.as_ref())))
 }
 
 /// Evaluate the supplied call operands in order, then raise the checked TypeError.
@@ -968,12 +972,12 @@ impl Checker<'_> {
                     }
                 }
             }
-            for (i, owner) in signature.module_lists() {
+            for (i, owner, list_only) in signature.module_defaults() {
                 let Some(index) = i.checked_sub(skip) else {
                     continue;
                 };
                 let value = self.read_module_value(owner, None, call.func.as_ref())?;
-                if self.types.element(value.ty).is_none() {
+                if list_only && self.types.element(value.ty).is_none() {
                     return Err(error(
                         self.source,
                         call,

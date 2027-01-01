@@ -221,6 +221,8 @@ enum ParameterOrigin {
     Source {
         declaration: TypeDeclaration,
         checks_calls: bool,
+        /// Read from the original binding only if no code can rebind it.
+        module_default: Option<DefinitionId>,
     },
 }
 
@@ -250,11 +252,26 @@ impl Signature {
             })
     }
 
+    fn module_defaults(&self) -> impl Iterator<Item = (usize, DefinitionId, bool)> + '_ {
+        self.parameter_declarations
+            .iter()
+            .enumerate()
+            .filter_map(|(i, origin)| match origin {
+                ParameterOrigin::ModuleList(id) => Some((i, *id, true)),
+                ParameterOrigin::Source {
+                    module_default: Some(id),
+                    ..
+                } => Some((i, *id, false)),
+                _ => None,
+            })
+    }
+
     fn parameter_declaration(&self, index: usize) -> Option<TypeDeclaration> {
         match self.parameter_declarations.get(index)? {
             ParameterOrigin::Source {
                 declaration,
                 checks_calls: true,
+                ..
             } => Some(*declaration),
             _ => None,
         }
@@ -1771,12 +1788,17 @@ fn lower_graph(
         }
     }
     for (module, function, signature) in &definitions {
-        for (i, owner) in signature.module_lists() {
+        for (i, owner, list_only) in signature.module_defaults() {
             let ty = signature.params[i].ty;
-            if types.element(ty).is_none() || globals.settled_type(owner) != Some(ty) {
+            if (list_only && types.element(ty).is_none()) || globals.settled_type(owner) != Some(ty)
+            {
                 return Err(graph.modules[*module].diagnostic(
                     function.as_ref(),
-                    "a captured module default requires one stable list layout",
+                    if list_only {
+                        "a captured module default requires one stable list layout"
+                    } else {
+                        "a captured module default requires its exact declared layout"
+                    },
                 ));
             }
         }
@@ -2550,6 +2572,7 @@ fn signature(
     let mut declare = |index: usize,
                        module: ModuleId,
                        annotation: Option<&ast::Expr>,
+                       module_default: Option<DefinitionId>,
                        implicit: Option<ParameterOrigin>| {
         let origin = if let Some(annotation) = annotation
             && (graph.modules[module].is_program_source())
@@ -2561,6 +2584,7 @@ fn signature(
                     annotation: annotation.range(),
                 },
                 checks_calls: graph.modules[module].checks_source_contracts(),
+                module_default,
             }
         } else if let Some(origin) = implicit {
             origin
@@ -2881,8 +2905,23 @@ annotation_in_class(value, graph,module,classes,types,owner)
         // fills every slot before ordinary lowering can construct executable IR.
         let ty = ty.unwrap_or(Type::None);
         let kind = ParameterKind::fixed(&function.parameters, index);
+        // A default expression is evaluated once at definition time. Reuse a
+        // module slot only with a single dominating binding and an exact ABI.
+        // Existing definition-time captures may intentionally use a view.
+        let module_default = if annotation.is_some()
+            && origin.is_none()
+            && fixed_default.is_none()
+            && let Some(Binding::Value(id)) = binding
+            && let Some(value @ ast::Expr::Name(_)) = default
+            && !(method.is_none() && calls::captured_default(types, ty, value))
+            && calls::stable_default(graph, module, function, value, id)
+        {
+            Some(id)
+        } else {
+            None
+        };
         let default = default
-            .filter(|_| module_list.is_none())
+            .filter(|_| module_list.is_none() && module_default.is_none())
             .filter(|value| {
                 !(method.is_none()
                     && origin.is_none()
@@ -2989,6 +3028,7 @@ annotation_in_class(value, graph,module,classes,types,owner)
             params.len(),
             module,
             annotation,
+            module_default,
             if parameter.annotation().is_some() {
                 None
             } else if stub.is_some() {
@@ -3058,7 +3098,7 @@ annotation_in_class(value, graph,module,classes,types,owner)
             && layout.is_some_and(|(_, borrowed)| borrowed);
         let ty = layout.map(|(ty, _)| ty);
         parameter_types.push(ty);
-        declare(params.len(), module, pack.annotation(), None);
+        declare(params.len(), module, pack.annotation(), None, None);
         params.push(Parameter {
             name: pack.name.to_string(),
             ty: ty.unwrap_or(Type::None),
@@ -3087,7 +3127,7 @@ annotation_in_class(value, graph,module,classes,types,owner)
             };
         }
         let ty = types.dict(Type::Str, element);
-        declare(params.len(), module, keyword.annotation(), None);
+        declare(params.len(), module, keyword.annotation(), None, None);
         params.push(Parameter {
             name: keyword.name.to_string(),
             ty,

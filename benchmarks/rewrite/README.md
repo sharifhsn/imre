@@ -295,3 +295,43 @@ The corresponding `analyze` runs emitted the same 2,877 unresolved
 diagnostics. These individual measurements overlapped the graph profile.
 This probe used a normal search path for the standard library, which
 misses protected modules such as `types`.
+
+### Callgrind on the paired source graph
+
+[Both exact binaries](effects_callgrind.json) from the six-pair study
+were profiled with Callgrind 3.24.0 on CPU 4. The driver, site and compiler
+hashes match the timing study. Both commands exited 1, with matching
+diagnostics after excluding timing lines and sorting. This measures
+compilation up to rejection. It cannot estimate formatting performance.
+
+| Inclusive instructions | Before | After |
+| --- | ---: | ---: |
+| Whole command | 59,896,489,156 | 5,092,448,348 |
+| Analysis | 56,141,535,635 | 1,358,469,191 |
+| Source frontend | 1,536,956,297 | 1,536,664,338 |
+| Verification | 842,013,539 | 842,054,437 |
+| Reporting | 1,736,555,750 | 1,736,358,294 |
+
+The old observation merge consumed 53,636,333,005 instructions inclusive.
+Propagating effects across the condensed graph consumes 118,068,320.
+The total falls by 91.5%. After this change reporting accounted for
+34.1% of the command, nearly all in source position calculation.
+This profile precedes the line index change. Inclusive costs can overlap.
+
+```sh
+for version in before after
+do
+    compiler="$BEFORE"
+    if test "$version" = after; then compiler="$AFTER"; fi
+    status=0
+    IMRE_TIMINGS=1 taskset -c 4 valgrind --tool=callgrind \
+        --log-file="$version.log" --callgrind-out-file="$version.cg" \
+        "$compiler" analyze "$PWD/benchmarks/rewrite/black_entry.py" -I "$SITE" \
+        >"$version.out" 2>"$version.err" || status=$?
+    test "$status" = 1 || exit 1
+    tail -n +3 "$version.err" | LC_ALL=C sort >"$version.sorted"
+    callgrind_annotate --threshold=100 --auto=no --inclusive=yes \
+        "$version.cg" >"$version.inclusive"
+done
+cmp before.sorted after.sorted
+```

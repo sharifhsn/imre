@@ -1,0 +1,61 @@
+{
+  "site": {
+    "source_files": 133,
+    "source_digest": "f012cc37c035343191c5d7ab4bcff941fc3f87dce9dfbcdaa4ff15657bdf3d9b",
+    "distributions": [
+      "black-26.12.0",
+      "click-8.5.1",
+      "mypy_extensions-1.2.0",
+      "packaging-26.4",
+      "pathspec-1.1.1",
+      "platformdirs-4.16.0",
+      "pytokens-0.4.1"
+    ]
+  },
+  "entry": "b6692209acdaab2bb10ffaac2ea48278760c89e8cb3bf3f6ffa34c370a4c78e8",
+  "compilers": {
+    "before": "49021d516c6cf1fb8073f7457e41a5c7551f4ac3e4d57124201cca5478894205",
+    "after": "81caa38bbfe3ec382c7b2b1560019e7890ab672281b065e90b9b39623e850b6c"
+  },
+  "profile": {
+    "tool": "Callgrind 3.24.0",
+    "cpu": 4,
+    "command": [
+      "imre",
+      "analyze",
+      "benchmarks/rewrite/black_entry.py",
+      "-I",
+      "SITE"
+    ],
+    "expected_status": 1,
+    "stdlib": false
+  },
+  "before": {
+    "summary": "analysis policy:v1:int=python live=122/2086 blocks=398 calls=950 slots=4333 issues=1723 Statistics { transfers: 1368, changes: 25850, subscriptions: 13400, widenings: 5, peak_queue: 96 }",
+    "inclusive_instructions": {
+      "PROGRAM TOTALS": 59896489156,
+      "imre_analysis::solver::analyze": 56141535635,
+      "<imre_analysis::solver::Solver>::run_block": 55634613790,
+      "<imre_analysis::solver::Solver>::transfer": 54641314118,
+      "<imre_analysis::solver::Solver>::observe": 53636333005,
+      "imre::report": 1736555750,
+      "imre_frontend::graph::compile": 1536956297,
+      "imre_ir::verify::verify": 842013539,
+      "<imre_analysis::solver::Solver>::publish": 683779108
+    }
+  },
+  "after": {
+    "summary": "analysis policy:v1:int=python live=122/2086 blocks=398 calls=950 slots=4333 issues=1723 Statistics { transfers: 694, changes: 18411, subscriptions: 12930, widenings: 5, peak_queue: 86 }",
+    "inclusive_instructions": {
+      "PROGRAM TOTALS": 5092448348,
+      "imre::report": 1736358294,
+      "imre_frontend::graph::compile": 1536664338,
+      "imre_analysis::solver::analyze": 1358469191,
+      "imre_ir::verify::verify": 842054437,
+      "<imre_analysis::solver::Solver>::run_block": 755184856,
+      "<imre_analysis::solver::Solver>::transfer": 369277275,
+      "<imre_analysis::solver::Solver>::publish": 329221902,
+      "<imre_analysis::calls::CallGraph>::propagate": 118068320
+    }
+  }
+}

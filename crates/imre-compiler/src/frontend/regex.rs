@@ -1280,16 +1280,32 @@ impl Checker<'_> {
         if !matches!(
             (text.ty, method),
             (Type::RegexPattern, "match" | "fullmatch" | "search")
-                | (Type::RegexMatch, "group" | "start" | "end" | "span")
+                | (
+                    Type::RegexMatch,
+                    "group" | "start" | "end" | "span" | "groupdict"
+                )
         ) {
             return Err(self.unsupported_builtin("an operation on a text or bytes regex", &call));
         }
-        let yes = self.regex_method(text, attribute, call)?;
-        let no = self.regex_method(binary, attribute, call)?;
-        let ty = self
-            .types
-            .declared_union(&[yes.ty, no.ty])
-            .ok_or_else(|| self.unsupported_builtin("a mixed regex return layout", &call))?;
+        let mut yes = self.regex_method(text, attribute, call)?;
+        let mut no = self.regex_method(binary, attribute, call)?;
+        let ty = if method == "groupdict" {
+            // This builtin always constructs a new dictionary. Select its
+            // element layout before insertion. Widening an existing mutable
+            // mapping would invalidate the representation of its aliases.
+            let capture = self
+                .types
+                .declared_union(&[Type::Str, Type::Bytes])
+                .unwrap();
+            let mapping = self.types.dict(Type::Str, self.types.optional(capture));
+            yes.ty = mapping;
+            no.ty = mapping;
+            mapping
+        } else {
+            self.types
+                .declared_union(&[yes.ty, no.ty])
+                .ok_or_else(|| self.unsupported_builtin("a mixed regex return layout", &call))?
+        };
         let yes = self.coerce(yes, ty, &call)?;
         let no = self.coerce(no, ty, &call)?;
         Ok(Expr {

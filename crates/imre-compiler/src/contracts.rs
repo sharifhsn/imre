@@ -1284,6 +1284,16 @@ impl Builtin {
             Self::WeakProxyTarget => {
                 matches!(result, Type::Class(class) if signature(&[Type::WeakProxy(class)], result))
             }
+            Self::RegexGroupDict => {
+                matches!(args, [receiver]
+                if matches!(receiver.ty, Type::RegexMatch | Type::RegexBytesMatch)
+                && types.plain_dict(result).is_some_and(|(key, value)| {
+                    key == Type::Str && types.payload(value).is_some_and(|capture| {
+                        types.is_text_bytes_union(capture) || matches!((receiver.ty, capture),
+                            (Type::RegexMatch, Type::Str) | (Type::RegexBytesMatch, Type::Bytes))
+                    })
+                }))
+            }
             Self::TupleGet => {
                 matches!(args, [tuple, index] if index.ty == Type::Int && types.homogeneous_tuple_element(tuple.ty) == Some(result))
             }
@@ -2027,6 +2037,7 @@ pub(crate) fn runtime_call_may_raise(name: &str) -> bool {
                 | "imre_key_intersection"
                 | "imre_key_difference"
                 | "imre_regex_groupdict"
+                | "imre_regex_groupdict_union"
                 | "imre_bytes_decode_splitlines"
                 | "imre_str_splitlines"
                 | "imre_str_list_concat"

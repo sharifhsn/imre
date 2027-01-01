@@ -13,6 +13,18 @@ use num_traits::{ToPrimitive, Zero};
 // the narrower alignment of the value type on 32-bit targets.
 const _: () = assert!(crate::shared::ALIGN >= 8 && align_of::<Word>() >= 8);
 
+/// Transfer a nullable text or bytes owner into the corresponding union.
+/// The null word is None in both layouts and must remain untagged.
+pub(super) fn text_or_bytes(word: Word, kind: u32) -> Word {
+    debug_assert!(matches!(kind, 3 | 8));
+    debug_assert_eq!(word & 7, 0);
+    if word != 0 && kind == 8 {
+        word | 1
+    } else {
+        word
+    }
+}
+
 /// Recovers the original address and the runtime descriptor for its owner.
 pub(super) fn member(value: Word) -> (Word, WordKind) {
     // No live allocation has a null address. These otherwise unused tagged

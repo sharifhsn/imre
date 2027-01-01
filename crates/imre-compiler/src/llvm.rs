@@ -6207,7 +6207,16 @@ impl Emitter<'_, '_> {
                 &[&args[0].value, &args[1].value],
             ),
             Builtin::RegexGroupDict => {
-                self.call("imre_regex_groupdict", returns, &[&args[0].value])
+                let types = &self.module.types;
+                let mixed = types.plain_dict(returns)
+                    .and_then(|(_, value)| types.payload(value))
+                    .is_some_and(|item| types.is_text_bytes_union(item));
+                let symbol = if mixed {
+                    "imre_regex_groupdict_union"
+                } else {
+                    "imre_regex_groupdict"
+                };
+                self.call(symbol, returns, &[&args[0].value])
             }
             Builtin::RegexCapture { operation, known } => {
                 let (group, named) = args.get(1).map_or_else(
@@ -14052,6 +14061,7 @@ declare ptr @imre_log_children(ptr)
 declare void @imre_log_set_level(ptr, i64)
 declare ptr @imre_regex_group(ptr, i64, i32)
 declare ptr @imre_regex_groupdict(ptr)
+declare ptr @imre_regex_groupdict_union(ptr)
 declare ptr @imre_regex_finditer(ptr, ptr)
 declare ptr @imre_regex_finditer_positions(ptr, ptr)
 declare i32 @imre_regex_present(ptr, i64, i32)

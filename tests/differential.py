@@ -20,6 +20,7 @@ SPECIALIZATIONS = (
     "unions/known_value.py",
     "classes/bound_factory.py",
     "classes/private_inherited.py",
+    "text/regex_mixed_groups.py",
     "classes/attribute_reads.py",
     "classes/typed_attributes.py",
     "callables/boolean_cache.py",

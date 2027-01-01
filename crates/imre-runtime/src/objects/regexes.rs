@@ -1703,11 +1703,26 @@ pub unsafe extern "C" fn imre_regex_group(
 /// The caller roots a live match. It owns its pattern and matched subject throughout.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_regex_groupdict(value: *const Object) -> *const Object {
+    // SAFETY: the caller roots the match and expects its concrete capture kind.
+    unsafe { capture_mapping(value, false) }
+}
+
+/// Make a fresh dict[str, str | bytes | None] from either kind of match.
+///
+/// # Safety
+/// The caller roots the match and uses the optional union layout for values.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_regex_groupdict_union(value: *const Object) -> *const Object {
+    // SAFETY: the caller roots the match and expects a mixed dictionary.
+    unsafe { capture_mapping(value, true) }
+}
+
+unsafe fn capture_mapping(value: *const Object, mixed: bool) -> *const Object {
     // SAFETY: the caller roots the match during this borrow.
     let result = unsafe {
         object(value).0.with(|storage| match storage {
-            Storage::RegexMatch(m) => m.groupdict(),
-            Storage::RegexBytesMatch(m) => m.groupdict(),
+            Storage::RegexMatch(m) => m.groupdict(mixed),
+            Storage::RegexBytesMatch(m) => m.groupdict(mixed),
             _ => fail("SystemError", "expected a regex match"),
         })
     };
@@ -1715,11 +1730,11 @@ pub unsafe extern "C" fn imre_regex_groupdict(value: *const Object) -> *const Ob
 }
 
 impl<T: Subject> Match<T> {
-    fn groupdict(&self) -> Result<*const Object, Error> {
+    fn groupdict(&self, mixed: bool) -> Result<*const Object, Error> {
         use super::mappings::Mapping;
         use super::words::{NULLABLE, OwnedWord, WordKind};
         let key_kind = WordKind::new(3);
-        let value_kind = WordKind::new(T::KIND | NULLABLE);
+        let value_kind = WordKind::new((if mixed { 9 } else { T::KIND }) | NULLABLE);
         let mut entries = Mapping::new(key_kind.raw(), value_kind.raw());
         // SAFETY: this read only uses immutable capture metadata, while the match owns its pattern.
         unsafe {
@@ -1729,7 +1744,10 @@ impl<T: Subject> Match<T> {
                 };
                 for (index, name) in &pattern.named_groups {
                     let key = StrOwner::into_raw(StrOwner::clone(name)) as Word;
-                    let capture = self.substring(self.spans.get(*index).unwrap());
+                    let mut capture = self.substring(self.spans.get(*index).unwrap());
+                    if mixed {
+                        capture = super::unions::text_or_bytes(capture, T::KIND);
+                    }
                     entries.insert_unique(
                         OwnedWord::from_owned(key, key_kind),
                         OwnedWord::from_owned(capture, value_kind),

@@ -876,6 +876,13 @@ Offsets count Unicode code points. An unmatched group's offsets are `-1`,
 and an unknown group raises `IndexError`. Bytes patterns return bytes captures
 and byte offsets. Each match retains its original subject.
 
+For a bare `re.Match` that can carry either kind of subject, `groupdict()`
+uses a fresh `dict[str, str | bytes | None]`. Keys are always text.
+Unmatched groups produce `None`, distinct from a present empty string or
+empty bytes. A mutation of the returned dictionary leaves the match and
+later calls unchanged. Concrete text-only and bytes-only matches use their
+respective capture types.
+
 A local bound to a single text literal can supply the pattern for
 `re.compile` with fixed flags, or a fixed pattern for a match, search or
 iteration. A direct loop over `finditer` preserves the pattern's

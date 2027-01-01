@@ -1038,6 +1038,30 @@ else:
     }
     yield "local-choice-package", package, entry, b"prefix\ntest\nbase\nsmall\n4 11\n", None, True
 
+    # A module imported inside a branch selector may also occur on one
+    # initialization path. Both paths share the same proof of completion.
+    selector = """print("prefix")
+
+def enabled() -> bool:
+    print("test")
+    from .state import choose as active
+    return active()
+
+"""
+    after = "from library import use, enabled\nprint(use())\nprint(enabled())\n"
+    for flag, suffix in ((False, b"large\n5 12\ntest\nFalse\n"), (True, b"small\n4 11\ntest\nTrue\n")):
+        for cached, deco in (("plain", ""), ("memo", "@lru_cache(maxsize=1)\n")):
+            modules = dict(package)
+            modules["library/__init__"] = selector + relative + tail
+            modules["library/state"] = (
+                'from functools import lru_cache\nprint("state")\n'
+                'from .base import Base\nprint("ready")\n'
+                + deco + f"def choose() -> bool:\n    return {flag}\n"
+            )
+            modules["library/small"] = "from .state import choose\n" + package["library/small"]
+            expected = b"prefix\ntest\nstate\nbase\nready\n" + suffix
+            yield f"local-choice-use-{cached}-{flag}", modules, after, expected, None, True
+
     # A separate unconditional import needs its own publication proof.
     library = fresh.format(flag=False) + branch + tail
     later = "from library import use\nimport small\nprint(use())\n"

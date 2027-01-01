@@ -4212,15 +4212,17 @@ impl SourceGraph {
     }
 
     /// The loader has already resolved this import and recorded the scope of its binding.
-    pub(crate) fn local_static_import(
+    pub(crate) fn local_static_import<'a>(
         &self,
         module: ModuleId,
         stmt: ast::Stmt<'_>,
         reads: &mut HashSet<DefinitionId>,
-    ) -> bool {
-        let Some(import) = self.modules[module].static_import(stmt) else {
-            return false;
-        };
+        local: &'a HashMap<ModuleId, Vec<usize>>,
+    ) -> Option<&'a [usize]> {
+        let import = self.modules[module].static_import(stmt)?;
+        if let LocalProvider::Definition(def) = import.provider {
+            return Some(local.get(&def.module).map_or(&[], Vec::as_slice));
+        }
         let published = match import.provider {
             LocalProvider::Published(def) | LocalProvider::PublishedValue(def) => Some(def.module),
             LocalProvider::PublishedModule(target) => Some(target),
@@ -4235,7 +4237,7 @@ impl SourceGraph {
                 statement: self.modules[target].parsed.suite().len(),
             });
         }
-        true
+        Some(&[])
     }
 
     /// A postponed annotation may reference a type imported under TYPE_CHECKING.
@@ -4838,6 +4840,7 @@ impl<'a> Loader<'a> {
         profile: Option<&Path>,
     ) -> Result<SourceGraph, String> {
         self.local_source_imports()?;
+        self.guarded.finish_local_imports();
         let mut declarations = std::mem::take(&mut self.local_declarations);
         // Resolve against the completed graph. Type-only imports neither run a
         // module initializer nor introduce runtime bindings or import cycles.

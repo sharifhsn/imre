@@ -102,6 +102,8 @@ impl Loader<'_> {
                 continue;
             } else if let Some(binding) = self.eager_binding(&name, symbol, eager) {
                 binding
+            } else if let Some(binding) = self.conditional_binding(id, &name, symbol) {
+                binding
             } else {
                 let Some(provider) = self.local_provider(&name, symbol)? else {
                     continue;
@@ -157,6 +159,68 @@ impl Loader<'_> {
             return None;
         }
         Some(LocalProvider::PublishedModule(child))
+    }
+
+    /// A conditional provider may first run inside the branch selector.
+    /// It has a captured initializer, unlike a new out-of-line source
+    /// import. Require a direct function binding with no rebinding or
+    /// arbitrary decoration. Initializer validation checks its callees.
+    fn conditional_binding(
+        &mut self,
+        caller: ModuleId,
+        name: &str,
+        symbol: &str,
+    ) -> Option<LocalProvider> {
+        let &id = self.by_name.get(name)?;
+        let source = &self.modules[id];
+        if self.scheduled_conditionally(caller)
+            || !self.scheduled_conditionally(id)
+            || source.initializer_only
+            || source.bundled
+            || source.is_package
+            || !source.is_python_source()
+            || self.may_have_getattr(id)
+            || self.session.needs_mutable_slot(id, symbol)
+        {
+            return None;
+        }
+        let Binding::Definition(def) = source.export(symbol)? else {
+            return None;
+        };
+        if def.module != id
+            || !self.initialized(def)
+            || source.overloads.contains(&def.statement)
+            || source.rebound_values.contains(&def.statement)
+        {
+            return None;
+        }
+        let f = source
+            .parsed
+            .suite()
+            .get(def.statement)?
+            .as_function_def_stmt()?;
+        if f.name().as_str() != symbol
+            || f.type_params().is_some()
+            || !inert_defaults(f.parameters())
+        {
+            return None;
+        }
+        if !f.decorator_list().is_empty() {
+            let [decorator] = f.decorator_list().as_array()?;
+            let expr = decorator.expression();
+            let target = expr.as_call_expr().map_or(expr, |call| call.func());
+            if !matches!(
+                resolve_binding(&self.modules, id, target),
+                Some(Binding::Intrinsic(
+                    Intrinsic::LruCache | Intrinsic::FunctionCache
+                ))
+            ) {
+                return None;
+            }
+        }
+        self.guarded
+            .use_local(id)
+            .then_some(LocalProvider::Definition(def))
     }
 
     /// A definition or a value in an already scheduled source module

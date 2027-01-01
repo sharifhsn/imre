@@ -14,6 +14,9 @@ type Arms<T> = HashMap<DefinitionId, [Vec<T>; 2]>;
 pub(super) struct Schedules {
     modules: HashSet<ModuleId>,
     arms: Arms<Segment>,
+    // Retain the captured dependency edges until the local import pass.
+    recipes: HashMap<ModuleId, Vec<Step>>,
+    local: HashMap<ModuleId, Vec<Segment>>,
 }
 
 impl SourceGraph {
@@ -21,9 +24,13 @@ impl SourceGraph {
         self.guarded.modules.contains(&module)
     }
 
-    pub(crate) fn guarded_helpers(&self, entry: bool, first: usize) -> Arms<usize> {
+    pub(crate) fn guarded_helpers(
+        &self,
+        entry: bool,
+        first: usize,
+    ) -> (Arms<usize>, HashMap<ModuleId, Vec<usize>>) {
         if self.guarded.arms.is_empty() {
-            return HashMap::new();
+            return Default::default();
         }
         let ids = self
             .initializers(entry)
@@ -31,17 +38,20 @@ impl SourceGraph {
             .zip(first..)
             .filter(|((module, _), _)| self.guarded_initializer(*module))
             .collect::<HashMap<_, _>>();
-        self.guarded
+        let helpers = |parts: &[Segment]| parts.iter().map(|part| ids[part]).collect::<Vec<_>>();
+        let arms = self
+            .guarded
             .arms
             .iter()
-            .map(|(&site, arms)| {
-                (
-                    site,
-                    arms.each_ref()
-                        .map(|arm| arm.iter().map(|part| ids[part]).collect()),
-                )
-            })
-            .collect()
+            .map(|(&site, arms)| (site, arms.each_ref().map(|arm| helpers(arm))))
+            .collect();
+        let local = self
+            .guarded
+            .local
+            .iter()
+            .map(|(&id, parts)| (id, helpers(parts)))
+            .collect();
+        (arms, local)
     }
 }
 
@@ -56,22 +66,38 @@ pub(super) struct Capture {
     recipes: HashMap<ModuleId, Vec<Step>>,
 }
 
-impl Capture {
-    fn order(&self, root: ModuleId) -> Vec<Segment> {
-        let mut done = HashSet::new();
-        let mut order = Vec::new();
-        let initial = Step::Require(root);
-        let mut work = vec![&initial];
-        while let Some(step) = work.pop() {
-            match step {
-                Step::Require(id) if *id >= self.first && done.insert(*id) => {
-                    work.extend(self.recipes[id].iter().rev())
+fn order(recipes: &HashMap<ModuleId, Vec<Step>>, root: ModuleId) -> Vec<Segment> {
+    let mut done = HashSet::new();
+    let mut order = Vec::new();
+    let initial = Step::Require(root);
+    let mut work = vec![&initial];
+    while let Some(step) = work.pop() {
+        match step {
+            Step::Require(id) if done.insert(*id) => {
+                if let Some(recipe) = recipes.get(id) {
+                    work.extend(recipe.iter().rev());
                 }
-                Step::Run(segment) => order.push(segment.clone()),
-                Step::Require(_) => {}
             }
+            Step::Run(segment) => order.push(segment.clone()),
+            Step::Require(_) => {}
         }
-        order
+    }
+    order
+}
+
+impl Schedules {
+    pub(super) fn finish_local_imports(&mut self) {
+        self.recipes = HashMap::new();
+    }
+
+    pub(super) fn use_local(&mut self, id: ModuleId) -> bool {
+        if !self.recipes.contains_key(&id) {
+            return false;
+        }
+        self.local
+            .entry(id)
+            .or_insert_with(|| order(&self.recipes, id));
+        true
     }
 }
 
@@ -227,7 +253,8 @@ impl Loader<'_> {
             }
             self.guarded
                 .arms
-                .insert(site, targets.map(|id| capture.order(id)));
+                .insert(site, targets.map(|id| order(&capture.recipes, id)));
+            self.guarded.recipes.extend(capture.recipes);
             self.guarded.modules.extend(first..self.modules.len());
             targets
         };

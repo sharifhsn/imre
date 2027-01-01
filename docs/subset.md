@@ -1266,10 +1266,18 @@ import the same dependencies in different orders. Providers initialized
 before the guard keep their existing values. The selected constructor
 can be aliased and used by later functions.
 
+A function outside the conditional providers can import a stable sibling
+function with a relative import, including during the guard. If that sibling
+is also a conditional dependency, the first executed import runs its
+initializer and dependencies. A later successful import reuses the same
+module state. Plain functions and native `cache` and `lru_cache` wrappers
+with inert defaults qualify. Only modules on these shared paths need a
+completion flag.
+
 Both providers must have fixed class exports and compatible initializer
 signatures. Their package, if any, must already be loading or initialized.
 Nested conditional loads, new extension modules, dynamic attribute hooks
-and later independent imports of a conditional provider are unsupported.
+and later independent top-level imports of a conditional provider are unsupported.
 A conditionally loaded child is unavailable as a fixed package attribute.
 
 `imre check` and `imre build` resolve imports under one module root. By default this is the entry file's directory, or the parent of its outermost package when enclosing directories contain `__init__.py`. `--module-root DIRECTORY` selects the root explicitly. An entry inside a package follows `python -m package.program` semantics: enclosing package initializers are loaded and relative imports are valid. A package `__main__.py` can be the entry; `__init__.py` itself cannot.

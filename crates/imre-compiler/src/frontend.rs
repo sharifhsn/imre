@@ -2327,6 +2327,7 @@ fn lower_graph(
     let mut functions = completed;
     // Checkpoints above refer to the source operations. Insert native startup
     // bookkeeping into these same bodies only after their source order is checked.
+    globals.guard_repeated_initializers(&mut functions, &owners);
     for id in initializer_ids {
         let module_id = owners[id];
         let module = &graph.modules[module_id];
@@ -9145,10 +9146,14 @@ impl<'a> Checker<'a> {
         let checking = output.is_none();
         let mut discarded = Vec::new();
         let body = output.unwrap_or(&mut discarded);
-        if self
-            .graph
-            .local_static_import(self.module, statement, self.binding_reads.get_mut())
-        {
+        if let Some(calls) = self.graph.local_static_import(
+            self.module,
+            statement,
+            self.binding_reads.get_mut(),
+            &self.globals.local,
+        ) {
+            self.calls.extend(calls.iter().copied());
+            body.extend(calls.iter().copied().map(module_values::initializer_call));
             return Ok(true);
         }
         if let ast::StmtKind::ImportFrom(import) = statement.classify()

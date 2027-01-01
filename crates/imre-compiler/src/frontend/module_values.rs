@@ -24,6 +24,7 @@ pub(super) fn initializer_call(id: usize) -> Statement {
 #[derive(Default)]
 pub(super) struct ModuleValues {
     guarded: HashMap<DefinitionId, [Vec<usize>; 2]>,
+    pub(super) local: HashMap<ModuleId, Vec<usize>>,
     /// A reached initializer may still be waiting for a callee during this inference round.
     waiting: RefCell<HashMap<DefinitionId, Failure>>,
     pub(super) missing_bindings: RefCell<std::collections::BTreeMap<usize, Report>>,
@@ -54,9 +55,59 @@ pub(super) struct ModuleValues {
 
 impl ModuleValues {
     pub(super) fn with_guarded_helpers(graph: &SourceGraph, entry: bool, first: usize) -> Self {
+        let (guarded, local) = graph.guarded_helpers(entry, first);
         Self {
-            guarded: graph.guarded_helpers(entry, first),
+            guarded,
+            local,
             ..Self::default()
+        }
+    }
+
+    /// Only modules with multiple possible first-use sites need a flag.
+    /// Mark completion after the last segment returns successfully. Keep
+    /// all segments of a failed import retryable, including owned slots.
+    pub(super) fn guard_repeated_initializers(
+        &self,
+        functions: &mut [ir::Function],
+        owners: &[ModuleId],
+    ) {
+        let mut slots = HashMap::new();
+        let mut types = self.types.borrow_mut();
+        let ids = self
+            .local
+            .values()
+            .flatten()
+            .copied()
+            .collect::<std::collections::BTreeSet<_>>();
+        for id in ids.into_iter().rev() {
+            let body = &mut functions[id].body;
+            ir::walk_expressions_mut(body, &mut |expr| {
+                if let ExprKind::Builtin(op, _) = &mut expr.kind
+                    && let Builtin::GlobalSet(slot) = *op
+                {
+                    *op = Builtin::MutableGlobalSet(slot);
+                }
+            });
+            let &mut slot = slots.entry(owners[id]).or_insert_with(|| {
+                let slot = types.len();
+                types.push(Type::Bool);
+                body.push(Statement::Expr(Expr {
+                    ty: Type::None,
+                    kind: ExprKind::Builtin(
+                        Builtin::MutableGlobalSet(slot),
+                        vec![Expr::boolean(true)],
+                    ),
+                }));
+                slot
+            });
+            let ready = Expr {
+                ty: Type::Bool,
+                kind: ExprKind::Builtin(Builtin::MutableGlobalGet(slot), vec![]),
+            };
+            body.insert(
+                0,
+                Statement::If(ready, vec![Statement::Return(Expr::none())], vec![]),
+            );
         }
     }
 

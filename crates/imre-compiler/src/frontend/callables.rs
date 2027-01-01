@@ -1560,7 +1560,7 @@ impl<'a> Checker<'a> {
                         }
                         if let Some((inference, id)) = sequence_callee
                             && let Some(member) =
-                                inference.sequence_member(id, slot, value.ty, checker.types)
+                                inference.sequence_member(id, slot, value.ty, checker)
                         {
                             return inference.bind_sequence(id, slot, member, checker, value, site);
                         }

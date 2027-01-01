@@ -1069,11 +1069,11 @@ impl<'ast> Visitor<'ast> for Reads<'_, 'ast> {
                 self.tuple_reads = false;
             }
             ast::Expr::Compare(compare)
-                if matches!(self.access, Access::TuplePack)
+                if matches!(self.access, Access::TuplePack | Access::Sequence)
                     && matches!(compare.ops.as_ref(), [ast::CmpOp::Is | ast::CmpOp::IsNot]) =>
             {
                 for operand in &compare.operands {
-                    if self.allow(operand) {
+                    if self.allow(operand) && matches!(self.access, Access::TuplePack) {
                         self.tuple_reads = false;
                     }
                 }

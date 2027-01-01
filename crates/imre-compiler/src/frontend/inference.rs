@@ -1797,14 +1797,30 @@ impl Inference {
         id: usize,
         index: usize,
         actual: Type,
-        types: &Types,
+        checker: &Checker<'_>,
     ) -> Option<Type> {
-        let list = self
-            .sequence_parameters
-            .borrow()
-            .get(&(id, index))?
-            .declared_list;
+        let types = checker.types;
+        let parameters = self.sequence_parameters.borrow();
+        let parameter = parameters.get(&(id, index))?;
+        let list = parameter.declared_list;
         let item = types.element(list)?;
+        // A read-only interface can observe a more specific backing list.
+        // A cast can also assert a subclass that is absent at runtime. Keep
+        // the actual storage and check the body against its actual element.
+        // Never reinterpret a writable list or combine unrelated layouts.
+        if let Type::Class(declared) = item
+            && let Some(Type::Class(element)) = types
+                .element(actual)
+                .or_else(|| types.sequence_union_element(actual))
+            && element != declared
+            && !types.is_value_struct(item)
+            && !types.is_value_struct(Type::Class(element))
+            && (checker.classes.declarations.subclass(element, declared)
+                || checker.classes.declarations.subclass(declared, element))
+            && parameter.observed.is_none_or(|seen| seen == actual)
+        {
+            return Some(actual);
+        }
         if actual == list || types.sequence_union_element(actual) == Some(item) {
             Some(actual)
         } else if types.is_plain_tuple(actual) || types.var_tuple_element(actual).is_some() {
@@ -3754,7 +3770,7 @@ impl Checker<'_> {
                                     signature.id,
                                     index,
                                     value.ty,
-                                    checker.types,
+                                    checker,
                                 ) {
                                     return inference.bind_sequence(
                                         signature.id,

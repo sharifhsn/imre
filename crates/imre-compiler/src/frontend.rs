@@ -2876,6 +2876,7 @@ fn signature(
                                     return Ok(types.class_sequence(list));
                                 }
                                 if matches!(element, Type::Class(_)) {
+                                    sequence_parameters.push((index, list));
                                     return Ok(types.sequence_union(list));
                                 }
                             }

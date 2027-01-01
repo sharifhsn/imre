@@ -85,6 +85,7 @@ SPECIALIZATIONS = (
     "classes/context_regions.py",
     "paths/metadata_source.py",
     "unions/sequence_elements.py",
+    "unions/record_sequence_cast.py",
     "unions/applied_records.py",
     "iterator_pipelines/empty_iterable.py",
     "primitives/set_defaults.py",

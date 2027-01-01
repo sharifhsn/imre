@@ -59,6 +59,10 @@ impl Checker<'_> {
             Ok(value)
         })?;
         if let FnmatchOperation::Filter { inverse } = op {
+            // Typeshed's overloads preserve homogeneous element types. Native
+            // filters also check mixed str/bytes inputs at each yield, so a
+            // mismatched pattern raises before consuming the next item.
+            self.graph.checked_overload(self.module, call.range());
             let input = input.expect("the names argument was bound");
             if let Iteration::Container {
                 iterable,

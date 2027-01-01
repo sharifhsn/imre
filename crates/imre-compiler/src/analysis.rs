@@ -635,7 +635,26 @@ impl Session {
 
         let index =
             ty_python_core::semantic_index(&self.db, self.db.program_file(self.files[module]));
-        let Some(inner) = index.try_node_scope(NodeWithScopeRef::Function(function)) else {
+        // Rewriting a signature or body invalidates the function's row.
+        // Its lexical binding can still be the same. A verbatim name has
+        // the original identifier key. Use it only to locate the enclosing
+        // scope, never to infer types for rewritten expressions.
+        let inner = index
+            .try_node_scope(NodeWithScopeRef::Function(function))
+            .or_else(|| {
+                let name = function.name();
+                let key = name.node_index().as_u32()?;
+                let parsed = self.parsed(self.files[module]);
+                index.scope_ids().find_map(|scope| {
+                    let id = scope.file_scope_id(&self.db);
+                    let original = index.scope(id).node().as_function()?.node(&parsed);
+                    (original.name().node_index().as_u32() == Some(key)
+                        && original.range() == function.range()
+                        && original.name() == name)
+                        .then_some(id)
+                })
+            });
+        let Some(inner) = inner else {
             return false;
         };
         let Some((outer, _)) = index.ancestor_scopes(inner).nth(1) else {

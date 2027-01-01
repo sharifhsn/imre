@@ -1657,8 +1657,9 @@ impl Emitter<'_, '_> {
             {
                 let list = self.immediate_projection(&args[0])?;
                 let index = self.immediate_receiver(&args[1]);
+                let borrow = self.sequence_helper("imre_seq_borrow_checked");
                 let word = self.instruction(format!(
-                    "call i64 @imre_seq_borrow(ptr {}, i64 {})",
+                    "call i64 @{borrow}(ptr {}, i64 {})",
                     list.operand, index.value.operand
                 ));
                 let failed = self.instruction(format!("icmp eq i64 {word}, 0"));
@@ -2232,6 +2233,10 @@ impl Emitter<'_, '_> {
         self.output.global_ref("sequence_layout".to_owned());
         self.output
             .local_helper("sequence_header", include_str!("llvm/sequence.ll"));
+        if name == "imre_seq_borrow_checked" {
+            self.output
+                .local_helper(name, include_str!("llvm/sequence_borrow.ll"));
+        }
         name
     }
 
@@ -16291,22 +16296,27 @@ def handler(a: defaultdict[str, list[int]], b: defaultdict[str, list[int]]) -> l
         let parse = function_body(
             "def parse(values: list[str], i: int) -> int:\n    return int(values[i])\n",
         );
-        assert!(parse.contains("@imre_seq_borrow("));
+        assert!(parse.contains("@imre_seq_borrow_checked("));
         assert!(!parse.contains("@imre_seq_get("));
         assert!(!parse.contains("@imre_str_retain("));
         let append = function_body(
             "def append(rows: list[list[int]], i: int) -> None:\n    rows[i].append(i)\n",
         );
-        assert!(append.contains("@imre_seq_borrow("));
+        assert!(append.contains("@imre_seq_borrow_checked("));
         let guarded = function_body(
             "def add(rows: list[list[int]], i: int, found: int | None) -> None:\n    if found is not None:\n        rows[i].append(found)\n        rows[found].append(i)\n",
         );
-        assert_eq!(guarded.matches("call i64 @imre_seq_borrow(").count(), 2);
+        assert_eq!(
+            guarded
+                .matches("call i64 @imre_seq_borrow_checked(")
+                .count(),
+            2
+        );
         assert!(!guarded.contains("call i64 @imre_seq_get("));
         let mutation = function_body(
             "def mutate(rows: list[list[int]]) -> None:\n    rows[0].append(len(rows.pop()))\n",
         );
-        assert!(!mutation.contains("@imre_seq_borrow("));
+        assert!(!mutation.contains("@imre_seq_borrow_checked("));
     }
 
     #[test]

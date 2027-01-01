@@ -47,3 +47,22 @@ def sharing(rows: list[Buffer], work: list[int]) -> int:
 numbers = [10**65, -2, 10**50]
 print(scan([Row("a", ["x", "y"]), Row("x", ["a"])], numbers), numbers)
 print(sharing([Buffer(numbers), Buffer(numbers)], numbers), numbers)
+
+
+def observe_index(rows: list[list[int]], at: int) -> None:
+    try:
+        print(len(rows[at]), rows[at][0])
+        rows[at].append(at)
+    except IndexError as error:
+        print(str(error))
+
+
+def visit(rows: list[list[int]]) -> None:
+    for at in [0, 2, 3, -1, -3, -4, 2**62, -(2**90), 2**100]:
+        observe_index(rows, at)
+    print(rows)
+
+
+visit([[4], [5], [6]])
+visit([[7], [8], [9], [10], [11]])
+visit([])

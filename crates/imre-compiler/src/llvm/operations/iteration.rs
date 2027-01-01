@@ -734,7 +734,7 @@ print(Item(True).read())
                 .unwrap()
                 .0
         };
-        let borrow = "call i64 @imre_seq_borrow(";
+        let borrow = "call i64 @imre_seq_borrow_checked(";
         // Both stores and both reads of rows[i] in touch.
         let touch = body("@fn_0(");
         assert_eq!(touch.matches(borrow).count(), 4);

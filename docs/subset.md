@@ -1251,7 +1251,7 @@ The I/O surface is intentionally small. `input()` reads a UTF-8 line and removes
 
 ## Function arguments and defaults
 
-A function parameter can shadow an imported intrinsic module. Reads and
+A function parameter can shadow an imported source or intrinsic module. Reads and
 attribute lookups inside the function use the parameter's type. For example,
 with a parameter named `sys` of type `int`, `sys.argv` is a compile error.
 

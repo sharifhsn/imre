@@ -639,7 +639,7 @@ REJECTED = {
             "def read(points: int) -> int: return points.Point.x\n"
             "print(read(5))\n"
         ),
-    }, "rebinding a builtin, definition, or imported module"),
+    }, "field access requires a fixed class instance"),
     "unused_bad_type": ({"main.py": IMPORT, "helper.py": HELPER + 'def unused() -> int:\n    return "wrong"\n'}, "helper.py"),
     "unused_traceback_import": ({
         "main.py": "import helper\n",
@@ -681,7 +681,6 @@ REJECTED = {
     "wrong_imported_argument": ({"main.py": 'from helper import f\nprint(f("wrong"))\n', "helper.py": HELPER}, "int"),
     "cycle": ({"main.py": "import first\n", "first.py": "import second\n", "second.py": "import first\n"}, "cyclic import"),
     "relative_beyond_root": ({"main.py": "from .helper import f\n", "helper.py": HELPER}, "relative import"),
-    "parameter_module_shadow": ({"main.py": "import helper\ndef f(helper: int) -> int:\n    return helper\n", "helper.py": HELPER}, "rebinding"),
     "local_module_shadow": ({"main.py": "import helper\ndef g() -> None:\n    helper = 1\n", "helper.py": HELPER}, "rebinding"),
     "module_rebinding": ({"main.py": "from helper import f\ndef f(value: int) -> int:\n    return value\n", "helper.py": HELPER}, "cannot be rebound"),
     "child_reexport_keeps_call_diagnostic": ({
@@ -918,6 +917,27 @@ REJECTED = {
 }
 
 ACCEPTED = {
+    "parameter_module_shadow": {
+        "main.py": """import helper
+
+def read(helper: int) -> int:
+    helper += 2
+    return helper
+
+class Worker:
+    def __init__(self, helper: int) -> None:
+        self.value = helper
+
+    def f(self, value: int) -> int:
+        return value + self.value
+
+def invoke(helper: Worker) -> int:
+    return helper.f(20)
+
+print(helper.f(20), read(5), invoke(Worker(3)), helper.f(20))
+""",
+        "helper.py": HELPER,
+    },
     "static_module_directories": {
         "main.py": """import catalog
 import reports

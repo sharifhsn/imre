@@ -5235,17 +5235,13 @@ impl<'a> Checker<'a> {
         default: Option<&Expr>,
     ) -> Result<usize, String> {
         let name = parameter.name().as_str();
-        let source = &self.graph.modules[self.module];
-        let import = match source.bindings.get(name) {
-            Some(Binding::IntrinsicModule(_)) => true,
-            // Loading pkg.child also publishes pkg.child on its parent.
-            // That package attribute must never capture an argument named
-            // child inside a function in pkg/__init__.py.
-            Some(&Binding::Module(child)) if source.is_package => {
-                self.graph.is_package_child(self.module, name, child)
-            }
-            _ => false,
-        };
+        // An import publishes a module in the surrounding namespace,
+        // including a child imported by its package. Neither source nor
+        // intrinsic modules can capture a parameter inside the function.
+        let import = matches!(
+            self.graph.modules[self.module].bindings.get(name),
+            Some(Binding::IntrinsicModule(_) | Binding::Module(_))
+        );
         let slot = if self.initializing || import || self.parameter_shadows_builtin(name) {
             // The parameter shadows the module-level spelling for reads and calls.
             let slot = self.hidden(ty);

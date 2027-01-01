@@ -104,6 +104,15 @@ impl<'a> Visitor<'a> for Edges<'_, '_> {
     }
 }
 
+/// Getter lookup always dispatches to a concrete receiver. An abstract
+/// mixin contributes its declaration and code to descendant layouts but
+/// has no receiver of its own. Resolving super() on that nonexistent
+/// receiver would use the wrong MRO, possibly ending at an abstract stub.
+pub(super) fn visible_getter_target(classes: &Classes, receiver: usize, index: usize) -> bool {
+    let layout = &classes.definitions[receiver];
+    layout.method_kinds[index] != MethodKind::Property || layout.abstract_methods.is_empty()
+}
+
 pub(super) fn variants(info: &ClassInfo, receiver: usize) -> Vec<MethodContext> {
     let classes = info.declarations;
     let mut pending = Vec::new();
@@ -129,7 +138,9 @@ pub(super) fn variants(info: &ClassInfo, receiver: usize) -> Vec<MethodContext> 
         .visit_body(definition.methods[index].node().body());
     };
     for index in 0..classes.definitions[receiver].methods.len() {
-        scan(receiver, index, &mut pending);
+        if visible_getter_target(classes, receiver, index) {
+            scan(receiver, index, &mut pending);
+        }
     }
     // Each edge advances in the same finite MRO. A shared parent body
     // reached by several overrides is emitted only once per receiver.

@@ -204,6 +204,7 @@ enum Storage {
     ChainMap(crate::ObjectOwner),
     FunctionCache(Box<mappings::FunctionCache>),
     Set(mappings::SetOwner),
+    WordSet(hashbrown::HashSet<i64>),
     MappingIterator(mappings::MappingIterator),
     StringIterator(sequences::StringIterator),
     RegexIterator(regexes::FindIter),

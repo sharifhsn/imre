@@ -90,6 +90,19 @@ impl<'a> Checker<'a> {
         self.store_instance_data(class, attr, receiver, value)
     }
 
+    /// An abstract layout keeps the descriptor contract even when
+    /// every concrete implementation has its own signature.
+    pub(super) fn abstract_descriptor(&self, class: usize, name: &str) -> bool {
+        let base = &self.classes.declarations.definitions[class];
+        !base.abstract_methods.is_empty()
+            && (base.abstract_methods.contains(name)
+                || (base.concrete_methods.contains(name)
+                    && base.methods.iter().enumerate().any(|(index, method)| {
+                        method.name.as_str() == name
+                            && base.method_kinds[index] == crate::classes::MethodKind::Property
+                    })))
+    }
+
     pub(super) fn has_property(&self, class: usize, name: &str) -> bool {
         self.classes.methods[class].get(name).is_some_and(|s| {
             s.method.unwrap().kind(self.classes.declarations)

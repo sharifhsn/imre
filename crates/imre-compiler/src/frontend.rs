@@ -1461,11 +1461,15 @@ fn lower_graph(
             }
         }
         let variants = class_super::variants(&classes, class_id);
-        let visible = (0..class.methods.len()).map(|index| records::MethodContext {
-            class: class_id,
-            receiver: class_id,
-            index,
-        });
+        let visible = (0..class.methods.len())
+            .filter(|&index| {
+                class_super::visible_getter_target(classes.declarations, class_id, index)
+            })
+            .map(|index| records::MethodContext {
+                class: class_id,
+                receiver: class_id,
+                index,
+            });
         for context in visible.chain(variants) {
             let class = &classes.declarations.definitions[context.class];
             let index = context.index;
@@ -5671,9 +5675,8 @@ impl<'a> Checker<'a> {
                 || self.implicit_documentation(class, attribute.attr().as_str())
                 // Abstract descriptors have no executable entry here.
                 // Dispatch through the finite set of concrete layouts.
-                || (self.classes.declarations.definitions[class]
-                    .abstract_methods.contains(attribute.attr().as_str()) &&
-                    self.classes.has_concrete_subclasses(class))
+                || (self.classes.has_concrete_subclasses(class)
+                    && self.abstract_descriptor(class, attribute.attr().as_str()))
                 || (self.graph.receiver_method(attribute.attr().as_str())
                     && self.classes.declarations.definitions[class]
                         .concrete_methods

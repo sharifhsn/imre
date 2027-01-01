@@ -17,6 +17,7 @@ mod labels;
 mod ranking;
 mod record_hash;
 mod sorted_rows;
+mod word_sets;
 
 use hashbrown::HashTable;
 use std::cell::{Cell, OnceCell};

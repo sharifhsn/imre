@@ -72,3 +72,8 @@ costs in Go again after specializing operations with two tagged inputs.
 
 The [signed-word call comparison](calls/README.md) retests this build
 at both primes input sizes with matching executable and output hashes.
+
+The [recursive traversal comparison](recursive/README.md) follows raw
+record keys into a graph walk and isolates a missed optimization. The
+[list sum experiments](reductions/README.md) measure ordinary and wide
+integer reductions independently.

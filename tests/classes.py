@@ -3454,8 +3454,14 @@ def main() -> None:
             source = project / relative
             reference = run([python, "-E", str(source)], temporary)
             require_success(reference)
-            require_success(run([compiler, "check", str(source)], temporary))
-            if relative.startswith("private_"):
+            full = run([compiler, "check", str(source)], temporary)
+            if relative == "receiver_override.py":
+                # Spare.price contains an intentionally unsupported eval. Full
+                # checking visits it, but a Base receiver cannot dispatch there.
+                assert full.returncode == 1 and "builtins.eval" in full.stderr, full
+            else:
+                require_success(full)
+            if relative.startswith("private_") or relative == "receiver_override.py":
                 require_success(run([compiler, "check", str(source), "--reachable-only"], temporary))
             for level in args.opt_levels:
                 executable = temporary / f"{source.parent.name}-{source.stem}-O{level}"

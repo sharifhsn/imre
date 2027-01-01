@@ -1641,7 +1641,17 @@ def f(seq: Sequence[str], fmt: str) -> str:
     ),
     "alias_item_fact": "def bad(values: list[str | bytes]) -> str:\n    if isinstance(values[0], bytes):\n        return values[0].decode()\n    return ''\n",
     "walrus_invalidates_fact": "def bad(value: str | bytes) -> str:\n    if isinstance(value, str) and not isinstance((value := b'new'), str):\n        return value + 'bad'\n    return ''\n",
-    "loop_invalidates_fact": "def bad(value: str | bytes) -> None:\n    if isinstance(value, str):\n        while len(value) > 0:\n            value = b'new'\n",
+    # len works on both alternatives. The next iteration must still reject a
+    # str-only operation after the loop body has rebound the parameter to bytes.
+    "loop_invalidates_fact": """def nonempty(text: str) -> bool:
+    return len(text) > 0
+
+
+def bad(value: str | bytes) -> None:
+    if isinstance(value, str):
+        while nonempty(value):
+            value = b'new'
+""",
     "branch_may_not_assign": "def bad(value: str | bytes | None) -> str:\n    if isinstance(value, str):\n        result = value\n    elif isinstance(value, bytes):\n        result = value.decode()\n    return result\n",
     "dead_branch_still_checked": "def bad(value: bytes) -> None:\n    if isinstance(value, str):\n        missing()\n",
     "parameterized_isinstance": "print(isinstance([], list[int]))\n",

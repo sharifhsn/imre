@@ -37,14 +37,15 @@ pub(super) struct Reachable {
     uses_logger: bool,
 }
 
-struct References<'a> {
+struct References<'a, 'syntax> {
+    private_owner: Option<&'syntax str>,
     graph: &'a SourceGraph,
     module: ModuleId,
     class: Option<DefinitionId>,
     found: &'a mut Reachable,
 }
 
-impl<'a> Visitor<'a> for References<'_> {
+impl<'a> Visitor<'a> for References<'_, '_> {
     fn visit_body(&mut self, body: ast::Suite<'a>) {
         for (index, statement) in body.iter().enumerate() {
             self.visit_stmt(statement);
@@ -95,6 +96,26 @@ impl<'a> Visitor<'a> for References<'_> {
                     self.visit_body(body);
                 }
             }
+            return;
+        }
+        // Only a class suite establishes a new private-name scope.
+        // Its decorators and bases are expressions in the enclosing scope.
+        if let Some(class) = stmt.as_class_def_stmt() {
+            for decorator in class.decorator_list() {
+                self.visit_decorator(decorator);
+            }
+            if let Some(params) = class.type_params() {
+                self.visit_type_params(params);
+            }
+            if let Some(args) = class.arguments() {
+                self.visit_arguments(args);
+            }
+            References {
+                private_owner: Some(class.name().as_str()),
+                found: &mut *self.found,
+                ..*self
+            }
+            .visit_body(class.body());
             return;
         }
         walk_stmt(self, stmt.classify());
@@ -288,7 +309,15 @@ impl<'a> Visitor<'a> for References<'_> {
                 ast::ExprKind::StringLiteral(_) | ast::ExprKind::BytesLiteral(_)
             )
         {
-            let name = attr.attr().to_string();
+            // Match the runtime spelling used in the class layout. In
+            // particular cls.__helper must keep the declaring class's
+            // classmethod on a derived receiver, even if that receiver
+            // defines a different private method with the same source name.
+            let raw = attr.attr().as_str();
+            let name = self
+                .private_owner
+                .and_then(|owner| crate::classes::private_field(owner, raw))
+                .unwrap_or_else(|| raw.to_owned());
             if name == "_runRegistered" {
                 for method in ["_missingMethod", "_unsupportedCase", "_run", "_skip"] {
                     self.found.instance_attributes.insert(method.into());
@@ -1065,6 +1094,7 @@ impl Reachable {
                         graph,
                         module,
                         class: None,
+                        private_owner: None,
                         found: &mut found,
                     }
                     .visit_stmt(node),
@@ -1129,6 +1159,7 @@ impl Reachable {
                     graph,
                     module: id.module,
                     class: node.is_class_def_stmt().then_some(id),
+                    private_owner: node.as_class_def_stmt().map(|class| class.name().as_str()),
                     found: &mut found,
                 };
                 if let ast::StmtKind::ClassDef(class) = node.classify() {
@@ -1374,6 +1405,7 @@ impl Reachable {
                     graph,
                     module: group.module,
                     class: None,
+                    private_owner: None,
                     found: &mut found,
                 }
                 .visit_body(

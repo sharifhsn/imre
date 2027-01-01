@@ -191,35 +191,48 @@ fn suspension(method: &ast::StmtFunctionDef, has_value: bool) -> Option<bool> {
         exit.visit_body(body);
         !exit.0 && none(body)
     }
-    let (last, setup) = method.body.split_last()?;
-    if !prelude(setup, has_value) {
-        return None;
-    }
-    let terminal = match last {
-        ast::Stmt::Try(t)
-            if !t.is_star
-                && t.orelse.is_empty()
-                && t.body.len() == 1
-                && cleanup(&t.finalbody)
-                && t.handlers
-                    .iter()
-                    .all(|ast::ExceptHandler::ExceptHandler(handler)| {
-                        matches!(handler.body.last(), Some(ast::Stmt::Raise(_)))
-                            && cleanup(&handler.body)
-                    }) =>
-        {
-            &t.body[0]
+    // A successful entry suspends along a single chain of protected
+    // regions. The ordinary with/try lowering already owns cleanup order
+    // and exception injection. Here we only prove the yield shape and
+    // propagate possible suppression back out to the caller.
+    fn region(body: &[ast::Stmt], has_value: bool) -> Option<bool> {
+        let (last, setup) = body.split_last()?;
+        if !prelude(setup, has_value) {
+            return None;
         }
-        other => other,
-    };
-    if let ast::Stmt::With(block) = terminal
-        && !block.is_async
-        && let [stmt] = block.body.as_slice()
-        && yields(stmt, has_value)
-    {
-        return Some(true);
+        match last {
+            ast::Stmt::With(block)
+                if !block.is_async
+                    && block.items.iter().all(|item| {
+                        let mut has = HasYield(false);
+                        has.visit_expr(&item.context_expr);
+                        if let Some(target) = &item.optional_vars {
+                            has.visit_expr(target);
+                        }
+                        !has.0
+                    }) =>
+            {
+                region(&block.body, has_value)?;
+                Some(true)
+            }
+            ast::Stmt::Try(t) if !t.is_star && cleanup(&t.finalbody) && cleanup(&t.orelse) => {
+                let mut may_suppress = region(&t.body, has_value)?;
+                for ast::ExceptHandler::ExceptHandler(handler) in &t.handlers {
+                    let mut has = HasYield(false);
+                    if let Some(ty) = &handler.type_ {
+                        has.visit_expr(ty);
+                    }
+                    if has.0 || !cleanup(&handler.body) {
+                        return None;
+                    }
+                    may_suppress |= !matches!(handler.body.last(), Some(ast::Stmt::Raise(_)));
+                }
+                Some(may_suppress)
+            }
+            _ => yields(last, has_value).then_some(false),
+        }
     }
-    yields(terminal, has_value).then_some(false)
+    region(&method.body, has_value)
 }
 
 pub(super) fn op(op: Op, ty: Type, args: Vec<Expr>) -> Expr {

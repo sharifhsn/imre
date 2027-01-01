@@ -1699,7 +1699,7 @@ V = TypeVar("V")
     "frame_factory_callback": BARE + "def apply(f):\n    with f(): print('entered')\napply(manage)\n",
     "frame_factory_missing": MANAGER + "def manage() -> Iterator[None]: pass\n",
     "frame_factory_double": BARE + "    yield\n",
-    "frame_factory_suppress": MANAGER + "def manage() -> Iterator[None]:\n    try: yield\n    except ValueError: pass\n",
+    "frame_factory_suppress_unbound": MANAGER + "def manage() -> Iterator[None]:\n    try: yield\n    except ValueError: pass\ndef read():\n    with manage():\n        raise ValueError()\n        value = 1\n    return value\nprint(read())\n",
     "frame_factory_return": MANAGER + "def manage() -> Iterator[None]:\n    try: yield\n    finally: return\n",
     "frame_factory_handler_yield": MANAGER + "def manage() -> Iterator[None]:\n    try: yield\n    except ValueError:\n        yield\n        raise\n",
     "frame_factory_extra": MANAGER + "def manage() -> Iterator[None]:\n    try: yield\n    except ValueError:\n        return\n        raise\n",

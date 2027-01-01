@@ -50,7 +50,8 @@ repeat. CPython supplied correctness oracles. These runs did not time it.
   Count the current catalogue as **nine leads, two losses and one failed
   comparison** on this release. The repeat rebuilt the application from
   identical source using the same compiler and runtime. See each file for
-  binary hashes.
+  binary hashes. [Later runtime experiments](partition/README.md) include
+  a 12-pair follow-up and smaller instruction-count probes.
 - **Sum** spent under 60 microseconds in the measured body of each engine
   at the median. Its 3.64× process ratio says little about arithmetic.
 - **Chaos** is excluded. The Imre binary matched the 2048×2048 CPython

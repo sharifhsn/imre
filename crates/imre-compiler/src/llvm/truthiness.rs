@@ -183,6 +183,7 @@ impl Emitter<'_, '_> {
                     self.instruction(format!("icmp ugt i32 {length}, 1"))
                 }
                 Type::ListInt
+                | Type::ExceptionClasses
                 | Type::VarTuple(_)
                 | Type::Deque(_)
                 | Type::Dict(_)

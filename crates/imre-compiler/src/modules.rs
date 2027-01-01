@@ -4425,6 +4425,7 @@ const LOGGING_HANDLER_CLASSES: &str = "__imre_logging_handler_classes__";
 const METADATA_VERSION: &str = "__imre_metadata_version__";
 const INSPECT_FUNCTIONS: &str = "__imre_inspect_functions__";
 const PATH_METADATA: &str = "__imre_path_metadata__";
+const CONTEXTLIB_SUPPRESS: &str = "__imre_contextlib_suppress__";
 pub(crate) const AST_TRAVERSAL: &str = "__imre_ast_traversal__";
 const TEMPFILE_SPOOL: &str = "__imre_tempfile_spool__";
 const URLLIB_OPEN: &str = "__imre_urllib_open__";
@@ -4460,6 +4461,7 @@ enum StdlibMiss {
 
 fn checked_stdlib_owner(module: IntrinsicModule, name: &str) -> Option<&'static str> {
     match (module, name) {
+        (IntrinsicModule::Contextlib, "suppress") => Some(CONTEXTLIB_SUPPRESS),
         (IntrinsicModule::Inspect, "cleandoc") => Some("inspect"),
         (
             IntrinsicModule::GenericPath | IntrinsicModule::PosixPath | IntrinsicModule::OsPath,
@@ -6577,6 +6579,16 @@ impl<'a> Loader<'a> {
                     _ => false,
                 }))
             .then_some((PATH_METADATA, include_str!("../stdlib/path_metadata.py"))),
+            (module == Some(IntrinsicModule::Contextlib)
+                && imports.is_none_or(|names| {
+                    names
+                        .iter()
+                        .any(|alias| alias.name().as_str() == "suppress")
+                }))
+            .then_some((
+                CONTEXTLIB_SUPPRESS,
+                include_str!("../stdlib/contextlib_suppress.py"),
+            )),
             (module == Some(IntrinsicModule::Ast)
                 && imports.is_none_or(|names| {
                     names.iter().any(|alias| {
@@ -6841,6 +6853,9 @@ impl<'a> Loader<'a> {
         let unread = usage == ImportUse::Initialization;
         if name == PATH_METADATA {
             return Err("the private path implementation is not an importable module".into());
+        }
+        if name == CONTEXTLIB_SUPPRESS {
+            return Err("the private contextlib implementation is not an importable module".into());
         }
         if name == AST_TRAVERSAL {
             return Err("the private ast implementation is not an importable module".into());

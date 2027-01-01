@@ -4666,7 +4666,12 @@ fn annotation_with_aliases(
                         .as_array()
                         .map(|[node0, node1]| (node0, node1.classify()))
                 {
-                    return Ok(types.var_tuple(nested(element)?));
+                    let element = nested(element)?;
+                    return Ok(if element == Type::ExceptionClass {
+                        Type::ExceptionClasses
+                    } else {
+                        types.var_tuple(element)
+                    });
                 }
                 let fields = if let ast::ExprKind::Tuple(fields) = value.slice().classify() {
                     fields

@@ -2437,6 +2437,19 @@ Exceptions contain an immutable category, message, optional explicit cause, and 
 
 ## Exceptions and cleanup
 
+Imre compiles the single-exception paths of CPython 3.14.5's
+`contextlib.suppress` from Python source. Regenerate the annotated
+projection with `python3.14 tools/contextlib_suppress.py` using that exact
+release. Nested and reusable managers match subclasses, propagate
+unmatched exceptions and return `None` on entry. An empty exception
+tuple suppresses nothing. Exception groups are outside the native domain.
+
+A function or method can capture `*errors: type[BaseException]` from
+statically known exception classes. Its immutable tuple can be held in a
+record, tested for truth, measured with `len` or passed to `issubclass`
+with the exception class received by `__exit__`. Computed class operands,
+unpacking, item access and iteration over that tuple are unsupported.
+
 A caught `Exception` or `BaseException`, including `cm.exception` from
 `unittest.TestCase.assertRaises`, exposes its original positional arguments in
 `error.args`. The tuple can outlive the handler. Its mutable contents still

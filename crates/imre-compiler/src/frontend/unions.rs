@@ -2124,6 +2124,10 @@ impl Checker<'_> {
                     ..Expr::unrepresented()
                 })
             }
+            (Type::ExceptionClass, Type::ExceptionClasses) => Ok(Expr {
+                ty: Type::Bool,
+                kind: ExprKind::Builtin(Builtin::ExceptionMatchesAny, vec![first, second]),
+            }),
             (Type::BuiltinClass, Type::BuiltinClass) => Ok(Expr {
                 ty: Type::Bool,
                 kind: ExprKind::Builtin(Builtin::IsBuiltinSubclass, vec![first, second]),

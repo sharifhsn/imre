@@ -1126,6 +1126,27 @@ impl Checker<'_> {
         let mut extra = Vec::new();
         let mut positional = 0;
         for (at, arg) in call.arguments().args().iter().enumerate() {
+            if let Some(index) = pack
+                && params[index].ty == Type::ExceptionClasses
+            {
+                if arg.is_starred_expr() {
+                    return Err(error(self.source, &arg, UNSUPPORTED_UNPACKING));
+                }
+                if !ordinary(positional) {
+                    // These operands must be statically resolved class objects.
+                    // Never discard a dynamic lookup, a property or a call.
+                    let category = match self.collection_binding(arg) {
+                        Some(Binding::Definition(_) | Binding::Intrinsic(_)) => {
+                            self.exception_category(arg)
+                        }
+                        None => self.builtin_name(arg).and_then(exception_kind),
+                        _ => None,
+                    }
+                    .ok_or_else(|| error(self.source, &arg, "expected a fixed exception class"))?;
+                    packed.push(Expr::integer(category));
+                    continue;
+                }
+            }
             // Match when CPython consumes a starred list: after keywords
             // for f(*xs, ...), before for f(a, *xs, ...).
             if let ast::ExprKind::Starred(star) = arg.classify()
@@ -1309,6 +1330,17 @@ impl Checker<'_> {
             order[index + offset] = values.len();
             let value = if let Some(forwarded) = forwarded {
                 forwarded
+            } else if params[index].ty == Type::ExceptionClasses {
+                Expr {
+                    ty: Type::ExceptionClasses,
+                    kind: ExprKind::Builtin(
+                        Builtin::ExceptionClasses,
+                        vec![Expr {
+                            ty: Type::ListInt,
+                            kind: ExprKind::List(packed),
+                        }],
+                    ),
+                }
             } else if self.types.element(params[index].ty).is_some() {
                 Expr {
                     ty: params[index].ty,

@@ -112,6 +112,7 @@ SPECIALIZATIONS = (
     "primitives/module_defaults.py",
     "classes/typed_module_defaults.py",
     "classes/context_regions.py",
+    "classes/context_suppress.py",
     "paths/metadata_source.py",
     "unions/sequence_elements.py",
     "unions/record_sequence_cast.py",
@@ -217,6 +218,31 @@ def integer_input() -> str:
 
 
 REJECTED = {
+    "computed_exception_class": """
+from contextlib import suppress
+
+def choose():
+    print("called")
+    return ValueError
+
+with suppress(choose()):
+    print("body")
+""",
+    "shadowed_exception_class": """
+from contextlib import suppress
+
+def check(ValueError: int) -> None:
+    with suppress(ValueError):
+        raise TypeError("not swallowed")
+
+check(1)
+""",
+    "immutable_exception_classes": """
+def change(*classes: type[BaseException]) -> None:
+    classes.append(1)
+
+change(KeyError)
+""",
     "bound_method_through_factory_upcast": """
 from typing import Callable
 

@@ -26,6 +26,7 @@ pub(super) fn native_len(ty: Type) -> Option<Builtin> {
         | Type::ByteArray
         | Type::CsvRow
         | Type::StringIterable
+        | Type::ExceptionClasses
         | Type::ListInt
         | Type::List(_)
         | Type::Dict(_)

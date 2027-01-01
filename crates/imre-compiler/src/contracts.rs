@@ -782,6 +782,7 @@ impl Builtin {
             | Self::DirectoryContextView
             | Self::TextStreamView
             | Self::LiteralView
+            | Self::ExceptionClasses
             | Self::RStrip
             | Self::RegexCompile { .. }
             | Self::RegexEscape
@@ -1284,6 +1285,11 @@ impl Builtin {
                 && (matches!(key.ty, Type::Class(_)) || types.is_stream_handle(key.ty))),
             Self::WeakProxyTarget => {
                 matches!(result, Type::Class(class) if signature(&[Type::WeakProxy(class)], result))
+            }
+            Self::ExceptionClasses => signature(&[Type::ListInt], Type::ExceptionClasses),
+            Self::ExceptionMatchesAny => {
+                signature(&[Type::Exception, Type::ListInt], Type::Bool)
+                    || signature(&[Type::ExceptionClass, Type::ExceptionClasses], Type::Bool)
             }
             Self::WordField(index) => {
                 module.policy.wraps_integers()

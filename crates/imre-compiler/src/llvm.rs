@@ -138,7 +138,7 @@ impl Type {
             Self::IntEnum(_) | Self::StrEnum(_) | Self::Enum(_) => WordKind::Enum,
             Self::Bytes => WordKind::Bytes,
             Self::Union(_) | Self::StringIterable => WordKind::Union,
-            Self::ListInt => WordKind::IntList,
+            Self::ListInt | Self::ExceptionClasses => WordKind::IntList,
             Self::Class(_)
             | Self::VarTuple(_)
             | Self::Tuple(_)
@@ -2244,7 +2244,7 @@ impl Emitter<'_, '_> {
     /// the tagged-small integer representation without acquiring an owner.
     fn container_length(&mut self, receiver: &Value) -> Value {
         let helper = match receiver.ty {
-            Type::ListInt => "imre_list_len",
+            Type::ListInt | Type::ExceptionClasses => "imre_list_len",
             Type::List(_) => self.sequence_helper("imre_seq_len_fast"),
             Type::VarTuple(_) => "imre_tuple_len",
             Type::Dict(_) | Type::ReadOnlyObjectMapping | Type::ReadOnlyMapping(_) => {
@@ -4821,6 +4821,7 @@ impl Emitter<'_, '_> {
                 | Type::Range
                 | Type::ModuleSpec(_)
                 | Type::ExceptionClass
+                | Type::ExceptionClasses
                 | Type::ExceptionTraceback
                 | Type::StringIterable => {
                     unreachable!("comparison is rejected by the frontend")
@@ -5347,6 +5348,7 @@ impl Emitter<'_, '_> {
         if matches!(
             builtin,
             Builtin::LiteralView
+                | Builtin::ExceptionClasses
                 | Builtin::ClassNameView
                 | Builtin::DictAsBase
                 | Builtin::RecordView
@@ -5738,6 +5740,7 @@ impl Emitter<'_, '_> {
             | Builtin::ForwardRefField(_)
             | Builtin::NewForwardRef
             | Builtin::LiteralView
+            | Builtin::ExceptionClasses
             | Builtin::ClassNameView
             | Builtin::DictAsBase
             | Builtin::RecordView

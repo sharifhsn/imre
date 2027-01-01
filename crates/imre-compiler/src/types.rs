@@ -570,6 +570,7 @@ impl Types {
             | Type::Exception
             | Type::ExceptionClass
             | Type::ExceptionTraceback
+            | Type::ExceptionClasses
             | Type::ObjectValue
             | Type::ReadOnlyObjectMapping
             | Type::ImportException

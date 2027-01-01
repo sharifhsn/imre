@@ -570,6 +570,12 @@ pub(super) fn pack_layout(
     module: ModuleId,
     source: &str,
 ) -> Result<(Type, bool), String> {
+    // A tuple of exception classes can escape its frame. Only operations
+    // on that immutable tuple are available to the callee, never mutation
+    // of the underlying category buffer or access to a numeric element.
+    if element == Type::ExceptionClass {
+        return Ok((Type::ExceptionClasses, false));
+    }
     let (access, ty) = if element == Type::ObjectValue {
         // The native percent formatter consumes a list of tagged objects.
         (Access::ObjectPack, types.list(element))

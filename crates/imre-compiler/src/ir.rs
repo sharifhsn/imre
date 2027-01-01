@@ -137,6 +137,9 @@ pub(crate) enum Type {
     /// but neither projection exposes the exception's address as its identity.
     ExceptionClass,
     ExceptionTraceback,
+    /// Immutable tuple of exception classes. The physical buffer contains
+    /// checked category IDs and must never be exposed as a list of integers.
+    ExceptionClasses,
     /// An exception object known to own the given fixed payload layout.
     NamedException(usize),
     /// An owned view of a concrete Python scalar, tuple, or native module attribute.
@@ -467,6 +470,7 @@ impl Type {
             Self::Callable(_) => Some(true),
             Self::None
             | Self::StrLiteral(_)
+            | Self::ExceptionClasses
             | Self::ListInt
             | Self::List(_)
             | Self::Tuple(_)
@@ -555,6 +559,7 @@ impl std::fmt::Display for Type {
             Self::Iterator => "iterator",
             Self::Exception | Self::NamedException(_) => "Exception",
             Self::ExceptionClass => "type[BaseException]",
+            Self::ExceptionClasses => "tuple[type[BaseException], ...]",
             Self::ExceptionTraceback => "TracebackType",
             Self::ObjectValue => "object value",
             Self::Unrepresented => "unrepresented value",
@@ -1970,7 +1975,9 @@ pub(crate) enum Builtin {
     SourceModuleAttribute {
         filename: bool,
     },
-    /// Match an exception against the category list retained by an assertion context.
+    /// Transfer a private list of fixed exception categories into a tuple view.
+    ExceptionClasses,
+    /// Match an exception or its class projection against ordered categories.
     ExceptionMatchesAny,
     ExceptionExact(u32),
     ExceptionSubclass(u32, u32),

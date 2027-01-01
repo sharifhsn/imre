@@ -4404,7 +4404,7 @@ fn checked_stdlib_owner(module: IntrinsicModule, name: &str) -> Option<&'static 
         (
             IntrinsicModule::GenericPath | IntrinsicModule::PosixPath | IntrinsicModule::OsPath,
             "getsize" | "getmtime" | "getatime" | "getctime",
-        ) => Some(PATH_METADATA),
+        ) if os::symbol("stat").is_some() => Some(PATH_METADATA),
         (
             IntrinsicModule::Ast,
             "walk" | "iter_child_nodes" | "iter_fields" | "increment_lineno",
@@ -6370,19 +6370,22 @@ impl<'a> Loader<'a> {
         let bundles = [
             // os.path, posixpath and genericpath expose the same Python
             // functions. Keep one definition even if aliases are mixed.
-            (module.is_some_and(|provider| match provider {
-                IntrinsicModule::Os => {
-                    imports.is_none_or(|names| names.iter().any(|a| a.name.as_str() == "path"))
-                }
-                IntrinsicModule::GenericPath
-                | IntrinsicModule::OsPath
-                | IntrinsicModule::PosixPath => imports.is_none_or(|names| {
-                    names.iter().any(|a| {
-                        checked_stdlib_owner(provider, a.name.as_str()) == Some(PATH_METADATA)
-                    })
-                }),
-                _ => false,
-            }))
+            // Checking the bundled source eagerly requires native os.stat,
+            // even for an unrelated use of os on a non-POSIX host.
+            (os::symbol("stat").is_some()
+                && module.is_some_and(|provider| match provider {
+                    IntrinsicModule::Os => {
+                        imports.is_none_or(|names| names.iter().any(|a| a.name.as_str() == "path"))
+                    }
+                    IntrinsicModule::GenericPath
+                    | IntrinsicModule::OsPath
+                    | IntrinsicModule::PosixPath => imports.is_none_or(|names| {
+                        names.iter().any(|a| {
+                            checked_stdlib_owner(provider, a.name.as_str()) == Some(PATH_METADATA)
+                        })
+                    }),
+                    _ => false,
+                }))
             .then_some((PATH_METADATA, include_str!("../stdlib/path_metadata.py"))),
             (module == Some(IntrinsicModule::Ast)
                 && imports.is_none_or(|names| {

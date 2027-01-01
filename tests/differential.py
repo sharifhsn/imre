@@ -14,6 +14,8 @@ ROOT = Path(__file__).resolve().parent
 # The owning suites also exercise these fixtures. Reuse the boundary cases
 # here to compare the specialized loops and layouts with ordinary lowering.
 SPECIALIZATIONS = (
+    "classes/scoped_receiver.py",
+    "unions/eager_types.py",
     "primitives/masked_arithmetic.py",
     "primitives/low_bits.py",
     "primitives/factorial.py",

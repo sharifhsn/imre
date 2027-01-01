@@ -1504,13 +1504,17 @@ fn static_argument(
                     && !modules[module].bindings.contains_key(n.id.as_str())
             });
             let binding = resolve_binding(modules, module, &s.value);
+            // A bound class is safe only if evaluating this alias cannot
+            // observe custom metaclass behavior. Use the same proof for
+            // built-in generics and typing aliases, including imported names.
+            let type_argument = |arg: &ast::Expr| match resolve_binding(modules, module, arg) {
+                Some(Binding::Definition(id)) => ordinary_alias_class(modules, id),
+                _ => nested(arg),
+            };
             let argument = |arg: &ast::Expr| match arg {
                 ast::Expr::Tuple(_) | ast::Expr::EllipsisLiteral(_) => false,
                 ast::Expr::StringLiteral(text) => inert_forward_type(text.value.to_str()),
-                _ => match resolve_binding(modules, module, arg) {
-                    Some(Binding::Definition(id)) => ordinary_alias_class(modules, id),
-                    _ => nested(arg),
-                },
+                _ => type_argument(arg),
             };
             // os.PathLike uses the builtin generic alias machinery. Limit
             // erased declarations to recognized, unshadowed result types.
@@ -1628,6 +1632,12 @@ fn static_argument(
                 {
                     return true;
                 }
+            }
+            if builtin && alias {
+                return match &*s.slice {
+                    ast::Expr::Tuple(items) => items.elts.iter().all(type_argument),
+                    item => type_argument(item),
+                };
             }
             if builtin || binding == Some(Binding::Intrinsic(Intrinsic::Literal)) {
                 return nested(&s.slice);
@@ -1757,6 +1767,19 @@ mod tests {
         assert!(collected(
             "from dataclasses import dataclass\n@dataclass\nclass Info:\n    n: int\nChoice = tuple[Info, str]\n"
         ));
+        for form in [
+            "list[Leaf]",
+            "tuple[Leaf, ...]",
+            "dict[str, tuple[Leaf, int]]",
+        ] {
+            let good = source.replace("Leaf | str", form);
+            assert!(collected(&good), "{good}");
+            let custom = good.replace(
+                "class Base:",
+                "class Meta(type): pass\nclass Base(metaclass=Meta):",
+            );
+            assert!(!collected(&custom), "{custom}");
+        }
         for unsafe_source in [
             source.replace(
                 "class Base:",

@@ -46,6 +46,7 @@ pub(super) fn compile(
     }];
     let mut seen = HashSet::new();
     let mut main_visible = false;
+    let mut imports_sys = false;
     let mut next = 0;
     while next < units.len() {
         let input = units[next].input;
@@ -56,6 +57,8 @@ pub(super) fn compile(
             // Built-in modules precede filesystem imports. Extension and
             // ordinary Python modules can be shadowed by the project.
             if matches!(target.first_component(), "sys" | "time") {
+                imports_sys |= target.first_component() == "sys";
+                main_visible |= target.as_str() == "sys.modules";
                 continue;
             }
             if target.as_str() == "__main__" {
@@ -115,6 +118,14 @@ pub(super) fn compile(
                 units.push(Unit { name, input });
             }
         }
+    }
+    // A module can re-export sys under any name. A read in another file
+    // can then expose __main__ without a corresponding import statement.
+    if !main_visible && imports_sys {
+        main_visible = units
+            .iter()
+            .filter_map(|unit| unit.input)
+            .any(|input| reads_modules_attribute(db, input));
     }
     for unit in units {
         let init = Func::at(p.functions.len());
@@ -181,4 +192,30 @@ fn read(db: &Database, id: File, file: Input) -> Result<Source, Problem> {
         name,
         text: source.as_str().into(),
     })
+}
+
+// Keep names and AST IDs out of the result so Salsa can backdate edits that
+// don't change this capability. Direct 'from' imports use source_imports.
+#[salsa::tracked(returns(copy))]
+fn reads_modules_attribute<'db>(db: &'db dyn ty_python_core::Db, file: ProgramFile<'db>) -> bool {
+    use ruff_python_ast::{
+        Expr, ExprKind,
+        visitor::{Visitor, walk_expr},
+    };
+    struct Reads(bool);
+    impl<'a> Visitor<'a> for Reads {
+        fn visit_expr(&mut self, expr: Expr<'a>) {
+            if self.0 {
+                return;
+            }
+            match expr.classify() {
+                ExprKind::Attribute(a) if a.attr().as_str() == "modules" => self.0 = true,
+                kind => walk_expr(self, kind),
+            }
+        }
+    }
+    let parsed = ruff_db::parsed::parsed_module(db, file.python_file(db)).load(db);
+    let mut reads = Reads(false);
+    reads.visit_body(parsed.suite());
+    reads.0
 }

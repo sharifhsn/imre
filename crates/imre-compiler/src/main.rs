@@ -13,6 +13,7 @@ const HELP: &str = "Usage: imre inspect FILE [--dump]
 
 Options:
   -I DIR                         Append a Python source search root (repeatable)
+  --stdlib DIR                   Python 3.14 standard-library source root
   -C int-overflow=python|wrap64  Use Python integers (default) or signed wrapping words
   -o FILE                        Output executable for build
   --opt-level 0|1|2|3|s|z        Clang optimization level (default 3)
@@ -52,15 +53,17 @@ fn run() -> Result<(), String> {
             let mut policy = ir::Policy::default();
             let mut dump = false;
             let mut roots = Vec::new();
+            let mut stdlib = None;
             while let Some(arg) = args.next() {
                 match arg.as_str() {
                     "--dump" => dump = true,
                     "-I" => roots.push(args.next().ok_or(HELP)?),
+                    "--stdlib" => stdlib = Some(args.next().ok_or(HELP)?),
                     "-C" => policy = args.next().ok_or(HELP)?.parse()?,
                     _ => return Err(HELP.into()),
                 }
             }
-            let mut p = compile(&path, roots)?;
+            let mut p = compile(&path, roots, stdlib.as_deref())?;
             if command == "inspect" {
                 inspect(&p, dump);
                 return Ok(());
@@ -84,7 +87,7 @@ fn run() -> Result<(), String> {
     }
 }
 
-fn compile(path: &str, mut roots: Vec<String>) -> Result<Program, String> {
+fn compile(path: &str, mut roots: Vec<String>, stdlib: Option<&str>) -> Result<Program, String> {
     let t = Instant::now();
     let parent = std::path::Path::new(path)
         .parent()
@@ -92,7 +95,7 @@ fn compile(path: &str, mut roots: Vec<String>) -> Result<Program, String> {
         .filter(|p| !p.is_empty())
         .unwrap_or(".");
     roots.insert(0, parent.into());
-    let mut session = Session::project(&roots)?;
+    let mut session = Session::project(&roots, stdlib)?;
     let program = session.compile_path(path)?;
     let indexed = t.elapsed();
     ir::verify(&program).map_err(|err| format!("invalid semantic SSA: {err}"))?;

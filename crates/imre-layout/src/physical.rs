@@ -33,6 +33,7 @@ pub enum Action {
     Text(Symbol),
     Argv,
     Local(Symbol),
+    Loaded(Symbol),
     Import { module: Symbol, conditional: bool },
     Load(Place),
     Store(Place),
@@ -127,7 +128,7 @@ pub fn lower<'a>(p: &'a Program, a: &'a Analysis) -> Result<Plan<'a>, Problem> {
     for (&slot, fact) in &a.memory {
         if matches!(
             slot,
-            Place::Global(..) | Place::Field(_, _) | Place::Default(..)
+            Place::Global(..) | Place::Field(_, _) | Place::Default(..) | Place::Registered(_)
         ) {
             slots.insert(slot, select.choose(fact).map_err(global)?);
         }
@@ -211,6 +212,9 @@ impl Selector<'_> {
                     conditional: matches!(op, Op::ImportChild(_)),
                 }
             }
+            Op::Import(n) if self.a.memory.contains_key(&Place::Registered(n)) => {
+                Action::Load(Place::Registered(n))
+            }
             Op::None | Op::Builtin(_) | Op::Class(_) | Op::Import(_) | Op::Unbound(_) => {
                 Action::Token
             }
@@ -226,7 +230,7 @@ impl Selector<'_> {
                 Some(Kind::Argv) if matches!(frame.fact(args[0]).kind(), Some(Kind::Module(_))) => {
                     Action::Argv
                 }
-                Some(Kind::Native(_))
+                Some(Kind::Native(_) | Kind::ModuleRegistry)
                     if matches!(frame.fact(args[0]).kind(), Some(Kind::Module(_))) =>
                 {
                     Action::Token
@@ -273,7 +277,7 @@ impl Selector<'_> {
             Op::Compare(_)
                 if args
                     .iter()
-                    .all(|&v| matches!(frame.fact(v).kind(), Some(Kind::Module(_))))
+                    .all(|&v| frame.fact(v).kind().is_some_and(Kind::singleton))
                     && fact.truth().is_some() =>
             {
                 Action::Flag(fact.truth().unwrap())
@@ -284,6 +288,19 @@ impl Selector<'_> {
             Op::List => Action::List,
             Op::SetLiteral => Action::Set,
             Op::Dict => Action::Dict,
+            Op::Index | Op::SetIndex | Op::DeleteIndex
+                if frame.fact(args[0]).kind() == Some(Kind::ModuleRegistry) =>
+            {
+                let key = frame.fact(args[1]).text.ok_or("unresolved module key")?;
+                let slot = Place::Registered(key);
+                match op {
+                    Op::Index if self.p.modules.contains_key(&key) => Action::Loaded(key),
+                    Op::Index if self.p.name(key) == "sys" => Action::Token,
+                    Op::Index => Action::Load(slot),
+                    Op::SetIndex => Action::Store(slot),
+                    _ => Action::Delete(slot),
+                }
+            }
             Op::Index => match (frame.fact(args[0]).kind(), frame.fact(args[1]).exact_int()) {
                 (Some(Kind::Tuple(len)), Some(index)) => {
                     let normalized = if index < 0 {

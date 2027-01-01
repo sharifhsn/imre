@@ -1,5 +1,5 @@
 use crate::{Analysis, Fact, Kind, Observation as Obs, Place, Site};
-use imre_ir::{BlockId, Body, EdgeId, Func, Op, Policy, Program, Term, Unwind, Value};
+use imre_ir::{BlockId, Body, EdgeId, Func, Op, Policy, Program, Symbol, Term, Unwind, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 
 mod calls;
@@ -29,6 +29,7 @@ struct Solver<'a> {
     users: HashMap<Key, Vec<Task>>,
     changes: HashMap<Key, usize>,
     messages: HashSet<Site>,
+    unresolved: std::collections::BTreeMap<Site, Symbol>,
     local_effects: Vec<std::collections::BTreeSet<Obs>>,
 }
 
@@ -47,6 +48,7 @@ pub fn analyze(p: &Program, policy: Policy) -> Result<Analysis, String> {
         users: HashMap::new(),
         changes: HashMap::new(),
         messages: HashSet::new(),
+        unresolved: Default::default(),
         local_effects: vec![Default::default(); p.functions.len()],
     };
     s.activate(entry);
@@ -56,16 +58,31 @@ pub fn analyze(p: &Program, policy: Policy) -> Result<Analysis, String> {
         .map(|f| f.body.values().len())
         .sum::<usize>();
     let budget = n.saturating_mul(256).max(16384);
-    while let Some(next) = s.queue.pop_front() {
-        if s.out.stats.transfers > budget {
-            return Err(format!(
-                "analysis budget of {budget} block transfers exceeded, no proof published"
-            ));
+    loop {
+        while let Some(next) = s.queue.pop_front() {
+            if s.out.stats.transfers > budget {
+                return Err(format!(
+                    "analysis budget of {budget} block transfers exceeded, no proof published"
+                ));
+            }
+            s.current = next;
+            s.pending.remove(&next);
+            s.out.stats.transfers += 1;
+            s.run_block();
         }
-        s.current = next;
-        s.pending.remove(&next);
-        s.out.stats.transfers += 1;
-        s.run_block();
+        // An import may first be visited before an earlier source module's
+        // body is analyzed. Only diagnose an absent alias after propagation
+        // settles. Publish uncertainty so subsequent diagnostics remain visible.
+        if s.unresolved.is_empty() {
+            break;
+        }
+        for (site, name) in std::mem::take(&mut s.unresolved) {
+            if s.out.value(site).bottom() {
+                s.issue(site, format!("unresolved import {}", p.name(name)));
+                s.local_effects[site.function.index()].insert(Obs::Opaque);
+                s.publish(Key::Value(site), &Fact::unknown());
+            }
+        }
     }
     // A cycle without a grounded return, or an unbound slot read, must
     // never become a vacuous proof. Report the earliest unsatisfied use.

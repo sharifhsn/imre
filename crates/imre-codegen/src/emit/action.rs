@@ -24,6 +24,23 @@ impl Emit<'_> {
             }
             Parameter => return Err("unexpected parameter in instruction stream".into()),
             Token | Argv => "0".into(),
+            Loaded(key) => {
+                let m = self.p.program.modules[key];
+                if m.init != Program::ENTRY {
+                    let missing = if self.p.bodies[m.init.index()].is_none() {
+                        "true".to_owned()
+                    } else {
+                        format!("!im_state_{}", m.file.index())
+                    };
+                    writeln!(
+                        out,
+                        " if ({missing}) fail(\"KeyError\",{});",
+                        quoted(text(*key))
+                    )
+                    .unwrap();
+                }
+                "0".into()
+            }
             Import {
                 module,
                 conditional,
@@ -97,6 +114,12 @@ impl Emit<'_> {
                 let storage = self.p.slot(*key);
                 let field = slot(*key);
                 let (prefix, kind, desc) = match key {
+                    Place::Registered(n) if matches!(self.code().op(v), Op::Import(_)) => (
+                        String::new(),
+                        "ModuleNotFoundError",
+                        format!("No module named '{}'", text(*n)),
+                    ),
+                    Place::Registered(n) => (String::new(), "KeyError", format!("'{}'", text(*n))),
                     Place::Field(c, n) => {
                         let class = text(self.p.program.class(*c).name);
                         let receiver = &args[0];

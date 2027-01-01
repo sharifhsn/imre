@@ -192,3 +192,26 @@ fn dormant_module_syntax_does_not_force_a_runtime_initializer() {
     let u = p.modules[&p.names.find("unused").unwrap()];
     assert!(!a.frame(u.init).reachable());
 }
+
+#[test]
+fn registry_capabilities_follow_edits_without_spilling_argv_users() {
+    let mut session = Session::new().unwrap();
+    for (query, visible) in [
+        ("print(len(sys.argv))", false),
+        ("print(sys.modules[__name__].x)", true),
+        ("from sys import modules as registry", true),
+        ("print(sys.argv[0])", false),
+    ] {
+        let p = session
+            .compile(source(&format!("import sys\nx = 4\n{query}")))
+            .unwrap();
+        verify(&p).unwrap();
+        let body = &p.function(Program::ENTRY).body;
+        assert_eq!(
+            body.values()
+                .any(|v| matches!(body.op(v),Op::StoreGlobal(n) if p.name(n)=="x")),
+            visible,
+            "{query}"
+        );
+    }
+}

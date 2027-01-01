@@ -53,6 +53,7 @@ fn name(f: Func) -> String {
 fn slot(key: Place) -> String {
     match key {
         Place::Global(file, n) => format!("g{}_{}", file.index(), n.index()),
+        Place::Registered(n) => format!("m{}", n.index()),
         Place::Field(_, n) => format!("f{}", n.index()),
         Place::Default(f, n) => format!("d{}_{}", f.index(), n.index()),
         _ => unreachable!("not a standalone slot"),
@@ -99,7 +100,7 @@ pub fn generate(p: &Plan<'_>) -> Result<Translation, Problem> {
             continue;
         }
         let i = m.file.index();
-        writeln!(out,"static void im_import_{i}(void) {{\n static uint8_t state;\n if (state) return;\n state=1;\n {}();\n state=2;", name(m.init)).unwrap();
+        writeln!(out,"static uint8_t im_state_{i};\nstatic void im_import_{i}(void) {{\n if (im_state_{i}) return;\n im_state_{i}=1;\n {}();\n im_state_{i}=2;", name(m.init)).unwrap();
         if let Some((parent, leaf)) = m.parent {
             let s = slot(Place::Global(parent, leaf));
             writeln!(out, " {s}=0; has_{s}=true;").unwrap();

@@ -110,9 +110,16 @@ pub enum Kind {
     Native(Builtin),
     Member(Member),
     Module(Symbol),
+    /// The shared import namespace. Access capabilities are selected per key.
+    ModuleRegistry,
 }
 
 impl Kind {
+    /// Unique within this program, with equality determined by identity.
+    /// Function definitions can run repeatedly and do not qualify.
+    pub fn singleton(self) -> bool {
+        matches!(self, Self::Module(_) | Self::ModuleRegistry)
+    }
     pub fn integer(self) -> bool {
         matches!(self, Self::Int | Self::Bool)
     }
@@ -199,6 +206,7 @@ impl Fact {
             | Kind::Native(_)
             | Kind::Member(_)
             | Kind::Module(_)
+            | Kind::ModuleRegistry
             | Kind::Iterator => Some(true),
             _ => None,
         }

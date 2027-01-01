@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Place {
     Global(imre_ir::File, Symbol),
+    Registered(Symbol),
     Default(Func, Symbol),
     Field(Class, Symbol),
     Element(Site),

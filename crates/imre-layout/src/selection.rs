@@ -130,7 +130,11 @@ impl<'a> Selector<'a> {
             Kind::Method(f) => self.types.insert(Layout::Record(
                 method_owner(self.p, f).ok_or("unbound method target")?,
             )),
-            Kind::Module(_) | Kind::Native(_) | Kind::Class(_) | Kind::Function(_) => Ty::ERASED,
+            Kind::Module(_)
+            | Kind::ModuleRegistry
+            | Kind::Native(_)
+            | Kind::Class(_)
+            | Kind::Function(_) => Ty::ERASED,
             Kind::Range
             | Kind::Iterator
             | Kind::Tuple(_)

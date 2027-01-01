@@ -273,3 +273,34 @@ name, caught initialization failures, concurrent initialization and mixed
 module or callable values requiring dispatch. The frontend still resolves
 some library names to a narrow set of built-in primitives in the absence
 of a source implementation.
+
+### Standard library and registry
+
+```sh
+STDLIB=$(python3.14 -c 'import sysconfig; print(sysconfig.get_path("stdlib"))')
+imre analyze benchmarks/rewrite/black_entry.py -I "$SITE" --stdlib "$STDLIB"
+```
+
+With the CPython 3.14.5 sources and Black 26.12.0 this discovers 9,396
+functions and 1,167 classes. The dedicated root removes 23 unresolved
+imports of `types` and changes the reachable graph. Adding support for
+constant keys in `sys.modules` removes the 44 unresolved imports of
+`collections.abc`. Across the latter change the analysis count went from
+2,816 to 2,765 unresolved sites, with 287 live functions. Of the remaining
+sites, 1,191 involve class body statements and 206 involve base classes.
+Both commands still fail to compile Black. Counts are diagnostics across
+the graph and include downstream failures.
+
+The registry supports named module aliases, reads, deletion and repeated
+registration of one concrete module. The generated code checks initialization
+when observing a source module through the registry. The frontend tracks
+whether a program may access the entry namespace through a re-export of
+`sys` as well as direct imports. Unsupported cases include replacement of
+a real source or native module, unbounded keys, arbitrary objects and
+unknown native startup state. The compiler does not import any Python
+implementation at compile time. See the [tradeoffs](research.md#source-roots-and-the-import-registry).
+
+All 47 scoped Rust tests and Clippy passed. The 17 package and 25
+single-source cases passed differential checks with UBSan traps. Those
+checks found a disagreement between analysis and lowering about singleton
+identity. Both now use the same proof.

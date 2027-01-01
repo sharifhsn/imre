@@ -65,10 +65,16 @@ impl Solver<'_> {
                 }
                 result
             }
-            Op::Import(n) | Op::ImportChild(n) => match self.p.name(n) {
-                "time" | "sys" | "random" | "math" => Fact::of(Kind::Module(n)),
-                name => self.unknown(site, format!("unresolved import {name}")),
-            },
+            Op::Import(n) | Op::ImportChild(n) => {
+                if self.intrinsic_module(n) {
+                    return Fact::of(Kind::Module(n));
+                }
+                let result = self.read(Place::Registered(n));
+                if result.bottom() && self.out.value(site).bottom() {
+                    self.unresolved.insert(site, n);
+                }
+                result
+            }
             Op::Get(n) | Op::From(n) => self.get(site, &args[0], n),
             Op::Set(n) | Op::Delete(n) => {
                 for &k in alternatives(&args[0]) {
@@ -103,8 +109,9 @@ impl Solver<'_> {
                 if matches!(c, Compare::In | Compare::NotIn) {
                     self.each(&args[1], Place::Element);
                 }
-                let truth = if let (Some(Kind::Module(left)), Some(Kind::Module(right))) =
-                    (args[0].kind(), args[1].kind())
+                let truth = if let (Some(left), Some(right)) = (args[0].kind(), args[1].kind())
+                    && left.singleton()
+                    && right.singleton()
                 {
                     match c {
                         Compare::Eq | Compare::Is => Some(left == right),
@@ -161,6 +168,19 @@ impl Solver<'_> {
             Op::Index => {
                 let obj = &args[0];
                 match obj.kind() {
+                    Some(Kind::ModuleRegistry) => {
+                        let Some(key) = args[1].text else {
+                            return self.unknown(site, "unbounded module key");
+                        };
+                        if self.p.modules.contains_key(&key) || self.p.name(key) == "sys" {
+                            self.effect(Obs::Read(Place::Registered(key)));
+                            return Fact::of(Kind::Module(key));
+                        }
+                        if self.intrinsic_module(key) {
+                            return self.unknown(site, "unknown initial state of native module");
+                        }
+                        self.read(Place::Registered(key))
+                    }
                     Some(Kind::Argv | Kind::Str) => Fact::of(Kind::Str),
                     Some(Kind::Tuple(len)) if args[1].exact_int().is_some() => {
                         let i = args[1].exact_int().unwrap();
@@ -174,6 +194,24 @@ impl Solver<'_> {
                 }
             }
             Op::SetIndex | Op::DeleteIndex => {
+                if args[0].kind() == Some(Kind::ModuleRegistry) {
+                    let Some(key) = args[1].text else {
+                        return self.unknown(site, "unbounded module key");
+                    };
+                    if self.p.modules.contains_key(&key) || self.intrinsic_module(key) {
+                        return self.unknown(site, "replacement of a source or native module");
+                    }
+                    let slot = Place::Registered(key);
+                    if let Some(value) = args.get(2) {
+                        if !matches!(value.kind(), Some(Kind::Module(_))) {
+                            return self.unknown(site, "registration requires a resolved module");
+                        }
+                        self.write(slot, value);
+                    } else {
+                        self.effect(Obs::Delete(slot));
+                    }
+                    return none();
+                }
                 for &s in args[0].sites.as_slice().unwrap_or_default() {
                     if let Some(v) = args.get(2) {
                         self.write(Place::Element(s), v);
@@ -205,6 +243,10 @@ impl Solver<'_> {
             Op::Unsupported(s) => self.unknown(site, format!("unsupported {}", self.p.name(s))),
             Op::Param => unreachable!(),
         }
+    }
+
+    fn intrinsic_module(&self, name: Symbol) -> bool {
+        matches!(self.p.name(name), "time" | "sys" | "math" | "random")
     }
 
     pub(super) fn iterator(&mut self, site: Site, source: &Fact) -> Fact {
@@ -249,6 +291,7 @@ impl Solver<'_> {
                     use Builtin::*;
                     match (self.p.name(m), label) {
                         ("sys", "argv") => Fact::of(Kind::Argv),
+                        ("sys", "modules") => Fact::of(Kind::ModuleRegistry),
                         ("time", "time") => Fact::of(Kind::Native(Time)),
                         ("math", "log") => Fact::of(Kind::Native(Log)),
                         ("math", "sqrt") => Fact::of(Kind::Native(Sqrt)),

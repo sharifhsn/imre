@@ -353,3 +353,23 @@ a union of possible effects. It cannot establish termination, determine
 whether a write occurs on all paths or decide which exceptions a handler
 catches. A future transfer consuming effects must subscribe to that fact
 or operate on a fresh revision after closure.
+
+## Source roots and the import registry
+
+[ty #19128](https://github.com/astral-sh/ruff/pull/19128) discusses
+`types`, which can already be present in CPython's registry at startup.
+[#21731](https://github.com/astral-sh/ruff/pull/21731) distinguishes
+availability checks from import resolution and [#24980](https://github.com/astral-sh/ruff/pull/24980)
+covers hazards of treating a local `typing.py` as the standard module.
+Use the resolver's real standard-library root for source and keep its
+protections. Appending the same path as another project directory loses
+both module classification and some definitions.
+
+[CPython 3.14 collections](https://github.com/python/cpython/blob/v3.14.5/Lib/collections/__init__.py)
+registers an implementation module under another qualified name.
+An import can succeed even with no implementation file under the alias.
+The registry is a mutable mapping, distinct from the package's attributes.
+Imre models a literal alias using a logical place with presence and source
+order. Static module identity does not establish that a binding has been
+published yet. Waiting for the value fixed point avoids diagnosing a
+missing name just because a dependent initializer is later in the queue.

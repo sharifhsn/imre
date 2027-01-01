@@ -137,6 +137,81 @@ CASES = {
             print(x, __name__)
         """,
     },
+    "registry": {
+        "impl.py": 'print("implementation")\nfield = 10',
+        "pkg/__init__.py": """
+            import sys, impl
+            sys.modules["pkg.extra"] = impl
+            extra = impl
+        """,
+        "app.py": """
+            import sys
+            from sys import modules
+            import pkg.extra as other
+            from pkg.extra import field
+            import impl
+            import __main__
+            print(modules["impl"] is impl, sys.modules["__main__"] is __main__)
+            print(other is impl, modules["pkg.extra"] is impl, other.field)
+            other.field = 17
+            print(field, impl.field, sys.modules["pkg.extra"].field)
+            del sys.modules["pkg.extra"]
+            sys.modules["pkg.extra"] = impl
+            import pkg.extra
+            print(pkg.extra is impl, pkg.extra.field)
+        """,
+    },
+    "via-sys": {
+        "expose.py": """
+            from registry import wrapper
+            owner = wrapper.modules["__main__"]
+            print(owner.n, owner.__name__)
+            owner.n = 14
+        """,
+        "registry.py": "import sys as wrapper",
+        "app.py": """
+            n = 7
+            import expose
+            print(n)
+        """,
+    },
+    "from-sys": {
+        "app.py": """
+            x = 2
+            from sys import modules
+            modules[__name__].x = 42
+            print(x, modules is modules["sys"].modules)
+        """,
+    },
+    "deleted-alias": {
+        "impl.py": "n=3",
+        "app.py": """
+            from sys import modules
+            import impl
+            modules["alias"] = impl
+            import alias
+            print(alias.n)
+            del modules["alias"]
+            import alias
+        """,
+    },
+    "deleted-key": {
+        "app.py": """
+            import sys
+            sys.modules["other"] = sys
+            del sys.modules["other"]
+            print(sys.modules["other"] is sys)
+        """,
+    },
+    "uninitialized": {
+        "dep.py": 'print("should not run")',
+        "app.py": """
+            import sys
+            first = sys.modules["dep"]
+            import dep
+            print(first is dep)
+        """,
+    },
     "deleted": {
         "dep.py": "x = 2",
         "app.py": "import dep\ndel dep.x\nprint(dep.x)",
@@ -175,7 +250,13 @@ def main():
                 check=False,
                 timeout=10,
             )
-            if name not in ("missing-from", "deleted"):
+            if name not in (
+                "missing-from",
+                "deleted",
+                "deleted-alias",
+                "deleted-key",
+                "uninitialized",
+            ):
                 ref.check_returncode()
             else:
                 assert ref.returncode == 1

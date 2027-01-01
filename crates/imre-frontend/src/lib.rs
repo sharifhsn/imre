@@ -90,21 +90,26 @@ impl Session {
             .fs()
             .create_directory_all("/src")
             .map_err(|e| e.to_string())?;
-        Self::with_system(Storage::Memory(system), vec!["/src".into()])
+        Self::with_system(Storage::Memory(system), vec!["/src".into()], None)
     }
 
     /// Search roots are explicit. Never import or execute the host interpreter.
-    pub fn project(roots: &[String]) -> Result<Self, String> {
+    pub fn project(roots: &[String], stdlib: Option<&str>) -> Result<Self, String> {
         let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
         let cwd = SystemPath::from_std_path(&cwd).ok_or("project path is not UTF-8")?;
         let dirs = roots
             .iter()
             .map(|s| SystemPath::absolute(s.as_str(), cwd))
             .collect();
-        Self::with_system(Storage::Disk(OsSystem::new(cwd)), dirs)
+        let stdlib = stdlib.map(|root| SystemPath::absolute(root, cwd));
+        Self::with_system(Storage::Disk(OsSystem::new(cwd)), dirs, stdlib)
     }
 
-    fn with_system(system: Storage, roots: Vec<SystemPathBuf>) -> Result<Self, String> {
+    fn with_system(
+        system: Storage,
+        roots: Vec<SystemPathBuf>,
+        stdlib: Option<SystemPathBuf>,
+    ) -> Result<Self, String> {
         let db = Database {
             storage: salsa::Storage::default(),
             files: Arc::default(),
@@ -113,7 +118,9 @@ impl Session {
         };
         let mut settings = ProgramSettings::empty(&db.vendored);
         settings.python_version.version = ruff_python_ast::PythonVersion::PY314;
-        settings.search_paths = ty_module_resolver::SearchPathSettings::new(roots)
+        let mut paths = ty_module_resolver::SearchPathSettings::new(roots);
+        paths.real_stdlib_path = stdlib;
+        settings.search_paths = paths
             .to_search_paths(
                 db.system.as_system(),
                 &db.vendored,
@@ -192,5 +199,30 @@ impl Session {
         }
         self.sources.clear();
         Ok(ir)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn dedicated_standard_library_can_supply_types() {
+        for (root, expected) in [(None, None), (Some("/lib".into()), Some("x=10"))] {
+            let system = InMemorySystem::default();
+            for dir in ["/lib", "/src"] {
+                system.fs().create_directory_all(dir).unwrap();
+            }
+            system.fs().write_file_all("/lib/types.py", "x=10").unwrap();
+            system.fs().write_file_all("/src/types.py", "x=1").unwrap();
+            let mut session =
+                Session::with_system(Storage::Memory(system), vec!["/src".into()], root).unwrap();
+            let p = session
+                .compile(Source {
+                    name: "app.py".into(),
+                    text: "import types\nprint(types.x)".into(),
+                })
+                .unwrap();
+            assert_eq!(p.files.get(1).map(|f| f.text.as_ref()), expected);
+        }
     }
 }

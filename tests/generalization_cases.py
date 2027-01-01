@@ -727,6 +727,51 @@ def grow""",
         'def marker() -> int:\n    print("new-default")\n    return 3\n\n\ndef convert(x=marker()) -> int:\n    return x + 7\n',
         expected="reject",
     )
+    children = {
+        "orchard/__init__.py": "",
+        "orchard/arithmetic.py": 'print("initialize")\n' + PROVIDER,
+        "orchard/reader.py": """def measure(x: int) -> int:
+    if x > 5:
+        from . import arithmetic as math_ops
+        return math_ops.convert(x)
+    return x
+""",
+    }
+    yield Case(
+        "local_import",
+        "published_child",
+        "from orchard import arithmetic\n" + IMPORT,
+        modules=children,
+    )
+    yield Case(
+        "local_import",
+        "unpublished_child",
+        IMPORT,
+        "reject",
+        modules=children,
+    )
+    yield Case(
+        "local_import",
+        "early_child",
+        "from orchard.reader import measure\nfrom orchard import arithmetic\nprint(measure(7))\n",
+        "reject",
+        modules=children | {
+            "orchard/reader.py": children["orchard/reader.py"] + "\nprint(measure(8))\n",
+        },
+    )
+    yield Case(
+        "local_import",
+        "child_before_binding",
+        "from orchard import arithmetic\nfrom orchard.reader import measure\nprint(measure(7))\n",
+        "reject",
+        modules=children | {
+            "orchard/reader.py": """def measure(x: int) -> int:
+    if x > 5:
+        from . import arithmetic
+    return arithmetic.convert(x)
+""",
+        },
+    )
     yield local(
         "nested_shadow",
         PROVIDER,
@@ -2063,6 +2108,86 @@ report = Batches((observe(i) for i in [3, 4]), observe(7))""",
 
 
 def cases():
+    yield Case(
+        "import",
+        "absent_reexport",
+        """from worker import Worker
+
+try:
+    Worker().start()
+except ModuleNotFoundError:
+    print("unavailable")
+""",
+        "reachable",
+        modules={
+            "connector.py": """try:
+    import missing_engine_q17
+    error = None
+except ModuleNotFoundError as exc:
+    missing_engine_q17 = None
+    error = exc.with_traceback(None)
+""",
+            "public.py": "from connector import error as startup_error\n",
+            "worker.py": """from __future__ import annotations
+
+from public import startup_error as problem
+from typing import override
+
+
+class Worker:
+    def start(self) -> None:
+        if problem is not None:
+            print("observed")
+            raise problem
+        self.initialize(1)
+
+    @override
+    @staticmethod
+    def initialize(data: missing_engine_q17.Payload) -> None:
+        data.launch()
+""",
+        },
+    )
+    yield Case(
+        "import",
+        "absent_guard",
+        """from provider import Engine, shadow
+
+print(shadow("present"))
+try:
+    Engine().query()
+except RuntimeError as exc:
+    print(str(exc))
+""",
+        "reachable",
+        modules={
+            "provider.py": """from __future__ import annotations
+
+try:
+    import absent_driver_x02
+except ModuleNotFoundError:
+    absent_driver_x02 = None
+
+
+def shadow(absent_driver_x02: str) -> str:
+    if absent_driver_x02 is None:
+        raise RuntimeError("bad guard")
+    return absent_driver_x02.upper()
+
+
+class Engine:
+    def query(self) -> int:
+        if absent_driver_x02 is None:
+            print("checked")
+            raise RuntimeError("missing")
+        return self._run(absent_driver_x02.Handle())
+
+    def _run(self, handle: absent_driver_x02.Handle) -> int:
+        return handle.read()
+"""
+        },
+    )
+
     yield from constructor_cases()
     yield from filename_cases()
     yield from reader_cases()

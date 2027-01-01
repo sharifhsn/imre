@@ -7,7 +7,15 @@ use super::*;
 /// A container literal or set operation has a definition-time identity,
 /// including when its members come from imported names. Store one result
 /// and borrow it from every call site that omits the argument.
-pub(super) fn captured_default(ty: Type, value: &ast::Expr) -> bool {
+pub(super) fn captured_default(types: &Types, ty: Type, value: &ast::Expr) -> bool {
+    if types.collection_item(ty).is_some() {
+        // The annotation describes the consumer, not the default's
+        // owner. Capture a named list, tuple or set once, in source order.
+        return matches!(
+            value,
+            ast::Expr::Name(_) | ast::Expr::List(_) | ast::Expr::Set(_)
+        ) || matches!(value, ast::Expr::Tuple(tuple) if !tuple.elts.is_empty());
+    }
     match ty {
         Type::Set(_) => {
             matches!(value, ast::Expr::Set(_) | ast::Expr::Name(_))
@@ -20,6 +28,7 @@ pub(super) fn captured_default(ty: Type, value: &ast::Expr) -> bool {
 }
 
 pub(super) fn stored_defaults<'a>(
+    types: &Types,
     function: &'a ast::StmtFunctionDef,
     signature: &'a Signature,
 ) -> impl Iterator<Item = (usize, Type, &'a ast::Expr)> {
@@ -32,27 +41,28 @@ pub(super) fn stored_defaults<'a>(
             let expr = param.default.as_deref()?;
             (function.decorator_list.is_empty()
                 && param.annotation().is_some()
-                && captured_default(native.ty, expr))
+                && captured_default(types, native.ty, expr))
             .then_some((i, native.ty, expr))
         })
 }
 
 pub(super) fn has_entry_defaults(
+    types: &Types,
     graph: &SourceGraph,
     signatures: &HashMap<DefinitionId, Signature>,
 ) -> bool {
     signatures.iter().any(|(id, sig)| {
         if id.module != graph.entry
-            || !sig
-                .params
-                .iter()
-                .any(|p| matches!(p.ty, Type::Set(_) | Type::Tuple(_) | Type::VarTuple(_)))
+            || !sig.params.iter().any(|p| {
+                matches!(p.ty, Type::Set(_) | Type::Tuple(_) | Type::VarTuple(_))
+                    || types.collection_item(p.ty).is_some()
+            })
         {
             return false;
         }
         let body = &graph.modules[id.module].parsed.syntax().body;
         matches!(body.get(id.statement), Some(ast::Stmt::FunctionDef(def))
-            if stored_defaults(def, sig).next().is_some())
+            if stored_defaults(types, def, sig).next().is_some())
     })
 }
 

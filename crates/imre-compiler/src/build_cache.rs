@@ -502,6 +502,7 @@ impl Cache {
             (env::consts::ARCH, env::consts::OS),
             opt.to_str()?,
             options.plain_native,
+            options.wrap_int_arithmetic,
             path.to_str()?,
             Stamp::read(&env::current_exe().ok()?)?,
             &runtime,
@@ -544,7 +545,7 @@ impl Cache {
             crate::cli::Relro::Off => 2,
         };
         let link_inputs = serde_json::to_vec(&(
-            9,
+            10,
             module_objects,
             options.reachable_only,
             (
@@ -566,9 +567,8 @@ impl Cache {
             module_root,
             Stamp::read(toolchain.linker())?,
             link.keep_dead_code,
-            link.keep_debug,
+            link.strip,
             relro,
-            link.keep_debug_info,
         ))
         .ok()?;
         let link_recipe = blake3::keyed_hash(object_recipe.as_bytes(), &link_inputs);

@@ -132,7 +132,10 @@ fn key_members(types: &Types, ty: Type) -> Option<Vec<Type>> {
 }
 
 pub(super) fn key_supported(types: &Types, ty: Type) -> bool {
-    types.hashable_key(ty) || key_members(types, ty).is_some() || optional_key(types, ty)
+    ty == Type::Bool
+        || types.hashable_key(ty)
+        || key_members(types, ty).is_some()
+        || optional_key(types, ty)
 }
 
 /// None has a distinct presence bit in an immutable tuple field. Keep the
@@ -237,7 +240,9 @@ fn cache_table(types: &Types, params: &[Type], result: Type) -> Type {
     }
     let key = match params {
         [] => Type::Int,
-        [key] => key_type(types, *key),
+        // Exact bool is a valid tuple field but has no standalone table ABI.
+        // Keep the same singleton key shape in the wrapper below.
+        [key] if *key != Type::Bool => key_type(types, *key),
         _ => types.tuple(params.iter().map(|&p| key_type(types, p)).collect()),
     };
     types.dict(key, result)
@@ -337,7 +342,7 @@ fn build_wrapper(
     let key = match keys.as_slice() {
         [] => Expr::integer(0),
         [arg] if types.is_len_argument(arg.ty) => field(arg.clone(), 2, types.len_key()),
-        [arg] => arg.clone(),
+        [arg] if arg.ty != Type::Bool => arg.clone(),
         _ => {
             let ty = types.tuple(keys.iter().map(|key| key.ty).collect());
             let slot = locals.len();

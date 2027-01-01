@@ -58,8 +58,9 @@ Build options:
   --target TRIPLE  --lto-linker PATH  --allocator system|jemalloc
   --gc-sections (default)  --no-gc-sections  --verbose-link
   --keep-debug              Retain native debug sections in optimized Linux builds
+  -C int-overflow=python|wrap64 (default python, wrap64 changes binary int +, - and *)
   -C relro-level=full|partial|off (Linux, default full)
-  -C strip=debuginfo|none (WebAssembly, default debuginfo: ship modules without DWARF)
+  -C strip=none|debuginfo|symbols (Linux or WebAssembly, symbols also removes native names)
   -C link-arg=ARG (repeatable, passes one argument to Clang)
 
 Build writes the executable to the current directory using the source filename without its extension.
@@ -288,6 +289,7 @@ fn run() -> Result<ExitCode, String> {
                 || options.address_sanitizer
                 || !link.args.is_empty()
                 || link.keep_dead_code
+                || link.strip == cli::Strip::Symbols
             {
                 return Err(
                     "native code generation and linker options are unavailable for .NET".to_owned(),
@@ -305,6 +307,9 @@ fn run() -> Result<ExitCode, String> {
         }
     }
     let target_os = target_os(target.as_deref());
+    if link.strip == cli::Strip::Symbols && !matches!(target_os, "linux" | "wasi") {
+        return Err("-C strip=symbols requires a Linux or WebAssembly target".to_owned());
+    }
     options.target_os = Some(target_os);
     if command == "check" {
         if all_blockers {
@@ -691,8 +696,11 @@ fn run() -> Result<ExitCode, String> {
         }
         "linux" => {
             linker.args(["-ldl", "-lpthread", "-lm", "-lrt", "-lutil"]);
-            if !link.keep_debug && !options.address_sanitizer && optimization != "0" {
-                linker.arg("-Wl,--strip-debug");
+            if let Some(flag) = link
+                .strip
+                .linker_flag(!options.address_sanitizer && optimization != "0")
+            {
+                linker.arg(flag);
             }
             linker.arg(if link.keep_dead_code {
                 "-Wl,--no-gc-sections"
@@ -729,8 +737,8 @@ fn run() -> Result<ExitCode, String> {
                 .collect();
             linker.args(wasm_parts::link_args(texts.iter().map(String::as_str)));
             // A shipped module does not carry the runtime's DWARF (tens of MB).
-            if !link.keep_debug_info {
-                linker.arg("-Wl,--strip-debug");
+            if let Some(flag) = link.strip.linker_flag(true) {
+                linker.arg(flag);
             }
             if link_target_is_component(target.as_deref()) {
                 // The component's canonical ABI allocates through cabi_realloc.

@@ -75,18 +75,20 @@ impl Loader<'_> {
             let [alias] = import.names.as_slice() else {
                 continue;
             };
-            if import.is_lazy
-                || import.level == 0
-                || import.module.is_none()
-                || alias.name.as_str() == "*"
-            {
+            if import.is_lazy || import.level == 0 || alias.name.as_str() == "*" {
                 continue;
             }
             let Ok(name) = self.import_name(id, import) else {
                 continue;
             };
             let symbol = alias.name.as_str();
-            let binding = if let Some(binding) = self.eager_binding(&name, symbol, eager) {
+            let binding = if let Some(binding) = self.published_child(&name, symbol, eager) {
+                binding
+            } else if import.module.is_none() {
+                // A bare relative import can run a child initializer or
+                // return an arbitrary attribute already present on its parent.
+                continue;
+            } else if let Some(binding) = self.eager_binding(&name, symbol, eager) {
                 binding
             } else {
                 let Some(provider) = self.local_provider(&name, symbol)? else {
@@ -114,6 +116,34 @@ impl Loader<'_> {
                 });
         }
         Ok(())
+    }
+
+    /// A local relative import can reuse an already published package
+    /// child. Never load a new provider here. Its first import could have
+    /// observable side effects, even if no code reads the alias.
+    fn published_child(&self, package: &str, name: &str, eager: usize) -> Option<LocalProvider> {
+        let &parent = self.by_name.get(package)?;
+        let source = &self.modules[parent];
+        if parent >= eager
+            || !source.is_package
+            || self.may_have_getattr(parent)
+            || self.session.needs_mutable_slot(parent, name)
+        {
+            return None;
+        }
+        let Binding::Module(child) = source.export(name)? else {
+            return None;
+        };
+        let module = &self.modules[child];
+        if child >= eager
+            || module.initializer_only
+            || !module.is_python_source()
+            || module.name.rsplit_once('.') != Some((package, name))
+            || self.may_have_getattr(child)
+        {
+            return None;
+        }
+        Some(LocalProvider::PublishedModule(child))
     }
 
     /// A definition or a value in an already scheduled source module

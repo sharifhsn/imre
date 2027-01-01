@@ -199,8 +199,11 @@ struct Storage {
     document_list_sites: HashSet<(usize, u32, Option<usize>)>,
     writable_maps: HashSet<(usize, u32)>,
     function_sites: HashMap<usize, Rc<FunctionSite>>,
+    /// Bound ABI entries for lifted defs have a closure, not a method receiver.
+    closure_entries: HashSet<usize>,
     coroutine_targets: HashMap<usize, CoroutineTarget>,
     plain_callbacks: HashSet<Type>,
+    wrapper_copies: HashSet<Type>,
     directly_reflected: HashSet<usize>,
     object_providers: HashSet<usize>,
     function_list_items: HashMap<String, Option<Type>>,
@@ -733,6 +736,14 @@ impl Types {
         storage.directly_reflected = direct;
         storage.object_providers = providers;
     }
+    pub(crate) fn set_wrapper_copies(&self, signatures: HashSet<Type>) {
+        self.0.borrow_mut().wrapper_copies = signatures;
+    }
+
+    pub(crate) fn copies_wrapper_metadata(&self, signature: Type) -> bool {
+        self.0.borrow().wrapper_copies.contains(&signature)
+    }
+
     pub(crate) fn is_object_provider(&self, id: usize) -> bool {
         self.0.borrow().object_providers.contains(&id)
     }
@@ -785,6 +796,20 @@ impl Types {
             storage.function_sites.insert(id, site);
         }
     }
+    pub(crate) fn bind_callable_entry(&self, source: usize, entry: usize, closure: bool) {
+        let mut storage = self.0.borrow_mut();
+        if let Some(site) = storage.function_sites.get(&source).cloned() {
+            storage.function_sites.insert(entry, site);
+        }
+        if closure {
+            storage.closure_entries.insert(entry);
+        }
+    }
+
+    pub(crate) fn is_source_closure(&self, id: usize) -> bool {
+        self.0.borrow().closure_entries.contains(&id)
+    }
+
     pub(crate) fn function_site(&self, id: usize) -> Option<Rc<FunctionSite>> {
         self.0.borrow().function_sites.get(&id).cloned()
     }
@@ -859,7 +884,9 @@ impl Types {
     /// This does not make those fields immutable for folding, memoization,
     /// or inclusion in a structural key.
     pub(crate) fn table_key(&self, ty: Type) -> bool {
-        self.hashable_key(ty) || self.identity_key(ty)
+        self.hashable_key(ty)
+            || self.identity_key(ty)
+            || matches!(self.payload(ty), Some(Type::Int | Type::Str | Type::Bytes))
     }
 
     pub(crate) fn set_hashable_records(&self, records: HashSet<usize>) {
@@ -1262,6 +1289,66 @@ impl Types {
         self.canonical_union(values, true)
     }
 
+    // Flattening a union loses the spelling of Sequence[T]. Reconstitute
+    // its native pair only when both arms describe the same element layout.
+    fn sequence_members(&self, members: &[Type], declared: bool) -> Option<Type> {
+        let (record, pair) = match members {
+            [a, b] => (None, (*a, *b)),
+            [a, b, c] if declared => match (*a, *b, *c) {
+                (r @ Type::Class(_), x, y)
+                | (x, r @ Type::Class(_), y)
+                | (x, y, r @ Type::Class(_)) => (Some(r), (x, y)),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let (list, tuple) = match pair {
+            (l @ (Type::List(_) | Type::ListInt), t @ Type::VarTuple(_))
+            | (t @ Type::VarTuple(_), l @ (Type::List(_) | Type::ListInt)) => (l, t),
+            _ => return None,
+        };
+        let item = self.element(list)?;
+        if self.var_tuple_element(tuple) != Some(item)
+            || !(matches!(item, Type::Int | Type::Class(_)) || self.is_plain_tuple(item))
+        {
+            return None;
+        }
+        // Removing the nominal arm by isinstance must leave a directly
+        // iterable sequence in canonical order.
+        Some(match record {
+            Some(r) => Type::Union(self.intern(Shape::Union(vec![r, list, tuple]))),
+            None => self.sequence_union(list),
+        })
+    }
+
+    /// A record family can also carry one mutable-list layout. The
+    /// list's object tag distinguishes it from every instance. Records
+    /// share a tag so each must have an unambiguous concrete descriptor.
+    /// A second list cannot be discriminated at runtime (including when
+    /// empty). Never widen or copy a mutable element layout to make it fit.
+    fn record_alternatives(&self, members: &[Type]) -> Option<Type> {
+        let mut records = Vec::new();
+        let mut list = None;
+        for &ty in members {
+            match ty {
+                Type::Class(id) if self.exact_record_arm(ty) => records.push(id),
+                Type::List(_) | Type::ListInt if list.is_none() => list = Some(ty),
+                _ => return None,
+            }
+        }
+        if records.is_empty() {
+            return None;
+        }
+        records.sort_unstable();
+        // Put the uniquely tagged arm first. Removing it must recover
+        // exactly the same canonical type as the original record union.
+        let ordered = list
+            .into_iter()
+            .chain(records.into_iter().map(Type::Class))
+            .collect();
+        Some(Type::Union(self.intern(Shape::Union(ordered))))
+    }
+
     fn canonical_union(&self, values: &[Type], declared: bool) -> Option<Type> {
         let mut members = Vec::new();
         let mut nullable = false;
@@ -1282,6 +1369,9 @@ impl Types {
                 }
             }
         }
+        if let Some(ty) = self.sequence_members(&members, declared) {
+            return Some(if nullable { self.optional(ty) } else { ty });
+        }
         let ty = match members.as_slice() {
             [] if nullable => Type::None,
             [member] => *member,
@@ -1299,14 +1389,7 @@ impl Types {
             {
                 Type::Union(self.intern(Shape::Union(vec![Type::Float, *clock])))
             }
-            [list @ Type::List(_), tuple @ Type::VarTuple(_)]
-                if matches!(self.element(*list), Some(Type::Class(_)))
-                    && self.element(*list) == self.var_tuple_element(*tuple) =>
-            {
-                // Optional promotion flattens the two physical members of a
-                // record sequence. Preserve their exact common item layout.
-                self.sequence_union(*list)
-            }
+
             choices @ [_, _, ..]
                 if (2..=3).contains(&choices.len())
                     && choices.iter().any(|ty| matches!(ty, Type::VarTuple(_)))
@@ -1372,8 +1455,12 @@ impl Types {
                 // record descriptors. Each store must still prove boxability.
                 return Some(Type::ObjectValue);
             }
-            [Type::Str, Type::FunctionValue] | [Type::FunctionValue, Type::Str] if declared => {
-                Type::Union(self.intern(Shape::Union(vec![Type::Str, Type::FunctionValue])))
+            [Type::Str, callback] | [callback, Type::Str]
+                if declared
+                    && (*callback == Type::FunctionValue
+                        || self.is_synchronous_callback(*callback)) =>
+            {
+                Type::Union(self.intern(Shape::Union(vec![Type::Str, *callback])))
             }
             [record @ Type::Class(id), callback] | [callback, record @ Type::Class(id)]
                 if declared
@@ -1472,16 +1559,9 @@ impl Types {
                 }
             }
             choices @ [_, _, ..]
-                if declared && choices.iter().all(|&ty| self.exact_record_arm(ty)) =>
+                if declared && let Some(layout) = self.record_alternatives(choices) =>
             {
-                // Record owners have one shared tag. The descriptor selects
-                // the exact arm, independent of the spelling of the alias.
-                let mut ordered = choices.to_vec();
-                ordered.sort_unstable_by_key(|ty| match ty {
-                    Type::Class(id) => *id,
-                    _ => unreachable!(),
-                });
-                Type::Union(self.intern(Shape::Union(ordered)))
+                layout
             }
             // A class selector may be a class object, a tuple of class
             // objects or one family of instances. Preserve the same order
@@ -1668,13 +1748,17 @@ impl Types {
         if inner == Type::ObjectValue {
             return Some(self.callable(Vec::new(), Type::ObjectValue));
         }
-        if inner == Type::FunctionValue
-            || matches!(
-                self.members(inner).as_deref(),
-                Some([Type::Str, Type::FunctionValue])
-            )
-        {
+        if inner == Type::FunctionValue {
             return Some(Type::FunctionValue);
+        }
+        if let Some(
+            [
+                Type::Str,
+                callback @ (Type::FunctionValue | Type::Callable(_)),
+            ],
+        ) = self.members(inner).as_deref()
+        {
+            return Some(*callback);
         }
         self.value_callback(ty)
     }
@@ -1944,6 +2028,27 @@ impl Types {
             matches!(members.as_slice(), [Type::Str, list, tuple] | [Type::Str, list, tuple, Type::Enum(_)]
                 if self.element(*list) == Some(Type::Str) && self.var_tuple_element(*tuple) == Some(Type::Str))
         })
+    }
+
+    /// The sequence arms may accept a concrete literal before a nominal
+    /// alternative is ruled out. Only use this for constructing a value,
+    /// never to assert that the whole union is iterable.
+    pub(crate) fn sequence_with_record(&self, ty: Type) -> Option<Type> {
+        let Type::Union(id) = ty else { return None };
+        let shapes = self.0.borrow();
+        let Shape::Union(members) = &shapes.shapes[id] else {
+            return None;
+        };
+        let &[Type::Class(_), list, tuple] = members.as_slice() else {
+            return None;
+        };
+        let item = self.element(list)?;
+        (self.var_tuple_element(tuple) == Some(item)).then_some(item)
+    }
+
+    pub(crate) fn collection_input(&self, ty: Type) -> Option<Type> {
+        self.collection_item(ty)
+            .or_else(|| self.sequence_with_record(ty))
     }
 
     pub(crate) fn sequence_union_element(&self, ty: Type) -> Option<Type> {

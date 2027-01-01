@@ -782,8 +782,8 @@ pub(crate) struct ClassMetadata {
     /// Field index for each parameter of a generated, field-only initializer.
     pub initializer_fields: Option<Vec<usize>>,
     pub fields: Vec<ClassFieldMetadata>,
-    /// Homogeneous declared values, their readiness words, then a private
-    /// nullable dict[str, payload] for undeclared names.
+    /// Homogeneous declared values and their readiness words. Layouts
+    /// exposed to extra writes also carry a nullable dict[str, payload].
     pub attribute_type: Option<Type>,
     /// Physical owner slots include method-initialized attributes that
     /// are absent from the constructor and generated dataclass fields.
@@ -1385,7 +1385,17 @@ pub(crate) enum ExprKind {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WrappingOp {
+    Add,
+    Subtract,
+    Multiply,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Binary {
+    /// Keep distinct from unbounded arithmetic through all optimization
+    /// passes. In particular, signed range proofs cannot cross a wrap.
+    Wrap64(WrappingOp),
     Add,
     Subtract,
     Multiply,
@@ -1404,9 +1414,9 @@ pub(crate) enum Binary {
 impl Binary {
     pub(crate) fn protocol(self) -> &'static str {
         match self {
-            Self::Add => "+",
-            Self::Subtract => "-",
-            Self::Multiply => "*",
+            Self::Add | Self::Wrap64(WrappingOp::Add) => "+",
+            Self::Subtract | Self::Wrap64(WrappingOp::Subtract) => "-",
+            Self::Multiply | Self::Wrap64(WrappingOp::Multiply) => "*",
             Self::Divide => "/",
             Self::FloorDivide => "//",
             Self::Modulo => "%",
@@ -1871,7 +1881,12 @@ pub(crate) enum Builtin {
     BoxedResultCallable(usize),
     IsCoroutineFunction,
     MarkCoroutine(usize),
-    FunctionWrappedSet,
+    /// Copy the standard assigned fields and/or update the attribute map
+    /// before installing the independently writable public link.
+    FunctionWrappedSet {
+        assigned: bool,
+        updated: bool,
+    },
     FunctionWrappedGet(FixedOrigin),
     StrEnumValue,
     IntEnumValue,

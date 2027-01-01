@@ -3922,7 +3922,8 @@ impl Emitter<'_, '_> {
                         left.operand, right.operand
                     ))
                 }
-                Binary::Power
+                Binary::Wrap64(_)
+                | Binary::Power
                 | Binary::MatrixMultiply
                 | Binary::BitAnd
                 | Binary::BitOr
@@ -3939,6 +3940,7 @@ impl Emitter<'_, '_> {
             };
         }
         match op {
+            Binary::Wrap64(op) => self.wrapping_integer(op, left, right),
             Binary::Power | Binary::MatrixMultiply => {
                 unreachable!("fixed operator was checked")
             }
@@ -4117,6 +4119,7 @@ impl Emitter<'_, '_> {
             | Binary::Subtract
             | Binary::Power
             | Binary::MatrixMultiply
+            | Binary::Wrap64(_)
             | Binary::Divide => {
                 unreachable!("only proved integer arithmetic")
             }
@@ -8190,7 +8193,14 @@ impl Emitter<'_, '_> {
                     small_integer: false,
                 }
             }
-            Builtin::FunctionWrappedSet => {
+            Builtin::FunctionWrappedSet { assigned, updated } => {
+                if (*assigned || *updated) && self.module.types.copies_wrapper_metadata(returns) {
+                    self.line(format!(
+                        "call void @imre_function_copy_metadata(ptr {}, ptr {}, i1 {}, i1 {})",
+                        args[0].value.operand, args[1].value.operand, assigned, updated
+                    ));
+                    self.check_error();
+                }
                 self.line(format!(
                     "call void @imre_function_set_wrapped(ptr {}, ptr {})",
                     args[0].value.operand, args[1].value.operand
@@ -8918,6 +8928,7 @@ impl Emitter<'_, '_> {
                     };
                     self.call(parser, Type::Int, &[&args[0].value])
                 }
+                Type::Bytes => self.call("imre_int_parse_bytes", Type::Int, &[&args[0].value]),
                 Type::Float => self.truncate_float(&args[0].value),
                 _ => unreachable!("int conversion was checked"),
             },
@@ -13328,6 +13339,7 @@ declare i32 @imre_json_dump(i64, ptr, i64, i32, i32, i32, i32, i64, ptr, ptr)
 declare ptr @imre_record_try_cached_result(ptr)
 declare void @imre_record_retain(ptr)
 declare zeroext i1 @imre_inspect_coroutine_fn(ptr, ptr) nounwind
+declare void @imre_function_copy_metadata(ptr, ptr, i1, i1) nounwind
 declare void @imre_function_set_wrapped(ptr, ptr) nounwind
 declare ptr @imre_function_get_wrapped(ptr)
 declare void @imre_record_release(ptr)
@@ -14015,6 +14027,7 @@ declare ptr @imre_class_name_part(ptr, i32)
 declare i32 @imre_optional_int_equal(i64, i64)
 declare i32 @imre_optional_str_equal(i64, i64)
 declare i64 @imre_int_parse(ptr)
+declare i64 @imre_int_parse_bytes(ptr)
 declare i64 @imre_int_parse_hex(ptr)
 declare ptr @imre_input()
 declare ptr @imre_getpass(ptr, ptr, ptr)

@@ -544,13 +544,20 @@ pub(super) fn write_quoted_repr(
 ) -> std::fmt::Result {
     let escaped = AsciiEscape::new_repr(value);
     let layout = escaped.layout();
-    use std::fmt::Write as _;
     let size = layout
         .len
         .and_then(|body| body.checked_add(3))
         .ok_or(std::fmt::Error)?;
     let output = output.quoted_buffer(size)?;
-    let quote = layout.quote.as_char();
+    write_escaped(output, escaped)
+}
+
+pub(crate) fn write_repr_to(output: &mut impl std::fmt::Write, bytes: &[u8]) -> std::fmt::Result {
+    write_escaped(output, AsciiEscape::new_repr(bytes))
+}
+
+fn write_escaped(output: &mut impl std::fmt::Write, escaped: AsciiEscape<'_>) -> std::fmt::Result {
+    let quote = escaped.layout().quote.as_char();
     output.write_char('b')?;
     output.write_char(quote)?;
     escaped.write_body(output)?;

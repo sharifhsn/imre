@@ -119,23 +119,10 @@ impl Checker<'_> {
         if let Type::Class(class) = value.ty {
             return self.record_truth(class, value, at, site);
         }
-        // An optional or tagged value holds the receiver until the chosen arm finishes.
-        let (slot, tag, first, second) = self
-            .protocol_alternatives(value.ty)
-            .ok_or_else(|| error(self.source, at, "unsupported record union in a truth test"))?;
-        let yes = self.test_truth_at(first, at, site)?;
-        let no = self.test_truth_at(second, at, site)?;
-        Ok(Expr {
-            ty: Type::Bool,
-            kind: ExprKind::Scope {
-                body: vec![Statement::Assign(slot, value)],
-                value: Box::new(Expr {
-                    ty: Type::Bool,
-                    kind: ExprKind::Conditional(Box::new(tag), Box::new(yes), Box::new(no)),
-                }),
-                clear: vec![slot],
-            },
-        })
+        self.map_protocol_arms(&value, at, "truth", |checker, arm| {
+            checker.test_truth_at(arm, at, site)
+        })?
+        .ok_or_else(|| error(self.source, at, "unsupported record union in a truth test"))
     }
 
     fn bool_method(&self, ty: Type) -> Option<usize> {
@@ -297,6 +284,14 @@ impl Checker<'_> {
                 right.ty
             } else if known == Some(!and) {
                 selected
+            } else if matches!(
+                (selected, right.ty),
+                (Type::Str, Type::Int) | (Type::Int, Type::Str)
+            ) {
+                // The chosen operand already has a native, disjoint tag.
+                // Do not widen unrelated inference joins or convert either
+                // operand until short-circuiting has selected it.
+                self.types.string_or_int()
             } else if !and
                 && self.types.is_plain_tuple(right.ty)
                 && let Some(item) = self.types.var_tuple_element(selected).or_else(|| {

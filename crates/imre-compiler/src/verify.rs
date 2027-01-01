@@ -262,11 +262,19 @@ impl Verifier<'_> {
             Statement::SetItem(_, receiver, index, value) => {
                 same(value.ty, self.item(receiver.ty, index.ty)?)
             }
+            Statement::AugmentItem(receiver, index, ir::Binary::Wrap64(_), rhs) => {
+                same(self.item(receiver.ty, index.ty)?, Type::Int)?;
+                same(rhs.ty, Type::Int)
+            }
             Statement::AugmentItem(receiver, index, _, _) => {
                 self.item(receiver.ty, index.ty).map(|_| ())
             }
             Statement::SetField(receiver, field, value) => {
                 self.field(receiver.ty, *field, value.ty)
+            }
+            Statement::AugmentField(receiver, field, ir::Binary::Wrap64(_), rhs) => {
+                same(rhs.ty, Type::Int)?;
+                self.field(receiver.ty, *field, Type::Int)
             }
             Statement::AugmentField(receiver, field, _, _) => {
                 let Type::Class(class) = receiver.ty else {
@@ -736,15 +744,25 @@ impl Verifier<'_> {
                                 .get(class)
                                 .ok_or("missing typed attribute layout")?;
                             let count = info.fields.len();
+                            let storage = match fields.get(2 * count..) {
+                                Some([]) => {
+                                    args.len() == 2
+                                        || matches!(
+                                            &args[1].kind,
+                                            ExprKind::Str(name) if info.fields.iter().any(|f| f.name == *name)
+                                        )
+                                }
+                                Some([slot]) => {
+                                    types.payload(*slot).and_then(|dict| types.mapping(dict))
+                                        == Some((Type::Str, payload))
+                                }
+                                _ => false,
+                            };
                             require(
                                 info.attribute_type == Some(payload)
-                                    && fields.len() == 2 * count + 1
+                                    && storage
                                     && fields[..count].iter().all(|&t| t == payload)
-                                    && fields[count..2 * count].iter().all(|&t| t == Type::Bool)
-                                    && types
-                                        .payload(fields[2 * count])
-                                        .and_then(|dict| types.mapping(dict))
-                                        == Some((Type::Str, payload)),
+                                    && fields[count..2 * count].iter().all(|&t| t == Type::Bool),
                                 "inconsistent typed attribute layout",
                             )?;
                         }
@@ -825,6 +843,11 @@ impl Verifier<'_> {
             ExprKind::BooleanValue(_, left, _, Some(predicate)) => {
                 same(left.ty, self.local(predicate.receiver)?)?;
                 same(predicate.condition.ty, Type::Bool)
+            }
+            ExprKind::Binary(ir::Binary::Wrap64(_), left, right, _) => {
+                same(left.ty, Type::Int)?;
+                same(right.ty, Type::Int)?;
+                same(value.ty, Type::Int)
             }
             ExprKind::Binary(..) | ExprKind::BooleanValue(..) => Ok(()),
         }
@@ -963,6 +986,12 @@ mod tests {
             .unwrap();
         assert_eq!(plain.class_metadata[cell].attribute_type, None);
         assert_eq!(plain.class_fields[cell], [Type::Int, Type::Bool]);
+        let reads = check(&format!(
+            "{source}def remove(cell: Cell, name: str) -> None:\n    delattr(cell, name)\nremove(x, 'value')\nprint(getattr(x, 'missing', 8))\n"
+        ));
+        super::module(&reads).unwrap();
+        assert_eq!(reads.class_metadata[cell].attribute_type, Some(Type::Int));
+        assert_eq!(reads.class_fields[cell], plain.class_fields[cell]);
         let mut module = check(&format!(
             "{source}def put(cell: Cell, name: str) -> None:\n    setattr(cell, name, 9)\nput(x, 'extra')\n"
         ));
@@ -974,6 +1003,8 @@ mod tests {
         reject(&module, "attribute operation differs");
         module.class_metadata[cell].attribute_type = Some(Type::Int);
         module.class_fields[cell][2] = Type::Int;
+        reject(&module, "inconsistent typed attribute layout");
+        module.class_fields[cell].pop();
         reject(&module, "inconsistent typed attribute layout");
     }
 

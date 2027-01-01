@@ -85,6 +85,7 @@ pub(crate) mod function_scope;
 mod function_text;
 mod functools;
 mod numeric;
+mod numeric_protocols;
 pub(crate) use functools::attrgetter_lookup;
 mod hash_file;
 mod hashlib;
@@ -269,6 +270,14 @@ impl Signature {
 
 type InitializerDefaults = HashMap<usize, Vec<(usize, Expr)>>;
 
+/// Checked uses select the minimum instance layout across all callers.
+/// A reflective read or deletion alone cannot introduce a new attribute.
+#[derive(Clone, Copy)]
+struct AttributeUse {
+    payload: Type,
+    extra_write: bool,
+}
+
 struct ClassInfo<'a> {
     graph: &'a SourceGraph,
     types: &'a Types,
@@ -303,8 +312,7 @@ struct ClassInfo<'a> {
     cached: HashMap<usize, function_caches::Policy>,
     cached_properties: cached_properties::Slots,
     setup_fields: unittest_setup::Slots,
-    /// The common payload of each class reached by checked reflective operations.
-    attribute_types: Vec<std::cell::Cell<Option<Type>>>,
+    attribute_uses: Vec<std::cell::Cell<Option<AttributeUse>>>,
     generators: HashSet<usize>,
     // Original signature and a separately checked specialization for this call site.
     delegated_rows: HashMap<(ModuleId, TextRange), (usize, Signature)>,
@@ -631,7 +639,7 @@ impl<'a> ClassInfo<'a> {
             cached: HashMap::new(),
             cached_properties,
             setup_fields,
-            attribute_types: vec![std::cell::Cell::new(None); declarations.definitions.len()],
+            attribute_uses: vec![std::cell::Cell::new(None); declarations.definitions.len()],
             generators: HashSet::new(),
             delegated_rows: HashMap::new(),
             buffer_calls: HashMap::new(),
@@ -1217,10 +1225,18 @@ fn lower_graph(
                         &types,
                         None,
                     )?;
+                    let mut generator_contract = None;
                     let element = if context.is_some() {
                         None
                     } else {
-                        native_generators::item_type(&function, graph, module_id, &classes, &types)?
+                        native_generators::item_type(
+                            &function,
+                            graph,
+                            module_id,
+                            &classes,
+                            &types,
+                            &mut generator_contract,
+                        )?
                     };
                     if element.is_some() {
                         if cached.is_some() {
@@ -1301,8 +1317,7 @@ fn lower_graph(
                             || function.returns.is_none()
                             || !signature.params.iter().all(|p| {
                                 (function_caches::key_supported(&types, p.ty)
-                                    || function_caches::record_key(&classes, p.ty)
-                                    || signature.params.len() > 1 && p.ty == Type::Bool)
+                                    || function_caches::record_key(&classes, p.ty))
                                     && p.default.is_none()
                                     && matches!(
                                         p.kind,
@@ -1336,6 +1351,19 @@ fn lower_graph(
                         classes.contexts.insert(signature.id, handle);
                     }
                     if let Some(element) = element {
+                        if let Some(contract) = generator_contract {
+                            // Preserve the source contract across the rewrite to a void frame.
+                            if !inference.generics.borrow().contains_key(&signature.id) {
+                                return Err(module.diagnostic(
+                                    function.as_ref(),
+                                    "generic generator needs a closed input layout",
+                                ));
+                            }
+                            inference
+                                .generics
+                                .borrow_mut()
+                                .insert(signature.id, contract);
+                        }
                         classes.producer_items.insert(signature.id, element);
                     }
                     signatures.insert(owner, signature.clone());
@@ -1669,7 +1697,14 @@ fn lower_graph(
     types.clear_function_list_hints();
     for (module, function, signature) in &definitions {
         if let Some(contract) = inference.generics.borrow().get(&signature.id) {
-            contract.validate(signature, &types, graph, classes.declarations, *module)?;
+            contract.validate(
+                signature,
+                classes.producer_items.get(&signature.id).copied(),
+                &types,
+                graph,
+                classes.declarations,
+                *module,
+            )?;
         }
         typing::collect_list_hints(&types, function, signature, typing::ListHints::Settled);
         let annotated = function
@@ -1702,7 +1737,7 @@ fn lower_graph(
         }
     }
     let entry_declarations = classes.declarations.has_class_values(graph.entry)
-        || calls::has_entry_defaults(graph, &signatures)
+        || calls::has_entry_defaults(&types, graph, &signatures)
         || graph.modules[graph.entry].parsed.syntax().body.iter().any(|stmt| {
             matches!(stmt, ast::Stmt::FunctionDef(def) if inspect::marks_function(graph, graph.entry, def))
         });
@@ -2539,7 +2574,7 @@ fn signature(
         .implementation_stub()
         .filter(|_| method.is_none())
         .and_then(|stub| graph.session.positional_contract(stub, function, types));
-    let generics = if positional_contract.is_none()
+    let mut generics = if positional_contract.is_none()
         && defaults.forwarded.is_none()
         && defaults.native.is_empty()
         && !function.is_async
@@ -2559,6 +2594,14 @@ fn signature(
     } else {
         function_generics::Contract::default()
     };
+    if positional_contract.is_none()
+        && defaults.forwarded.is_none()
+        && defaults.native.is_empty()
+        && !function.is_async
+        && graph.modules[module].archive.is_none()
+    {
+        generics.collect_callbacks(graph, module, function);
+    }
     let mut none_defaults = Vec::new();
     let mut sequence_parameters = Vec::new();
     let mut document_parameters = Vec::new();
@@ -2653,6 +2696,11 @@ fn signature(
         let annotation = parameter.annotation().filter(|value| {
             graph.resolve(module, value) != Some(Binding::Intrinsic(Intrinsic::ArgparseNamespace))
                 && namedtuples::annotation(graph, module, value, types).is_none()
+                && !(method.is_none()
+                    && parameter.default.is_none()
+                    && origin.is_none()
+                    && function.decorator_list.is_empty()
+                    && numeric_protocols::structural_input(graph, module, value))
         });
         let stub = positional_contract
             .as_ref()
@@ -2715,7 +2763,7 @@ fn signature(
                         && (annotations::sequence_annotation(graph.resolve_type(module, &sequence.value))
                             || (method.is_none() && parameter.default.is_none()
                                 && graph.resolve_type(module, &sequence.value)==Some(Binding::Intrinsic(Intrinsic::Iterable))
-                                && sequences::iteration_only(function, parameter.name().as_str())))
+                                && sequences::iteration_only(graph, module, function, parameter.name().as_str())))
                     {
                         let tuple_reads = sequences::check_reads(
                             function,
@@ -2744,7 +2792,8 @@ fn signature(
                                 && !class_info.has_concrete_subclasses(m.class)
                                 && !function.name.as_str().starts_with("__")
                         });
-                        if matches!(tuple_reads, sequences::Layout::ListOrTuple) && parameter.default.is_none() && direct {
+                        if matches!(tuple_reads, sequences::Layout::PreserveOwner) ||
+                            (matches!(tuple_reads, sequences::Layout::ListOrTuple) && parameter.default.is_none() && direct) {
                             return Ok(types.sequence_union(list));
                         }
                         if matches!(tuple_reads, sequences::Layout::Specialize) && parameter.default.is_none() {
@@ -2839,7 +2888,7 @@ annotation_in_class(value, graph,module,classes,types,owner)
                     && origin.is_none()
                     && parameter.annotation().is_some()
                     && function.decorator_list.is_empty()
-                    && calls::captured_default(ty, value))
+                    && calls::captured_default(types, ty, value))
             })
             .map(|value| {
                 if let Some((key, field)) = types.read_only_entries(types.payload(ty).unwrap_or(ty))
@@ -2865,7 +2914,10 @@ annotation_in_class(value, graph,module,classes,types,owner)
                 } else if matches!(value, ast::Expr::Tuple(tuple) if tuple.elts.is_empty())
                     && let Some(item) = types.sequence_tuple_element(ty)
                     && let Some(ast::Expr::Subscript(sub)) = parameter.annotation()
-                    && annotations::collection_annotation(graph.resolve_type(module, &sub.value))
+                    && (empty_sequence
+                        || annotations::collection_annotation(
+                            graph.resolve_type(module, &sub.value),
+                        ))
                 {
                     // An empty tuple is observable if the default is forwarded
                     // or returned. Use the same tuple view as an explicit ().
@@ -3528,16 +3580,33 @@ fn annotation_union(types: &Types, classes: &Classes, mut members: Vec<Type>) ->
     // A class and a function can meet at a positional factory interface.
     // Check the concrete constructor when a value enters that interface,
     // since a subclass may have different parameters from its parent.
-    if let [first, second] = members.as_slice() {
-        for (callback, factory) in [(*first, *second), (*second, *first)] {
-            if let Some(base) = types.constructor_base(factory)
-                && let Some((params, result)) = types.signature(callback)
-                && result == Type::Class(base)
+    // First normalize a single compatible calling convention even
+    // when other arms (including None) surround the factory pair.
+    // Distinct candidate signatures must never be selected by order.
+    if members
+        .iter()
+        .any(|&ty| types.constructor_base(ty).is_some())
+    {
+        let mut candidates = HashMap::new();
+        for &callback in &members {
+            if let Some((params, result @ Type::Class(base))) = types.signature(callback)
                 && types.callable(params, result) == callback
             {
-                return Some(callback);
+                candidates
+                    .entry(base)
+                    .and_modify(|entry: &mut Option<Type>| {
+                        if *entry != Some(callback) {
+                            *entry = None;
+                        }
+                    })
+                    .or_insert(Some(callback));
             }
         }
+        members.retain(|&factory| {
+            types
+                .constructor_base(factory)
+                .is_none_or(|base| !matches!(candidates.get(&base), Some(Some(_))))
+        });
     }
     let bases: HashSet<_> = members
         .iter()
@@ -4024,7 +4093,7 @@ fn annotation_with_aliases(
             literals::annotation(&subscript.slice, types, source).map_err(Into::into)
         }
         ast::Expr::Subscript(value)
-            if let Some(result) = graph.erased_generic_annotation(module, value) =>
+            if let Some(result) = graph.erased_generic_annotation(module, value, classes) =>
         {
             let id = result.map_err(invalid)?;
             let class = classes
@@ -4056,7 +4125,9 @@ fn annotation_with_aliases(
         ast::Expr::Subscript(value)
             if annotations::sequence_annotation(graph.resolve_type(module, &value.value))
                 && let item = nested(&value.slice)?
-                && (matches!(item, Type::Str | Type::Class(_)) || types.text_enum_values(item)) =>
+                && (matches!(item, Type::Int | Type::Str | Type::Class(_))
+                    || types.is_plain_tuple(item)
+                    || types.text_enum_values(item)) =>
         {
             // A nested read-only annotation has no call site on which to
             // specialize. Keep both owners and dispatch reads on their tag.
@@ -4110,7 +4181,21 @@ fn annotation_with_aliases(
                 Some(Binding::Intrinsic(Intrinsic::Callable))
             ) =>
         {
-            callable_annotation(types, &value.slice, nested, invalid)
+            callable_annotation(
+                types,
+                &value.slice,
+                |arg| {
+                    if let ast::Expr::Subscript(sub) = arg
+                        && graph.resolve_type(module, &sub.value)
+                            == Some(Binding::Intrinsic(Intrinsic::Iterator))
+                    {
+                        nested(&sub.slice).map(|item| types.cursor(item))
+                    } else {
+                        nested(arg)
+                    }
+                },
+                invalid,
+            )
         }
         ast::Expr::Subscript(value)
             if graph.resolve_type(module, &value.value)
@@ -5778,6 +5863,7 @@ impl<'a> Checker<'a> {
                 .types
                 .collection_item(expected)
                 .and_then(|_| self.types.sequence_tuple_element(expected))
+                .or_else(|| self.types.sequence_with_record(expected))
                 .or_else(|| self.types.text_or_sequence(expected).then_some(Type::Str))
         {
             let tuple = self.coerce(value, self.types.var_tuple(item), node)?;
@@ -5978,7 +6064,17 @@ impl<'a> Checker<'a> {
         }
         // Adding concrete stream wrappers never changes the owner or tag
         // of a previously checked stream. Dropping a record arm is unsafe.
-        if self.types.stream_widens(value.ty, expected) {
+        // Both native sequence owners retain their tags on the way into
+        // a wider union. Require exact items, including mutable child lists.
+        if self.types.stream_widens(value.ty, expected)
+            || self
+                .types
+                .sequence_with_record(expected)
+                .is_some_and(|item| {
+                    self.types.sequence_union_element(value.ty) == Some(item)
+                        && self.types.sequence_tuple_element(value.ty) == Some(item)
+                })
+        {
             return Ok(Expr {
                 ty: expected,
                 kind: ExprKind::Builtin(Builtin::RecordView, vec![value]),
@@ -6153,7 +6249,7 @@ impl<'a> Checker<'a> {
         let target = self.types.payload(expected).unwrap_or(expected);
         let mut concrete = self.types.sequence_layout(target);
         if expression.is_list_expr()
-            && let Some(item) = self.types.collection_item(target)
+            && let Some(item) = self.types.collection_input(target)
         {
             // A list display already tells us which tag to construct, even
             // when there are no items from which to infer a storage layout.
@@ -6306,6 +6402,19 @@ impl<'a> Checker<'a> {
             if let (Some(list), None) = (lists.next(), lists.next()) {
                 concrete = list;
             }
+        }
+        // Pass the sole typed callback signature down to a callable
+        // literal even when text or None is also accepted here.
+        if let Some(callback @ Type::Callable(_)) = self.types.callable_arm(expected)
+            && matches!(
+                self.types.members(concrete).as_deref(),
+                Some([Type::Str, _])
+            )
+            && (self.class_reference(expression).is_some()
+                || expression.is_lambda_expr()
+                || matches!(self.resolve(expression), Some(Binding::Definition(id)) if self.functions.contains_key(&id)))
+        {
+            concrete = callback;
         }
         if self.types.accepts_erased_function(expected)
             && let Some(Binding::Definition(id)) = self.resolve(expression)
@@ -7423,6 +7532,39 @@ impl<'a> Checker<'a> {
         let mut element = expected;
         let mut inferred = None;
         let mut values = Vec::with_capacity(set.elts.len());
+        // A None entry alone cannot choose the layout of the other keys.
+        // Check every operand in source order before inserting any coercions.
+        // The container is fresh, so no earlier alias or call ABI can change.
+        if expected.is_none() && set.elts.iter().any(ast::Expr::is_none_literal_expr) {
+            let mut key = Type::None;
+            for site in &set.elts {
+                let value = self.expr(site)?;
+                key = self
+                    .types
+                    .join(key, value.ty)
+                    .ok_or_else(|| error(self.source, site, "incompatible set element types"))?;
+                values.push(value);
+            }
+            if !self.types.table_key(key) {
+                return Err(error(
+                    self.source,
+                    set,
+                    "set elements with None require int, str, or bytes keys",
+                ));
+            }
+            let values = values
+                .into_iter()
+                .zip(&set.elts)
+                .map(|(value, site)| self.coerce(value, key, site))
+                .collect::<Result<Vec<_>, _>>()?;
+            return Ok(Expr {
+                ty: self.types.set(key),
+                kind: ExprKind::Set {
+                    element: key,
+                    values,
+                },
+            });
+        }
         for value in &set.elts {
             let checked = if let Some(owner) = &inferred {
                 self.inserted_operand(owner, false, value, element.unwrap())?
@@ -8408,6 +8550,17 @@ impl<'a> Checker<'a> {
                 discarded.clear();
             }
             falls_through &= continues;
+            // The closed guard selected a nonreturning suite. Discovery
+            // re-enters this code if a later call widens its parameter.
+            // Do not request methods that reachability already excluded.
+            if !continues
+                && !self.module_scope
+                && let ast::Stmt::If(branch) = statement
+                && branch.elif_else_clauses.is_empty()
+                && self.singleton_none_guard(&branch.test) == Some(true)
+            {
+                break;
+            }
         }
         self.reachable = reachable;
         self.zip_sum_rhs = enclosing_sum;
@@ -10088,7 +10241,7 @@ impl<'a> Checker<'a> {
             Some(Binding::Intrinsic(Intrinsic::TomlDecodeError)) => Some(30),
             Some(Binding::Intrinsic(Intrinsic::JsonDecodeError)) => Some(31),
             Some(Binding::Intrinsic(Intrinsic::StatisticsError)) => Some(99),
-            Some(Binding::Intrinsic(Intrinsic::SqliteError(kind))) => Some(kind as u32),
+            Some(Binding::Intrinsic(Intrinsic::NativeException(kind))) => Some(kind as u32),
             Some(Binding::Intrinsic(Intrinsic::StructError)) => Some(100),
             Some(Binding::Intrinsic(Intrinsic::PatternError)) => {
                 Some(imre_ast::exceptions::Kind::PatternError as u32)
@@ -10266,12 +10419,9 @@ impl<'a> Checker<'a> {
                         continue;
                     }
                     match self.resolve(expression) {
-                        Some(Binding::Intrinsic(Intrinsic::Named(
-                            name @ ("_pickle.PickleError"
-                            | "_pickle.PicklingError"
-                            | "_pickle.UnpicklingError"
-                            | "lzma.LZMAError"),
-                        ))) => return Err(self.unsupported_builtin(name, expression)),
+                        Some(Binding::Intrinsic(Intrinsic::Named(name @ "lzma.LZMAError"))) => {
+                            return Err(self.unsupported_builtin(name, expression));
+                        }
                         _ => {
                             return Err(error(
                                 self.source,
@@ -10517,12 +10667,67 @@ impl<'a> Checker<'a> {
         result
     }
 
+    /// Unreachable writes still decide which names are local in Python.
+    /// Discard them only for existing slots or variables confined to this
+    /// suite. Never erase destructuring, global writes or named expressions.
+    fn dead_suite_preserves_bindings(&self, body: &[ast::Stmt]) -> bool {
+        let Some((first, last)) = body.first().zip(body.last()) else {
+            return true;
+        };
+        let region = TextRange::new(first.start(), last.end());
+        body.iter().all(|stmt| match stmt {
+            ast::Stmt::Expr(s) => narrowing::expression_assignments(&s.value).is_empty(),
+            ast::Stmt::Assign(s) if !self.module_scope && self.global_assignment(stmt).is_none() => {
+                matches!(s.targets.as_slice(), [ast::Expr::Name(name)]
+                    if narrowing::expression_assignments(&s.value).is_empty()
+                        && (self.names.contains_key(name.id.as_str())
+                            || self.graph.modules[self.module].name_confined_to(name.id.as_str(), region)))
+            }
+            _ => false,
+        })
+    }
+
+    fn singleton_none_guard(&self, test: &ast::Expr) -> Option<bool> {
+        let (operand, present) = narrowing::none_identity(test.as_compare_expr()?, true)?;
+        let name = operand.as_name_expr()?.id.as_str();
+        if let Some(slot) = self.stored_name(name) {
+            return (self.locals[slot] == Type::None
+                && self.assigned.contains(&slot)
+                && (self.fixed_formals.contains(&slot)
+                    || self.declared_slots.contains_key(&slot)))
+            .then_some(!present);
+        }
+        if self.graph.reachable_only() {
+            return self.graph.absent_condition(self.module, test);
+        }
+        None
+    }
+
     fn if_chain(
         &mut self,
         branch: &ast::StmtIf,
         mut arm: Option<&mut Vec<Statement>>,
     ) -> Result<bool, String> {
         let clauses = &branch.elif_else_clauses;
+        // A concrete None formal can be the current, provisional result
+        // of solving an optional argument. A later concrete call widens
+        // the parameter and invalidates the body before final emission.
+        // Never infer presence from an annotation or conditional store.
+        if (clauses.is_empty() || matches!(clauses.as_slice(), [other] if other.test.is_none()))
+            && let Some(taken) = self.singleton_none_guard(&branch.test)
+        {
+            let condition = self.condition(&branch.test)?;
+            if let Some(output) = arm.as_deref_mut() {
+                output.push(Statement::Expr(condition));
+            }
+            if taken {
+                return self.lower_block(&branch.body, arm);
+            }
+            if let Some(other) = clauses.first() {
+                return self.lower_block(&other.body, arm);
+            }
+            return Ok(true);
+        }
         let conditions = self
             .graph
             .if_clauses(self.module, branch, self.graph.reachable_only());
@@ -10661,7 +10866,7 @@ impl<'a> Checker<'a> {
             });
             let yes = if self.graph.reachable_only()
                 && known == Some(false)
-                && body.iter().all(|stmt| matches!(stmt, ast::Stmt::Expr(s) if narrowing::expression_assignments(&s.value).is_empty()))
+                && self.dead_suite_preserves_bindings(body)
             {
                 Ok(false)
             } else {
@@ -10670,7 +10875,9 @@ impl<'a> Checker<'a> {
                     // this suite, but every written statement still gets checked.
                     self.lower_if_suite(body, None, imports)
                 } else {
-                    self.with_present_global(then_global, |cx| cx.lower_if_suite(body, yes, imports))
+                    self.with_present_global(then_global, |cx| {
+                        cx.lower_if_suite(body, yes, imports)
+                    })
                 }
             };
             self.unevaluated_views.truncate(view_depth);
@@ -11398,6 +11605,18 @@ impl<'a> Checker<'a> {
             ast::Operator::FloorDiv => Binary::FloorDivide,
             ast::Operator::Mod => Binary::Modulo,
             _ => return Err(error(self.source, node, "unsupported numeric operator")),
+        };
+        // Decide only after Python protocol dispatch and numeric promotion.
+        // Item and field augmentation use this same operation selection.
+        let op = if self.graph.wrap_int_arithmetic && result == Type::Int {
+            match op {
+                Binary::Add => Binary::Wrap64(ir::WrappingOp::Add),
+                Binary::Subtract => Binary::Wrap64(ir::WrappingOp::Subtract),
+                Binary::Multiply => Binary::Wrap64(ir::WrappingOp::Multiply),
+                _ => op,
+            }
+        } else {
+            op
         };
         Ok((op, result))
     }
@@ -12895,7 +13114,9 @@ impl<'a> Checker<'a> {
                         let key = self.coerce(key, key_type, expression)?;
                         self.check_boxed_mapping_key(&key, expression)?;
                         key
-                    } else if receiver.ty == Type::ListInt {
+                    } else if receiver.ty == Type::ListInt
+                        || self.types.payload(key_type).is_some() && self.types.table_key(key_type)
+                    {
                         self.coerce(key, key_type, expression)?
                     } else if key_type == Type::Str {
                         Self::string_value(key)
@@ -18968,7 +19189,7 @@ impl<'a> Checker<'a> {
         }
         if name == "tuple"
             && let [value] = args.as_slice()
-            && let Some(tuple) = self.iterable_tuple(value)
+            && let Some(tuple) = self.iterable_tuple(value, call)?
         {
             return Ok(tuple);
         }
@@ -19724,7 +19945,7 @@ impl<'a> Checker<'a> {
             }
             "int"
                 if args.len() == 1
-                    && matches!(args[0].ty, Type::Int | Type::Float | Type::Bool | Type::Str) =>
+                    && matches!(args[0].ty, Type::Int | Type::Float | Type::Bool | Type::Str | Type::Bytes) =>
             {
                 (
                     self.checked_builtin_call(Builtin::Int, call, &args),
@@ -19736,6 +19957,12 @@ impl<'a> Checker<'a> {
                     && matches!(args[0].ty, Type::Class(class) if self.decimal_class(class)) =>
             {
                 return Err(self.unsupported_builtin("Decimal.__float__", call));
+            }
+            "float" | "int" if let [receiver] = args.as_slice()
+                && let Type::Class(id) = receiver.ty =>
+            {
+                let target = if name == "int" { Type::Int } else { Type::Float };
+                return self.convert_record_number(id, args.into_iter().next().unwrap(), call, target);
             }
             "float" if args.is_empty() => {
                 return Ok(Expr {
@@ -20353,6 +20580,17 @@ mod tests {
             .err()
             .expect("numeric comparison requires the Python method");
         assert!(error.contains("Fraction numeric comparison"), "{error}");
+    }
+
+    #[test]
+    fn a_closed_false_guard_can_skip_private_temporaries_but_not_change_scope() {
+        use crate::modules::SourceGraph;
+        let source = "def find(text: str, sep: None) -> int:\n    i = 0\n    if sep:\n        index = text.rfind(sep)\n        i = max(i, index)\n    return i\nprint(find('hi', None))\n";
+        let graph = SourceGraph::single_with_mode(source, true).unwrap();
+        super::lower(&graph).unwrap();
+        let observes_name = format!("index = 42\n{}", source.replace("return i", "return index"));
+        let graph = SourceGraph::single_with_mode(&observes_name, true).unwrap();
+        assert!(super::lower(&graph).is_err());
     }
 
     #[test]

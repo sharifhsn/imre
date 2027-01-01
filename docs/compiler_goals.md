@@ -62,6 +62,39 @@ that needs it. Static programs must carry no extra dynamic storage.
 Preserve missing versus present-with-None, deletion, repeated assignment,
 reference identity and cleanup on exceptions.
 
+## Shared analysis and runtime boundaries
+
+Use ty's semantic index for names, scopes and type evidence. The compiler
+owns proofs of layout, reachability, identity, mutation, escape and lifetime
+across the linked program. Carry those facts through calls, joins and
+recursive copies. Expose the same facts to field reads, protocol dispatch,
+borrowing, cycle handling, allocation and reflection. See the
+[capability matrix](native_capabilities.md) for required observations.
+
+Select the cheapest proven representation per use. A closed set of targets
+can use a typed union or a generated dispatch table. Keep fallback paths
+native and scoped to the capability being used. For recursive mutable
+graphs, investigate dense arenas with stable handles where aliases and
+lifetime allow. Retain ownership when a child, parent or iterator can escape.
+Preserve Python exceptions and cleanup at calls, yields and early exits.
+
+Compile Python library code from source. Implement required C primitives
+with native libraries or Rust. Review the rationale, tradeoffs and rejected
+alternatives in upstream pull requests before changing or reusing their
+designs. Credit those designs and record the exact revision used.
+
+The normal integer contract is Python arithmetic. Keep opt-in semantics
+such as wrapping arithmetic separate in the CLI, build fingerprints,
+documentation and measurements. Use Python-correct runs for the scoreboard.
+
+Keep incremental semantic state, reachability, independent code generation
+units and fingerprinted artifacts. Measure cold and warm compiler builds,
+per-stage time, hot instructions, allocations, peak memory and complete
+deployment size. Use [profiling](../benchmarks/PROFILING.md) to identify a
+cost before optimizing. Remove unused runtime components at link time.
+Follow the [iteration policy](iteration.md) to select tests during editing
+and verify broader changes at a checkpoint.
+
 ## Syntax tree design
 
 Keep a compact, per-file arena and parallel source ranges. Generate a single
@@ -78,8 +111,8 @@ must eventually expose the same mutable object. Editing via an alias must
 update every observer, while rebinding a parent field must leave a retained
 old list intact. Test cycles, cross-file references, missing fields and
 exceptional exits. Full mutation support can follow the Black work.
-Investigate building compact rows directly in the parser to remove the
-intermediate tree. See [implementation and limitations](python_ast.md).
+Use the flat parser in the Ruff fork. Continue the migration of compiler
+consumers so they can share compact rows and ranges with the parser. See [implementation and limitations](python_ast.md).
 
 ## Evidence to keep with a change
 

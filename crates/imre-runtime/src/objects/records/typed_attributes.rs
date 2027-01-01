@@ -1,6 +1,6 @@
-//! Resolve integer attributes using the existing class descriptor. The
-//! compiler selects records with N integer fields, N presence flags, and
-//! one nullable owner for names not known at compile time.
+//! Resolve homogeneous scalar attributes using the class descriptor.
+//! Each of N fields has a presence flag. Only layouts which can gain new
+//! names have an additional, lazily initialized dictionary owner.
 use super::{Object, Word, WordKind, descriptor};
 use crate::Str;
 use crate::objects::{
@@ -32,6 +32,7 @@ fn scalar_name(kind: WordKind) -> &'static str {
 enum Location {
     Declared { value: *mut Word, ready: *mut Word },
     Extra(*mut Word),
+    Missing,
 }
 
 /// # Safety
@@ -44,7 +45,6 @@ unsafe fn locate(record: *mut Word, name: &str) -> (WordKind, Location) {
     let kind = WordKind::new(info.flags >> 16);
     debug_assert!(matches!(kind.raw(), 1..=3 | 7 | 8));
     let count = layout.len() / 2;
-    debug_assert_eq!(layout.len(), 2 * count + 1);
     for i in 0..count {
         // SAFETY: every declared name is an immutable UTF-8 byte slice.
         let field = unsafe { &*info.fields.add(i) };
@@ -61,12 +61,15 @@ unsafe fn locate(record: *mut Word, name: &str) -> (WordKind, Location) {
             });
         }
     }
-    // SAFETY: the trailing dictionary owner is initially zero.
+    if layout.len() == 2 * count {
+        return (kind, Location::Missing);
+    }
+    // SAFETY: only the odd-length layout has a trailing dictionary owner.
     (kind, Location::Extra(unsafe { record.add(2 * count) }))
 }
 
 /// # Safety
-/// A rooted payload of a class with the integer attribute layout.
+/// A rooted payload of a class with the typed attribute layout.
 unsafe fn class_name(record: *const Word) -> &'static str {
     // SAFETY: compiler-generated class names are permanent UTF-8 literals.
     unsafe {
@@ -96,6 +99,7 @@ pub unsafe extern "C" fn imre_record_find_typed_attribute(
                 }
                 present(kind.acquire(kind.read_record_field(value)))
             }
+            Location::Missing => 0,
             Location::Extra(slot) => {
                 let dict = slot.cast::<*const Object>().read();
                 if dict.is_null() {
@@ -163,6 +167,9 @@ pub unsafe extern "C" fn imre_record_set_typed_attribute(
                 ready.write(1);
                 kind.release(old);
             }
+            // A checked store either names a declared field on every
+            // possible receiver or required an extra slot on this layout.
+            Location::Missing => unreachable!("missing attribute storage for checked write"),
             Location::Extra(slot) => {
                 let mut dict = slot.cast::<*const Object>().read();
                 if dict.is_null() {
@@ -206,11 +213,10 @@ pub unsafe extern "C" fn imre_record_delete_typed_attribute(
                     record.add(i + count).write(0);
                     kind.release(old);
                 }
-                let dict = record
-                    .add(count * 2)
-                    .cast::<*const Object>()
-                    .replace(std::ptr::null());
-                WordKind::OBJECT.release(dict as Word);
+                if let Location::Extra(slot) = location {
+                    let dict = slot.cast::<*const Object>().replace(std::ptr::null());
+                    WordKind::OBJECT.release(dict as Word);
+                }
                 return 0;
             }
             "__weakref__" => {

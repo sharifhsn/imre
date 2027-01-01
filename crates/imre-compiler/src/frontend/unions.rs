@@ -415,6 +415,52 @@ impl Checker<'_> {
         Some((slot, test, first, second))
     }
 
+    /// Root a closed protocol operand once, then run only the selected
+    /// operation at runtime. Callers check both arms against the same
+    /// contract and may recursively split larger unions. A single layout
+    /// takes the original direct path without any extra slot or tag.
+    pub(super) fn map_protocol_arms(
+        &mut self,
+        value: &Expr,
+        at: &impl Ranged,
+        operation: &str,
+        mut check: impl FnMut(&mut Self, Expr) -> Result<Expr, String>,
+    ) -> Result<Option<Expr>, String> {
+        let Some((slot, test, first, second)) = self.split_protocol_union(value.ty) else {
+            return Ok(None);
+        };
+        let mut left = check(self, first)?;
+        let mut right = check(self, second)?;
+        // A branch that only raises supplies no Python value to the join.
+        if matches!(left.kind, ExprKind::Builtin(Builtin::RaiseException, _)) {
+            left.ty = right.ty;
+        } else if matches!(right.kind, ExprKind::Builtin(Builtin::RaiseException, _)) {
+            right.ty = left.ty;
+        }
+        let ty = self.types.join(left.ty, right.ty).ok_or_else(|| {
+            error(
+                self.source,
+                at,
+                &format!("{operation} protocol branches require compatible native return types"),
+            )
+        })?;
+        Ok(Some(Expr {
+            ty,
+            kind: ExprKind::Scope {
+                body: vec![Statement::Assign(slot, value.clone())],
+                value: Box::new(Expr {
+                    ty,
+                    kind: ExprKind::Conditional(
+                        Box::new(test),
+                        Box::new(self.coerce(left, ty, at)?),
+                        Box::new(self.coerce(right, ty, at)?),
+                    ),
+                }),
+                clear: vec![slot],
+            },
+        }))
+    }
+
     /// Select the active layout of a rooted union without evaluating its receiver again.
     pub(super) fn protocol_members(
         &self,
@@ -2400,6 +2446,11 @@ impl Checker<'_> {
     /// Evaluating the original condition remains in IR even when its result is known.
     pub(super) fn instance_condition(&self, expression: &Expr) -> Option<bool> {
         match &expression.kind {
+            // The operand is still evaluated, even when its only possible
+            // successful result is None.
+            ExprKind::Builtin(Builtin::Bool, args) if matches!(args.as_slice(), [arg] if arg.ty == Type::None) => {
+                Some(false)
+            }
             ExprKind::Bool(value) => Some(*value),
             ExprKind::Builtin(Builtin::IsInstance(classes), args) => {
                 let mut result = None;

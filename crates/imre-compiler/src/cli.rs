@@ -111,12 +111,32 @@ pub(super) struct BuildOptions {
 #[derive(Default)]
 pub(super) struct LinkOptions {
     pub keep_dead_code: bool,
-    pub keep_debug: bool,
+    pub strip: Strip,
     pub relro: Relro,
-    /// `-C strip=none`: keep DWARF in a WebAssembly module (stripped by default).
-    pub keep_debug_info: bool,
     pub args: Vec<OsString>,
     pub verbose: bool,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+pub(super) enum Strip {
+    #[default]
+    Default,
+    None,
+    DebugInfo,
+    Symbols,
+}
+
+impl Strip {
+    /// Explicit choices override the platform default. Keep the normal
+    /// executable symbol table unless the user asks to discard it.
+    pub fn linker_flag(self, strip_debug: bool) -> Option<&'static str> {
+        match self {
+            Self::Symbols => Some("-Wl,--strip-all"),
+            Self::Default if !strip_debug => None,
+            Self::Default | Self::DebugInfo => Some("-Wl,--strip-debug"),
+            Self::None => None,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -421,14 +441,13 @@ impl BuildOptions {
                 Some("--sanitize") => self.compile.address_sanitizer = true,
                 Some("--gc-sections") => self.link.keep_dead_code = false,
                 Some("--no-gc-sections") => self.link.keep_dead_code = true,
-                Some("--keep-debug") => self.link.keep_debug = true,
+                Some("--keep-debug") => self.link.strip = Strip::None,
                 Some("--verbose-link") => self.link.verbose = true,
                 Some("-C") => {
                     let value = value()?;
-                    self.link
-                        .codegen(value.to_str().ok_or("-C expects a UTF-8 option")?)?;
+                    self.codegen(value.to_str().ok_or("-C expects a UTF-8 option")?)?;
                 }
-                Some(arg) if arg.starts_with("-C") => self.link.codegen(&arg[2..])?,
+                Some(arg) if arg.starts_with("-C") => self.codegen(&arg[2..])?,
                 _ => return Err(format!("Unknown option: {}\n{USAGE}", flag.display())),
             }
         }
@@ -447,6 +466,20 @@ impl BuildOptions {
     }
 }
 
+impl BuildOptions {
+    fn codegen(&mut self, option: &str) -> Result<(), String> {
+        if let Some(mode) = option.strip_prefix("int-overflow=") {
+            self.compile.wrap_int_arithmetic = match mode {
+                "python" => false,
+                "wrap64" => true,
+                _ => return Err("-C int-overflow expects python or wrap64".to_owned()),
+            };
+            return Ok(());
+        }
+        self.link.codegen(option)
+    }
+}
+
 impl LinkOptions {
     fn codegen(&mut self, option: &str) -> Result<(), String> {
         match option.split_once('=') {
@@ -460,10 +493,11 @@ impl LinkOptions {
                 };
             }
             Some(("strip", level)) => {
-                self.keep_debug_info = match level {
-                    "debuginfo" => false,
-                    "none" => true,
-                    _ => return Err("-C strip expects debuginfo or none".to_owned()),
+                self.strip = match level {
+                    "debuginfo" => Strip::DebugInfo,
+                    "none" => Strip::None,
+                    "symbols" => Strip::Symbols,
+                    _ => return Err("-C strip expects debuginfo, none, or symbols".to_owned()),
                 };
             }
             _ => return Err(format!("Unknown codegen option: -C {option}")),
@@ -523,6 +557,30 @@ mod tests {
             assert_eq!(options.compile.plain_native, command != "check");
             assert_eq!(options.optimization, DEFAULT_NATIVE_OPT_LEVEL);
         }
+    }
+
+    #[test]
+    fn integer_wrapping_requires_an_explicit_option() {
+        for command in ["build", "run"] {
+            for (flags, expected) in [
+                (vec!["-Cint-overflow=wrap64"], true),
+                (
+                    vec!["-C", "int-overflow=wrap64", "-Cint-overflow=python"],
+                    false,
+                ),
+            ] {
+                let mut options = BuildOptions::initial();
+                assert!(!options.compile.wrap_int_arithmetic);
+                let mut args = std::iter::once("main.py").chain(flags).map(OsString::from);
+                options.read(OsStr::new(command), &mut args, true).unwrap();
+                assert_eq!(options.compile.wrap_int_arithmetic, expected);
+            }
+        }
+        assert!(
+            BuildOptions::initial()
+                .codegen("int-overflow=assume")
+                .is_err()
+        );
     }
 
     #[test]

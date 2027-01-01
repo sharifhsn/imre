@@ -23,7 +23,7 @@ mod bytes;
 mod rows;
 mod source_calls;
 mod weak_dict;
-pub(crate) use bytes::write_repr as write_bytes_repr;
+pub(crate) use bytes::{write_repr as write_bytes_repr, write_repr_to as write_bytes_repr_to};
 pub(crate) mod cache_paths;
 mod calendar;
 mod chainmap;

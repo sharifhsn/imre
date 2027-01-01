@@ -481,6 +481,7 @@ pub(super) fn item_type(
     module: usize,
     classes: &ClassInfo,
     types: &Types,
+    contract: &mut Option<function_generics::Contract>,
 ) -> Result<Option<Item>, String> {
     if function.returns.is_none()
         && let Some(owner) = delegated_row_owner(graph, module, function)
@@ -564,7 +565,19 @@ pub(super) fn item_type(
     let Some(result) = result else {
         return Ok(Some(Item::Pending));
     };
-    let element = annotation(&result.slice, graph, module, classes.declarations, types)?;
+    let element = match annotation(&result.slice, graph, module, classes.declarations, types) {
+        Ok(element) => element,
+        Err(error) => {
+            let shape = function_generics::Contract::discover(graph, module, function);
+            if !shape.output() {
+                return Err(error.into());
+            }
+            // Infer from actual yields, then check the complete return
+            // annotation against the settled parameter types.
+            *contract = Some(shape);
+            return Ok(Some(Item::Pending));
+        }
+    };
     if types.may_own_file(element, &classes.fields, true) {
         return Err(graph.modules[module].error(
             &*result.slice,
@@ -669,6 +682,44 @@ fn file_expression(
 }
 
 impl Checker<'_> {
+    /// Construct a fresh, unstarted frame on every call. The source body
+    /// keeps the ordinary suspension ABI, including throw and close edges.
+    /// Only the entry exposed as a callable returns a cursor.
+    pub(super) fn generator_factory(
+        &self,
+        target: usize,
+        locals: Vec<Type>,
+        item: Type,
+    ) -> comprehensions::Helper {
+        let fields = locals
+            .iter()
+            .enumerate()
+            .map(|(slot, &ty)| Expr::local(slot, ty))
+            .collect();
+        let frame = self.framed_call(
+            ir::ProcessOperation::ContextNew { function: target },
+            Type::GeneratorContext,
+            fields,
+        );
+        let returns = self.types.cursor(item);
+        let result = Expr {
+            ty: returns,
+            kind: ExprKind::Builtin(Builtin::GeneratorCursor, vec![frame]),
+        };
+        comprehensions::Helper {
+            module: self.module,
+            function: ir::Function {
+                params: (0..locals.len()).collect(),
+                returns,
+                locals,
+                body: vec![Statement::Return(result)],
+            },
+            calls: HashSet::from([target]),
+            binding_reads: HashSet::new(),
+            source_frame: false,
+        }
+    }
+
     pub(super) fn producer_element(
         &self,
         call: &ast::ExprCall,

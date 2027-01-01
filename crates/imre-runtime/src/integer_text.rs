@@ -24,6 +24,35 @@ pub unsafe extern "C" fn imre_int_parse_hex(text: *const Str) -> Word {
     crate::finish(parse_radix(text, 16).map(crate::Int::into_raw), 1)
 }
 
+/// Parse decimal bytes without allocating a string or accepting Unicode digits.
+///
+/// # Safety
+/// The compiler roots a live immutable bytes owner for this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_int_parse_bytes(value: *const crate::Bytes) -> Word {
+    // SAFETY: the caller holds the input owner for this call.
+    let bytes = unsafe { (*value).as_slice() };
+    crate::finish(decimal_bytes(bytes).map(crate::Int::into_raw), 1)
+}
+
+fn decimal_bytes(bytes: &[u8]) -> crate::Result<crate::Int> {
+    // The digit limit applies to the prefix before an embedded NUL.
+    let prefix = bytes.split(|&byte| byte == 0).next().unwrap_or_default();
+    if let Ok(ascii) = std::str::from_utf8(prefix)
+        && ascii.is_ascii()
+        && let Some(value) = crate::parse_decimal_int_with_limit(ascii, decimal_digit_limit())?
+        && prefix.len() == bytes.len()
+    {
+        return Ok(value);
+    }
+    // CPython first takes at most 200 input bytes, then applies %.200R.
+    // A quotation mark in the suffix must not change the chosen quote.
+    Err(invalid_integer(
+        Literal::Bytes(&bytes[..bytes.len().min(200)]),
+        10,
+    ))
+}
+
 /// Parse Python integer text at a validated radix, including prefixes and Unicode decimal digits.
 pub(crate) fn parse_radix(source: &str, base: u32) -> crate::Result<crate::Int> {
     try_parse_radix(source, base)?.ok_or_else(|| invalid_literal_in_base(source, base))
@@ -277,6 +306,16 @@ pub(super) fn invalid_literal(value: &str) -> Error {
 /// Render an invalid integer using the base supplied by the caller.
 #[cold]
 pub(super) fn invalid_literal_in_base(value: &str, base: u32) -> Error {
+    invalid_integer(Literal::Text(value), base)
+}
+
+enum Literal<'a> {
+    Text(&'a str),
+    Bytes(&'a [u8]),
+}
+
+#[cold]
+fn invalid_integer(value: Literal<'_>, base: u32) -> Error {
     let mut base_text = itoa::Buffer::new();
     let header = [
         "invalid literal for int() with base ",
@@ -289,7 +328,7 @@ pub(super) fn invalid_literal_in_base(value: &str, base: u32) -> Error {
     for part in header {
         detail.push_str(part);
     }
-    match write_literal_repr_prefix(value, &mut detail) {
+    match write_repr_prefix(value, &mut detail) {
         Ok(()) => Error::new(Kind::ValueError, detail),
         Err(error) => error,
     }
@@ -363,7 +402,7 @@ pub(super) fn newer_printable(value: char) -> bool {
 }
 
 /// Stop the repr writer after the diagnostic's 200 Unicode code points.
-fn write_literal_repr_prefix(value: &str, text: &mut Str) -> crate::Result<()> {
+fn write_repr_prefix(value: Literal<'_>, text: &mut Str) -> crate::Result<()> {
     struct Prefix<'a> {
         text: &'a mut Str,
         remaining: usize,
@@ -390,9 +429,11 @@ fn write_literal_repr_prefix(value: &str, text: &mut Str) -> crate::Result<()> {
         remaining: 200,
     };
     // Reaching the precision ends rendering successfully. An earlier write failure is allocation.
-    if crate::objects::exceptions::write_string_repr(value, &mut prefix).is_err()
-        && prefix.remaining != 0
-    {
+    let result = match value {
+        Literal::Text(text) => crate::objects::exceptions::write_string_repr(text, &mut prefix),
+        Literal::Bytes(bytes) => crate::objects::write_bytes_repr_to(&mut prefix, bytes),
+    };
+    if result.is_err() && prefix.remaining != 0 {
         return Err(Error::allocation());
     }
     Ok(())
@@ -436,17 +477,17 @@ mod tests {
         let nul = "\0".repeat(16_384) + "'";
         let expected = format!("\"{}", "\\x00".repeat(50));
         let mut text = Str::default();
-        assert!(write_literal_repr_prefix(&nul, &mut text).is_ok());
+        assert!(write_repr_prefix(Literal::Text(&nul), &mut text).is_ok());
         assert_eq!(text.as_str(), &expected[..200]);
 
         let unicode = "\u{1ccfa}".repeat(1_024);
         let expected = format!("'{}", "\\U0001ccfa".repeat(20));
         text.clear();
-        assert!(write_literal_repr_prefix(&unicode, &mut text).is_ok());
+        assert!(write_repr_prefix(Literal::Text(&unicode), &mut text).is_ok());
         assert_eq!(text.as_str(), &expected[..200]);
 
         text.clear();
-        assert!(write_literal_repr_prefix(&"😃".repeat(200), &mut text).is_ok());
+        assert!(write_repr_prefix(Literal::Text(&"😃".repeat(200)), &mut text).is_ok());
         assert_eq!(text.chars().count(), 200);
     }
 }

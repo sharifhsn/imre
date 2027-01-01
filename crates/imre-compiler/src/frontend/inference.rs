@@ -1840,20 +1840,27 @@ impl Inference {
         checker.coerce(value, layout, site)
     }
 
-    /// A first-class callable exposed with a list ABI still takes that exact pointer.
-    fn keep_sequence_list(&self, id: usize, index: usize, actual: Type) {
+    /// Passing a function as a value is itself an observation of each
+    /// accepted layout. A list callback uses the list pointer ABI, while
+    /// a Sequence callback must accept both lists and tuples even when
+    /// every direct call in the program only passes a list.
+    fn expose_sequence(&self, id: usize, index: usize, actual: Type, types: &Types) {
         let slot = (id, index);
-        if self
-            .sequence_parameters
-            .borrow()
-            .get(&slot)
-            .map(|parameter| parameter.declared_list)
-            == Some(actual)
+        let mut sequences = self.sequence_parameters.borrow_mut();
+        let Some(parameter) = sequences.get_mut(&slot) else {
+            return;
+        };
+        if parameter.declared_list == actual {
+            sequences.remove(&slot);
+        } else if types.sequence_union_element(actual).is_some()
+            && types.element(parameter.declared_list) == types.sequence_union_element(actual)
         {
-            self.sequence_parameters.borrow_mut().remove(&slot);
-            if self.parameter(id, index) != Some(actual) {
-                self.widen_parameter(id, index, actual);
-            }
+            parameter.observed = Some(actual);
+        } else {
+            return;
+        }
+        if self.parameter(id, index) != Some(actual) {
+            self.widen_parameter(id, index, actual);
         }
     }
 
@@ -2285,7 +2292,7 @@ impl Inference {
             }
             for (index, ty) in params.into_iter().enumerate() {
                 let index = index + skip;
-                self.keep_sequence_list(signature.id, index, ty);
+                self.expose_sequence(signature.id, index, ty, checker.types);
                 self.learn_parameter(signature.id, index, ty);
             }
             let mut pending = self.pending.borrow_mut();
@@ -2703,7 +2710,7 @@ impl Inference {
             }
             let before = self.revision.get();
             let class_globals = classes.declarations.has_class_values(graph.entry)
-                || calls::has_entry_defaults(graph, signatures);
+                || calls::has_entry_defaults(types, graph, signatures);
             let helpers = Helpers::new(self.len() + graph.initializer_helpers(class_globals));
             let globals = ModuleValues::default();
             let mut errors = Vec::new();

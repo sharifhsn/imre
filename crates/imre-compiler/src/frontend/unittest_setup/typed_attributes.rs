@@ -38,8 +38,8 @@ impl ClassInfo<'_> {
             {
                 return None;
             }
-            if let Some(selected) = self.attribute_types[id].get()
-                && *payload.get_or_insert(selected) != selected
+            if let Some(selected) = self.attribute_uses[id].get()
+                && *payload.get_or_insert(selected.payload) != selected.payload
             {
                 return None;
             }
@@ -59,17 +59,31 @@ impl ClassInfo<'_> {
         payload.filter(|ty| ty.is_attribute_payload())
     }
 
-    fn use_attributes(&self, base: usize, payload: Type) {
+    fn use_attributes(&self, base: usize, payload: Type, write: Option<&Expr>) {
         for id in std::iter::once(base).chain(self.declarations.concrete_layouts(base)) {
-            self.attribute_types[id].set(Some(payload));
+            let slot = &self.attribute_uses[id];
+            let extra_write = slot.get().is_some_and(|use_| use_.extra_write)
+                || write.is_some_and(|key| {
+                    let fields = &self.declarations.definitions[id].fields;
+                    !matches!(&key.kind, ExprKind::Str(name)
+                        if fields.iter().any(|field| field.name == *name))
+                });
+            slot.set(Some(AttributeUse {
+                payload,
+                extra_write,
+            }));
         }
     }
 
     /// Append the private slot only after checking the entire program.
     /// No declaration scan or constructor shape determines eligibility.
     pub(in crate::frontend) fn finish_attribute_layouts(&mut self, types: &Types) {
-        for (fields, selected) in self.fields.iter_mut().zip(&self.attribute_types) {
-            if let Some(payload) = selected.get() {
+        for (fields, selected) in self.fields.iter_mut().zip(&self.attribute_uses) {
+            if let Some(AttributeUse {
+                payload,
+                extra_write: true,
+            }) = selected.get()
+            {
                 fields.push(types.optional(types.dict(Type::Str, payload)));
             }
         }
@@ -109,7 +123,7 @@ impl Checker<'_> {
         let key = self.coerce(key.clone(), Type::Str, call)?;
         if let ("setattr", [value]) = (op, rest) {
             let value = self.coerce(value.clone(), payload, call)?;
-            self.classes.use_attributes(id, payload);
+            self.classes.use_attributes(id, payload, Some(&key));
             return Ok(Some(Expr {
                 ty: Type::None,
                 kind: ExprKind::Builtin(
@@ -119,7 +133,7 @@ impl Checker<'_> {
             }));
         }
         if op == "delattr" {
-            self.classes.use_attributes(id, payload);
+            self.classes.use_attributes(id, payload, None);
             return Ok(Some(Expr {
                 ty: Type::None,
                 kind: ExprKind::Builtin(Builtin::DeleteTypedAttribute, vec![receiver.clone(), key]),
@@ -138,7 +152,7 @@ impl Checker<'_> {
         {
             return Ok(None);
         }
-        self.classes.use_attributes(id, payload);
+        self.classes.use_attributes(id, payload, None);
         // Evaluate even an unused default before consulting the receiver.
         let mut scope = calls::ArgumentScope::default();
         let object = scope.hold(self, receiver.clone());

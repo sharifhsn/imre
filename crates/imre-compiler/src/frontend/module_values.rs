@@ -1516,7 +1516,8 @@ impl ModuleBlock {
             ast::Stmt::FunctionDef(function) => {
                 if let Some(signature) = checker.functions.get(&definition) {
                     let mut slots = Vec::new();
-                    for (i, ty, expr) in calls::stored_defaults(function, signature) {
+                    for (i, ty, expr) in calls::stored_defaults(checker.types, function, signature)
+                    {
                         let value = checker.expr_expected(expr, ty)?;
                         checker.expect(ty, value.ty, expr)?;
                         let slot = checker.globals.reserve(ty);

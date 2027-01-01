@@ -18,7 +18,7 @@ struct Writes {
 fn origin(mut value: &Expr) -> &Expr {
     loop {
         value = match &value.kind {
-            ExprKind::Builtin(Builtin::FunctionWrappedSet, args) => &args[0],
+            ExprKind::Builtin(Builtin::FunctionWrappedSet { .. }, args) => &args[0],
             ExprKind::Scope { value, .. } => value,
             _ => return value,
         };

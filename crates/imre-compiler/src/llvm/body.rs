@@ -25,8 +25,21 @@ pub(crate) struct IntegerFunctions {
 }
 
 impl IntegerFunctions {
+    // Only operators with an out-of-line integer helper occupy bits.
+    fn bit(op: Binary) -> u32 {
+        match op {
+            Binary::Add => 1,
+            Binary::Subtract => 2,
+            Binary::Multiply => 4,
+            Binary::FloorDivide => 8,
+            Binary::Modulo => 16,
+            Binary::RightShift => 32,
+            _ => unreachable!("no checked integer helper for this operation"),
+        }
+    }
+
     pub(super) fn require(&mut self, op: Binary) {
-        self.arithmetic |= 1 << op as u32;
+        self.arithmetic |= Self::bit(op);
     }
 
     pub(super) fn include(&mut self, other: Self) {
@@ -34,7 +47,7 @@ impl IntegerFunctions {
     }
 
     pub(super) fn write(self, output: &mut String) {
-        let uses = |op: Binary| self.arithmetic & (1 << op as u32) != 0;
+        let uses = |op: Binary| self.arithmetic & Self::bit(op) != 0;
         for op in [Binary::FloorDivide, Binary::Modulo] {
             if uses(op) {
                 output.push_str(&super::division_helper(op));

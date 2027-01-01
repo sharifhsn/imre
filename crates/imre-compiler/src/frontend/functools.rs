@@ -100,7 +100,7 @@ impl Checker<'_> {
         &mut self,
         call: &ast::ExprCall,
         names: [&str; N],
-    ) -> Result<(calls::ArgumentScope, [Expr; N]), String> {
+    ) -> Result<(calls::ArgumentScope, [Expr; N], [bool; 2]), String> {
         let mut supplied = call.arguments.args.iter().enumerate().collect::<Vec<_>>();
         for keyword in &call.arguments.keywords {
             let index = names
@@ -123,24 +123,32 @@ impl Checker<'_> {
             return Err(error(
                 self.source,
                 call,
-                "native wrapper updates require explicit assigned and updated tuples",
+                "native wrapper updates require a wrapped function",
             ));
         }
-        // Only two empty metadata tuples reduce to setting __wrapped__ alone.
+        // Explicit empty tuples suppress copying. Each omitted option
+        // independently uses its CPython default. The evaluated operands
+        // remain in the argument scope even when no metadata is observed.
         let empty = self.types.tuple(Vec::new());
         if fields[N - 2..]
             .iter()
-            .any(|field| field.as_ref().is_none_or(|value| value.ty != empty))
+            .any(|field| field.as_ref().is_some_and(|value| value.ty != empty))
         {
             return Err(self.unsupported_builtin("copying wrapper metadata", call));
         }
-        Ok((scope, fields.map(Option::unwrap)))
+        let copy = [fields[N - 2].is_none(), fields[N - 1].is_none()];
+        Ok((
+            scope,
+            fields.map(|value| value.unwrap_or_else(Expr::none)),
+            copy,
+        ))
     }
 
     pub(super) fn attach_wrapped(
         &self,
         wrapper: Expr,
         wrapped: Expr,
+        [assigned, updated]: [bool; 2],
         node: &impl Ranged,
     ) -> Result<Expr, String> {
         if self
@@ -163,23 +171,26 @@ impl Checker<'_> {
         self.wrapper_link.set(true);
         Ok(Expr {
             ty: wrapper.ty,
-            kind: ExprKind::Builtin(Builtin::FunctionWrappedSet, vec![wrapper, wrapped]),
+            kind: ExprKind::Builtin(
+                Builtin::FunctionWrappedSet { assigned, updated },
+                vec![wrapper, wrapped],
+            ),
         })
     }
 
     pub(super) fn update_wrapper(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
-        let (scope, [wrapper, wrapped, _, _]) =
+        let (scope, [wrapper, wrapped, _, _], copy) =
             self.wrapper_arguments(call, ["wrapper", "wrapped", "assigned", "updated"])?;
-        Ok(scope.finish(self.attach_wrapped(wrapper, wrapped, call)?))
+        Ok(scope.finish(self.attach_wrapped(wrapper, wrapped, copy, call)?))
     }
 
     pub(super) fn wraps_config(
         &mut self,
         config: &ast::ExprCall,
-    ) -> Result<(calls::ArgumentScope, Expr), String> {
-        let (scope, [wrapped, _, _]) =
+    ) -> Result<(calls::ArgumentScope, Expr, [bool; 2]), String> {
+        let (scope, [wrapped, _, _], copy) =
             self.wrapper_arguments(config, ["wrapped", "assigned", "updated"])?;
-        Ok((scope, wrapped))
+        Ok((scope, wrapped, copy))
     }
 
     /// An immediate decorator application can consume the partial without exposing it.
@@ -188,7 +199,7 @@ impl Checker<'_> {
         config: &ast::ExprCall,
         call: &ast::ExprCall,
     ) -> Result<Expr, String> {
-        let (scope, wrapped) = self.wraps_config(config)?;
+        let (scope, wrapped, copy) = self.wraps_config(config)?;
         let node = match (
             call.arguments.args.as_ref(),
             call.arguments.keywords.as_ref(),
@@ -204,7 +215,7 @@ impl Checker<'_> {
             }
         };
         let wrapper = self.expr(node)?;
-        let result = self.attach_wrapped(wrapper, wrapped, call)?;
+        let result = self.attach_wrapped(wrapper, wrapped, copy, call)?;
         if let [keyword] = call.arguments.keywords.as_ref() {
             // The stub calls this parameter `f`; the actual partial calls
             // update_wrapper, whose first parameter is named `wrapper`.

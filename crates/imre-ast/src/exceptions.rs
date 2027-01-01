@@ -144,6 +144,9 @@ exception_kinds! {
         SqliteDataError = 106 => "DataError",
         PatternError = 107 => "PatternError",
         GetPassWarning = 108 => "GetPassWarning",
+        PickleError = 109 => "PickleError",
+        PicklingError = 110 => "PicklingError",
+        UnpicklingError = 111 => "UnpicklingError",
         LzmaError = 94 => "LZMAError",
         IllegalMonthError = 96 => "IllegalMonthError",
         IllegalWeekdayError = 97 => "IllegalWeekdayError",
@@ -199,6 +202,10 @@ impl Kind {
                     | Self::GeneratorExit
                     | Self::KeyboardInterrupt
                     | Self::CancelledError
+            ),
+            Self::PickleError => matches!(
+                self,
+                Self::PickleError | Self::PicklingError | Self::UnpicklingError
             ),
             Self::SqliteError => self == expected || self.matches(Self::SqliteDatabaseError),
             Self::SqliteDatabaseError => matches!(

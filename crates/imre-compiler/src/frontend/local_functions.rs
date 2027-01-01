@@ -790,7 +790,7 @@ impl Checker<'_> {
         let function = self.lift_local(
             implementation,
             signature,
-            site.value_read && !overload && definition.decorator_list.is_empty(),
+            site.value_read && !overload && definition.decorator_list.is_empty() || wraps.is_some(),
         )?;
         if infer_tuple && !matches!(function.signature.returns, Type::Tuple(_)) {
             return Err(error(
@@ -800,9 +800,9 @@ impl Checker<'_> {
             ));
         }
         let value = if let Some(config) = wraps {
-            let (scope, wrapped) = self.wraps_config(config)?;
+            let (scope, wrapped, copy) = self.wraps_config(config)?;
             let wrapper = function.callback(self, definition)?;
-            Some(scope.finish(self.attach_wrapped(wrapper, wrapped, config)?))
+            Some(scope.finish(self.attach_wrapped(wrapper, wrapped, copy, config)?))
         } else if let Some(policy) = policy {
             let raw = function.callback(self, definition)?;
             let origin = self.local_annotation_origin(&function);
@@ -1057,6 +1057,29 @@ impl Checker<'_> {
             .is_none_or(|value| self.unshadowed_builtin(value, "tuple"))
             && !annotations::inert_body(definition))
         .then(Vec::new);
+        let generator = if imre_ast::code_flags::is_generator(&definition.body) {
+            let Some(native_generators::Item::Known(item)) = native_generators::item_type(
+                definition,
+                self.graph,
+                self.module,
+                self.classes,
+                self.types,
+                &mut None,
+            )?
+            else {
+                return Err(error(
+                    self.source,
+                    definition,
+                    "a local generator needs an exact Iterator item type",
+                ));
+            };
+            helper.generator_item = Some(native_generators::Item::Known(item));
+            helper.returns = Type::None;
+            helper.inferred_returns = None;
+            Some(item)
+        } else {
+            None
+        };
         helper.asynchronous = signature.asynchronous;
         let mut params = Vec::new();
         for (index, (parameter, layout)) in closed_calls::parameters(&definition.parameters)
@@ -1330,6 +1353,9 @@ impl Checker<'_> {
             ));
         }
         helper.finish_region(Ok(()))?;
+        if let Some(item) = generator {
+            signature.returns = self.types.cursor(item);
+        }
         if let Some(body) = body {
             self.outlined.insert(definition.range());
             if materialize
@@ -1349,13 +1375,28 @@ impl Checker<'_> {
             if bound_capture {
                 params.rotate_right(1);
             }
+            let target = if let Some(item) = generator {
+                let body_id = self.helpers.reserve();
+                let arguments = params.iter().map(|&slot| helper.locals[slot]).collect();
+                self.helpers.finish(
+                    signature.id,
+                    self.generator_factory(body_id, arguments, item),
+                );
+                body_id
+            } else {
+                signature.id
+            };
             self.helpers.finish(
-                signature.id,
+                target,
                 comprehensions::Helper {
                     module: self.module,
                     function: ir::Function {
                         params,
-                        returns: signature.returns,
+                        returns: if generator.is_some() {
+                            Type::None
+                        } else {
+                            signature.returns
+                        },
                         locals: helper.locals,
                         body,
                     },
@@ -1404,6 +1445,10 @@ impl Checker<'_> {
         } else {
             None
         };
+        if self.inference.is_none() && (bound_capture || frame_capture.is_some()) {
+            let entry = frame_capture.map_or(signature.id, |(_, adapter)| adapter);
+            self.types.bind_callable_entry(signature.id, entry, true);
+        }
         Ok(Function {
             signature,
             captures,

@@ -9,11 +9,18 @@ use std::result::Result;
 /// retain or mutate the actual list. Only a parameter observed solely
 /// as the input of a synchronous iteration can share the read-only
 /// list/tuple ABI. A generator or a closure can extend the borrow.
-pub(super) fn iteration_only(function: &ast::StmtFunctionDef, name: &str) -> bool {
+pub(super) fn iteration_only(
+    graph: &SourceGraph,
+    module: ModuleId,
+    function: &ast::StmtFunctionDef,
+    name: &str,
+) -> bool {
     if function.is_async || !function.decorator_list.is_empty() || function.type_params.is_some() {
         return false;
     }
     struct Iteration<'a> {
+        graph: &'a SourceGraph,
+        module: ModuleId,
         name: &'a str,
         inputs: HashSet<TextRange>,
         valid: bool,
@@ -21,6 +28,19 @@ pub(super) fn iteration_only(function: &ast::StmtFunctionDef, name: &str) -> boo
     }
     impl Iteration<'_> {
         fn input(&mut self, iter: &ast::Expr) {
+            // Only an immediately consumed, unshadowed builtin is a
+            // transparent adapter. Its start still undergoes normal
+            // visitation, including a second read or rebind of the input.
+            let iter = if let ast::Expr::Call(call) = iter
+                && self
+                    .graph
+                    .reads_builtin(self.module, &call.func, "enumerate")
+                && let Some((source, _)) = pipelines::enumerate_arguments(call)
+            {
+                source
+            } else {
+                iter
+            };
             if matches!(iter,ast::Expr::Name(n) if n.id==self.name) {
                 self.inputs.insert(iter.range());
             }
@@ -71,6 +91,8 @@ pub(super) fn iteration_only(function: &ast::StmtFunctionDef, name: &str) -> boo
         }
     }
     let mut read = Iteration {
+        graph,
+        module,
         name,
         inputs: HashSet::new(),
         valid: true,
@@ -223,6 +245,8 @@ pub(super) enum Layout {
     List,
     Specialize,
     ListOrTuple,
+    /// The caller's list or tuple remains observable after the call.
+    PreserveOwner,
 }
 
 pub(super) fn check_reads(
@@ -245,6 +269,7 @@ pub(super) fn check_reads(
         },
         tuple_reads: !empty_tuple_default,
         tuple_store: false,
+        forwarded_default: false,
         graph,
         module,
         allowed: method
@@ -257,7 +282,23 @@ pub(super) fn check_reads(
     let copied = (!empty_tuple_default)
         .then(|| list_copy(function, parameter))
         .flatten();
+    let receiver = method
+        .filter(|m| classes.definitions[m.class].initializer == Some(m.index))
+        .and_then(|_| function.parameters.iter_non_variadic_params().next())
+        .map(|p| p.name().as_str());
+    let mut stored = false;
     for statement in &function.body {
+        // A field outlives the call. Keep both owners behind their
+        // ordinary sequence tag, so mutations through another alias
+        // remain visible. The normal field binder still checks stores.
+        if let Some(receiver) = receiver
+            && let Some(([target], value)) =
+                crate::classes::initializer_assignment(function, statement)
+            && crate::classes::receiver_field(target, receiver).is_some()
+            && reads.allow(value)
+        {
+            stored = true;
+        }
         if let ast::Stmt::Assign(assign) = statement
             && let [target] = assign.targets.as_slice()
             && copied == Some(target.range())
@@ -293,13 +334,15 @@ pub(super) fn check_reads(
             source,
             expr,
             if empty_tuple_default {
-                "a Sequence parameter with an empty tuple default supports iteration, map(str, ...), and len"
+                "a Sequence parameter with an empty tuple default supports iteration, truth tests, map(str, ...), len, and forwarding to typed sequence parameters"
             } else {
-                "a Sequence parameter supports iteration, truth tests, map(str, ...), len, set, sorted, read-only indexing, and forwarding to checked initializers or iteration-only parameters"
+                "a Sequence parameter supports iteration, truth tests, map(str, ...), len, set, tuple, list, sorted, read-only indexing, and forwarding to checked initializers or iteration-only parameters"
             },
         ))
     } else {
-        Ok(if !reads.tuple_reads {
+        Ok(if reads.forwarded_default || stored {
+            Layout::PreserveOwner
+        } else if !reads.tuple_reads {
             Layout::List
         } else if reads.tuple_store {
             Layout::ListOrTuple
@@ -514,6 +557,7 @@ pub(super) fn pack_layout(
         access,
         tuple_reads: matches!(ty, Type::VarTuple(_)),
         tuple_store: false,
+        forwarded_default: false,
         graph,
         module,
         allowed: HashSet::new(),
@@ -551,6 +595,7 @@ struct Reads<'a, 'ast> {
     access: Access,
     tuple_reads: bool,
     tuple_store: bool,
+    forwarded_default: bool,
     graph: &'a SourceGraph,
     module: ModuleId,
     allowed: HashSet<TextRange>,
@@ -661,15 +706,55 @@ impl Reads<'_, '_> {
         else {
             return;
         };
+        let default = matches!(self.access, Access::DefaultSequence);
+        // A function body can shadow a module binding. Only use a resolved
+        // module-level declaration as evidence for forwarding.
+        let mut root = &*call.func;
+        while let ast::Expr::Attribute(attribute) = root {
+            root = &attribute.value;
+        }
+        if !root.as_name_expr().is_some_and(|name| {
+            self.constructors
+                .as_ref()
+                .is_some_and(|(_, free)| free.contains(name.id.as_str()))
+        }) {
+            return;
+        }
         let observer = |param: &ast::ParameterWithDefault| {
+            if default {
+                // Exposing the actual argument through a checked parameter
+                // makes the empty tuple observable. Keep its physical owner,
+                // even if the callee can store the sequence or test its type.
+                fn accepts(graph: &SourceGraph, module: ModuleId, expr: &ast::Expr) -> bool {
+                    match expr {
+                        ast::Expr::Subscript(s) => {
+                            annotations::sequence_annotation(graph.resolve_type(module, &s.value))
+                        }
+                        ast::Expr::BinOp(b) if b.op == ast::Operator::BitOr => {
+                            accepts(graph, module, &b.left) || accepts(graph, module, &b.right)
+                        }
+                        _ => false,
+                    }
+                }
+                return callee.decorator_list.is_empty()
+                    && param
+                        .annotation()
+                        .is_some_and(|a| accepts(self.graph, def.module, a));
+            }
             let Some(ast::Expr::Subscript(annotation)) = param.annotation() else {
                 return false;
             };
             let kind = self.graph.resolve_type(def.module, &annotation.value);
+            // The target's own Sequence contract checks all its reads
+            // and preserves or rejects this layout at argument binding.
+            // An Iterable may instead consume the input as a cursor.
             param.default.is_none()
-                && (annotations::sequence_annotation(kind)
-                    || kind == Some(Binding::Intrinsic(Intrinsic::Iterable)))
-                && iteration_only(callee, param.name().as_str())
+                && ((matches!(self.access, Access::Sequence)
+                    && annotations::sequence_annotation(kind)
+                    && callee.decorator_list.is_empty())
+                    || ((annotations::sequence_annotation(kind)
+                        || kind == Some(Binding::Intrinsic(Intrinsic::Iterable)))
+                        && iteration_only(self.graph, def.module, callee, param.name().as_str())))
         };
         let params = &callee.parameters;
         for (arg, param) in call
@@ -679,6 +764,7 @@ impl Reads<'_, '_> {
             .zip(params.posonlyargs.iter().chain(params.args.iter()))
         {
             if reads(arg) && observer(param) {
+                self.forwarded_default |= default;
                 self.allowed.insert(arg.range());
             }
         }
@@ -691,21 +777,37 @@ impl Reads<'_, '_> {
                     .chain(params.kwonlyargs.iter())
                     .any(|p| p.name().as_str() == key.as_str() && observer(p))
             {
+                self.forwarded_default |= default;
                 self.allowed.insert(kw.value.range());
             }
         }
     }
 
     fn condition(&mut self, test: &ast::Expr) {
-        if matches!(self.access, Access::DefaultSequence) {
-            return;
-        }
         if let ast::Expr::BoolOp(op) = test {
             for value in &op.values {
                 self.condition(value);
             }
         } else {
             self.allow(test);
+        }
+    }
+
+    /// Only the iterable of the builtin enumerate is a sequence read.
+    /// The first iterable of a comprehension runs in the enclosing scope.
+    fn allow_enumerate(&mut self, expr: &ast::Expr) {
+        if matches!(self.access, Access::Sequence)
+            && let ast::Expr::Call(call) = expr
+            && self
+                .constructors
+                .as_ref()
+                .is_some_and(|(_, free)| free.contains("enumerate"))
+            && self
+                .graph
+                .reads_builtin(self.module, &call.func, "enumerate")
+            && let Some((iterable, _)) = pipelines::enumerate_arguments(call)
+        {
+            self.allow(iterable);
         }
     }
 
@@ -727,6 +829,14 @@ impl<'ast> Visitor<'ast> for Reads<'_, 'ast> {
             // Defaults belong to the enclosing scope even when the body
             // binds its own local with the outer parameter's spelling.
             self.visit_parameters(&nested.parameters);
+            return;
+        }
+        if matches!(stmt, ast::Stmt::FunctionDef(_) | ast::Stmt::ClassDef(_)) {
+            // The enclosing set of free reads is not a proof about local
+            // bindings inside a nested body with a captured parameter.
+            let outer = self.constructors.take();
+            walk_stmt(self, stmt);
+            self.constructors = outer;
             return;
         }
         match stmt {
@@ -788,6 +898,9 @@ impl<'ast> Visitor<'ast> for Reads<'_, 'ast> {
     }
 
     fn visit_expr(&mut self, expr: &'ast ast::Expr) {
+        if let Some(plan) = imre_ast::comprehension::Plan::from_expr(expr) {
+            self.allow_enumerate(plan.outer);
+        }
         if let Some(plan) = imre_ast::comprehension::Plan::from_expr(expr)
             && plan.binds_name(self.parameter)
         {
@@ -803,11 +916,32 @@ impl<'ast> Visitor<'ast> for Reads<'_, 'ast> {
             }
             return;
         }
-        if matches!(self.access, Access::Sequence)
-            && let ast::Expr::Call(call) = expr
-        {
-            self.allow_constructor(call);
-            self.allow_iteration_arguments(call);
+        if expr.is_lambda_expr() || imre_ast::comprehension::Plan::from_expr(expr).is_some() {
+            let outer = self.constructors.take();
+            walk_expr(self, expr);
+            self.constructors = outer;
+            return;
+        }
+        if let ast::Expr::Call(call) = expr {
+            // Expansion passes the elements, never the sequence owner.
+            // The actual binder checks the target and snapshots mutable
+            // operands at the same point as other starred arguments.
+            if matches!(self.access, Access::Sequence | Access::DefaultSequence) {
+                for arg in &call.arguments.args {
+                    if let ast::Expr::Starred(spread) = arg {
+                        self.allow(&spread.value);
+                    }
+                }
+            }
+            match self.access {
+                Access::Sequence => {
+                    self.allow_enumerate(expr);
+                    self.allow_constructor(call);
+                    self.allow_iteration_arguments(call);
+                }
+                Access::DefaultSequence => self.allow_iteration_arguments(call),
+                _ => {}
+            }
         }
         match expr {
             ast::Expr::If(s) => self.condition(&s.test),
@@ -898,8 +1032,13 @@ impl<'ast> Visitor<'ast> for Reads<'_, 'ast> {
             ast::Expr::Call(call)
                 if matches!(self.access, Access::Sequence)
                     && (self.graph.reads_builtin(self.module, &call.func, "sorted")
-                        || (self.graph.reads_builtin(self.module, &call.func, "set")
-                            && call.arguments.keywords.is_empty()))
+                        || (call.arguments.keywords.is_empty()
+                            && ["set", "tuple", "list"].iter().any(|&name| {
+                                self.constructors
+                                    .as_ref()
+                                    .is_some_and(|(_, free)| free.contains(name))
+                                    && self.graph.reads_builtin(self.module, &call.func, name)
+                            })))
                     && let [input] = call.arguments.args.as_ref() =>
             {
                 self.allow(input);
@@ -962,6 +1101,16 @@ impl<'ast> Visitor<'ast> for Reads<'_, 'ast> {
 #[cfg(test)]
 mod tests {
     use crate::check;
+
+    #[test]
+    fn a_local_tuple_binding_cannot_authorize_a_sequence_escape() {
+        let src = "from typing import Sequence\ndef mutate(values: list[int]) -> list[int]:\n    values.append(3)\n    return values\ndef use(xs: Sequence[int]) -> list[int]:\n    tuple = mutate\n    return tuple(xs)\n";
+        assert!(
+            check(src)
+                .unwrap_err()
+                .contains("a Sequence parameter supports")
+        );
+    }
 
     #[test]
     fn a_cast_cannot_hide_a_mutable_constructor_input() {

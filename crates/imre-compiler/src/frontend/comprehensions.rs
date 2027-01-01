@@ -39,6 +39,8 @@ pub(super) struct Helpers {
     reserved: Cell<usize>,
     functions: RefCell<Vec<Option<Helper>>>,
     pub(super) integer_power: RefCell<Option<Expr>>,
+    /// One entry per producer preserves identity across value reads.
+    pub(super) generator_factories: RefCell<HashMap<usize, usize>>,
     pub(super) forwarded_calls: RefCell<Vec<packed_callbacks::Site>>,
     /// Source-local functions with a fully positional signature and no
     /// captured context. They have no receiver edge back to their holder.
@@ -55,6 +57,7 @@ impl Helpers {
             reserved: Cell::new(0),
             functions: RefCell::new(Vec::new()),
             integer_power: RefCell::new(None),
+            generator_factories: RefCell::default(),
             forwarded_calls: RefCell::default(),
             local_annotations: RefCell::default(),
             unbound_locals: RefCell::default(),

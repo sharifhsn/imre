@@ -820,9 +820,10 @@ impl SourceGraph {
         .then_some(variable)
     }
 
-    /// A TypeVar bound to the declaring class and attached to self is
-    /// specialized like Self on each inherited physical method. A direct
-    /// parameter or result must refer to that same earlier binding.
+    /// A TypeVar bound to the declaring class and attached to self or
+    /// type[T] on a classmethod is specialized like Self on each inherited
+    /// physical method. A direct parameter or result must refer to the same
+    /// earlier binding. An unrelated factory never supplies receiver evidence.
     pub(crate) fn receiver_parameter(
         &self,
         module: ModuleId,
@@ -865,9 +866,33 @@ impl SourceGraph {
             .find(|method| method.range().contains_range(item.range()))?;
         let mut params = method.parameters.iter_non_variadic_params();
         let receiver = params.next()?;
-        let declared = receiver.annotation()?;
+        let receiver_type = receiver.annotation()?;
+        let declared = if method.decorator_list.is_empty() {
+            receiver_type
+        } else {
+            // Use the descriptor selected by class analysis, including a
+            // sealed @override marker. A local class binding can shadow
+            // either spelling, so seeing the decorator text is insufficient.
+            let subscript = receiver_type.as_subscript_expr()?;
+            let names = crate::narrowing::assigned_names(&class.body);
+            if names.contains("type")
+                || !self.reads_builtin(module, &subscript.value, "type")
+                || crate::classes::method_kind(self, module, method, &names).ok()?
+                    != crate::classes::MethodKind::Class
+                || class.arguments.as_ref().is_some_and(|bases| {
+                    bases.args.iter().any(|base| {
+                        ast::helpers::any_over_expr(base, |e| {
+                            e.is_name_expr()
+                                && self.resolve_type(module, e) == Some(Binding::Value(variable))
+                        })
+                    })
+                })
+            {
+                return None;
+            }
+            &subscript.slice
+        };
         if method.type_params.is_some()
-            || !method.decorator_list.is_empty()
             || declared.as_name_expr()?.id != name
             || self.resolve_type(module, declared) != Some(Binding::Value(variable))
         {
@@ -1119,6 +1144,83 @@ impl SourceGraph {
         Some(Ok((id, args)))
     }
 
+    /// A concrete argument can reuse storage chosen for a declared bound.
+    /// Resolve the actual defining parameters in declaration order. The set
+    /// used for arity checking alone would lose the correspondence.
+    fn fits_bound(
+        &self,
+        classes: &crate::classes::Classes<'_>,
+        module: ModuleId,
+        arg: &ast::Expr,
+        parameter: DefinitionId,
+    ) -> bool {
+        use imre_ast::exceptions::Kind;
+        let source = &self.modules[parameter.module];
+        let Some((_, _, declaration)) = self.checked_parameter(
+            parameter.module,
+            &source.parsed.suite()[parameter.statement],
+        ) else {
+            return false;
+        };
+        let Some(bound) = declaration
+            .arguments
+            .keywords
+            .iter()
+            .find(|kw| kw.arg.as_deref() == Some("bound"))
+            .map(|kw| &kw.value)
+        else {
+            return false;
+        };
+        let builtin = |name| self.reads_builtin(parameter.module, bound, name);
+        for name in ["str", "int", "float", "bytes"] {
+            if builtin(name) {
+                return self.reads_builtin(module, arg, name)
+                    || name == "float" && self.reads_builtin(module, arg, "int");
+            }
+        }
+        let expected = if builtin("Exception") {
+            Some(Kind::Exception)
+        } else if builtin("BaseException") {
+            Some(Kind::BaseException)
+        } else {
+            None
+        };
+        match self.resolve_type(module, arg) {
+            Some(Binding::Definition(actual)) => {
+                if let Some(expected) = expected {
+                    // Each user exception has one concrete builtin storage
+                    // base. Check it rather than erasing a BaseException-only
+                    // subclass to Exception.
+                    return classes.exceptions.get(&actual).is_some_and(|&id| {
+                        let base = classes
+                            .exception_declarations
+                            .iter()
+                            .find(|class| class.id == id)
+                            .map_or(id, |class| class.base);
+                        Kind::try_from_raw(base).is_some_and(|kind| kind.matches(expected))
+                    });
+                }
+                if let Some(Binding::Definition(parent)) =
+                    self.resolve_type(parameter.module, bound)
+                    && let (Some(&child), Some(&parent)) =
+                        (classes.ids.get(&actual), classes.ids.get(&parent))
+                {
+                    return classes.subclass(child, parent);
+                }
+                false
+            }
+            None if let Some(expected) = expected
+                && let Some(name) = arg.as_name_expr() =>
+            {
+                let name = name.id.as_str();
+                self.reads_builtin(module, arg, name)
+                    && imre_ast::exceptions::builtin_kind(name)
+                        .is_some_and(|kind| kind.matches(expected))
+            }
+            _ => false,
+        }
+    }
+
     /// Annotation-only applications with erased arguments retain the same
     /// nominal layout. Construction and live subscriptions are independent
     /// operations and never go through this path.
@@ -1126,16 +1228,33 @@ impl SourceGraph {
         &self,
         module: ModuleId,
         annotation: &ast::ExprSubscript,
+        classes: &crate::classes::Classes<'_>,
     ) -> Option<Result<DefinitionId, &'static str>> {
         let (id, args) = match self.checked_generic_annotation(module, annotation)? {
             Ok(result) => result,
             Err(message) => return Some(Err(message)),
         };
-        if !args
-            .iter()
-            .all(|arg| self.resolve_type(module, arg) == Some(Binding::Intrinsic(Intrinsic::Any)))
-        {
-            return Some(Err("erased generic annotation expects Any arguments"));
+        let root = self.modules[id.module].parsed.suite()[id.statement].as_class_def_stmt()?;
+        let params = self.generic_marker(id.module, root).and_then(|index| {
+            let sub = root.arguments.as_ref()?.args[index].as_subscript_expr()?;
+            Some(match sub.slice.as_ref() {
+                ast::Expr::Tuple(tuple) => tuple.elts.as_slice(),
+                arg => std::slice::from_ref(arg),
+            })
+        });
+        for (index, arg) in args.iter().enumerate() {
+            if self.resolve_type(module, arg) == Some(Binding::Intrinsic(Intrinsic::Any)) {
+                continue;
+            }
+            if let Some(param) = params.and_then(|params| params.get(index))
+                && let Some((parameter, _)) = self.type_parameter(id.module, root, param)
+                && self.fits_bound(classes, module, arg, parameter)
+            {
+                continue;
+            }
+            return Some(Err(
+                "erased generic annotation expects Any arguments or types matching fixed bounds",
+            ));
         }
         Some(Ok(id))
     }
@@ -1363,7 +1482,27 @@ fn ordinary_alias_class(modules: &[SourceModule], mut id: DefinitionId) -> bool 
         if !base.is_name_expr() {
             return false;
         }
-        let Some(Binding::Definition(parent)) = resolve_binding(modules, id.module, base) else {
+        let binding = resolve_binding(modules, id.module, base);
+        // Explicit object is the same default base as an empty list
+        // only when it resolves to the unshadowed builtin.
+        if binding.is_none()
+            && base.as_name_expr().is_some_and(|name| name.id == "object")
+            && !module.bindings.contains_key("object")
+        {
+            return true;
+        }
+        // The standard EnumType inherits type's equality, hashing and
+        // union operators. Passing the class itself as a type argument
+        // is inert. Calling or subscripting it still invokes EnumType.
+        if matches!(
+            binding,
+            Some(Binding::Intrinsic(
+                Intrinsic::StandardEnum | Intrinsic::IntEnum | Intrinsic::StrEnum
+            ))
+        ) {
+            return true;
+        }
+        let Some(Binding::Definition(parent)) = binding else {
             return false;
         };
         if parent.module == id.module && parent.statement >= id.statement {
@@ -1798,6 +1937,31 @@ mod tests {
         ] {
             assert!(!collected(&unsafe_source), "{unsafe_source}");
         }
+    }
+
+    #[test]
+    fn explicit_object_base_requires_the_builtin() {
+        let source =
+            "from typing import Callable\nclass A(object): pass\nChoice = Callable[[A], A]\n";
+        assert!(collected(source));
+        let custom = source.replace("class A", "object = factory()\nclass A");
+        assert!(!collected(&custom));
+    }
+
+    #[test]
+    fn standard_enum_is_inert_as_an_argument_but_not_a_subscription() {
+        let base = "from enum import Enum as E\nfrom collections.abc import Callable, Collection\nclass Flag(E): A = 1\n";
+        let alias = "Choice = Callable[[Collection[Flag]], Flag]\n";
+        assert!(collected(&format!("{base}{alias}")));
+        assert!(!collected(&format!("{base}Choice = Flag['A']\n")));
+        assert!(!collected(&format!("{base}Choice = Flag(1)\n")));
+        let custom = base.replace("Flag(E)", "Flag(E, metaclass=Custom)");
+        assert!(!collected(&format!("{custom}{alias}")));
+        let rebound = base.replace(
+            "from enum import Enum as E",
+            "def factory(): return object\nE = factory()",
+        );
+        assert!(!collected(&format!("{rebound}{alias}")));
     }
 
     #[test]

@@ -664,7 +664,7 @@ pub(crate) enum Intrinsic {
     CodecGetWriter,
     CodecBom(&'static [u8]),
     CodecNativeBom(&'static [u8], &'static [u8]),
-    SqliteError(imre_ast::exceptions::Kind),
+    NativeException(imre_ast::exceptions::Kind),
     HashNew,
     HashFileDigest,
     HmacCompareDigest,
@@ -1281,7 +1281,7 @@ impl IntrinsicModule {
             (Self::Sqlite, "connect") => Intrinsic::Named("sqlite3.connect"),
             (Self::Sqlite, error) => {
                 use imre_ast::exceptions::Kind;
-                Intrinsic::SqliteError(match error {
+                Intrinsic::NativeException(match error {
                     "Error" => Kind::SqliteError,
                     "DatabaseError" => Kind::SqliteDatabaseError,
                     "ProgrammingError" => Kind::SqliteProgrammingError,
@@ -1310,9 +1310,15 @@ impl IntrinsicModule {
             }
             (Self::Pickle, "Pickler") => Intrinsic::PICKLER,
             (Self::PickleNative, "dumps") => Intrinsic::Named("_pickle.dumps"),
-            (Self::PickleNative, "PickleError") => Intrinsic::Named("_pickle.PickleError"),
-            (Self::PickleNative, "PicklingError") => Intrinsic::Named("_pickle.PicklingError"),
-            (Self::PickleNative, "UnpicklingError") => Intrinsic::Named("_pickle.UnpicklingError"),
+            (Self::Pickle | Self::PickleNative, "PickleError") => {
+                Intrinsic::NativeException(imre_ast::exceptions::Kind::PickleError)
+            }
+            (Self::Pickle | Self::PickleNative, "PicklingError") => {
+                Intrinsic::NativeException(imre_ast::exceptions::Kind::PicklingError)
+            }
+            (Self::Pickle | Self::PickleNative, "UnpicklingError") => {
+                Intrinsic::NativeException(imre_ast::exceptions::Kind::UnpicklingError)
+            }
             (Self::Struct, "_clearcache") => Intrinsic::Named("struct._clearcache"),
             (Self::Struct, "error") => Intrinsic::StructError,
             (Self::Struct, "Struct") => Intrinsic::BinaryStruct("Struct"),
@@ -2586,6 +2592,8 @@ pub(crate) struct SourceModule {
     pub(crate) name: String,
     pub(crate) source: Source,
     doctest_documents: std::sync::OnceLock<Vec<doctest::Docstring>>,
+    // Computed only when a dead suite declares otherwise unseen locals.
+    name_extents: std::sync::OnceLock<HashMap<Name, TextRange>>,
     pub(crate) bundled: bool,
     /// The entry imports this source only for its initialization effects.
     pub(crate) initializer_only: bool,
@@ -2625,6 +2633,39 @@ pub(crate) fn immutable_loader_binding(name: &str) -> String {
 }
 
 impl SourceModule {
+    /// A conservative lexical check for skipping a dead assignment. A
+    /// reference in *any* other scope is enough to decline the proof.
+    /// Use parsed identifiers so Unicode spellings share the same key.
+    pub(crate) fn name_confined_to(&self, name: &str, region: TextRange) -> bool {
+        use ast::visitor::{Visitor, walk_expr};
+        struct Extents(HashMap<Name, TextRange>);
+        impl<'a> Visitor<'a> for Extents {
+            fn visit_expr(&mut self, expr: &'a ast::Expr) {
+                if let ast::Expr::Name(id) = expr {
+                    self.0
+                        .entry(id.id.clone())
+                        .and_modify(|range| {
+                            *range = TextRange::new(
+                                range.start().min(id.start()),
+                                range.end().max(id.end()),
+                            );
+                        })
+                        .or_insert(id.range());
+                } else {
+                    walk_expr(self, expr);
+                }
+            }
+        }
+        self.name_extents
+            .get_or_init(|| {
+                let mut extents = Extents(HashMap::new());
+                extents.visit_body(self.parsed.suite());
+                extents.0
+            })
+            .get(name)
+            .is_some_and(|&range| region.contains_range(range))
+    }
+
     /// Only imports the loader proved are fixed local bindings can appear
     /// before an instance has been fully initialized.
     pub(crate) fn static_import_target(&self, stmt: &ast::Stmt) -> Option<&str> {
@@ -2991,6 +3032,7 @@ pub(crate) struct SourceGraph {
     pub(crate) python_layout: Option<Arc<imre_ast::layout::InterpreterLayout>>,
     pub(crate) virtual_command: bool,
     pub(crate) plain_native: bool,
+    pub(crate) wrap_int_arithmetic: bool,
     pub(crate) empty_keywords: empty_keywords::EmptyKeywords,
     pub(crate) keyword_bounds: keyword_bounds::KeywordBounds,
     /// Import proofs belong to source resolution and survive representation changes.
@@ -3873,6 +3915,14 @@ impl SourceGraph {
         mut read: impl FnMut(Option<(ModuleId, &str)>, Binding),
     ) -> Option<Binding> {
         if let Some(import) = self.local_static_binding(module, expression) {
+            if matches!(import.provider, LocalProvider::PublishedModule(_)) {
+                // Check the alias in its own lexical scope. Resolve remaining
+                // attributes through the ordinary live module namespace.
+                let binding =
+                    self.local_import_value(module, namespace_root(expression), import)?;
+                read(None, binding);
+                return resolve_members(&self.modules, module, expression, binding, &mut read);
+            }
             let binding = self.local_import_value(module, expression, import)?;
             read(None, binding);
             return Some(binding);
@@ -4053,6 +4103,9 @@ impl SourceGraph {
             LocalProvider::PublishedValue(id) => {
                 return attribute.is_none().then_some(Binding::Value(id));
             }
+            LocalProvider::PublishedModule(id) => {
+                return attribute.is_none().then_some(Binding::Module(id));
+            }
             LocalProvider::Sealed(name) => IntrinsicModule::named(name)?,
         };
         match (&import.symbol, attribute) {
@@ -4073,14 +4126,18 @@ impl SourceGraph {
         let Some(import) = self.modules[module].static_import(stmt) else {
             return false;
         };
-        if let LocalProvider::Published(def) | LocalProvider::PublishedValue(def) = import.provider
-        {
+        let published = match import.provider {
+            LocalProvider::Published(def) | LocalProvider::PublishedValue(def) => Some(def.module),
+            LocalProvider::PublishedModule(target) => Some(target),
+            _ => None,
+        };
+        if let Some(target) = published {
             // Import itself observes publication, even if the alias is
             // never loaded. InitializationOrder assigns this extra index
             // only when the module body has completed.
             reads.insert(DefinitionId {
-                module: def.module,
-                statement: self.modules[def.module].parsed.suite().len(),
+                module: target,
+                statement: self.modules[target].parsed.suite().len(),
             });
         }
         true
@@ -4088,8 +4145,8 @@ impl SourceGraph {
 
     /// A postponed annotation may reference a type imported under TYPE_CHECKING.
     pub(crate) fn resolve_type(&self, module: ModuleId, expression: &ast::Expr) -> Option<Binding> {
-        if let Some(import) = self.local_static_binding(module, expression) {
-            return self.local_import_value(module, expression, import);
+        if self.local_static_binding(module, expression).is_some() {
+            return self.resolve(module, expression);
         }
         let root = namespace_root(expression);
         let name = root.as_name_expr()?.id.as_str();
@@ -4108,6 +4165,7 @@ enum LocalProvider {
     Definition(DefinitionId),
     Published(DefinitionId),
     PublishedValue(DefinitionId),
+    PublishedModule(ModuleId),
 }
 
 struct LocalStaticImport {
@@ -4635,6 +4693,7 @@ impl<'a> Loader<'a> {
             name,
             source,
             doctest_documents: Default::default(),
+            name_extents: Default::default(),
             bundled: false,
             initializer_only: false,
             unread_imports: HashSet::new(),
@@ -4808,6 +4867,7 @@ impl<'a> Loader<'a> {
                 .unwrap_or_default(),
             mutable_builtin_len: false,
             plain_native: false,
+            wrap_int_arithmetic: false,
             reachable: None,
             entry_filename,
             inputs: self.inputs,
@@ -4878,7 +4938,8 @@ impl<'a> Loader<'a> {
                     LocalProvider::Sealed(name) => Some(name),
                     LocalProvider::Definition(_)
                     | LocalProvider::Published(_)
-                    | LocalProvider::PublishedValue(_) => None,
+                    | LocalProvider::PublishedValue(_)
+                    | LocalProvider::PublishedModule(_) => None,
                 })
                 .collect::<std::collections::BTreeSet<_>>()
             {
@@ -6010,7 +6071,7 @@ impl<'a> Loader<'a> {
                                 // decorator semantics. Runtime use is separate.
                                 || matches!(
                                     binding,
-                                    Binding::Intrinsic(Intrinsic::Declaration("typing.NoReturn" | "typing.Never" | "typing.TypeGuard" | "typing.TypedDict" | "typing.AnyStr" | "typing.Collection" | "collections.abc.Collection" | "warnings.deprecated"))
+                                    Binding::Intrinsic(Intrinsic::Declaration("typing.NoReturn" | "typing.Never" | "typing.TypeGuard" | "typing.TypedDict" | "typing.AnyStr" | "typing.SupportsIndex" | "typing.SupportsInt" | "typing.SupportsFloat" | "typing.Collection" | "collections.abc.Collection" | "warnings.deprecated"))
                                 )
                                 || !matches!(
                                     binding,

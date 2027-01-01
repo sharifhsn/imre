@@ -1273,16 +1273,15 @@ impl Checker<'_> {
                     return Err(self.unsupported_builtin("attribute writes", attribute));
                 }
                 if attribute.attr.as_str() == "__wrapped__"
-                    && (self.types.cache_declaration(receiver.ty).is_some()
-                        || self.types.cached_function(receiver.ty).is_some())
+                    && matches!(receiver.ty, Type::Callable(_))
                     && self.types.wrapped_link_type(value.ty)
                         == self.types.wrapped_link_type(receiver.ty)
                 {
                     // Assignment evaluates the RHS before the receiver. The public link
-                    // owns this reference independently of the cache's invocation target.
+                    // owns this reference independently of the invocation target or captures.
                     let mut scope = calls::ArgumentScope::default();
                     let value = scope.hold(self, value);
-                    let store = self.attach_wrapped(receiver, value, attribute)?;
+                    let store = self.attach_wrapped(receiver, value, [false, false], attribute)?;
                     break 'place Statement::Expr(scope.finish(store));
                 }
                 if matches!(receiver.ty, Type::Callable(_))
@@ -1338,6 +1337,18 @@ impl Checker<'_> {
                 if let Some(class) = self.instance_data_target(receiver.ty, attribute.attr.as_str())
                 {
                     break 'place self.store_instance_data(class, attribute, receiver, value)?;
+                }
+                // A nonempty display or typed local supplies the same item
+                // constraint as append through a parameter. Keep the usual
+                // ownership and conflicting-layout checks for every store.
+                if self.types.has_reflected_functions()
+                    && matches!(receiver.ty, Type::FunctionValue | Type::Callable(_))
+                    && !typing::reserved_function_attribute(attribute.attr.as_str())
+                    && let Type::List(_) = value.ty
+                    && let Some(element) = self.types.element(value.ty)
+                {
+                    self.types
+                        .suggest_function_list(attribute.attr.as_str(), element);
                 }
                 if let Some(ty) = self.function_list(receiver.ty, attribute.attr.as_str()) {
                     let value = self.coerce(value, ty, target)?;

@@ -7,6 +7,11 @@ use super::*;
 enum Wrapper {
     List,
     Tuple,
+    TupleField {
+        index: usize,
+        fixed: Vec<Option<Type>>,
+    },
+    Sequence,
     Iterable,
     Iterator,
     Callback(Vec<Type>),
@@ -104,7 +109,7 @@ impl Occurrence {
     fn parse(
         graph: &SourceGraph,
         module: ModuleId,
-        function: &ast::StmtFunctionDef,
+        resolve: &dyn Fn(&ast::Expr) -> Option<DefinitionId>,
         mut item: &ast::Expr,
     ) -> Option<Self> {
         let range = item.range();
@@ -122,13 +127,28 @@ impl Occurrence {
             } else if graph.reads_builtin(module, &sub.value, "tuple")
                 || binding == Some(Binding::Intrinsic(Intrinsic::Named("typing.Tuple")))
             {
-                let [element, ast::Expr::EllipsisLiteral(_)] =
-                    item.as_tuple_expr()?.elts.as_slice()
-                else {
-                    return None;
-                };
-                wrappers.push(Wrapper::Tuple);
-                item = element;
+                let fields = item.as_tuple_expr()?.elts.as_slice();
+                if let [element, ast::Expr::EllipsisLiteral(_)] = fields {
+                    wrappers.push(Wrapper::Tuple);
+                    item = element;
+                } else {
+                    // Preserve every fixed field while projecting the one
+                    // position that can carry a type variable, even nested.
+                    let mut position = None;
+                    let mut fixed = Vec::with_capacity(fields.len());
+                    for (index, field) in fields.iter().enumerate() {
+                        let ty = scalar_arm(graph, module, field);
+                        if ty.is_none() && position.replace(index).is_some() {
+                            return None;
+                        }
+                        fixed.push(ty);
+                    }
+                    let index = position?;
+                    wrappers.push(Wrapper::TupleField { index, fixed });
+                    item = &fields[index];
+                }
+            } else if annotations::sequence_annotation(binding) {
+                wrappers.push(Wrapper::Sequence);
             } else if binding == Some(Binding::Intrinsic(Intrinsic::Callable)) {
                 let [ast::Expr::List(params), result] = item.as_tuple_expr()?.elts.as_slice()
                 else {
@@ -147,7 +167,7 @@ impl Occurrence {
                 let mut variable = None;
                 let mut arguments = Vec::with_capacity(args.len());
                 for arg in args {
-                    if graph.function_parameter(module, function, arg).is_some() {
+                    if resolve(arg).is_some() {
                         if variable.replace(arg).is_some() {
                             return None;
                         }
@@ -171,7 +191,7 @@ impl Occurrence {
             }
         }
         Some(Self {
-            variable: graph.function_parameter(module, function, item)?,
+            variable: resolve(item)?,
             wrappers,
             range,
             nullable: false,
@@ -192,6 +212,28 @@ impl Occurrence {
                 Wrapper::Tuple => types
                     .var_tuple_element(actual)
                     .or_else(|| types.homogeneous_tuple_element(actual)),
+                Wrapper::TupleField { index, fixed } => {
+                    let fields = types.len_tuple_fields(actual)?;
+                    if fields.len() != fixed.len()
+                        || fixed
+                            .iter()
+                            .zip(&fields)
+                            .any(|(constant, field)| constant.is_some_and(|ty| ty != *field))
+                    {
+                        return None;
+                    }
+                    Some(fields[*index])
+                }
+                Wrapper::Sequence => types
+                    .element(actual)
+                    .or_else(|| types.homogeneous_tuple_element(actual))
+                    .or_else(|| types.var_tuple_element(actual))
+                    .or_else(|| types.sequence_union_element(actual))
+                    .or(match actual {
+                        Type::Str => Some(Type::Str),
+                        Type::Bytes | Type::Range => Some(Type::Int),
+                        _ => None,
+                    }),
                 Wrapper::Iterable => types
                     .iteration_element(actual, false)
                     .or_else(|| types.homogeneous_tuple_element(actual))
@@ -219,6 +261,12 @@ impl Occurrence {
 }
 
 fn scalar_arm(graph: &SourceGraph, module: ModuleId, arm: &ast::Expr) -> Option<Type> {
+    if let Some(Binding::Value(id)) = graph.resolve_type(module, arm)
+        && let Some(name @ ("str" | "bytes" | "bool" | "int" | "float")) =
+            graph.scalar_annotation(id)
+    {
+        return builtin_annotation(name);
+    }
     let name = arm.as_name_expr()?.id.as_str();
     if !matches!(name, "str" | "bytes" | "bool" | "int" | "float")
         || !graph.reads_builtin(module, arm, name)
@@ -228,53 +276,152 @@ fn scalar_arm(graph: &SourceGraph, module: ModuleId, arm: &ast::Expr) -> Option<
     builtin_annotation(name)
 }
 
+/// A bare container in a Callable fixes its kind, but says nothing
+/// about element layout. Solve the full native callback at call sites
+/// and check the non-erased parts again after the fixed point.
+#[derive(Clone, Copy)]
+enum Argument {
+    Exact(Type),
+    List,
+    Dict,
+    Set,
+    Tuple,
+}
+
+impl Argument {
+    fn read(graph: &SourceGraph, module: ModuleId, expr: &ast::Expr) -> Option<Self> {
+        if expr.is_none_literal_expr() {
+            return Some(Self::Exact(Type::None));
+        }
+        if let Some(ty) = scalar_arm(graph, module, expr) {
+            return Some(Self::Exact(ty));
+        }
+        let name = expr.as_name_expr()?.id.as_str();
+        if !graph.reads_builtin(module, expr, name) {
+            return None;
+        }
+        Some(match name {
+            "list" => Self::List,
+            "dict" => Self::Dict,
+            "set" => Self::Set,
+            "tuple" => Self::Tuple,
+            _ => return None,
+        })
+    }
+
+    fn accepts(self, ty: Type, types: &Types) -> bool {
+        match self {
+            Self::Exact(expected) => ty == expected,
+            Self::List => types.element(ty).is_some(),
+            Self::Dict => types
+                .mapping(ty)
+                .is_some_and(|(k, v)| types.dict(k, v) == ty),
+            Self::Set => types.set_element(ty).is_some(),
+            Self::Tuple => types.var_tuple_element(ty).is_some() || types.is_plain_tuple(ty),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct OpenCallback {
+    range: TextRange,
+    params: Vec<Argument>,
+    result: Argument,
+    nullable: bool,
+}
+
+impl OpenCallback {
+    fn read(graph: &SourceGraph, module: ModuleId, annotation: &ast::Expr) -> Option<Self> {
+        let (callable, nullable) = match annotation {
+            ast::Expr::Subscript(sub)
+                if graph.resolve_type(module, &sub.value)
+                    == Some(Binding::Intrinsic(Intrinsic::Optional)) =>
+            {
+                (&*sub.slice, true)
+            }
+            ast::Expr::BinOp(union)
+                if union.op == ast::Operator::BitOr && union.right.is_none_literal_expr() =>
+            {
+                (&*union.left, true)
+            }
+            ast::Expr::BinOp(union)
+                if union.op == ast::Operator::BitOr && union.left.is_none_literal_expr() =>
+            {
+                (&*union.right, true)
+            }
+            _ => (annotation, false),
+        };
+        let sub = callable.as_subscript_expr()?;
+        if graph.resolve_type(module, &sub.value) != Some(Binding::Intrinsic(Intrinsic::Callable)) {
+            return None;
+        }
+        let [ast::Expr::List(args), result] = sub.slice.as_tuple_expr()?.elts.as_slice() else {
+            return None;
+        };
+        let params = args
+            .elts
+            .iter()
+            .map(|e| Argument::read(graph, module, e))
+            .collect::<Option<Vec<_>>>()?;
+        let result = Argument::read(graph, module, result)?;
+        if params
+            .iter()
+            .chain([&result])
+            .all(|a| matches!(a, Argument::Exact(_)))
+        {
+            return None;
+        }
+        Some(Self {
+            range: annotation.range(),
+            params,
+            result,
+            nullable,
+        })
+    }
+
+    fn accepts(&self, ty: Type, types: &Types) -> bool {
+        if self.nullable && ty == Type::None {
+            return true;
+        }
+        let ty = if self.nullable {
+            types.payload(ty).unwrap_or(ty)
+        } else {
+            ty
+        };
+        types.is_synchronous_callback(ty)
+            && types.signature(ty).is_some_and(|(params, result)| {
+                self.params.len() == params.len()
+                    && self
+                        .params
+                        .iter()
+                        .zip(params)
+                        .all(|(expected, ty)| expected.accepts(ty, types))
+                    && self.result.accepts(result, types)
+            })
+    }
+}
+
 #[derive(Default, Clone)]
 pub(super) struct Contract {
+    callbacks: Vec<(usize, OpenCallback)>,
     inputs: Vec<(usize, Occurrence)>,
     output: Option<Occurrence>,
 }
 
 impl Contract {
-    /// A bare T shared by an ordinary argument and the return position
-    /// uses the same layout solver as a module function. Never infer self.
+    /// The receiver has already been specialized by the class layout.
+    /// A method-local variable can have the same projections and optional
+    /// result as one on a free function. The binder must still exclude a
+    /// type parameter supplied by the declaring class, including on overrides.
     pub(super) fn method(
         graph: &SourceGraph,
         owner: DefinitionId,
         function: &ast::StmtFunctionDef,
     ) -> Option<Self> {
-        let result = function.returns.as_deref()?;
-        let name = result.as_name_expr()?.id.as_str();
-        let variable = graph.method_parameter(owner, function, result)?;
-        let occurrence = |item: &ast::Expr| Occurrence {
-            variable,
-            wrappers: Vec::new(),
-            range: item.range(),
-            nullable: false,
-            alternative: None,
-        };
-        let mut inputs = Vec::new();
-        for (index, param) in function
-            .parameters
-            .iter_non_variadic_params()
-            .enumerate()
-            .skip(1)
-        {
-            if let Some(item) = param.annotation()
-                && item
-                    .as_name_expr()
-                    .is_some_and(|arg| arg.id.as_str() == name)
-                && graph.resolve_type(owner.module, item) == Some(Binding::Value(variable))
-            {
-                if param.default.is_some() {
-                    return None;
-                }
-                inputs.push((index, occurrence(item)));
-            }
-        }
-        (!inputs.is_empty()).then(|| Self {
-            inputs,
-            output: Some(occurrence(result)),
-        })
+        let contract = Self::read(graph, owner.module, function, 1, &|item| {
+            graph.method_parameter(owner, function, item)
+        });
+        contract.output().then_some(contract)
     }
 
     pub(super) fn discover(
@@ -282,10 +429,27 @@ impl Contract {
         module: ModuleId,
         function: &ast::StmtFunctionDef,
     ) -> Self {
+        Self::read(graph, module, function, 0, &|item| {
+            graph.function_parameter(module, function, item)
+        })
+    }
+
+    fn read(
+        graph: &SourceGraph,
+        module: ModuleId,
+        function: &ast::StmtFunctionDef,
+        skip: usize,
+        resolve: &dyn Fn(&ast::Expr) -> Option<DefinitionId>,
+    ) -> Self {
         let mut result = Self::default();
-        for (index, parameter) in function.parameters.iter_non_variadic_params().enumerate() {
+        for (index, parameter) in function
+            .parameters
+            .iter_non_variadic_params()
+            .enumerate()
+            .skip(skip)
+        {
             if let Some(annotation) = parameter.annotation()
-                && let Some(input) = Self::occurrence(graph, module, function, annotation)
+                && let Some(input) = Self::occurrence(graph, module, resolve, annotation)
                 && (parameter.default.is_none()
                     || input.nullable
                         && matches!(
@@ -298,7 +462,7 @@ impl Contract {
         }
         if !result.inputs.is_empty()
             && let Some(annotation) = function.returns.as_deref()
-            && let Some(output) = Self::occurrence(graph, module, function, annotation)
+            && let Some(output) = Self::occurrence(graph, module, resolve, annotation)
             && result
                 .inputs
                 .iter()
@@ -315,7 +479,7 @@ impl Contract {
     fn occurrence(
         graph: &SourceGraph,
         module: ModuleId,
-        function: &ast::StmtFunctionDef,
+        resolve: &dyn Fn(&ast::Expr) -> Option<DefinitionId>,
         annotation: &ast::Expr,
     ) -> Option<Occurrence> {
         let mut nullable = false;
@@ -336,7 +500,7 @@ impl Contract {
                 nullable = true;
                 vec![&*optional.slice]
             }
-            _ => return Occurrence::parse(graph, module, function, annotation),
+            _ => return Occurrence::parse(graph, module, resolve, annotation),
         };
         let mut alternative = None;
         let mut occurrence: Option<Occurrence> = None;
@@ -348,7 +512,7 @@ impl Contract {
                     return None;
                 }
             } else {
-                let mut term = Occurrence::parse(graph, module, function, arm)?;
+                let mut term = Occurrence::parse(graph, module, resolve, arm)?;
                 if let Some(previous) = &mut occurrence {
                     if term.variable != previous.variable {
                         return None;
@@ -378,12 +542,31 @@ impl Contract {
         Some(occurrence)
     }
 
+    pub(super) fn collect_callbacks(
+        &mut self,
+        graph: &SourceGraph,
+        module: ModuleId,
+        function: &ast::StmtFunctionDef,
+    ) {
+        for (index, param) in function.parameters.iter_non_variadic_params().enumerate() {
+            if let Some(annotation) = param.annotation()
+                && let Some(callback) = OpenCallback::read(graph, module, annotation)
+                && (param.default.is_none()
+                    || callback.nullable
+                        && matches!(param.default.as_deref(), Some(ast::Expr::NoneLiteral(_))))
+            {
+                self.callbacks.push((index, callback));
+            }
+        }
+    }
+
     pub(super) fn has_inputs(&self) -> bool {
-        !self.inputs.is_empty()
+        !self.inputs.is_empty() || !self.callbacks.is_empty()
     }
 
     pub(super) fn input(&self, index: usize) -> bool {
         self.inputs.iter().any(|(slot, _)| *slot == index)
+            || self.callbacks.iter().any(|(slot, _)| *slot == index)
     }
 
     pub(super) fn class_input(&self, index: usize) -> bool {
@@ -393,7 +576,9 @@ impl Contract {
     }
 
     pub(super) fn optional_callable(&self, index: usize, payload: Type, types: &Types) -> bool {
-        self.inputs.iter().any(|(slot, item)| {
+        self.callbacks.iter().any(|(slot, callback)| {
+            *slot == index && callback.nullable && callback.accepts(payload, types)
+        }) || self.inputs.iter().any(|(slot, item)| {
             *slot == index
                 && item.nullable
                 && match item.wrappers.first() {
@@ -448,12 +633,21 @@ impl Contract {
     pub(super) fn validate(
         &self,
         signature: &Signature,
+        producer: Option<native_generators::Item>,
         types: &Types,
         graph: &SourceGraph,
         classes: &Classes<'_>,
         module_id: ModuleId,
     ) -> StdResult<(), Report> {
         let module = &graph.modules[module_id];
+        for (index, callback) in &self.callbacks {
+            if !callback.accepts(signature.params[*index].ty, types) {
+                return Err(module.diagnostic(
+                    &callback.range,
+                    "the inferred callable does not match the declared container or result",
+                ));
+            }
+        }
         let mut bindings = HashMap::new();
         let mut possible = HashSet::new();
         for (index, item) in &self.inputs {
@@ -488,7 +682,12 @@ impl Contract {
             }
         }
         if let Some(item) = &self.output {
-            let ty = signature.returns;
+            // A suspended function has a void frame ABI. Its source
+            // result is the cursor whose element the solver observed.
+            let ty = match producer {
+                Some(native_generators::Item::Known(element)) => types.cursor(element),
+                _ => signature.returns,
+            };
             if item.nullable && ty == Type::None {
                 return Ok(());
             }

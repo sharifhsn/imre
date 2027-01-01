@@ -92,20 +92,10 @@ impl Checker<'_> {
                 kind: ExprKind::Builtin(Builtin::Int(None), vec![value]),
             });
         }
-        if let Some((slot, test, first, second)) = self.protocol_alternatives(value.ty) {
-            let yes = self.index_word(first, at, returned)?;
-            let no = self.index_word(second, at, returned)?;
-            return Ok(Expr {
-                ty: Type::Int,
-                kind: ExprKind::Scope {
-                    body: vec![Statement::Assign(slot, value)],
-                    value: Box::new(Expr {
-                        ty: Type::Int,
-                        kind: ExprKind::Conditional(Box::new(test), Box::new(yes), Box::new(no)),
-                    }),
-                    clear: vec![slot],
-                },
-            });
+        if let Some(index) = self.map_protocol_arms(&value, at, "index", |checker, arm| {
+            checker.index_word(arm, at, returned)
+        })? {
+            return Ok(index);
         }
         if !returned && let Type::Class(id) = value.ty {
             if self.classes.has_concrete_subclasses(id) {
@@ -118,7 +108,12 @@ impl Checker<'_> {
         self.index_type_error(value, at, returned)
     }
 
-    fn exact_index(&mut self, id: usize, receiver: Expr, at: &ast::Expr) -> Result<Expr, String> {
+    pub(super) fn exact_index(
+        &mut self,
+        id: usize,
+        receiver: Expr,
+        at: &ast::Expr,
+    ) -> Result<Expr, String> {
         self.require_protocol(id, "__index__", at)?;
         let Some(method) = self.classes.methods[id].get("__index__") else {
             return self.index_type_error(receiver, at, false);

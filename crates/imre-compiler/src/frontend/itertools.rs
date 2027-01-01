@@ -308,8 +308,26 @@ impl Checker<'_> {
         }
     }
 
-    /// Convert a concrete iterable, reusing exact tuples as required by tuple().
-    pub(super) fn iterable_tuple(&self, source: &Expr) -> Option<Expr> {
+    /// tuple(list) snapshots the current elements, but tuple(tuple) keeps
+    /// the same owner. The tag must survive until this observation.
+    pub(super) fn iterable_tuple(
+        &mut self,
+        source: &Expr,
+        at: &impl Ranged,
+    ) -> Result<Option<Expr>, String> {
+        if let Some(item) = self.types.sequence_union_element(source.ty)
+            && self.types.sequence_tuple_element(source.ty) == Some(item)
+        {
+            return self.map_protocol_arms(source, at, "tuple", |checker, arm| {
+                checker
+                    .concrete_tuple(&arm)
+                    .ok_or_else(|| error(checker.source, at, "expected a concrete sequence"))
+            });
+        }
+        Ok(self.concrete_tuple(source))
+    }
+
+    fn concrete_tuple(&self, source: &Expr) -> Option<Expr> {
         if matches!(source.ty, Type::Tuple(_) | Type::VarTuple(_)) {
             return self
                 .types

@@ -2080,6 +2080,8 @@ fn collect_class<'syntax>(
                     "__str__"
                         | "__repr__"
                         | "__bool__"
+                        | "__int__"
+                        | "__float__"
                         | "__index__"
                         | "__iter__"
                         | "__next__"

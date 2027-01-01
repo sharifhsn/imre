@@ -15,7 +15,36 @@ ROOT = Path(__file__).resolve().parent
 # here to compare the specialized loops and layouts with ordinary lowering.
 SPECIALIZATIONS = (
     "classes/scoped_receiver.py",
+    "classes/bound_factory.py",
+    "classes/attribute_reads.py",
+    "classes/typed_attributes.py",
+    "callables/boolean_cache.py",
+    "containers/nullable_keys.py",
+    "iterator_pipelines/sequence_defaults.py",
+    "iterator_pipelines/sequence_snapshot.py",
     "unions/eager_types.py",
+    "unions/record_list.py",
+    "paths/split_protocol.py",
+    "exceptions/pickle_categories.py",
+    "iterator_pipelines/sequence_enumerate.py",
+    "iterator_pipelines/sequence_producers.py",
+    "iterator_pipelines/callback_producers.py",
+    "iterator_pipelines/closure_producers.py",
+    "callables/wrapper_metadata.py",
+    "callables/wrapper_dictionary.py",
+    "classes/generic_bounds.py",
+    "classes/generic_methods.py",
+    "unions/factory_choices.py",
+    "callables/sequence_forward_alias.py",
+    "callables/container_arguments.py",
+    "classes/sequence_alias.py",
+    "iterator_pipelines/forward_enumerate.py",
+    "iterator_pipelines/sequence_spread.py",
+    "iterator_pipelines/sequence_list.py",
+    "iterator_pipelines/collection_defaults.py",
+    "primitives/numeric_protocols.py",
+    "primitives/int_bytes.py",
+    "primitives/integer_modes.py",
     "primitives/masked_arithmetic.py",
     "primitives/low_bits.py",
     "primitives/factorial.py",
@@ -294,6 +323,72 @@ ERRORS = {
 }
 
 
+def wrapped_reference(source):
+    """Explicit signed residue after each operation, independent of native lowering."""
+    import ast
+    import io
+
+    def signed(value):
+        bits = (value % (1 << 64)).to_bytes(8, "big")
+        return int.from_bytes(bits, "big", signed=True)
+
+    # Share only the input literals with the compiled program.
+    values = next(
+        ast.literal_eval(node.value) for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.List)
+        and len(node.value.elts) > 1
+    )
+    result = io.StringIO()
+    for x in values:
+        for y in values:
+            total, delta, product = map(signed, (x + y, x - y, x * y))
+            print(total, delta, product, signed(product + y) // 3, file=result)
+            print(x, y, x < y, total < 0, x >> 2, file=result)
+            print(product, delta, total, file=result)
+    return result.getvalue().encode()
+
+
+def general_cases(modes, levels):
+    cases = [
+        (path.stem, path.read_text(), integer_input() if path.stem == "integer_matrix" else "", None, modes)
+        for path in sorted((ROOT / "programs").glob("*.py"))
+    ]
+    cases.append(("pruned_dynamic_code", REJECTED["dead_dynamic_code"], "", None, modes))
+    # A literal wider than the stack formatter can handle.
+    fields = repr(["chr1", *range(64)])
+    source = (
+        f"print('|'.join(str(x) for x in {fields}))\n"
+        f"print('|'.join(map(str, {fields})))\n"
+    )
+    cases.append(("wide_row", source, "", None, modes))
+    # A private stdin line may borrow the incremental decoder's buffer.
+    # Split a UTF-8 character at the chunk boundary and omit the last LF.
+    cases.append((
+        "trimmed_stdin",
+        "import sys\nfor line in sys.stdin:\n    print(line.strip())\n",
+        "a\n\n \n" + "z" * 8186 + "é\n\u2003second\t\r\nlast",
+        None,
+        modes,
+    ))
+    # Mixed consumers share the decoded tail and any split UTF-8 prefix.
+    cases.append((
+        "remaining_stdin",
+        "import sys\n"
+        "from sys import stdin as stream\n"
+        "print(repr(stream.readlines(1)))\n"
+        "print(repr(sys.__stdin__.readline()))\n"
+        "print(repr(input()))\n"
+        "print(repr(sys.stdin.read()), end='!*')\n"
+        "print(repr(stream.read()), repr(sys.stdin.readlines()))\n",
+        "a\n\nb\n" + "z" * 8186 + "é\r\nlast\r",
+        None,
+        modes,
+    ))
+    cases.extend((name, source, "", None, levels) for name, source in SOURCE_BOUNDARIES.items())
+    cases.extend((name, source, "", error, modes) for name, (source, error) in ERRORS.items())
+    return cases
+
+
 def main() -> None:
     if not __debug__:
         raise SystemExit("validation requires Python assertions")
@@ -306,6 +401,10 @@ def main() -> None:
     parser.add_argument("--target")
     parser.add_argument("--opt-levels", nargs="+", default=["0", "3"], choices=["0", "1", "2", "3"])
     parser.add_argument("--sanitize", action="store_true")
+    parser.add_argument(
+        "--fixture", action="append", choices=SPECIALIZATIONS,
+        help="Only compare this specialization fixture against CPython (repeatable)",
+    )
     args = parser.parse_args()
     compiler = str(args.compiler.resolve())
     python = os.path.abspath(args.python) if os.path.dirname(args.python) else args.python
@@ -332,7 +431,8 @@ def main() -> None:
         # File-lifetime fixtures must not see output from another engine.
         for mode in ("cpython", *modes):
             (temporary / mode).mkdir()
-        for name, source in REJECTED.items():
+        rejected = {} if args.fixture else REJECTED
+        for name, source in rejected.items():
             path = temporary / f"{name}.py"
             path.write_text(source)
             checked = run([compiler, "check", str(path)])
@@ -346,45 +446,9 @@ def main() -> None:
                 assert refused.returncode == 1 and not binary.exists(), (name, mode, refused)
                 assert refused.stderr == checked.stderr and not refused.stdout, (name, mode, refused, checked)
                 passed += 1
-        cases = [
-            (path.stem, path.read_text(), integer_input() if path.stem == "integer_matrix" else "", None, modes)
-            for path in sorted((ROOT / "programs").glob("*.py"))
-        ]
-        cases.append(("pruned_dynamic_code", REJECTED["dead_dynamic_code"], "", None, modes))
-        # A literal wider than the stack formatter can handle.
-        fields = repr(["chr1", *range(64)])
-        source = (
-            f"print('|'.join(str(x) for x in {fields}))\n"
-            f"print('|'.join(map(str, {fields})))\n"
-        )
-        cases.append(("wide_row", source, "", None, modes))
-        # A private stdin line may borrow the incremental decoder's buffer.
-        # Split a UTF-8 character at the chunk boundary and omit the last LF.
-        cases.append((
-            "trimmed_stdin",
-            "import sys\nfor line in sys.stdin:\n    print(line.strip())\n",
-            "a\n\n \n" + "z" * 8186 + "é\n\u2003second\t\r\nlast",
-            None,
-            modes,
-        ))
-        # Mixed consumers share the decoded tail and any split UTF-8 prefix.
-        cases.append((
-            "remaining_stdin",
-            "import sys\n"
-            "from sys import stdin as stream\n"
-            "print(repr(stream.readlines(1)))\n"
-            "print(repr(sys.__stdin__.readline()))\n"
-            "print(repr(input()))\n"
-            "print(repr(sys.stdin.read()), end='!*')\n"
-            "print(repr(stream.read()), repr(sys.stdin.readlines()))\n",
-            "a\n\nb\n" + "z" * 8186 + "é\r\nlast\r",
-            None,
-            modes,
-        ))
-        cases.extend((name, source, "", None, levels) for name, source in SOURCE_BOUNDARIES.items())
-        cases.extend((name, source, "", error, modes) for name, (source, error) in ERRORS.items())
+        cases = [] if args.fixture else general_cases(modes, levels)
         # Also compare the optimized fixtures in a single-level sanitizer run.
-        for fixture in SPECIALIZATIONS:
+        for fixture in args.fixture or SPECIALIZATIONS:
             path = ROOT / "fixtures" / fixture
             cases.append((f"{path.parent.name}_{path.stem}", path.read_text(), "", None, comparisons or modes))
         for name, source, stdin, expected_error, builds in cases:
@@ -411,7 +475,22 @@ def main() -> None:
                 allowed_stderr = [actual.stderr]
                 binary.unlink()
                 passed += 1
-    print(f"Passed {passed} checks ({len(REJECTED)} rejected programs, 260 integer pairs, {', '.join(modes)}, ASan={args.sanitize})")
+                if name == "primitives_integer_modes":
+                    built = build(path, binary, [*flags, "-Cint-overflow=wrap64"])
+                    assert built.returncode == 0, (name, mode, built.stderr)
+                    actual = run([str(binary)], stdin, temporary / mode)
+                    expected = wrapped_reference(source)
+                    assert actual.returncode == 0 and not actual.stderr, (name, mode, actual)
+                    assert actual.stdout == expected, (name, mode, mismatch(actual.stdout, expected))
+                    binary.unlink()
+                    passed += 1
+    if args.fixture:
+        compared = ", ".join(comparisons or modes)
+        checks = "check" if passed == 1 else "checks"
+        fixtures = "fixture" if len(args.fixture) == 1 else "fixtures"
+        print(f"Passed {passed} focused {checks} ({len(args.fixture)} {fixtures}, {compared}, ASan={args.sanitize})")
+    else:
+        print(f"Passed {passed} checks ({len(REJECTED)} rejected programs, 260 integer pairs, {', '.join(modes)}, ASan={args.sanitize})")
 
 
 if __name__ == "__main__":

@@ -87,11 +87,24 @@ def main():
         assert collected
         invoke("--gc-sections", "-Crelro-level=full", events=["hit"], mode="run")
 
+        # Arithmetic semantics are part of both executable and object keys.
+        invoke("-Cint-overflow=wrap64", events=miss, objects="miss")
+        invoke(events=["hit"], IMREFLAGS="-C int-overflow=wrap64")
+        invoke("-Cint-overflow=python", events=["hit"], IMREFLAGS="-C int-overflow=wrap64")
+
         # Link-only changes reuse both compiled modules, but produce a different ELF.
         assert ".debug_info" not in readelf(binary, "--sections")
         invoke("--keep-debug", events=miss, objects="hit")
         assert collected == runtime_functions(binary)
         invoke("--keep-debug", mode="run", events=["hit"])
+        invoke("-Cstrip=none", events=["hit"])
+        unstripped = binary.stat().st_size
+        invoke("-C", "strip=symbols", events=miss, objects="hit")
+        assert relro(binary) == "full" and binary.stat().st_size < unstripped
+        assert ".symtab" not in readelf(binary, "--section-headers")
+        invoke(mode="run", events=["hit"], IMREFLAGS="-Cstrip=symbols")
+        invoke(events=["hit"])
+        assert collected == runtime_functions(binary)
         invoke("--no-gc-sections", events=miss, objects="hit")
         assert collected < runtime_functions(binary)
         invoke(events=["hit"], IMREFLAGS="--no-gc-sections")

@@ -60,12 +60,22 @@ pub(super) fn adapters(emitter: &mut Emitter<'_, '_>) {
     output
         .common()
         .push_str("%callable = type { ptr, ptr, [0 x ptr] }\n");
-    if uses.layouts.contains("python_function") || uses.layouts.contains("cache_callable") {
+    if [
+        "python_function",
+        "linked_function",
+        "reflected_closure",
+        "cache_callable",
+    ]
+    .iter()
+    .any(|name| uses.layouts.contains(*name))
+    {
         // A function link owns its referent and can participate in a cycle.
         output.entry_buffer().push_str("@semantics_python_function = private constant { i32, i32, ptr, i64, ptr, i64, ptr } { i32 3, i32 0, ptr null, i64 0, ptr null, i64 0, ptr null }\n");
     }
     for (name, kinds, length) in [
         ("python_function", "i32 0, i32 6", 2),
+        ("linked_function", "i32 0, i32 6, i32 6", 3),
+        ("reflected_closure", "i32 0, i32 6, i32 6, i32 6", 4),
         ("binary_reader", "i32 0, i32 6", 2),
         ("callable", "i32 0, i32 6", 2),
         ("class_factory", "i32 0, i32 11", 2),
@@ -83,7 +93,10 @@ pub(super) fn adapters(emitter: &mut Emitter<'_, '_>) {
             "@kinds_{name} = private unnamed_addr constant [{length} x i32] [{kinds}]"
         )
         .unwrap();
-        let semantics = if matches!(name, "python_function" | "cache_callable") {
+        let semantics = if matches!(
+            name,
+            "python_function" | "linked_function" | "reflected_closure" | "cache_callable"
+        ) {
             "@semantics_python_function"
         } else {
             "null"
@@ -321,6 +334,11 @@ impl Emitter<'_, '_> {
             .as_ref()
             .is_some_and(|r| matches!(r.ty, Type::IntEnum(_) | Type::StrEnum(_) | Type::Enum(_)));
         let policy = self.module.types.cache_adapter(function);
+        let closure = bound && self.module.types.is_source_closure(function);
+        let metadata = (!bound || closure)
+            && policy.is_none()
+            && self.module.types.needs_function_metadata(ty, function)
+            && self.module.types.function_site(function).is_some();
         let layout = if receiver
             .as_ref()
             .is_some_and(|r| self.module.types.binary_reader_layout(function, ty, r.ty))
@@ -328,8 +346,14 @@ impl Emitter<'_, '_> {
             "binary_reader"
         } else if policy.is_some() {
             "cache_callable"
-        } else if receiver.is_none() && self.linked_functions.contains(&function) {
-            "python_function"
+        } else if closure && metadata {
+            "reflected_closure"
+        } else if (!bound || closure) && self.linked_functions.contains(&function) {
+            if closure || metadata {
+                "linked_function"
+            } else {
+                "python_function"
+            }
         } else if receiver
             .as_ref()
             .is_some_and(|r| r.ty == Type::BuiltinClass)
@@ -388,11 +412,7 @@ impl Emitter<'_, '_> {
         } else {
             self.line(format!("store ptr null, ptr {context}"));
         }
-        if !bound
-            && policy.is_none()
-            && self.module.types.needs_function_metadata(ty, function)
-            && let Some(site) = self.module.types.function_site(function)
-        {
+        if metadata && let Some(site) = self.module.types.function_site(function) {
             let module = self.pooled_literal(site.module.as_bytes(), Type::Str);
             let name = self.pooled_literal(site.qualname.as_bytes(), Type::Str);
             let short_name = self.pooled_literal(

@@ -140,6 +140,23 @@ impl TargetCollector {
         }
     }
 
+    /// A native closure has an invocation context but still owns Python
+    /// function metadata. This does not grant any of the stronger no-capture
+    /// assumptions used for container ownership or erased callbacks.
+    pub(crate) fn metadata_sources(&self, ty: Type, types: &crate::types::Types) -> bool {
+        !self.open.contains(&ty)
+            && !self.wrapped.iter().any(|(signature, _)| *signature == ty)
+            && self
+                .constructed
+                .get(&ty)
+                .is_some_and(|entries| !entries.is_empty())
+            && self.stored_targets(ty).all(|target| {
+                (!target.bound || types.is_source_closure(target.function))
+                    && types.function_site(target.function).is_some()
+                    && types.cache_adapter(target.function).is_none()
+            })
+    }
+
     pub(crate) fn plain_sources(&self, ty: Type, source: impl Fn(usize) -> bool) -> bool {
         self.constructed
             .get(&ty)
@@ -188,7 +205,7 @@ impl TargetCollector {
         }
     }
 
-    fn finish(mut self, link_types: &HashSet<Type>) -> Layouts {
+    fn finish(mut self, link_types: &HashSet<Type>, types: &crate::types::Types) -> Layouts {
         for (ty, target) in self.wrapped.drain(..) {
             self.constructed.entry(ty).or_default().push(target);
         }
@@ -198,7 +215,7 @@ impl TargetCollector {
             .iter()
             .filter_map(|ty| self.constructed.get(ty))
             .flatten()
-            .filter(|target| !target.bound)
+            .filter(|target| !target.bound || types.is_source_closure(target.function))
             .map(|target| target.function)
             .collect();
         self.constructed.retain(|ty, _| !self.open.contains(ty));
@@ -228,7 +245,7 @@ impl Targets {
     #[cfg(test)]
     pub(crate) fn analyze(module: &Module) -> Self {
         TargetCollector::analyze(module)
-            .finish(&HashSet::new())
+            .finish(&HashSet::new(), &module.types)
             .targets
     }
 
@@ -319,7 +336,7 @@ pub(crate) fn retain_unproven_operands<'a>(
 fn wrapped_owner(expr: &ir::Expr) -> Option<&ir::Expr> {
     match &expr.kind {
         ExprKind::Builtin(
-            ir::Builtin::FunctionWrappedSet | ir::Builtin::FunctionWrappedGet(_),
+            ir::Builtin::FunctionWrappedSet { .. } | ir::Builtin::FunctionWrappedGet(_),
             args,
         ) => Some(&args[0]),
         _ => None,
@@ -339,7 +356,7 @@ pub(crate) fn layouts(
     let wrapper_owners = std::mem::take(&mut targets.wrapper_owners);
     let mut link_types: HashSet<_> = wrapper_owners.iter().map(|&(_, ty)| ty).collect();
     let source_frames = std::mem::take(&mut targets.source_frames);
-    let layouts = targets.finish(&link_types);
+    let layouts = targets.finish(&link_types, &module.types);
     let callable_targets = &layouts.targets;
     let cached = |id| module.types.cache_adapter(id).is_some();
     let unknown_signature = || {
@@ -354,9 +371,11 @@ pub(crate) fn layouts(
     link_types.retain(|ty| {
         let targets = callable_targets.get(*ty);
         targets.is_empty()
-            || targets
-                .iter()
-                .any(|target| target.bound && !cached(target.function))
+            || targets.iter().any(|target| {
+                target.bound
+                    && !cached(target.function)
+                    && !module.types.is_source_closure(target.function)
+            })
     });
     let mut link_owners = BTreeMap::<usize, Vec<&ir::Expr>>::new();
     for (id, ty) in wrapper_owners {
@@ -376,16 +395,18 @@ pub(crate) fn layouts(
             let entry = match &value.kind {
                 ExprKind::Builtin(ir::Builtin::StaticFunction(_), args) => &args[0],
                 ExprKind::Callable { function, .. }
-                    if source_frames.get(*function) == Some(&true) =>
+                    if source_frames.get(*function) == Some(&true)
+                        || module.types.is_source_closure(*function) =>
                 {
                     value
                 }
                 _ => return false,
             };
-            matches!(entry.kind, ExprKind::Callable { function, receiver: None }
-                if !cached(function)
+            matches!(&entry.kind, ExprKind::Callable { function, receiver }
+                if (receiver.is_none() || module.types.is_source_closure(*function))
+                && !cached(*function)
                     && module.types.constructor_base(entry.ty).is_none()
-                    && layouts.linked_functions.contains(&function))
+                    && layouts.linked_functions.contains(function))
         },
         |_| true,
     );
@@ -398,6 +419,7 @@ pub(crate) fn layouts(
                 let function = &module.functions[target.function];
                 target.bound
                     && !cached(target.function)
+                    && !module.types.is_source_closure(target.function)
                     && !matches!(function.locals[function.params[0]], Type::Class(_))
             })
     }) {

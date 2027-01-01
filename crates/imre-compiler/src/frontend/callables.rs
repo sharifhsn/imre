@@ -187,6 +187,9 @@ pub(super) fn invalid_aggregate(ty: Type, types: &Types) -> bool {
         ty,
         Type::Callable(_) | Type::ForwardRef(_) | Type::AnnotationValue(_) | Type::CmpKey(..)
     ) || types.record_or_callback(ty)
+        // A tagged text/function local is a single owned word. A
+        // containing record or list still requires the escape proof.
+        || matches!(types.members(ty).as_deref(), Some([Type::Str, Type::Callable(_)]))
         || types.is_partial_frame(ty)
         || types.is_dispatch_registry(ty)
     {
@@ -730,14 +733,70 @@ impl<'a> Checker<'a> {
                 "context manager factories require a direct call",
             ));
         }
-        if self.classes.producer_items.contains_key(&signature.id) {
-            return Err(error(
-                self.source,
-                node,
-                "generator functions require direct iteration",
-            ));
-        }
         let skip = usize::from(receiver.is_some());
+        if let Some(&item) = self.classes.producer_items.get(&signature.id) {
+            let native_generators::Item::Known(item) = item else {
+                return Err(error(
+                    self.source,
+                    node,
+                    "a generator callback needs a settled item type",
+                ));
+            };
+            if signature.asynchronous
+                || signature.params.iter().any(|p| {
+                    !p.kind.accepts_positional()
+                        || p.default.is_some()
+                        || p.ty == Type::Unrepresented
+                })
+                || receiver
+                    .as_ref()
+                    .is_some_and(|r| signature.params.first().is_none_or(|p| p.ty != r.ty))
+            {
+                return Err(error(
+                    self.source,
+                    node,
+                    "generator callbacks need fixed positional inputs",
+                ));
+            }
+            let ty = self.types.callable(
+                signature.params[skip..].iter().map(|p| p.ty).collect(),
+                self.types.cursor(item),
+            );
+            let factories = &self.helpers.generator_factories;
+            let cached = factories.borrow().get(&signature.id).copied();
+            let function = cached.unwrap_or_else(|| {
+                let entry = self.helpers.reserve();
+                let locals = signature.params.iter().map(|p| p.ty).collect();
+                self.helpers
+                    .finish(entry, self.generator_factory(signature.id, locals, item));
+                if self.inference.is_none() {
+                    self.types.bind_callable_entry(signature.id, entry, false);
+                }
+                factories.borrow_mut().insert(signature.id, entry);
+                entry
+            });
+            self.calls.insert(function);
+            let value = Expr {
+                ty,
+                kind: ExprKind::Callable {
+                    function,
+                    receiver: receiver.map(Box::new),
+                },
+            };
+            let value = if skip == 0 {
+                Expr {
+                    ty,
+                    kind: ExprKind::Builtin(Builtin::StaticFunction(function), vec![value]),
+                }
+            } else {
+                value
+            };
+            return if let Some(expected) = expected {
+                self.coerce(value, expected, node)
+            } else {
+                Ok(value)
+            };
+        }
         if signature.asynchronous {
             self.types
                 .set_coroutine_target(signature.id, crate::types::CoroutineTarget::Coroutine);

@@ -117,7 +117,7 @@ impl Emitter<'_, '_> {
         let word = self.word(&value);
         let operand = if source == Type::ListInt {
             debug_assert_eq!(value.ty, source);
-            debug_assert_eq!(self.module.types.collection_item(returns), Some(Type::Int));
+            debug_assert_eq!(self.module.types.collection_input(returns), Some(Type::Int));
             // Tag 2 owns an Object. The int list keeps its specialized allocation inside that view.
             let view = self.instruction(format!("call ptr @imre_box_value(i32 4, i64 {word})"));
             let address = self.instruction(format!("ptrtoint ptr {view} to i64"));
@@ -202,7 +202,10 @@ impl Emitter<'_, '_> {
                     value.operand
                 ))
             } else if returns == Type::ListInt {
-                debug_assert_eq!(self.module.types.collection_item(value.ty), Some(Type::Int));
+                debug_assert_eq!(
+                    self.module.types.collection_input(value.ty),
+                    Some(Type::Int)
+                );
                 self.instruction(format!(
                     "call i64 @imre_union_into_int_list(i64 {})",
                     value.operand

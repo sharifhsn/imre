@@ -20,7 +20,9 @@ Calls and computed initializers must follow the imports.
 
 Module functions with annotated results can use `functools.cache` or
 `functools.lru_cache` with a literal capacity. The native cache accepts fixed
-positional arguments with immutable key types. Bounded caches evict the least
+positional arguments followed by keyword-only arguments in declaration order.
+Keys must be immutable. An exact Boolean parameter uses a Boolean tuple field
+even when it is the only key. Bounded caches evict the least
 recently used key; zero disables storage, and `None` keeps all results.
 `cache_clear()` resets entries and counters. `cache_info()` returns a fresh
 immutable `CacheInfo` tuple with named fields `hits`, `misses`, `maxsize`,
@@ -1062,6 +1064,26 @@ comprehension's iteration target, following Python's syntax restrictions.
 A named match subject, such as `match (record := parse())`, preserves the target's
 declared optional shape and narrows it in matching cases. Rebinding that target
 in a guard leaves later cases inspecting the original subject.
+
+## Optional wrapping arithmetic
+
+The default is Python integer arithmetic. An explicit
+`-C int-overflow=wrap64` on `build` or `run` changes the result of each
+native binary integer addition, subtraction or multiplication to its signed
+64-bit residue. This includes the corresponding augmented assignments to
+variables, fields and items. For example, `(2**63 - 1) + 1` becomes
+`-9223372036854775808`. A wrapped intermediate can change comparison results
+and control flow. The mode can change a correct answer into an incorrect
+one for an application that needs Python integers.
+
+Integer literals, conversions, shifts, division, unary operators, mixed
+floating arithmetic, library internals and storage keep their ordinary
+semantics. This is an operator policy. It does not change all integers to
+a fixed-width storage type or assume that overflow is impossible. LLVM
+instructions wrap by definition. A wide result is represented using the
+usual integer owner. The last explicit choice wins and
+`-C int-overflow=python` restores ordinary arithmetic. Measure the two modes
+separately and exclude wrapping runs from Python-compatible scores.
 
 ## Binary64 numbers
 
@@ -2121,15 +2143,21 @@ integers, strings and booleans.
 
 An unquoted `Sequence[T]` parameter from `collections.abc` or `typing` accepts
 an exact `list[T]` or an omitted `()` default. Its body may iterate the
-parameter, apply `map(str, parameter)`, or call `len`. Parameters without a
+parameter, test its truth, apply `map(str, parameter)`, or call `len`. Parameters without a
 tuple default also support read-only indexing and slicing. A list keeps its
 identity, so mutations through existing aliases remain visible.
 
 A module-level function with a required `Sequence[T]` parameter can also accept
 an exact tuple of `T` when it uses the parameter only for iteration, integer
-indexing, or calls to the original built-in `len`. List and tuple callers share
+indexing, truth tests, or calls to the original built-ins `tuple` and `len`. List and tuple callers share
 one compiled body. For example, `def first(xs: Sequence[int]) -> int: return xs[0]`
 accepts both `first([1, 2])` and `first((1, 2))`.
+Converting a sequence to a tuple takes a shallow snapshot of list elements
+or returns the original tuple. Forwarding a parameter with an empty tuple
+default to a checked sequence input preserves its actual owner, including
+the default. A union of a nominal class and a sequence of integers,
+records, or fixed tuples can be narrowed to the sequence by `isinstance`.
+
 A function returning `Sequence[T]` can return an exact `list[T]`.
 
 A fresh dictionary can infer its type from an indexed store. This can use
@@ -2426,6 +2454,13 @@ Optimized Linux builds discard native debug sections at link time and retain
 symbol names, unwind tables and Python tracebacks. Pass `--keep-debug` to
 retain any debug information in the runtime and extension archives for native
 profilers and debuggers. `--opt-level 0` and `--sanitize` retain it by default.
+
+Linux and WebAssembly accept `-C strip=none` (also `--keep-debug`),
+`-C strip=debuginfo`, and `-C strip=symbols`. The last setting discards
+the static symbol table and debug sections for deployment. Native
+stack traces can lose their names, including sanitizer reports. Keep a
+matching unstripped build for diagnosis. WebAssembly drops DWARF by default.
+Changing the strip setting relinks cached native objects when available.
 
 Pass `-C link-arg=ARG` once for each extra argument to Clang, in command-line order.
 Use Clang's `-Wl,` syntax for linker options. For example, this Linux build writes a link map

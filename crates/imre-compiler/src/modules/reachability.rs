@@ -45,6 +45,25 @@ struct References<'a> {
 }
 
 impl<'a> Visitor<'a> for References<'_> {
+    fn visit_body(&mut self, body: &'a [ast::Stmt]) {
+        for (index, statement) in body.iter().enumerate() {
+            self.visit_stmt(statement);
+            // An unavailable extension can make the remainder of this
+            // suite unreachable. Still visit the guard and exception
+            // construction. A containing try's handlers run separately.
+            if let ast::Stmt::If(branch) = statement
+                && branch.elif_else_clauses.is_empty()
+                && matches!(branch.body.last(), Some(ast::Stmt::Raise(_)))
+                && self.graph.absent_condition(self.module, &branch.test) == Some(true)
+            {
+                if let (Some(first), Some(last)) = (body.get(index + 1), body.last()) {
+                    self.found.skipped[self.module].push(TextRange::new(first.start(), last.end()));
+                }
+                break;
+            }
+        }
+    }
+
     fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
         if self
             .graph
@@ -439,6 +458,52 @@ pub(super) fn version_condition(
 }
 
 impl SourceGraph {
+    /// This particular name comes from the missing-import handler. The
+    /// closed module graph rules out a successful import, and name
+    /// resolution rules out local shadowing or a later global write.
+    /// The load must still run (e.g. during cyclic initialization).
+    pub(crate) fn absent_condition(&self, module: ModuleId, expr: &ast::Expr) -> Option<bool> {
+        let test = expr.as_compare_expr()?;
+        let [op @ (ast::CmpOp::Is | ast::CmpOp::IsNot)] = test.ops.as_ref() else {
+            return None;
+        };
+        let operand = match test.operands.as_ref() {
+            [value, ast::Expr::NoneLiteral(_)] | [ast::Expr::NoneLiteral(_), value] => value,
+            _ => return None,
+        };
+        let name = operand.as_name_expr()?.id.as_str();
+        let source = &self.modules[module];
+        let &Binding::MemberValue(def, member) = source.bindings.get(name)? else {
+            return None;
+        };
+        // Imported aliases preserve the initializer and member index
+        // across re-exports. Check both ends of the binding before
+        // treating the captured value as immutable.
+        let owner = &self.modules[def.module];
+        if owner.rebound_values.contains(&def.statement)
+            || self.session.needs_mutable_slot(module, name)
+            || self.name_lookup(module, operand, name) != Some(super::NameLookup::Global)
+        {
+            return None;
+        }
+        let super::ModuleSnapshot::Absent { values, .. } = owner.snapshots.get(&def.statement)?
+        else {
+            return None;
+        };
+        if def.module != module {
+            let mut originals = owner
+                .bindings
+                .iter()
+                .filter(|(_, binding)| **binding == Binding::MemberValue(def, member));
+            let (key, _) = originals.next()?;
+            if originals.next().is_some() || self.session.needs_mutable_slot(def.module, key) {
+                return None;
+            }
+        }
+        let absent = matches!(values.get(member)?, super::AbsentValue::None);
+        Some(absent == (*op == ast::CmpOp::Is))
+    }
+
     /// Only fold tests whose operands are fixed by the resolved native modules.
     fn target_condition(&self, module: ModuleId, expr: &ast::Expr) -> Option<bool> {
         match expr {
@@ -1931,6 +1996,22 @@ fn definition_effect(graph: &SourceGraph, module: ModuleId, func: &ast::StmtFunc
         [] => return false,
         [one] if builtin_descriptor(graph, module, &one.expression) => return false,
         [one] => one,
+        // typing.override sets metadata on the fresh builtin descriptor.
+        // Reading that descriptor still roots the definition. An arbitrary
+        // decorator or a call in either position may have other effects.
+        [outer, inner]
+            if builtin_descriptor(graph, module, &inner.expression)
+                && matches!(
+                    outer.expression,
+                    ast::Expr::Name(_) | ast::Expr::Attribute(_)
+                )
+                && graph.resolve(module, &outer.expression)
+                    == Some(Binding::Intrinsic(Intrinsic::Override))
+                && !func.is_async
+                && func.type_params.is_none() =>
+        {
+            return false;
+        }
         [outer, inner] if builtin_descriptor(graph, module, &outer.expression) => inner,
         _ => return true,
     };

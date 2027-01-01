@@ -105,7 +105,9 @@ impl Builtin {
             | Self::ListExtendSnapshot
             | Self::ListExtendUnhinted
             | Self::SortDetach => Contract::new(true, Unknown),
-            Self::FunctionWrappedSet => Contract::new(false, Unknown),
+            Self::FunctionWrappedSet { assigned, updated } => {
+                Contract::new(*assigned || *updated, Unknown)
+            }
             Self::MarkCoroutine(_) => Contract::new(false, Unknown),
             Self::IsCoroutineFunction => Contract::new(false, PreservesOwners),
             Self::FunctionWrappedGet(_) => Contract::new(true, PreservesLists),
@@ -1555,7 +1557,7 @@ impl Builtin {
                     _ => false,
                 })
             }
-            Self::FunctionWrappedSet => {
+            Self::FunctionWrappedSet { .. } => {
                 matches!(args, [owner, target] if matches!(result, Type::Callable(_))
                     && owner.ty == result
                     && types.wrapped_link_type(result) == types.wrapped_link_type(target.ty))
@@ -1663,7 +1665,8 @@ impl Binary {
             | Self::Modulo
             | Self::LeftShift
             | Self::RightShift => true,
-            Self::Add
+            Self::Wrap64(_)
+            | Self::Add
             | Self::Subtract
             | Self::Multiply
             | Self::BitAnd
@@ -2201,6 +2204,7 @@ pub(crate) fn runtime_call_may_raise(name: &str) -> bool {
                 | "imre_int_str_repeated"
                 | "imre_decimal_int_text"
                 | "imre_int_parse"
+                | "imre_int_parse_bytes"
                 | "imre_int_parse_hex"
                 | "imre_int_float"
                 | "imre_sumprod_int_lists"

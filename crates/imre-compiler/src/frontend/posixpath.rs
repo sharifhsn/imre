@@ -149,6 +149,8 @@ impl Checker<'_> {
             operation,
             PosixPathOperation::Basename
                 | PosixPathOperation::Dirname
+                | PosixPathOperation::Split
+                | PosixPathOperation::Splitext
                 | PosixPathOperation::ExpandUser
                 | PosixPathOperation::ExpandVars
         ) {
@@ -159,13 +161,42 @@ impl Checker<'_> {
             // Typeshed's homogeneous PathLike overloads do not describe a
             // user method whose checked result can be either str or bytes.
             self.graph.checked_overload(self.module, call.range());
-            let component = |value: Expr| Expr {
-                ty: value.ty,
+            let pair = matches!(
+                operation,
+                PosixPathOperation::Split | PosixPathOperation::Splitext
+            );
+            let component = |types: &Types, value: Expr| Expr {
+                ty: if pair {
+                    types.tuple(vec![value.ty; 2])
+                } else {
+                    value.ty
+                },
                 kind: ExprKind::Builtin(Builtin::PosixPath(operation), vec![value]),
             };
             if self.types.is_text_bytes_union(path.ty)
-                && let Some(result) =
-                    self.map_path_protocol_arms(&path, at, |_, arm| Ok(component(arm)))?
+                && let Some(result) = self.map_path_protocol_arms(&path, at, |checker, arm| {
+                    let spelling = arm.ty;
+                    let parts = component(checker.types, arm);
+                    if !pair {
+                        return Ok(parts);
+                    }
+                    // Both elements have the selected spelling. Join
+                    // immutable tuple fields, never mutable containers.
+                    let mut scope = calls::ArgumentScope::default();
+                    let local = scope.hold(checker, parts);
+                    let mut fields = Vec::with_capacity(2);
+                    for i in 0..2 {
+                        let field = Expr {
+                            ty: spelling,
+                            kind: ExprKind::Field(Box::new(local.clone()), i),
+                        };
+                        fields.push(checker.coerce(field, path.ty, at)?);
+                    }
+                    Ok(scope.finish(Expr {
+                        ty: checker.types.tuple(vec![path.ty; 2]),
+                        kind: ExprKind::Tuple(fields),
+                    }))
+                })?
             {
                 return Ok(result);
             }
@@ -176,7 +207,7 @@ impl Checker<'_> {
                     "path component requires a text or bytes spelling",
                 ));
             }
-            return Ok(component(path));
+            return Ok(component(self.types, path));
         }
         if matches!(
             operation,
@@ -241,9 +272,6 @@ impl Checker<'_> {
             operation
         };
         let ty = match operation {
-            PosixPathOperation::Split | PosixPathOperation::Splitext => {
-                self.types.tuple(vec![ty, ty])
-            }
             PosixPathOperation::IsFile | PosixPathOperation::IsDir => Type::Bool,
             _ => ty,
         };

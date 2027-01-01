@@ -493,6 +493,10 @@ impl Interval {
                     max: self.max.map(|value| value >> shift.min(127)),
                 }
             }
+            Binary::Wrap64(_) => Self {
+                min: Some(i128::from(i64::MIN)),
+                max: Some(i128::from(i64::MAX)),
+            },
             Binary::Power | Binary::MatrixMultiply | Binary::Divide => Self::UNKNOWN,
         }
     }

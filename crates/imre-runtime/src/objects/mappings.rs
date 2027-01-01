@@ -402,6 +402,46 @@ trait ScalarKey: Clone + TableKey {
     unsafe fn from_owned(word: Word) -> Self;
     fn into_word(self) -> Word;
 }
+// Only representations with no valid zero word can reserve it for
+// None. In particular, this contract does not extend to bool or float.
+trait NonzeroKey: ScalarKey + InfallibleKey {}
+impl NonzeroKey for IntKey {}
+impl NonzeroKey for StrOwner {}
+impl NonzeroKey for crate::BytesOwner {}
+
+impl<K: NonzeroKey> InfallibleKey for Option<K> {}
+
+impl<K: NonzeroKey> ScalarKey for Option<K> {
+    const KIND: u32 = NULLABLE | K::KIND;
+
+    fn word(&self) -> Word {
+        self.as_ref().map_or(0, ScalarKey::word)
+    }
+
+    unsafe fn borrow(word: Word) -> ManuallyDrop<Self> {
+        if word == 0 {
+            return ManuallyDrop::new(None);
+        }
+        // SAFETY: the caller roots the exact underlying key. Move its
+        // borrowed handle directly into a non-dropping nullable view.
+        let key = unsafe { K::borrow(word) };
+        ManuallyDrop::new(Some(ManuallyDrop::into_inner(key)))
+    }
+
+    unsafe fn from_owned(word: Word) -> Self {
+        if word == 0 {
+            None
+        } else {
+            // SAFETY: the caller transfers a live owner of the declared K.
+            Some(unsafe { K::from_owned(word) })
+        }
+    }
+
+    fn into_word(self) -> Word {
+        self.map_or(0, ScalarKey::into_word)
+    }
+}
+
 // Enum tags are immutable scalar keys within their statically checked family.
 impl ScalarKey for Word {
     const KIND: u32 = 10;
@@ -1459,6 +1499,9 @@ fn default_list(element: WordKind) -> OwnedWord {
 
 enum Tables<V> {
     Int(Table<IntKey, V>),
+    NullableBytes(Table<Option<crate::BytesOwner>, V>),
+    NullableStr(Table<Option<StrOwner>, V>),
+    NullableInt(Table<Option<IntKey>, V>),
     Enum(Table<Word, V>),
     Str(Table<StrOwner, V>),
     Object(Table<ObjectKey, V>),
@@ -1470,6 +1513,9 @@ macro_rules! table {
     ($self:expr, $table:ident => $body:expr) => {
         match $self {
             Tables::Int($table) => $body,
+            Tables::NullableBytes($table) => $body,
+            Tables::NullableStr($table) => $body,
+            Tables::NullableInt($table) => $body,
             Tables::Enum($table) => $body,
             Tables::Str($table) => $body,
             Tables::Object($table) => $body,
@@ -1501,6 +1547,9 @@ impl<V: Copy> Tables<V> {
     fn new(kind: u32) -> Self {
         match kind {
             2 => Self::Int(Table::new()),
+            Option::<crate::BytesOwner>::KIND => Self::NullableBytes(Table::new()),
+            Option::<StrOwner>::KIND => Self::NullableStr(Table::new()),
+            Option::<IntKey>::KIND => Self::NullableInt(Table::new()),
             10 => Self::Enum(Table::new()),
             3 => Self::Str(Table::new()),
             5 => Self::Object(Table::new()),
@@ -1512,6 +1561,9 @@ impl<V: Copy> Tables<V> {
     fn key_kind(&self) -> u32 {
         match self {
             Self::Int(_) => 2,
+            Self::NullableBytes(_) => Option::<crate::BytesOwner>::KIND,
+            Self::NullableStr(_) => Option::<StrOwner>::KIND,
+            Self::NullableInt(_) => Option::<IntKey>::KIND,
             Self::Enum(_) => 10,
             Self::Str(_) => 3,
             Self::Object(_) => 5,
@@ -1532,6 +1584,9 @@ impl<V: Copy> Tables<V> {
     fn copy_keys(&self, result: &mut Tables<()>) -> Result<(), Error> {
         match (self, result) {
             (Self::Int(table), Tables::Int(result)) => table.copy_keys(result),
+            (Self::NullableBytes(table), Tables::NullableBytes(result)) => table.copy_keys(result),
+            (Self::NullableStr(table), Tables::NullableStr(result)) => table.copy_keys(result),
+            (Self::NullableInt(table), Tables::NullableInt(result)) => table.copy_keys(result),
             (Self::Enum(table), Tables::Enum(result)) => table.copy_keys(result),
             (Self::Str(table), Tables::Str(result)) => table.copy_keys(result),
             (Self::Object(table), Tables::Object(result)) => table.copy_keys(result),
@@ -1562,6 +1617,9 @@ impl<V: Copy> Tables<V> {
         }
         match (self, other) {
             (Self::Int(a), Self::Int(b)) => same(a, b),
+            (Self::NullableBytes(a), Self::NullableBytes(b)) => same(a, b),
+            (Self::NullableStr(a), Self::NullableStr(b)) => same(a, b),
+            (Self::NullableInt(a), Self::NullableInt(b)) => same(a, b),
             (Self::Enum(a), Self::Enum(b)) => same(a, b),
             (Self::Str(a), Self::Str(b)) => same(a, b),
             (Self::Object(a), Self::Object(b)) => same(a, b),
@@ -6532,6 +6590,52 @@ mod tests {
             drop(snapshots);
         }
         assert!(original_weak.upgrade().is_none());
+    }
+
+    #[test]
+    fn nullable_keys_distinguish_missing_none_and_zero() {
+        let set = imre_set_new(NULLABLE | 2);
+        // SAFETY: zero denotes None in this family. Every other word
+        // below is a small immediate. Both owners last until release.
+        unsafe {
+            assert_eq!(imre_set_contains(set, 0), 0);
+            for word in [0, integer(0), integer(-1), 0] {
+                imre_set_add(set, word);
+            }
+            assert_eq!(Int(imre_set_len(set)).as_small(), Some(3));
+            let it = imre_set_iter(set);
+            let mut words = Vec::new();
+            let mut word = 0;
+            while imre_mapping_iter_next(it, &mut word, std::ptr::null_mut()) != 0 {
+                words.push(word);
+            }
+            imre_object_release(it);
+            assert_eq!(words, [0, integer(0), integer(-1)]);
+            imre_set_discard(set, 0);
+            assert_eq!(imre_set_contains(set, 0), 0);
+            assert_eq!(imre_set_contains(set, integer(0)), 1);
+            imre_object_release(set);
+        }
+    }
+
+    #[test]
+    fn nullable_keys_retain_only_present_owners() {
+        let set = imre_set_new(NULLABLE | 3);
+        let text = StrOwner::new(Str::from("probe"));
+        let weak = StrOwner::downgrade(&text);
+        // SAFETY: text roots the borrowed word through insertion. The
+        // successful insertion retains it until the entry is discarded.
+        unsafe {
+            imre_set_add(set, 0);
+            imre_set_add(set, StrOwner::as_ptr(&text) as Word);
+            drop(text);
+            assert!(weak.upgrade().is_some());
+            let equal = StrOwner::new(Str::from("probe"));
+            imre_set_discard(set, StrOwner::as_ptr(&equal) as Word);
+            assert!(weak.upgrade().is_none());
+            assert_eq!(imre_set_contains(set, 0), 1);
+            imre_object_release(set);
+        }
     }
 
     #[test]

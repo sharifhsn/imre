@@ -61,10 +61,25 @@ thread_local! {
     };
 }
 
+/// Unbound functions store the attribute row in their unused context.
+/// A reflected closure instead owns its captures, public link and metadata
+/// independently. Only these layouts may be given to the reflection API.
+unsafe fn attribute_slot(function: *const Word) -> *mut *mut Word {
+    // SAFETY: generated callers prove a source function layout with a
+    // metadata slot. The four-word layout is reserved for closures here.
+    unsafe {
+        let index = if records::descriptor(function).length == 4 {
+            3
+        } else {
+            1
+        };
+        function.add(index).cast::<*mut Word>().cast_mut()
+    }
+}
+
 unsafe fn fields(function: *const Word) -> *mut Word {
-    // SAFETY: only compiler-proven unbound functions use this API. Their
-    // adapter ignores its context and the ordinary callable owns that field.
-    let attributes = unsafe { function.add(1).cast::<*mut Word>().read() };
+    // SAFETY: the caller roots a function with initialized metadata.
+    let attributes = unsafe { attribute_slot(function).read() };
     assert!(!attributes.is_null(), "missing source function metadata");
     attributes
 }
@@ -73,7 +88,7 @@ unsafe fn fields(function: *const Word) -> *mut Word {
 /// copies this record, so separately executed definitions retain distinct state.
 ///
 /// # Safety
-/// The callable owns a null context. Its module, qualname and short name are
+/// The callable owns an empty metadata slot. Its module, qualname and short name are
 /// rooted native strings. The optional docstring is null or rooted.
 /// The provider flag certifies a checked, synchronous entry with no
 /// explicit arguments and a boxed object result, including default views.
@@ -127,7 +142,8 @@ pub unsafe extern "C" fn imre_typing_declare_function(
             .or_insert_with(initial);
         // SAFETY: transfer the new owner into the empty callable context.
         unsafe {
-            site.clone().initialize_record_field(function.add(1));
+            site.clone()
+                .initialize_record_field(attribute_slot(function).cast());
         }
     });
 }
@@ -332,10 +348,10 @@ pub unsafe extern "C" fn imre_typing_function_attr(
 /// The function owns a live attribute record. On the first write its
 /// immutable, shared defaults must be copied into a private row.
 unsafe fn writable_fields(function: *mut usize, lists: bool) -> *mut usize {
-    // SAFETY: the unbound source owns this context slot. The shared
+    // SAFETY: the source owns this metadata slot. The shared
     // row contains only scalar fields, strings and a null dictionary.
     unsafe {
-        let context = function.add(1).cast::<*mut usize>();
+        let context = attribute_slot(function);
         let attrs = fields(function);
         let current = records::descriptor(attrs);
         if *attrs.add(FLAGS) & SHARED == 0 && (!lists || owned_list_slot(current).is_some()) {
@@ -485,6 +501,68 @@ pub unsafe extern "C" fn imre_typing_set_function_attr(
         }
     }
     0
+}
+
+/// Copy observable function attributes without changing the adapter target,
+/// capture, provider bit or source location. The caller installs __wrapped__
+/// last. The source dictionary is merged into a different mapping, so list
+/// values stay shared while reassignment and deletion stay independent.
+///
+/// # Safety
+/// Both arguments are rooted source functions with initialized metadata.
+/// The destination is writable and no borrowed attribute spans this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_function_copy_metadata(
+    wrapper: *mut Word,
+    wrapped: *const Word,
+    assigned: bool,
+    updated: bool,
+) {
+    if std::ptr::eq(wrapper, wrapped) {
+        return;
+    }
+    // SAFETY: the rooted source keeps every string and dictionary alive.
+    // Copy on write makes the destination row private before any updates.
+    unsafe {
+        let source = fields(wrapped);
+        let lists = if updated {
+            attached(wrapped)
+        } else {
+            std::ptr::null()
+        };
+        let target = writable_fields(wrapper, !lists.is_null());
+        if target.is_null() {
+            return;
+        }
+        for index in [0, 1, 2, DOC, 3] {
+            let value = source.add(index).cast::<*const Str>().read();
+            // __deprecated__ lives in the function dictionary. An absent
+            // key on the source leaves the destination's own key in place.
+            if if index == 3 {
+                !updated || value.is_null()
+            } else {
+                !assigned
+            } {
+                continue;
+            }
+            if !value.is_null() {
+                StrOwner::increment_strong_count(value);
+            }
+            let old = target.add(index).cast::<*const Str>().replace(value);
+            if !old.is_null() {
+                StrOwner::decrement_strong_count(old);
+            }
+        }
+        if !lists.is_null() {
+            let slot = target.add(LISTS).cast::<*const Object>();
+            let mut table = slot.read();
+            if table.is_null() {
+                table = super::mappings::imre_dict_new(WordKind::STR.raw(), WordKind::OBJECT.raw());
+                slot.write(table);
+            }
+            super::mappings::imre_dict_update(table, lists);
+        }
+    }
 }
 
 #[cfg(test)]

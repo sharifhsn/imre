@@ -33,7 +33,9 @@ pub(super) fn generator_frame(module: String, mut body: Vec<Statement>) -> State
 
 /// Source order matters when both arguments are written by name. In
 /// particular the counter expression can precede evaluation of the iterable.
-fn enumerate_arguments(call: &ast::ExprCall) -> Option<(&ast::Expr, Option<&ast::Expr>)> {
+pub(super) fn enumerate_arguments(
+    call: &ast::ExprCall,
+) -> Option<(&ast::Expr, Option<&ast::Expr>)> {
     let mut values = [None; 2];
     for (i, arg) in call.arguments.args.iter().enumerate() {
         *values.get_mut(i)? = Some(arg);
@@ -3508,7 +3510,7 @@ impl<'s> Checker<'s> {
                     "type" => self
                         .value_class(item)
                         .ok_or_else(|| self.unsupported_builtin("map(type, ...)", call))?,
-                    "tuple" => self.iterable_tuple(&item).ok_or_else(|| {
+                    "tuple" => self.iterable_tuple(&item, call)?.ok_or_else(|| {
                         error(
                             self.source,
                             call,

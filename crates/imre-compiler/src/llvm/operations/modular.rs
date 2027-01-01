@@ -205,6 +205,38 @@ impl<'a> ByteFold<'a> {
 }
 
 impl Emitter<'_, '_> {
+    /// Inputs remain borrowed until both words are read. LLVM add/sub/mul
+    /// without no-wrap flags define the full modulo-2^64 result, even for
+    /// negative values and products larger than a machine word.
+    pub(in crate::llvm) fn wrapping_integer(
+        &mut self,
+        op: crate::ir::WrappingOp,
+        left: &Value,
+        right: &Value,
+    ) -> Value {
+        use crate::ir::WrappingOp;
+        let opcode = match op {
+            WrappingOp::Add => "add",
+            WrappingOp::Subtract => "sub",
+            WrappingOp::Multiply => "mul",
+        };
+        let [a, b] = [left, right].map(|value| {
+            if value.small_integer {
+                self.instruction(format!("ashr i64 {}, 1", value.operand))
+            } else {
+                self.output.local_helper("low_word", LOW_WORD);
+                self.instruction(format!("call i64 @low_word(i64 {})", value.operand))
+            }
+        });
+        let word = self.instruction(format!("{opcode} i64 {a}, {b}"));
+        self.output.local_helper("wrap_word", WRAP_WORD);
+        Value {
+            ty: Type::Int,
+            operand: self.instruction(format!("call i64 @wrap_word(i64 {word})")),
+            small_integer: false,
+        }
+    }
+
     fn decode_slot(&mut self, slot: usize) -> String {
         let word = self.borrow_slot(slot);
         self.instruction(format!("ashr i64 {}, 1", word.operand))
@@ -491,6 +523,24 @@ power:
   br i1 %done, label %exit, label %power
 exit:
   ret i64 %next
+}
+";
+
+// Preserve the high signed bit even though immediates have only 63 bits.
+// The wide arm constructs one canonical integer from tagged zero and the
+// signed result. Dropping the bit or attaching nsw would both be incorrect.
+const WRAP_WORD: &str = "
+define internal i64 @wrap_word(i64 %raw) alwaysinline {
+  %bits = shl i64 %raw, 1
+  %back = ashr i64 %bits, 1
+  %fits = icmp eq i64 %back, %raw
+  br i1 %fits, label %small, label %wide
+small:
+  %tagged = or i64 %bits, 1
+  ret i64 %tagged
+wide:
+  %owner = call i64 @imre_int_offset(i64 1, i64 %raw)
+  ret i64 %owner
 }
 ";
 

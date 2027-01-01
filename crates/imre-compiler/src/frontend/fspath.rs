@@ -206,46 +206,13 @@ impl Checker<'_> {
         Ok(self.fspath_type_error(value, returned_by, syscall))
     }
 
-    /// Check one actual protocol operand or descriptor result, including None.
     pub(super) fn map_path_protocol_arms(
         &mut self,
         value: &Expr,
         at: &ast::Expr,
-        mut check: impl FnMut(&mut Self, Expr) -> Result<Expr, String>,
+        check: impl FnMut(&mut Self, Expr) -> Result<Expr, String>,
     ) -> Result<Option<Expr>, String> {
-        let Some((slot, test, first, second)) = self.split_protocol_union(value.ty) else {
-            return Ok(None);
-        };
-        let mut left = check(self, first)?;
-        let mut right = check(self, second)?;
-        // A branch that only raises supplies no Python value to the join.
-        if matches!(left.kind, ExprKind::Builtin(Builtin::RaiseException, _)) {
-            left.ty = right.ty;
-        } else if matches!(right.kind, ExprKind::Builtin(Builtin::RaiseException, _)) {
-            right.ty = left.ty;
-        }
-        let ty = self.types.join(left.ty, right.ty).ok_or_else(|| {
-            error(
-                self.source,
-                at,
-                "path protocol branches require compatible native return types",
-            )
-        })?;
-        Ok(Some(Expr {
-            ty,
-            kind: ExprKind::Scope {
-                body: vec![Statement::Assign(slot, value.clone())],
-                value: Box::new(Expr {
-                    ty,
-                    kind: ExprKind::Conditional(
-                        Box::new(test),
-                        Box::new(self.coerce(left, ty, at)?),
-                        Box::new(self.coerce(right, ty, at)?),
-                    ),
-                }),
-                clear: vec![slot],
-            },
-        }))
+        self.map_protocol_arms(value, at, "path", check)
     }
 
     pub(super) fn exact_fspath(

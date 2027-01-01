@@ -151,6 +151,9 @@ pub struct CompileOptions {
     pub reachable_only: bool,
     /// Disable optional Imre specializations for native differential testing.
     pub plain_native: bool,
+    /// Wrap native binary integer +, - and * at signed 64 bits. The
+    /// default preserves Python arithmetic, including arbitrary precision.
+    pub wrap_int_arithmetic: bool,
     /// Marks generated functions for LLVM's AddressSanitizer pass.
     pub address_sanitizer: bool,
     /// Installation paths for the launcher, including sites that do not exist yet.
@@ -239,6 +242,7 @@ pub fn compile(source: &str, options: &CompileOptions) -> Result<String, String>
         target_os: options.target_os,
         reachable_only: options.reachable_only,
         plain_native: options.plain_native,
+        wrap_int_arithmetic: options.wrap_int_arithmetic,
         address_sanitizer: options.address_sanitizer,
         ..Default::default()
     };
@@ -417,8 +421,9 @@ fn process_program(
     };
     site_probes.record(&mut graph.inputs);
     graph.plain_native = options.plain_native;
+    graph.wrap_int_arithmetic = options.wrap_int_arithmetic;
     // Incremental lowering caches can contain already-specialized bodies.
-    let cache = cache.filter(|_| !options.plain_native);
+    let cache = cache.filter(|_| !options.plain_native && !options.wrap_int_arithmetic);
     let mut fixed = checked_lower_with(&mut graph, cache)?;
     let (module, owners) = &mut fixed.ir;
     let program = callables::layouts(module, std::mem::take(&mut fixed.callables))?;

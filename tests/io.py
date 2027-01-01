@@ -247,6 +247,11 @@ def check_link_options(directory: Path, compiler: str, runtime: str) -> int:
     assert b"-Wl,--strip-debug" not in elf
     assert b"-Wl,--gc-sections" in elf and b"-Wl,-z,relro,-z,now" in elf
     assert b"-Wl,-dead_strip" not in elf and b"-liconv" not in elf
+    stripped = link(*linux, "-C", "strip=symbols")
+    assert b"-Wl,--strip-all" in stripped and b"-Wl,--strip-debug" not in stripped
+    restored = link(*linux, "--keep-debug", IMREFLAGS="-Cstrip=symbols")
+    assert not any(b"-Wl,--strip" in arg for arg in restored)
+    assert b"-Wl,--strip-debug" in link(*linux, "--opt-level", "0", "-Cstrip=debuginfo")
     macho = link(*macos)
     assert b"-Wl,--strip-debug" not in macho
     assert b"-Wl,-dead_strip" in macho and b"-liconv" in macho
@@ -267,7 +272,7 @@ def check_link_options(directory: Path, compiler: str, runtime: str) -> int:
         capture_output=True, timeout=60,
     )
     assert missing.returncode and b"-C requires a value" in missing.stderr
-    return 7
+    return 10
 
 
 def check_run_command(directory: Path, compiler: str, python: str, flags: list[str], timeout: float) -> int:

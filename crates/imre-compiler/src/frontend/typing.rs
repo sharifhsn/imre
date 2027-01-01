@@ -276,7 +276,7 @@ pub(super) fn collect_list_hints(
 
 /// Built-in function/type descriptors and the two separately represented
 /// wrapper attributes do not follow an ordinary function dictionary lookup.
-fn reserved_function_attribute(name: &str) -> bool {
+pub(super) fn reserved_function_attribute(name: &str) -> bool {
     matches!(
         name,
         "__annotate__"
@@ -616,6 +616,7 @@ pub(super) fn validate_functions(
     targets: &crate::callables::TargetCollector,
 ) -> Result<(), String> {
     let mut reflected = HashSet::new();
+    let mut copies = HashSet::new();
     let mut indirect = BTreeMap::<usize, Vec<&Expr>>::new();
     let mut direct = HashSet::new();
     let mut registered = HashSet::new();
@@ -627,6 +628,12 @@ pub(super) fn validate_functions(
     for (id, function) in functions.iter().chain([entry]).enumerate() {
         ir::walk_expressions(&function.body, &mut |e| {
             let operand = match &e.kind {
+                ExprKind::Builtin(Builtin::FunctionWrappedSet { assigned, updated }, args) => {
+                    if *assigned || *updated {
+                        copies.insert((e.ty, args[1].ty));
+                    }
+                    return;
+                }
                 ExprKind::Builtin(Builtin::BoxValue, args)
                     if matches!(args[0].ty, Type::Callable(_)) =>
                 {
@@ -722,8 +729,31 @@ pub(super) fn validate_functions(
         }
         reflected.extend(erased_sources);
     }
+    // The public link needs no metadata copies when no operation can
+    // see them. Require a uniform source layout only for observed copies.
+    let mut observed = HashSet::new();
+    for (wrapper, wrapped) in copies {
+        if reflected.contains(&wrapper) {
+            if wrapper != wrapped || !targets.metadata_sources(wrapper, types) {
+                return Err(
+                    "copying function metadata requires compatible source functions".into(),
+                );
+            }
+            observed.insert(wrapper);
+        }
+    }
+    types.set_wrapper_copies(observed);
+    let reflectable = reflected
+        .iter()
+        .copied()
+        .filter(|&ty| {
+            types.dispatcher(ty).is_none()
+                && types.constructor_base(ty).is_none()
+                && targets.metadata_sources(ty, types)
+        })
+        .collect::<HashSet<_>>();
     indirect.retain(|_, operands| {
-        operands.retain(|value| !safe.contains(&value.ty));
+        operands.retain(|value| !reflectable.contains(&value.ty));
         !operands.is_empty()
     });
     // All source declarations have already been checked. A closed native body with no
@@ -748,12 +778,12 @@ pub(super) fn validate_functions(
             "calling a retrieved overload requires one proven registered source signature".into(),
         );
     }
-    // A signature can include bound methods. Only its unbound sources have metadata.
+    // Exclude actual bound methods. A lifted closure has its own attribute row.
     for ty in &reflected {
         direct.extend(
             targets
                 .stored_targets(*ty)
-                .filter(|target| !target.bound)
+                .filter(|target| !target.bound || types.is_source_closure(target.function))
                 .map(|target| target.function),
         );
     }

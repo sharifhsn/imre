@@ -155,6 +155,17 @@ impl<'a> Visitor<'a> for References<'_, '_> {
     }
 
     fn visit_expr(&mut self, expr: ast::Expr<'a>) {
+        if let ast::ExprKind::If(choice) = expr.classify()
+            && let Some(taken) = self.graph.version_pair(self.module, choice.test())
+        {
+            self.visit_expr(choice.test());
+            self.visit_expr(if taken {
+                choice.body()
+            } else {
+                choice.orelse()
+            });
+            return;
+        }
         if let ast::ExprKind::Call(call) = expr.classify()
             && let ast::ExprKind::Call(factory) = call.func().classify()
             && self.graph.resolve(self.module, factory.func())
@@ -596,7 +607,9 @@ impl SourceGraph {
                 let equal = text.value().to_str() == crate::version::IMPLEMENTATION_NAME;
                 Some(equal == (op == ast::CmpOp::Eq))
             }
-            ast::ExprKind::Compare(_) => version_condition(expr, |v| self.resolve(module, v)),
+            ast::ExprKind::Compare(_) => self
+                .version_pair(module, expr)
+                .or_else(|| version_condition(expr, |v| self.resolve(module, v))),
             _ => None,
         }
     }
@@ -3034,6 +3047,32 @@ run()
             .replace("def run():", "def run(runtime):")
             .replace("run()\n", "run(3)\n");
         assert!(reachable(&shadow).is_err());
+    }
+
+    #[test]
+    fn version_prefix_ternaries_only_prune_resolved_pure_tests() {
+        let source = r#"import sys as host
+def other() -> int:
+    return len(globals())
+def run() -> int:
+    return 1 if host.version_info >= (3, 14) else other()
+print(run())
+"#;
+        reachable(source).unwrap();
+        for text in [
+            source.replace(">= (3, 14)", ">= (3, 15)"),
+            source.replace("def run()", "def run(host)"),
+            source.replace("3, 14", "1, other()"),
+        ] {
+            let graph = super::SourceGraph::single_with_mode(&text, true).unwrap();
+            assert!(
+                graph.includes(super::DefinitionId {
+                    module: graph.entry,
+                    statement: 1,
+                }),
+                "pruned {text}"
+            );
+        }
     }
 
     #[test]

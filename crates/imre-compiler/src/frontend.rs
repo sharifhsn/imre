@@ -7433,6 +7433,11 @@ impl<'a> Checker<'a> {
         reversed: bool,
         mut check: impl FnMut(&mut Self, ast::Expr<'_>) -> Result<Expr, String>,
     ) -> Result<Expr, String> {
+        if self.graph.reachable_only()
+            && let Some(taken) = crate::modules::version_prefix(value.test(), |v| self.resolve(v))
+        {
+            return check(self, if taken { value.body() } else { value.orelse() });
+        }
         let test = self.condition(value.test())?;
         let mut facts = assignments::Flow::read(self);
         let mut arm = |checker: &mut Self, truth: bool| {
@@ -13375,6 +13380,10 @@ impl<'a> Checker<'a> {
                 return self.boolean_value(boolean, None);
             }
             ast::ExprKind::Compare(compare) => {
+                if let Some(taken) = crate::modules::version_prefix(expression, |v| self.resolve(v))
+                {
+                    return Ok(Expr::boolean(taken));
+                }
                 // Only a resolved exception class and a live exception local
                 // have the native layout for an exact type test. A catch
                 // predicate would incorrectly include subclasses here.
@@ -14217,9 +14226,10 @@ impl<'a> Checker<'a> {
                         && matches!(right, Type::Int | Type::Float);
                     let records = matches!(op, ast::CmpOp::Eq | ast::CmpOp::NotEq)
                         && matches!((ty, right), (Type::Class(_), Type::Class(_)));
-                    let tuples = matches!(op, ast::CmpOp::Eq | ast::CmpOp::NotEq)
-                        && matches!((ty, right), (Type::Tuple(_), Type::Tuple(_)))
-                        && self.types.fields(ty) == self.types.fields(right);
+                    let tuples = matches!((ty, right), (Type::Tuple(_), Type::Tuple(_)))
+                        && (matches!(op, ast::CmpOp::Eq | ast::CmpOp::NotEq)
+                            && self.types.fields(ty) == self.types.fields(right)
+                            || self.types.common_tuple_order(ty, right));
                     let paths = ty.is_path() && right.is_path();
                     let variable_tuple = matches!(op, ast::CmpOp::Eq | ast::CmpOp::NotEq)
                         && matches!(
@@ -20148,15 +20158,18 @@ impl<'a> Checker<'a> {
                     ty: self.types.list(item),
                     kind: ExprKind::List(values.clone()),
                 })
-            } else if let Some(item @ (Type::Int | Type::Str)) = self
-                .types
-                .var_tuple_element(value.ty)
-                .or_else(|| self.types.homogeneous_tuple_element(value.ty))
-            {
-                let input = self.iteration_value(value.clone(), false, &call)?;
-                Some(self.collect_list(input, false, Some(item), &call)?)
             } else if matches!(self.types.element(value.ty), Some(Type::Int | Type::Str)) {
                 Some(value.clone())
+            } else if let Some(item @ (Type::Int | Type::Str)) = self
+                .types
+                .iteration_element(value.ty, false)
+                .or_else(|| self.types.homogeneous_tuple_element(value.ty))
+            {
+                // Reuse the checked iteration protocol. In particular, text
+                // yields Unicode scalars, bytes yield integers, and ordinary
+                // mapping iteration visits keys. Evaluate the source once.
+                let input = self.iteration_value(value.clone(), false, &call)?;
+                Some(self.collect_list(input, false, Some(item), &call)?)
             } else {
                 None
             };

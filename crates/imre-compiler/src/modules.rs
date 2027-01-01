@@ -57,6 +57,7 @@ pub(crate) use reachability::{
 };
 mod type_aliases;
 pub(crate) use type_aliases::FunctionBound;
+pub(crate) use type_aliases::version_prefix;
 
 pub(crate) type ModuleId = usize;
 pub(crate) type MethodId = (ModuleId, TextSize);

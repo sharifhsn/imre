@@ -980,6 +980,15 @@ Strict comparisons between instances of the same sealed dataclass may call
 `__lt__` or `__gt__` returning `bool`. In a fixed tuple of immutable keys,
 ordering stops at the first unequal field.
 
+Ordered fixed tuples can have different lengths when the field types match
+throughout their common prefix. Both tuples are evaluated before comparison.
+If the shared fields compare equal, the shorter tuple sorts first.
+
+`frozenset` accepts native iterables with a known string or integer element
+type, including text, bytes and dictionary keys. It snapshots the elements
+of its argument. Text yields individual Unicode characters and bytes yield
+integers from 0 through 255.
+
 ## Assignment and container expansion
 
 You can name a variable or typed callback `len`. A local assignment to
@@ -1938,6 +1947,12 @@ the module’s source location at build time, so neighboring resources must
 remain available when the program accesses them.
 
 `sys.getdefaultencoding()` and `sys.getfilesystemencoding()` return the native text encoding (`"utf-8"`). The native standard streams expose that encoding as `.encoding`, including through `sys.__stdin__`, `sys.__stdout__` and `sys.__stderr__`.
+
+A comparison between `sys.version_info` and a numeric tuple literal of up
+to three components uses Imre's five-field Python language version. In
+reachable-only mode, a fixed version test can also select the active arm
+of a conditional expression. A matching prefix still sorts before the full
+version. Runtime operands retain their evaluation order.
 
 Literal `hasattr(sys, name)` tests on the resolved module can use known native
 exports or the executable target. This covers `getandroidapilevel`, the Windows

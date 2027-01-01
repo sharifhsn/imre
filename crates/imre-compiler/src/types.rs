@@ -1098,6 +1098,21 @@ impl Types {
             })
     }
 
+    /// Tuple order reads both payloads using the first descriptor. Require
+    /// identical field types throughout the shorter tuple. Length breaks
+    /// a tie without consulting the remaining fields.
+    pub(crate) fn common_tuple_order(&self, left: Type, right: Type) -> bool {
+        matches!((left, right), (Type::Tuple(_), Type::Tuple(_)))
+            && self.ordered_key(left)
+            && self.ordered_key(right)
+            && self
+                .fields(left)
+                .unwrap()
+                .iter()
+                .zip(self.fields(right).unwrap())
+                .all(|(x, y)| *x == y)
+    }
+
     /// A sealed total order permits native stable sorting without comparison
     /// callbacks. Nullable fields and floats are excluded because they need
     /// fallible comparisons or Python's observable boxed-NaN identity.

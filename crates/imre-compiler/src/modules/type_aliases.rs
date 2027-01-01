@@ -11,39 +11,59 @@ pub(crate) enum FunctionBound {
     ClassOrFunction(DefinitionId),
 }
 
-/// Compare the full version tuple with a pair. The caller must
-/// independently resolve the left operand to sys.version_info.
+/// Compare the complete five-field language version with a literal
+/// prefix of its numeric components. A tie on all supplied components
+/// still orders the longer tuple last. Never convert the tuple to a
+/// decimal number or infer a language version from the host compiler.
 pub(super) fn version_test(expr: ast::Expr<'_>) -> Option<(ast::Expr<'_>, bool)> {
-    let ast::ExprKind::Compare(test) = expr.classify() else {
+    let test = expr.as_compare_expr()?;
+    let [left, right] = test.operands().as_array()?;
+    let (version, prefix, reversed) = match (left.classify(), right.classify()) {
+        (_, ast::ExprKind::Tuple(items)) => (left, items.elts(), false),
+        (ast::ExprKind::Tuple(items), _) => (right, items.elts(), true),
+        _ => return None,
+    };
+    let actual = crate::version::components(false);
+    if prefix.len() > actual.len() {
         return None;
-    };
-    let Some((version, ast::ExprKind::Tuple(pair))) = test
-        .operands()
-        .as_array()
-        .map(|[node0, node1]| (node0, node1.classify()))
-    else {
-        return None;
-    };
-    let [major, minor] = pair.elts().as_array()?;
-    let component = |expr: ast::Expr<'_>| match &expr.as_number_literal_expr()?.value() {
-        ast::Number::Int(n) => u32::try_from(n.as_i64()?).ok(),
-        _ => None,
-    };
-    let [a, b, _] = crate::version::components(false);
-    let before = (a, b) < (component(major)?, component(minor)?);
-    match test.ops() {
-        items0 if let Some([ast::CmpOp::Lt]) = items0.as_array() => Some((version, before)),
-        items0 if let Some([ast::CmpOp::GtE]) = items0.as_array() => Some((version, !before)),
-        _ => None,
     }
+    let mut order = std::cmp::Ordering::Equal;
+    for (value, item) in actual.into_iter().zip(prefix) {
+        // Validate every operand, even after an unequal leading component.
+        // Python evaluates the entire tuple before comparing it.
+        let ast::Number::Int(number) = item.as_number_literal_expr()?.value() else {
+            return None;
+        };
+        order = order.then(i64::from(value).cmp(&number.as_i64()?));
+    }
+    order = order.then(std::cmp::Ordering::Greater);
+    if reversed {
+        order = order.reverse();
+    }
+    let [op] = test.ops().as_array()?;
+    let selected = match op {
+        ast::CmpOp::Eq => order.is_eq(),
+        ast::CmpOp::NotEq => order.is_ne(),
+        ast::CmpOp::Lt => order.is_lt(),
+        ast::CmpOp::LtE => order.is_le(),
+        ast::CmpOp::Gt => order.is_gt(),
+        ast::CmpOp::GtE => order.is_ge(),
+        _ => return None,
+    };
+    Some((version, selected))
+}
+
+pub(crate) fn version_prefix(
+    expr: ast::Expr<'_>,
+    resolve: impl FnOnce(ast::Expr<'_>) -> Option<Binding>,
+) -> Option<bool> {
+    let (version, result) = version_test(expr)?;
+    (resolve(version) == Some(Binding::Intrinsic(Intrinsic::SysVersionInfo))).then_some(result)
 }
 
 impl SourceGraph {
-    /// A matching prefix is smaller than version_info, which has five fields.
     pub(crate) fn version_pair(&self, module: ModuleId, expr: ast::Expr<'_>) -> Option<bool> {
-        let (version, result) = version_test(expr)?;
-        (self.resolve(module, version) == Some(Binding::Intrinsic(Intrinsic::SysVersionInfo)))
-            .then_some(result)
+        version_prefix(expr, |v| self.resolve(module, v))
     }
 
     /// Resolve the declared name and whether its TypeVar has a default.

@@ -93,6 +93,8 @@ SPECIALIZATIONS = (
     "primitives/enumerated_selection.py",
     "primitives/monotonic_time.py",
     "primitives/sys_presence.py",
+    "primitives/version_prefixes.py",
+    "primitives/typed_prefix_collections.py",
     "floats/evaluation.py",
     "floats/truncate.py",
     "floats/private_complex.py",

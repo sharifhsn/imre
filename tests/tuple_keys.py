@@ -8,6 +8,8 @@ import assignments
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "tuple_keys"
 REJECTED = {
+    "prefix_incompatible": 'def f(a: tuple[int, str], b: tuple[str]) -> bool:\n    return a < b',
+    "prefix_optional": 'def f(a: tuple[int | None, str], b: tuple[int | None]) -> bool:\n    return a >= b',
     "mutable_key": 'values: dict[tuple[list[int]], int] = {}',
     "mutable_nested_key": 'values: set[tuple[int, tuple[dict[str, int]]]] = set()',
     "float_key": 'values: dict[tuple[float], int] = {}',

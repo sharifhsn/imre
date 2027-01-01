@@ -1,0 +1,59 @@
+{
+  "cpus": [
+    4
+  ],
+  "entry_sha256": "9a881e038a3dcede30fae7cabda42348486d4a042470c54b2bd0a1bdd079c07f",
+  "checks": [
+    {
+      "before": {
+        "wall_ns": 50276334889,
+        "cpu_ms": 49163.221,
+        "max_rss_kib": 166232
+      },
+      "after": {
+        "wall_ns": 57598620085,
+        "cpu_ms": 55884.832,
+        "max_rss_kib": 166136
+      }
+    },
+    {
+      "after": {
+        "wall_ns": 55723727355,
+        "cpu_ms": 47290.818,
+        "max_rss_kib": 165972
+      },
+      "before": {
+        "wall_ns": 50998306469,
+        "cpu_ms": 48088.304,
+        "max_rss_kib": 165632
+      }
+    },
+    {
+      "before": {
+        "wall_ns": 54927972413,
+        "cpu_ms": 44324.381,
+        "max_rss_kib": 166592
+      },
+      "after": {
+        "wall_ns": 44594752800,
+        "cpu_ms": 35290.447,
+        "max_rss_kib": 165852
+      }
+    },
+    {
+      "after": {
+        "wall_ns": 46967354130,
+        "cpu_ms": 39744.38,
+        "max_rss_kib": 165800
+      },
+      "before": {
+        "wall_ns": 48333469859,
+        "cpu_ms": 46965.04,
+        "max_rss_kib": 165628
+      }
+    }
+  ],
+  "exit_code": 1,
+  "before_sha256": "85b6466c18c2951883e13a4176d91e53766898afb5f7e6902cafb0abc4ce42d3",
+  "after_sha256": "88aad0d2fab2cc93d0329afb06d125ba7ef585f3348f4605fc83e8f9ef8959ec"
+}

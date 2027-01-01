@@ -637,6 +637,18 @@ fn sequence_layout() -> SequenceLayout {
     }
 }
 
+impl Words {
+    pub(super) fn clear_integer_rows(&mut self) {
+        assert_eq!(self.kind.base(), 4);
+        for &word in self.values.iter().rev() {
+            // SAFETY: the buffer owns each list word. Null denotes an
+            // absent value or a slot whose owner was transferred.
+            unsafe { crate::imre_list_release(word as *const List) };
+        }
+        self.values.clear();
+    }
+}
+
 impl Drop for Words {
     fn drop(&mut self) {
         if self.kind == WordKind::STRUCT_ROWS {
@@ -661,11 +673,7 @@ impl Drop for Words {
             return;
         }
         if self.kind.base() == 4 {
-            for &word in self.values.iter().rev() {
-                // SAFETY: the buffer owns each list word. Null denotes an
-                // absent value or a slot whose owner was transferred.
-                unsafe { crate::imre_list_release(word as *const List) };
-            }
+            self.clear_integer_rows();
             return;
         }
         if self.values.spilled() && self.kind.can_queue_release() {

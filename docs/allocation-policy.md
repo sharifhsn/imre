@@ -14,6 +14,14 @@ specialization. The Rust toolchain migration keeps the current policy.
   low-bit tags and reports the exact requested size. Up to 64 empty,
   layout-compatible slots can be retained per thread **after** the final
   weak release. No live Python value is reused.
+* [Integer row storage](../crates/imre-runtime/src/objects/sequences/rows.rs)
+  can retain at most two empty sequence handles on the owning thread.
+  Only a unique, weak-free list of integer lists qualifies, with capacity
+  at most 32 rows. Each occurrence of a row releases its independent
+  reference in reverse order, including repeated aliases. A nested list
+  join can reuse that empty capacity. Mock histories, other element types
+  and larger buffers take the ordinary destruction path. Reentrant access
+  and thread teardown bypass the cache.
 * [RecordBatch](../crates/imre-runtime/src/objects/records.rs) decodes some
   fixed records into stable, independently released slots in a shared block
   of 64 words. Survivors keep the block alive. There is no bulk assumption

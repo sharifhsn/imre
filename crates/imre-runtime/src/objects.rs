@@ -363,9 +363,18 @@ pub unsafe extern "C" fn imre_object_release(value: *const Object) {
 }
 
 /// Give a live Popen's final language owner to subprocess._active before its
-/// allocation is destroyed. All other object owners follow the usual Rc drop.
-fn release_object_owner(owner: crate::ObjectOwner) {
+/// allocation is destroyed. Unique integer row sequences can instead
+/// release their children and keep the empty allocation for another join.
+fn release_object_owner(mut owner: crate::ObjectOwner) {
     if crate::ObjectOwner::strong_count(&owner) == 1 {
+        if let Some(object) = crate::ObjectOwner::get_mut(&mut owner)
+            && let Storage::Sequence(rows) = object.0.0.get_mut()
+        {
+            if rows.kind.raw() == 4 {
+                sequences::rows::recycle(owner);
+            }
+            return;
+        }
         processes::retain_live_owner(&owner);
     }
 }

@@ -3,6 +3,7 @@ use crate::Word;
 
 mod assignment;
 mod joins;
+pub(super) mod rows;
 
 use crate::{StrOwner, string_cursor};
 use num_traits::{Signed, ToPrimitive};

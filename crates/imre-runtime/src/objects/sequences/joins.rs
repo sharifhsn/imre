@@ -86,11 +86,8 @@ pub(super) unsafe fn insert_row(parts: &[ListPart]) -> Option<Result<*const Obje
                 let first = a.map_or(0..0, |stop| contiguous(input.len(), 0, stop));
                 let last = contiguous(input.len(), tail.first, 0);
                 let total = first.len() + last.len() + 1;
-                let mut result = Words::new(4);
-                result
-                    .values
-                    .try_reserve_exact(total)
-                    .map_err(|_| Error::allocation())?;
+                let mut owner = rows::reserved(total)?;
+                let result = rows::words(&mut owner);
                 // One pass over the source owners and one publication of
                 // the destination length. In particular a shared row in both
                 // slices needs a separate owner for each occurrence.
@@ -108,9 +105,8 @@ pub(super) unsafe fn insert_row(parts: &[ListPart]) -> Option<Result<*const Obje
                 }
                 debug_assert_eq!(out, start.add(total));
                 result.values.set_len(total);
-                crate::ObjectOwner::try_new(Object(StorageCell::new(result.into_storage())))
-                    .map(crate::ObjectOwner::into_raw)
-                    .map_err(|_| Error::memory_error())
+                result.update_header();
+                Ok(crate::ObjectOwner::into_raw(owner))
             })())
         })
     }

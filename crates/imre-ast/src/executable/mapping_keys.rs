@@ -2,9 +2,10 @@
 use std::collections::HashSet;
 use std::fmt::Write;
 
+use flat_python_ast::str::TripleQuotes;
 use num_bigint::BigInt;
 use num_traits::ToPrimitive;
-use ruff_python_ast::{self as ast, str::TripleQuotes};
+use ruff_python_ast as ast;
 use ruff_python_literal::escape::{AsciiEscape, UnicodeEscape};
 use ruff_text_size::Ranged;
 

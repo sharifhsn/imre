@@ -1232,7 +1232,12 @@ impl Session {
     ) -> Result<(ParsedModuleRef, HashMap<TextSize, usize>), String> {
         let file = || Span::from(ruff_source_file::SourceFileBuilder::new(path, source).finish());
 
-        if let Some(issue) = input.first_issue(parsed.errors().first()) {
+        if let Some(issue) = input.first_issue(
+            parsed
+                .errors()
+                .first()
+                .map(|e| e.location.start().to_usize()),
+        ) {
             let end = TextSize::try_from(issue.offset).unwrap();
             let start = source[..issue.offset].rfind('\n').map_or(0, |i| i + 1);
             let indent = TextRange::new(TextSize::try_from(start).unwrap(), end);

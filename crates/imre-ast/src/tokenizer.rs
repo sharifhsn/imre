@@ -6,8 +6,8 @@
 //! positions before crossing the native runtime boundary.
 
 use crate::indentation::{columns, next_depth};
-use ruff_python_ast::token::{TokenFlags, TokenKind as K};
-use ruff_python_parser::{Mode, lexer::lex};
+use flat_python_ast::token::{TokenFlags, TokenKind as K};
+use flat_python_parser::{Mode, lexer::lex};
 use std::collections::VecDeque;
 use std::rc::Rc;
 

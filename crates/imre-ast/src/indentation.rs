@@ -1,7 +1,9 @@
 //! Adapt CPython's indentation columns to the pinned Ruff lexer while retaining source offsets.
 
-use ruff_python_ast::token::TokenKind;
-use ruff_python_parser::{Mode, ParseError, Parsed, lexer::lex};
+use flat_python_ast::token::TokenKind;
+use flat_python_parser::{Mode, lexer::lex};
+#[cfg(feature = "compiler")]
+use ruff_python_parser::Parsed;
 use std::borrow::Cow;
 
 #[derive(Clone, Copy, Debug)]
@@ -33,18 +35,21 @@ impl<'a> Source<'a> {
     }
 
     /// Prefer a grammar error in an earlier statement to a later indentation error.
-    pub fn first_issue(&self, error: Option<&ParseError>) -> Option<Error> {
+    pub fn first_issue(&self, parser_error_start: Option<usize>) -> Option<Error> {
         self.issue.filter(|issue| {
-            error.is_none_or(|e| {
+            parser_error_start.is_none_or(|start| {
                 // An unrepresentable view can still have an ordinary parser diagnostic.
-                issue.kind != "NotImplementedError" && e.location.start().to_usize() >= issue.start
+                issue.kind != "NotImplementedError" && start >= issue.start
             })
         })
     }
 
+    #[cfg(feature = "compiler")]
     pub fn parse_module(&self) -> Result<Parsed<ruff_python_ast::ModModule>, String> {
         let parsed = ruff_python_parser::parse_module(&self.text);
-        if let Some(issue) = self.first_issue(parsed.as_ref().err()) {
+        if let Some(issue) =
+            self.first_issue(parsed.as_ref().err().map(|e| e.location.start().to_usize()))
+        {
             return Err(issue.to_string());
         }
         parsed.map_err(|e| e.to_string())

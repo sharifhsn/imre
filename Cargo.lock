@@ -1090,11 +1090,11 @@ dependencies = [
  "ruff_python_ast 0.0.23",
  "ruff_python_ast 0.0.25",
  "ruff_python_codegen",
- "ruff_python_literal",
+ "ruff_python_literal 0.0.25",
  "ruff_python_parser 0.0.23",
  "ruff_python_parser 0.0.25",
  "ruff_python_stdlib",
- "ruff_python_trivia 0.0.23",
+ "ruff_python_trivia 0.0.25",
  "ruff_text_size 0.0.23",
  "ruff_text_size 0.0.25",
  "ryu",
@@ -1214,7 +1214,7 @@ dependencies = [
  "num-traits",
  "regex-automata",
  "regex-syntax",
- "ruff_python_literal",
+ "ruff_python_literal 0.0.25",
  "rusqlite",
  "rustix",
  "serde",
@@ -2114,7 +2114,7 @@ version = "0.0.23"
 source = "git+https://github.com/sharifhsn/ruff.git?rev=c91f079db0180640f810e6675b95bff818f72480#c91f079db0180640f810e6675b95bff818f72480"
 dependencies = [
  "ruff_python_ast 0.0.23",
- "ruff_python_literal",
+ "ruff_python_literal 0.0.23",
  "ruff_python_parser 0.0.23",
  "ruff_source_file 0.0.23",
  "ruff_text_size 0.0.23",
@@ -2153,6 +2153,18 @@ dependencies = [
  "icu_properties",
  "itertools",
  "ruff_python_ast 0.0.23",
+]
+
+[[package]]
+name = "ruff_python_literal"
+version = "0.0.25"
+source = "git+https://github.com/sharifhsn/ruff.git?rev=1720ef03997ae951aa668afcbf83a409741a62f5#1720ef03997ae951aa668afcbf83a409741a62f5"
+dependencies = [
+ "bitflags",
+ "icu_normalizer",
+ "icu_properties",
+ "itertools",
+ "ruff_python_ast 0.0.25",
 ]
 
 [[package]]
@@ -2936,7 +2948,7 @@ dependencies = [
  "ruff_python_codegen",
  "ruff_python_edits",
  "ruff_python_importer",
- "ruff_python_literal",
+ "ruff_python_literal 0.0.23",
  "ruff_python_parser 0.0.23",
  "ruff_python_stdlib",
  "ruff_python_trivia 0.0.23",

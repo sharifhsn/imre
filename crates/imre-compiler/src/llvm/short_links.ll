@@ -1,11 +1,12 @@
 ; Scan at most sixteen more links, counting every logical Python call.
-; A tagged integer mismatch proves inequality. For a heap integer use
+; Raw keys have no tag. For a tagged heap integer use
 ; the ordinary frame, since different owners can still represent equal keys.
 ; A failed guard must enter the original frame with an untouched graph.
 walk_start:
   %first_pair = and i64 %own_key, %next_key
   %first_small = trunc i64 %first_pair to i1
-  br i1 %first_small, label %walk_begin, label %full_frame, !prof !1
+  %keys_known = or i1 RAW, %first_small
+  br i1 %keys_known, label %walk_begin, label %full_frame, !prof !1
 walk_begin:
   %depth_pointer = load ptr, ptr @active.depth
   %depth_now = load i32, ptr %depth_pointer
@@ -39,7 +40,8 @@ walk_read:
 walk_unequal:
   %simple = trunc i64 %following_key to i1
   %short = icmp ult i32 %level, 16
-  %more = and i1 %simple, %short
+  %key_known = or i1 RAW, %simple
+  %more = and i1 %key_known, %short
   br i1 %more, label %walk_again, label %full_frame, !prof !1
 walk_again:
   %next_level = add nuw i32 %level, 1

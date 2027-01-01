@@ -7,6 +7,20 @@
 use super::words::word_operator;
 use crate::ir::{self, Builtin, ExprKind, Module, Node, Statement, Type};
 
+impl ir::Expr {
+    /// The same logical field can use tagged or raw physical storage.
+    /// This view is for structural proofs, never for choosing ownership.
+    pub(crate) fn stored_field(&self) -> Option<(&Self, usize)> {
+        match &self.kind {
+            ExprKind::Field(owner, index) => Some((owner, *index)),
+            ExprKind::Builtin(Builtin::WordField(index), args) if let [owner] = args.as_slice() => {
+                Some((owner, *index))
+            }
+            _ => None,
+        }
+    }
+}
+
 impl Module {
     pub(crate) fn word_field(&self, owner: Type, index: usize) -> bool {
         matches!(owner, Type::Class(id)
@@ -116,7 +130,8 @@ pub(crate) fn specialize(module: &mut Module) {
                     ExprKind::Builtin(op, args) => {
                         // Opaque runtime operations can inspect or manufacture
                         // records without going through a typed field access.
-                        // Plain owner transfers do not inspect the payload.
+                        // Plain owner transfers and identity comparisons
+                        // only need the receiver, never its stored integers.
                         if !matches!(
                             op,
                             Builtin::GlobalGet(_)
@@ -127,6 +142,8 @@ pub(crate) fn specialize(module: &mut Module) {
                                 | Builtin::UnionProject
                                 | Builtin::UnionInject
                                 | Builtin::IsNone
+                                | Builtin::NominalIdentity
+                                | Builtin::PointerIdentity
                                 | Builtin::ExactRecord(_)
                         ) && !matches!((op, args.as_slice()), (Builtin::Append, [list, item])
                             if matches!(item.ty, Type::Class(_))

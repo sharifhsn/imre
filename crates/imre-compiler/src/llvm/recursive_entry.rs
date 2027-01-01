@@ -11,14 +11,8 @@ fn local(expr: &Expr, slot: usize) -> bool {
 }
 
 fn field(expr: &Expr, slot: usize, ty: Type) -> Option<usize> {
-    if expr.ty == ty
-        && let ExprKind::Field(object, index) = &expr.kind
-        && local(object, slot)
-    {
-        Some(*index)
-    } else {
-        None
-    }
+    let (object, index) = expr.stored_field()?;
+    (expr.ty == ty && local(object, slot)).then_some(index)
 }
 
 // A method-initialized attribute is a guarded load in a temporary scope.
@@ -166,9 +160,9 @@ pub(super) fn returning_arm(
     {
         return None;
     }
-    // Exact integer keys can compare equal even when their owners differ.
-    // Word equality suffices. Two equal integers with distinct backing
-    // allocations simply use the ordinary numeric comparison in the frame.
+    // Equal bits prove equal keys for both layouts. Unequal bits only
+    // prove inequality for raw keys or two tagged immediates. Distinct
+    // heap owners can represent the same integer.
     let ExprKind::Compare(values, ops) = &test.kind else {
         return None;
     };
@@ -228,7 +222,9 @@ return_link:
     )
     .unwrap();
     if let Some(flag) = walk {
+        let raw = module.word_field(function.returns, key);
         let steps = include_str!("short_links.ll")
+            .replace("RAW", if raw { "true" } else { "false" })
             .replace("CLASS", &class)
             .replace("READY", &flag.to_string())
             .replace("LINK", &link.to_string())
@@ -259,6 +255,29 @@ mod tests {
             source.replace("if update:", "print(update)\n            if update:"),
         ] {
             assert!(!emits_walk(&changed));
+        }
+    }
+
+    #[test]
+    fn word_keys_preserve_recursive_paths_without_testing_their_low_bits() {
+        let source = include_str!("../../../../tests/fixtures/classes/recursive_return.py");
+        let mut options = CompileOptions::default();
+        let tagged = compile(source, &options).unwrap();
+        assert!(tagged.contains("%keys_known = or i1 false, %first_small"));
+        options.policy.integers = crate::IntegerSemantics::Wrap64;
+        let words = compile(source, &options).unwrap();
+        assert!(words.contains("%keys_known = or i1 true, %first_small"));
+        assert!(words.contains("%key_known = or i1 true, %simple"));
+        for unsafe_step in [
+            source.replace("next_node.key !=", "next_node.key + 1 !="),
+            source.replace("resolve(update)", "resolve(False)"),
+            source.replace("if update:", "print(update)\n            if update:"),
+        ] {
+            assert!(
+                !compile(&unsafe_step, &options)
+                    .unwrap()
+                    .contains("walk_start:")
+            );
         }
     }
 

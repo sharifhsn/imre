@@ -14336,26 +14336,8 @@ slow:
 /// overflow constraints before falling back to arbitrary-precision arithmetic.
 fn bitwise_helpers() -> String {
     let mut output = String::new();
-    for (op, number) in [("and", 5), ("or", 6), ("xor", 7)] {
-        // AND/OR commonly mask a small value with a literal. XOR often
-        // combines full-width values whose high bits vary independently.
-        // Share its arithmetic for both widths rather than predicting them.
-        let short_path = if op == "xor" {
-            String::new()
-        } else {
-            format!(
-                r#"  %both = and i64 %a, %b
-  %tag = and i64 %both, 1
-  %small = icmp eq i64 %tag, 1
-  br i1 %small, label %fast, label %extended, !prof !1
-fast:
-  %result = {op} i64 %a, %b
-  %encoded = or i64 %result, 1
-  ret i64 %encoded
-extended:
-"#
-            )
-        };
+    output.push_str(include_str!("llvm/int_xor.ll"));
+    for (op, number) in [("and", 5), ("or", 6)] {
         // Neither a negative short nor two wide values make an invalid
         // pair on their own. Only a mixed-width pair with a negative
         // short needs signed extension beyond the inline positive range.
@@ -14364,7 +14346,16 @@ extended:
             r#"
 define internal i64 @int_{op}(i64 %a, i64 %b) alwaysinline {{
 entry:
-{short_path}  %at = and i64 %a, 3
+  %both = and i64 %a, %b
+  %tag = and i64 %both, 1
+  %small = icmp eq i64 %tag, 1
+  br i1 %small, label %fast, label %extended, !prof !1
+fast:
+  %result = {op} i64 %a, %b
+  %encoded = or i64 %result, 1
+  ret i64 %encoded
+extended:
+  %at = and i64 %a, 3
   %bt = and i64 %b, 3
   %ax = icmp eq i64 %at, 2
   %bx = icmp eq i64 %bt, 2

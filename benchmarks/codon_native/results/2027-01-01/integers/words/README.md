@@ -8,6 +8,10 @@ Numbers below describe this revision, except for the explicitly marked
 scan repeat. These are diagnostic inputs, including set partition at 12.
 Only default results belong in the Python-compatible comparison.
 
+The later [Go field and call-depth study](bounds/README.md) compares the
+default compiler before and after proving some integer layouts automatically.
+It includes a same-revision wrap64 profile and raw timing samples.
+
 ## Paired results
 
 Median process times in milliseconds for 12 interleaved launches on CPU 0

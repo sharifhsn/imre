@@ -1123,6 +1123,22 @@ A named match subject, such as `match (record := parse())`, preserves the target
 declared optional shape and narrows it in matching cases. Rebinding that target
 in a guard leaves later cases inspecting the original subject.
 
+## Proven integer fields under default semantics
+
+An isolated record may store an integer field as a raw signed word even
+under Python arithmetic. Its initial values must be nonnegative and fit
+in 63 bits. Every writer must preserve that interval. The current proof
+covers bitwise `&=`, `|=` and `^=`, bounded replacements and restoration
+of a snapshot from the same field with one definition. An operand may
+come from a private list of bounded literals or `randrange(stop)` results
+if the compiler sees every store and all reads use indexing. The check
+leaves calls, exceptions and evaluation order intact. An unbounded value,
+a mutable alias to the source list, an inherited layout or any unknown
+writer keeps the general integer representation.
+
+See the [Go profiles and paired trials](../benchmarks/codon_native/results/2027-01-01/integers/words/bounds/README.md)
+for measurements with and without explicit wrapping.
+
 ## Optional wrapping arithmetic
 
 The default is exact Python integer arithmetic. Supply

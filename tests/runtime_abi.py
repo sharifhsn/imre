@@ -10,8 +10,13 @@ import sys
 from pathlib import Path
 
 
-def scalar(value):
+def scalar(value, *, parameter=False):
     value = re.sub(r" %\S+$| align \d+|\b(?:nonnull|zeroext)\b", "", value).strip()
+    # LLVM pointer capture and memory effects do not change the C ABI.
+    # Keep these parameter-only and reject unknown attributes, especially
+    # those that introduce an indirect argument or change how it is passed.
+    if parameter and re.fullmatch(r"ptr(?:\s+(?:nocapture|readonly))+", value):
+        return "ptr"
     # Reject non-C conventions, varargs, aggregates and indirect parameters.
     if not re.fullmatch(r"void|ptr|double|i\d+", value):
         raise ValueError(f"unsupported LLVM scalar {value!r}")
@@ -34,7 +39,9 @@ def signatures(path, mode, declared=()):
                 ):
                     continue  # Only extensions use this Python.h function.
                 try:
-                    params = ", ".join(map(scalar, args.split(","))) if args else ""
+                    params = ", ".join(
+                        scalar(arg, parameter=True) for arg in args.split(",") if args
+                    )
                     shape = f"{scalar(result)}({params})"
                 except ValueError as error:
                     raise ValueError(f"{path}:{number} {name}: {error}") from error

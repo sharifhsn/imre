@@ -352,3 +352,28 @@ study, then use `objcopy -O binary --only-section=.text app text.bin` and
 The ELF string table grew and the build ID changed. Raw images from
 `objcopy -O binary --remove-section=.note.gnu.build-id --strip-all`
 also matched. No timing improvement is claimed.
+
+## Native call contexts
+
+[Raw samples and profiles](call-contexts) for `ddd75899a` use the
+[frame placement command](#frame-placement) with 12 rounds. The input,
+Clang, candidate and paired baseline hashes are in the summaries. Both
+batches use the same Codon binary for a given workload. Each execution
+matches the reference answer. The comparison is only meaningful on these
+inputs, where Codon's integer semantics give that answer.
+
+| Input | Policy | First native ms | Candidate ms | Codon ms | Median paired candidate / Codon | Wins | Candidate instructions | Bytes | Peak KiB |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Go | Python | 1,801.70 | 1,415.79 | 1,223.77 | 1.136 | 2/12 | 5,397,809,944 | 43,608 | 2,944 |
+| Go | wrap64 | 1,518.31 | 1,206.93 | 1,164.44 | 1.042 | 3/12 | 4,326,053,682 | 30,056 | 2,816 |
+| Primes | Python | 82.39 | 7.54 | 36.67 | 0.210 | 12/12 | 74,426,437 | 21,584 | 1,280 |
+| Primes | wrap64 | 29.90 | 4.95 | 52.01 | 0.123 | 12/12 | 20,619,887 | 16,608 | 640 |
+
+The compiler separates the updating and read-only families of
+`Square.find` and `Square.remove`. Two further calls reuse an existing
+implementation. This saves 484,084,876 instructions in Python mode
+and 467,922,208 in wrapping mode against [definite presence](#definite-presence).
+The wrapping version now executes fewer instructions than Codon while
+losing nine of twelve pairs on wall time. Timings include process startup.
+The median *kernel* ratios are 1.146 and 1.047 on Go, 0.197 and 0.111 on
+primes. All ratios are medians of per-round quotients.

@@ -1812,13 +1812,14 @@ impl Checker<'_> {
         Ok(selected.map(|value| scope.finish(value)))
     }
 
-    /// An ABC annotation is a contract, not storage. Use it only for a
-    /// closed scalar result. A class or instance value must be loaded using
-    /// its actual provider, and a missing attribute must still raise.
+    /// The common base can describe a read without having storage of its
+    /// own. Keep an ABC's declared scalar contract. Otherwise a concrete
+    /// property can supply the result layout for a read on a base view.
+    /// interface_data_read checks every provider against that layout and
+    /// emits an AttributeError on the arms without the member.
     pub(super) fn interface_data_type(&self, class: usize, name: &str) -> Option<Type> {
         let record = &self.classes.declarations.definitions[class];
-        if !record.abc
-            || name.starts_with("__")
+        if name.starts_with("__")
             || !self.classes.has_concrete_subclasses(class)
             || record.fields.iter().any(|field| field.name == name)
             || record.static_bindings.contains_key(name)
@@ -1827,6 +1828,27 @@ impl Checker<'_> {
             || !self.graph.modules[record.definition.module].is_python_source()
         {
             return None;
+        }
+        if !record.abc {
+            if record.abstract_methods.contains(name)
+                || self.classes.methods[class].contains_key(name)
+            {
+                return None;
+            }
+            // A type-checking-only property leaves no runtime descriptor.
+            // Resolve against the actual MRO. Never execute a property to
+            // establish the layout or replace a property by a field.
+            return self
+                .classes
+                .declarations
+                .concrete_layouts(class)
+                .find_map(|layout| {
+                    if layout == class || !self.has_property(layout, name) {
+                        return None;
+                    }
+                    let ty = self.classes.methods[layout].get(name)?.returns;
+                    (ty != Type::Unrepresented).then_some(ty)
+                });
         }
         let hint = record
             .node()
@@ -1900,10 +1922,7 @@ impl Checker<'_> {
                 checker.direct_class_attribute(attribute, layout, Some(view), Some(ty))?
             } else if decl.fields.iter().any(|field| field.name == name) {
                 let (object, index, layout) = checker.field_value(attribute, view)?;
-                Expr {
-                    ty: layout,
-                    kind: ExprKind::Field(Box::new(object), index),
-                }
+                checker.loaded_field(attribute, object, index, layout)
             } else {
                 calls::failed_call(
                     ty,

@@ -524,10 +524,20 @@ impl Checker<'_> {
             }
             let callee = self.expr(decorator.expression())?;
             let Some((inputs, result)) = self.types.signature(callee.ty) else {
+                // A deferred factory error is more useful than a second
+                // diagnostic about the placeholder left at the call site.
+                if callee.is_unrepresented()
+                    && let Some(failure) = self.unrepresented.borrow().clone()
+                {
+                    return Err(failure);
+                }
                 return Err(error(
                     self.source,
                     &decorator,
-                    "a source decorator must have a fixed callable signature",
+                    &format!(
+                        "a source decorator must have a fixed callable signature, got {}",
+                        self.type_name(callee.ty)
+                    ),
                 ));
             };
             let [input] = inputs.as_slice() else {

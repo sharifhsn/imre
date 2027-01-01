@@ -8921,7 +8921,16 @@ impl<'a> Checker<'a> {
                 let context = if assignment.value().is_lambda_expr() && !self.module_scope {
                     self.local_lambda_context(name.id(), *later)
                 } else if (empty_list && self.types.element(self.returns).is_some()
-                    || empty_dict && self.types.mapping(self.returns).is_some())
+                    || empty_dict && self.types.mapping(self.returns).is_some()
+                    // A local initialized to None can be filled by a later
+                    // branch or loop. A direct return supplies the slot ABI,
+                    // never a fact about whether the assignment executes.
+                    || !self.module_scope
+                        && assignment.value().is_none_literal_expr()
+                        && self.types.payload(self.returns).is_some()
+                        && assignment.targets().iter().any(|target| {
+                            self.graph.session.inferred_local_definitions(self.module, target).is_some()
+                        }))
                     && returned()
                 {
                     Some(self.returns)
@@ -20133,7 +20142,10 @@ impl<'a> Checker<'a> {
                     return Err(error(
                         self.source,
                         &call,
-                        "hash requires a string, bytes, or a known frozen hash projection",
+                        &format!(
+                            "hash requires a supported immutable key, got {}",
+                            self.type_name(args[0].ty)
+                        ),
                     ));
                 }
             };

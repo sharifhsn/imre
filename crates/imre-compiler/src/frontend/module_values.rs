@@ -14,8 +14,16 @@ struct ModuleSlot {
     provisional_return: bool,
 }
 
+pub(super) fn initializer_call(id: usize) -> Statement {
+    Statement::Expr(Expr {
+        ty: Type::None,
+        kind: ExprKind::Call(id, ir::CallArgs::positional(Vec::new())),
+    })
+}
+
 #[derive(Default)]
 pub(super) struct ModuleValues {
+    guarded: HashMap<DefinitionId, [Vec<usize>; 2]>,
     /// A reached initializer may still be waiting for a callee during this inference round.
     waiting: RefCell<HashMap<DefinitionId, Failure>>,
     pub(super) missing_bindings: RefCell<std::collections::BTreeMap<usize, Report>>,
@@ -45,6 +53,13 @@ pub(super) struct ModuleValues {
 }
 
 impl ModuleValues {
+    pub(super) fn with_guarded_helpers(graph: &SourceGraph, entry: bool, first: usize) -> Self {
+        Self {
+            guarded: graph.guarded_helpers(entry, first),
+            ..Self::default()
+        }
+    }
+
     /// Each declaration owns a single tuple for its entire class lifetime,
     /// including references through aliases and subclasses.
     fn initialize_class_tuples(
@@ -1173,6 +1188,19 @@ impl Checker<'_> {
             };
             let yes = self.record_constructor_value(a, base, ty, guard.test())?;
             let no = self.record_constructor_value(b, base, ty, guard.test())?;
+            let [yes, no] = if let Some(arms) = self.globals.guarded.get(&definition) {
+                let mut initialize = |calls: &[usize], value| {
+                    self.calls.extend(calls.iter().copied());
+                    Expr::scope(
+                        calls.iter().copied().map(initializer_call).collect(),
+                        value,
+                        Vec::new(),
+                    )
+                };
+                [initialize(&arms[0], yes), initialize(&arms[1], no)]
+            } else {
+                [yes, no]
+            };
             Expr {
                 ty,
                 kind: ExprKind::Conditional(Box::new(test), Box::new(yes), Box::new(no)),

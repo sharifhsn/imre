@@ -965,6 +965,51 @@ else:
             library = header.format(flag=flag) + selection + tail
             yield f"local-choice-{tag}-{flag}", dict(providers, library=library), entry, output, None, True
 
+    # A conditional first import initializes only the selected provider.
+    # The same module may occur in both arms and twice in one arm.
+    # First-use order and single execution must hold on both paths.
+    fresh = header.replace("import small\nimport large\n", 'print("prefix")\n')
+    both = dict(
+        providers,
+        alpha='print("alpha")\n',
+        beta='print("beta")\n',
+        small="import alpha\nimport beta\nimport alpha\n" + providers["small"],
+        large="import beta\nimport alpha\n" + providers["large"],
+    )
+    for flag, order in (
+        (False, b"beta\nalpha\nlarge\n5 12\n"),
+        (True, b"alpha\nbeta\nsmall\n4 11\n"),
+    ):
+        library = fresh.format(flag=flag) + branch + tail
+        output = b"prefix\ntest\n" + order
+        yield f"local-choice-first-{flag}", dict(both, library=library), entry, output, None, True
+        # The entry module also has to run the right initializer, even
+        # when its only use of the class is via a function and an alias.
+        direct = library.removeprefix('print("prefix")\n') + "\nprint(use())\n"
+        yield f"local-choice-entry-{flag}", both, direct, b"test\n" + order, None, True
+
+    # The first provider is already present. Its initializer must never
+    # run a second time. The other provider must never run at all.
+    mixed = "import small\n" + fresh.format(flag=True) + branch + tail
+    failing = providers["large"] + '\nraise ValueError("unused provider")\n'
+    yield "local-choice-failure", dict(providers, library=mixed, large=failing), entry, b"small\nprefix\ntest\n4 11\n", None, True
+
+    # Parent initialization can select its own child. A second hop to a
+    # shared sibling does not publish either unchosen provider.
+    relative = branch.replace("from small", "from .small").replace("from large", "from .large")
+    package = {
+        "library/__init__": fresh.format(flag=True) + relative + tail,
+        "library/base": 'print("base")\n' + base,
+        "library/small": providers["small"].replace("from root", "from .base"),
+        "library/large": providers["large"].replace("from root", "from .base"),
+    }
+    yield "local-choice-package", package, entry, b"prefix\ntest\nbase\nsmall\n4 11\n", None, True
+
+    # A separate unconditional import needs its own publication proof.
+    library = fresh.format(flag=False) + branch + tail
+    later = "from library import use\nimport small\nprint(use())\n"
+    yield "local-choice-reject-reimport", dict(providers, library=library), later, b"prefix\ntest\nlarge\nsmall\n5 12\n", None, False
+
     # A different keyword contract on the unchosen class is still unsafe
     # for the shared constructor adapter. Never bypass module __getattr__.
     mismatch = providers["large"].replace(

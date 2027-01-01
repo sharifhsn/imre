@@ -1866,7 +1866,7 @@ fn lower_graph(
     // associate a structural callback with a particular class identity.
     types.clear_factory_views();
     let helpers = Helpers::new(inference.len() + graph.initializer_helpers(entry_declarations));
-    let globals = ModuleValues::default();
+    let globals = ModuleValues::with_guarded_helpers(graph, entry_declarations, inference.len());
     let mut initializations = Vec::new();
     let checker_for = |module| {
         Checker::new(
@@ -2030,6 +2030,7 @@ fn lower_graph(
     };
     let functions = &mut completed;
     let first_initializer = functions.len() + factories.len();
+    debug_assert_eq!(inference.len(), first_initializer);
     let initializer_ids = first_initializer..first_initializer + initializations.len();
     let mut initialization_order = Vec::with_capacity(initializations.len());
     let module_bodies = initializations.into_iter().map(|initialization| {
@@ -2336,10 +2337,9 @@ fn lower_graph(
             });
             functions[id].body.insert(0, prefix);
         }
-        startup.push(Statement::Expr(Expr {
-            ty: Type::None,
-            kind: ExprKind::Call(id, ir::CallArgs::positional(Vec::new())),
-        }));
+        if !graph.guarded_initializer(module_id) {
+            startup.push(module_values::initializer_call(id));
+        }
     }
     entry.body.splice(..0, startup);
     let source_frames = if track_frames {

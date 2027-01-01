@@ -6,52 +6,6 @@
 use super::*;
 
 impl Loader<'_> {
-    /// Each arm snapshots a class from an already initialized source module.
-    /// No import can be hoisted across the test. In particular, a provider
-    /// loaded only by the other arm would not satisfy this proof.
-    pub(super) fn published_class_choice<'a>(
-        &self,
-        id: ModuleId,
-        statement: ast::Stmt<'a>,
-    ) -> Option<(&'a str, [DefinitionId; 2])> {
-        let guard = statement.as_if_stmt()?;
-        let [otherwise] = guard.elif_else_clauses().as_array()?;
-        if otherwise.test().is_some() || !self.allow_imports {
-            return None;
-        }
-        let arm = |body: ast::Suite<'a>| {
-            let [item] = body.as_array()?;
-            let import = item.as_import_from_stmt()?;
-            let [alias] = import.names().as_array()?;
-            if import.is_lazy() || import.module().is_none() || alias.name().as_str() == "*" {
-                return None;
-            }
-            let provider = self.import_name(id, import).ok()?;
-            let &target = self.by_name.get(&provider)?;
-            let LocalProvider::Published(def) =
-                self.published_binding(target, alias.name().as_str())?
-            else {
-                return None;
-            };
-            if self.loading.contains_key(&def.module)
-                || !self.modules[def.module]
-                    .parsed
-                    .suite()
-                    .at(def.statement)
-                    .is_class_def_stmt()
-                || self
-                    .session
-                    .needs_mutable_slot(def.module, alias.name().as_str())
-            {
-                return None;
-            }
-            Some((alias.asname().unwrap_or_else(|| alias.name()).as_str(), def))
-        };
-        let (name, a) = arm(guard.body())?;
-        let (other, b) = arm(otherwise.body())?;
-        (name == other && !self.modules[id].bindings.contains_key(name)).then_some((name, [a, b]))
-    }
-
     pub(super) fn local_source_imports(&mut self) -> Result<(), String> {
         if !self.allow_imports {
             return Ok(());
@@ -184,6 +138,7 @@ impl Loader<'_> {
         };
         let module = &self.modules[child];
         if child >= eager
+            || self.scheduled_conditionally(child)
             || module.initializer_only
             || !module.is_python_source()
             || module.name.rsplit_once('.') != Some((package, name))
@@ -200,13 +155,13 @@ impl Loader<'_> {
     /// consumer must prove publication at every possible initializer call.
     fn eager_binding(&self, name: &str, symbol: &str, eager: usize) -> Option<LocalProvider> {
         let &id = self.by_name.get(name)?;
-        if id >= eager || self.modules[id].initializer_only {
+        if id >= eager || self.modules[id].initializer_only || self.scheduled_conditionally(id) {
             return None;
         }
         self.published_binding(id, symbol)
     }
 
-    fn published_binding(&self, id: ModuleId, symbol: &str) -> Option<LocalProvider> {
+    pub(super) fn published_binding(&self, id: ModuleId, symbol: &str) -> Option<LocalProvider> {
         let source = &self.modules[id];
         if source.is_package || !source.is_python_source() || self.may_have_getattr(id) {
             return None;
@@ -258,7 +213,8 @@ impl Loader<'_> {
         };
         if let Some(&id) = self.by_name.get(name) {
             let module = &self.modules[id];
-            return Ok((!module.initializer_only
+            return Ok((!self.scheduled_conditionally(id)
+                && !module.initializer_only
                 && !module.bundled
                 && module.archive.is_none()
                 && !module.is_package

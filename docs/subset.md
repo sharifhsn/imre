@@ -1242,11 +1242,18 @@ executable statements. Use `--extension-path DIRECTORY` to search an
 additional directory for source modules or [native extensions](extensions.md).
 Any imported Python must itself fit the native subset.
 
-After both providers have initialized, a two-arm module conditional can
-import either of two compatible classes into the same new name. The test
-runs once. The selected constructor can be aliased and used by later
-functions. Providers with dynamic attribute lookup, mutable exports or
-incompatible initializer signatures do not qualify.
+A two-arm module conditional can import either of two compatible classes
+into the same new name. The guard runs once. Only the selected provider
+and its dependencies run, in first-import order, including when the arms
+import the same dependencies in different orders. Providers initialized
+before the guard keep their existing values. The selected constructor
+can be aliased and used by later functions.
+
+Both providers must have fixed class exports and compatible initializer
+signatures. Their package, if any, must already be loading or initialized.
+Nested conditional loads, new extension modules, dynamic attribute hooks
+and later independent imports of a conditional provider are unsupported.
+A conditionally loaded child is unavailable as a fixed package attribute.
 
 `imre check` and `imre build` resolve imports under one module root. By default this is the entry file's directory, or the parent of its outermost package when enclosing directories contain `__init__.py`. `--module-root DIRECTORY` selects the root explicitly. An entry inside a package follows `python -m package.program` semantics: enclosing package initializers are loaded and relative imports are valid. A package `__main__.py` can be the entry; `__init__.py` itself cannot.
 

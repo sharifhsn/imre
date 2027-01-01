@@ -40,6 +40,7 @@ pub(crate) use keyword_bounds::KeywordEntry;
 mod entry_profile;
 pub(crate) mod static_exports;
 
+mod guarded_imports;
 mod local_imports;
 mod namedtuple_fields;
 mod ordered_imports;
@@ -205,8 +206,8 @@ pub(crate) enum ModuleSnapshot {
     Shared,
     Intrinsic(Intrinsic),
     Values(Vec<DefinitionId>),
-    /// Both providers are published before this guard. The chosen class
-    /// is stored once and aliases read the same constructor value.
+    /// Run the selected schedule, if any, and store one class value.
+    /// Aliases read the same constructor.
     ClassChoice([DefinitionId; 2]),
     Absent {
         alias: TextRange,
@@ -3093,6 +3094,7 @@ pub(crate) struct SourceGraph {
     /// Split literal prefixes at imports so allocations and package exports are
     /// available to the child at the original point in Python's initialization.
     initialization: Vec<(ModuleId, Range<usize>)>,
+    guarded: guarded_imports::Schedules,
     pub(crate) errno_names: Vec<String>,
 }
 
@@ -4587,6 +4589,7 @@ impl ModuleText<'_> {
 }
 
 struct Loader<'a> {
+    capture: Option<guarded_imports::Capture>,
     target_platform: Option<&'static str>,
     local_declarations: BTreeSet<String>,
     fs: FileSystem<'a>,
@@ -4619,6 +4622,7 @@ struct Loader<'a> {
     frozen_modules: bool,
     reachable_only: bool,
     initialization: Vec<(ModuleId, Range<usize>)>,
+    guarded: guarded_imports::Schedules,
     pub(crate) errno_names: Vec<String>,
 }
 
@@ -4690,6 +4694,8 @@ impl<'a> Loader<'a> {
             frozen_modules: true,
             reachable_only: false,
             initialization: Vec::new(),
+            guarded: guarded_imports::Schedules::default(),
+            capture: None,
             errno_names: Vec::new(),
         })
     }
@@ -4941,6 +4947,7 @@ impl<'a> Loader<'a> {
             by_name: self.by_name,
             entry,
             initialization: self.initialization,
+            guarded: self.guarded,
             errno_names: self.errno_names,
         };
         let exclusions = (0..graph.modules.len())
@@ -5294,12 +5301,12 @@ impl<'a> Loader<'a> {
                             return Err(module.error(&statement, "reading a partially initialized package requires runtime import ordering. Move this import before executable statements"));
                         }
                         self.ordered_imports |= !simple;
-                        self.initialization.push((id, segment..index));
+                        self.schedule(id, segment..index);
                         segment = index;
                         executable = false;
                     } else if definition_prefix {
                         // A child can call a definition that already exists in this module.
-                        self.initialization.push((id, segment..index));
+                        self.schedule(id, segment..index);
                         segment = index;
                     }
                     definition_prefix = false;
@@ -5308,7 +5315,7 @@ impl<'a> Loader<'a> {
                         .keys()
                         .any(|at| (segment..index).contains(at))
                     {
-                        self.initialization.push((id, segment..index));
+                        self.schedule(id, segment..index);
                         segment = index;
                     }
                     let pending = self.pending_reexports.len();
@@ -5321,7 +5328,7 @@ impl<'a> Loader<'a> {
                     {
                         // The target decides which forward symbols exist. A failed from-import
                         // must precede the next imported module, even if its alias is unused.
-                        self.initialization.push((id, segment..index + 1));
+                        self.schedule(id, segment..index + 1);
                         segment = index + 1;
                     }
                 }
@@ -5478,7 +5485,19 @@ impl<'a> Loader<'a> {
                             entry_global = true;
                         }
                     }
-                    let choice = self.published_class_choice(id, statement);
+                    let choice = if is_entry && executable {
+                        None
+                    } else {
+                        let site = DefinitionId {
+                            module: id,
+                            statement: index,
+                        };
+                        self.class_choice(site, statement, &mut segment)
+                            .map_err(|error| self.modules[id].error(&statement, &error))?
+                    };
+                    if is_entry && choice.is_some() {
+                        entry_global = true;
+                    }
                     let branch = choice
                         .map(|(name, _)| name)
                         .or_else(|| branch_initializer(statement));
@@ -5641,10 +5660,10 @@ impl<'a> Loader<'a> {
             && let Some(Range { start, .. }) = self.modules[id].ordered_script()
             && segment < start
         {
-            self.initialization.push((id, segment..start));
+            self.schedule(id, segment..start);
             segment = start;
         }
-        self.initialization.push((id, segment..suite.len()));
+        self.schedule(id, segment..suite.len());
         Ok(())
     }
 
@@ -6643,13 +6662,16 @@ impl<'a> Loader<'a> {
             )),
         ];
         for (implementation, source) in bundles.into_iter().flatten() {
-            if self.by_name.contains_key(implementation) {
-                continue;
-            }
-            let path = self.private_implementation_path(implementation)?;
-            let id = self.add(path.clone(), path, implementation.into(), false, source)?;
-            self.modules[id].bundled = true;
-            self.scan(id)?;
+            self.require_provider(implementation, |loader| {
+                if let Some(&id) = loader.by_name.get(implementation) {
+                    return Ok(id);
+                }
+                let path = loader.private_implementation_path(implementation)?;
+                let id = loader.add(path.clone(), path, implementation.into(), false, source)?;
+                loader.modules[id].bundled = true;
+                loader.scan(id)?;
+                Ok(id)
+            })?;
         }
         Ok(module)
     }
@@ -6815,7 +6837,7 @@ impl<'a> Loader<'a> {
 
     /// An unresolved sealed from-import may ask the selected bundled file for its exports.
     /// Ordinary module loads keep their checked definitions.
-    fn load_source(&mut self, name: &str, usage: ImportUse) -> Result<ModuleId, String> {
+    fn resolve_source(&mut self, name: &str, usage: ImportUse) -> Result<ModuleId, String> {
         let unread = usage == ImportUse::Initialization;
         if name == PATH_METADATA {
             return Err("the private path implementation is not an importable module".into());
@@ -7445,9 +7467,11 @@ impl<'a> Loader<'a> {
                     "importing {name:?} would overwrite a fixed package binding"
                 ));
             }
-            self.modules[parent]
-                .bindings
-                .insert(child.to_owned(), binding);
+            if !self.conditional_child(id) {
+                self.modules[parent]
+                    .bindings
+                    .insert(child.to_owned(), binding);
+            }
         }
         Ok(())
     }

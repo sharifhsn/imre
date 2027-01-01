@@ -86,7 +86,7 @@ pub(super) fn resumable_method(
     kind: crate::classes::MethodKind,
 ) -> bool {
     if kind != crate::classes::MethodKind::Instance
-        || method.name.as_str().starts_with("__")
+        || (method.name.as_str().starts_with("__") && method.name.as_str() != "__iter__")
         || method.is_async
         || !method.decorator_list.is_empty()
     {

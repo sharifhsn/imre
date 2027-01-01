@@ -3740,11 +3740,78 @@ impl IoBase {
     }
 }
 
+/// Runtime membership in the iteration ABCs is a property of the type.
+/// A legacy __getitem__ loop can run without satisfying Iterable. No user
+/// code should run just to inspect any of these structural requirements.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CollectionProtocol {
+    Iterable,
+    Iterator,
+    Collection,
+}
+
+impl CollectionProtocol {
+    pub(crate) fn methods(self) -> &'static [&'static str] {
+        match self {
+            Self::Iterable => &["__iter__"],
+            Self::Iterator => &["__iter__", "__next__"],
+            Self::Collection => &["__len__", "__iter__", "__contains__"],
+        }
+    }
+
+    /// Builtin storage kinds include registered virtual subclasses. Never
+    /// consult a generic shape here. A heterogeneous object test can carry
+    /// only a kind tag, with no type arguments or usable shape index.
+    pub(crate) fn accepts(self, ty: Type) -> bool {
+        match ty {
+            Type::Iterator
+            | Type::Cursor(_)
+            | Type::CsvReader(_)
+            | Type::TextIO
+            | Type::StringIO
+            | Type::BinaryIO
+            | Type::BytesIO
+            | Type::TextWrapper
+            | Type::TextOutput
+            | Type::ByteOutput => self != Self::Collection,
+            Type::Str
+            | Type::StrLiteral(_)
+            | Type::StrEnum(_)
+            | Type::Bytes
+            | Type::ByteArray
+            | Type::ByteView(_)
+            | Type::FloatView(_)
+            | Type::FloatArray(_)
+            | Type::ListInt
+            | Type::List(_)
+            | Type::Tuple(_)
+            | Type::VarTuple(_)
+            | Type::CodecInfo
+            | Type::Range
+            | Type::StringIterable
+            | Type::Deque(_)
+            | Type::Set(_)
+            | Type::Dict(_)
+            | Type::ChainMap(_)
+            | Type::CsvRow
+            | Type::StringKeys
+            | Type::FrozenStrings
+            | Type::FrozenInts
+            | Type::ReadOnlyMapping(_)
+            | Type::ReadOnlyObjectMapping
+            | Type::Context
+            | Type::WeakKeyDict(_) => self != Self::Iterator,
+            _ => false,
+        }
+    }
+}
+
 /// Sealed Python runtime categories; parameterized container annotations are
 /// never runtime classes, and exception categories use their existing hierarchy.
 #[derive(Clone, Copy)]
 pub(crate) enum InstanceType {
     Exact(Type),
+    CollectionProtocol(CollectionProtocol),
     /// An exact builtin string, excluding nominal string subclasses.
     ExactText,
     ContextVar,
@@ -3779,6 +3846,7 @@ impl InstanceType {
 
     pub(crate) fn accepts(self, ty: Type, types: &crate::types::Types) -> bool {
         match self {
+            Self::CollectionProtocol(protocol) => protocol.accepts(ty),
             Self::IoBase(base) => base.matches(ty) != Some(false),
             Self::Exact(Type::CompletedProcess(..)) => matches!(ty, Type::CompletedProcess(..)),
             Self::ContextVar => matches!(ty, Type::ContextVar(_)),

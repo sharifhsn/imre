@@ -10806,6 +10806,9 @@ impl<'a> Checker<'a> {
         let region = TextRange::new(first.start(), last.end());
         body.iter().all(|stmt| match stmt {
             ast::Stmt::Expr(s) => narrowing::expression_assignments(&s.value).is_empty(),
+            ast::Stmt::Raise(s) => s.exc.iter().chain(&s.cause).all(|operand| {
+                narrowing::expression_assignments(operand).is_empty()
+            }),
             ast::Stmt::Assign(s) if !self.module_scope && self.global_assignment(stmt).is_none() => {
                 matches!(s.targets.as_slice(), [ast::Expr::Name(name)]
                     if narrowing::expression_assignments(&s.value).is_empty()

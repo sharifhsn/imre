@@ -1586,6 +1586,32 @@ impl Checker<'_> {
             return Err(self.unsupported_builtin("typing.Sequence", expression));
         }
         let numeric = self.collection_binding(expression);
+        let protocol = match numeric {
+            Some(Binding::Intrinsic(Intrinsic::Iterable)) => Some(ir::CollectionProtocol::Iterable),
+            Some(Binding::Intrinsic(Intrinsic::Iterator)) => Some(ir::CollectionProtocol::Iterator),
+            _ if annotations::collection_annotation(numeric) => {
+                Some(ir::CollectionProtocol::Collection)
+            }
+            _ => None,
+        };
+        if let Some(protocol) = protocol {
+            // User classes use the existing exact descriptor tests. Membership
+            // follows the class MRO, never attributes on the instance. An
+            // inherited Mapping supplies its own __contains__ mixin.
+            let mut accepted = vec![InstanceType::CollectionProtocol(protocol)];
+            let declarations = self.classes.declarations;
+            for (id, class) in declarations.definitions.iter().enumerate() {
+                if (class.mapping && protocol != ir::CollectionProtocol::Iterator)
+                    || protocol
+                        .methods()
+                        .iter()
+                        .all(|&method| class.concrete_methods.contains(method))
+                {
+                    accepted.push(Exact(declarations.instance(id)));
+                }
+            }
+            return Ok(accepted);
+        }
         let number = numeric == Some(Binding::Intrinsic(Intrinsic::Number));
         if number || numeric == Some(Binding::Intrinsic(Intrinsic::Named("numbers.Rational"))) {
             // Int includes bool and IntEnum; Fraction inherits Rational and Number.
@@ -1952,6 +1978,11 @@ impl Checker<'_> {
                     }
                 }
                 mask |= match class {
+                    InstanceType::CollectionProtocol(protocol)
+                        if protocol.accepts(Type::ListInt) =>
+                    {
+                        Kind::List.bit() | Kind::Dict.bit()
+                    }
                     InstanceType::List => Kind::List.bit(),
                     InstanceType::Dict => Kind::Dict.bit(),
                     InstanceType::Exact(Type::Calendar(ir::CalendarType::Date)) => {
@@ -1975,6 +2006,7 @@ impl Checker<'_> {
                 matches!(
                     c,
                     InstanceType::StrEnum
+                        | InstanceType::CollectionProtocol(_)
                         | InstanceType::IntEnum
                         | InstanceType::Exact(Type::Str | Type::Int)
                 )
@@ -2452,6 +2484,7 @@ impl Checker<'_> {
                 Some(false)
             }
             ExprKind::Bool(value) => Some(*value),
+            ExprKind::Scope { value, .. } => self.instance_condition(value),
             ExprKind::Builtin(Builtin::IsInstance(classes), args) => {
                 let mut result = None;
                 for member in self.instance_members(args[0].ty) {

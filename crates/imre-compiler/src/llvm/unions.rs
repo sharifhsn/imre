@@ -474,6 +474,9 @@ impl Emitter<'_, '_> {
         for &class in classes {
             let current = if value.ty == Type::StringIterable {
                 match class {
+                    InstanceType::CollectionProtocol(protocol) => {
+                        protocol.accepts(value.ty).to_string()
+                    }
                     InstanceType::Tuple | InstanceType::List => {
                         let tag = if matches!(class, InstanceType::List) {
                             2

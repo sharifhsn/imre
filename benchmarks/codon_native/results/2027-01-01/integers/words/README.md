@@ -65,3 +65,6 @@ tool hashes. All native outputs matched the CPython reference.
 
 The [isolated update experiment](updates/README.md) measures conversion
 costs in Go again after specializing operations with two tagged inputs.
+
+The [signed-word call comparison](calls/README.md) retests this build
+at both primes input sizes with matching executable and output hashes.

@@ -19,10 +19,17 @@ pub(super) struct Field {
 
 impl Field {
     /// Ordinary inferred attributes cannot be confused with a class shadow,
-    /// a slot that accepts None, or a descriptor. For an exact int the unused
-    /// zero word represents absence, including for 0 (encoded as 1).
-    pub(super) fn inferred(layout: &mut Vec<Type>, types: &Types, ty: Type) -> Self {
-        let ready = if ty == Type::Int {
+    /// a slot that accepts None, or a descriptor. With Python integers
+    /// the unused zero word represents absence, including for 0 (encoded
+    /// as 1). A raw i64 needs every bit pattern, including zero.
+    pub(super) fn inferred(
+        layout: &mut Vec<Type>,
+        types: &Types,
+        ty: Type,
+        graph: &SourceGraph,
+    ) -> Self {
+        let raw = graph.policy.wraps_integers() && !graph.plain_native;
+        let ready = if ty == Type::Int && !raw {
             None
         } else {
             let slot = layout.len();
@@ -41,6 +48,10 @@ impl Field {
             ty,
             shared: None,
         }
+    }
+
+    pub(super) fn independent_integer(self) -> bool {
+        self.ty == Type::Int && self.ready.is_some() && self.shared.is_none()
     }
 
     fn raw(self, types: &Types, owner: Expr) -> Expr {

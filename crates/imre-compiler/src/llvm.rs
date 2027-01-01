@@ -1642,7 +1642,12 @@ impl Emitter<'_, '_> {
             ExprKind::Call(..) => self.selected_list_field(expression)?,
             // A successful presence check cannot detach the local root.
             // Emit it before touching the payload, including its raise arm.
-            ExprKind::Scope { .. } if read_only_guarded_field(expression) => {
+            // A raw field is also read-only, but it cannot be borrowed
+            // as a tagged handle. A conversion can create a new owner.
+            ExprKind::Scope { value, .. }
+                if !matches!(value.kind, ExprKind::Builtin(Builtin::WordField(_), _))
+                    && read_only_guarded_field(expression) =>
+            {
                 self.emit_checked_projection(expression)
             }
             // An inert index cannot replace a field in the receiver. The
@@ -5022,8 +5027,19 @@ impl Emitter<'_, '_> {
             && let [receiver, index] = args.as_slice()
             && let Some(list) = self.immediate_projection(receiver)
         {
-            let nonnegative = self.nonnegative_index(index);
             let view = self.integer_view(receiver);
+            if let Some((data, len)) = &view
+                && let Some(raw) = self.direct_word_index(index)
+            {
+                let address =
+                    self.at_builtin_origin(op, |e| e.checked_word_address(data, len, &raw, false));
+                let word = self.instruction(format!("load i64, ptr {address}"));
+                return Operand {
+                    value: self.decode_word(word, Type::Int),
+                    ownership: Ownership::Borrowed,
+                };
+            }
+            let nonnegative = self.nonnegative_index(index);
             let (index, offset) = self.view_index(index, view.is_some());
             let index = self.operand(index);
             let borrowed = self.at_builtin_origin(op, |e| {
@@ -12344,10 +12360,10 @@ fn read_only_field_operand(expression: &Expr) -> bool {
     }
 }
 
-/// The short-lived result of a direct field read can share the local
-/// receiver's owner. Both readiness representations have a single success
-/// path with no effects. Exclude other scopes, including cleanups that
-/// could invalidate the borrow before it is consumed.
+/// Both readiness representations have a single success path with
+/// no effects. Exclude other scopes, including cleanups that could
+/// invalidate a borrow. This certifies effects only, not the physical
+/// type or ownership of the result.
 fn read_only_guarded_field(expression: &Expr) -> bool {
     let ExprKind::Scope { body, value, clear } = &expression.kind else {
         return false;
@@ -12368,8 +12384,8 @@ fn read_only_guarded_field(expression: &Expr) -> bool {
         return false;
     }
     let direct = |e: &Expr| {
-        matches!(&e.kind, ExprKind::Field(owner, _)
-        if matches!(owner.kind, ExprKind::Local(_)) && matches!(owner.ty, Type::Class(_)))
+        matches!(e.stored_field(), Some((owner, _))
+            if matches!(owner.kind, ExprKind::Local(_)) && matches!(owner.ty, Type::Class(_)))
     };
     if direct(flag) {
         return direct(value);
@@ -12391,6 +12407,9 @@ fn read_only_integer(expression: &Expr) -> bool {
         | ExprKind::Local(_)
         | ExprKind::Builtin(Builtin::GlobalGet(_) | Builtin::MutableGlobalGet(_), _) => true,
         ExprKind::Field(..) => read_only_field_operand(expression),
+        ExprKind::Builtin(Builtin::WordField(_), args) => {
+            matches!(args.as_slice(), [owner] if read_only_field_operand(owner))
+        }
         ExprKind::Scope { .. } => read_only_guarded_field(expression),
         // Exact integer operators cannot dispatch user code, including bitwise
         // expressions commonly used to mask an index.

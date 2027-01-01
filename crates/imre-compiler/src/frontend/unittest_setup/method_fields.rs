@@ -203,6 +203,19 @@ pub(super) fn collect(
                     fresh_lists.insert(name);
                     continue;
                 }
+                // A method can publish a field using only a parameter.
+                // Reserve the name, never a layout inferred from its
+                // annotation. The checked store sees any rebinding or
+                // narrowing and the next pass validates all other writes.
+                if let Some(arg) = value.as_name_expr()
+                    && arg.id() != writes.receiver
+                    && method
+                        .parameters()
+                        .iter_non_variadic()
+                        .any(|p| p.name().as_str() == arg.id())
+                {
+                    candidates.insert(name.to_owned());
+                }
                 let ty = if value
                     .as_name_expr()
                     .is_some_and(|v| v.id() == writes.receiver)
@@ -266,7 +279,7 @@ pub(super) fn collect(
         for (name, ty) in names {
             let Some(ty) = ty else { continue };
             classes.definitions[id].pending_slots.insert(name.clone());
-            slots[id].insert(name, Field::inferred(&mut fields[id], types, ty));
+            slots[id].insert(name, Field::inferred(&mut fields[id], types, ty, graph));
         }
     }
 }

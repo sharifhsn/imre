@@ -125,13 +125,23 @@ impl Emitter<'_, '_> {
         self.instruction(format!("phi i64 {}", arms.join(", ")))
     }
 
-    /// Normalize a signed Python subscript before forming an inbounds
-    /// pointer. A negative index can safely add this small positive length.
-    /// Only the error path needs the portable integer diagnostic ABI.
     fn array_address(&mut self, list: &Expr, index: &Expr, assignment: bool) -> String {
         let slot = crate::policy::arrays::receiver(list).unwrap();
         let len = self.word_functions.arrays(self.word_frame_id)[slot];
         let raw = self.word_operand(index);
+        self.checked_word_address(&format!("%local{slot}"), &len.to_string(), &raw, assignment)
+    }
+
+    /// Stack arrays and stable list views both use signed Python
+    /// subscripts. Normalize negatives before the unsigned bounds check,
+    /// including i64::MIN. Only the failing edge needs a tagged diagnostic.
+    pub(in crate::llvm) fn checked_word_address(
+        &mut self,
+        data: &str,
+        len: &str,
+        raw: &str,
+        assignment: bool,
+    ) -> String {
         let negative = self.instruction(format!("icmp slt i64 {raw}, 0"));
         let offset = self.instruction(format!("select i1 {negative}, i64 {len}, i64 0"));
         let at = self.instruction(format!("add i64 {raw}, {offset}"));
@@ -139,7 +149,7 @@ impl Emitter<'_, '_> {
         let (ok, bad) = (self.label(), self.label());
         self.body.conditional(&valid, &ok, &bad, Some(true));
         self.start(&bad);
-        let value = self.encode_i64(&raw);
+        let value = self.encode_i64(raw);
         self.line(format!(
             "call void @imre_list_index_error(i64 {}, i32 {})",
             value.operand,
@@ -148,9 +158,7 @@ impl Emitter<'_, '_> {
         self.release(&value);
         self.propagate_pending(None);
         self.start(&ok);
-        self.instruction(format!(
-            "getelementptr inbounds i64, ptr %local{slot}, i64 {at}"
-        ))
+        self.instruction(format!("getelementptr inbounds i64, ptr {data}, i64 {at}"))
     }
 
     pub(super) fn word_array_read(&mut self, op: &Builtin, list: &Expr, index: &Expr) -> String {

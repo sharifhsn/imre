@@ -8,6 +8,12 @@ class Counter:
     def __init__(self, n: int) -> None:
         self.value = n
 
+    def remember(self, n: int) -> None:
+        self.late = n
+
+    def reset(self) -> None:
+        self.late = 0
+
     def __repr__(self) -> str:
         return str(self.value)
 
@@ -20,6 +26,43 @@ def render(n: int) -> None:
     items[0].value += 1
     print(items)
     print(cell.value)
+    print(hasattr(cell, "late"))
+    cell.remember(n)
+    alias = items[0]
+    print(alias.late, cell.late == 0, cell.late < n, cell.late ^ n)
+    alias.late += 1
+    print(cell.late)
+    del cell.late
+    try:
+        print(alias.late)
+    except AttributeError:
+        print("absent")
+    alias.reset()
+    print(cell.late, hasattr(cell, "late"))
+
+
+class Lookup:
+    def __init__(self, values: list[int]) -> None:
+        self.values = values
+
+    def point(self, index: int) -> None:
+        self.index = index
+
+    def combine(self, other: int) -> int:
+        return self.values[self.index] ^ self.values[other]
+
+
+def indexed(index: int) -> None:
+    table = Lookup([12, 37, -5])
+    try:
+        print(table.combine(index))
+    except AttributeError:
+        print("unset")
+    table.point(index)
+    try:
+        print(table.combine(-1))
+    except IndexError as err:
+        print(str(err))
 
 
 def change(cell: Counter, value: int) -> int:
@@ -153,6 +196,7 @@ def run() -> None:
     ]
     for x in values:
         render(x)
+        indexed(x)
         print(-x, +x, ~x, abs(x), x**5, pow(x, 4))
         for shift in [0, 1, 42, 62, 63, 64, 65, 127]:
             cell = Counter(x)

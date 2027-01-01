@@ -513,6 +513,19 @@ pub(super) fn metadata(classes: &ClassInfo, graph: &SourceGraph) -> Vec<ir::Clas
         .enumerate()
         .map(|(id, class)| ir::ClassMetadata {
             word_fields: false,
+            late_words: if graph.policy.wraps_integers() && !graph.plain_native {
+                let mut slots: Vec<_> = classes.setup_fields[id]
+                    .values()
+                    .filter(|field| {
+                        field.value >= class.fields.len() && field.independent_integer()
+                    })
+                    .map(|field| field.value)
+                    .collect();
+                slots.sort_unstable();
+                slots.into_boxed_slice()
+            } else {
+                Box::default()
+            },
             name: class.name.clone(),
             attribute_type: classes.attribute_uses[id]
                 .get()

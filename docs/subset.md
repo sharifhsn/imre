@@ -1198,7 +1198,18 @@ methods, and classes with unrecognized writers keep the existing layout.
 Explicit Python display methods use the same field access checks as
 other compiled methods. Appending a record to a list of the same exact
 class transfers an owner without inspecting its fields.
-Optional integers keep their separate encoding for absence.
+An exact integer first assigned by a method can use the same raw
+payload. Its separate presence flag distinguishes a missing attribute
+from all 2⁶⁴ possible values. An assignment publishes the value before
+the flag, and deletion clears presence. The extra flag costs one slot
+in this layout. The default mode keeps the compact tagged encoding.
+A field that can also contain `None` remains distinct from both.
+
+An integer field used as the index of a stable integer list can keep
+its signed word through negative-index normalization and the bounds
+check. Only the failing edge converts that raw index to a tagged integer
+for error reporting. Proving that the read has no effects does not make
+its raw bits a borrowed Python integer handle.
 
 Other calls, fields and containers can still carry a
 tagged integer owner, including a heap allocation for some negative words.

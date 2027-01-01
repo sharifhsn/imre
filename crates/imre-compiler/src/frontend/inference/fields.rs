@@ -252,7 +252,8 @@ impl Inference {
         }
         let mut changed = false;
         for ((id, name), ty) in late {
-            let field = unittest_setup::Field::inferred(&mut classes.fields[id], classes.types, ty);
+            let field =
+                unittest_setup::Field::inferred(&mut classes.fields[id], classes.types, ty, graph);
             classes.setup_fields[id].insert(name, field);
             changed = true;
         }

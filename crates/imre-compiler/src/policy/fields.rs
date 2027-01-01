@@ -21,10 +21,16 @@ impl ir::Expr {
     }
 }
 
+impl ir::ClassMetadata {
+    fn word_candidate(&self, index: usize) -> bool {
+        index < self.fields.len() || self.late_words.contains(&index)
+    }
+}
+
 impl Module {
     pub(crate) fn word_field(&self, owner: Type, index: usize) -> bool {
         matches!(owner, Type::Class(id)
-            if self.class_metadata.get(id).is_some_and(|meta| meta.word_fields && index < meta.fields.len())
+            if self.class_metadata.get(id).is_some_and(|meta| meta.word_fields && meta.word_candidate(index))
             && self.class_fields[id].get(index) == Some(&Type::Int))
     }
 }
@@ -67,10 +73,11 @@ pub(crate) fn specialize(module: &mut Module) {
                 && meta.attribute_type.is_none()
                 && !meta.fields.iter().any(|field| field.name.starts_with('<'))
                 && !meta.toml_hash
-                && module.class_fields[id]
-                    .iter()
-                    .take(meta.fields.len())
-                    .any(|ty| *ty == Type::Int || (!wrapping && *ty == Type::ListInt))
+                && (!meta.late_words.is_empty()
+                    || module.class_fields[id]
+                        .iter()
+                        .take(meta.fields.len())
+                        .any(|ty| *ty == Type::Int || (!wrapping && *ty == Type::ListInt)))
         })
         .collect();
     // A base view and every concrete subclass must agree about each
@@ -102,7 +109,7 @@ pub(crate) fn specialize(module: &mut Module) {
         ir::all_nodes(&f.body, &mut |node, _| {
             let int_field = |ty, index: usize| {
                 matches!(ty,Type::Class(id)
-                if index < metadata[id].fields.len() && fields[id][index]==Type::Int)
+                if metadata[id].word_candidate(index) && fields[id][index]==Type::Int)
             };
             match node {
                 Node::Statement(Statement::SetField(receiver, index, rhs))
@@ -186,7 +193,7 @@ pub(crate) fn specialize(module: &mut Module) {
             if let ExprKind::Field(receiver, index) = &mut e.kind
                 && let Type::Class(id) = receiver.ty
                 && metadata[id].word_fields
-                && *index < metadata[id].fields.len()
+                && metadata[id].word_candidate(*index)
                 && fields[id][*index] == Type::Int
             {
                 let receiver = std::mem::replace(receiver.as_mut(), ir::Expr::none());
@@ -242,6 +249,56 @@ mod tests {
         specialize(&mut module);
         crate::verify::module(&module).unwrap();
         module
+    }
+
+    #[test]
+    fn optional_presence_never_borrows_an_integer_payload_bit() {
+        let source = r#"
+class Cell:
+    def __init__(self, name: str):
+        self.name = name
+
+    def store(self, value: int) -> None:
+        self.count = value
+
+def run(cell: Cell, value: int) -> bool:
+    cell.store(value)
+    return cell.count == value
+print(run(Cell("a"), 0))
+"#;
+        for wrapping in [false, true] {
+            let mut graph = crate::modules::SourceGraph::single(source).unwrap();
+            if wrapping {
+                graph.policy.integers = crate::policy::IntegerSemantics::Wrap64;
+            }
+            let mut module = crate::frontend::lower(&graph).unwrap();
+            module.policy.integers = graph.policy.integers;
+            module.policy.normalize(&mut module);
+            specialize(&mut module);
+            crate::verify::module(&module).unwrap();
+            let id = module
+                .class_fields
+                .iter()
+                .position(|slots| slots.first() == Some(&Type::Str))
+                .unwrap();
+            let slots = &module.class_fields[id];
+            let meta = &module.class_metadata[id];
+            if wrapping {
+                let &[slot] = &*meta.late_words else {
+                    panic!("missing payload")
+                };
+                assert_eq!(slots[slot - 1], Type::Bool);
+                assert!(module.word_field(Type::Class(id), slot));
+                assert!(!module.word_field(Type::Class(id), slot - 1));
+            } else {
+                assert!(meta.late_words.is_empty());
+                assert!(
+                    slots
+                        .iter()
+                        .any(|&ty| module.types.payload(ty) == Some(Type::Int))
+                );
+            }
+        }
     }
 
     #[test]

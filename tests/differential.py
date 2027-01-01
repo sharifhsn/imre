@@ -495,6 +495,16 @@ def wrapped_reference(source):
         print([x], file=result)
         print([signed(x + 1)], file=result)
         print(signed(x + 1), file=result)
+        print(False, file=result)
+        print(x, x == 0, False, 0, file=result)
+        print(signed(x + 1), file=result)
+        print("absent", file=result)
+        print(0, True, file=result)
+        print("unset", file=result)
+        try:
+            print([12, 37, -5][x] ^ -5, file=result)
+        except IndexError as err:
+            print(str(err), file=result)
         print(signed(-x), x, ~x, signed(abs(x)), signed(x**5), signed(pow(x, 4)), file=result)
         for shift in (0, 1, 42, 62, 63, 64, 65, 127):
             shifted = signed(x << shift)

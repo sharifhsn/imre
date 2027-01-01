@@ -787,8 +787,11 @@ pub(crate) struct HttpMember {
 }
 
 pub(crate) struct ClassMetadata {
-    /// Raw signed storage for the public fixed integer fields of an isolated class.
+    /// Raw signed storage for proven integer fields of an isolated class.
     pub word_fields: bool,
+    /// Compiler-only candidates outside the declared prefix. Each has
+    /// its own initialized bit. Never includes nullable integer payloads.
+    pub late_words: Box<[usize]>,
     pub name: String,
     /// Immutable tuple storage can still carry checked display methods.
     pub tuple_type: Option<Type>,

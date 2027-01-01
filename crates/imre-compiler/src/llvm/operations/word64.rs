@@ -14,7 +14,23 @@ fn update(op: Binary) -> bool {
     )
 }
 
+/// Presence guards evaluate in their original scopes. An untagged
+/// projection remains a word until a consumer actually needs a handle.
+fn field_word(expr: &Expr) -> bool {
+    let mut value = expr;
+    while let ExprKind::Scope { value: inner, .. } = &value.kind {
+        value = inner;
+    }
+    matches!(value.kind, ExprKind::Builtin(Builtin::WordField(_), _))
+}
+
 impl Emitter<'_, '_> {
+    /// Only use this after proving the receiver stays alive and the
+    /// projection cannot rebind or resize the list. Keep its error site.
+    pub(in crate::llvm) fn direct_word_index(&mut self, expr: &Expr) -> Option<String> {
+        field_word(expr).then(|| self.word_operand(expr))
+    }
+
     /// Only the outer consumer materializes a portable integer handle.
     pub(super) fn word_operand(&mut self, expr: &Expr) -> String {
         debug_assert!(expr.ty == Type::Int);
@@ -30,6 +46,14 @@ impl Emitter<'_, '_> {
                     && args.values.iter().all(|v| v.ty == Type::Int) =>
             {
                 return self.word_call(*id, args);
+            }
+            ExprKind::Scope { body, value, clear } if field_word(value) => {
+                self.push_slot_cleanup(clear);
+                self.emit_block(body);
+                let raw = self.word_operand(value);
+                self.cleanups.pop();
+                self.clear_slots(clear);
+                return raw;
             }
             ExprKind::Conditional(test, yes, no) if self.word_frame => {
                 return self.word_select(test, yes, no);
@@ -98,6 +122,7 @@ impl Emitter<'_, '_> {
             ExprKind::Int(_) => expr.tagged_integer_literal().is_some(),
             ExprKind::Local(slot) => !self.word_indices.iter().any(|(id, _)| slot == id),
             ExprKind::Call(id, _) if self.word_functions.contains(*id) => false,
+            ExprKind::Scope { .. } if field_word(expr) => false,
             ExprKind::Unary(..)
             | ExprKind::Binary(..)
             | ExprKind::Builtin(
@@ -196,12 +221,7 @@ impl Emitter<'_, '_> {
         // one comparison. Decode only when we have arithmetic to combine.
         if !self.word_frame
             && ![left, right].iter().any(|v| {
-                matches!(
-                    v.kind,
-                    ExprKind::Binary(..)
-                        | ExprKind::Unary(..)
-                        | ExprKind::Builtin(Builtin::WordField(_), _)
-                )
+                matches!(v.kind, ExprKind::Binary(..) | ExprKind::Unary(..)) || field_word(v)
             })
         {
             return None;

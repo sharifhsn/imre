@@ -14043,7 +14043,7 @@ impl<'a> Checker<'a> {
                 if let Some(result) = self.number_comparison(&values, &ops) {
                     return Ok(result);
                 }
-                if let Some(result) = self.optional_order(&values, &ops) {
+                if let Some(result) = self.optional_comparison(&values, &ops) {
                     return Ok(result);
                 }
                 if let Some(eq) = self.disjoint_union_equality(&mut values, &ops) {

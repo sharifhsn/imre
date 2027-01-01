@@ -137,14 +137,16 @@ impl Checker<'_> {
 
     /// A guard on a field cannot refine later reads through aliases. Load both
     /// operands once and in order, then either compare the actual payloads or
-    /// raise with the types of those same values.
-    pub(super) fn optional_order(&mut self, values: &[Expr], ops: &[CmpOp]) -> Option<Expr> {
+    /// handle absence using those same values. Comparing a None for
+    /// equality never invokes tuple element comparisons.
+    pub(super) fn optional_comparison(&mut self, values: &[Expr], ops: &[CmpOp]) -> Option<Expr> {
         let [op] = ops else { return None };
         let symbol = match op {
-            CmpOp::Lt => "<",
-            CmpOp::LtE => "<=",
-            CmpOp::Gt => ">",
-            CmpOp::GtE => ">=",
+            CmpOp::Lt => Some("<"),
+            CmpOp::LtE => Some("<="),
+            CmpOp::Gt => Some(">"),
+            CmpOp::GtE => Some(">="),
+            CmpOp::Eq | CmpOp::NotEq => None,
             _ => return None,
         };
         let [a, b] = values else { return None };
@@ -153,12 +155,18 @@ impl Checker<'_> {
         if left == a.ty && right == b.ty {
             return None;
         }
-        if !matches!(
-            (left, right),
-            (Type::Int | Type::Float, Type::Int | Type::Float)
-                | (Type::Str, Type::Str)
-                | (Type::Bytes, Type::Bytes)
-        ) {
+        // Scalar equality already has direct native operations. Tuples
+        // with a common layout can use the ordinary recursive comparator
+        // after projecting the optional, including prefix-compatible pairs.
+        let tuple = left == right && self.types.ordered_tuple_comparison(left);
+        let scalar_order = symbol.is_some()
+            && matches!(
+                (left, right),
+                (Type::Int | Type::Float, Type::Int | Type::Float)
+                    | (Type::Str, Type::Str)
+                    | (Type::Bytes, Type::Bytes)
+            );
+        if !(tuple || scalar_order) {
             return None;
         }
         let mut scope = calls::ArgumentScope::default();
@@ -178,7 +186,21 @@ impl Checker<'_> {
             ty: Type::Bool,
             kind: ExprKind::Compare(vec![payload(&a, left), payload(&b, right)], vec![*op]),
         };
-        let missing = |l: &str, r: &str| {
+        let missing = |left_none: bool, right_none: bool| {
+            let Some(symbol) = symbol else {
+                return Expr::boolean((left_none == right_none) == (*op == CmpOp::Eq));
+            };
+            let name = |none, ty| {
+                if none {
+                    String::from("NoneType")
+                } else if tuple {
+                    String::from("tuple")
+                } else {
+                    self.type_name(ty)
+                }
+            };
+            let l = name(left_none, left);
+            let r = name(right_none, right);
             calls::type_error(
                 Type::Bool,
                 Vec::new(),
@@ -198,18 +220,8 @@ impl Checker<'_> {
                 kind: ExprKind::Conditional(Box::new(is_none), Box::new(absent), Box::new(present)),
             }
         };
-        let absent = select(
-            &b,
-            right,
-            missing("NoneType", "NoneType"),
-            missing("NoneType", &self.type_name(right)),
-        );
-        let present = select(
-            &b,
-            right,
-            missing(&self.type_name(left), "NoneType"),
-            present,
-        );
+        let absent = select(&b, right, missing(true, true), missing(true, false));
+        let present = select(&b, right, missing(false, true), present);
         Some(scope.finish(select(&a, left, absent, present)))
     }
 

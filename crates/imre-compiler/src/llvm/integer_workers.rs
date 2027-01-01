@@ -682,6 +682,17 @@ mod tests {
             assert!(body.contains("sub nuw i64"), "{body}");
             assert!(body.contains("select i1"), "{body}");
         }
+        let mut wrapping = CompileOptions::default();
+        wrapping.policy.integers = crate::IntegerSemantics::Wrap64;
+        let wrapped = compile(source, &wrapping).unwrap();
+        let mut scans = wrapped.split("define internal i64 @int_reduce_").skip(1);
+        for checked in &workers[..2] {
+            let (body, _) = scans.next().unwrap().split_once("\n}").unwrap();
+            assert_eq!(
+                *checked, body,
+                "a bounded private scan must share the same worker"
+            );
+        }
         assert!(workers[2].contains("@imre_factorial_reciprocals"));
         assert!(!workers[2].contains("udiv i64"));
         assert!(!workers[2].contains("urem i64"));

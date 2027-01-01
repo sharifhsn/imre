@@ -35,9 +35,16 @@ impl Scan {
         let [Statement::If(test, yes, no)] = body else {
             return None;
         };
-        let [Statement::AugmentItem(list, index, Binary::Add, step)] = yes.as_slice() else {
+        let [Statement::AugmentItem(list, index, op, step)] = yes.as_slice() else {
             return None;
         };
+        // Each accepted scan starts inside the immediate interval and
+        // performs at most CAPACITY i32 increments. The disjointness and
+        // size guards in scan() therefore prove the same result for
+        // checked and wrapping addition, including intermediate values.
+        if op.under_no_overflow() != Binary::Add {
+            return None;
+        }
         let ExprKind::Local(pivot) = index.kind else {
             return None;
         };

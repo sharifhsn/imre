@@ -1,0 +1,175 @@
+use super::*;
+
+impl Emit<'_> {
+    fn print(&self, x: &View) -> ResultC<String> {
+        self.each(x, |x| {
+            let s = &x.code;
+            Ok(match x.ty {
+                Ty::NONE => "(void)fputs(\"None\",stdout)".into(),
+                Ty::BOOL => format!("(void)fputs(({s}) ? \"True\" : \"False\",stdout)"),
+                Ty::WORD => format!("print_word({s})"),
+                Ty::INTEGER => format!("print_integer({s})"),
+                Ty::FLOAT => format!("print_float({s})"),
+                Ty::TEXT => format!("print_text({s})"),
+                _ => return Err(format!("no print support for {:?}", self.layout(x.ty))),
+            })
+        })
+    }
+
+    fn print_call(&self, args: &[View], keys: &[Symbol], out: &mut String) -> ResultC<()> {
+        let (args, named) = args.split_at(args.len() - keys.len());
+        let mut sep = "putchar(' ')".to_owned();
+        let mut end = "putchar('\\n')".to_owned();
+        for (&key, v) in keys.iter().zip(named) {
+            let field = match self.p.program.name(key) {
+                "sep" => &mut sep,
+                "end" => &mut end,
+                _ => return Err("unsupported print parameter".into()),
+            };
+            match v.ty {
+                Ty::NONE => (),
+                Ty::TEXT => *field = self.print(v)?,
+                _ => return Err("invalid print delimiter".into()),
+            }
+        }
+        for (i, arg) in args.iter().enumerate() {
+            if i > 0 {
+                writeln!(out, " {sep};").unwrap();
+            }
+            writeln!(out, " {};", self.print(arg)?).unwrap();
+        }
+        writeln!(out, " {end};").unwrap();
+        Ok(())
+    }
+
+    pub(super) fn range_args(&self, args: &[View], ty: Ty) -> ResultC<[String; 3]> {
+        let number = |i| self.as_int(&View::new(Ty::WORD, format!("INT64_C({i})")), ty);
+        let arg = |i: usize| self.as_int(&args[i], ty);
+        match args.len() {
+            1 => Ok([number(0)?, arg(0)?, number(1)?]),
+            2 => Ok([arg(0)?, arg(1)?, number(1)?]),
+            3 => Ok([arg(0)?, arg(1)?, arg(2)?]),
+            _ => Err("invalid range arguments".into()),
+        }
+    }
+
+    pub(super) fn native(
+        &self,
+        b: Builtin,
+        args: &[View],
+        keys: &[Symbol],
+        dst: &View,
+        out: &mut String,
+    ) -> ResultC<String> {
+        use Builtin::*;
+        let ty = dst.ty;
+        if !keys.is_empty() && b != Print {
+            return Err(format!("no keyword binding for {b:?}"));
+        }
+        let word = |s: String| self.convert(&View::new(Ty::WORD, s), ty);
+        Ok(match (b, args) {
+            (Print, _) => {
+                self.print_call(args, keys, out)?;
+                "0".into()
+            }
+            (Int, []) => word("INT64_C(0)".into())?,
+            (Float, []) => "0.0".into(),
+            (Bool, []) => "false".into(),
+            (Bool, [x]) => self.truth(x)?,
+            (Int, [x]) => self.each(x, |x| {
+                let s = &x.code;
+                Ok(match x.ty {
+                    Ty::FLOAT if ty == Ty::INTEGER => format!("int_float({s})"),
+                    Ty::FLOAT => format!("trunc64({s})"),
+                    Ty::TEXT if ty == Ty::INTEGER => format!("parse_integer({s})"),
+                    Ty::TEXT => format!("parse_decimal({s}).low"),
+                    _ if x.ty.integer() => self.as_int(x, ty)?,
+                    _ => return Err("unsupported int input".into()),
+                })
+            })?,
+            (Float, [x]) => self.each(x, |x| self.as_float(x))?,
+            (Time, []) => "walltime()".into(),
+            (Sqrt, [x]) | (Log, [x]) => self.each(x, |x| {
+                let op = if b == Log { "math_log" } else { "math_sqrt" };
+                Ok(format!("{op}({})", self.as_float(x)?))
+            })?,
+            (Hash, [x]) if x.ty.integer() => {
+                if x.ty == Ty::INTEGER {
+                    format!("int_hash({})", x.code)
+                } else {
+                    format!("hash64({})", x.code)
+                }
+            }
+            (Abs, [x]) if x.ty == Ty::FLOAT => format!("fabs({})", x.code),
+            (Abs, [x]) if x.ty.integer() => {
+                if ty == Ty::INTEGER {
+                    format!("int_abs({})", self.as_int(x, ty)?)
+                } else {
+                    format!("abs64({})", self.as_int(x, ty)?)
+                }
+            }
+            (Min | Max, [first, second, rest @ ..]) => {
+                let op = if b == Min { Compare::Lt } else { Compare::Gt };
+                let s = self.convert(first, ty)?;
+                writeln!(out, " {}={s};", dst.code).unwrap();
+                for other in std::iter::once(second).chain(rest) {
+                    let test = self.compare(op, other, dst)?;
+                    writeln!(
+                        out,
+                        " if ({test}) {}={};",
+                        dst.code,
+                        self.convert(other, ty)?
+                    )
+                    .unwrap();
+                }
+                dst.code.clone()
+            }
+            (Pow, [x, y]) => self.binary(Binary::Pow, x, y, ty)?,
+            (Divmod, [x, y]) if x.ty.integer() && y.ty.integer() => {
+                let Layout::Tuple(fields) = self.layout(ty) else {
+                    return Err("invalid divmod result".into());
+                };
+                let div = self.binary(Binary::FloorDiv, x, y, fields[0])?;
+                let rem = self.binary(Binary::Rem, x, y, fields[1])?;
+                format!("({}){{{div},{rem}}}", t(ty))
+            }
+            (Seed, []) => "(seed_entropy(),0)".into(),
+            (Seed, [x]) if x.ty.integer() => {
+                if x.ty == Ty::INTEGER {
+                    let s = &x.code;
+                    writeln!(out," if ({s}.z) {{ size_t n=0; uint32_t *words=mpz_export(NULL,&n,-1,4,0,0,{s}.z); seed_words(words,n); }} else seed64({s}.w);").unwrap();
+                    "0".into()
+                } else {
+                    format!("(seed64({}),0)", x.code)
+                }
+            }
+            (Random, []) => "uniform01()".into(),
+            (RandRange, _) => {
+                let [start, stop, step] = self.range_args(args, Ty::WORD)?;
+                word(format!("draw_range({start},{stop},{step})"))?
+            }
+            (Range, _) => {
+                let Layout::Range(item) = self.layout(ty) else {
+                    return Err("invalid range storage".into());
+                };
+                let [start, stop, step] = self.range_args(args, *item)?;
+                let nz = self.truth(&View::new(*item, step.clone()))?;
+                writeln!(
+                    out,
+                    " if (!({nz})) fail(\"ValueError\",\"range() arg 3 must not be zero\");"
+                )
+                .unwrap();
+                format!("({}){{{start},{stop},{step}}}", t(ty))
+            }
+            (Len, [x]) => self.each(x, |x| word(self.length(x)?))?,
+            (List | Set | Dict, _) => self.construct(args, dst, out)?,
+            (Iter, [source]) => self.iterator(source, dst, out)?,
+            _ => {
+                return Err(format!(
+                    "unsupported native binding {b:?} with {} arguments",
+                    args.len()
+                ));
+            }
+        })
+    }
+}

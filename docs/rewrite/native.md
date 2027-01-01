@@ -1,0 +1,97 @@
+# Running the rewritten compiler
+
+This is the first native path through the whole-program IR. Build the
+compiler with Rust 1.101 on x86-64 Linux. Use Clang 18 (including its
+standard headers), a system linker, GMP development headers and library,
+and the Boehm collector ABI `libgc.so.1`. On Debian the latter two
+packages are `libgmp-dev` and `libgc1`. Code with no managed values can
+omit these dependencies. Output is a native executable linked against the
+system libraries it uses. There is no interpreter or CPython extension ABI.
+
+```sh
+cargo build --profile edit --locked -p imre-compiler
+imre=target/edit/imre
+printf 'from sys import argv\nx = int(argv[1])\nprint(x*x)\n' > square.py
+"$imre" plan square.py --dump
+"$imre" run square.py -- 4294967296
+"$imre" build square.py --emit-c square.c --emit-llvm square.ll -o square
+./square 4294967296
+"$imre" run square.py -C int-overflow=wrap64 -- 4294967296
+```
+
+The default prints 18446744073709551616. The explicitly relaxed run
+prints 0. See the [integer contract](architecture.md) before changing
+modes. Use `--clang PATH` or `IMRE_CLANG` to choose Clang.
+`--plain-native` selects O0 and `--ubsan` adds Clang traps for undefined
+behavior and out-of-range float casts. `--profile` keeps frame pointers and
+line tables in the generated code. `IMRE_TIMINGS=1` reports microseconds
+by stage. `IMRE_STAGES=directory` writes a functions.tsv mapping semantic
+definitions to physical symbols. Optimizations can inline or eliminate a
+symbol. Use the binary's own mapping and instruction addresses.
+
+## What each command proves
+
+* `inspect` parses a source file in ty and verifies semantic SSA even for
+  unreachable functions. It reports pending constructs.
+* `analyze` propagates facts, memory and effects through reachable code.
+  An unresolved operation prevents a plan.
+* `plan` verifies signatures, conversions, layouts and target bindings.
+* `check` also expands the native implementation of every live instruction.
+  It can still miss link errors and runtime failures.
+* `build` and `run` additionally compile and link. For a supported program,
+  compare the output, failure behavior and externally visible effects
+  to an independent oracle. A successful compilation alone proves none
+  of those.
+
+## Implementation
+
+The backend emits declarations in type dependency order, then functions
+in stable program order. Function names and slot names use numeric IDs.
+Strings use escaped byte literals. Calls consume already evaluated inputs
+in the ordering selected by semantic binding, including keyword reordering
+and saved defaults. Edge copies use a two-phase assignment so loop
+rotations have parallel semantics. A single receiver can be carried as a
+pointer. A nullable receiver uses a null pointer. Wider finite alternatives
+carry a tag and one typed union payload. The conversion back to a concrete
+alternative is checked. A failure with no local handler reports the error
+and exits. Local exception handling and generator continuations still
+need an executable lowering.
+
+A Python integer can use a plain signed word, or a full-width word and
+optional immutable GMP payload when the range is unknown. Results fitting
+the word interval demote. Signed wrapping uses unsigned residue operations
+and bit-preserving copies. The default uses checked builtins before promotion.
+Division handles zero and `INT64_MIN / -1` before the machine operation.
+Large shifts test the count first. True division rounds from an exact
+magnitude quotient, including subnormals. Equality and ordering with a
+float avoid rounding the integer first. A range cursor stops when it
+crosses the endpoint, including when the next step would overflow a word.
+
+Scanned collector storage supports recursive, shared records without
+retain/release traffic. Pointer-free list buffers and word sets can use
+atomic storage. Integer tables keep occupancy separate from the key.
+Initialization bits guard loads from potentially absent slots. The
+collector is a conservative placement for this checkpoint. It cannot
+implement observable finalizer timing or weak references on its own.
+The native subset must exclude these until the lifetime model handles
+them. The first backend uses a single module and direct native targets.
+It does not yet implement arbitrary dynamic dispatch, all container
+protocols, rich exception formatting or the complete standard library.
+For example, decimal input currently supports ASCII digits. Floating point
+printing uses round-trip precision search and still requires broad testing
+on rounding boundaries. See [status](status.md) for compatibility results.
+
+## Verification
+
+```sh
+cargo test --locked --profile edit -p imre-ir -p imre-analysis -p imre-layout -p imre-frontend -p imre-codegen
+python3.14 tests/rewrite/numeric_runtime.py --clang clang --sanitize
+python3.14 tests/rewrite/native.py --compiler target/edit/imre --clang clang --ubsan
+```
+
+The first Python test compares primitives directly to CPython and a
+residue oracle at O0, O3 and with sanitizer traps. It compares binary64
+bits, including signed zero. The second compiles programs and checks
+stdout, exception category and exit status. Word-mode outputs with
+deliberate overflow have their own oracle. The tests also check dynamic
+dependencies with `readelf`. Historical application suites remain separate.

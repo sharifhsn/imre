@@ -1,0 +1,277 @@
+use super::*;
+
+/// Dependencies of this program, determined after layout. In particular
+/// word-only code does not need declarations, startup or linkage for GMP.
+pub(super) struct Modules {
+    pub(super) heap: bool,
+    pub(super) wide: bool,
+    random: bool,
+}
+
+impl Modules {
+    pub(super) fn select(p: &Plan<'_>) -> Self {
+        use Layout::*;
+        let mut heap = false;
+        let mut wide = p.uses(Ty::INTEGER);
+        for (_, layout) in p.types.rows() {
+            heap |= matches!(
+                layout,
+                List(_) | Set(_) | Dict(..) | Record(_) | Iterator { .. }
+            );
+            wide |= match layout {
+                Variant(tags) => tags.iter().any(|(_, ty)| *ty == Ty::INTEGER),
+                Tuple(ts) => ts.contains(&Ty::INTEGER),
+                List(t) | Set(t) | Range(t) | Step(t) | Iterator { item: t, .. } => {
+                    *t == Ty::INTEGER
+                }
+                Dict(k, v) => *k == Ty::INTEGER || *v == Ty::INTEGER,
+                _ => false,
+            };
+        }
+        let random = p
+            .bodies
+            .iter()
+            .flatten()
+            .flat_map(|b| b.values.iter().flatten())
+            .any(|i| {
+                matches!(
+                    i.action,
+                    Action::Native(Builtin::Seed | Builtin::Random | Builtin::RandRange)
+                )
+            });
+        Self {
+            heap: heap || wide,
+            wide,
+            random,
+        }
+    }
+
+    pub(super) fn headers(&self, out: &mut String) -> Vec<&'static str> {
+        let mut libraries = vec![];
+        out.push_str(include_str!("../../runtime/core.h"));
+        if self.heap {
+            out.push_str(include_str!("../../runtime/memory.h"));
+            libraries.push("-l:libgc.so.1");
+        }
+        if self.wide {
+            out.push_str(include_str!("../../runtime/integer.h"));
+            libraries.push("-lgmp");
+        }
+        if self.random {
+            out.push_str(include_str!("../../runtime/random.h"));
+        }
+        libraries.push("-lm");
+        libraries
+    }
+
+    pub(super) fn declare(&self, p: &Plan<'_>, out: &mut String) -> ResultC<()> {
+        use Layout::*;
+        // The type interner inserts value dependencies in postorder.
+        // Recursive records and aggregates refer to allocated storage by
+        // pointer, so they do not need a complete definition at this point.
+        for (ty, layout) in p.types.rows() {
+            let id = t(ty);
+            let def = match layout {
+                None | Erased | Unbound | Argv => "uint8_t".into(),
+                Word => "word".into(),
+                Integer if !self.wide => continue,
+                Integer => "integer".into(),
+                Float => "double".into(),
+                Text => "text".into(),
+                Bool => "bool".into(),
+                Record(class) | Nullable(class) => format!("struct record{} *", class.index()),
+                Tuple(parts) => {
+                    let mut fields = String::new();
+                    for (i, &part) in parts.iter().enumerate() {
+                        write!(fields, " {} a{i};", t(part)).unwrap();
+                    }
+                    if parts.is_empty() {
+                        fields.push_str(" uint8_t empty;");
+                    }
+                    format!("struct {{{fields} }}")
+                }
+                Range(item) => format!("struct {{ {} start, stop, step; }}", t(*item)),
+                Iterator { .. } | List(_) | Set(_) | Dict(..) => format!("struct obj_{id} *"),
+                Step(item) => format!("struct {{ bool ready; {} item; }}", t(*item)),
+                Variant(tags) => {
+                    let mut payload = String::new();
+                    for (i, &(_, part)) in tags.iter().enumerate() {
+                        write!(payload, " {} a{i};", t(part)).unwrap();
+                    }
+                    format!("struct {{ uint8_t tag; union {{{payload} }}; }}")
+                }
+            };
+            writeln!(out, "typedef {def} {id};").unwrap();
+        }
+        for (ty, layout) in p.types.rows() {
+            let id = t(ty);
+            match layout {
+                Record(class) => {
+                    writeln!(out, "struct record{} {{", class.index()).unwrap();
+                    let mut flags = String::new();
+                    for (&key, &storage) in &p.slots {
+                        if matches!(key,Place::Field(c,_) if c==*class) {
+                            writeln!(out, " {} {};", t(storage), slot(key)).unwrap();
+                            writeln!(flags, " bool has_{};", slot(key)).unwrap();
+                        }
+                    }
+                    if flags.is_empty() {
+                        flags.push_str(" uint8_t empty;\n");
+                    }
+                    out.push_str(&flags);
+                    out.push_str("};\n");
+                }
+                Iterator { source, .. } => {
+                    writeln!(
+                        out,
+                        "struct obj_{id} {{ {} source; word index; }};",
+                        t(*source)
+                    )
+                    .unwrap();
+                }
+                List(item) => list(out, &id, &t(*item), pointer_free(&p.types, *item)),
+                Set(item) => table(out, &id, *item, Option::None)?,
+                Dict(k, v) => table(out, &id, *k, Some(*v))?,
+                _ => (),
+            }
+        }
+        for (&key, &ty) in &p.slots {
+            if !matches!(key, Place::Field(..)) {
+                let s = slot(key);
+                writeln!(out, "static {} {s}; static bool has_{s};", t(ty)).unwrap();
+            }
+        }
+        Ok(())
+    }
+}
+
+fn pointer_free(types: &Types, ty: Ty) -> bool {
+    use Layout::*;
+    match types.get(ty) {
+        None | Erased | Bool | Word | Float | Unbound | Argv => true,
+        Tuple(ts) => ts.iter().all(|&t| pointer_free(types, t)),
+        Variant(tags) => tags.iter().all(|&(_, t)| pointer_free(types, t)),
+        Range(t) | Step(t) => pointer_free(types, *t),
+        _ => false,
+    }
+}
+
+fn list(out: &mut String, id: &str, item: &str, atomic: bool) {
+    let alloc = if atomic { "atomic_heap" } else { "heap" };
+    writeln!(
+        out,
+        r#"
+struct obj_{id} {{ word n, capacity; {item} *data; }};
+static inline {id} new_{id}(word reserve) {{
+    {id} r=heap(sizeof(*r));
+    if (reserve) {{
+        r->data={alloc}(bytes_for(reserve,sizeof(*r->data)));
+        r->capacity=reserve;
+    }}
+    return r;
+}}
+static inline void reserve_{id}({id} r, word n) {{
+    if (n<=r->capacity) return;
+    word cap=r->capacity<4 ? 4 : r->capacity;
+    if (cap<=(INT64_MAX/2) && cap<n) cap*=2;
+    if (cap<n) cap=n;
+    size_t bytes=bytes_for(cap,sizeof(*r->data));
+    r->data=r->data ? resize(r->data,bytes) : {alloc}(bytes);
+    r->capacity=cap;
+}}
+static inline void append_{id}({id} r,{item} item) {{
+    if (r->n==INT64_MAX) fail("MemoryError","list is too large");
+    reserve_{id}(r,r->n+1);
+    r->data[r->n++]=item;
+}}
+static inline {item} pop_{id}({id} r,word i) {{
+    if (!r->n) fail("IndexError","pop from empty list");
+    i=checked_index(i,r->n);
+    {item} result=r->data[i];
+    --r->n;
+    if (i<r->n) memmove(r->data+i,r->data+i+1,(size_t)(r->n-i)*sizeof(*r->data));
+    r->data[r->n]=({item}){{0}};
+    return result;
+}}"#
+    )
+    .unwrap();
+}
+
+/// Open addressing for immutable integer keys. A distinct occupancy bit
+/// keeps every bit pattern available, including zero and INT64_MIN.
+fn table(out: &mut String, id: &str, key: Ty, item: Option<Ty>) -> ResultC<()> {
+    if !key.integer() {
+        return Err("unsupported table key layout".into());
+    }
+    let k = t(key);
+    let (hash, eq) = if key == Ty::INTEGER {
+        ("int_hash(key)", "int_cmp(e->key,key)==0")
+    } else {
+        ("key", "e->key==key")
+    };
+    let field = item.map_or_else(String::new, |v| format!("{} value;", t(v)));
+    let input = item.map_or_else(String::new, |v| format!(", {} value", t(v)));
+    let store = if item.is_some() {
+        "r->entries[i].value=value;"
+    } else {
+        ""
+    };
+    let alloc = if key != Ty::INTEGER && item.is_none() {
+        "atomic_heap(bytes); memset(r->entries,0,bytes)"
+    } else {
+        "heap(bytes)"
+    };
+    writeln!(
+        out,
+        r#"
+struct entry_{id} {{ {k} key; {field} bool used; }};
+struct obj_{id} {{ word n, cap; struct entry_{id} *entries; }};
+static inline {id} new_{id}(void) {{ return heap(sizeof(struct obj_{id})); }}
+static inline word locate_{id}({id} r, {k} key) {{
+    bits mask=(bits)r->cap-1;
+    bits h=(bits){hash};
+    h^=h>>33;
+    h*=UINT64_C(0xff51afd7ed558ccd);
+    h^=h>>33;
+    for (bits i=h&mask;;i=(i+1)&mask) {{
+        struct entry_{id} *e=&r->entries[i];
+        if (!e->used || ({eq})) return (word)i;
+    }}
+}}
+static inline word find_{id}({id} r, {k} key) {{
+    if (!r->n) return -1;
+    word i=locate_{id}(r,key);
+    return r->entries[i].used ? i : -1;
+}}
+static void grow_{id}({id} r) {{
+    word old=r->cap;
+    if (old>INT64_MAX/2) fail("MemoryError","table too large");
+    struct entry_{id} *entries=r->entries;
+    r->cap=old ? old*2 : 8;
+    size_t bytes=bytes_for(r->cap,sizeof(*entries));
+    r->entries={alloc};
+    for (word j=0;j<old;j++) {{
+        if (entries[j].used) {{
+            word i=locate_{id}(r,entries[j].key);
+            r->entries[i]=entries[j];
+        }}
+    }}
+}}
+static inline void insert_{id}({id} r,{k} key{input}) {{
+    if (r->n>=r->cap-r->cap/3) grow_{id}(r);
+    word i=locate_{id}(r,key);
+    if (!r->entries[i].used) {{
+        r->n++;
+        r->entries[i].key=key;
+        r->entries[i].used=true;
+    }}
+    {store}
+}}
+static inline void clear_{id}({id} r) {{
+    if (r->n) memset(r->entries,0,(size_t)r->cap*sizeof(*r->entries));
+    r->n=0;
+}}"#
+    )
+    .unwrap();
+    Ok(())
+}

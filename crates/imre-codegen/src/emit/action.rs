@@ -1,0 +1,197 @@
+use super::*;
+
+impl Emit<'_> {
+    pub(super) fn action(&self, v: Value, inst: &Inst, out: &mut String) -> ResultC<()> {
+        let dst = inst.ty;
+        let dest = local(v);
+        let raw = self.code().args(v);
+        let args = raw.iter().map(|&x| self.view(x)).collect::<Vec<_>>();
+        let text = |s| self.p.program.name(s);
+        use Action::*;
+        let rhs = match &inst.action {
+            TupleBoundsError => {
+                out.push_str(" fail(\"IndexError\",\"tuple index out of range\");\n");
+                return Ok(());
+            }
+            Parameter => return Err("unexpected parameter in instruction stream".into()),
+            Token | Argv => "0".into(),
+            Flag(b) => b.to_string(),
+            Integer(n) => {
+                let raw = text(*n);
+                if let Some(n) = literal_word(raw, self.p.analysis.policy) {
+                    let word = format!("signed_bits(UINT64_C({}))", n as u64);
+                    self.convert(&View::new(Ty::WORD, word), dst)?
+                } else if dst == Ty::INTEGER {
+                    let clean = raw.replace('_', "");
+                    let literal = if let Some(rest) = clean
+                        .strip_prefix("0o")
+                        .or_else(|| clean.strip_prefix("0O"))
+                    {
+                        format!("0{rest}")
+                    } else {
+                        clean
+                    };
+                    format!("literal_integer({})", quoted(&literal))
+                } else {
+                    return Err("integer literal incompatible with layout".into());
+                }
+            }
+            Float(n) => {
+                let value = text(*n).parse::<f64>().map_err(|_| "bad float literal")?;
+                format!("from_bits(UINT64_C({}))", value.to_bits())
+            }
+            Text(s) => format!("(text){{{},{}}}", quoted(text(*s)), text(*s).len()),
+            Local(n) => {
+                let x = &args[0];
+                let guard = match self.layout(x.ty) {
+                    Layout::Unbound => Some("true".to_string()),
+                    Layout::Variant(arms) => arms
+                        .iter()
+                        .position(|(_, t)| *t == Ty::UNBOUND)
+                        .map(|i| format!("{}.tag=={i}", x.code)),
+                    _ => None,
+                };
+                if let Some(guard) = guard {
+                    let message = quoted(&format!(
+                        "cannot access local variable '{}' where it is not associated with a value",
+                        text(*n)
+                    ));
+                    writeln!(out, " if ({guard}) fail(\"UnboundLocalError\",{message});").unwrap();
+                    if x.ty == Ty::UNBOUND {
+                        return Ok(());
+                    }
+                }
+                self.convert(x, dst)?
+            }
+            Load(key) | Store(key) => {
+                let storage = self.p.slot(*key);
+                let field = slot(*key);
+                let (prefix, kind, desc) = match key {
+                    Place::Field(c, n) => {
+                        let class = text(self.p.program.class(*c).name);
+                        let receiver = &args[0];
+                        if matches!(self.layout(receiver.ty), Layout::Nullable(_)) {
+                            let message = quoted(&format!(
+                                "'NoneType' object has no attribute '{}'",
+                                text(*n)
+                            ));
+                            writeln!(
+                                out,
+                                " if (!{}) fail(\"AttributeError\",{message});",
+                                receiver.code
+                            )
+                            .unwrap();
+                        }
+                        (
+                            format!("{}->", receiver.code),
+                            "AttributeError",
+                            format!("'{class}' object has no attribute '{}'", text(*n)),
+                        )
+                    }
+                    Place::Global(n) => (
+                        String::new(),
+                        "NameError",
+                        format!("name '{}' is not defined", text(*n)),
+                    ),
+                    _ => return Err("invalid memory operand".into()),
+                };
+                if matches!(inst.action, Store(_)) {
+                    let next = self.convert(args.last().unwrap(), storage)?;
+                    writeln!(out, " {prefix}{field} = {next}; {prefix}has_{field}=true;").unwrap();
+                    "0".into()
+                } else {
+                    writeln!(
+                        out,
+                        " if (!{prefix}has_{field}) fail(\"{kind}\",{});",
+                        quoted(&desc)
+                    )
+                    .unwrap();
+                    self.convert(&View::new(storage, format!("{prefix}{field}")), dst)?
+                }
+            }
+            Receiver => self.convert(&args[0], dst)?,
+            Function(f) => {
+                for (&n, value) in self.p.program.function(*f).defaults.iter().zip(&args) {
+                    let key = Place::Default(*f, n);
+                    let s = slot(key);
+                    let expr = self.convert(value, self.p.slot(key))?;
+                    writeln!(out, " {s}={expr}; has_{s}=true;").unwrap();
+                }
+                "0".into()
+            }
+            New(_, ctor) => {
+                writeln!(out, " {dest}=heap(sizeof(*{dest}));").unwrap();
+                if let Some(call) = ctor {
+                    let code = self.call(call, &args[0], &self.view(v), out)?;
+                    writeln!(out, " (void){code};").unwrap();
+                }
+                return Ok(());
+            }
+            Direct(call) => {
+                let code = self.call(call, &args[0], &self.view(v), out)?;
+                let ty = self.p.body(call.callee).result;
+                if ty == dst {
+                    code
+                } else {
+                    let result = format!("ret_{}", v.index());
+                    writeln!(out, " {} {result}={code};", t(ty)).unwrap();
+                    self.convert(&View::new(ty, result), dst)?
+                }
+            }
+            Native(b) => {
+                let named = match self.code().op(v) {
+                    Op::CallNamed(keys) => self.p.program.keywords[keys.index()].as_slice(),
+                    _ => &[],
+                };
+                self.native(*b, &args[1..], named, &self.view(v), out)?
+            }
+            Member(m) => self.member(*m, &args, &self.view(v), out)?,
+            Unary(op) => self.unary(*op, &args[0], dst)?,
+            Binary(op, _) => self.binary(*op, &args[0], &args[1], dst)?,
+            Compare(op) => self.compare(*op, &args[0], &args[1])?,
+            Truth => self.truth(&args[0])?,
+            Tuple | List | Set | Dict | Index | SetIndex | Unpack(_) | Project(_) | Iterator
+            | Advance | Ready | Item => {
+                return self.collection(&inst.action, &args, &self.view(v), out);
+            }
+        };
+        writeln!(out, " {dest} = {rhs};").unwrap();
+        Ok(())
+    }
+
+    fn call(
+        &self,
+        binding: &Call,
+        receiver: &View,
+        instance: &View,
+        out: &mut String,
+    ) -> ResultC<String> {
+        let mut args = vec![];
+        let params = self
+            .p
+            .program
+            .function(binding.callee)
+            .body
+            .params(Body::ENTRY);
+        for (&formal, &input) in params.iter().zip(&binding.inputs) {
+            let ty = self.p.body(binding.callee).ty(formal);
+            let view = match input {
+                Input::Value(v) => self.view(v),
+                Input::Instance => instance.clone(),
+                Input::Receiver => receiver.clone(),
+                Input::Default(n) => {
+                    let key = Place::Default(binding.callee, n);
+                    let s = slot(key);
+                    writeln!(
+                        out,
+                        " if (!has_{s}) fail(\"TypeError\",\"uninitialized default\");"
+                    )
+                    .unwrap();
+                    View::new(self.p.slot(key), s)
+                }
+            };
+            args.push(self.convert(&view, ty)?);
+        }
+        Ok(format!("{}({})", name(binding.callee), args.join(", ")))
+    }
+}

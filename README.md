@@ -2,6 +2,7 @@
 
 > [!IMPORTANT]
 > Public main is undergoing a [breaking compiler rewrite](docs/rewrite/architecture.md).
+> Start with the [native build and test instructions](docs/rewrite/native.md).
 > See the [current support and verification record](docs/rewrite/status.md).
 > The examples, build instructions and historical results below describe
 > [the pre-rewrite compiler](https://github.com/sharifhsn/imre/tree/pre-rewrite-2027-01-01)

@@ -1,0 +1,20 @@
+// Minimal public libgc ABI. Scanned storage can contain pointers. Atomic
+// regions are for proven pointer-free payloads and require initialization.
+extern void GC_init(void);
+extern void *GC_malloc(size_t);
+extern void *GC_malloc_atomic(size_t);
+extern void *GC_realloc(void *,size_t);
+extern void GC_free(void *);
+static inline void *nonnull(void *p) {
+    if (!p) fail("MemoryError","native allocation failed");
+    return p;
+}
+static inline void *heap(size_t n) { return nonnull(GC_malloc(n ? n : 1)); }
+static inline void *atomic_heap(size_t n) { return nonnull(GC_malloc_atomic(n ? n : 1)); }
+static inline void *resize(void *ptr, size_t n) { return nonnull(GC_realloc(ptr,n ? n : 1)); }
+static inline size_t bytes_for(word n, size_t stride) {
+    size_t size;
+    if (n<0 || __builtin_mul_overflow((size_t)n,stride,&size) || size>PTRDIFF_MAX)
+        fail("MemoryError","native allocation size overflow");
+    return size;
+}

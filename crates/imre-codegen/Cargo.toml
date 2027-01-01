@@ -1,0 +1,15 @@
+[package]
+name = "imre-codegen"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+imre-ir = { path = "../imre-ir" }
+imre-analysis = { path = "../imre-analysis" }
+imre-layout = { path = "../imre-layout" }
+
+[lints]
+workspace = true

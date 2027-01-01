@@ -1,0 +1,241 @@
+use super::*;
+
+fn op_symbol(op: Compare) -> ResultC<&'static str> {
+    use Compare::*;
+    Ok(match op {
+        Eq | Is => "==",
+        Ne | IsNot => "!=",
+        Lt => "<",
+        Le => "<=",
+        Gt => ">",
+        Ge => ">=",
+        _ => return Err("expected scalar comparison".into()),
+    })
+}
+
+impl Emit<'_> {
+    /// Select a concrete result inside a tagged union, preserving Python's
+    /// distinct bool and int alternatives.
+    fn integer_result(&self, ty: Ty) -> ResultC<Ty> {
+        match self.layout(ty) {
+            Layout::Variant(arms) => arms
+                .iter()
+                .find(|(k, _)| *k == imre_analysis::Kind::Int)
+                .map(|v| v.1)
+                .ok_or_else(|| "missing integer result arm".into()),
+            _ if ty.integer() => Ok(ty),
+            _ => Err("expected an integer result".into()),
+        }
+    }
+
+    pub(super) fn unary(&self, op: Unary, x: &View, dst: Ty) -> ResultC<String> {
+        self.each(x, |x| {
+            let s = &x.code;
+            if op == Unary::Not {
+                return Ok(format!("!({})", self.truth(x)?));
+            }
+            if x.ty == Ty::FLOAT {
+                let e = match op {
+                    Unary::Pos => s.clone(),
+                    Unary::Neg => format!("-({s})"),
+                    _ => return Err("invalid floating point unary operation".into()),
+                };
+                return self.convert(&View::new(Ty::FLOAT, e), dst);
+            }
+            let result = self.integer_result(dst)?;
+            let wide = x.ty == Ty::INTEGER || result == Ty::INTEGER;
+            let ty = if wide { Ty::INTEGER } else { Ty::WORD };
+            let a = self.as_int(x, ty)?;
+            let value = match (op, wide) {
+                (Unary::Neg, true) => format!("int_neg({a})"),
+                (Unary::Neg, false) => format!("neg64({a})"),
+                (Unary::Invert, true) => format!("int_invert({a})"),
+                (Unary::Invert, false) => format!("(~({a}))"),
+                (Unary::Pos, _) => a,
+                _ => unreachable!(),
+            };
+            self.convert(&View::new(ty, value), dst)
+        })
+    }
+
+    pub(super) fn binary(&self, op: Binary, l: &View, r: &View, dst: Ty) -> ResultC<String> {
+        self.each(l, |x| self.each(r, |y| self.pair(op, x, y, dst)))
+    }
+
+    fn pair(&self, op: Binary, x: &View, y: &View, dst: Ty) -> ResultC<String> {
+        use Binary::*;
+        if !x.ty.numeric() || !y.ty.numeric() {
+            return Err(format!(
+                "unsupported operands {:?} and {:?}",
+                self.layout(x.ty),
+                self.layout(y.ty)
+            ));
+        }
+        let inputs = x.ty.integer() && y.ty.integer();
+        if inputs && op == TrueDiv {
+            let e = if x.ty.small() && y.ty.small() {
+                format!("ratio64({},{})", x.code, y.code)
+            } else {
+                format!(
+                    "int_div({},{})",
+                    self.as_int(x, Ty::INTEGER)?,
+                    self.as_int(y, Ty::INTEGER)?
+                )
+            };
+            return self.convert(&View::new(Ty::FLOAT, e), dst);
+        }
+        if !inputs || (op == Pow && dst == Ty::FLOAT) {
+            let a = self.as_float(x)?;
+            let b = self.as_float(y)?;
+            let e = match op {
+                Add => format!("(({a})+({b}))"),
+                Sub => format!("(({a})-({b}))"),
+                Mul => format!("(({a})*({b}))"),
+                TrueDiv => format!("true_div({a},{b})"),
+                FloorDiv | Rem => format!("float_divmod({a},{b},{})", op == FloorDiv),
+                Pow => format!("power_double({a},{b})"),
+                _ => return Err("unsupported floating point operation".into()),
+            };
+            return self.convert(&View::new(Ty::FLOAT, e), dst);
+        }
+        if x.ty == Ty::BOOL && y.ty == Ty::BOOL && matches!(op, And | Or | Xor) {
+            let symbol = match op {
+                And => "&",
+                Or => "|",
+                _ => "^",
+            };
+            let b = format!("(bool)(({}){symbol}({}))", x.code, y.code);
+            return self.convert(&View::new(Ty::BOOL, b), dst);
+        }
+        let target = self.integer_result(dst)?;
+        let wide = x.ty == Ty::INTEGER || y.ty == Ty::INTEGER || target == Ty::INTEGER;
+        let ty = if wide { Ty::INTEGER } else { Ty::WORD };
+        let a = self.as_int(x, ty)?;
+        let b = self.as_int(y, ty)?;
+        let fun = match op {
+            Add => "add",
+            Sub => "sub",
+            Mul => "mul",
+            Rem => "rem",
+            FloorDiv => "floor",
+            Pow => "pow",
+            Shl => "shl",
+            Shr => "shr",
+            And => "and",
+            Or => "or",
+            Xor => "xor",
+            _ => return Err("unsupported integer operation".into()),
+        };
+        let result = if wide {
+            format!("int_{fun}({a},{b})")
+        } else {
+            match op {
+                And => format!("(({a})&({b}))"),
+                Or => format!("(({a})|({b}))"),
+                Xor => format!("(({a})^({b}))"),
+                _ => format!("{fun}64({a},{b})"),
+            }
+        };
+        let value = self.convert(&View::new(ty, result), dst)?;
+        if op == Pow
+            && let Layout::Variant(arms) = self.layout(dst)
+            && arms.iter().any(|(_, part)| *part == Ty::FLOAT)
+        {
+            let neg = if wide {
+                format!("int_cmp({b},small(0))<0")
+            } else {
+                format!("({b})<0")
+            };
+            let power = format!("power_double({},{})", self.as_float(x)?, self.as_float(y)?);
+            let float = self.convert(&View::new(Ty::FLOAT, power), dst)?;
+            return Ok(format!("({neg} ? {float} : {value})"));
+        }
+        Ok(value)
+    }
+
+    pub(super) fn compare(&self, op: Compare, l: &View, r: &View) -> ResultC<String> {
+        self.each(l, |x| self.each(r, |y| self.cmp_pair(op, x, y)))
+    }
+
+    fn cmp_pair(&self, op: Compare, x: &View, y: &View) -> ResultC<String> {
+        use Compare::*;
+        use Layout as L;
+        if matches!(op, In | NotIn) {
+            let test = self.contains(x, y)?;
+            return Ok(if op == NotIn {
+                format!("!({test})")
+            } else {
+                test
+            });
+        }
+        let symbol = op_symbol(op)?;
+        let a = &x.code;
+        let b = &y.code;
+        let equality = matches!(op, Eq | Ne | Is | IsNot);
+        let equal = matches!(op, Eq | Is);
+        let left = self.layout(x.ty);
+        let right = self.layout(y.ty);
+        if equality && (x.ty == Ty::NONE || y.ty == Ty::NONE) {
+            let other = if x.ty == Ty::NONE { y } else { x };
+            if matches!(self.layout(other.ty), L::Nullable(_)) {
+                return Ok(format!("(({}){symbol}NULL)", other.code));
+            }
+            return Ok(((other.ty == Ty::NONE) == equal).to_string());
+        }
+        if equality
+            && (matches!(left, L::Record(_) | L::Nullable(_))
+                && matches!(right, L::Record(_) | L::Nullable(_))
+                || matches!(op, Is | IsNot)
+                    && matches!(left, L::List(_) | L::Set(_) | L::Dict(..))
+                    && left == right)
+        {
+            return Ok(format!("((void*)({a}){symbol}(void*)({b}))"));
+        }
+        if matches!(op, Is | IsNot) {
+            if x.ty == Ty::BOOL && y.ty == Ty::BOOL {
+                return Ok(format!("(({a}){symbol}({b}))"));
+            }
+            if x.ty != y.ty && !(x.ty.integer() && y.ty.integer()) {
+                return Ok((!equal).to_string());
+            }
+            return Err("identity requires an observable identity representation".into());
+        }
+        if x.ty.numeric() && y.ty.numeric() {
+            if (x.ty.small() && y.ty.small()) || (x.ty == Ty::FLOAT && y.ty == Ty::FLOAT) {
+                return Ok(format!("(({a}){symbol}({b}))"));
+            }
+            if x.ty.integer() && y.ty.integer() {
+                return Ok(format!(
+                    "(int_cmp({},{}){symbol}0)",
+                    self.as_int(x, Ty::INTEGER)?,
+                    self.as_int(y, Ty::INTEGER)?
+                ));
+            }
+            let (int, float) = if x.ty == Ty::FLOAT { (y, a) } else { (x, b) };
+            let cmp = if int.ty.small() {
+                "word_float_cmp"
+            } else {
+                "int_float_cmp"
+            };
+            let cmp = format!("{cmp}({},{float})", int.code);
+            let check = if x.ty == Ty::FLOAT {
+                format!("0{symbol}{cmp}")
+            } else {
+                format!("{cmp}{symbol}0")
+            };
+            return Ok(format!("(isnan({float}) ? {} : ({check}))", op == Ne));
+        }
+        if x.ty == Ty::TEXT && y.ty == Ty::TEXT {
+            return Ok(format!("(text_cmp({a},{b}){symbol}0)"));
+        }
+        if equality
+            && x.ty != y.ty
+            && (x.ty.numeric() || y.ty.numeric() || x.ty == Ty::TEXT || y.ty == Ty::TEXT)
+        {
+            return Ok((!equal).to_string());
+        }
+        Err(format!(
+            "unimplemented comparison of {left:?} and {right:?}"
+        ))
+    }
+}

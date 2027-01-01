@@ -50,6 +50,7 @@ pub enum Action {
     Set,
     Dict,
     Index,
+    TupleBoundsError,
     SetIndex,
     Unpack(u32),
     Project(u32),
@@ -248,7 +249,21 @@ impl Selector<'_> {
             Op::List => Action::List,
             Op::SetLiteral => Action::Set,
             Op::Dict => Action::Dict,
-            Op::Index => Action::Index,
+            Op::Index => match (frame.fact(args[0]).kind(), frame.fact(args[1]).exact_int()) {
+                (Some(Kind::Tuple(len)), Some(index)) => {
+                    let normalized = if index < 0 {
+                        index + i64::from(len)
+                    } else {
+                        index
+                    };
+                    if (0..i64::from(len)).contains(&normalized) {
+                        Action::Project(normalized as u32)
+                    } else {
+                        Action::TupleBoundsError
+                    }
+                }
+                _ => Action::Index,
+            },
             Op::SetIndex => Action::SetIndex,
             Op::Unpack(n) => Action::Unpack(n),
             Op::Project(i) => Action::Project(i),

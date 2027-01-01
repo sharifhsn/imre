@@ -1,21 +1,20 @@
 """Compare Python-correct and signed-width policies, separately from the release scoreboard."""
 
 import argparse
-from collections import Counter
 import json
 import os
-from pathlib import Path
 import re
 import runpy
 import statistics
 import subprocess
 import sys
+from collections import Counter
+from pathlib import Path
 
 from codon_applications import time_case
 from dependency_profile import callgrind
 from native_instructions import assembly
 from native_profile import digest
-
 
 CASES = {"primes": ["5000"], "fannkuch": ["9"], "set_partition": ["12"], "go": []}
 # Opt-in compiler probes have no bearing on the application standings.
@@ -26,7 +25,8 @@ PROBES = {
 # Count at one named layer. Nested allocator calls are not disjoint.
 COUNTERS = (
     "_rjem_malloc", "_rjem_calloc", "_rjem_realloc", "_rjem_sdallocx",
-    "seq_alloc", "seq_alloc_atomic", "GC_malloc_kind",
+    "seq_alloc", "seq_alloc_atomic", "GC_malloc_kind", "GC_malloc", "GC_malloc_atomic",
+    "GC_realloc", "__gmpz_init", "__gmpz_add", "__gmpz_sub", "__gmpz_mul", "as_z", "fresh_z",
     "imre_int_retain", "imre_int_release", "imre_list_retain", "imre_list_release",
     "imre_union_retain", "imre_union_release", "imre_record_retain", "imre_record_release",
     "imre_int_literal", "imre_int_from_i64", "imre_int_add", "imre_int_sub", "imre_int_mul",
@@ -92,7 +92,7 @@ def symbol_counts(directory, mode, names):
             opcode = line.split()[0]
             if count:
                 opcodes[opcode] += count
-            if opcode.startswith("call") and re.search(r"<(imre_int_|low_word|wrap_word)", line):
+            if opcode.startswith("call") and re.search(r"<(imre_int_|low_word|wrap_word|int_(?:add|sub|mul|rem|floor|pow)|__gmpz_)", line):
                 static_int += 1
                 executed_int += count
         if sum(opcodes.values()) != physical[name]["instructions"]:
@@ -111,7 +111,9 @@ def describe(binary, llvm=None):
         asm = llvm.read_text()
         result["ir_calls"] = {
             name: len(re.findall(r"\bcall\b[^\n@]*@" + name + r"\(", asm))
-            for name in ("low_word", "wrap_word", "imre_int_retain", "imre_int_release")
+            for name in ("low_word", "wrap_word", "imre_int_retain", "imre_int_release",
+                         "GC_malloc", "GC_malloc_atomic", "GC_realloc", "__gmpz_init", "int_add",
+                         "int_mul", "int_sub", "int_rem")
         }
     return result
 
@@ -174,7 +176,8 @@ def case(name, options):
         stages.mkdir()
         subprocess.run(
             [options.compiler, "build", source, "--no-cache", "--opt-level", "3",
-             "--clang", options.clang, "--runtime", options.runtime,
+             "--clang", options.clang,
+             *(["--runtime", options.runtime] if options.runtime else []),
              "-C", f"int-overflow={mode}", "--emit-llvm", llvm, "-o", binary],
             cwd=output, check=True, env=dict(os.environ, IMRE_STAGES=str(stages)),
         )
@@ -242,7 +245,8 @@ def main():
     inputs = parser.add_mutually_exclusive_group(required=True)
     inputs.add_argument("--checkout", type=Path, help="Trusted Codon checkout with bench/refresh.py")
     inputs.add_argument("--apps", type=Path, help="Previously staged codon_applications sources")
-    for option in ("compiler", "runtime", "codon", "clang", "output"):
+    parser.add_argument("--runtime", type=Path, help="Archive for the tagged reference compiler")
+    for option in ("compiler", "codon", "clang", "output"):
         parser.add_argument("--" + option, type=Path, required=True)
     parser.add_argument("--rounds", type=int, default=12)
     parser.add_argument("--case", action="append", choices=[*CASES, *PROBES])
@@ -256,7 +260,9 @@ def main():
         if isinstance(path, Path):
             setattr(args, key, path.absolute())
     args.output.mkdir(parents=True)
-    tools = {k: digest(getattr(args, k)) for k in ("compiler", "runtime", "codon", "clang")}
+    tools = {k: digest(getattr(args, k)) for k in ("compiler", "codon", "clang")}
+    if args.runtime:
+        tools["runtime"] = digest(args.runtime)
     tools.update(python=digest(Path(sys.executable)), cpu=list(os.sched_getaffinity(0)))
     (args.output / "tools.json").write_text(json.dumps(tools, indent=2) + "\n")
     cases = args.case or CASES

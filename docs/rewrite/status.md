@@ -142,3 +142,28 @@ change. Its function actions match after eliding those ordinals. Black's
 entry file still has 89 pending sites. Reading a captured cell still
 needs closure lowering. This query identifies which module bindings are
 observable from nested code, independently of closure representation.
+
+## First end-to-end native checkpoint
+
+Use the [native build and test commands](native.md). Native code now
+executes both Go and primes from the staged Codon suite, including Go's
+mutable graph, recursive traversal, range and list iterators, integer sets
+and deterministic random draws. The default and wrapping programs matched
+the independent CPython checksums. Neither Go mode won the paired median
+at this checkpoint. Track timings and raw evidence in
+[the measurement log](../../benchmarks/rewrite/README.md).
+
+The primitive differential suite passed 5,646 pairs with 33 checks per
+pair at O0, O3 and trap-based UBSan. Sixteen end-to-end programs passed
+under both policies at O0 and O3 with UBSan, including negative steps at
+the signed boundaries, mixed numeric comparisons, aliased graphs, default
+arguments, tuple projection, mutations, random sequences and unhandled
+errors. Test failures led to fixes for widening a nullable pointer into a
+larger union and for indexing a tuple returned by divmod.
+
+Application compatibility remains incomplete. Class-body annotations and
+try statements still block the historical integers, tagged_arithmetic
+and masked_arithmetic fixtures. The first native checkpoint performs
+a fresh solve and Clang invocation on every build. It has no artifact
+reuse yet. The old AST and Black results belong only to the recovery
+checkpoint.

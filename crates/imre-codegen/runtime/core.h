@@ -1,0 +1,236 @@
+// Target-independent parts of the native ABI. All input expressions have
+// already been evaluated into SSA temporaries by the caller.
+#include <stdint.h>
+#include <stdbool.h>
+#include <stdlib.h>
+#include <stdio.h>
+#include <inttypes.h>
+#include <limits.h>
+#include <string.h>
+#include <math.h>
+#include <time.h>
+#include <errno.h>
+#include <float.h>
+_Static_assert(CHAR_BIT == 8 && sizeof(long) == 8 && sizeof(double) == 8 &&
+               DBL_MANT_DIG == 53 && DBL_MAX_EXP == 1024, "requires LP64 with binary64");
+typedef int64_t word;
+typedef uint64_t bits;
+typedef struct { const char *p; word n; } text;
+static int im_argc;
+static char **im_argv;
+
+// Only emitted for an uncaught exception. A local handler needs a typed
+// exceptional edge and must never reach this terminal operation.
+static _Noreturn __attribute__((cold)) void fail(const char *type, const char *detail) {
+    fprintf(stderr, "%s: %s\n", type, detail);
+    exit(1);
+}
+
+static inline word signed_bits(bits u) {
+    word result;
+    memcpy(&result, &u, sizeof(result));
+    return result;
+}
+static inline word add64(word a, word b) { return signed_bits((bits)a + (bits)b); }
+static inline word sub64(word a, word b) { return signed_bits((bits)a - (bits)b); }
+static inline word mul64(word a, word b) { return signed_bits((bits)a * (bits)b); }
+static inline word neg64(word a) { return signed_bits(0 - (bits)a); }
+static inline word abs64(word a) { return a < 0 ? neg64(a) : a; }
+
+static inline word floor64(word a, word b) {
+    if (!b) fail("ZeroDivisionError", "division by zero");
+    if (b == -1) return neg64(a);
+    word q = a / b;
+    word r = a % b;
+    return q - (r && ((r < 0) != (b < 0)));
+}
+static inline word rem64(word a, word b) {
+    if (!b) fail("ZeroDivisionError", "division by zero");
+    if (b == -1) return 0;
+    word r = a % b;
+    return r && ((r < 0) != (b < 0)) ? r + b : r;
+}
+static inline word shl64(word x, word shift) {
+    if (shift < 0) fail("ValueError", "negative shift count");
+    return shift >= 64 ? 0 : signed_bits((bits)x << shift);
+}
+static inline word shr64(word x, word shift) {
+    if (shift < 0) fail("ValueError", "negative shift count");
+    if (shift >= 64) return x < 0 ? -1 : 0;
+    bits mask = x < 0 ? UINT64_MAX : 0;
+    return signed_bits((((bits)x ^ mask) >> shift) ^ mask);
+}
+static inline word pow64(word x, word n) {
+    if (n < 0) fail("ValueError", "negative exponent in integer operation");
+    word result = 1;
+    while (n) {
+        if (n & 1) result = mul64(result, x);
+        n >>= 1;
+        if (n) x = mul64(x, x);
+    }
+    return result;
+}
+
+static inline double true_div(double x, double y) {
+    if (y == 0.0) fail("ZeroDivisionError", "division by zero");
+    return x / y;
+}
+static inline double power_double(double x, double y) {
+    if (x == 0 && y < 0) fail("ZeroDivisionError", "0.0 cannot be raised to a negative power");
+    double z = pow(x, y);
+    if (!isfinite(z) && isfinite(x) && isfinite(y)) {
+        if (isnan(z)) fail("ValueError","complex result unavailable");
+        fail("OverflowError","(34, 'Numerical result out of range')");
+    }
+    return z;
+}
+static inline void finite_integer(double d) {
+    if (isnan(d)) fail("ValueError","cannot convert float NaN to integer");
+    if (isinf(d)) fail("OverflowError","cannot convert float infinity to integer");
+}
+// Compute the low word of trunc(d) from binary64. No floating to integer
+// conversion is performed outside its representable domain.
+static inline word trunc64(double d) {
+    finite_integer(d);
+    if (-0x1p63 <= d && d < 0x1p63) return (word)d;
+    bits u;
+    memcpy(&u,&d,sizeof(u));
+    unsigned exponent = (unsigned)((u >> 52) & 2047) - 1023;
+    if (exponent >= 116) return 0;
+    bits significand = (u & ((UINT64_C(1) << 52)-1)) | (UINT64_C(1) << 52);
+    bits magnitude = significand << (exponent - 52);
+    return signed_bits((u >> 63) ? 0 - magnitude : magnitude);
+}
+static inline word hash64(word x) {
+    bits m = (x < 0 ? 0 - (bits)x : (bits)x) % ((UINT64_C(1)<<61)-1);
+    word h = x < 0 ? -(word)m : (word)m;
+    return h == -1 ? -2 : h;
+}
+static inline word checked_index(word i, word n) {
+    if (i < 0) i += n;
+    if ((bits)i >= (bits)n) fail("IndexError","list index out of range");
+    return i;
+}
+static inline text argument(word i) {
+    const char *s = im_argv[checked_index(i,im_argc)];
+    return (text){s, (word)strlen(s)};
+}
+static inline double walltime(void) {
+    struct timespec t;
+    if (clock_gettime(CLOCK_REALTIME, &t)) fail("OSError","clock_gettime");
+    return (double)t.tv_sec + (double)t.tv_nsec * 1e-9;
+}
+static inline void print_text(text s) {
+    if (s.n) fwrite(s.p, 1, (size_t)s.n, stdout);
+}
+static inline void print_word(word n) { printf("%" PRId64,n); }
+static inline void print_float(double x) {
+    if (isnan(x)) { fputs("nan",stdout); return; }
+    if (!isfinite(x)) { fputs(x < 0 ? "-inf" : "inf",stdout); return; }
+    // The first precision which round-trips gives the significant digits.
+    char buf[64];
+    int digits = 1;
+    for (; digits <= 17; ++digits) {
+        snprintf(buf, sizeof(buf), "%.*e", digits-1, x);
+        if (strtod(buf,NULL)==x) break;
+    }
+    int exponent = atoi(strchr(buf,'e')+1);
+    if (exponent >= -4 && exponent < 16) {
+        int fractional = digits - 1 - exponent;
+        snprintf(buf,sizeof(buf),"%.*f",fractional > 0 ? fractional : 1,x);
+    }
+    fputs(buf,stdout);
+}
+
+// Exact integer division with a single rounding. Before scaling, the ratio
+// has exponent -63..63. Its scaled numerator fits in 117 unsigned bits.
+static inline double ratio64(word x, word y) {
+    if (!y) fail("ZeroDivisionError","division by zero");
+    bits a=x<0 ? 0-(bits)x : (bits)x, b=y<0 ? 0-(bits)y : (bits)y;
+    if (!a || ((a|b) < (UINT64_C(1)<<53))) return (double)x/(double)y;
+    __uint128_t u=a, v=b;
+    int e=__builtin_clzll(b)-__builtin_clzll(a);
+    if (e>=0 ? u < (v<<e) : (u<<-e) < v) e--;
+    int k=e-52;
+    if (k>=0) v<<=k; else u<<=-k;
+    bits q=(bits)(u/v);
+    __uint128_t twice=2*(u%v);
+    if (twice>v || (twice==v && (q&1))) ++q;
+    double result=ldexp((double)q,k);
+    return (x<0)!=(y<0) ? -result : result;
+}
+
+typedef struct { word low; bool overflow; } decimal;
+static _Noreturn void invalid_int(text s) {
+    fputs("ValueError: invalid literal for int() with base 10: '",stderr);
+    fwrite(s.p,1,(size_t)s.n,stderr);
+    fputs("'\n",stderr);
+    exit(1);
+}
+static inline bool ascii_space(char c) { return c==' ' || ('\t'<=c && c<='\r'); }
+static inline decimal parse_decimal(text s) {
+    word i=0, end=s.n;
+    while (i<end && ascii_space(s.p[i])) ++i;
+    while (i<end && ascii_space(s.p[end-1])) --end;
+    bool negative=i<end && s.p[i]=='-';
+    if (negative || (i<end && s.p[i]=='+')) ++i;
+    bits n=0, limit=(bits)INT64_MAX+negative;
+    bool digit=false, overflow=false;
+    for (;i<end;++i) {
+        char c=s.p[i];
+        if (c=='_' && digit) { digit=false; continue; }
+        if (c<'0' || c>'9') invalid_int(s);
+        digit=true;
+        unsigned d=(unsigned)(c-'0');
+        overflow |= n > limit/10 || (n==limit/10 && d > limit%10);
+        n=n*10+d;
+    }
+    if (!digit) invalid_int(s);
+    return (decimal){signed_bits(negative ? 0-n : n),overflow};
+}
+
+static inline double from_bits(bits u) {
+    double x;
+    memcpy(&x,&u,sizeof(x));
+    return x;
+}
+// The caller handles NaNs separately. Comparing the integer first keeps
+// the exact ordering of neighbors beyond the binary64 mantissa.
+static inline int word_float_cmp(word x, double y) {
+    if (isnan(y)) return 0;
+    if (y>=0x1p63) return -1;
+    if (y< -0x1p63) return 1;
+    word n=(word)y;
+    if (x!=n) return x>n ? 1 : -1;
+    return ((double)n>y)-((double)n<y);
+}
+static inline double float_divmod(double a,double b,bool quotient) {
+    if (!b) fail("ZeroDivisionError",quotient?"float floor division by zero":"float modulo");
+    double r=fmod(a,b), d=(a-r)/b;
+    if (r) {
+        if ((b<0)!=(r<0)) {r+=b;d-=1;}
+    } else r=copysign(0.,b);
+    if (!quotient) return r;
+    if (!d) return copysign(0.,a/b);
+    double n=floor(d);
+    return d-n>0.5 ? n+1 : n;
+}
+static inline int text_cmp(text a,text b) {
+    word n=a.n<b.n ? a.n : b.n;
+    int cmp=n ? memcmp(a.p,b.p,(size_t)n) : 0;
+    return cmp ? cmp : (a.n>b.n)-(a.n<b.n);
+}
+static inline word text_len(text x) {
+    word n=0;
+    for (word i=0;i<x.n;i++) n+=((unsigned char)x.p[i]&0xc0)!=0x80;
+    return n;
+}
+
+static double math_sqrt(double x) {
+    if (x<0) fail("ValueError","math domain error");
+    return sqrt(x);
+}
+static double math_log(double x) {
+    if (x<=0) fail("ValueError","math domain error");
+    return log(x);
+}

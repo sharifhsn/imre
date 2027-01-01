@@ -1,0 +1,158 @@
+use super::*;
+
+impl Emit<'_> {
+    /// Select among a finite set of typed payloads. Only the chosen arm
+    /// can observe its payload. This also permits per-arm checked coercions.
+    pub(super) fn each(
+        &self,
+        x: &View,
+        mut f: impl FnMut(&View) -> ResultC<String>,
+    ) -> ResultC<String> {
+        let Layout::Variant(tags) = self.layout(x.ty) else {
+            return f(x);
+        };
+        let mut result = None;
+        for (i, &(_, ty)) in tags.iter().enumerate().rev() {
+            let arm = f(&View::new(ty, format!("({}).a{i}", x.code)))?;
+            result = Some(match result {
+                None => arm,
+                Some(other) => format!("(({}).tag=={i} ? {arm} : {other})", x.code),
+            });
+        }
+        result.ok_or_else(|| "empty variant".into())
+    }
+
+    fn variant(&self, x: &View, dst: Ty, arms: &[(imre_analysis::Kind, Ty)]) -> ResultC<String> {
+        if let Layout::Nullable(class) = self.layout(x.ty) {
+            // A nullable pointer carries two logical alternatives in one
+            // word. Reify the tag only when a wider union needs it.
+            let record = self
+                .p
+                .types
+                .lookup(&Layout::Record(*class))
+                .ok_or("missing record type")?;
+            let present = self.variant(&View::new(record, &x.code), dst, arms)?;
+            let absent = self.variant(&View::new(Ty::NONE, "0"), dst, arms)?;
+            return Ok(format!("(({}) ? {present} : {absent})", x.code));
+        }
+        let mut choices = arms
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, ty))| self.p.types.bridge(x.ty, *ty).is_some());
+        let Some((i, &(_, part))) = choices.next() else {
+            return Err(format!(
+                "no arm for {:?} in {:?}",
+                self.layout(x.ty),
+                self.layout(dst)
+            ));
+        };
+        if choices.next().is_some() {
+            return Err("ambiguous variant payload".into());
+        }
+        let value = self.convert(x, part)?;
+        Ok(format!("({}){{.tag={i}, .a{i}={value}}}", t(dst)))
+    }
+
+    pub(super) fn convert(&self, x: &View, dst: Ty) -> ResultC<String> {
+        use Conversion::*;
+        let s = &x.code;
+        Ok(match self.p.types.bridge(x.ty, dst) {
+            Some(Same | Nullable) => s.clone(),
+            Some(Null) => format!("({})NULL", t(dst)),
+            Some(CheckedPresent) => format!(
+                "(({s}) ? ({s}) : (fail(\"AttributeError\",\"unexpected None\"), ({})NULL))",
+                t(dst)
+            ),
+            Some(CheckedAbsent) => {
+                format!("(({s}) ? (fail(\"RuntimeError\",\"expected None\"),0) : 0)")
+            }
+            Some(Widen) => format!("small({s})"),
+            Some(CheckedWord) => format!("exact_word({s})"),
+            Some(Dispatch) if matches!(self.layout(x.ty), Layout::Variant(_)) => {
+                self.each(x, |arm| {
+                    if arm.ty == Ty::UNBOUND && !matches!(self.layout(dst), Layout::Variant(_)) {
+                        Ok(format!(
+                            "(fail(\"UnboundLocalError\",\"unbound local\"),({}){{0}})",
+                            t(dst)
+                        ))
+                    } else if self.p.types.bridge(arm.ty, dst).is_none() {
+                        // Flow projection needs a guard even on an apparently
+                        // impossible arm. Never emit unreachable on a mismatch.
+                        Ok(format!(
+                            "(fail(\"RuntimeError\",\"invalid narrowing\"),({}){{0}})",
+                            t(dst)
+                        ))
+                    } else {
+                        self.convert(arm, dst)
+                    }
+                })?
+            }
+            Some(Dispatch) => {
+                let Layout::Variant(arms) = self.layout(dst) else {
+                    return Err("invalid dispatch".into());
+                };
+                self.variant(x, dst, arms)?
+            }
+            None => {
+                return Err(format!(
+                    "cannot convert {:?} into {:?}",
+                    self.layout(x.ty),
+                    self.layout(dst)
+                ));
+            }
+        })
+    }
+
+    pub(super) fn truth(&self, x: &View) -> ResultC<String> {
+        use Layout::*;
+        let s = &x.code;
+        Ok(match self.layout(x.ty) {
+            Variant(_) => self.each(x, |arm| self.truth(arm))?,
+            None => "false".into(),
+            Bool | Word | Float | Nullable(_) => format!("(({s})!=0)"),
+            Integer => format!("int_truth({s})"),
+            Text => format!("(({s}).n!=0)"),
+            Argv => "(im_argc!=0)".into(),
+            Record(_) | Iterator { .. } | Erased => "true".into(),
+            Tuple(ts) => (!ts.is_empty()).to_string(),
+            List(_) | Set(_) | Dict(..) => format!("(({s})->n!=0)"),
+            Range(ty) if *ty == Ty::WORD => {
+                format!("(({s}).step>0 ? ({s}).start<({s}).stop : ({s}).start>({s}).stop)")
+            }
+            Range(_) => format!(
+                "(int_cmp(({s}).step,small(0))>0 ? int_cmp(({s}).start,({s}).stop)<0 : int_cmp(({s}).start,({s}).stop)>0)"
+            ),
+            _ => return Err(format!("unsupported truth test on {:?}", self.layout(x.ty))),
+        })
+    }
+
+    pub(super) fn as_int(&self, x: &View, ty: Ty) -> ResultC<String> {
+        let s = &x.code;
+        match (x.ty, ty) {
+            (Ty::BOOL, Ty::WORD | Ty::BOOL) => Ok(format!("(word)({s})")),
+            (Ty::BOOL, Ty::INTEGER) => Ok(format!("small({s})")),
+            (Ty::WORD, Ty::BOOL) => Ok(format!("(bool)({s})")),
+            _ => self.convert(x, ty),
+        }
+    }
+
+    pub(super) fn as_index(&self, x: &View) -> ResultC<String> {
+        match x.ty {
+            Ty::INTEGER => Ok(format!("int_index({})", x.code)),
+            Ty::BOOL | Ty::WORD => Ok(x.code.clone()),
+            _ => Err(format!("unsupported index {:?}", self.layout(x.ty))),
+        }
+    }
+
+    pub(super) fn as_float(&self, x: &View) -> ResultC<String> {
+        match x.ty {
+            Ty::INTEGER => Ok(format!("as_double({})", x.code)),
+            Ty::BOOL | Ty::WORD => Ok(format!("(double)({})", x.code)),
+            Ty::FLOAT => Ok(x.code.clone()),
+            _ => Err(format!(
+                "unsupported float conversion {:?}",
+                self.layout(x.ty)
+            )),
+        }
+    }
+}

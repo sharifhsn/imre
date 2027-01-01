@@ -1,0 +1,251 @@
+use imre_analysis::{Call, Input, Member, Place, literal_word};
+use imre_ir::*;
+use imre_layout::*;
+use std::fmt::Write;
+
+mod abi;
+mod action;
+mod collections;
+mod convert;
+mod native;
+mod numeric;
+
+/// The backend consumes one immutable plan. Clang sees a serialization of
+/// the physical program, including only the selected support modules.
+pub struct Translation {
+    pub c: String,
+    pub libraries: Vec<&'static str>,
+}
+
+type ResultC<T> = Result<T, String>;
+
+struct Emit<'a> {
+    p: &'a Plan<'a>,
+    f: Func,
+}
+
+/// Already evaluated value, or a side-effect-free view into one.
+/// Expanding a conversion must never re-execute a call or an allocation.
+#[derive(Clone)]
+struct View {
+    ty: Ty,
+    code: String,
+}
+
+impl View {
+    fn new(ty: Ty, code: impl Into<String>) -> Self {
+        Self {
+            ty,
+            code: code.into(),
+        }
+    }
+}
+
+fn t(ty: Ty) -> String {
+    format!("t{}", ty.index())
+}
+fn local(v: Value) -> String {
+    format!("v{}", v.index())
+}
+fn name(f: Func) -> String {
+    format!("im_fn_{}", f.index())
+}
+fn slot(key: Place) -> String {
+    match key {
+        Place::Global(n) => format!("g{}", n.index()),
+        Place::Field(_, n) => format!("f{}", n.index()),
+        Place::Default(f, n) => format!("d{}_{}", f.index(), n.index()),
+        _ => unreachable!("not a standalone slot"),
+    }
+}
+
+/// Octal escapes carry exactly one byte and cannot absorb adjacent digits.
+/// This is also used for diagnostics, which can contain user identifiers.
+fn quoted(text: &str) -> String {
+    let mut s = String::from("\"");
+    for b in text.bytes() {
+        match b {
+            b' '..=b'~' if !matches!(b, b'"' | b'\\' | b'?') => s.push(char::from(b)),
+            _ => write!(s, "\\{b:03o}").unwrap(),
+        }
+    }
+    s.push('"');
+    s
+}
+
+fn functions<'a>(p: &'a Plan<'_>) -> impl Iterator<Item = Func> + 'a {
+    p.bodies
+        .iter()
+        .enumerate()
+        .filter_map(|(index, b)| b.as_ref().map(|_| Func::at(index)))
+}
+
+pub fn generate(p: &Plan<'_>) -> Result<Translation, Problem> {
+    let modules = abi::Modules::select(p);
+    let mut out = String::new();
+    writeln!(out, "/* {} */", p.analysis.policy.fingerprint()).unwrap();
+    let libraries = modules.headers(&mut out);
+    modules
+        .declare(p, &mut out)
+        .map_err(|s| Problem::new(p.program.function(Program::ENTRY).file, Span::default(), s))?;
+    for f in functions(p) {
+        writeln!(out, "{};", Emit { p, f }.signature()).unwrap();
+    }
+    for f in functions(p) {
+        Emit { p, f }.function(&mut out)?;
+    }
+    out.push_str("\nint main(int argc, char **argv) {\n im_argc=argc; im_argv=argv;\n");
+    if modules.heap {
+        out.push_str(" GC_init();\n");
+    }
+    if modules.wide {
+        out.push_str(" integer_init();\n");
+    }
+    writeln!(out, " {}(); return 0;\n}}", name(Program::ENTRY)).unwrap();
+    Ok(Translation { c: out, libraries })
+}
+
+impl<'a> Emit<'a> {
+    fn code(&self) -> &'a Body {
+        &self.p.program.function(self.f).body
+    }
+    fn plan(&self) -> &'a BodyPlan {
+        self.p.body(self.f)
+    }
+    fn layout(&self, ty: Ty) -> &'a Layout {
+        self.p.types.get(ty)
+    }
+    fn view(&self, v: Value) -> View {
+        View::new(self.plan().ty(v), local(v))
+    }
+    fn signature(&self) -> String {
+        let params = self.code().params(Body::ENTRY);
+        let args = if params.is_empty() {
+            "void".to_string()
+        } else {
+            params
+                .iter()
+                .map(|&v| format!("{} {}", t(self.plan().ty(v)), local(v)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        format!("static {} {}({args})", t(self.plan().result), name(self.f))
+    }
+
+    fn function(&self, out: &mut String) -> Result<(), Problem> {
+        let body = self.code();
+        let frame = self.p.analysis.frame(self.f);
+        writeln!(out, "\n{} {{", self.signature()).unwrap();
+        for b in body.blocks().filter(|&b| frame.live(b)) {
+            let params = if b == Body::ENTRY {
+                &[][..]
+            } else {
+                body.params(b)
+            };
+            for &v in params.iter().chain(body.ops(b)) {
+                writeln!(out, " {} {};", t(self.plan().ty(v)), local(v)).unwrap();
+            }
+        }
+        for b in body.blocks().filter(|&b| frame.live(b)) {
+            writeln!(out, "b{}: {{", b.index()).unwrap();
+            for &v in body.ops(b) {
+                if let Unwind::Handler(_) = body.inst(v).unwind {
+                    return Err(self.p.program.at(
+                        self.f,
+                        v,
+                        "local exception handlers need a native unwind path",
+                    ));
+                }
+                let inst = self.plan().inst(v);
+                self.action(v, inst, out).map_err(|s| {
+                    self.p
+                        .program
+                        .at(self.f, v, format!("{s} ({:?})", inst.action))
+                })?;
+            }
+            self.end(body.term(b), out).map_err(|s| {
+                Problem::new(self.p.program.function(self.f).file, body.end_span(b), s)
+            })?;
+            out.push_str("}\n");
+        }
+        out.push_str("}\n");
+        Ok(())
+    }
+
+    fn end(&self, term: Term, out: &mut String) -> ResultC<()> {
+        let frame = self.p.analysis.frame(self.f);
+        match term {
+            Term::Jump(edge) => self.edge(edge, out)?,
+            Term::Branch { condition, yes, no } => match (frame.taken(yes), frame.taken(no)) {
+                (true, true) => {
+                    writeln!(out, " if ({}) {{", self.truth(&self.view(condition))?).unwrap();
+                    self.edge(yes, out)?;
+                    out.push_str(" } else {\n");
+                    self.edge(no, out)?;
+                    out.push_str(" }\n");
+                }
+                (true, false) => self.edge(yes, out)?,
+                (false, true) => self.edge(no, out)?,
+                _ => return Err("reachable branch with no live successors".into()),
+            },
+            Term::Return(v) => writeln!(
+                out,
+                " return {};",
+                self.convert(&self.view(v), self.plan().result)?
+            )
+            .unwrap(),
+            Term::Raise(_) | Term::Yield { .. } => {
+                return Err("explicit exception or suspension has no native ABI yet".into());
+            }
+        }
+        Ok(())
+    }
+
+    fn edge(&self, e: EdgeId, out: &mut String) -> ResultC<()> {
+        let body = self.code();
+        let target = body.target(e);
+        let params = body.params(target);
+        // SSA edge assignments are simultaneous, including rotations around
+        // a back edge. Keep all source values intact until conversions finish.
+        for (i, (&v, &arg)) in params.iter().zip(body.inputs(e)).enumerate() {
+            let ty = self.plan().ty(v);
+            writeln!(
+                out,
+                " {} edge_{i} = {};",
+                t(ty),
+                self.convert(&self.view(arg), ty)?
+            )
+            .unwrap();
+        }
+        for (i, &v) in params.iter().enumerate() {
+            writeln!(out, " {} = edge_{i};", local(v)).unwrap();
+        }
+        writeln!(out, " goto b{};", target.index()).unwrap();
+        Ok(())
+    }
+}
+
+/// Map physical symbols to semantic definitions without relying on the
+/// order in which LLVM emitted, inlined, or discarded their bodies.
+pub fn function_map(p: &Plan<'_>) -> String {
+    let mut map = String::from("symbol\tmodule\tqualname\tline\n");
+    for f in functions(p) {
+        let fun = p.program.function(f);
+        let source = &p.program.files[fun.file.index()];
+        let line = fun
+            .body
+            .values()
+            .map(|v| fun.body.span(v).start)
+            .min()
+            .unwrap_or(0);
+        let (line, _) = source.position(line);
+        writeln!(
+            map,
+            "{}\t__main__\t{}\t{line}",
+            name(f),
+            p.program.name(fun.name)
+        )
+        .unwrap();
+    }
+    map
+}

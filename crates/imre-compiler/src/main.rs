@@ -5,7 +5,24 @@ use imre_frontend::Session;
 use imre_ir::{self as ir, Op, Program, Source};
 use std::{env, process::ExitCode, time::Instant};
 
-const HELP: &str = "Usage: imre inspect FILE [--dump]\n  Inspect verified semantic SSA before reachability or native lowering.\n       imre analyze|plan FILE [--dump] [-C int-overflow=python|wrap64]";
+mod native;
+
+const HELP: &str = "Usage: imre inspect FILE [--dump]
+       imre analyze|plan FILE [--dump] [-C int-overflow=python|wrap64]
+       imre check|build|run FILE [options] [-- PROGRAM_ARGS...]
+
+Options:
+  -C int-overflow=python|wrap64  Use Python integers (default) or signed wrapping words
+  -o FILE                        Output executable for build
+  --opt-level 0|1|2|3|s|z        Clang optimization level (default 3)
+  --plain-native                 Disable native optimization
+  --clang PATH                   Clang executable
+  --emit-c PATH                  Save the physical program as C
+  --emit-llvm PATH               Save optimized LLVM IR
+  --ubsan                        Trap undefined behavior
+  --profile                      Keep line tables and frame pointers for profiling
+  --reachable-only               Select the entry and reachable functions (default)
+  --quiet                        Suppress successful build messages";
 
 fn main() -> ExitCode {
     match run() {
@@ -20,6 +37,7 @@ fn main() -> ExitCode {
 fn run() -> Result<(), String> {
     let mut args = env::args().skip(1);
     match args.next().as_deref() {
+        Some(command @ ("check" | "build" | "run")) => native::drive(command, args),
         Some("-V" | "--version") => {
             println!("imre {} (rewrite)", env!("CARGO_PKG_VERSION"));
             Ok(())

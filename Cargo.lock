@@ -721,10 +721,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "imre-codegen"
+version = "0.2.2"
+dependencies = [
+ "imre-analysis",
+ "imre-ir",
+ "imre-layout",
+]
+
+[[package]]
 name = "imre-compiler"
 version = "0.2.2"
 dependencies = [
  "imre-analysis",
+ "imre-codegen",
  "imre-frontend",
  "imre-ir",
  "imre-layout",

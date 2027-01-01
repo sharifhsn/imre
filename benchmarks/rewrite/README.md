@@ -100,3 +100,49 @@ An unsupported program produces a report and nonzero exit. The last
 command therefore fails on the reference revision. Keep every result.
 Compare only successful, correct runs with the same flags, toolchain,
 mode, inputs and cache configuration.
+
+## First native checkpoint
+
+Same staged sources, machine, tool versions, affinity, warmup and 12
+balanced orders as above. Raw [tool hashes](first-native/tools.json),
+[primes samples](first-native/primes/samples.json),
+[Go samples](first-native/go/samples.json) and
+[primes](first-native/primes/summary.json) and
+[Go](first-native/go/summary.json) profiles include losses and the
+standalone GNU time measurements. CPython 3.14.5 took 0.51 and 13.45 s
+in this batch. Native outputs matched 669 and 3162. Use the within-batch
+comparisons. The large absolute shift in Codon and CPython wall times
+makes old wall times unsuitable as speedup denominators. Go and primes
+used the first native build just before the independent tuple subscript fix.
+
+| Program | Policy | Wall ms | Timed region ms | Wall wins vs Codon | Instructions | Binary bytes | Peak KiB |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Primes | Python | 81.10 | 78.40 | 0/12 | 1,077,287,748 | 21,544 | 1,408 |
+| Primes | wrap64 | 28.51 | 26.26 | 12/12 | 145,183,032 | 16,720 | 1,280 |
+| Primes | Codon | 35.42 | 26.58 | | 200,837,710 | 112,544 | 7,136 |
+| Go | Python | 1,899.43 | 1,895.67 | 0/12 | 9,364,876,259 | 48,152 | 2,944 |
+| Go | wrap64 | 1,638.55 | 1,634.34 | 2/12 | 7,016,587,130 | 38,776 | 2,944 |
+| Go | Codon | 1,264.94 | 1,254.57 | | 4,495,564,052 | 62,856 | 8,516 |
+
+Imre links libgc dynamically here and adds GMP for programs with wide
+integers. Codon links its own separate libraries. Compare executable sizes
+separately from deployment size. The timed region of wrapping primes
+won only 6/12. Startup accounted for most of its wall advantage.
+The default primes loop spent 300,636,696 instructions in int_add.
+Both modes allocated 4,998 cursors. Both Go modes called GC_malloc_kind
+12,227,867 times against 1,178,452 in portable Codon. Count one layer,
+since public allocation entry points call into this same layer. No Imre
+reference counting functions were emitted. Default Go executed 28,618,015
+calls into integer helpers from Board.useful and 13,482,686 from Board.move.
+No application-specific invalidation or benchmark exclusions apply.
+
+Reproduce with `NEW=target/edit/imre` and the reference tools above.
+
+```sh
+taskset -c 4 python3.14 -B benchmarks/integer_modes.py --checkout "$CODON_SRC" \
+    --compiler "$NEW" --codon "$CODON" --clang "$CLANG" \
+    --output "$PWD/native" --rounds 12 --time "$TIMER" --case primes --case go
+taskset -c 2 python3.14 -IB benchmarks/rewrite/measure.py --compiler "$NEW" \
+    --time "$TIMER" --apps "$PWD/native/sources" --cache-trace --clang "$CLANG" \
+    --case primes --case go --case ast --output native-compile.json
+```

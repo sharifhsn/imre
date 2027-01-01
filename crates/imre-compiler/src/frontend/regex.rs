@@ -654,7 +654,7 @@ impl Checker<'_> {
             self.regex_spelling(&add.left, left, out)?;
             self.regex_spelling(&add.right, right, out)
         } else {
-            if let Some(text) = self.globals.string_constant(value) {
+            if let Some(text) = self.globals.string_constant(self.types, value) {
                 out.push_str(&text);
             } else if let ast::Expr::StringLiteral(text) =
                 self.local_pattern_literal(syntax, value)?
@@ -898,7 +898,7 @@ impl Checker<'_> {
             let replacement_value = self.expr_expected(replacement, Type::Str)?;
             let spelling = self
                 .globals
-                .string_constant(&replacement_value)
+                .string_constant(self.types, &replacement_value)
                 .ok_or_else(|| {
                     error(
                         self.source,

@@ -414,7 +414,7 @@ impl Checker<'_> {
             return None;
         };
         let [text] = args.as_slice() else { return None };
-        let contents = self.globals.string_constant(text).or_else(|| {
+        let contents = self.globals.string_constant(self.types, text).or_else(|| {
             let ValueSource::LiteralStrings(domain) = self.value_source(text)? else {
                 return None;
             };

@@ -37,7 +37,9 @@ pub(super) struct ModuleValues {
     literal_tuples: RefCell<HashMap<ClassLiteral, usize>>,
     types: RefCell<Vec<Type>>,
     regex_globals: RefCell<HashMap<usize, regex::CaptureLayout>>,
-    literal_strings: RefCell<HashMap<usize, String>>,
+    /// Finite scalar choices in fixed global slots. Reads retain the
+    /// normal storage ABI, including the check for early access.
+    literal_domains: RefCell<HashMap<usize, Type>>,
     /// Physical functions published in a module slot, in execution order.
     slot_functions: RefCell<HashMap<usize, Vec<usize>>>,
 }
@@ -259,14 +261,53 @@ impl ModuleValues {
 
     /// Known contents do not make the read itself dispensable: a module
     /// can be called while its definitions are still being initialized.
-    pub(super) fn string_constant(&self, value: &Expr) -> Option<String> {
+    pub(super) fn string_constant(&self, types: &Types, value: &Expr) -> Option<String> {
         match &value.kind {
             ExprKind::Str(text) => Some(text.clone()),
             ExprKind::Builtin(Builtin::GlobalGet(slot), _) => {
-                self.literal_strings.borrow().get(slot).cloned()
+                let &domain = self.literal_domains.borrow().get(slot)?;
+                let choices = types.literal_strings(domain)?;
+                let [text] = &*choices else {
+                    return None;
+                };
+                Some(text.clone())
             }
             _ => None,
         }
+    }
+
+    pub(super) fn literal_fits(&self, types: &Types, value: &Expr, expected: Type) -> bool {
+        matches!(expected, Type::IntLiteral(_) | Type::StrLiteral(_))
+            && matches!(value.kind,ExprKind::Builtin(Builtin::GlobalGet(slot),_)
+                if self.literal_domains.borrow().get(&slot)
+                    .is_some_and(|&domain|literals::domain_fits(types,domain,expected)))
+    }
+
+    fn publish_literals(&self, types: &Types, slot: usize, value: &Expr) {
+        if !matches!(
+            value.ty,
+            Type::Str | Type::Int | Type::StrLiteral(_) | Type::IntLiteral(_)
+        ) {
+            return;
+        }
+        let mut items = Vec::new();
+        let mut work = vec![value];
+        while let Some(expr) = work.pop() {
+            match &expr.kind {
+                ExprKind::Str(text) | ExprKind::Int(text) => items.push(text.clone()),
+                ExprKind::Conditional(_, yes, no) => work.extend([&**yes, &**no]),
+                ExprKind::Builtin(Builtin::LiteralView, args) if args.len() == 1 => {
+                    work.push(&args[0])
+                }
+                _ => return,
+            }
+        }
+        let domain = if matches!(value.ty, Type::Str | Type::StrLiteral(_)) {
+            types.string_literal(items)
+        } else {
+            types.integer_literal(items)
+        };
+        self.literal_domains.borrow_mut().insert(slot, domain);
     }
 
     pub(super) fn regex_groups(&self, pattern: &Expr) -> Option<regex::CaptureLayout> {
@@ -938,19 +979,7 @@ impl Checker<'_> {
                 {
                     return self.expr(value);
                 }
-                let (_, yes, no) = crate::modules::branch_initializer(statement)
-                    .expect("conditional module initializer");
-                self.conditional(
-                    &ast::ExprIf {
-                        node_index: ast::AtomicNodeIndex::NONE,
-                        range: guard.range,
-                        test: guard.test.clone(),
-                        body: Box::new(yes.clone()),
-                        orelse: Box::new(no.clone()),
-                    },
-                    None,
-                    None,
-                )
+                self.conditional(&crate::modules::branch_expression(guard), None, None)
             }
             ast::Stmt::Assign(assignment) => self.expr(&assignment.value),
             ast::Stmt::AnnAssign(assignment) => {
@@ -1016,6 +1045,18 @@ impl Checker<'_> {
                 if let Some(body) = body.as_deref_mut() {
                     body.push(Statement::store_global(slot, value));
                 }
+            }
+            return Ok(());
+        }
+        if let Some(ModuleSnapshot::Shared) = snapshot {
+            let ast::Stmt::Assign(store) = statement else {
+                unreachable!()
+            };
+            let value = self.expr(&store.value)?;
+            let slot = self.globals.insert_fixed(definition, 0, value.ty);
+            self.globals.publish_literals(self.types, slot, &value);
+            if let Some(body) = body {
+                body.push(Statement::store_global(slot, value));
             }
             return Ok(());
         }
@@ -1265,11 +1306,8 @@ impl Checker<'_> {
         if let Some(target) = saved {
             self.globals.publish_function(slot, target);
         }
-        if !rebindable && let ExprKind::Str(literal) = &value.kind {
-            self.globals
-                .literal_strings
-                .borrow_mut()
-                .insert(slot, literal.clone());
+        if !rebindable {
+            self.globals.publish_literals(self.types, slot, &value);
         }
         if !rebindable && let Some(groups) = self.globals.regex_groups(&value) {
             self.globals.regex_globals.borrow_mut().insert(slot, groups);

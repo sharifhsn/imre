@@ -6114,7 +6114,9 @@ impl<'a> Checker<'a> {
         if let Some(member) = literals::bool_member(self.types, expected, &value) {
             return self.coerce(literals::view(value, member), expected, node);
         }
-        if literals::accepts(self.types, expected, &value) {
+        if literals::accepts(self.types, expected, &value)
+            || self.globals.literal_fits(self.types, &value, expected)
+        {
             return Ok(literals::view(value, expected));
         }
         let payload = self.types.payload(value.ty).unwrap_or(value.ty);

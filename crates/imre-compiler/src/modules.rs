@@ -201,6 +201,8 @@ pub(crate) enum Binding {
 pub(crate) enum ModuleSnapshot {
     /// Simultaneous assignment of scalar literals to distinct fixed bindings.
     Tuple(usize),
+    /// Several immutable bindings share the result of a single evaluation.
+    Shared,
     Intrinsic(Intrinsic),
     Values(Vec<DefinitionId>),
     Absent {
@@ -2798,7 +2800,7 @@ impl SourceModule {
         self.implicit_value_name(index)
             .or_else(|| value_name(&self.parsed.syntax().body[index]))
             .or_else(|| {
-                let (name, _, _) = branch_initializer(&self.parsed.syntax().body[index])?;
+                let name = branch_initializer(&self.parsed.syntax().body[index])?;
                 (self.bindings.get(name) == Some(&Binding::Value(definition))).then_some(name)
             })
     }
@@ -5044,17 +5046,21 @@ impl<'a> Loader<'a> {
                         self.modules[id].error(guard, "optional imports have no native lowering")
                     );
                 }
-                // A later bare annotation of a fallback name is not a new store.
+                // A bare annotation is not a namespace store. The first
+                // actual assignment still determines initialization order.
                 ast::Stmt::AnnAssign(field)
                     if field.simple
                         && field.value.is_none()
                         && let Some(name) = value_name(statement)
-                        && let Some(Binding::MemberValue(def, _)) =
-                            self.modules[id].bindings.get(name)
-                        && matches!(
-                            self.modules[def.module].snapshots.get(&def.statement),
-                            Some(ModuleSnapshot::Absent { .. })
-                        ) =>
+                        && (self.modules[id].bindings.contains_key(name)
+                            || !self.session.needs_mutable_slot(id, name)
+                                && suite[index + 1..].iter().any(|stmt| {
+                                    branch_initializer(stmt) == Some(name)
+                                        || matches!(stmt,ast::Stmt::Assign(a)
+                                    if a.targets.len()>1 && a.targets.iter().any(|target|
+                                        target.as_name_expr().is_some_and(|n| n.id.as_str()==name)
+                                        && self.session.fixed_module_binding(id,target)))
+                                })) =>
                 {
                     self.modules[id].type_guards.push(index);
                 }
@@ -5311,6 +5317,59 @@ impl<'a> Loader<'a> {
                                 module_value(statement),
                                 Some(ast::Expr::Call(call)) if resolve_binding(&self.modules, id, &call.func) == Some(Binding::Intrinsic(Intrinsic::RegexCompile))
                             ));
+                    if let ast::Stmt::Assign(assign) = statement
+                        && assign.targets.len() > 1
+                        && assign.targets.iter().all(|target| {
+                            let Some(name) = target.as_name_expr().map(|n| n.id.as_str()) else {
+                                return false;
+                            };
+                            !matches!(
+                                name,
+                                "__name__"
+                                    | "__doc__"
+                                    | "__file__"
+                                    | "__spec__"
+                                    | "__loader__"
+                                    | "__package__"
+                                    | "__cached__"
+                                    | "__builtins__"
+                                    | "__path__"
+                                    | "__annotations__"
+                                    | "__all__"
+                                    | "__dir__"
+                                    | "__getattr__"
+                                    | "__class__"
+                            ) && !self.modules[id].bindings.contains_key(name)
+                                && self.session.fixed_module_binding(id, target)
+                        })
+                        && (!is_entry
+                            || assign.targets.iter().any(|target| {
+                                self.session.needs_module_slot(
+                                    id,
+                                    target.as_name_expr().unwrap().id.as_str(),
+                                )
+                            }))
+                    {
+                        let owner = DefinitionId {
+                            module: id,
+                            statement: index,
+                        };
+                        for target in &assign.targets {
+                            let name = target.as_name_expr().unwrap();
+                            self.bind(
+                                id,
+                                name.id.as_str(),
+                                Binding::MemberValue(owner, 0),
+                                statement,
+                            )?;
+                        }
+                        self.modules[id]
+                            .snapshots
+                            .insert(index, ModuleSnapshot::Shared);
+                        if is_entry {
+                            entry_global = true;
+                        }
+                    }
                     if let Some((targets, _)) = literal_members(statement)
                         && targets.iter().all(|target| {
                             let name = target.as_name_expr().unwrap().id.as_str();
@@ -5352,7 +5411,7 @@ impl<'a> Loader<'a> {
                         && index >= declaration_end
                         && let Some(name) = value_name(statement)
                             .filter(|_| module_value(statement).is_some())
-                            .or_else(|| branch.map(|(name, _, _)| name))
+                            .or(branch)
                         && !self.modules[id].bindings.contains_key(name)
                         && (self.modules[id].implicit_value_name(0) == Some(name)
                             || self.session.needs_module_slot(id, name))
@@ -5363,16 +5422,8 @@ impl<'a> Loader<'a> {
                     {
                         entry_global = true;
                     }
-                    let fixed_branch = !is_entry
-                        && self.reachable_only
-                        && statement.as_if_stmt().is_some_and(|guard| {
-                            reachability::version_condition(&guard.test, |expr| {
-                                resolve_binding(&self.modules, id, expr)
-                            })
-                            .is_some()
-                        });
-                    let initializer = branch.filter(|(name, _, _)| {
-                        (entry_global || fixed_branch)
+                    let initializer = branch.filter(|name| {
+                        (entry_global || !is_entry)
                             && !self.modules[id].bindings.contains_key(*name)
                     });
                     if let ast::Stmt::If(guard) = statement
@@ -5417,8 +5468,7 @@ impl<'a> Loader<'a> {
                         continue;
                     }
                     self.scan_value_writes(id, statement)?;
-                    if let Some(name) =
-                        value_name(statement).or(initializer.map(|(name, _, _)| name))
+                    if let Some(name) = value_name(statement).or(initializer)
                         && (!is_entry || entry_global)
                         && self.modules[id].rebound_target(id, statement).is_none()
                     {
@@ -7522,25 +7572,49 @@ fn module_value(statement: &ast::Stmt) -> Option<&ast::Expr> {
     imre_ast::assignment_parts(statement).map(|(_, value)| value)
 }
 
-/// An exhaustive pair of simple stores can publish one initializer, exactly
-/// like a single assignment with a conditional expression on the right.
-pub(crate) fn branch_initializer(statement: &ast::Stmt) -> Option<(&str, &ast::Expr, &ast::Expr)> {
-    let ast::Stmt::If(guard) = statement else {
-        return None;
-    };
-    let [other] = guard.elif_else_clauses.as_slice() else {
-        return None;
-    };
-    let ([yes @ ast::Stmt::Assign(_)], [no @ ast::Stmt::Assign(_)]) =
-        (guard.body.as_slice(), other.body.as_slice())
-    else {
-        return None;
-    };
-    let name = value_name(yes)?;
-    if other.test.is_some() || value_name(no)? != name {
+/// One simple store to the same name on every exit from a module-level
+/// conditional can initialize one native slot. A bare annotation, a missing
+/// else, or an intervening statement cannot supply that proof.
+pub(crate) fn branch_initializer(statement: &ast::Stmt) -> Option<&str> {
+    fn name(body: &[ast::Stmt]) -> Option<&str> {
+        let [store @ ast::Stmt::Assign(_)] = body else {
+            return None;
+        };
+        value_name(store)
+    }
+    let guard = statement.as_if_stmt()?;
+    let target = name(&guard.body)?;
+    if guard.elif_else_clauses.last()?.test.is_some() {
         return None;
     }
-    Some((name, module_value(yes)?, module_value(no)?))
+    guard
+        .elif_else_clauses
+        .iter()
+        .all(|branch| name(&branch.body) == Some(target))
+        .then_some(target)
+}
+
+/// Preserve source ranges and the original short-circuit order. The loader
+/// has already checked the shape of each store in branch_initializer.
+pub(crate) fn branch_expression(guard: &ast::StmtIf) -> ast::ExprIf {
+    let (last, rest) = guard.elif_else_clauses.split_last().unwrap();
+    let mut other = module_value(&last.body[0]).unwrap().clone();
+    for clause in rest.iter().rev() {
+        other = ast::Expr::If(ast::ExprIf {
+            node_index: ast::AtomicNodeIndex::NONE,
+            range: clause.range,
+            test: Box::new(clause.test.as_ref().unwrap().clone()),
+            body: Box::new(module_value(&clause.body[0]).unwrap().clone()),
+            orelse: Box::new(other),
+        });
+    }
+    ast::ExprIf {
+        node_index: ast::AtomicNodeIndex::NONE,
+        range: guard.range,
+        test: guard.test.clone(),
+        body: Box::new(module_value(&guard.body[0]).unwrap().clone()),
+        orelse: Box::new(other),
+    }
 }
 
 /// A runtime binding introduced directly in a module-level conditional branch.

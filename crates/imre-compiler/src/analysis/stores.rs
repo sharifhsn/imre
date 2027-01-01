@@ -750,14 +750,16 @@ impl Session {
     /// A member slot is immutable. Verify the leaf target itself against
     /// the full semantic store list, including imports and nested globals.
     pub(crate) fn fixed_module_member(&self, module: usize, target: &Expr) -> bool {
+        self.fixed_module_binding(module, target) && self.unannotated_module_store(module, target)
+    }
+
+    /// Declarations without a value do not replace a runtime binding.
+    pub(crate) fn fixed_module_binding(&self, module: usize, target: &Expr) -> bool {
         let Some(name) = target.as_name_expr() else {
             return false;
         };
         let name = name.id.as_str();
-        if is_builtin_name(name)
-            || self.needs_mutable_slot(module, name)
-            || !self.unannotated_module_store(module, target)
-        {
+        if is_builtin_name(name) || self.needs_mutable_slot(module, name) {
             return false;
         }
         let file = self.files[module];
@@ -769,7 +771,8 @@ impl Session {
         let parsed = self.parsed(file);
         unique(
             source_bindings(&self.db, index, scope)
-                .filter_map(|(s, kind)| (s == symbol).then_some(kind)),
+                .filter_map(|(s, kind)| (s == symbol).then_some(kind))
+                .filter(|kind| !matches!(kind, DefinitionKind::AnnotatedAssignment(a) if !a.has_value())),
         )
         .is_some_and(|kind| kind.target_range(&parsed) == target.range())
     }

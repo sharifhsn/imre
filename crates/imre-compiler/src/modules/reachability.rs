@@ -1676,12 +1676,19 @@ impl SourceGraph {
         let ast::Stmt::If(guard) = statement else {
             return None;
         };
-        let (_, yes, no) = super::branch_initializer(statement)?;
-        Some(if self.target_condition(module, &guard.test)? {
-            yes
-        } else {
-            no
-        })
+        super::branch_initializer(statement)?;
+        if self.target_condition(module, &guard.test)? {
+            return super::module_value(&guard.body[0]);
+        }
+        for clause in &guard.elif_else_clauses {
+            if let Some(test) = &clause.test
+                && !self.target_condition(module, test)?
+            {
+                continue;
+            }
+            return super::module_value(&clause.body[0]);
+        }
+        None
     }
 
     /// A direct call can return its argument without constructing a callable.

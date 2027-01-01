@@ -125,6 +125,73 @@ dispatch()
 
 
 def examples():
+    source = '''from typing import Literal
+Name = Literal["left", "right", "top"]
+
+def test() -> bool:
+    print("test")
+    return False
+
+name: Name
+if test():
+    name = "left"
+elif test():
+    name = "right"
+else:
+    name = "top"
+code = 3 if test() else 5
+
+def report(label: Name, index: Literal[3, 5]) -> None:
+    print(label, index)
+
+def emit() -> None:
+    report(name, code)
+'''
+    use = "from library import emit\nemit()\n"
+    yield "branch-domain", source, use, b"test\ntest\ntest\ntop 5\n", None, True
+    outside = changed(source, 'name = "top"', 'name = "other"')
+    yield "branch-outside", outside, use, b"test\ntest\ntest\nother 5\n", None, False
+    source = '''def create() -> list[int]:
+    print("create")
+    return [1]
+
+
+left: list[int]
+right: list[int]
+left = right = create()
+tag: str
+__tag__: str
+__tag__ = tag = "ready"
+'''
+    use = '''from library import left, right, tag, __tag__
+left.append(2)
+print(left is right, right, tag, __tag__)
+'''
+    yield "branch-shared", source, use, b"create\nTrue [1, 2] ready ready\n", None, True
+    source = """def enabled(number: int) -> bool:
+    print("test", number)
+    return number == 2
+
+
+selected: str
+'Choose exactly one value in source order.'
+if enabled(1):
+    selected = "first"
+elif enabled(2):
+    selected = "second"
+elif enabled(3):
+    selected = "third"
+else:
+    selected = "last"
+
+
+def read() -> str:
+    return selected
+"""
+    use = "from library import selected, read\nprint(selected, read())\n"
+    yield "branch-stores", source, use, b"test 1\ntest 2\nsecond second\n", None, True
+    fallback = changed(source, "number == 2", "number == 4")
+    yield "branch-final", fallback, use, b"test 1\ntest 2\ntest 3\nlast last\n", None, True
     yield from typing_flag_examples()
     # Each supported case must also compile and execute at both levels.
     yield "factory", FACTORY, ENTRY, b"42\n", None, True

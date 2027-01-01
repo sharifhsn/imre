@@ -77,3 +77,6 @@ The [recursive traversal comparison](recursive/README.md) follows raw
 record keys into a graph walk and isolates a missed optimization. The
 [list sum experiments](reductions/README.md) measure ordinary and wide
 integer reductions independently.
+
+The [late field and subscript experiment](presence/README.md) compares
+both policies on Go and isolates a lost list borrow in an intermediate build.

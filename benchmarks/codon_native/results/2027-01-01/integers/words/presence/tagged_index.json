@@ -1,0 +1,215 @@
+{
+  "python_source": "12ace3a9a23259542b2f2bd77b55e5f5953f4bf2d19a15fdf877ae9c3764fbff",
+  "args": [],
+  "expected": "3162",
+  "native": {
+    "wrap64": {
+      "bytes": 5261880,
+      "sha256": "513824e06ca3ae0a67e4a826566cee91934c996e144acc39ae8b3e501d9a4376",
+      "ir_calls": {
+        "low_word": 50,
+        "wrap_word": 35,
+        "imre_int_retain": 1,
+        "imre_int_release": 1
+      },
+      "process": {
+        "wall_s": 7.92,
+        "user_s": 6.2,
+        "sys_s": 0.04,
+        "peak_kib": 5292
+      },
+      "text_sha256": "c2115b11e56326ffa25df0425e2b5ac5f7b373aab71f4ce626dcff4c201088ce",
+      "llvm_sha256": "ce2f99af994e634457e8bd9f54d3903a7a44ca489fa584ea36ce2641b73dd0c7"
+    }
+  },
+  "profiles": {
+    "wrap64": {
+      "instructions": 11697698058,
+      "observed_calls": {
+        "_rjem_malloc": 1310561,
+        "_rjem_realloc": 372074,
+        "_rjem_sdallocx": 1310557,
+        "imre_list_release": 6791825,
+        "imre_list_retain": 6694925,
+        "imre_record_release": 158969,
+        "imre_union_release": 2989344,
+        "imre_union_retain": 4215766
+      },
+      "top_self": [
+        [
+          "fn_38",
+          2143882784
+        ],
+        [
+          "fn_21",
+          1379803747
+        ],
+        [
+          "fn_16",
+          581820474
+        ],
+        [
+          "<siphasher::sip::Hasher<siphasher::sip::Sip13Rounds>>::hash",
+          464040104
+        ],
+        [
+          "fn_22",
+          411027183
+        ],
+        [
+          "imre_list_set",
+          366185326
+        ],
+        [
+          "imre_runtime::objects::mappings::set_add",
+          360871774
+        ],
+        [
+          "fn_7.frame'2",
+          331833059
+        ],
+        [
+          "fn_7.frame",
+          307403630
+        ],
+        [
+          "imre_list_append",
+          305033296
+        ]
+      ],
+      "physical_methods": {
+        "Board.move": {
+          "symbol": "fn_21",
+          "static_instructions": 1496,
+          "instructions": 1379803747,
+          "executed_opcodes": {
+            "add": 39752480,
+            "and": 20155393,
+            "call": 35982137,
+            "cmovb": 2241534,
+            "cmovne": 4332109,
+            "cmp": 105574936,
+            "cmpb": 15208155,
+            "cmpq": 2130816,
+            "dec": 28416423,
+            "decl": 10724557,
+            "decq": 2117716,
+            "inc": 24527026,
+            "incl": 10724557,
+            "ja": 2130816,
+            "jae": 3602036,
+            "jb": 26760460,
+            "jbe": 2201293,
+            "je": 186871034,
+            "jge": 9654017,
+            "jmp": 16521946,
+            "jne": 48401070,
+            "jo": 4261632,
+            "js": 14980885,
+            "lea": 28674952,
+            "mov": 474103281,
+            "movabs": 7999621,
+            "movb": 366468,
+            "movq": 28146389,
+            "movzbl": 16328373,
+            "neg": 2271770,
+            "or": 8593741,
+            "pop": 13207758,
+            "push": 13207758,
+            "ret": 2201293,
+            "sar": 6462925,
+            "shr": 4261632,
+            "sub": 4442827,
+            "test": 108103073,
+            "testb": 39826749,
+            "xor": 4332109
+          },
+          "integer_call_sites": 14,
+          "integer_calls": 0
+        },
+        "Board.useful": {
+          "symbol": "fn_38",
+          "static_instructions": 1407,
+          "instructions": 2143882784,
+          "executed_opcodes": {
+            "add": 64911067,
+            "and": 42043475,
+            "call": 16130017,
+            "cmovb": 8056235,
+            "cmp": 170313152,
+            "cmpb": 22655248,
+            "cmpq": 6068456,
+            "data16": 3585694,
+            "dec": 19508655,
+            "decl": 15027343,
+            "decq": 10124322,
+            "inc": 16380544,
+            "incl": 15027343,
+            "ja": 6713805,
+            "jb": 37342059,
+            "jbe": 5949616,
+            "je": 273603060,
+            "jge": 20540889,
+            "jmp": 30686134,
+            "jne": 136018769,
+            "jno": 3238325,
+            "jo": 15255368,
+            "js": 18400788,
+            "lea": 42138984,
+            "mov": 701369212,
+            "movabs": 20561305,
+            "movb": 325088,
+            "movq": 10124322,
+            "movzbl": 20540889,
+            "or": 14224515,
+            "pop": 35697696,
+            "push": 35697696,
+            "ret": 5949616,
+            "sar": 21141928,
+            "setne": 1254488,
+            "shr": 5949616,
+            "sub": 20262073,
+            "test": 164031735,
+            "testb": 76982869,
+            "xor": 10050388
+          },
+          "integer_call_sites": 26,
+          "integer_calls": 0
+        },
+        "ZobristHash.update": {
+          "symbol": "fn_16",
+          "static_instructions": 179,
+          "instructions": 581820474,
+          "executed_opcodes": {
+            "add": 27064008,
+            "and": 13532004,
+            "call": 13532004,
+            "cmp": 20298006,
+            "cmpb": 6766002,
+            "decl": 6766002,
+            "inc": 6766002,
+            "jae": 20298006,
+            "je": 20298006,
+            "jmp": 6750135,
+            "jne": 33816733,
+            "js": 6766002,
+            "lea": 6766002,
+            "mov": 175916052,
+            "movabs": 6766002,
+            "or": 6752725,
+            "pop": 40596012,
+            "push": 47362014,
+            "ret": 6766002,
+            "sar": 33843287,
+            "shr": 13518727,
+            "test": 40582735,
+            "testb": 6766002,
+            "xor": 13532004
+          },
+          "integer_call_sites": 3,
+          "integer_calls": 0
+        }
+      }
+    }
+  }
+}

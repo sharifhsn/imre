@@ -498,6 +498,43 @@ class ScoreTests(unittest.TestCase):
 
 
 class ApplicationTests(unittest.TestCase):
+    def test_resource_samples_follow_the_validated_engine_order(self):
+        engines = {"imre": "one", "codon": "two"}
+        data = ((b"123", None), (7, 2))
+        snapshots = [{"user_ns": n} for n in [0, 3, 3, 7, 7, 12, 12, 18]]
+        with (
+            patch.object(apps, "run", return_value=data) as run,
+            patch.object(apps.resources, "snapshot", side_effect=snapshots) as snapshot,
+        ):
+            result = apps.time_case(
+                engines, [], Path(), 2, self.assertEqual, data[0], resource_samples=True
+            )
+            self.assertEqual(run.call_count, 6)  # Includes an untimed validation pair.
+            self.assertEqual(snapshot.call_count, 8)
+            self.assertEqual(
+                result["resource_samples"],
+                {
+                    "imre": [{"user_ns": 3}, {"user_ns": 6}],
+                    "codon": [{"user_ns": 4}, {"user_ns": 5}],
+                },
+            )
+            plain = apps.time_case(engines, [], Path(), 2, self.assertEqual, data[0])
+        self.assertNotIn("resource_samples", plain)
+        self.assertEqual(plain["median"], result["median"])
+
+    def test_steal_is_an_optional_per_cpu_delta(self):
+        stat = "cpu1 11 12 13 14 15 16 17 18 19\ncpu10 1 2 3 4 5 6 7 8\n"
+        with patch.object(apps.resources.os, "sysconf", return_value=100, create=True):
+            self.assertEqual(apps.resources.pinned_steal_ns(1, stat), 180_000_000)
+            self.assertIsNone(apps.resources.pinned_steal_ns(2, stat))
+            self.assertIsNone(apps.resources.pinned_steal_ns(1, "cpu1 1 2 3"))
+        start = {"cpu": 1, "steal_ns": 90, "user_ns": 3, "minor_faults": 17}
+        end = {"cpu": 1, "steal_ns": 96, "user_ns": 7, "minor_faults": 4}
+        self.assertEqual(apps.resources.delta(start, end), {"steal_ns": 6, "user_ns": 4})
+        end["cpu"] = 2
+        self.assertEqual(apps.resources.delta(start, end), {"user_ns": 4})
+
+
     def test_stream_probes_stage_the_same_diagnostics_as_the_ruff_run(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

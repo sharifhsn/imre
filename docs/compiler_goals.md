@@ -14,8 +14,9 @@ compatibility.
    repeat measurements in balanced order. Keep losses, exclusions, wrong
    results and unsupported inputs visible. Recheck earlier wins after
    changes to shared code. See the [method](../benchmarks/codon_native/README.md),
-   [architecture notes](../benchmarks/codon_native/ARCHITECTURE.md) and
-   [application results](../benchmarks/codon_native/results/2026-12-31/README.md).
+   [architecture notes](../benchmarks/codon_native/ARCHITECTURE.md),
+   [initial results](../benchmarks/codon_native/results/2026-12-31/README.md) and
+   [current release comparison](../benchmarks/codon_native/results/2027-01-01/README.md).
 2. **Compile and run unmodified Black in parallel with that work.** Preserve
    the upstream parser, semantic equivalence check and stability check. Use
    CPython Black as the oracle for files, modes, diagnostics, exit status

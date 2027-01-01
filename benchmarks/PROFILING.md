@@ -64,6 +64,34 @@ The parser rejects inconsistent totals, fractional units and empty samples.
 
 Run `python3 benchmarks/test_native_profile.py` to check the converter.
 
+## Resource counters for paired application runs
+
+Add `--resource-samples` to `benchmarks/codon_applications.py` to record
+one extra row per engine and repetition. The optional `resource_samples`
+lists align with `samples_wall_execution_ns`. The warmup is excluded.
+Both probes run outside the timed region. Output validation, the order of
+the runs and both medians are unchanged.
+
+- `user_ns` and `system_ns` measure child CPU time. With OpenMP these
+  can sum to more than wall time.
+- `minor_faults`, `major_faults`, `voluntary_switches`,
+  `involuntary_switches`, `blocks_read` and `blocks_written` come from
+  differences in `getrusage(RUSAGE_CHILDREN)`. The I/O counts use the OS
+  accounting units. They are not byte counts. The harness waits for each
+  child before starting the next. Running children concurrently in this
+  process would invalidate that attribution.
+- `steal_ns` is available for a single pinned Linux CPU when the guest
+  exposes a counter in `/proc/stat`. It spans the whole sampling interval,
+  including setup and validation work surrounding the child. This coarse,
+  CPU-wide counter can overlap the guest's process accounting. Never
+  subtract it from a measured duration. Omit any unavailable or reset
+  counter. A missing value gives no evidence of zero interference.
+
+Run quiet pairs again if the verdict changes with scheduling. Keep the
+original rows, including all slow observations. Use the memory harness for
+per-process peak RSS. The cumulative child high-water mark cannot measure
+individual invocations.
+
 ## Dependency planner profiling
 
 `dependency_profile.py` profiles prebuilt native executables with Callgrind and

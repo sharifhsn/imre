@@ -19,6 +19,7 @@ import time
 from pathlib import Path
 from statistics import median
 
+from codon_native import resources
 from codon_native.build_cache import cached_build, codon_identity
 
 HERE = Path(__file__).resolve().parent
@@ -127,18 +128,25 @@ def write_reference(path, key, payload, image):
         output.write("\n")
 
 
-def time_case(commands, args, cwd, repeats, compare_application, expected):
+def time_case(
+    commands, args, cwd, repeats, compare_application, expected, *, resource_samples=False
+):
     if not any(expected):
         raise ValueError("no observable result to validate")
     engines = {
         name: [binary, *args] for name, binary in commands.items() if name != "python"
     }
     samples = {name: [] for name in engines}
+    counters = {name: [] for name in engines}
     observed = {}
     orders = list(itertools.permutations(engines))
     for n in range(-1, repeats):
         for name in orders[max(0, n) % len(orders)]:
+            # Keep scheduler probes outside both measured intervals.
+            before = resources.snapshot() if resource_samples and n >= 0 else None
             result, durations = run(engines[name], cwd)
+            if before is not None:
+                counters[name].append(resources.delta(before, resources.snapshot()))
             if name not in observed:
                 if result[1] != expected[1]:
                     raise ValueError(f"{name} produced a different image")
@@ -175,6 +183,7 @@ def time_case(commands, args, cwd, repeats, compare_application, expected):
         "byte_exact": {name: data == expected[0] for name, data in observed.items()},
         "image_sha256": expected[1],
         "samples_wall_execution_ns": samples,
+        **({"resource_samples": counters} if resource_samples else {}),
         "orders": [orders[n % len(orders)] for n in range(repeats)],
         "median": medians,
     }
@@ -273,6 +282,10 @@ def main():
         help="save or reuse trusted CPython outputs bound to source, interpreter and inputs",
     )
     parser.add_argument("--quick", action="store_true")
+    parser.add_argument(
+        "--resource-samples", action="store_true",
+        help="Record child CPU, switches, faults, I/O and pinned Linux CPU steal time",
+    )
     parser.add_argument(
         "--numpy-site",
         type=Path,
@@ -487,6 +500,7 @@ def main():
                     args.samples,
                     suite["compare_application"],
                     expected,
+                    resource_samples=args.resource_samples,
                 )
             )
             row["status"] = "validated"

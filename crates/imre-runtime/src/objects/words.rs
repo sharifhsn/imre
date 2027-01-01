@@ -298,10 +298,16 @@ impl Words {
         }
     }
 
-    /// Ordinary sequence storage already contains its element words.
+    /// Packed rows and deferred operations store a private handle in the
+    /// buffer. Only ordinary sequences already contain the element words.
+    #[inline]
+    pub(super) fn direct(&self) -> bool {
+        self.kind.0 < WordKind::STRUCT_ROWS.0
+    }
+
     #[inline]
     pub(super) fn resolved(&self) -> Result<&Self, super::exceptions::Error> {
-        if self.kind.0 < WordKind::STRUCT_ROWS.0 {
+        if self.direct() {
             return Ok(self);
         }
         self.resolve_view()
@@ -708,7 +714,8 @@ mod tests {
     #[test]
     fn sequence_spill_preserves_aliases_views_and_transferred_owners() {
         use super::super::{
-            imre_seq_append, imre_seq_data_readonly, imre_seq_len, imre_seq_new, imre_seq_pop,
+            imre_seq_append, imre_seq_borrow, imre_seq_data_readonly, imre_seq_len, imre_seq_new,
+            imre_seq_pop,
         };
 
         // SAFETY: every handle stays rooted, readonly views end before mutation,
@@ -746,6 +753,13 @@ mod tests {
                         .cast()
                 );
                 assert_eq!(std::slice::from_raw_parts(view, 3), &[word; 3]);
+                assert_eq!(
+                    imre_seq_borrow(
+                        crate::ObjectOwner::as_ptr(&sequence),
+                        crate::Int::from(-3).into_raw()
+                    ),
+                    word
+                );
             }
 
             imre_seq_append(crate::ObjectOwner::as_ptr(&alias), word, 5);
@@ -766,6 +780,13 @@ mod tests {
             {
                 let view = imre_seq_data_readonly(crate::ObjectOwner::as_ptr(&alias));
                 assert_eq!(std::slice::from_raw_parts(view, 4), &[word; 4]);
+                assert_eq!(
+                    imre_seq_borrow(
+                        crate::ObjectOwner::as_ptr(&alias),
+                        crate::Int::from(3).into_raw()
+                    ),
+                    word
+                );
             }
 
             let popped = crate::ObjectOwner::from_raw(imre_seq_pop(crate::ObjectOwner::as_ptr(
@@ -820,6 +841,8 @@ mod tests {
                 handle.byte_add(layout.header).cast::<u32>().read(),
                 u32::MAX
             );
+            let borrowed = super::super::imre_seq_borrow(handle, crate::Int::from(-1).into_raw());
+            assert_eq!((&*(borrowed as *const Str)).as_str(), "  rooted");
             assert_eq!(imre_seq_resolve_header(handle), 2);
             let data = imre_seq_data_readonly(handle);
             assert_ne!(data, handle.byte_add(layout.inline_words).cast());

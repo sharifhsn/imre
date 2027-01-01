@@ -442,15 +442,43 @@ pub unsafe extern "C" fn imre_str_list_remove(list: *const Object, needle: *cons
 /// read. Zero signals an indexing or materialization error.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_seq_borrow(value: *const Object, at: Word) -> Word {
-    // SAFETY: the caller roots the index. Only the element word escapes.
-    let result = unsafe {
-        crate::list_subscript_index(&Int::borrow(at)).and_then(|at| {
-            object(value).0.with(|storage| {
+    // SAFETY: both inputs stay rooted. No buffer pointer escapes the
+    // shared borrow and no user code runs while reading the word.
+    unsafe {
+        let at = Int::borrow(at);
+        let owner = object(value);
+        if let Some(raw) = at.as_small().and_then(|n| isize::try_from(n).ok())
+            && let Some(word) = owner.0.with(|storage| {
+                let words = storage.sequence_storage();
+                if !words.direct() {
+                    return None;
+                }
+                crate::normalized_index(raw, words.values.len()).map(|pos| words.values[pos])
+            })
+        {
+            return word;
+        }
+        borrow_resolved(owner, &at)
+    }
+}
+
+/// Keep fallible materialization and index diagnostics off the common
+/// borrow path. Oversized indices fail before forcing a deferred sequence.
+///
+/// # Safety
+/// The caller upholds the lifetime and element constraints of imre_seq_borrow.
+#[inline(never)]
+unsafe fn borrow_resolved(owner: &Object, at: &Int) -> Word {
+    let result = crate::list_subscript_index(at).and_then(|at| {
+        // SAFETY: only the element word escapes. End the storage borrow
+        // before publishing any exception to the caller.
+        unsafe {
+            owner.0.with(|storage| {
                 let words = &storage.sequence()?.values;
                 Ok(words[index(at, words.len())?])
             })
-        })
-    };
+        }
+    });
     finish(result, 0)
 }
 
@@ -541,11 +569,19 @@ pub unsafe extern "C" fn imre_seq_data_readonly(value: *const Object) -> *const 
         let Storage::Sequence(values) = &*(*value).0.0.get() else {
             std::hint::unreachable_unchecked()
         };
-        finish(
-            values.resolved().map(|rows| rows.values.as_ptr()),
-            std::ptr::null(),
-        )
+        if values.direct() {
+            return values.values.as_ptr();
+        }
+        resolved_data(values)
     }
+}
+
+#[inline(never)]
+fn resolved_data(values: &Words) -> *const Word {
+    finish(
+        values.resolved().map(|rows| rows.values.as_ptr()),
+        std::ptr::null(),
+    )
 }
 
 /// One entry for each distinct list in a fixed-storage floating-point loop.

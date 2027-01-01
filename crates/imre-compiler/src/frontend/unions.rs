@@ -337,71 +337,52 @@ impl Checker<'_> {
         })
     }
 
-    /// Evaluate the union once and convert only the arm with a different
-    /// representation. The integer arm may not be representable as a double.
-    pub(super) fn convert_number(
+    /// Convert a closed scalar union one arm at a time. In particular
+    /// asking for int must not round an integer through a float first.
+    /// An absent value raises only if that branch executes.
+    pub(super) fn scalar_number(
         &mut self,
         value: Expr,
         target: Type,
         call: ast::ExprCall<'_>,
-    ) -> Expr {
-        let mut scope = calls::ArgumentScope::default();
-        let number = scope.hold(self, value);
-        let (test, integer, real) = self.protocol_members(&number, Type::Int, Type::Float);
-        let mut convert = |arm: Expr| {
-            let args = vec![arm];
-            let op = if target == Type::Int {
-                self.checked_builtin_call(Builtin::Int, call, &args)
-            } else {
-                self.checked_builtin_call(Builtin::Float, call, &args)
-            };
-            Expr {
-                ty: target,
-                kind: ExprKind::Builtin(op, args),
-            }
-        };
-        let (yes, no) = if target == Type::Int {
-            (integer, convert(real))
-        } else {
-            (convert(integer), real)
-        };
-        scope.finish(Expr {
-            ty: target,
-            kind: ExprKind::Conditional(Box::new(test), Box::new(yes), Box::new(no)),
-        })
-    }
-
-    /// int() on a closed string/integer value preserves the integer or parses the
-    /// string. Keep the original value alive and evaluate it only once.
-    pub(super) fn integer_from_text_or_int(
-        &mut self,
-        value: Expr,
-        call: ast::ExprCall<'_>,
-    ) -> Expr {
-        let (slot, test, text, integer) = self.protocol_alternatives(value.ty).unwrap();
-        debug_assert_eq!((text.ty, integer.ty), (Type::Str, Type::Int));
-        let parsed = Expr {
-            ty: Type::Int,
-            kind: ExprKind::Builtin(
-                Builtin::Int(Some(Box::new(self.call_origin(call)))),
-                vec![text],
-            ),
-        };
-        Expr {
-            ty: Type::Int,
-            kind: ExprKind::Scope {
-                body: vec![Statement::Assign(slot, value)],
-                value: Box::new(Expr {
-                    ty: Type::Int,
-                    kind: ExprKind::Conditional(
-                        Box::new(test),
-                        Box::new(parsed),
-                        Box::new(integer),
-                    ),
-                }),
-                clear: vec![slot],
-            },
+    ) -> Result<Expr, String> {
+        let name = if target == Type::Int { "int" } else { "float" };
+        if let Some(converted) = self.map_protocol_arms(&value, &call, name, |this, arm| {
+            this.scalar_number(arm, target, call)
+        })? {
+            return Ok(converted);
         }
+        if value.ty == target {
+            return Ok(value);
+        }
+        if value.ty == Type::None {
+            let accepts = if target == Type::Int {
+                "a string, a bytes-like object or a real number"
+            } else {
+                "a string or a real number"
+            };
+            return Ok(calls::type_error(
+                target,
+                Vec::new(),
+                format!("{name}() argument must be {accepts}, not 'NoneType'"),
+            ));
+        }
+        if !matches!(
+            value.ty,
+            Type::Str | Type::Bytes | Type::Int | Type::Float | Type::Bool
+        ) {
+            return Err(self.unsupported_builtin(name, &call));
+        }
+        let inputs = vec![value];
+        let op = if target == Type::Int {
+            self.checked_builtin_call(Builtin::Int, call, &inputs)
+        } else {
+            self.checked_builtin_call(Builtin::Float, call, &inputs)
+        };
+        Ok(Expr {
+            ty: target,
+            kind: ExprKind::Builtin(op, inputs),
+        })
     }
 
     /// Store a protocol operand once, then provide the test and exact values for

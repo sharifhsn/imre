@@ -20737,18 +20737,10 @@ impl<'a> Checker<'a> {
             }
             "int" | "float"
                 if args.len() == 1
-                    && matches!(args[0].ty, Type::Union(_))
-                    && args[0].ty == self.types.int_or_float() =>
+                    && matches!(args[0].ty, Type::Union(_) | Type::Optional(_)) =>
             {
                 let target = if name == "int" { Type::Int } else { Type::Float };
-                return Ok(self.convert_number(args.into_iter().next().unwrap(), target, call));
-            }
-            "int"
-                if args.len() == 1
-                    && matches!(args[0].ty, Type::Union(_))
-                    && args[0].ty == self.types.string_or_int() =>
-            {
-                return Ok(self.integer_from_text_or_int(args.into_iter().next().unwrap(), call));
+                return self.scalar_number(args.into_iter().next().unwrap(), target, call);
             }
             "int"
                 if let [text, base] = args.as_slice()

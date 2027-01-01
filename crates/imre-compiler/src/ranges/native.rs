@@ -2,8 +2,8 @@
 //!
 //! A proof is a union over *all* syntactic writers, independent of control
 //! flow and receiver identity. An unknown input invalidates its destination.
-//! Resolve dependencies only after all their inputs are proven, leaving
-//! cycles without evidence unknown. This pass never assumes that a value read
+//! Follow copy edges in both acyclic and recursive code. A cycle can carry
+//! finite evidence but cannot create it. This pass never assumes that a value read
 //! at one site still occupies a field at a later site.
 
 use super::{
@@ -14,6 +14,7 @@ use crate::ir::{self, Node};
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Place {
     Parameter(usize, usize),
+    Local(usize, usize),
     Field(usize, usize),
 }
 
@@ -56,20 +57,34 @@ struct Sources {
     // Include zero for initialization and teardown. A missing writer
     // cannot, on its own, establish an interval.
     known: Option<Interval>,
-    needed: usize,
-    uses: Vec<Place>,
+    uses: Vec<usize>,
 }
 
 #[derive(Default)]
 struct Proof {
-    sources: HashMap<Place, Sources>,
+    slots: HashMap<Place, usize>,
+    sources: Vec<Sources>,
     escaped: HashSet<usize>,
     excluded: HashSet<usize>,
 }
 
 impl Proof {
+    fn slot(&mut self, place: Place) -> usize {
+        *self.slots.entry(place).or_insert_with(|| {
+            self.sources.push(Sources::default());
+            self.sources.len() - 1
+        })
+    }
+
+    fn copy(&mut self, into: Place, from: Place) {
+        let target = self.slot(into);
+        let source = self.slot(from);
+        self.sources[source].uses.push(target);
+    }
+
     fn store(&mut self, into: Place, value: Interval) {
-        let slot = self.sources.entry(into).or_default();
+        let index = self.slot(into);
+        let slot = &mut self.sources[index];
         slot.known = Some(slot.known.unwrap_or(Interval::exact(0)).join(value));
     }
 
@@ -77,13 +92,20 @@ impl Proof {
         &mut self,
         into: Place,
         value: &Expr,
-        params: &HashMap<usize, Place>,
+        locals: &HashMap<usize, Place>,
         local: &RangeFacts<'_>,
     ) {
         // Only use a nullable field's payload on the successful unwrap
         // edge. The absent representation is not a tagged integer.
         let value = match &value.kind {
             ExprKind::Present(inner) if inner.ty == Type::Int => inner.as_ref(),
+            ExprKind::Absent(_) => return,
+            ExprKind::Scope { value, .. } => return self.input(into, value, locals, local),
+            ExprKind::Conditional(_, left, right) => {
+                self.input(into, left, locals, local);
+                self.input(into, right, locals, local);
+                return;
+            }
             _ => value,
         };
         if value.ty == Type::Int
@@ -93,44 +115,89 @@ impl Proof {
             return;
         }
         let from = match &value.kind {
-            ExprKind::Local(slot) if value.ty == Type::Int => params.get(slot).copied(),
+            ExprKind::Local(slot) if value.ty == Type::Int => locals.get(slot).copied(),
             ExprKind::Unwrap(inner) if value.ty == Type::Int => field(inner),
             ExprKind::Field(..) if value.ty == Type::Int => field(value),
             _ => None,
         };
         if let Some(from) = from {
-            self.sources.entry(from).or_default().uses.push(into);
-            self.sources.entry(into).or_default().needed += 1;
+            self.copy(into, from);
         } else {
             self.store(into, Interval::UNKNOWN);
         }
     }
 
-    fn solve(mut self) -> Bounds {
-        let mut ready = self
+    // Only plain copies are edges. Hence each seed's interval can only
+    // be joined into its users, never transformed (e.g. by adding one).
+    // Visit the strongest seed first for each extremum. Its entire
+    // reachable region is now final, including strongly connected
+    // components. Iterative traversal touches every edge at most once
+    // per pass regardless of recursion depth or writer order.
+    fn extrema(&self, lower: bool) -> Vec<Option<i64>> {
+        let mut seeds: Vec<_> = self
             .sources
             .iter()
-            .filter_map(|(&place, source)| (source.needed == 0).then_some(place))
-            .collect::<Vec<_>>();
-        let mut proven = Bounds::default();
-        while let Some(place) = ready.pop() {
-            let source = self.sources.remove(&place).unwrap();
-            let Some(range) = source.known.filter(|range| range.small().is_some()) else {
-                continue;
-            };
-            match place {
-                Place::Field(class, _) if self.excluded.contains(&class) => continue,
-                Place::Parameter(id, _) if self.escaped.contains(&id) => continue,
-                _ => {}
-            }
-            proven.0.insert(place, range);
-            for next in source.uses {
-                self.store(next, range);
-                let slot = self.sources.get_mut(&next).unwrap();
-                slot.needed -= 1;
-                if slot.needed == 0 {
-                    ready.push(next);
+            .enumerate()
+            .filter_map(|(id, source)| {
+                let range = source.known?.small()?;
+                Some((if lower { range.min } else { range.max }, id))
+            })
+            .collect();
+        seeds.sort_unstable();
+        if !lower {
+            seeds.reverse();
+        }
+        let mut values = vec![None; self.sources.len()];
+        let mut pending = Vec::new();
+        for (value, seed) in seeds {
+            pending.push(seed);
+            while let Some(id) = pending.pop() {
+                if values[id].is_none() {
+                    values[id] = Some(value);
+                    pending.extend_from_slice(&self.sources[id].uses);
                 }
+            }
+        }
+        values
+    }
+
+    fn solve(self) -> Bounds {
+        let lo = self.extrema(true);
+        let hi = self.extrema(false);
+        // A finite seed at the destination cannot compensate for an
+        // unknown writer upstream, including an entirely unseeded cycle.
+        let mut unknown = vec![false; self.sources.len()];
+        let mut pending = Vec::new();
+        for (&place, &i) in &self.slots {
+            let external = match place {
+                Place::Field(class, _) => self.excluded.contains(&class),
+                Place::Parameter(id, _) => self.escaped.contains(&id),
+                Place::Local(..) => false,
+            };
+            if external
+                || lo[i].is_none()
+                || self.sources[i]
+                    .known
+                    .is_some_and(|range| range.small().is_none())
+            {
+                pending.push(i);
+            }
+        }
+        while let Some(i) = pending.pop() {
+            if !unknown[i] {
+                unknown[i] = true;
+                pending.extend_from_slice(&self.sources[i].uses);
+            }
+        }
+        let mut proven = Bounds::default();
+        for (place, i) in self.slots {
+            if !unknown[i]
+                && !matches!(place, Place::Local(..))
+                && let (Some(min), Some(max)) = (lo[i], hi[i])
+            {
+                proven
+                    .0
+                    .insert(place, Interval::bounded(min.into(), max.into()));
             }
         }
         proven
@@ -163,16 +230,33 @@ pub(super) fn infer(module: &Module, local: &RangeFacts<'_>) -> Bounds {
         }
     }
     for (id, function) in module.functions.iter().chain([&module.entry]).enumerate() {
-        let mut params = function
-            .params
-            .iter()
-            .filter_map(|&slot| {
-                (function.locals[slot] == Type::Int).then_some((slot, Place::Parameter(id, slot)))
-            })
-            .collect::<HashMap<_, _>>();
-        if !params.is_empty() {
+        // Include ordinary local temporaries in the copy graph. Bind,
+        // moves, mutation, and implicit loop writes lack a plain RHS
+        // and invalidate every dependent proof. A reassigned formal
+        // also has its incoming argument as a possible source.
+        let mut locals = HashMap::new();
+        for &slot in &function.params {
+            if function.locals[slot] == Type::Int {
+                locals.insert(slot, Place::Parameter(id, slot));
+            }
+        }
+        if function.locals.contains(&Type::Int) {
             ir::walk_writes(&function.body, |slot, _| {
-                params.remove(&slot);
+                if function.locals[slot] == Type::Int {
+                    let place = Place::Local(id, slot);
+                    if let Some(source @ Place::Parameter(..)) = locals.insert(slot, place) {
+                        proof.copy(place, source);
+                    }
+                }
+            });
+            ir::walk_writes(&function.body, |slot, rhs| {
+                if let Some(&place) = locals.get(&slot) {
+                    if let Some(value) = rhs {
+                        proof.input(place, value, &locals, local);
+                    } else {
+                        proof.store(place, Interval::UNKNOWN);
+                    }
+                }
             });
         }
         let safe = ir::all_nodes(&function.body, &mut |node, _| {
@@ -196,7 +280,7 @@ pub(super) fn infer(module: &Module, local: &RangeFacts<'_>) -> Bounds {
                         if matches!(statement, Statement::AugmentField(..)) {
                             proof.store(place, Interval::UNKNOWN);
                         } else {
-                            proof.input(place, value, &params, local);
+                            proof.input(place, value, &locals, local);
                         }
                     }
                 }
@@ -224,7 +308,7 @@ pub(super) fn infer(module: &Module, local: &RangeFacts<'_>) -> Bounds {
                                 proof.input(
                                     Place::Parameter(*callee, slot),
                                     &args.values[source],
-                                    &params,
+                                    &locals,
                                     local,
                                 );
                             }

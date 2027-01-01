@@ -1746,10 +1746,27 @@ mod tests {
             analyze_native(program).integer(value)
         };
         assert_eq!(read(&program), Some(IntRange { min: 0, max: 5 }));
+        // A copy cycle through a helper and a temporary cannot invent
+        // integers. A second seed contributes both of its endpoints.
+        program.entry.locals.push(Type::Int);
+        program.entry.body.extend([
+            Statement::Assign(1, field(1)),
+            Statement::SetField(owner(), 0, Expr::local(1, Type::Int)),
+            Statement::SetField(owner(), 1, Expr::integer(-7)),
+        ]);
+        assert_eq!(read(&program), Some(IntRange { min: -7, max: 5 }));
+        // An unseeded upstream component poisons even a seeded user.
+        program.class_fields[0].extend([Type::Int; 2]);
+        program.entry.body.extend([
+            Statement::SetField(owner(), 2, field(3)),
+            Statement::SetField(owner(), 3, field(2)),
+            Statement::SetField(owner(), 1, field(2)),
+        ]);
+        assert_eq!(read(&program), None);
+        program.entry.body.truncate(6);
         for stmt in [
             Statement::SetField(owner(), 0, Expr::integer(1_u128 << 100)),
             Statement::AugmentField(owner(), 1, Binary::Add, Expr::integer(1)),
-            Statement::SetField(owner(), 0, field(1)),
             Statement::Expr(Expr {
                 ty: Type::Callable(0),
                 kind: ExprKind::Callable {

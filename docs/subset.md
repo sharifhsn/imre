@@ -824,7 +824,7 @@ The compiler rejects unsupported patterns and incompatible flag combinations.
 and a subject. A compiled pattern also has the corresponding methods. `match`
 starts at offset zero and `fullmatch` requires the match to consume the whole
 subject. `re.finditer` and `Pattern.finditer` yield matches for a fixed text
-pattern that cannot match an empty string. `re.escape` quotes special characters in
+pattern with a safe iteration rule (below). `re.escape` quotes special characters in
 text or bytes.
 
 The executable shares checked patterns across calls using the Rust `regex` and
@@ -834,15 +834,19 @@ fixed patterns with a supported result shape. Dynamically generated patterns and
 backreferences remain unsupported for these operations.
 
 `re.sub(pattern, replacement, text)` and `re.subn(pattern, replacement, text)`
-accept a literal text pattern that cannot match an empty string and a literal text
+accept the same fixed text patterns as `finditer` and a literal text
 replacement. Compiled patterns also have `sub` and `subn` methods. Both replace
 every nonoverlapping match and support numbered and named capture references,
 unmatched groups, and replacement escapes. `subn` returns a pair containing the new text and the replacement count.
 The module functions accept the same fixed flags as `re.compile` by keyword,
 for example `re.sub("^old", "new", text, flags=re.MULTILINE)`. Callable
-replacements and substitution limits are unsupported. General pattern
-substitution and iteration reject patterns with a possible empty match,
-including alternatives such as `a?|b`.
+replacements and substitution limits are unsupported. Iteration and substitution support
+patterns that always consume text and those whose only empty matches occur at
+the end, including just before the final newline for `$`. For example,
+`re.findall(r"(.*?(?:\r\n|\n|\r|$))", "a\nb")` returns `["a\n", "b", ""]`.
+A consuming match may follow an empty one at the same offset. Patterns
+that could match empty at arbitrary positions, such as `a?|b` or multiline
+`$`, remain unsupported for these operations.
 
 For text substitutions without flags, a fixed literal or a single
 `re.escape(text)` can be surrounded by word-character assertions.
@@ -898,8 +902,8 @@ capture types when the body leaves its loop target unchanged. After checking
 that a match is present, a literal subscript such as `match[1]` or
 `match["key"]` behaves like `group()` with the same argument.
 
-For a fixed text pattern that cannot match empty input and has no optional
-captures, `re.findall` and `Pattern.findall` can collect results from native
+For an iterable text pattern with no optional captures,
+`re.findall` and `Pattern.findall` can collect results from native
 iteration. They return whole matches with no captures, strings for one
 capture, and tuples for multiple captures. Patterns with optional captures
 still require a specialized collector.
@@ -915,9 +919,10 @@ greedy or lazy repetition. `\s` and `\S` use Python's Unicode whitespace.
 `\d` and `\D` match decimal digits and their complement.
 Verbose patterns ignore ASCII layout and comments outside character classes.
 Use `\A` or `^` for the start and `\Z` or `\z` for the strict end of the
-string. A terminal `$` also matches just before a final newline.
+string. A terminal `$` also matches just before a final newline. Closing
+parentheses may follow it, and enclosing groups exclude the inspected newline.
 In multiline mode, `^` and `$` also match at line boundaries. Unsupported forms
-include backreferences, lookaround, interior `$` without multiline mode, and
+include backreferences, general lookaround, interior `$` without multiline mode, and
 repetitions whose capture or empty-match behavior falls outside this dialect.
 
 `re.search` and `re.match` also accept a runtime text pattern. They translate it

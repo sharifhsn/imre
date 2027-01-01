@@ -1035,12 +1035,12 @@ impl Checker<'_> {
         check_string(replacement, self.source)?;
         let groups = self
             .capture_layout(&pattern)
-            .filter(|layout| !layout.0.may_match_empty)
+            .filter(|layout| layout.0.progress != imre_regex::MatchProgress::Unrestricted)
             .ok_or_else(|| {
                 error(
                     self.source,
                     &call,
-                    "regex substitution requires a fixed pattern that cannot match an empty string",
+                    "regex substitution requires a fixed pattern whose empty matches are limited to the end",
                 )
             })?;
         let template = crate::fixed_regex::replacement(replacement.value().to_str(), &groups)
@@ -1199,12 +1199,12 @@ impl Checker<'_> {
         }
         if !self
             .capture_layout(&receiver)
-            .is_some_and(|layout| !layout.0.may_match_empty)
+            .is_some_and(|layout| layout.0.progress != imre_regex::MatchProgress::Unrestricted)
         {
             return Err(error(
                 self.source,
                 &call,
-                "finditer requires a known fixed pattern that cannot match an empty string",
+                "finditer requires a known fixed pattern whose empty matches are limited to the end",
             ));
         }
         Ok(Expr {

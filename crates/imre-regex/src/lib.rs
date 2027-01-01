@@ -44,7 +44,7 @@ fn ascii_class(escape: char) -> Option<&'static str> {
 pub struct FixedPattern {
     pub source: String,
     pub verbose: bool,
-    pub may_match_empty: bool,
+    pub progress: MatchProgress,
     pub groups: Vec<Capture>,
     pub ascii_repeat: Option<AsciiRepeat>,
 }
@@ -749,9 +749,6 @@ fn regular_pattern(
 pub const NEEDS_CLASS_WARNING: &str = "ambiguous character class requires runtime warning handling";
 
 struct GroupState {
-    // A terminal dollar may inspect a newline beyond the visible match.
-    // Only noncapturing groups can close after it without changing a span.
-    noncapturing: bool,
     alphabet: Alphabet,
     backtrack: bool,
     dotall: bool,
@@ -835,7 +832,6 @@ fn tokenize(
                     continue;
                 }
                 let group = GroupState {
-                    noncapturing: extension && input.peek() == Some(':'),
                     alphabet: escapes.alphabet,
                     backtrack: may_backtrack,
                     dotall,
@@ -967,13 +963,12 @@ fn tokenize(
             '$' if input.peek().is_none()
                 || verbose && next_token(&mut input.clone(), true)?.is_none()
                 || (!outer_prefixes.is_empty()
-                    && outer_prefixes.iter().all(|g| g.noncapturing)
                     && input
                         .clone()
                         .eq(std::iter::repeat_n(')', outer_prefixes.len()))) =>
             {
-                // Remember a consumed final newline so the runtime can exclude it
-                // from group zero. Dots are not valid in Python group names.
+                // Only closing parentheses may follow. The runtime subtracts a
+                // hidden final newline from group zero and enclosing captures.
                 output.push_str(FINAL_NEWLINE_ANCHOR);
                 can_repeat = false;
             }
@@ -1104,20 +1099,49 @@ impl TokenizedPattern {
     }
 }
 
-/// An impossible branch can make the entire HIR's minimum length unknown.
-/// In that case check each reachable alternative structurally. An empty
-/// character class never matches, while a look assertion can succeed in place.
+/// Empty matches at an absolute end require one final scan. A Python
+/// dollar may also stop before the very last LF, where a retry need only
+/// consider matches consuming that single byte. Interior empty matches
+/// would require a general non-empty retry at the same starting position.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MatchProgress {
+    Consuming,
+    Terminal,
+    Unrestricted,
+}
+
+pub fn match_progress(hir: &Hir) -> MatchProgress {
+    if !may_match_empty(hir) {
+        MatchProgress::Consuming
+    } else if empty_path(hir, true) {
+        MatchProgress::Unrestricted
+    } else {
+        MatchProgress::Terminal
+    }
+}
+
 fn may_match_empty(hir: &Hir) -> bool {
-    if let Some(width) = hir.properties().minimum_len() {
+    empty_path(hir, false)
+}
+
+/// An impossible branch can make the minimum length unknown. Walk
+/// alternatives in that case, or when we must distinguish absolute end
+/// from a line boundary. Lookaround suffixes require a consuming prefix.
+fn empty_path(hir: &Hir, before_end: bool) -> bool {
+    if let Some(width) = hir.properties().minimum_len()
+        && (width != 0 || !before_end)
+    {
         return width == 0;
     }
+    let empty = |part: &Hir| empty_path(part, before_end);
     match hir.kind() {
+        HirKind::Look(regex_syntax::hir::Look::End) => !before_end,
         HirKind::Empty | HirKind::Look(_) => true,
         HirKind::Class(_) | HirKind::Literal(_) => false,
-        HirKind::Capture(group) => may_match_empty(&group.sub),
-        HirKind::Repetition(repeat) => repeat.min == 0 || may_match_empty(&repeat.sub),
-        HirKind::Concat(parts) => parts.iter().all(may_match_empty),
-        HirKind::Alternation(branches) => branches.iter().any(may_match_empty),
+        HirKind::Capture(group) => empty(&group.sub),
+        HirKind::Repetition(repeat) => repeat.min == 0 || empty(&repeat.sub),
+        HirKind::Concat(parts) => parts.iter().all(empty),
+        HirKind::Alternation(branches) => branches.iter().any(empty),
     }
 }
 
@@ -1189,7 +1213,7 @@ fn fixed_pattern(
     let pattern = FixedPattern {
         verbose: parsed.verbose,
         source: parsed.source,
-        may_match_empty: may_match_empty(&hir),
+        progress: match_progress(&hir),
         ascii_repeat: if !bytes && parsed.groups.len() == 1 {
             ascii_repeat(&hir)
         } else {
@@ -1631,9 +1655,48 @@ mod tests {
             ("(?:a+|b)+", false),
         ] {
             let pattern = translate(source, false).unwrap();
-            assert_eq!(pattern.may_match_empty, nullable, "{source}");
+            assert_eq!(
+                pattern.progress != super::MatchProgress::Consuming,
+                nullable,
+                "{source}"
+            );
         }
         assert!(translate("(?:a?|b)+", false).is_err());
+    }
+
+    #[test]
+    fn only_absolute_end_can_dominate_all_empty_paths() {
+        use super::MatchProgress::{Consuming, Terminal, Unrestricted};
+        for (source, progress) in [
+            ("$", Terminal),
+            (r"(\Z)", Terminal),
+            (r"^(a+|b)?$", Terminal),
+            (r"(.*?(?:\r\n|\n|\r|$))", Terminal),
+            (r"($)", Terminal),
+            (r"(a?|\Z)", Unrestricted),
+            (r"(a?|\Z)b", Consuming),
+            (r"a?|b$", Unrestricted),
+            (r"a(?=\Z)", Consuming),
+        ] {
+            assert_eq!(
+                translate(source, false).unwrap().progress,
+                progress,
+                "{source}"
+            );
+        }
+        assert_eq!(
+            super::translate_pattern_with_line_mode(
+                "a*$",
+                false,
+                super::Alphabet::Unicode,
+                false,
+                true,
+                true
+            )
+            .unwrap()
+            .progress,
+            Unrestricted
+        );
     }
 
     #[test]

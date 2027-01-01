@@ -5,7 +5,7 @@ use crate::{ObjectOwner, StrOwner};
 mod captures;
 
 use captures::AnchoredCaptures;
-use imre_regex::{LiteralPattern, flags};
+use imre_regex::{LiteralPattern, MatchProgress, flags};
 use std::cell::Cell;
 use std::ffi::c_void;
 use std::ptr;
@@ -34,6 +34,7 @@ pub(super) struct Pattern {
     anchored: Option<AnchoredCaptures>,
     suffix_slot: Option<usize>,
     named_groups: Vec<(usize, StrOwner)>,
+    progress: MatchProgress,
     unconditional_empty: bool,
 }
 
@@ -218,6 +219,7 @@ impl Pattern {
             required,
             suffix_slot,
             named_groups,
+            progress: imre_regex::match_progress(&hir),
             unconditional_empty: hir.properties().maximum_len() == Some(0)
                 && hir.properties().look_set().is_empty(),
         }
@@ -228,41 +230,77 @@ impl Pattern {
     fn restore_match_end(&mut self) {
         if let Some(slot) = self.suffix_slot
             && let Some(end) = self.slots[slot]
+            && self.slots[1] != Some(end)
         {
-            self.slots[1] = Some(end);
+            // A final dollar can be inside captures. Only their closing
+            // offsets may cross the boundary into the hidden newline.
+            for close in self.slots[1..slot].iter_mut().step_by(2) {
+                if *close > Some(end) {
+                    *close = Some(end);
+                }
+            }
         }
     }
 
-    /// Substitution and iteration require a consuming match.
-    fn require_progress(&self) -> Result<(), Error> {
-        if self.slots[1].unwrap() <= self.slots[0].unwrap() {
-            return Err(Error::new(
-                Kind::RuntimeError,
-                "native regex iteration did not advance",
-            ));
+    /// A scan step returns the previous byte offset for positioned iterators.
+    /// None exhausts the scan. The one state outside 0..=len represents a
+    /// retry on the last LF, so ordinary iterators still use a single word.
+    fn scan(&mut self, text: &str, next: &mut Option<NonMaxUsize>) -> Result<Option<usize>, Error> {
+        let Some(position) = next.take() else {
+            return Ok(None);
+        };
+        let mut offset = position.get();
+        let retry = offset == text.len() + 1;
+        if retry {
+            offset = text.len() - 1;
         }
-        Ok(())
+        // Python allows a non-empty alternative after an empty match at
+        // the same offset. With one byte left that is exactly fullmatch.
+        // Otherwise resume at EOF, leaving the LF in the unmatched gap.
+        if !(retry && self.full_match(text.as_bytes(), offset)?) {
+            let start = if retry { text.len() } else { offset };
+            let input = Input::new(text).span(start..text.len());
+            if self
+                .regex
+                .search_slots_with(&mut self.cache, &input, &mut self.slots)
+                .is_none()
+            {
+                return Ok(None);
+            }
+        }
+        self.restore_match_end();
+        let start = self.slots[0].unwrap();
+        let end = self.slots[1].unwrap();
+        if end > start {
+            if end.get() < text.len() || self.progress == MatchProgress::Terminal {
+                *next = Some(end);
+            }
+        } else if end == start && self.progress == MatchProgress::Terminal {
+            if end.get() != text.len() {
+                if retry || &text.as_bytes()[end.get()..] != b"\n" {
+                    return Err(Self::no_progress());
+                }
+                *next = NonMaxUsize::new(text.len() + 1);
+            }
+        } else {
+            return Err(Self::no_progress());
+        }
+        Ok(Some(offset))
     }
 
-    /// Expand literal runs and captures for each leftmost, nonempty match.
-    /// Searching a range in the original text preserves start/end anchor semantics.
+    fn no_progress() -> Error {
+        Error::new(Kind::RuntimeError, "native regex iteration did not advance")
+    }
+
+    /// Expand literal runs and captures using the same scan as finditer.
     fn substitute(
         &mut self,
         text: &str,
         template: &[u8],
     ) -> Result<(Option<String>, usize), Error> {
         let mut result = Substitution::new(text, template);
-        while result.consumed < text.len() {
-            let input = Input::new(text).span(result.consumed..text.len());
-            if self
-                .regex
-                .search_slots_with(&mut self.cache, &input, &mut self.slots)
-                .is_none()
-            {
-                break;
-            }
-            self.restore_match_end();
-            self.require_progress()?;
+        let mut next = NonMaxUsize::new(0);
+        while self.scan(text, &mut next)?.is_some() {
             result.replace(
                 self.slots[0].unwrap().get(),
                 self.slots[1].unwrap().get(),
@@ -1278,7 +1316,7 @@ fn literal_substitution(
 /// Substitute all matches; a miss retains the original string.
 ///
 /// # Safety
-/// Root the compiled nonempty pattern and text. The compiler supplies an encoded
+/// Root the compiled pattern and text. The compiler supplies an encoded
 /// replacement of exactly `len` bytes, with valid capture indices and UTF-8 runs.
 /// For subn, `layout` describes a static (str, int) tuple. For sub it is null.
 #[unsafe(no_mangle)]
@@ -1462,7 +1500,7 @@ pub unsafe extern "C" fn imre_regex_execute_region(
     finish(result, ptr::null())
 }
 
-/// A one-shot cursor over a statically nonempty pattern; each match snapshots
+/// A one-shot cursor over a checked pattern. Each match snapshots
 /// the group spans and retains the original text independently of the cursor.
 pub(super) struct FindIter {
     pattern: crate::ObjectOwner,
@@ -1480,24 +1518,18 @@ impl FindIter {
         &mut self,
         char_offset: &mut usize,
     ) -> Result<Option<(super::OwnedWord, Option<super::OwnedWord>)>, Error> {
-        let Some(offset) = self.offset.take() else {
+        if self.offset.is_none() {
             return Ok(None);
-        };
-        let offset = offset.get();
+        }
         // SAFETY: this cursor owns a distinct pattern; a search cannot reenter or mutate the cursor.
         unsafe {
             self.pattern.0.with_mut(|storage| {
                 let Storage::RegexPattern(compiled) = storage else {
                     unreachable!()
                 };
-                let input = Input::new(self.text.as_str()).span(offset..self.text.len());
-                if compiled
-                    .regex
-                    .search_slots_with(&mut compiled.cache, &input, &mut compiled.slots)
-                    .is_none()
-                {
+                let Some(offset) = compiled.scan(self.text.as_str(), &mut self.offset)? else {
                     return Ok(None);
-                }
+                };
                 let start = compiled.slots[0].unwrap().get();
                 let char_start = if POSITIONED {
                     *char_offset + self.text[offset..start].chars().count()
@@ -1505,13 +1537,9 @@ impl FindIter {
                     0
                 };
                 let spans = compiled.visible_spans::<POSITIONED>(self.text.len(), char_start);
-                let end = compiled.slots[1].unwrap();
-                compiled.require_progress()?;
-                if end.get() < self.text.len() {
-                    self.offset = Some(end);
-                    if POSITIONED {
-                        *char_offset = char_start + self.text[start..end.get()].chars().count();
-                    }
+                if POSITIONED && self.offset.is_some() {
+                    let end = compiled.slots[1].unwrap().get();
+                    *char_offset = char_start + self.text[start..end].chars().count();
                 }
                 let found = handle(Storage::RegexMatch(Match {
                     pattern: crate::ObjectOwner::clone(&self.pattern),
@@ -1528,7 +1556,7 @@ impl FindIter {
     }
 }
 
-/// Iterate a proved nonempty pattern without materializing the matches.
+/// Iterate a pattern with checked progress without materializing the matches.
 ///
 /// # Safety
 /// Both pointers must be rooted native objects of the indicated types.

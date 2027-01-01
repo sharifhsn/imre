@@ -23,6 +23,7 @@ SPECIALIZATIONS = (
     "classes/bound_factory.py",
     "classes/private_inherited.py",
     "text/regex_mixed_groups.py",
+    "text/end_anchored_regex.py",
     "text/terminal_lookahead.py",
     "classes/attribute_reads.py",
     "classes/typed_attributes.py",

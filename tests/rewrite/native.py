@@ -22,6 +22,23 @@ def lines(*rows):
 
 
 SAME = {
+    "presence": """
+        def initialize(item, value=20):
+            item.left = value
+        class Pair:
+            def __init__(self, right):
+                initialize(self)
+                self.setup(right)
+            def setup(self, right):
+                self.right = right
+        pair = Pair(2)
+        alias = pair
+        print(pair.left, pair.right)
+        del alias.right, pair
+        alias.right = 4
+        pair = Pair(6)
+        print(alias.right, pair.right, pair.left)
+    """,
     "reductions": """
         def any_hit(start, stop):
             count = 0
@@ -199,6 +216,51 @@ CASES = {
     ),
 }
 ERRORS = {
+    "early-observation": (
+        """
+        class Incomplete:
+            def __init__(self):
+                self.read()
+                self.late = 42
+            def read(self):
+                print(self.late)
+        Incomplete()
+        """,
+        "AttributeError",
+    ),
+    "early-global": (
+        """
+        def read():
+            print(value)
+        def call():
+            read()
+        call()
+        value = 42
+        """,
+        "NameError",
+    ),
+    "deleted-global": ("x = 3\ndel x\nprint(x)", "NameError"),
+    "deleted-local": (
+        """
+        def test(x):
+            del x
+            return x
+        test(4)
+        """,
+        "UnboundLocalError",
+    ),
+    "deleted-alias": (
+        """
+        class Record:
+            def __init__(self):
+                self.attr = 3
+        a = Record()
+        b = a
+        del a.attr
+        print(b.attr)
+        """,
+        "AttributeError",
+    ),
     "later-error": (
         """
         def later(n):

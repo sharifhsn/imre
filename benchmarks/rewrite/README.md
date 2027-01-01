@@ -224,3 +224,24 @@ so its gap includes earlier changes. In both workloads the new binary beat
 the first native build 12/12. It beat Codon 12/12 for primes and 0/12 for
 Go. The wide and small integer differential tests and native sanitizer suite
 passed again. The wrapping implementation does not include this header.
+
+## Definite presence
+
+[Go with presence analysis](presence-checks) uses the paired comparison
+with `--case go --rounds 6`. Every run returned 3162. All 21 globals,
+two defaults and 17 of 33 field slots now omit presence flags. Sixteen
+fields keep them. Run `imre plan FILE --dump` to inspect each slot.
+The results predate a change to the error label for a deleted module
+name. Neither Go binary contains such a read.
+
+| Policy | First native ms | Candidate ms | Codon ms | Wins vs Codon | Candidate instructions | File bytes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Python | 2,267.65 | 1,565.57 | 1,464.18 | 3/6 | 5,881,894,820 | 43,552 |
+| wrap64 | 1,749.29 | 1,411.74 | 1,532.15 | 2/6 | 4,793,975,890 | 30,008 |
+
+Relative to the last generated code for each policy this removes 641,129,701
+and 630,488,925 simulated instructions respectively. Codon executed
+4,495,564,052. A lower wrapping wall median with only two paired wins is
+inconclusive. The machine showed considerable timing variability while
+Rust checks ran on other cores. See raw per-round samples in the table's
+linked directory.

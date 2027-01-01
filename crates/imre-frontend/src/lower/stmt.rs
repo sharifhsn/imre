@@ -55,6 +55,42 @@ impl<'ast> Lower<'_, 'ast, '_> {
         }
     }
 
+    fn delete(&mut self, target: Expr<'ast>) {
+        let at = span(target);
+        match self.address(target) {
+            Some(Place::Name(n)) => {
+                let key = self.intern(n);
+                if self.locals.contains(&key) {
+                    // Deleting an already unbound local must still fail.
+                    self.load(n, at);
+                    let absent = self.ssa.emit(Op::Unbound(key), &[], at);
+                    self.ssa.put(key, absent);
+                } else {
+                    self.ssa.emit(Op::DeleteGlobal(key), &[], at);
+                }
+            }
+            Some(Place::Field(obj, n)) => {
+                self.ssa.emit(Op::Delete(n), &[obj], at);
+            }
+            Some(Place::Index(obj, key)) => {
+                self.ssa.emit(Op::DeleteIndex, &[obj, key], at);
+            }
+            None => {
+                let items = match target.classify() {
+                    E::Tuple(t) => t.elts(),
+                    E::List(l) => l.elts(),
+                    _ => {
+                        self.unsupported(at, "deletion target");
+                        return;
+                    }
+                };
+                for item in items {
+                    self.delete(item);
+                }
+            }
+        }
+    }
+
     pub(super) fn suite(&mut self, suite: ast::Suite<'ast>) {
         for stmt in suite {
             if self.ssa.current.is_none() {
@@ -71,6 +107,11 @@ impl<'ast> Lower<'_, 'ast, '_> {
                 self.expr(expr.value());
             }
             S::Pass(_) | S::Global(_) => (),
+            S::Delete(d) => {
+                for target in d.targets() {
+                    self.delete(target);
+                }
+            }
             S::Return(ret) => {
                 let value = match ret.value() {
                     Some(expr) => self.expr(expr),

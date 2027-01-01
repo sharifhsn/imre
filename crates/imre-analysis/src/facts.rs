@@ -95,6 +95,8 @@ pub struct Analysis {
     pub frames: Vec<Frame>,
     pub memory: BTreeMap<Place, Fact>,
     pub exposure: BTreeMap<Site, crate::Exposure>,
+    /// All possible reads occur after successful initialization.
+    pub initialized: BTreeSet<Place>,
     pub issues: Vec<Problem>,
     pub stats: Statistics,
 }
@@ -118,6 +120,7 @@ impl Analysis {
             frames,
             memory: BTreeMap::new(),
             exposure: BTreeMap::new(),
+            initialized: BTreeSet::new(),
             issues: vec![],
             stats: Statistics::default(),
         }

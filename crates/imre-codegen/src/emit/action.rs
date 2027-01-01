@@ -61,18 +61,25 @@ impl Emit<'_> {
                     _ => None,
                 };
                 if let Some(guard) = guard {
-                    let message = quoted(&format!(
-                        "cannot access local variable '{}' where it is not associated with a value",
-                        text(*n)
-                    ));
-                    writeln!(out, " if ({guard}) fail(\"UnboundLocalError\",{message});").unwrap();
+                    let (kind, message) = if self.f == Program::ENTRY {
+                        ("NameError", format!("name '{}' is not defined", text(*n)))
+                    } else {
+                        (
+                            "UnboundLocalError",
+                            format!(
+                                "cannot access local variable '{}' where it is not associated with a value",
+                                text(*n)
+                            ),
+                        )
+                    };
+                    writeln!(out, " if ({guard}) fail(\"{kind}\",{});", quoted(&message)).unwrap();
                     if x.ty == Ty::UNBOUND {
                         return Ok(());
                     }
                 }
                 self.convert(x, dst)?
             }
-            Load(key) | Store(key) => {
+            Load(key) | Store(key) | Delete(key) => {
                 let storage = self.p.slot(*key);
                 let field = slot(*key);
                 let (prefix, kind, desc) = match key {
@@ -106,16 +113,31 @@ impl Emit<'_> {
                 };
                 if matches!(inst.action, Store(_)) {
                     let next = self.convert(args.last().unwrap(), storage)?;
-                    writeln!(out, " {prefix}{field} = {next}; {prefix}has_{field}=true;").unwrap();
+                    writeln!(out, " {prefix}{field} = {next};").unwrap();
+                    if self.p.needs_flag(*key) {
+                        writeln!(out, " {prefix}has_{field}=true;").unwrap();
+                    }
                     "0".into()
                 } else {
-                    writeln!(
-                        out,
-                        " if (!{prefix}has_{field}) fail(\"{kind}\",{});",
-                        quoted(&desc)
-                    )
-                    .unwrap();
-                    self.convert(&View::new(storage, format!("{prefix}{field}")), dst)?
+                    if self.p.needs_flag(*key) {
+                        writeln!(
+                            out,
+                            " if (!{prefix}has_{field}) fail(\"{kind}\",{});",
+                            quoted(&desc)
+                        )
+                        .unwrap();
+                    }
+                    if matches!(inst.action, Delete(_)) {
+                        writeln!(
+                            out,
+                            " {prefix}{field}=({}){{0}}; {prefix}has_{field}=false;",
+                            t(storage)
+                        )
+                        .unwrap();
+                        "0".into()
+                    } else {
+                        self.convert(&View::new(storage, format!("{prefix}{field}")), dst)?
+                    }
                 }
             }
             Receiver => self.convert(&args[0], dst)?,
@@ -124,7 +146,10 @@ impl Emit<'_> {
                     let key = Place::Default(*f, n);
                     let s = slot(key);
                     let expr = self.convert(value, self.p.slot(key))?;
-                    writeln!(out, " {s}={expr}; has_{s}=true;").unwrap();
+                    writeln!(out, " {s}={expr};").unwrap();
+                    if self.p.needs_flag(key) {
+                        writeln!(out, " has_{s}=true;").unwrap();
+                    }
                 }
                 "0".into()
             }
@@ -190,11 +215,13 @@ impl Emit<'_> {
                 Input::Default(n) => {
                     let key = Place::Default(binding.callee, n);
                     let s = slot(key);
-                    writeln!(
-                        out,
-                        " if (!has_{s}) fail(\"TypeError\",\"uninitialized default\");"
-                    )
-                    .unwrap();
+                    if self.p.needs_flag(key) {
+                        writeln!(
+                            out,
+                            " if (!has_{s}) fail(\"TypeError\",\"uninitialized default\");"
+                        )
+                        .unwrap();
+                    }
                     View::new(self.p.slot(key), s)
                 }
             };

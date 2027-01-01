@@ -276,3 +276,28 @@ range value and a nonescaping cursor. It never guesses a mutable bound
 or clones an arbitrary body. The only new branch is on a backedge that
 can actually move the reduction away from zero. The extra branch can
 still cost time on inputs where the test always fails.
+
+## Presence before publication
+
+[mypyc #12600](https://github.com/python/mypy/pull/12600) removes
+definedness tests for attributes assigned on every initializer path.
+The review's key counterexample is a constructor calling a method that
+reads an attribute before the assignment. Stopping when a method can
+see the instance is conservative and loses common helper calls.
+Requiring construction through an initializer can also change copying
+semantics. Imre checks each **reachable allocation** and summarizes
+direct helper calls with a single path for the unpublished object.
+A future copy or deserialization primitive needs its own proof.
+[The value type discussion](https://github.com/python/mypy/pull/17932)
+also highlights the need to keep identity separate from layout.
+
+[Julia #57222](https://github.com/JuliaLang/julia/pull/57222) tracks
+partial initialization through a field store. The review notes the
+limit of frame-local inference across wrappers. Track fields independently
+and distinguish possible aliases from certain aliases at merges. Through
+a possible alias a read matters, but a write cannot establish presence.
+[ty #27410](https://github.com/astral-sh/ruff/pull/27410), closed without
+merging, illustrates order dependence for implicit attributes, class
+overrides and guarded writes. Imre derives storage facts after all reachable
+effects and targets converge. A type prediction alone cannot establish
+that storage is initialized or that lookup bypasses a descriptor.

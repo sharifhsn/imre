@@ -218,3 +218,110 @@ fn values_carried_between_visits_cannot_share_a_frame_address() {
             .any(|i| matches!(i.action, Action::New(..)) && i.allocation == Allocation::Managed)
     );
 }
+
+fn guaranteed(text: &str) -> Vec<String> {
+    let p = program(text);
+    let a = solve(&p, Integers::Python);
+    a.initialized
+        .iter()
+        .map(|key| match *key {
+            Place::Global(n) => format!("global.{}", p.name(n)),
+            Place::Default(f, n) => format!("{}.{}", p.name(p.function(f).name), p.name(n)),
+            Place::Field(c, n) => format!("{}.{}", p.name(p.class(c).name), p.name(n)),
+            _ => panic!("unexpected {key:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn presence_requires_every_constructor_path_including_calls() {
+    let slots = guaranteed(
+        "
+def assign(ref):
+ ref.right=23
+class Entry:
+ def __init__(self, flag):
+  alias=self
+  if flag:
+   alias.left=42
+  else:
+   self.left=7
+   self.optional=3
+  assign(self)
+  self.setup()
+ def setup(self):
+  self.ready=True
+a=Entry(True)
+b=Entry(False)
+print(a.left,b.optional,a.right,b.ready)
+",
+    );
+    for n in ["Entry.left", "Entry.right", "Entry.ready"] {
+        assert!(slots.contains(&n.to_owned()), "{slots:?}");
+    }
+    assert!(!slots.contains(&"Entry.optional".to_owned()));
+}
+
+#[test]
+fn reads_publication_and_deletion_invalidate_only_their_proofs() {
+    let slots = guaranteed(
+        "
+class E:
+ def __init__(self):
+  self.first=1
+  self.inspect()
+  self.late=4
+  self.deleted=8
+  publish(self)
+  self.after=9
+ def inspect(self):
+  print(self.late)
+def publish(v):
+ global exposed
+ exposed=v
+a=E()
+del a.deleted
+",
+    );
+    assert!(slots.contains(&"E.first".into()), "{slots:?}");
+    for n in ["E.late", "E.deleted", "E.after"] {
+        assert!(!slots.contains(&n.to_owned()), "{slots:?}");
+    }
+}
+
+#[test]
+fn possibly_aliasing_writes_never_establish_identity() {
+    let slots = guaranteed(
+        "
+class Node:
+ def __init__(self,other,flag):
+  if flag:
+   alias=self
+  else:
+   alias=other
+  alias.value=1
+a=Node(None,True)
+b=Node(a,False)
+print(b.value)
+",
+    );
+    assert!(!slots.contains(&"Node.value".into()), "{slots:?}");
+}
+
+#[test]
+fn early_reads_are_transitive_through_calls_and_default_binding() {
+    let slots = guaranteed(
+        "
+def read(x=3):
+ print(x,late,early)
+def nested():
+ read()
+early=8
+nested()
+late=9
+",
+    );
+    assert!(slots.contains(&"global.early".into()), "{slots:?}");
+    assert!(slots.contains(&"read.x".into()), "{slots:?}");
+    assert!(!slots.contains(&"global.late".into()), "{slots:?}");
+}

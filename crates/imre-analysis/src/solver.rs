@@ -91,6 +91,7 @@ pub fn analyze(p: &Program, policy: Policy) -> Result<Analysis, String> {
         }
     }
     s.out.exposure = crate::lifetime::summarize(p, &s.out);
+    s.out.initialized = crate::presence::summarize(p, &s.out);
     Ok(s.out)
 }
 
@@ -210,7 +211,11 @@ impl<'a> Solver<'a> {
             let site = self.site(value);
             let args: Vec<_> = body.args(value).iter().map(|&v| self.operand(v)).collect();
             if args.iter().any(Fact::bottom) {
-                return;
+                // Wait for the data dependency, not an entire basic block.
+                // A later independent write can ground a memory read in an
+                // earlier call. This only computes a conservative type. The
+                // presence analysis and execution still follow source order.
+                continue;
             }
             let inst = body.inst(value);
             let fact = self.transfer(site, inst.op, &args);
@@ -221,10 +226,9 @@ impl<'a> Solver<'a> {
                     _ => (),
                 }
             }
-            if fact.bottom() {
-                return;
+            if !fact.bottom() {
+                self.publish(Key::Value(site), &fact);
             }
-            self.publish(Key::Value(site), &fact);
         }
         match body.term(block) {
             Term::Jump(e) => self.take(body, e, None),

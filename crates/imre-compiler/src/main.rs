@@ -224,7 +224,12 @@ fn layout(p: &imre_layout::Plan<'_>, dump: bool) {
             println!("{id:?} {ty:?}");
         }
         for (slot, ty) in &p.slots {
-            println!("{slot:?} = {ty:?}");
+            let presence = if p.needs_flag(*slot) {
+                "tracked"
+            } else {
+                "proven"
+            };
+            println!("{slot:?} = {ty:?} presence={presence}");
         }
     }
     for (i, body) in p.bodies.iter().enumerate() {

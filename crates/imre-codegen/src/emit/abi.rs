@@ -110,14 +110,18 @@ impl Modules {
             match layout {
                 Record(class) => {
                     writeln!(out, "struct record{} {{", class.index()).unwrap();
+                    let mut empty = true;
                     let mut flags = String::new();
                     for (&key, &storage) in &p.slots {
                         if matches!(key,Place::Field(c,_) if c==*class) {
                             writeln!(out, " {} {};", t(storage), slot(key)).unwrap();
-                            writeln!(flags, " bool has_{};", slot(key)).unwrap();
+                            empty = false;
+                            if p.needs_flag(key) {
+                                writeln!(flags, " bool has_{};", slot(key)).unwrap();
+                            }
                         }
                     }
-                    if flags.is_empty() {
+                    if empty {
                         flags.push_str(" uint8_t empty;\n");
                     }
                     out.push_str(&flags);
@@ -140,7 +144,10 @@ impl Modules {
         for (&key, &ty) in &p.slots {
             if !matches!(key, Place::Field(..)) {
                 let s = slot(key);
-                writeln!(out, "static {} {s}; static bool has_{s};", t(ty)).unwrap();
+                writeln!(out, "static {} {s};", t(ty)).unwrap();
+                if p.needs_flag(key) {
+                    writeln!(out, "static bool has_{s};").unwrap();
+                }
             }
         }
         Ok(())

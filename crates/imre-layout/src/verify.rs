@@ -56,6 +56,11 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                     return Err(err("missing exceptional edge".into()));
                 }
                 match &inst.action {
+                    Action::Delete(slot) => {
+                        if !p.slots.contains_key(slot) || !p.needs_flag(*slot) {
+                            return Err(err("deletion requires tracked storage".into()));
+                        }
+                    }
                     Action::Load(slot) | Action::Store(slot) => {
                         let Some(&storage) = p.slots.get(slot) else {
                             return Err(err(format!("missing slot {slot:?}")));

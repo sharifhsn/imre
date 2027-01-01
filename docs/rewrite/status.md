@@ -203,3 +203,28 @@ optimization tests and all 19 end-to-end cases passed, including a later
 division by zero and a count returning to zero through wrapping. The
 [paired results](../../benchmarks/rewrite/README.md#zero-test-on-a-count)
 cover both policies.
+
+## Definite presence and deletion
+
+The same logical places used for mutable state and lifetime now drive
+field, default and global readiness. The analysis follows paths on which
+a slot might still be absent. At an exceptional edge the write has not
+yet succeeded. A read or publication on such a path disqualifies the
+slot. A two-bit SSA alias analysis separates possible from certain
+receiver aliases. A setter on a possible alias cannot establish a write.
+The proof requires all constructors and tracks a single unpublished
+argument through known helper calls. Recursive re-entry, unknown exposure
+or a reachable deletion keep checks. Deferred fields populated by another
+phase of the application usually retain checks as well.
+
+The physical plan chooses flag storage once for all loads and stores.
+Deleting a tracked field or global checks presence, clears its retained
+payload and resets the flag. Deleting a local uses the existing unbound
+state. Collection deletions have semantic IR but still lack native
+lowering. A missing read followed by an independent later write can now
+converge to a type while still raising at the original read site.
+
+41 Rust tests and 25 end-to-end cases passed, the latter at O0 and O3
+with both policies and UBSan traps. The CPython checks caught an incorrect
+exception category for a deleted top-level SSA name. See the
+[paired Go results](../../benchmarks/rewrite/README.md#definite-presence).

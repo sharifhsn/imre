@@ -35,6 +35,7 @@ pub enum Action {
     Local(Symbol),
     Load(Place),
     Store(Place),
+    Delete(Place),
     Receiver,
     Function(Func),
     New(Class, Option<Call>),
@@ -100,6 +101,10 @@ impl Plan<'_> {
     }
     pub fn slot(&self, key: Place) -> Ty {
         self.slots[&key]
+    }
+    /// Storage and all reads and writes must agree on the presence bit.
+    pub fn needs_flag(&self, key: Place) -> bool {
+        !self.analysis.initialized.contains(&key)
     }
     pub fn uses(&self, ty: Ty) -> bool {
         self.slots.values().any(|&s| s == ty)
@@ -201,6 +206,7 @@ impl Selector<'_> {
             Op::ReadLocal(n) => Action::Local(n),
             Op::LoadGlobal(n) => Action::Load(Place::Global(n)),
             Op::StoreGlobal(n) => Action::Store(Place::Global(n)),
+            Op::DeleteGlobal(n) => Action::Delete(Place::Global(n)),
             Op::Get(n) => match fact.kind() {
                 Some(Kind::Member(_) | Kind::Method(_)) => Action::Receiver,
                 Some(Kind::Argv) if matches!(frame.fact(args[0]).kind(), Some(Kind::Module(_))) => {
@@ -214,6 +220,7 @@ impl Selector<'_> {
                 _ => Action::Load(self.field(site, n)?),
             },
             Op::Set(n) => Action::Store(self.field(site, n)?),
+            Op::Delete(n) => Action::Delete(self.field(site, n)?),
             Op::Call | Op::CallNamed(_) => {
                 let binding = match frame.calls.get(&site.value).map(Vec::as_slice) {
                     Some([call]) => Some(call.clone()),

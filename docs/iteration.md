@@ -34,6 +34,57 @@ Example with the installed CPython 3.14.5 interpreter and the pinned wheels
 "$CP" -B tests/entry_diagnostic.py black --compiler "$IMRE" --wheels "$WHEELS"
 ```
 
+### What the checks caught
+
+[The historical comparison log](iteration/check-outcomes.csv) covers 65
+serial development batches through the last December 31 checkpoint. There
+are 845 complete fixture and revision combinations, representing 209
+different fixture names. Some releases repeated the same inputs and errors.
+This is a selected sample of development work. It cannot estimate the
+probability that an arbitrary compiler change will break a program.
+
+| Failure pattern | Comparisons |
+| --- | ---: |
+| None | 839 |
+| All three native executions or builds | 5 |
+| Only the sanitizer run | 1 |
+| Only plain or only optimized | 0 |
+
+The five shared failures cover exception text (`optional_store`), AST
+display, an abort in `python_ast_bindings` and two rejected builds of
+`reflected_arithmetic`. The sanitizer-only failure was a 32-byte leak in
+`module_thread`. Two separately selected graph probes (`graph-untyped`
+and `lists-untyped`) both produced the right output and leaked under ASan.
+Those probes are outside this table. A separate scan found 25 earlier
+check diagnostics on 17 fixture names that never reached all three runs.
+A successful result in every mode can still share a compiler mistake.
+CPython supplies the independent output oracle.
+
+The CSV retains the batch identifier and fixture stem. A mode starts at
+the timestamp immediately preceding `<stem>-<mode>` and passes only with a
+matching `OK <stem>-<mode>` line. The next timestamp bounds its duration,
+rounded to whole seconds. Intervals include uncached builds, execution,
+comparison and the work until the next timestamp. In particular, the final
+mode can include the next CPython reference and checker. The totals are
+4,194 s optimized at O3, 4,456 s sanitized at O3, and 4,007 s plain at O0.
+Each median is 4 s. These observations explain why doing every comparison
+on every edit is expensive. They do not isolate compiler optimization
+from LLVM level or allocator choice.
+
+For a local edit select one or more entries from `SPECIALIZATIONS`.
+The option is repeatable and rejects unknown fixtures. Leave it out to run
+the ordinary suite. Run the full suite at a checkpoint. Add the sanitizer
+immediately when changing ownership, aliasing, reference lifetimes or
+exceptional cleanup. Include plain execution early for a specialization
+or optimizer change to distinguish it from a shared lowering problem.
+
+```sh
+"$CP" -IB tests/differential.py --compiler "$IMRE" --runtime "$RT" \
+  --clang "$CLANG" --fixture unions/eager_types.py --opt-levels 3
+"$CP" -IB tests/differential.py --compiler "$IMRE" --runtime "$SYSTEM_RT" \
+  --clang "$CLANG" --fixture classes/scoped_receiver.py --opt-levels 3 --sanitize
+```
+
 ## AddressSanitizer scope
 
 Use `tests/real_cli_replay.py` for isolated acceptance cases. The default
@@ -278,3 +329,51 @@ The run produced 10 distinct faulty and 10 distinct repaired archive
 hashes. The sets were disjoint. Byte reproducibility was absent again.
 Each arm executed the archive it built. The timing data apply to this
 one CSV edit and host. They cannot establish a general throughput gain.
+
+## An optimized dependency profile for local edits
+
+Use the named `edit` profile when repeatedly building or testing the
+compiler. Cargo optimizes third-party dependency code at level 1 and
+reuses it between builds. The workspace remains incremental, with
+debug assertions and overflow checks enabled in the compiler. This
+profile disables dependency debug assertions. Run normal CI before
+relying on dependency invariants or comparing release performance.
+
+```sh
+export CARGO_BUILD_JOBS=2
+export CARGO_TARGET_DIR="$PWD/target"
+cargo build --locked --profile edit -p imre-compiler --bin imre --timings
+cargo test --locked --profile edit -p imre-compiler --lib --timings -- --test-threads=2
+cargo test --locked --profile edit -p imre-compiler --bin imre
+```
+
+Keep the same checkout path, lockfile, compiler and target directory for
+edits. The named profile already separates artifacts from the default and
+release profiles. A second Cargo build in the same profile waits for the
+first build's directory lock. Run the current reduced case against the
+last completed executable while a new one builds, and record the exact
+binary used. Avoid full cache purges. Check free bytes and inodes on
+both the workspace and any temporary filesystem. Retire superseded
+executables after verification, preserve reproducible evidence, and
+keep one warm dependency cache for each active toolchain.
+
+### Measurements on 1 January 2027
+
+Rust 1.101.0, x86-64 Linux, two build jobs and two test threads. The edit
+target was on a memory-backed filesystem. The standard target was on the
+workspace filesystem. Both had warm dependency caches. Parallel activity
+and the different filesystems affect these observations. They measure
+the end-to-end development setup, without isolating a single Cargo flag.
+
+The first edit-profile compiler library test build took 214 seconds.
+The 849 passing tests took 102.15 seconds and one was ignored. An earlier
+default-profile suite at an adjacent revision had 848 passing tests and
+one ignored, with 694.16 seconds in tests. On the next source revision,
+the edit-profile rebuild took 79 seconds and the 849 passing tests took
+122.29 seconds. The end-to-end time was 202.77 seconds. CLI tests in the
+edit profile ran in 0.14 seconds after compilation.
+
+The available Ohm installer advertised Rust 1.100.0 while this workspace
+requires 1.101. The measurements use the supported compiler. Reevaluate
+Ohm when it covers the workspace toolchain and compare identical source
+changes and cache states.

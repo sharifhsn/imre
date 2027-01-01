@@ -86,3 +86,17 @@ ty_python_semantic = { git = "https://github.com/sharifhsn/ruff.git", rev = "c91
 ty_site_packages = { git = "https://github.com/sharifhsn/ruff.git", rev = "c91f079db0180640f810e6675b95bff818f72480" }
 ty_static = { git = "https://github.com/sharifhsn/ruff.git", rev = "c91f079db0180640f810e6675b95bff818f72480" }
 ty_vendored = { git = "https://github.com/sharifhsn/ruff.git", rev = "c91f079db0180640f810e6675b95bff818f72480" }
+
+# For interactive compiler work on larger programs. Keep the frequently
+# edited workspace incremental and optimize stable dependency code once.
+[profile.edit]
+inherits = "dev"
+debug = 0
+incremental = true
+
+[profile.edit.package."*"]
+opt-level = 1
+debug-assertions = false
+
+[profile.edit.build-override]
+opt-level = 0

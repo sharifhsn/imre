@@ -455,20 +455,19 @@ impl Emitter<'_, '_> {
             .collect()
     }
 
-    /// A local record keeps its integer list alive until the call returns
-    /// when neither a later argument nor the callee can replace the field.
-    /// The callee may still change the contents. Never cache the buffer here.
+    /// A record field stays rooted for a direct call only if every
+    /// intervening operand and every reachable callee preserves the edge.
+    /// Mutation of the pointee is allowed. Never cache its contents here.
     fn direct_operands(&mut self, id: usize, args: &CallArgs) -> Vec<Operand> {
-        if !self
-            .callee_borrows
-            .get(id)
-            .is_some_and(|f| f.preserves_list_fields)
-            || self.uses_threads
+        let Some(facts) = self.callee_borrows.get(id) else {
+            return self.native_arguments(args);
+        };
+        if self.uses_threads
             || self.has_extensions
-            || !args
-                .values
-                .iter()
-                .any(|arg| arg.ty == Type::ListInt && matches!(arg.kind, ExprKind::Field(..)))
+            || !args.values.iter().any(|arg| {
+                matches!(arg.ty, Type::ListInt | Type::Class(_))
+                    && matches!(arg.kind, ExprKind::Field(..) | ExprKind::Scope { .. })
+            })
         {
             return self.native_arguments(args);
         }
@@ -477,23 +476,36 @@ impl Emitter<'_, '_> {
         let start = args
             .values
             .iter()
-            .rposition(|arg| !read_only_field_operand(arg) && !read_only_integer(arg))
+            .rposition(|arg| {
+                !read_only_field_operand(arg)
+                    && !read_only_integer(arg)
+                    && !read_only_guarded_field(arg)
+            })
             .map_or(0, |index| index + 1);
         args.values
             .iter()
             .enumerate()
             .map(|(index, arg)| {
+                let projection = match &arg.kind {
+                    ExprKind::Scope { value, .. } if read_only_guarded_field(arg) => &value.kind,
+                    kind => kind,
+                };
                 if index >= start
-                    && arg.ty == Type::ListInt
-                    && let ExprKind::Field(receiver, field) = &arg.kind
+                    && let ExprKind::Field(receiver, field) = projection
                     && matches!(receiver.ty, Type::Class(_))
                     && let ExprKind::Local(slot) = receiver.kind
                     && !self.expression_rebound[slot]
+                    && match arg.ty {
+                        Type::ListInt => facts.preserves_list_fields,
+                        Type::Class(_) => {
+                            facts.preserves_record_field(*field)
+                                && !self.module.types.is_value_struct(arg.ty)
+                        }
+                        _ => false,
+                    }
                 {
-                    let record = self.borrow_slot(slot);
-                    let pointer = self.field_pointer(&record, *field);
                     Operand {
-                        value: self.field_value(&pointer, arg.ty),
+                        value: self.emit_checked_projection(arg),
                         ownership: Ownership::Borrowed,
                     }
                 } else {
@@ -668,6 +680,42 @@ mod tests {
             assert_eq!(retained(0), [b, b, b, b, true, b], "{body}");
             // A transitive write through another parameter requires an owner.
             assert_eq!(retained(2), [true], "{body}");
+        }
+    }
+
+    #[test]
+    fn child_borrows_follow_the_owner_edge_across_calls() {
+        let source = include_str!("../../../../tests/fixtures/primitives/borrow_children.py");
+        for plain_native in [false, true] {
+            let output = compile(
+                source,
+                &CompileOptions {
+                    plain_native,
+                    ..CompileOptions::default()
+                },
+            )
+            .unwrap();
+            let body = output
+                .split_once("define internal i8 @fn_3(")
+                .unwrap()
+                .1
+                .split_once("\n}")
+                .unwrap()
+                .0;
+            let retained = |id| {
+                let call = format!("call i64 @fn_{id}(ptr ");
+                body.lines()
+                    .filter_map(|line| {
+                        let (_, args) = line.split_once(&call)?;
+                        let (child, _) = args.split_once(',').unwrap();
+                        Some(body.contains(&format!("call void @imre_record_retain(ptr {child})")))
+                    })
+                    .collect::<Vec<_>>()
+            };
+            // A write through the parent invalidates the edge. Mutating a
+            // field of the child itself does not invalidate it.
+            assert_eq!(retained(0), [plain_native, true, plain_native], "{body}");
+            assert_eq!(retained(2).first(), Some(&true), "{body}");
         }
     }
 

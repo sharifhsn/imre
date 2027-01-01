@@ -67,13 +67,22 @@ pub(super) enum Stability {
     Storage,
 }
 
-pub(super) fn stable(module: &Module) -> Option<Vec<Stability>> {
+/// Preserve a separate fact for record-valued slots. Inheritance keeps
+/// physical indices, so a write through a base also invalidates derived
+/// views. Unrelated layouts sharing an index conservatively lose a bit.
+#[derive(Clone, Copy)]
+pub(super) struct Preservation {
+    pub lists: Stability,
+    pub fields: u64,
+}
+
+pub(super) fn stable(module: &Module) -> Option<Vec<Preservation>> {
     let types = &module.types;
     if !module
         .class_fields
         .iter()
         .flatten()
-        .any(|&t| records(types, t))
+        .any(|&t| path_type(types, t))
         || module.has_threads()
     {
         return None;
@@ -84,6 +93,7 @@ pub(super) fn stable(module: &Module) -> Option<Vec<Stability>> {
     for (id, function) in module.functions.iter().chain([&module.entry]).enumerate() {
         let mut safe = true;
         let mut storage = true;
+        let mut fields = u64::MAX;
         ir::walk_nodes(&function.body, &mut |node, _| {
             if !safe {
                 return;
@@ -91,6 +101,11 @@ pub(super) fn stable(module: &Module) -> Option<Vec<Stability>> {
             safe = match node {
                 ir::Node::Statement(stmt) => match stmt {
                     Statement::SetField(target, i, _) | Statement::AugmentField(target, i, ..) => {
+                        if let Type::Class(class) = target.ty
+                            && matches!(module.class_fields[class].get(*i), Some(Type::Class(_)))
+                        {
+                            fields &= !1u64.wrapping_shl(*i as u32);
+                        }
                         // A late-initialized exact integer may use its null
                         // word as the readiness bit. Neither setting it nor
                         // clearing it can release a record-list owner.
@@ -138,15 +153,18 @@ pub(super) fn stable(module: &Module) -> Option<Vec<Stability>> {
                 },
             }
         });
-        if !safe || !storage {
+        if !safe || !storage || fields != u64::MAX {
             failed.push(id);
         }
-        stable.push(if !safe {
-            Stability::Unknown
-        } else if storage {
-            Stability::Storage
-        } else {
-            Stability::Owners
+        stable.push(Preservation {
+            fields: if safe { fields } else { 0 },
+            lists: if !safe {
+                Stability::Unknown
+            } else if storage {
+                Stability::Storage
+            } else {
+                Stability::Owners
+            },
         });
     }
     while let Some(id) = failed.pop() {
@@ -154,8 +172,10 @@ pub(super) fn stable(module: &Module) -> Option<Vec<Stability>> {
             continue;
         };
         for &caller in edges {
-            if stable[caller] > stable[id] {
-                stable[caller] = stable[id];
+            let lists = stable[caller].lists.min(stable[id].lists);
+            let fields = stable[caller].fields & stable[id].fields;
+            if stable[caller].lists != lists || stable[caller].fields != fields {
+                stable[caller] = Preservation { lists, fields };
                 failed.push(caller);
             }
         }

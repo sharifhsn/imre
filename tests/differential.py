@@ -96,6 +96,7 @@ SPECIALIZATIONS = (
     "primitives/indexed_walk.py",
     "primitives/indexed_owners.py",
     "primitives/call_fields.py",
+    "primitives/borrow_children.py",
     "primitives/augmented_words.py",
     "primitives/index_offsets.py",
     "primitives/tagged_equality.py",

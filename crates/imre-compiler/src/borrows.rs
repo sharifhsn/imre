@@ -14,6 +14,9 @@ pub(crate) struct FunctionBorrows {
     /// The transitive call cannot replace an incoming record's list field.
     /// This says nothing about the elements or the backing allocation.
     pub preserves_list_fields: bool,
+    /// A set bit guarantees the reachable stores cannot detach an owning
+    /// class pointer at this offset. It gives no guarantee about its contents.
+    stable_record_fields: u64,
     /// No record list is resized, reordered or replaced across any reachable call.
     pub stable_record_buffers: bool,
     /// Includes stable incoming parameters and their proven local projections.
@@ -23,6 +26,12 @@ pub(crate) struct FunctionBorrows {
     /// Identity-only aliases of unchanged list parameters in readonly functions.
     /// Clear/Move can reset an alias, so reads must still compare current identity.
     pub length_roots: Vec<Option<usize>>,
+}
+
+impl FunctionBorrows {
+    pub(crate) fn preserves_record_field(&self, field: usize) -> bool {
+        self.stable_record_fields & 1u64.wrapping_shl(field as u32) != 0
+    }
 }
 
 /// Computes closed-callgraph edge preservation before deriving local roots.
@@ -50,6 +59,7 @@ pub(crate) fn analyze(module: &Module, targets: &Targets) -> Vec<FunctionBorrows
         } else {
             FunctionBorrows {
                 preserves_list_fields: false,
+                stable_record_fields: 0,
                 stable_record_buffers: false,
                 rooted: vec![false; function.locals.len()],
                 locals: vec![false; function.locals.len()],
@@ -63,17 +73,20 @@ pub(crate) fn analyze(module: &Module, targets: &Targets) -> Vec<FunctionBorrows
         // In particular it cannot authorize further projections into
         // mutable record fields, or aliases of a list's backing storage.
         if let Some(stable) = &stable_lists
-            && stable[id] != record_lists::Stability::Unknown
+            && stable[id].lists != record_lists::Stability::Unknown
             && function
                 .params
                 .iter()
                 .any(|&slot| record_lists::path_type(&module.types, function.locals[slot]))
         {
-            facts.stable_record_buffers = stable[id] == record_lists::Stability::Storage;
+            facts.stable_record_buffers = stable[id].lists == record_lists::Stability::Storage;
             let paths = local_roots(function, module, &writes[id], Paths::RecordLists);
             for (borrowed, selected) in facts.locals.iter_mut().zip(paths.locals) {
                 *borrowed |= selected;
             }
+        }
+        if let Some(stable) = &stable_lists {
+            facts.stable_record_fields = stable[id].fields;
         }
         borrow_scoped_aliases(function, &module.types, &mut facts.locals);
         result.push(facts);
@@ -506,6 +519,7 @@ fn local_roots(
     FunctionBorrows {
         // Only functions with the settled row-preservation proof reach here.
         preserves_list_fields: true,
+        stable_record_fields: 0,
         stable_record_buffers: false,
         rooted: roots,
         locals: candidates,

@@ -714,6 +714,14 @@ impl Reachable {
                     continue;
                 }
                 ast::Expr::Subscript(sub) => {
+                    if let Some(arms) = graph.record_application(module, sub) {
+                        for arm in arms {
+                            self.initialization_only.remove(&arm.record);
+                            self.definitions.insert(arm.record);
+                            pending.push((arm.module, arm.argument, true));
+                        }
+                        continue;
+                    }
                     let arm = match graph.resolve_type(module, &sub.value) {
                         Some(Binding::Intrinsic(Intrinsic::Union)) => true,
                         Some(Binding::Intrinsic(

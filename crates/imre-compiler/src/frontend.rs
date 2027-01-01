@@ -86,6 +86,7 @@ mod function_text;
 mod functools;
 mod numeric;
 mod numeric_protocols;
+mod record_aliases;
 pub(crate) use functools::attrgetter_lookup;
 mod hash_file;
 mod hashlib;
@@ -426,12 +427,24 @@ impl<'a> ClassInfo<'a> {
                     // A concrete subclass can inhabit a variable annotated with any base.
                     truth_dispatch.extend(class.bases.iter().copied());
                 }
-            } else if class.fixed_slots && class.dataclass.is_none() && class.can_instantiate() {
+            } else if class.dataclass.is_none()
+                && class.can_instantiate()
+                && (class.fixed_slots
+                    || (graph.modules[class.definition.module].is_python_source()
+                        && matches!(declarations.instance(id), Type::Class(_))
+                        && class.node.decorator_list.is_empty()
+                        && class.bases.is_empty()
+                        && class.attribute_delegate.is_none()
+                        && !class.concrete_methods.contains("__getattr__")
+                        && !class.concrete_methods.contains("__getattribute__")))
+            {
+                // A trailing attribute dictionary changes field visibility,
+                // never the identity of an ordinary record descriptor.
                 exact_record_arms.insert(id);
             }
         }
         // Before resolving recursive field annotations, establish which
-        // slotted classes have exactly one possible descriptor. A base
+        // classes have exactly one possible descriptor. A base
         // could otherwise overlap a sibling arm through a concrete subclass.
         for class in &declarations.definitions {
             if class.can_instantiate() {
@@ -448,6 +461,7 @@ impl<'a> ClassInfo<'a> {
         types.set_identity_keys(identity_keys);
         types.set_exact_record_arms(exact_record_arms);
         types.set_custom_truth(custom_truth);
+        record_aliases::collect(graph, declarations, types);
         // Permit forward references while reading field annotations. Refine
         // these candidates once every record's concrete field types are known.
         let mut hashable = declarations
@@ -3719,6 +3733,55 @@ fn annotation_with_aliases(
         && let Some(ty) = graph.scalar_annotation(id).and_then(builtin_annotation)
     {
         return Ok(ty);
+    }
+    if let ast::Expr::Subscript(sub) = expression
+        && let Some(arms) = graph.record_application(module, sub)
+    {
+        let mut records = Vec::with_capacity(arms.len());
+        for arm in arms {
+            let id = classes
+                .ids
+                .get(&arm.record)
+                .copied()
+                .ok_or_else(|| invalid("generic record needs a linked class layout"))?;
+            match graph.record_argument_bound(classes, &arm) {
+                Some(false) => {
+                    return Err(invalid(
+                        "generic argument does not match its declared bound",
+                    ));
+                }
+                Some(true) => {}
+                None => {
+                    let storage = types
+                        .record_argument(arm.record, arm.parameter)
+                        .ok_or_else(|| invalid("generic record needs a closed parameter layout"))?;
+                    let actual = annotation_with_aliases(
+                        arm.argument,
+                        graph,
+                        (arm.module, &graph.modules[arm.module].source),
+                        classes,
+                        types,
+                        None,
+                        alias_depth + 1,
+                    )?;
+                    let base = types.payload(storage).unwrap_or(storage);
+                    if actual != storage
+                        && actual != base
+                        && !(actual == Type::None && base != storage)
+                        && !types
+                            .members(base)
+                            .is_some_and(|members| members.contains(&actual))
+                    {
+                        return Err(invalid(
+                            "generic argument is outside its checked record layout",
+                        ));
+                    }
+                }
+            }
+            records.push(classes.instance(id));
+        }
+        return annotation_union(types, classes, records)
+            .ok_or_else(|| invalid("generic union requires distinguishable record layouts"));
     }
     if let Some(Binding::TypeAlias(origin, index)) = binding {
         let module = &graph.modules[origin];

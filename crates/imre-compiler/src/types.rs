@@ -182,6 +182,7 @@ pub(crate) enum CoroutineTarget {
 }
 #[derive(Default)]
 struct Storage {
+    record_arguments: HashMap<(DefinitionId, DefinitionId), Type>,
     recursive: recursive::Lists,
     numeric_accumulators: HashSet<(usize, u32)>,
     // One homogeneous table layout per source allocation, shared by aliases.
@@ -253,6 +254,30 @@ pub(crate) struct Types(RefCell<Storage>);
 pub(crate) struct ShapePrefix(Vec<Shape>);
 
 impl Types {
+    pub(crate) fn record_argument(
+        &self,
+        owner: DefinitionId,
+        parameter: DefinitionId,
+    ) -> Option<Type> {
+        self.0
+            .borrow()
+            .record_arguments
+            .get(&(owner, parameter))
+            .copied()
+    }
+
+    pub(crate) fn bind_record_argument(
+        &self,
+        owner: DefinitionId,
+        parameter: DefinitionId,
+        ty: Type,
+    ) {
+        self.0
+            .borrow_mut()
+            .record_arguments
+            .insert((owner, parameter), ty);
+    }
+
     pub(crate) fn widen_accumulator(&self, module: usize, site: u32) -> bool {
         self.0
             .borrow_mut()

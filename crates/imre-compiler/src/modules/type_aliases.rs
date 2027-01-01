@@ -3,6 +3,8 @@
 
 use super::*;
 
+mod applications;
+
 pub(crate) enum FunctionBound {
     Class(DefinitionId),
     Function,
@@ -1069,7 +1071,9 @@ impl SourceGraph {
         if !bound {
             return None;
         }
-        let mut ty = Type::ObjectValue;
+        let mut ty = types
+            .record_argument(owner, parameter)
+            .unwrap_or(Type::ObjectValue);
         for option in &call.arguments.keywords {
             match option.arg.as_deref()? {
                 // A default supplies a missing argument. It is not a bound.
@@ -1516,34 +1520,25 @@ fn ordinary_alias_class(modules: &[SourceModule], mut id: DefinitionId) -> bool 
 /// The default subscription of a plain, single-parameter Generic by its
 /// own TypeVar creates an inert alias. Do not extend this to arbitrary
 /// class subscriptions, where even evaluating an unused alias can run code.
-fn generic_identity(modules: &[SourceModule], module: ModuleId, app: &ast::ExprSubscript) -> bool {
-    let (Some(origin), Some(parameter)) = (app.value.as_name_expr(), app.slice.as_name_expr())
-    else {
-        return false;
-    };
+fn generic_identity(
+    modules: &[SourceModule],
+    module: ModuleId,
+    app: &ast::ExprSubscript,
+) -> Option<(DefinitionId, DefinitionId)> {
+    let origin = app.value.as_name_expr()?;
+    let parameter = app.slice.as_name_expr()?;
     let source = &modules[module];
-    let (Some(&Binding::Definition(id)), Some(&Binding::Value(var))) = (
-        source.bindings.get(origin.id.as_str()),
-        source.bindings.get(parameter.id.as_str()),
-    ) else {
-        return false;
+    let &Binding::Definition(id) = source.bindings.get(origin.id.as_str())? else {
+        return None;
     };
-    if id.module != module
-        || var.module != module
-        || var.statement >= id.statement
-        || source.rebound_values.contains(&var.statement)
-    {
-        return false;
+    let var = applications::variable(modules, module, &app.slice)?;
+    if id.module != module || var.module != module || var.statement >= id.statement {
+        return None;
     }
-    let body = source.parsed.suite();
-    let (Some(ast::Stmt::ClassDef(class)), Some(ast::Stmt::Assign(assignment))) =
-        (body.get(id.statement), body.get(var.statement))
-    else {
-        return false;
+    let ast::Stmt::ClassDef(class) = source.parsed.suite().get(id.statement)? else {
+        return None;
     };
-    let (Some(args), Some(call)) = (&class.arguments, assignment.value.as_call_expr()) else {
-        return false;
-    };
+    let args = class.arguments.as_ref()?;
     if !class.decorator_list.is_empty()
         || class.name.as_str() != origin.id.as_str()
         || class.end() > app.start()
@@ -1552,28 +1547,22 @@ fn generic_identity(modules: &[SourceModule], module: ModuleId, app: &ast::ExprS
         || !matches!(args.args.as_slice(), [ast::Expr::Subscript(base)]
             if resolve_binding(modules, module, &base.value) == Some(Binding::Intrinsic(Intrinsic::Generic))
                 && matches!(&*base.slice, ast::Expr::Name(n) if n.id == parameter.id))
-        || !matches!(assignment.targets.as_slice(), [ast::Expr::Name(n)] if n.id == parameter.id)
-        || resolve_binding(modules, module, &call.func)
-            != Some(Binding::Intrinsic(Intrinsic::TypeVar))
-        || !matches!(call.arguments.args.as_slice(), [ast::Expr::StringLiteral(name)] if name.value.to_str() == parameter.id.as_str())
-        || !call.arguments.keywords.iter().all(|k| {
-            k.arg.as_deref() == Some("bound")
-                && matches!(&k.value, ast::Expr::Name(n)
-                if matches!(n.id.as_str(), "int" | "str" | "bytes" | "Exception" | "BaseException")
-                && !source.bindings.contains_key(n.id.as_str()))
-        })
     {
-        return false;
+        return None;
     }
-    class.body.iter().all(|stmt| match stmt {
-        ast::Stmt::Pass(_) => true,
-        ast::Stmt::Expr(s) => s.value.is_string_literal_expr(),
-        ast::Stmt::FunctionDef(method) => {
-            method.decorator_list.is_empty()
-                && (method.name.as_str() == "__init__" || !method.name.starts_with("__"))
-        }
-        _ => false,
-    })
+    class
+        .body
+        .iter()
+        .all(|stmt| match stmt {
+            ast::Stmt::Pass(_) => true,
+            ast::Stmt::Expr(s) => s.value.is_string_literal_expr(),
+            ast::Stmt::FunctionDef(method) => {
+                method.decorator_list.is_empty()
+                    && (method.name.as_str() == "__init__" || !method.name.starts_with("__"))
+            }
+            _ => false,
+        })
+        .then_some((id, var))
 }
 
 // The additional proof is local to eager aliases. Reachability, a
@@ -1703,7 +1692,7 @@ fn static_argument(
                     }
                     None if alias
                         && matches!(value, ast::Expr::Subscript(app)
-                        if generic_identity(modules, module, app)) =>
+                        if generic_identity(modules, module, app).is_some()) =>
                     {
                         true
                     }
@@ -1868,8 +1857,9 @@ impl Loader<'_> {
             value @ ast::Expr::BinOp(_) if eager_union(&self.modules, module, value) => {
                 TypeAlias::Expression(value.clone())
             }
-            value @ ast::Expr::Subscript(_)
-                if static_argument(&self.modules, module, value, true) =>
+            value @ ast::Expr::Subscript(app)
+                if static_argument(&self.modules, module, value, true)
+                    || applications::inert_application(&self.modules, module, app) =>
             {
                 TypeAlias::Expression(value.clone())
             }

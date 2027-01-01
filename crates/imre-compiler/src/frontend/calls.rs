@@ -78,7 +78,7 @@ pub(super) fn stable_default(
 ) -> bool {
     let unit = &graph.modules[module];
     if id.module != module
-        || !unit.is_program_source()
+        || !unit.is_python_source()
         || unit.rebound_values.contains(&id.statement)
     {
         return false;

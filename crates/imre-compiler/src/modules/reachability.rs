@@ -1148,8 +1148,14 @@ impl Reachable {
                         if let ast::Stmt::FunctionDef(method) = item {
                             let name = method.name.as_str();
                             let implicit = implicit_methods.contains(&(id.module, method.start()));
-                            let receiver_only = !name.starts_with("__")
-                                && literal_deprecation(graph, id.module, method);
+                            // Resolve state and replacement hooks from the actual
+                            // receiver. A spelling used for one layout is not a
+                            // reason to compile every unrelated implementation.
+                            // Definition effects and class reads still take precedence.
+                            let receiver_only = (source.is_python_source()
+                                && crate::classes::direct_record_protocol(method))
+                                || (!name.starts_with("__")
+                                    && literal_deprecation(graph, id.module, method));
                             if receiver_only {
                                 refs.found.receiver_methods.insert(name.to_owned());
                             }
@@ -3131,6 +3137,24 @@ D = defaultdict(bool, {"key": True})
         let source = "def cold(): return globals()\ndef choose(cold: int) -> int: return cold\nprint(choose(7))\n";
         reachable(source).unwrap();
         assert!(reachable(&format!("{source}print(cold())\n")).is_err());
+    }
+
+    #[test]
+    fn state_and_replacement_protocols_follow_the_receiver() {
+        for method in ["__getstate__", "__replace__"] {
+            let source = format!(
+                r#"class Left:
+    def {method}(self) -> int: return 1
+class Right:
+    def {method}(self): return globals()
+left = Left()
+right = Right()
+print(left.{method}())
+"#
+            );
+            reachable(&source).unwrap();
+            assert!(reachable(&source.replace("print(left.", "print(right.")).is_err());
+        }
     }
 
     #[test]

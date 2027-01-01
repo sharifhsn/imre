@@ -2575,9 +2575,10 @@ fn signature(
                        module_default: Option<DefinitionId>,
                        implicit: Option<ParameterOrigin>| {
         let origin = if let Some(annotation) = annotation
-            && (graph.modules[module].is_program_source())
+            && (graph.modules[module].is_program_source() || module_default.is_some())
         {
-            // A selected application on PYTHONPATH owns its written parameters.
+            // Keep a package default's binding even when the application
+            // does not enforce that package's written parameter contract.
             ParameterOrigin::Source {
                 declaration: TypeDeclaration {
                     module,
@@ -2731,6 +2732,7 @@ fn signature(
             .and_then(|arguments| arguments.get(index))
             .copied();
         let module_list = if method.is_none()
+            && graph.modules[module].is_program_source()
             && parameter.annotation().is_none()
             && stub.is_none()
             && origin.is_none()

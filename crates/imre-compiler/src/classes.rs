@@ -1018,6 +1018,13 @@ fn direct_replacement(method: &ast::StmtFunctionDef) -> bool {
         && !imre_ast::code_flags::is_generator(&method.body)
 }
 
+/// These slots have a checked receiver at each explicit call or
+/// bound-method access. The copy protocol uses the same dispatch path.
+/// Reducer detection continues to inspect the original class dictionary.
+pub(crate) fn direct_record_protocol(method: &ast::StmtFunctionDef) -> bool {
+    direct_state_method(method) || direct_replacement(method)
+}
+
 pub(crate) fn defines_pickle_reducer(node: &ast::StmtClassDef, direct_state: bool) -> bool {
     let reducer = |name: &str| matches!(name, "__reduce__" | "__reduce_ex__" | "__getstate__");
     let binding = |target: &ast::Expr| {
@@ -2119,7 +2126,7 @@ fn collect_class<'syntax>(
                     && !binary_protocol
                     && !deepcopy
                     && !(direct_state
-                        && (direct_state_method(method) || direct_replacement(method)))
+                        && direct_record_protocol(method))
                     && !unary_protocol
                     && !context_method(name)
                     && name != "__contains__"

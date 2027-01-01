@@ -142,3 +142,79 @@ fn aliases_choose_one_element_abi_even_with_different_ranges() {
         imre_layout::Layout::List(imre_layout::Ty::INTEGER)
     );
 }
+
+#[test]
+fn only_borrowed_receivers_reuse_a_frame_slot() {
+    use imre_layout::{Action, Allocation};
+    let p = program(
+        "class Point:\n def __init__(self, x): self.x=x\n def increment(self): self.x+=1\ndef consume(x):\n p=Point(x)\n p.increment()\n return p.x\ndef escape(x): return Point(x)\ndef publish(x):\n p=Point(x)\n return [p]\nprint(consume(1),escape(1).x,publish(1)[0].x)\n",
+    );
+    for mode in [Integers::Python, Integers::Wrap64] {
+        let a = solve(&p, mode);
+        let plan = imre_layout::lower(&p, &a).unwrap();
+        let mut decisions = vec![];
+        for (i, body) in plan.bodies.iter().enumerate() {
+            for inst in body.iter().flat_map(|b| b.values.iter().flatten()) {
+                if matches!(inst.action, Action::New(..)) {
+                    decisions.push((p.name(p.functions[i].name), inst.allocation));
+                }
+            }
+        }
+        assert_eq!(
+            decisions,
+            [
+                ("consume", Allocation::Frame),
+                ("escape", Allocation::Managed),
+                ("publish", Allocation::Managed)
+            ]
+        );
+    }
+}
+
+#[test]
+fn cursor_source_retention_is_independent_of_the_item() {
+    use imre_layout::{Action, Allocation};
+    let p = program(
+        "def make():\n x=[2,3]\n return iter(x)\ndef add():\n total=0\n for i in range(10): total+=i\n return total\nmake()\nprint(add())",
+    );
+    let a = solve(&p, Integers::Python);
+    let plan = imre_layout::lower(&p, &a).unwrap();
+    for (i, allocation) in [(1, Allocation::Managed), (2, Allocation::Frame)] {
+        let f = Func::at(i);
+        let (index, inst) = plan
+            .body(f)
+            .values
+            .iter()
+            .enumerate()
+            .find_map(|(i, v)| {
+                v.as_ref()
+                    .filter(|v| matches!(v.action, Action::Iterator))
+                    .map(|v| (i, v))
+            })
+            .unwrap();
+        assert_eq!(inst.allocation, allocation);
+        let origin = a.slot(Place::IteratorSource(Site {
+            function: f,
+            value: Value::at(index),
+        }));
+        assert!(matches!(origin.kind(), Some(Kind::List | Kind::Range)));
+        assert!(a.exposure[&origin.sites.only().unwrap()].stored);
+    }
+}
+
+#[test]
+fn values_carried_between_visits_cannot_share_a_frame_address() {
+    use imre_layout::{Action, Allocation};
+    let p = program(
+        "class C: pass\ndef f(n):\n prev=None\n for i in range(n):\n  curr=C()\n  if prev: print(1)\n  prev=curr\nf(5)",
+    );
+    let a = solve(&p, Integers::Python);
+    let plan = imre_layout::lower(&p, &a).unwrap();
+    assert!(
+        plan.body(Func::new(1))
+            .values
+            .iter()
+            .flatten()
+            .any(|i| matches!(i.action, Action::New(..)) && i.allocation == Allocation::Managed)
+    );
+}

@@ -1,0 +1,446 @@
+{
+  "schema": 1,
+  "cpu": [
+    2
+  ],
+  "machine": "x86_64",
+  "python": "3.14.5",
+  "tools": {
+    "compiler": {
+      "bytes": 19067640,
+      "sha256": "7b9211a8d148e7f16dffc4fe5991495731d8e230e99e865d5271a86f9664e47a"
+    },
+    "clang": {
+      "bytes": 136496,
+      "sha256": "7965eca808fd8808a3825e361d85dd4cfa086e8593bcbd9bb9518753c65be3de"
+    },
+    "python": {
+      "bytes": 32359056,
+      "sha256": "c27397da5541f67655be462e128ca3d3eb6e0a8eb0d39036896c9042529f4304"
+    }
+  },
+  "results": [
+    {
+      "name": "primes",
+      "policy": "python",
+      "source": {
+        "bytes": 326,
+        "sha256": "3b31986f8d2d9e30dfa5d76350e554b234114d329e13393d24f245d135fb4310"
+      },
+      "args": [
+        "5000"
+      ],
+      "cpython": {
+        "status": 0,
+        "wall_ns": 1850421083,
+        "user_s": 1.77,
+        "system_s": 0.05,
+        "peak_kib": 6912
+      },
+      "expected_sha256": "be41cde8c9abcde3699cd84c112b27b0dd5a2dffa30cef105fb3cec659c25bfa",
+      "check": {
+        "status": 0,
+        "wall_ns": 41697174,
+        "user_s": 0.02,
+        "system_s": 0.0,
+        "peak_kib": 7160
+      },
+      "steps": {
+        "cold": {
+          "compile": {
+            "status": 0,
+            "wall_ns": 1220118045,
+            "user_s": 0.72,
+            "system_s": 0.35,
+            "peak_kib": 101176
+          },
+          "cache": [],
+          "binary": {
+            "bytes": 21544,
+            "sha256": "68192f74b67142a5f5d37b8ff53c39f84e164f7416fbb6b9dbc026a46822215a"
+          },
+          "native": {
+            "status": 0,
+            "wall_ns": 421232716,
+            "user_s": 0.38,
+            "system_s": 0.0,
+            "peak_kib": 1408
+          },
+          "result_sha256": "be41cde8c9abcde3699cd84c112b27b0dd5a2dffa30cef105fb3cec659c25bfa"
+        },
+        "repeat": {
+          "compile": {
+            "status": 0,
+            "wall_ns": 1283407850,
+            "user_s": 0.88,
+            "system_s": 0.16,
+            "peak_kib": 100880
+          },
+          "cache": [],
+          "binary": {
+            "bytes": 21544,
+            "sha256": "68192f74b67142a5f5d37b8ff53c39f84e164f7416fbb6b9dbc026a46822215a"
+          },
+          "native": {
+            "status": 0,
+            "wall_ns": 502009265,
+            "user_s": 0.37,
+            "system_s": 0.0,
+            "peak_kib": 1408
+          },
+          "result_sha256": "be41cde8c9abcde3699cd84c112b27b0dd5a2dffa30cef105fb3cec659c25bfa"
+        },
+        "edit": {
+          "compile": {
+            "status": 0,
+            "wall_ns": 1267016834,
+            "user_s": 0.96,
+            "system_s": 0.27,
+            "peak_kib": 101112
+          },
+          "cache": [],
+          "binary": {
+            "bytes": 21544,
+            "sha256": "4a99d2e0080ed2977247948b72b3ebd0850fa315f45286b1d5d956278f415e8b"
+          },
+          "native": {
+            "status": 0,
+            "wall_ns": 981716810,
+            "user_s": 0.86,
+            "system_s": 0.0,
+            "peak_kib": 1408
+          },
+          "result_sha256": "7f2f022ee20e44526f56331e48d139b4f4b3818318fa0e987ba4e481fc550dc9"
+        }
+      },
+      "edit_source": {
+        "bytes": 338,
+        "sha256": "04523f8da70bfdbf7df47fcc9cd2aea61a0782aa6f2392f659417cd4527b0ce1"
+      },
+      "edit_expected_sha256": "7f2f022ee20e44526f56331e48d139b4f4b3818318fa0e987ba4e481fc550dc9"
+    },
+    {
+      "name": "primes",
+      "policy": "wrap64",
+      "source": {
+        "bytes": 326,
+        "sha256": "3b31986f8d2d9e30dfa5d76350e554b234114d329e13393d24f245d135fb4310"
+      },
+      "args": [
+        "5000"
+      ],
+      "cpython": {
+        "status": 0,
+        "wall_ns": 2462080291,
+        "user_s": 2.33,
+        "system_s": 0.06,
+        "peak_kib": 6912
+      },
+      "expected_sha256": "be41cde8c9abcde3699cd84c112b27b0dd5a2dffa30cef105fb3cec659c25bfa",
+      "steps": {
+        "cold": {
+          "compile": {
+            "status": 0,
+            "wall_ns": 1046030812,
+            "user_s": 0.76,
+            "system_s": 0.25,
+            "peak_kib": 99916
+          },
+          "cache": [],
+          "binary": {
+            "bytes": 16720,
+            "sha256": "2e07157d116855b647af6edbc03a6a1aae1cc45787d8322d1fc3d6e79be8b67e"
+          },
+          "native": {
+            "status": 0,
+            "wall_ns": 75619966,
+            "user_s": 0.06,
+            "system_s": 0.0,
+            "peak_kib": 1280
+          },
+          "result_sha256": "be41cde8c9abcde3699cd84c112b27b0dd5a2dffa30cef105fb3cec659c25bfa"
+        },
+        "repeat": {
+          "compile": {
+            "status": 0,
+            "wall_ns": 730157280,
+            "user_s": 0.55,
+            "system_s": 0.15,
+            "peak_kib": 99904
+          },
+          "cache": [],
+          "binary": {
+            "bytes": 16720,
+            "sha256": "2e07157d116855b647af6edbc03a6a1aae1cc45787d8322d1fc3d6e79be8b67e"
+          },
+          "native": {
+            "status": 0,
+            "wall_ns": 77255379,
+            "user_s": 0.06,
+            "system_s": 0.0,
+            "peak_kib": 1280
+          },
+          "result_sha256": "be41cde8c9abcde3699cd84c112b27b0dd5a2dffa30cef105fb3cec659c25bfa"
+        },
+        "edit": {
+          "compile": {
+            "status": 0,
+            "wall_ns": 491942059,
+            "user_s": 0.34,
+            "system_s": 0.13,
+            "peak_kib": 99580
+          },
+          "cache": [],
+          "binary": {
+            "bytes": 16720,
+            "sha256": "e99921220c9084d1feeca18090ff689048a98a268a4ed14b14949b034813e04e"
+          },
+          "native": {
+            "status": 0,
+            "wall_ns": 65146920,
+            "user_s": 0.05,
+            "system_s": 0.01,
+            "peak_kib": 1280
+          },
+          "result_sha256": "7f2f022ee20e44526f56331e48d139b4f4b3818318fa0e987ba4e481fc550dc9"
+        }
+      },
+      "edit_source": {
+        "bytes": 338,
+        "sha256": "04523f8da70bfdbf7df47fcc9cd2aea61a0782aa6f2392f659417cd4527b0ce1"
+      },
+      "edit_expected_sha256": "7f2f022ee20e44526f56331e48d139b4f4b3818318fa0e987ba4e481fc550dc9"
+    },
+    {
+      "name": "go",
+      "policy": "python",
+      "source": {
+        "bytes": 13922,
+        "sha256": "12ace3a9a23259542b2f2bd77b55e5f5953f4bf2d19a15fdf877ae9c3764fbff"
+      },
+      "args": [],
+      "cpython": {
+        "status": 0,
+        "wall_ns": 63595437004,
+        "user_s": 51.99,
+        "system_s": 0.18,
+        "peak_kib": 14680
+      },
+      "expected_sha256": "fa1b06285673c29a5fb53a42d0ebbf7196a7ba6bb80d0b98e1a92b7636243738",
+      "check": {
+        "status": 0,
+        "wall_ns": 374954706,
+        "user_s": 0.27,
+        "system_s": 0.0,
+        "peak_kib": 8096
+      },
+      "steps": {
+        "cold": {
+          "compile": {
+            "status": 0,
+            "wall_ns": 5853610334,
+            "user_s": 4.29,
+            "system_s": 0.37,
+            "peak_kib": 106012
+          },
+          "cache": [],
+          "binary": {
+            "bytes": 48152,
+            "sha256": "c63f4814d74a22b3adb91a5e846fc269153fc11ea716fd737116a9c40cd44008"
+          },
+          "native": {
+            "status": 0,
+            "wall_ns": 7179828214,
+            "user_s": 5.67,
+            "system_s": 0.05,
+            "peak_kib": 2944
+          },
+          "result_sha256": "fa1b06285673c29a5fb53a42d0ebbf7196a7ba6bb80d0b98e1a92b7636243738"
+        },
+        "repeat": {
+          "compile": {
+            "status": 0,
+            "wall_ns": 5288609032,
+            "user_s": 3.88,
+            "system_s": 0.32,
+            "peak_kib": 105644
+          },
+          "cache": [],
+          "binary": {
+            "bytes": 48152,
+            "sha256": "c63f4814d74a22b3adb91a5e846fc269153fc11ea716fd737116a9c40cd44008"
+          },
+          "native": {
+            "status": 0,
+            "wall_ns": 8286996687,
+            "user_s": 6.53,
+            "system_s": 0.01,
+            "peak_kib": 2944
+          },
+          "result_sha256": "fa1b06285673c29a5fb53a42d0ebbf7196a7ba6bb80d0b98e1a92b7636243738"
+        },
+        "edit": {
+          "compile": {
+            "status": 0,
+            "wall_ns": 5694367488,
+            "user_s": 4.17,
+            "system_s": 0.26,
+            "peak_kib": 105300
+          },
+          "cache": [],
+          "binary": {
+            "bytes": 48152,
+            "sha256": "f89a54fa475963ac2af7da6698bcadc3bc498273e4c0dba2a7e412ccf1c4166b"
+          },
+          "native": {
+            "status": 0,
+            "wall_ns": 9017728263,
+            "user_s": 7.14,
+            "system_s": 0.02,
+            "peak_kib": 2944
+          },
+          "result_sha256": "7a5d1a777f30c99cff75c7a9054f4a94461f2d603a59dabae4ae27b49fccf688"
+        }
+      },
+      "edit_source": {
+        "bytes": 13934,
+        "sha256": "cedfff77a25f940845d90c291f19aa567f5bc8065597bf55df001fddd44fa478"
+      },
+      "edit_expected_sha256": "7a5d1a777f30c99cff75c7a9054f4a94461f2d603a59dabae4ae27b49fccf688"
+    },
+    {
+      "name": "go",
+      "policy": "wrap64",
+      "source": {
+        "bytes": 13922,
+        "sha256": "12ace3a9a23259542b2f2bd77b55e5f5953f4bf2d19a15fdf877ae9c3764fbff"
+      },
+      "args": [],
+      "cpython": {
+        "status": 0,
+        "wall_ns": 64879413194,
+        "user_s": 54.6,
+        "system_s": 0.26,
+        "peak_kib": 14720
+      },
+      "expected_sha256": "fa1b06285673c29a5fb53a42d0ebbf7196a7ba6bb80d0b98e1a92b7636243738",
+      "steps": {
+        "cold": {
+          "compile": {
+            "status": 0,
+            "wall_ns": 2132457672,
+            "user_s": 1.98,
+            "system_s": 0.13,
+            "peak_kib": 104920
+          },
+          "cache": [],
+          "binary": {
+            "bytes": 38776,
+            "sha256": "0e4ca1314a6c30f3f093bc425b94c6ca3e00c6da150e5f440b917a8a9ec3fc47"
+          },
+          "native": {
+            "status": 0,
+            "wall_ns": 2577952809,
+            "user_s": 2.55,
+            "system_s": 0.01,
+            "peak_kib": 2944
+          },
+          "result_sha256": "fa1b06285673c29a5fb53a42d0ebbf7196a7ba6bb80d0b98e1a92b7636243738"
+        },
+        "repeat": {
+          "compile": {
+            "status": 0,
+            "wall_ns": 3367507068,
+            "user_s": 3.18,
+            "system_s": 0.17,
+            "peak_kib": 104524
+          },
+          "cache": [],
+          "binary": {
+            "bytes": 38776,
+            "sha256": "0e4ca1314a6c30f3f093bc425b94c6ca3e00c6da150e5f440b917a8a9ec3fc47"
+          },
+          "native": {
+            "status": 0,
+            "wall_ns": 3620263173,
+            "user_s": 3.23,
+            "system_s": 0.18,
+            "peak_kib": 2944
+          },
+          "result_sha256": "fa1b06285673c29a5fb53a42d0ebbf7196a7ba6bb80d0b98e1a92b7636243738"
+        },
+        "edit": {
+          "compile": {
+            "status": 0,
+            "wall_ns": 1617224566,
+            "user_s": 1.33,
+            "system_s": 0.19,
+            "peak_kib": 104588
+          },
+          "cache": [],
+          "binary": {
+            "bytes": 38776,
+            "sha256": "ee202f1c680ac5f53bca45d109eb17f11bd0933b5b6bbc722d2c802af5d0bb27"
+          },
+          "native": {
+            "status": 0,
+            "wall_ns": 2033990436,
+            "user_s": 1.96,
+            "system_s": 0.02,
+            "peak_kib": 2944
+          },
+          "result_sha256": "7a5d1a777f30c99cff75c7a9054f4a94461f2d603a59dabae4ae27b49fccf688"
+        }
+      },
+      "edit_source": {
+        "bytes": 13934,
+        "sha256": "cedfff77a25f940845d90c291f19aa567f5bc8065597bf55df001fddd44fa478"
+      },
+      "edit_expected_sha256": "7a5d1a777f30c99cff75c7a9054f4a94461f2d603a59dabae4ae27b49fccf688"
+    },
+    {
+      "name": "ast",
+      "policy": "python",
+      "source": {
+        "bytes": 2306,
+        "sha256": "8988d5d658d02d6963eca84b46b0c3e5f09681f3dd2a7ab157317d650c13695e"
+      },
+      "args": [],
+      "cpython": {
+        "status": 0,
+        "wall_ns": 36557285,
+        "user_s": 0.01,
+        "system_s": 0.01,
+        "peak_kib": 8192
+      },
+      "expected_sha256": "39b58deca9cf03a88ff4190ee9f1d1459340b7aa6c99662e30924b54947f3727",
+      "check": {
+        "status": 1,
+        "wall_ns": 16623423,
+        "user_s": 0.0,
+        "system_s": 0.0,
+        "peak_kib": 6956
+      },
+      "check_error": {
+        "status": 1,
+        "diagnostic": "<input>/program.py:3:8: Imre: unresolved import ast"
+      },
+      "steps": {
+        "cold": {
+          "compile": {
+            "status": 1,
+            "wall_ns": 11283101,
+            "user_s": 0.0,
+            "system_s": 0.0,
+            "peak_kib": 6976
+          },
+          "cache": []
+        }
+      },
+      "error": {
+        "status": 1,
+        "diagnostic": "<input>/program.py:3:8: Imre: unresolved import ast"
+      }
+    }
+  ]
+}

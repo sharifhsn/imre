@@ -143,7 +143,16 @@ impl<'a> Emit<'a> {
                 body.params(b)
             };
             for &v in params.iter().chain(body.ops(b)) {
-                writeln!(out, " {} {};", t(self.plan().ty(v)), local(v)).unwrap();
+                let inst = self.plan().inst(v);
+                if inst.allocation == Allocation::Frame {
+                    let object = match self.layout(inst.ty) {
+                        Layout::Record(class) => format!("record{}", class.index()),
+                        Layout::Iterator { .. } => format!("obj_{}", t(inst.ty)),
+                        _ => return Err(self.p.program.at(self.f, v, "invalid frame allocation")),
+                    };
+                    writeln!(out, " struct {object} stack_{};", local(v)).unwrap();
+                }
+                writeln!(out, " {} {};", t(inst.ty), local(v)).unwrap();
             }
         }
         for b in body.blocks().filter(|&b| frame.live(b)) {

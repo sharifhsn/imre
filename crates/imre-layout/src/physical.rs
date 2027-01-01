@@ -65,6 +65,7 @@ pub struct Inst {
     pub ty: Ty,
     pub action: Action,
     pub evidence: Evidence,
+    pub allocation: crate::Allocation,
 }
 
 #[derive(Debug)]
@@ -138,11 +139,13 @@ pub fn lower<'a>(p: &'a Program, a: &'a Analysis) -> Result<Plan<'a>, Problem> {
         } else {
             select.choose(&frame.result).map_err(global)?
         };
+        let mut budget = crate::placement::Budget::default();
         let mut values = vec![None; body.values().len()];
         for b in body.blocks().filter(|&b| frame.live(b)) {
             for &v in body.params(b).iter().chain(body.ops(b)) {
                 let site = Site { function, value: v };
-                let inst = select.instruction(site).map_err(|s| p.at(function, v, s))?;
+                let mut inst = select.instruction(site).map_err(|s| p.at(function, v, s))?;
+                inst.allocation = budget.select(&inst.action, site, a, &select.types, &slots);
                 values[v.index()] = Some(inst);
             }
         }
@@ -222,6 +225,9 @@ impl Selector<'_> {
                         Action::Direct(binding.ok_or("missing call binding")?)
                     }
                     Some(Kind::Class(c)) => Action::New(c, binding),
+                    Some(Kind::Native(Builtin::Iter)) if args.len() == 2 && op == Op::Call => {
+                        Action::Iterator
+                    }
                     Some(Kind::Native(b)) => Action::Native(b),
                     Some(Kind::Member(m)) => Action::Member(m),
                     _ => return Err("unbounded dynamic call".into()),
@@ -281,6 +287,7 @@ impl Selector<'_> {
             ty,
             action,
             evidence,
+            allocation: crate::Allocation::None,
         })
     }
 }

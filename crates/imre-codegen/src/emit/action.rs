@@ -8,6 +8,15 @@ impl Emit<'_> {
         let args = raw.iter().map(|&x| self.view(x)).collect::<Vec<_>>();
         let text = |s| self.p.program.name(s);
         use Action::*;
+        match inst.allocation {
+            Allocation::Frame => writeln!(
+                out,
+                " {dest}=&stack_{dest}; memset({dest},0,sizeof(*{dest}));"
+            )
+            .unwrap(),
+            Allocation::Managed => writeln!(out, " {dest}=heap(sizeof(*{dest}));").unwrap(),
+            Allocation::None => (),
+        }
         let rhs = match &inst.action {
             TupleBoundsError => {
                 out.push_str(" fail(\"IndexError\",\"tuple index out of range\");\n");
@@ -120,7 +129,6 @@ impl Emit<'_> {
                 "0".into()
             }
             New(_, ctor) => {
-                writeln!(out, " {dest}=heap(sizeof(*{dest}));").unwrap();
                 if let Some(call) = ctor {
                     let code = self.call(call, &args[0], &self.view(v), out)?;
                     writeln!(out, " (void){code};").unwrap();

@@ -14,6 +14,8 @@ pub enum Place {
     Component(Site, u32),
     Key(Site),
     Length(Site),
+    /// Cursors keep their source alive independently of item provenance.
+    IteratorSource(Site),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -92,6 +94,7 @@ pub struct Analysis {
     pub policy: Policy,
     pub frames: Vec<Frame>,
     pub memory: BTreeMap<Place, Fact>,
+    pub exposure: BTreeMap<Site, crate::Exposure>,
     pub issues: Vec<Problem>,
     pub stats: Statistics,
 }
@@ -114,6 +117,7 @@ impl Analysis {
             policy,
             frames,
             memory: BTreeMap::new(),
+            exposure: BTreeMap::new(),
             issues: vec![],
             stats: Statistics::default(),
         }

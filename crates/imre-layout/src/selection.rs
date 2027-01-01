@@ -1,6 +1,6 @@
 use crate::{Layout, Ty, Types};
 use imre_analysis::{Analysis, Fact, Kind, Place, Site, method_owner};
-use imre_ir::{Op, Program};
+use imre_ir::Program;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Equate storage for *aliased aggregates* across arguments, returns, heap
@@ -220,14 +220,8 @@ impl<'a> Selector<'a> {
             Some(Kind::Iterator) => {
                 let mut inputs = Fact::default();
                 for &s in self.groups.members(root) {
-                    let body = &self.p.function(s.function).body;
-                    let source = match body.op(s.value) {
-                        Op::Iter => body.args(s.value)[0],
-                        Op::Call | Op::CallNamed(_) => body.args(s.value)[1],
-                        _ => return Err("invalid iterator origin".into()),
-                    };
                     inputs.join(
-                        self.a.frame(s.function).fact(source),
+                        &self.a.slot(Place::IteratorSource(s)),
                         false,
                         self.a.policy.wrap(),
                     );

@@ -4,6 +4,8 @@
 #![forbid(unsafe_code)]
 
 mod physical;
+mod placement;
+pub use placement::Allocation;
 mod selection;
 mod storage;
 mod verify;

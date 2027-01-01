@@ -11,13 +11,15 @@ pub(super) struct Modules {
 impl Modules {
     pub(super) fn select(p: &Plan<'_>) -> Self {
         use Layout::*;
-        let mut heap = false;
+        let mut heap = p
+            .bodies
+            .iter()
+            .flatten()
+            .flat_map(|b| b.values.iter().flatten())
+            .any(|i| i.allocation == Allocation::Managed);
         let mut wide = p.uses(Ty::INTEGER);
         for (_, layout) in p.types.rows() {
-            heap |= matches!(
-                layout,
-                List(_) | Set(_) | Dict(..) | Record(_) | Iterator { .. }
-            );
+            heap |= matches!(layout, List(_) | Set(_) | Dict(..));
             wide |= match layout {
                 Variant(tags) => tags.iter().any(|(_, ty)| *ty == Ty::INTEGER),
                 Tuple(ts) => ts.contains(&Ty::INTEGER),

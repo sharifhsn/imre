@@ -34,6 +34,19 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                 let err = |msg: String| p.program.at(f, v, msg);
                 let args = body.args(v);
                 let inst = plan.inst(v);
+                let site = imre_analysis::Site {
+                    function: f,
+                    value: v,
+                };
+                let allocates = matches!(inst.action, Action::Iterator | Action::New(..));
+                if allocates == (inst.allocation == crate::Allocation::None) {
+                    return Err(err("inconsistent allocation operation".into()));
+                }
+                if inst.allocation == crate::Allocation::Frame
+                    && !a.exposure.get(&site).is_some_and(|x| x.frame_local())
+                {
+                    return Err(err("frame allocation lacks a lifetime proof".into()));
+                }
                 if a.policy.wrap() && inst.ty == Ty::INTEGER {
                     return Err(err("wrap64 cannot contain managed integers".into()));
                 }

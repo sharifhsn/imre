@@ -90,6 +90,7 @@ pub fn analyze(p: &Program, policy: Policy) -> Result<Analysis, String> {
             }
         }
     }
+    s.out.exposure = crate::lifetime::summarize(p, &s.out);
     Ok(s.out)
 }
 

@@ -17,7 +17,7 @@ impl Emit<'_> {
         };
         let v = &dst.code;
         let src = self.convert(source, *ty)?;
-        writeln!(out, " {v}=heap(sizeof(*{v})); {v}->source={src};").unwrap();
+        writeln!(out, " {v}->source={src};").unwrap();
         Ok(v.clone())
     }
 
@@ -203,7 +203,7 @@ impl Emit<'_> {
                 };
                 self.convert(&x, dst.ty)?
             }
-            Iterator => self.iterator(src(), dst, out)?,
+            Iterator => self.iterator(args.last().unwrap(), dst, out)?,
             Advance => return self.advance(src(), dst, out),
             Ready => format!("{}.ready", src().code),
             Item => {

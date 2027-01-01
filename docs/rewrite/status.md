@@ -167,3 +167,18 @@ and masked_arithmetic fixtures. The first native checkpoint performs
 a fresh solve and Clang invocation on every build. It has no artifact
 reuse yet. The old AST and Black results belong only to the recovery
 checkpoint.
+
+## Lifetime and placement
+
+The converged alias sets now feed a shared exposure summary for allocation
+sites. Return, storage, identity, loop-carried aliases, suspension and
+uncertainty can prevent frame placement. A helper can still borrow and
+mutate a record. The iterator's retained input is a separate abstract
+memory cell from the elements it produces. This adds source cells to the
+earlier slot counts. Layout uses a conservative 4 KiB per-function budget
+for fixed-size frame allocations and verifies the lifetime proof.
+Records with large inline aggregates and dynamically sized buffers keep
+managed storage. The conservative analysis still treats every store as
+a possible escape. The fast targeted Rust test set now includes 33 tests.
+All 16 end-to-end cases also passed again at both optimization levels
+with UBSan traps in both modes. See [paired measurements](../../benchmarks/rewrite/README.md#frame-placement).

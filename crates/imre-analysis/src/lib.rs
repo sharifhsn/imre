@@ -8,5 +8,7 @@ mod interval;
 pub use interval::*;
 mod facts;
 pub use facts::*;
+mod lifetime;
+pub use lifetime::Exposure;
 mod solver;
 pub use solver::analyze;

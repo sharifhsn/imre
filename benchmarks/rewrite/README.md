@@ -146,3 +146,42 @@ taskset -c 2 python3.14 -IB benchmarks/rewrite/measure.py --compiler "$NEW" \
     --time "$TIMER" --apps "$PWD/native/sources" --cache-trace --clang "$CLANG" \
     --case primes --case go --case ast --output native-compile.json
 ```
+
+The [first compile report](first-native/compile.json) uses the revision
+with tuple subscripts. Both policies produced matching outputs after a
+source edit in both programs. Each repeat invoked Clang again. The AST
+fixture failed at the import. These single compile samples overlapped a
+Rust test build and profiling and are for reproducibility, not a speedup
+claim. Running tests with the historical compiler crate's dev dependencies
+required an additional Rust build of 253 s. Reusing the regular feature
+set for the targeted tests took 4.71 s in the next invocation.
+
+## Frame placement
+
+[Raw paired data](frame-storage) compare the lifetime change against the
+first native binaries and the same host-targeted Codon binaries. Each row
+uses all six order permutations and verifies the CPython output on every
+invocation. The two policies run in separate batches. The paired baseline
+wall times differ from the earlier table.
+
+| Input | Policy | Prior ms | Frame ms | Codon ms | Frame instructions | GC_malloc_kind calls |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Primes | Python | 123.16 | 91.67 | 51.59 | 751,342,931 | 0 |
+| Primes | wrap64 | 61.71 | 58.63 | 73.21 | 150,168,508 | 0 |
+| Go | Python | 2,044.90 | 1,949.47 | 1,397.26 | 7,747,505,059 | 1,082,664 |
+| Go | wrap64 | 1,746.08 | 1,788.15 | 1,382.24 | 5,424,464,815 | 1,082,664 |
+
+The 21 iterator sites on Go and two on primes now use frame storage.
+Both Go modes removed 11,145,203 collector calls. Wall time did not
+consistently track instruction savings. The wrapping primes binary has
+no GC or GMP dependency, but executed more instructions after this change.
+
+Use a completed integer_modes output including its binaries as BASE.
+The comparison harness checks binary and source hashes, reads its verified
+CPython answers and retains the raw order, resource samples and timings.
+
+```sh
+taskset -c 4 python3.14 -B benchmarks/rewrite/compare.py --base "$BASE" \
+    --compiler "$NEW" --apps "$BASE/sources" --clang "$CLANG" --time "$TIMER" \
+    --output "$PWD/frame" --case primes --case go --rounds 6
+```

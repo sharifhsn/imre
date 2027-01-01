@@ -172,6 +172,7 @@ impl Solver<'_> {
     }
 
     pub(super) fn iterator(&mut self, site: Site, source: &Fact) -> Fact {
+        self.write(Place::IteratorSource(site), source);
         let value = self.items(source);
         self.write(Place::Element(site), &value);
         Fact::object(Kind::Iterator, site)

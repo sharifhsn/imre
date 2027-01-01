@@ -163,7 +163,6 @@ impl Emit<'_> {
             }
             (Len, [x]) => self.each(x, |x| word(self.length(x)?))?,
             (List | Set | Dict, _) => self.construct(args, dst, out)?,
-            (Iter, [source]) => self.iterator(source, dst, out)?,
             _ => {
                 return Err(format!(
                     "unsupported native binding {b:?} with {} arguments",

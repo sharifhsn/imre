@@ -52,7 +52,7 @@ fn name(f: Func) -> String {
 }
 fn slot(key: Place) -> String {
     match key {
-        Place::Global(n) => format!("g{}", n.index()),
+        Place::Global(file, n) => format!("g{}_{}", file.index(), n.index()),
         Place::Field(_, n) => format!("f{}", n.index()),
         Place::Default(f, n) => format!("d{}_{}", f.index(), n.index()),
         _ => unreachable!("not a standalone slot"),
@@ -90,6 +90,21 @@ pub fn generate(p: &Plan<'_>) -> Result<Translation, Problem> {
         .map_err(|s| Problem::new(p.program.function(Program::ENTRY).file, Span::default(), s))?;
     for f in functions(p) {
         writeln!(out, "{};", Emit { p, f }.signature()).unwrap();
+    }
+    // An import is an ordered call. Enter the initializing state before
+    // running the body so cycles see only bindings already written. Publish
+    // a child on the package exactly once after a successful return.
+    for m in p.program.modules.values() {
+        if m.init == Program::ENTRY || p.bodies[m.init.index()].is_none() {
+            continue;
+        }
+        let i = m.file.index();
+        writeln!(out,"static void im_import_{i}(void) {{\n static uint8_t state;\n if (state) return;\n state=1;\n {}();\n state=2;", name(m.init)).unwrap();
+        if let Some((parent, leaf)) = m.parent {
+            let s = slot(Place::Global(parent, leaf));
+            writeln!(out, " {s}=0; has_{s}=true;").unwrap();
+        }
+        out.push_str("}\n");
     }
     for f in functions(p) {
         Emit { p, f }.function(&mut out)?;

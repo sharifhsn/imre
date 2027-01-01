@@ -1,6 +1,7 @@
 use super::{Lower, binary, span};
 use imre_ir::*;
 use ruff_python_ast::{self as ast, Expr, ExprKind as E, StmtKind as S};
+use ty_module_resolver::ModuleName;
 
 /// Evaluate an augmented receiver and any index exactly once, before the RHS.
 enum Place<'a> {
@@ -100,6 +101,21 @@ impl<'ast> Lower<'_, 'ast, '_> {
         }
     }
 
+    fn import(&mut self, absolute: &str, at: Span) -> (Value, Value) {
+        let mut parts = absolute
+            .match_indices('.')
+            .map(|(i, _)| &absolute[..i])
+            .chain([absolute]);
+        let root = self.intern(parts.next().unwrap());
+        let first = self.ssa.emit(Op::Import(root), &[], at);
+        let mut last = first;
+        for part in parts {
+            let key = self.intern(part);
+            last = self.ssa.emit(Op::Import(key), &[], at);
+        }
+        (first, last)
+    }
+
     fn stmt(&mut self, stmt: ast::Stmt<'ast>) {
         let at = span(stmt);
         match stmt.classify() {
@@ -176,35 +192,52 @@ impl<'ast> Lower<'_, 'ast, '_> {
                     .get_or_insert_with(|| self.ssa.block());
                 self.ssa.jump(target, &[], at);
             }
-            S::ImportFrom(import) if import.level() == 0 => {
-                let Some(module) = import.module() else {
-                    self.unsupported(at, "missing import module");
+            S::ImportFrom(import) => {
+                let db = self.unit.db;
+                let Ok(name) = ModuleName::from_import_statement(
+                    db,
+                    self.unit.input.as_importing_file(db),
+                    import,
+                ) else {
+                    self.unsupported(at, "unresolved relative import");
                     return;
                 };
-                if module.as_str() == "__future__" {
+                if name.as_str() == "__future__" {
                     return;
                 }
-                let key = self.intern(module.as_str());
-                let value = self.ssa.emit(Op::Import(key), &[], at);
+                let (_, value) = self.import(name.as_str(), at);
+                // Python processes the from-list before copying any aliases.
                 for alias in import.names() {
+                    let candidate = format!("{name}.{}", alias.name().as_str());
+                    if let Some(child) = self.unit.ir.names.find(&candidate)
+                        && self.unit.ir.modules.contains_key(&child)
+                    {
+                        self.ssa.emit(Op::ImportChild(child), &[], span(alias));
+                    }
+                }
+                for alias in import.names() {
+                    if alias.name().as_str() == "*" {
+                        self.unsupported(span(alias), "wildcard import");
+                        continue;
+                    }
                     let member = self.intern(alias.name().as_str());
-                    let projection = self.ssa.emit(Op::Get(member), &[value], span(alias));
+                    let projected = self.ssa.emit(Op::From(member), &[value], span(alias));
                     self.bind(
                         alias.asname().unwrap_or(alias.name()).as_str(),
-                        projection,
+                        projected,
                         span(alias),
                     );
                 }
             }
             S::Import(import) => {
                 for alias in import.names() {
-                    let module = self.intern(alias.name().as_str());
-                    let value = self.ssa.emit(Op::Import(module), &[], span(alias));
-                    self.bind(
-                        alias.asname().unwrap_or(alias.name()).as_str(),
-                        value,
-                        span(alias),
-                    );
+                    let module = alias.name().as_str();
+                    let (root, leaf) = self.import(module, span(alias));
+                    if let Some(name) = alias.asname() {
+                        self.bind(name.as_str(), leaf, span(alias));
+                    } else {
+                        self.bind(module.split('.').next().unwrap(), root, span(alias));
+                    }
                 }
             }
             S::FunctionDef(f) => {
@@ -285,6 +318,7 @@ impl<'ast> Lower<'_, 'ast, '_> {
         let at = span(c);
         let name = self.intern(c.name().as_str());
         let mut def = ClassDef {
+            file: self.unit.file,
             name,
             bases: vec![],
             methods: vec![],
@@ -301,11 +335,9 @@ impl<'ast> Lower<'_, 'ast, '_> {
             }
             for base in args.args() {
                 let resolved = base.as_name_expr().and_then(|n| {
-                    self.unit
-                        .ir
-                        .classes
-                        .iter()
-                        .position(|def| self.unit.ir.name(def.name) == n.id())
+                    self.unit.ir.classes.iter().rposition(|def| {
+                        def.file == self.unit.file && self.unit.ir.name(def.name) == n.id()
+                    })
                 });
                 if let Some(index) = resolved {
                     def.bases.push(Class::at(index));

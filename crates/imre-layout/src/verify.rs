@@ -56,6 +56,25 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                     return Err(err("missing exceptional edge".into()));
                 }
                 match &inst.action {
+                    Action::Import {
+                        module,
+                        conditional,
+                    } => {
+                        let m = &p.program.modules[module];
+                        if p.bodies[m.init.index()].is_none() || inst.ty != Ty::ERASED {
+                            return Err(err("module has no native initializer".into()));
+                        }
+                        if let Some((parent, leaf)) = m.parent {
+                            let place = Place::Global(parent, leaf);
+                            if p.slots.get(&place) != Some(&Ty::ERASED) || !p.needs_flag(place) {
+                                return Err(err(
+                                    "submodule publication requires a distinct binding".into(),
+                                ));
+                            }
+                        } else if *conditional {
+                            return Err(err("conditional import needs a package".into()));
+                        }
+                    }
                     Action::Delete(slot) => {
                         if !p.slots.contains_key(slot) || !p.needs_flag(*slot) {
                             return Err(err("deletion requires tracked storage".into()));

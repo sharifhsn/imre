@@ -24,6 +24,20 @@ impl Emit<'_> {
             }
             Parameter => return Err("unexpected parameter in instruction stream".into()),
             Token | Argv => "0".into(),
+            Import {
+                module,
+                conditional,
+            } => {
+                let m = self.p.program.modules[module];
+                if m.init != Program::ENTRY {
+                    if *conditional {
+                        let (parent, leaf) = m.parent.ok_or("missing package")?;
+                        write!(out, " if (!has_{})", slot(Place::Global(parent, leaf))).unwrap();
+                    }
+                    writeln!(out, " im_import_{}();", m.file.index()).unwrap();
+                }
+                "0".into()
+            }
             Flag(b) => b.to_string(),
             Integer(n) => {
                 let raw = text(*n);
@@ -104,7 +118,21 @@ impl Emit<'_> {
                             format!("'{class}' object has no attribute '{}'", text(*n)),
                         )
                     }
-                    Place::Global(n) => (
+                    Place::Global(_, n) if matches!(self.code().op(v), Op::From(_)) => (
+                        String::new(),
+                        "ImportError",
+                        format!("cannot import name '{}'", text(*n)),
+                    ),
+                    Place::Global(_, n)
+                        if matches!(self.code().op(v), Op::Get(_) | Op::Set(_) | Op::Delete(_)) =>
+                    {
+                        (
+                            String::new(),
+                            "AttributeError",
+                            format!("module has no attribute '{}'", text(*n)),
+                        )
+                    }
+                    Place::Global(_, n) => (
                         String::new(),
                         "NameError",
                         format!("name '{}' is not defined", text(*n)),

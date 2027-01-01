@@ -33,6 +33,7 @@ pub enum Action {
     Text(Symbol),
     Argv,
     Local(Symbol),
+    Import { module: Symbol, conditional: bool },
     Load(Place),
     Store(Place),
     Delete(Place),
@@ -126,7 +127,7 @@ pub fn lower<'a>(p: &'a Program, a: &'a Analysis) -> Result<Plan<'a>, Problem> {
     for (&slot, fact) in &a.memory {
         if matches!(
             slot,
-            Place::Global(_) | Place::Field(_, _) | Place::Default(..)
+            Place::Global(..) | Place::Field(_, _) | Place::Default(..)
         ) {
             slots.insert(slot, select.choose(fact).map_err(global)?);
         }
@@ -173,12 +174,16 @@ impl Selector<'_> {
         let receiver = self.a.frame(site.function).fact(body.args(site.value)[0]);
         match receiver.without(Kind::None).kind() {
             Some(Kind::Record(class)) => Ok(Place::Field(class, n)),
+            Some(Kind::Module(m)) if self.p.modules.contains_key(&m) => {
+                Ok(Place::Global(self.p.modules[&m].file, n))
+            }
             _ => Err(format!("unresolved field {}", self.p.name(n))),
         }
     }
 
     fn instruction(&mut self, site: Site) -> Result<Inst, String> {
         let frame = self.a.frame(site.function);
+        let owner = self.p.function(site.function).file;
         let body = &self.p.function(site.function).body;
         let op = body.op(site.value);
         let args = body.args(site.value);
@@ -200,14 +205,23 @@ impl Selector<'_> {
             Op::Str(n) => Action::Text(n),
             Op::Bool(b) => Action::Flag(b),
             Op::Function(f) => Action::Function(f),
+            Op::Import(n) | Op::ImportChild(n) if self.p.modules.contains_key(&n) => {
+                Action::Import {
+                    module: n,
+                    conditional: matches!(op, Op::ImportChild(_)),
+                }
+            }
             Op::None | Op::Builtin(_) | Op::Class(_) | Op::Import(_) | Op::Unbound(_) => {
                 Action::Token
             }
             Op::ReadLocal(n) => Action::Local(n),
-            Op::LoadGlobal(n) => Action::Load(Place::Global(n)),
-            Op::StoreGlobal(n) => Action::Store(Place::Global(n)),
-            Op::DeleteGlobal(n) => Action::Delete(Place::Global(n)),
-            Op::Get(n) => match fact.kind() {
+            Op::LoadGlobal(n) => Action::Load(Place::Global(owner, n)),
+            Op::StoreGlobal(n) => Action::Store(Place::Global(owner, n)),
+            Op::DeleteGlobal(n) => Action::Delete(Place::Global(owner, n)),
+            Op::Get(n) | Op::From(n) if matches!(frame.fact(args[0]).kind(),Some(Kind::Module(m)) if self.p.modules.contains_key(&m)) => {
+                Action::Load(self.field(site, n)?)
+            }
+            Op::Get(n) | Op::From(n) => match fact.kind() {
                 Some(Kind::Member(_) | Kind::Method(_)) => Action::Receiver,
                 Some(Kind::Argv) if matches!(frame.fact(args[0]).kind(), Some(Kind::Module(_))) => {
                     Action::Argv
@@ -256,6 +270,14 @@ impl Selector<'_> {
                 Action::Binary(bin, path)
             }
             Op::Unary(u) => Action::Unary(u),
+            Op::Compare(_)
+                if args
+                    .iter()
+                    .all(|&v| matches!(frame.fact(v).kind(), Some(Kind::Module(_))))
+                    && fact.truth().is_some() =>
+            {
+                Action::Flag(fact.truth().unwrap())
+            }
             Op::Compare(c) => Action::Compare(c),
             Op::Truth => Action::Truth,
             Op::Tuple => Action::Tuple,

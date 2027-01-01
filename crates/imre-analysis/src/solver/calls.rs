@@ -124,7 +124,7 @@ impl Solver<'_> {
         results
     }
 
-    fn invoke(&mut self, site: Site, call: Call, receiver: &Fact) -> Fact {
+    pub(super) fn invoke(&mut self, site: Site, call: Call, receiver: &Fact) -> Fact {
         let callee = call.callee;
         let body = &self.p.function(callee).body;
         for (&param, &input) in body.params(Body::ENTRY).iter().zip(&call.inputs) {

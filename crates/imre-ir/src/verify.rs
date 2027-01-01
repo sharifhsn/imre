@@ -110,8 +110,34 @@ pub fn verify(program: &Program) -> Result<Vec<Graph>, String> {
     if program.functions.is_empty() || !program.function(Program::ENTRY).params.is_empty() {
         return Err("missing parameterless module entry".into());
     }
+    let mut seen = std::collections::HashSet::new();
+    for (&name, m) in &program.modules {
+        let valid = names.contains(name)
+            && seen.insert(m.file)
+            && program
+                .functions
+                .get(m.init.index())
+                .is_some_and(|fun| fun.file == m.file && fun.name == name && fun.params.is_empty())
+            && m.parent.is_none_or(|(parent, child)| {
+                names.contains(child)
+                    && program
+                        .name(name)
+                        .rsplit_once('.')
+                        .is_some_and(|(prefix, leaf)| {
+                            leaf == program.name(child)
+                                && names
+                                    .find(prefix)
+                                    .and_then(|key| program.modules.get(&key))
+                                    .is_some_and(|owner| owner.file == parent && owner.package)
+                        })
+            });
+        if !valid {
+            return Err("invalid module initializer or parent".into());
+        }
+    }
     for class in &program.classes {
         if !names.contains(class.name)
+            || class.file.index() >= program.files.len()
             || class
                 .bases
                 .iter()
@@ -155,6 +181,11 @@ pub fn verify(program: &Program) -> Result<Vec<Graph>, String> {
                 return Err(format!("invalid source span or symbol at {v:?}"));
             }
             match op {
+                Op::ImportChild(n)
+                    if program.modules.get(&n).is_none_or(|m| m.parent.is_none()) =>
+                {
+                    return Err("missing parent for conditional import".into());
+                }
                 Op::Function(f)
                     if program
                         .functions

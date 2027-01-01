@@ -1,0 +1,184 @@
+//! Resolve implementation files against a single immutable Salsa snapshot.
+//! Discovery is separate from execution. Only an import instruction in a
+//! reachable block can activate a module initializer.
+use super::{Database, ENTRY, lower, range};
+use imre_ir::{
+    BlockId, Builder, File, Func, Function, Module, Op, Problem, Program, Source, Span, Symbol,
+    Term,
+};
+use ruff_db::files::File as Input;
+use std::collections::HashSet;
+use ty_module_resolver::resolve_real_module_confident;
+use ty_python_core::{ProgramFile, program::ProgramSettings};
+
+struct Unit<'db> {
+    name: Symbol,
+    input: Option<ProgramFile<'db>>,
+}
+
+pub(super) fn compile(
+    db: &Database,
+    settings: &ProgramSettings,
+    file: Input,
+    source: Option<Source>,
+    p: &mut Program,
+) -> Result<(), Problem> {
+    let owner = ty_python_core::Program::from_settings(db, settings);
+    let entry = owner.program_file(db, file);
+    let name = p.names.intern("__main__");
+    p.files.push(if let Some(source) = source {
+        source
+    } else {
+        read(db, ENTRY, file)?
+    });
+    p.modules.insert(
+        name,
+        Module {
+            file: ENTRY,
+            init: Program::ENTRY,
+            package: false,
+            parent: None,
+        },
+    );
+    let mut units = vec![Unit {
+        name,
+        input: Some(entry),
+    }];
+    let mut seen = HashSet::new();
+    let mut main_visible = false;
+    let mut next = 0;
+    while next < units.len() {
+        let input = units[next].input;
+        next += 1;
+        let Some(input) = input else { continue };
+        let targets = ty_python_core::source_imports(db, input);
+        for target in targets.modules.iter().chain(&targets.possible_children) {
+            // Built-in modules precede filesystem imports. Extension and
+            // ordinary Python modules can be shadowed by the project.
+            if matches!(target.first_component(), "sys" | "time") {
+                continue;
+            }
+            if target.as_str() == "__main__" {
+                main_visible = true;
+                continue;
+            }
+            for candidate in target.ancestors().collect::<Vec<_>>().into_iter().rev() {
+                if !seen.insert(candidate.clone()) {
+                    continue;
+                }
+                let Some(found) =
+                    resolve_real_module_confident(db, input.resolver_environment(db), &candidate)
+                else {
+                    continue;
+                };
+                let parent = if let Some((parent, leaf)) = candidate.as_str().rsplit_once('.') {
+                    let Some(defined) = p.names.find(parent).and_then(|n| p.modules.get(&n)) else {
+                        continue;
+                    };
+                    if !defined.package {
+                        continue;
+                    }
+                    Some((defined.file, p.names.intern(leaf)))
+                } else {
+                    None
+                };
+                let id = File::at(units.len());
+                let (source, input) = if let Some(file) = found.file(db) {
+                    if !file
+                        .path(db)
+                        .as_system_path()
+                        .is_some_and(|path| path.as_str().ends_with(".py"))
+                    {
+                        continue;
+                    }
+                    (read(db, id, file)?, Some(owner.program_file(db, file)))
+                } else {
+                    (
+                        Source {
+                            name: format!("<namespace {candidate}>"),
+                            text: "".into(),
+                        },
+                        None,
+                    )
+                };
+                p.files.push(source);
+                let name = p.names.intern(candidate.as_str());
+                p.modules.insert(
+                    name,
+                    Module {
+                        file: id,
+                        init: Program::ENTRY,
+                        package: found.kind(db).is_package(),
+                        parent,
+                    },
+                );
+                units.push(Unit { name, input });
+            }
+        }
+    }
+    for unit in units {
+        let init = Func::at(p.functions.len());
+        let module = p.modules.get_mut(&unit.name).unwrap();
+        module.init = init;
+        let id = module.file;
+        let Some(input) = unit.input else {
+            let mut body = Builder::new();
+            let value = body.emit(BlockId::new(0), Op::None, &[], Span::default());
+            body.end(BlockId::new(0), Term::Return(value), Span::default());
+            p.functions.push(Function {
+                file: id,
+                name: unit.name,
+                params: vec![],
+                defaults: vec![],
+                positional_only: 0,
+                keyword_only: 0,
+                body: body
+                    .finish()
+                    .map_err(|s| Problem::new(id, Span::default(), s))?,
+            });
+            continue;
+        };
+        let parsed = ruff_db::parsed::parsed_module(db, input.python_file(db)).load(db);
+        if let Some(error) = parsed.errors().first() {
+            return Err(Problem::new(
+                id,
+                range(error.location),
+                error.error.to_string(),
+            ));
+        }
+        if let Some(error) = parsed.unsupported_syntax_errors().first() {
+            return Err(Problem::new(id, range(error.range), error.to_string()));
+        }
+        let index = ty_python_core::semantic_index(db, input);
+        if let Some(error) = index.semantic_syntax_errors().first() {
+            return Err(Problem::new(id, range(error.range), error.to_string()));
+        }
+        let shared = (id == ENTRY && !main_visible)
+            .then(|| ty_python_core::nested_module_references(db, input));
+        lower::translate(p, unit.name, parsed.suite(), index, shared, db, input)?;
+    }
+    Ok(())
+}
+
+fn read(db: &Database, id: File, file: Input) -> Result<Source, Problem> {
+    let name = file.path(db).as_str().to_owned();
+    let source = ruff_db::source::source_text(db, file);
+    if let Some(error) = source.read_error() {
+        return Err(Problem::new(
+            id,
+            Span::default(),
+            format!("{name}: {error}"),
+        ));
+    }
+    if source.as_str().len() > u32::MAX as usize {
+        return Err(Problem::new(
+            id,
+            Span::default(),
+            "source exceeds 32-bit byte offsets",
+        ));
+    }
+    Ok(Source {
+        name,
+        text: source.as_str().into(),
+    })
+}

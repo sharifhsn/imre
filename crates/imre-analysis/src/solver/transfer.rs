@@ -1,5 +1,5 @@
 use super::{Obs, Solver};
-use crate::{Fact, Interval, Kind, Member, Place, Site, alternatives, literal_word, method};
+use crate::{Call, Fact, Interval, Kind, Member, Place, Site, alternatives, literal_word, method};
 use imre_ir::{Binary, Builtin, Compare, Op, Symbol, Unary};
 
 impl Solver<'_> {
@@ -7,6 +7,8 @@ impl Solver<'_> {
         let policy = self.out.policy;
         let wrap = policy.wrap();
         let none = || Fact::of(Kind::None);
+        let owner = self.p.function(site.function).file;
+        let global = |n| Place::Global(owner, n);
         match op {
             Op::None => none(),
             Op::Bool(b) => Fact::boolean(Some(b)),
@@ -31,30 +33,56 @@ impl Solver<'_> {
                 let val = args[0].without(Kind::Unbound);
                 if val.bottom() { none() } else { val }
             }
-            Op::LoadGlobal(n) => self.read(Place::Global(n)),
+            Op::LoadGlobal(n) => self.read(global(n)),
             Op::StoreGlobal(n) => {
                 self.observe_roots(&args[0], Obs::Escape);
-                self.write(Place::Global(n), &args[0]);
+                self.write(global(n), &args[0]);
                 none()
             }
             Op::DeleteGlobal(n) => {
-                self.effect(Obs::Delete(Place::Global(n)));
+                self.effect(Obs::Delete(global(n)));
                 none()
             }
-            Op::Import(n) => match self.p.name(n) {
+            Op::Import(n) | Op::ImportChild(n) if self.p.modules.contains_key(&n) => {
+                let module = self.p.modules[&n];
+                let result = Fact::of(Kind::Module(n));
+                if module.init != imre_ir::Program::ENTRY {
+                    self.invoke(
+                        site,
+                        Call {
+                            callee: module.init,
+                            inputs: vec![],
+                        },
+                        &none(),
+                    );
+                    if let Some((file, leaf)) = module.parent {
+                        let slot = Place::Global(file, leaf);
+                        if matches!(op, Op::ImportChild(_)) {
+                            self.effect(Obs::Read(slot));
+                        }
+                        self.write(slot, &result);
+                    }
+                }
+                result
+            }
+            Op::Import(n) | Op::ImportChild(n) => match self.p.name(n) {
                 "time" | "sys" | "random" | "math" => Fact::of(Kind::Module(n)),
                 name => self.unknown(site, format!("unresolved import {name}")),
             },
-            Op::Get(n) => self.get(site, &args[0], n),
+            Op::Get(n) | Op::From(n) => self.get(site, &args[0], n),
             Op::Set(n) | Op::Delete(n) => {
                 for &k in alternatives(&args[0]) {
-                    if let Kind::Record(class) = k {
-                        let slot = Place::Field(class, n);
-                        if let Some(v) = args.get(1) {
-                            self.write(slot, v);
-                        } else {
-                            self.effect(Obs::Delete(slot));
+                    let slot = match k {
+                        Kind::Record(class) => Place::Field(class, n),
+                        Kind::Module(m) if self.p.modules.contains_key(&m) => {
+                            Place::Global(self.p.modules[&m].file, n)
                         }
+                        _ => continue,
+                    };
+                    if let Some(v) = args.get(1) {
+                        self.write(slot, v);
+                    } else {
+                        self.effect(Obs::Delete(slot));
                     }
                 }
                 none()
@@ -75,7 +103,15 @@ impl Solver<'_> {
                 if matches!(c, Compare::In | Compare::NotIn) {
                     self.each(&args[1], Place::Element);
                 }
-                let truth = if args.iter().all(|a| a.kind().is_some_and(Kind::integer)) {
+                let truth = if let (Some(Kind::Module(left)), Some(Kind::Module(right))) =
+                    (args[0].kind(), args[1].kind())
+                {
+                    match c {
+                        Compare::Eq | Compare::Is => Some(left == right),
+                        Compare::Ne | Compare::IsNot => Some(left != right),
+                        _ => None,
+                    }
+                } else if args.iter().all(|a| a.kind().is_some_and(Kind::integer)) {
                     args[0].interval.compare(c, args[1].interval)
                 } else if matches!(c, Compare::Is | Compare::IsNot)
                     && args.iter().any(|a| a.kind() == Some(Kind::None))
@@ -206,6 +242,9 @@ impl Solver<'_> {
         };
         for &k in tags {
             let item = match k {
+                Kind::Module(m) if self.p.modules.contains_key(&m) => {
+                    self.read(Place::Global(self.p.modules[&m].file, name))
+                }
                 Kind::Module(m) => {
                     use Builtin::*;
                     match (self.p.name(m), label) {

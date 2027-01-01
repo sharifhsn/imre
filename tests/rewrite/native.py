@@ -282,7 +282,9 @@ ERRORS = {
 
 
 def check(opts, folder, name, code, args=(), wrap=None, error=None):
-    path = folder / (name + ".py")
+    # A case named for the module it tests (e.g. random) must not install
+    # a same-named module on the script search path.
+    path = folder / ("case_" + name + ".py")
     path.write_text(textwrap.dedent(code))
     ref = subprocess.run(
         [sys.executable, "-IB", path, *args],

@@ -148,3 +148,47 @@ fn scope_edits_change_module_storage_without_spilling_shadowed_names() {
         );
     }
 }
+
+#[test]
+fn edited_module_and_search_result_invalidate_the_right_bindings() {
+    use imre_analysis::{Place, analyze};
+    let mut session = Session::new().unwrap();
+    let app = source("from pkg import value\nprint(value)");
+    session
+        .update("pkg/__init__.py", "from .inner import value")
+        .unwrap();
+    session.update("pkg/inner.pyi", "value: int").unwrap();
+    let p = session.compile(app.clone()).unwrap();
+    let a = analyze(&p, Policy::default()).unwrap();
+    assert!(!a.issues.is_empty(), "a stub cannot supply a runtime value");
+    for n in [11, 22, 11] {
+        session
+            .update("pkg/inner.py", &format!("value = {n}"))
+            .unwrap();
+        let p = session.compile(app.clone()).unwrap();
+        verify(&p).unwrap();
+        let a = analyze(&p, Policy::default()).unwrap();
+        assert!(a.issues.is_empty(), "{:?}", a.issues);
+        assert_eq!(p.files.len(), 3);
+        let pkg = p.modules[&p.names.find("pkg").unwrap()];
+        let value = p.names.find("value").unwrap();
+        assert_eq!(a.slot(Place::Global(pkg.file, value)).exact_int(), Some(n));
+    }
+    session.update("pkg/__init__.py", "value=3").unwrap();
+    let p = session.compile(app).unwrap();
+    assert_eq!(p.files.len(), 2);
+    assert!(p.names.find("pkg.inner").is_none());
+}
+
+#[test]
+fn dormant_module_syntax_does_not_force_a_runtime_initializer() {
+    let mut session = Session::new().unwrap();
+    session.update("unused.py", "print(unknown())").unwrap();
+    let p = session
+        .compile(source("if False:\n import unused\nprint(2)"))
+        .unwrap();
+    let a = imre_analysis::analyze(&p, Policy::default()).unwrap();
+    assert!(a.issues.is_empty(), "{:?}", a.issues);
+    let u = p.modules[&p.names.find("unused").unwrap()];
+    assert!(!a.frame(u.init).reachable());
+}

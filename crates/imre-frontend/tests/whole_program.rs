@@ -225,7 +225,7 @@ fn guaranteed(text: &str) -> Vec<String> {
     a.initialized
         .iter()
         .map(|key| match *key {
-            Place::Global(n) => format!("global.{}", p.name(n)),
+            Place::Global(_, n) => format!("global.{}", p.name(n)),
             Place::Default(f, n) => format!("{}.{}", p.name(p.function(f).name), p.name(n)),
             Place::Field(c, n) => format!("{}.{}", p.name(p.class(c).name), p.name(n)),
             _ => panic!("unexpected {key:?}"),

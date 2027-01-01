@@ -301,3 +301,35 @@ merging, illustrates order dependence for implicit attributes, class
 overrides and guarded writes. Imre derives storage facts after all reachable
 effects and targets converge. A type prediction alone cannot establish
 that storage is initialized or that lookup bypasses a descriptor.
+
+## Source imports
+
+The frontend uses the runtime mode of ty's resolver to find implementations.
+[ty #22106](https://github.com/astral-sh/ruff/pull/22106) extracted resolution
+from semantic checking. [#28201](https://github.com/astral-sh/ruff/pull/28201)
+reuses ordinary import resolution in namespace-aware enumeration. Preserve
+this boundary. A query over statements gives absolute candidate names.
+Resolving them against declared search roots tracks filesystem dependencies,
+including misses. The compiler does not load stubs as executable code.
+
+The `available_submodule_attributes` discussion in
+[ty](https://github.com/sharifhsn/ruff/blob/3efc803316d80dace37d3d7ecb75dd1a90f52114/crates/ty_python_semantic/src/types.rs#L13233)
+is essential. A package can re-export a function with the name of a child
+module. Treating every from-list item as a module would force the wrong
+answer. The [new query](https://github.com/sharifhsn/ruff/blob/3efc803316d80dace37d3d7ecb75dd1a90f52114/crates/ty_python_core/src/import_targets.rs)
+keeps possible children separate. It does not change the meaning of
+`SemanticIndex::imported_modules`. At runtime Imre probes the package
+binding before executing a possible child. A mixed function and module
+slot still needs finer versioning. [ty #28972](https://github.com/astral-sh/ruff/pull/28972)
+shows the cost of expanding wildcards and the importance of proving
+that an explicit export list was never mutated.
+
+[mypyc #14917](https://github.com/python/mypy/pull/14917) considers
+batching imports and rejects moving imports across source statements.
+[#17979](https://github.com/python/mypy/pull/17979) illustrates a
+relative import in a package initializer. [#21101](https://github.com/python/mypy/pull/21101)
+reduces shim loading, but [#21887](https://github.com/python/mypy/pull/21887)
+had to restore synchronization formerly supplied by the Python import
+machinery. Imre emits direct single-threaded initialization guards. Adding
+concurrency will require per-module synchronization, coordination for
+cyclic imports and cleanup on caught initialization failures.

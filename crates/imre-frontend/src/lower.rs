@@ -1,4 +1,4 @@
-use crate::{ENTRY, span, ssa::Ssa};
+use crate::{Database, span, ssa::Ssa};
 use imre_ir::*;
 use ruff_python_ast as ast;
 use std::collections::HashSet;
@@ -8,10 +8,14 @@ mod expr;
 mod stmt;
 
 struct Unit<'ast, 'db> {
-    ir: Program,
+    ir: &'ast mut Program,
+    file: File,
+    module_name: Symbol,
+    db: &'db Database,
+    input: ty_python_core::ProgramFile<'db>,
     index: &'db SemanticIndex<'db>,
     definitions: Vec<(ast::StmtFunctionDef<'ast>, Symbol)>,
-    shared: HashSet<Symbol>,
+    shared: Option<HashSet<Symbol>>,
 }
 
 struct Lower<'a, 'ast, 'db> {
@@ -22,36 +26,37 @@ struct Lower<'a, 'ast, 'db> {
     loops: Vec<(BlockId, Option<BlockId>)>,
 }
 
-pub(super) fn translate<'db>(
-    source: Source,
-    suite: ast::Suite<'_>,
+pub(super) fn translate<'ast, 'db>(
+    ir: &'ast mut Program,
+    module_name: Symbol,
+    suite: ast::Suite<'ast>,
     index: &'db SemanticIndex<'db>,
-    nested: &[ast::name::Name],
-) -> Result<Program, Problem> {
-    let mut ir = Program::default();
-    let end = Span::new(0, source.text.len() as u32);
-    ir.files.push(source);
-
-    // Module bindings that cannot be observed from another scope are ordinary
-    // SSA locals. Global declarations and reads through other scopes share cells.
-    let shared = nested
-        .iter()
-        .map(|name| ir.names.intern(name.as_str()))
-        .collect();
-    let entry = ir.names.intern("__main__");
+    nested: Option<&[ast::name::Name]>,
+    db: &'db Database,
+    input: ty_python_core::ProgramFile<'db>,
+) -> Result<(), Problem> {
+    let file = ir.modules[&module_name].file;
+    let end = Span::new(0, ir.files[file.index()].text.len() as u32);
+    // Only a private script can exclude names proven local to its initializer.
+    // A source module may be observed by other modules at any import boundary.
+    let shared = nested.map(|names| names.iter().map(|n| ir.names.intern(n.as_str())).collect());
     let mut unit = Unit {
         ir,
         index,
+        file,
+        module_name,
+        db,
+        input,
         shared,
         definitions: vec![],
     };
-    unit.function(None, entry, suite, end)?;
+    unit.function(None, module_name, suite, end)?;
     let mut i = 0;
     while let Some(&(node, name)) = unit.definitions.get(i) {
         unit.function(Some(node), name, node.body(), span(node))?;
         i += 1;
     }
-    Ok(unit.ir)
+    Ok(())
 }
 
 impl<'ast> Unit<'ast, '_> {
@@ -89,13 +94,25 @@ impl<'ast> Unit<'ast, '_> {
                 continue;
             }
             let key = self.ir.names.intern(symbol.name().as_str());
-            if node.is_none() && self.shared.contains(&key) {
+            if node.is_none() && self.shared.as_ref().is_none_or(|s| s.contains(&key)) {
                 continue;
             }
             locals.insert(key);
             if !params.contains(&key) {
                 let empty = ssa.emit(Op::Unbound(key), &[], loc);
                 ssa.put(key, empty);
+            }
+        }
+        if node.is_none() && self.shared.is_none() {
+            // The importer supplies these bindings before executing source.
+            for key in ["__name__", "__package__", "__file__"] {
+                let op = self.module_constant(key).unwrap();
+                let value = ssa.emit(op, &[], Span::default());
+                ssa.emit(
+                    Op::StoreGlobal(self.ir.names.intern(key)),
+                    &[value],
+                    Span::default(),
+                );
             }
         }
         let mut lower = Lower {
@@ -122,9 +139,9 @@ impl<'ast> Unit<'ast, '_> {
         let body = lower
             .ssa
             .finish()
-            .map_err(|msg| Problem::new(ENTRY, loc, msg))?;
+            .map_err(|msg| Problem::new(self.file, loc, msg))?;
         self.ir.functions.push(Function {
-            file: ENTRY,
+            file: self.file,
             name,
             params,
             defaults,
@@ -133,6 +150,30 @@ impl<'ast> Unit<'ast, '_> {
             body,
         });
         Ok(())
+    }
+
+    fn module_constant(&mut self, key: &str) -> Option<Op> {
+        Some(match key {
+            "__name__" => Op::Str(self.module_name),
+            "__file__" => Op::Str(self.ir.names.intern(&self.ir.files[self.file.index()].name)),
+            "__package__" => {
+                let module = self.ir.modules[&self.module_name];
+                if module.init == Program::ENTRY {
+                    Op::None
+                } else if module.package {
+                    Op::Str(self.module_name)
+                } else {
+                    let parent = self
+                        .ir
+                        .name(self.module_name)
+                        .rsplit_once('.')
+                        .map_or("", |(parent, _)| parent)
+                        .to_owned();
+                    Op::Str(self.ir.names.intern(&parent))
+                }
+            }
+            _ => return None,
+        })
     }
 }
 
@@ -172,9 +213,10 @@ impl<'ast> Lower<'_, 'ast, '_> {
             .place_table(FileScopeId::global())
             .symbol_by_name(name);
         if !global.is_some_and(|s| s.is_bound() || s.is_declared()) {
-            if name == "__name__" {
-                let main = self.intern("__main__");
-                return self.ssa.emit(Op::Str(main), &[], at);
+            if self.unit.shared.is_some()
+                && let Some(op) = self.unit.module_constant(name)
+            {
+                return self.ssa.emit(op, &[], at);
             }
             if let Some(builtin) = builtin(name) {
                 return self.ssa.emit(Op::Builtin(builtin), &[], at);
@@ -197,7 +239,11 @@ impl<'ast> Lower<'_, 'ast, '_> {
             .filter_map(|p| p.default())
             .map(|v| self.expr(v))
             .collect();
-        let id = Func::at(self.unit.definitions.len() + 1);
+        let id = Func::at(
+            self.unit.ir.modules[&self.unit.module_name].init.index()
+                + self.unit.definitions.len()
+                + 1,
+        );
         self.unit.definitions.push((f, qualified));
         let mut v = self.ssa.emit(Op::Function(id), &defaults, at);
         for d in decorators.into_iter().rev() {

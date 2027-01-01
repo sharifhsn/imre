@@ -84,15 +84,28 @@ pub struct Function {
 
 #[derive(Debug, Clone)]
 pub struct ClassDef {
+    pub file: File,
     pub name: Symbol,
     pub bases: Vec<Class>,
     pub methods: Vec<(Symbol, Func)>,
+}
+
+/// A Python source (or an empty namespace package) has one initializer.
+/// Its globals are keyed by file, independent of the importing scope.
+#[derive(Debug, Clone, Copy)]
+pub struct Module {
+    pub file: File,
+    pub init: Func,
+    pub package: bool,
+    /// Publish the child on the parent after the first successful import.
+    pub parent: Option<(File, Symbol)>,
 }
 
 #[derive(Debug, Default, Clone)]
 pub struct Program {
     pub names: Names,
     pub files: Vec<Source>,
+    pub modules: std::collections::BTreeMap<Symbol, Module>,
     pub functions: Vec<Function>,
     pub classes: Vec<ClassDef>,
     /// Keyword names in source order, following all positional arguments.

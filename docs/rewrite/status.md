@@ -228,3 +228,48 @@ converge to a type while still raising at the original read site.
 with both policies and UBSan traps. The CPython checks caught an incorrect
 exception category for a deleted top-level SSA name. See the
 [paired Go results](../../benchmarks/rewrite/README.md#definite-presence).
+
+## Source modules
+
+The [ty fork](https://github.com/sharifhsn/ruff/commit/3efc803316d80dace37d3d7ecb75dd1a90f52114)
+supplies `source_imports`, a Salsa query over statements in the shared flat
+AST. Its 113 core tests and 13 byte-for-byte pre-index load checks passed.
+The CLI searches the entry directory followed by each explicit `-I DIR`.
+Runtime resolution excludes typing stubs. The compiler can also accept
+updated in-memory files without replacing the database. File IDs own
+global slots. Initializers participate in the ordinary call graph and use
+single-threaded native guards. Recursive imports see a partially initialized
+namespace. A child is published on its parent upon first successful import.
+See the [upstream discussions](research.md#source-imports).
+
+The Rust tests include live source edits and adding a missing implementation
+beside a stub. The native package harness checks eleven cases against
+CPython, including re-exports, side effects, repeated imports, order,
+cycles, identity, module attributes, deletion and namespace packages.
+All cases passed at O0 and O3 in Python mode and O3 in wrap64 with sanitizer
+traps. The 25 single-source cases also passed. An old fixture was named
+`random.py`, which would now shadow the library module. The harness prefixes
+all generated filenames and separately checks intentional shadowing.
+
+```sh
+python3.14 tests/rewrite/modules.py --compiler target/edit/imre --clang clang --ubsan
+imre inspect benchmarks/rewrite/black_entry.py -I "$SITE"
+IMRE_TIMINGS=1 imre analyze benchmarks/rewrite/black_entry.py -I "$SITE"
+```
+
+The Black 26.12.0 source probe calls the full safety entry with `fast=False`.
+On CPython 3.14.5 it formats the assignment as `x = 1`. With only the
+application site directory on the search path, the compiler discovered 99
+units including the driver. 122 of 2,086 functions were marked reachable,
+4,333 abstract slots were populated and analysis reported 1,723 unresolved
+sites. This is a failing application probe. Many failures are consequences
+of missing imports. The standard-library Python source directory was
+not supplied in this measurement.
+
+Known gaps include eager parsing of syntactically referenced files, a
+single entry script, wildcard and dynamic imports, modules implemented in
+extensions, explicit shadowing of a child module by a re-export of the same
+name, caught initialization failures, concurrent initialization and mixed
+module or callable values requiring dispatch. The frontend still resolves
+some library names to a narrow set of built-in primitives in the absence
+of a source implementation.

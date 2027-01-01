@@ -18,6 +18,7 @@ struct Options {
     sanitize: bool,
     profile: bool,
     quiet: bool,
+    roots: Vec<String>,
     argv: Vec<String>,
 }
 
@@ -35,6 +36,7 @@ fn options(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
         sanitize: false,
         profile: false,
         quiet: false,
+        roots: vec![],
         argv: vec![],
     };
     while let Some(arg) = args.next() {
@@ -47,6 +49,7 @@ fn options(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
                 opts.argv.extend(args);
                 break;
             }
+            "-I" => opts.roots.push(value()?),
             "-C" => opts.policy = value()?.parse()?,
             "-o" => opts.output = Some(value()?.into()),
             "--clang" => opts.clang = value()?.into(),
@@ -177,7 +180,7 @@ pub(super) fn drive(command: &str, mut args: impl Iterator<Item = String>) -> Re
         }
         paths.push(dest);
     }
-    let mut program = compile(&source)?;
+    let mut program = compile(&source, opts.roots.clone())?;
     let start = Instant::now();
     let analysis = crate::solve(&mut program, opts.policy, opts.level != "0")?;
     timing("analysis", start);

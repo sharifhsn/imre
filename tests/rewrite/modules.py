@@ -1,0 +1,221 @@
+"""Compile ordinary source packages and compare execution with CPython 3.14."""
+
+import argparse
+import subprocess
+import sys
+import tempfile
+import textwrap
+from pathlib import Path
+
+CASES = {
+    "shadowing": {
+        "random.py": "def random(): return 17",
+        "sys.py": "print('should not execute')",
+        "app.py": "import sys, random\nprint(random.random(), len(sys.argv))",
+    },
+    "reexports": {
+        "pkg/__init__.py": """
+            print("init", __name__, __package__)
+            from .tools import scale
+        """,
+        "pkg/tools.py": """
+            print("init", __name__, __package__)
+            factor = 10
+            def scale(value=3):
+                return value * factor
+        """,
+        "app.py": """
+            import pkg.tools
+            from pkg import scale
+            import pkg.tools as other
+            from pkg.tools import factor
+            print(pkg.tools is other, pkg is other, pkg.tools.__name__)
+            print(scale(), pkg.scale(5))
+            other.factor = 2
+            print(pkg.scale(), factor, pkg.tools.factor)
+        """,
+    },
+    "cycle": {
+        "a.py": """
+            print("a")
+            before = 2
+            import b
+            after = before + b.result
+        """,
+        "b.py": """
+            print("b")
+            from a import before
+            result = 2 * before
+        """,
+        "app.py": """
+            import a
+            import b
+            print(a.before, b.result, a.after)
+        """,
+    },
+    "conditional": {
+        "never.py": 'print("should not execute")',
+        "used.py": 'print("used")\nx=4',
+        "app.py": """
+            if False:
+                import never
+            def use(n):
+                import used
+                return n + used.x
+            print("start")
+            print(use(1))
+            print(use(2))
+        """,
+    },
+    "members": {
+        "tree/__init__.py": "from . import nested",
+        "tree/left.py": "value=6",
+        "tree/nested/__init__.py": """
+            from ..left import value
+            from . import lower
+        """,
+        "tree/nested/lower.py": """
+            value = 2
+            def read():
+                return value
+        """,
+        "app.py": """
+            from tree import nested
+            from tree.nested import lower
+            from tree.left import value
+            print(nested.value, lower.value, value)
+            del lower.value
+            nested.lower.value = 7
+            print(lower.read(), value)
+        """,
+    },
+    "namespace": {
+        "space/universe.py": "order=42",
+        "app.py": """
+            import space.universe
+            from space import universe
+            print(space.universe.order, universe is space.universe)
+        """,
+    },
+    "same-names": {
+        "one.py": """
+            class Item:
+                def __init__(self):
+                    self.value=2
+            x=40
+            def f():
+                return x+Item().value
+        """,
+        "two.py": """
+            class Item:
+                def __init__(self):
+                    self.value="two"
+            x="x"
+            def f():
+                return Item().value
+        """,
+        "app.py": """
+            import one, two
+            x = 3
+            print(one.f(), two.f(), x, two.x)
+        """,
+    },
+    "stub": {
+        "api.pyi": "def value() -> str: ...",
+        "api.py": "def value(): return 7",
+        "app.py": "from api import value\nprint(value()+1)",
+    },
+    "main": {
+        "dep.py": """
+            import __main__
+            print(__main__.x)
+            __main__.x = 8
+        """,
+        "app.py": """
+            x = 3
+            import dep
+            print(x, __name__)
+        """,
+    },
+    "deleted": {
+        "dep.py": "x = 2",
+        "app.py": "import dep\ndel dep.x\nprint(dep.x)",
+    },
+    "missing-from": {
+        "dep.py": "x = 2\ndel x",
+        "app.py": "from dep import x",
+    },
+}
+
+
+def result(proc):
+    category = proc.stderr.splitlines()[-1].split(b":", 1)[0] if proc.stderr else None
+    return proc.returncode, proc.stdout, category
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--compiler", type=Path, required=True)
+    parser.add_argument("--clang", default="clang")
+    parser.add_argument("--case", action="append", choices=CASES)
+    parser.add_argument("--ubsan", action="store_true")
+    errors = []
+    opts = parser.parse_args()
+    for name in opts.case or CASES:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            for file, src in CASES[name].items():
+                path = folder / file
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(textwrap.dedent(src))
+            app = folder / "app.py"
+            ref = subprocess.run(
+                [sys.executable, "-BESs", app],
+                capture_output=True,
+                check=False,
+                timeout=10,
+            )
+            if name not in ("missing-from", "deleted"):
+                ref.check_returncode()
+            else:
+                assert ref.returncode == 1
+            for mode, level in [("python", "0"), ("python", "3"), ("wrap64", "3")]:
+                binary = folder / "app"
+                cmd = [
+                    opts.compiler,
+                    "build",
+                    app,
+                    "--clang",
+                    opts.clang,
+                    "--quiet",
+                    "-C",
+                    f"int-overflow={mode}",
+                    "--opt-level",
+                    level,
+                    "-o",
+                    binary,
+                ]
+                if opts.ubsan:
+                    cmd.append("--ubsan")
+                built = subprocess.run(
+                    cmd, capture_output=True, check=False, timeout=30
+                )
+                if built.returncode:
+                    errors.append((name, mode, "compile", built.stderr[:400]))
+                    break
+                got = subprocess.run(
+                    [binary], capture_output=True, check=False, timeout=10
+                )
+                if result(got) != result(ref):
+                    errors.append((name, mode, result(ref), result(got)))
+                    break
+            else:
+                print("ok", name, flush=True)
+    if errors:
+        for err in errors:
+            print("FAIL", err)
+        raise SystemExit(f"{len(errors)} failures")
+
+
+if __name__ == "__main__":
+    main()

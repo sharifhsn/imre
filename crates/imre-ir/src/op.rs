@@ -14,6 +14,10 @@ pub enum Op {
     Class(Class),
     Builtin(Builtin),
     Import(Symbol),
+    /// Conditional submodule import for a missing package member.
+    ImportChild(Symbol),
+    /// Import a member. A missing binding has import-specific diagnostics.
+    From(Symbol),
     Unbound(Symbol),
     ReadLocal(Symbol),
     LoadGlobal(Symbol),
@@ -159,12 +163,11 @@ impl Op {
     pub fn accepts(self, arity: usize) -> bool {
         use Op::*;
         match self {
-            Param | None | Bool(_) | Int(_) | Float(_) | Str(_) | Import(_) | Builtin(_)
-            | Unbound(_) | LoadGlobal(_) | DeleteGlobal(_) | Sent | Exception | Unsupported(_) => {
-                arity == 0
-            }
-            ReadLocal(_) | StoreGlobal(_) | Get(_) | Delete(_) | Unary(_) | Truth | Unpack(_)
-            | Iter | Advance | Ready | Item | Project(_) => arity == 1,
+            Param | None | Bool(_) | Int(_) | Float(_) | Str(_) | Import(_) | ImportChild(_)
+            | Builtin(_) | Unbound(_) | LoadGlobal(_) | DeleteGlobal(_) | Sent | Exception
+            | Unsupported(_) => arity == 0,
+            ReadLocal(_) | StoreGlobal(_) | Get(_) | From(_) | Delete(_) | Unary(_) | Truth
+            | Unpack(_) | Iter | Advance | Ready | Item | Project(_) => arity == 1,
             Set(_) | Binary(_) | Augment(_) | Compare(_) | Index | DeleteIndex => arity == 2,
             SetIndex => arity == 3,
             Call | CallNamed(_) => arity >= 1,
@@ -177,9 +180,8 @@ impl Op {
         use Op::*;
         match self {
             Int(n) | Float(n) | Str(n) | Unbound(n) | ReadLocal(n) | LoadGlobal(n) | Import(n)
-            | StoreGlobal(n) | DeleteGlobal(n) | Get(n) | Set(n) | Delete(n) | Unsupported(n) => {
-                Some(n)
-            }
+            | StoreGlobal(n) | DeleteGlobal(n) | Get(n) | From(n) | ImportChild(n) | Set(n)
+            | Delete(n) | Unsupported(n) => Some(n),
             _ => Option::None,
         }
     }

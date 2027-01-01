@@ -30,7 +30,10 @@ pub(super) fn summarize(p: &Program, a: &Analysis) -> Slots {
             continue;
         }
         match place {
-            Place::Global(_) | Place::Default(..) => {
+            Place::Global(file, _) if file == p.function(Program::ENTRY).file => {
+                module.insert(place);
+            }
+            Place::Default(f, _) if p.function(f).file == p.function(Program::ENTRY).file => {
                 module.insert(place);
             }
             Place::Field(c, _) => {
@@ -205,12 +208,22 @@ impl Proof<'_> {
     ) {
         match body.op(v) {
             Op::StoreGlobal(n) => {
-                remaining.remove(&Place::Global(n));
+                remaining.remove(&Place::Global(self.p.function(Program::ENTRY).file, n));
             }
             Op::LoadGlobal(n) => {
-                let key = Place::Global(n);
+                let key = Place::Global(self.p.function(Program::ENTRY).file, n);
                 if remaining.contains(&key) {
                     observed.insert(key);
+                }
+            }
+            Op::Get(n) | Op::From(n) => {
+                if let Some(Kind::Module(m)) = frame.fact(body.args(v)[0]).kind()
+                    && let Some(unit) = self.p.modules.get(&m)
+                {
+                    let slot = Place::Global(unit.file, n);
+                    if remaining.contains(&slot) {
+                        observed.insert(slot);
+                    }
                 }
             }
             Op::Function(f) => {

@@ -1154,6 +1154,29 @@ impl Checker<'_> {
         let exact_parser = parser.is_some();
         let mut value = if let Some((_, value)) = parser {
             value
+        } else if let Some(ModuleSnapshot::ClassChoice([first, second])) = snapshot {
+            let guard = statement.as_if_stmt().expect("class choice has a guard");
+            let test = self.condition(guard.test())?;
+            let select = || {
+                let classes = &self.classes.declarations.ids;
+                let a = *classes.get(first)?;
+                let b = *classes.get(second)?;
+                let (base, ty) = self.shared_constructor(a, b)?;
+                Some((a, b, base, ty))
+            };
+            let Some((a, b, base, ty)) = select() else {
+                return Err(error(
+                    self.source,
+                    &statement,
+                    "conditional class imports require a common checked initializer",
+                ));
+            };
+            let yes = self.record_constructor_value(a, base, ty, guard.test())?;
+            let no = self.record_constructor_value(b, base, ty, guard.test())?;
+            Expr {
+                ty,
+                kind: ExprKind::Conditional(Box::new(test), Box::new(yes), Box::new(no)),
+            }
         } else if let Some(ModuleSnapshot::Intrinsic(symbol)) = snapshot {
             self.import_sys_value(*symbol)
         } else if let ast::StmtKind::Assign(assign) = statement.classify()

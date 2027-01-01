@@ -1107,6 +1107,17 @@ impl Reachable {
                 }
             }
         }
+        // An import alias has no expression node for the name visitor.
+        for source in &graph.modules {
+            for snapshot in source.snapshots.values() {
+                if let super::ModuleSnapshot::ClassChoice(arms) = snapshot {
+                    for &class in arms {
+                        found.initialization_only.remove(&class);
+                        found.definitions.insert(class);
+                    }
+                }
+            }
+        }
         let case_base = graph.bundled_definition("unittest", "TestCase");
         let mut inspected_cases = HashSet::new();
         let mut expanded = HashSet::new();

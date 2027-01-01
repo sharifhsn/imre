@@ -919,6 +919,63 @@ simplefilter("ignore", DeprecationWarning)
 
 
 def platform_examples():
+    base = '''class Base:
+    def __init__(self, *, n: int = 3) -> None:
+        self.n = n
+
+    def read(self) -> int:
+        return self.n
+'''
+    providers = {"root": base}
+    for name, delta in (("small", 1), ("large", 2)):
+        providers[name] = f'''from root import Base
+print("{name}")
+
+class Impl(Base):
+    def read(self) -> int:
+        return self.n + {delta}
+'''
+    entry = "from library import use\nprint(use())\n"
+    header = '''import small
+import large
+
+def enabled() -> bool:
+    print("test")
+    return {flag}
+
+'''
+    tail = '''Alias = Choice
+
+def use() -> int:
+    print(Alias().read(), end=" ")
+    return Choice(n=10).read()
+'''
+    branch = '''if enabled():
+    from small import Impl as Choice
+else:
+    from large import Impl as Choice
+
+'''
+    assign = branch.replace("from small import Impl as Choice", "Choice = small.Impl").replace(
+        "from large import Impl as Choice", "Choice = large.Impl"
+    )
+    for flag, want in ((False, b"5 12\n"), (True, b"4 11\n")):
+        output = b"small\nlarge\ntest\n" + want
+        for tag, selection in (("import", branch), ("assign", assign)):
+            library = header.format(flag=flag) + selection + tail
+            yield f"local-choice-{tag}-{flag}", dict(providers, library=library), entry, output, None, True
+
+    # A different keyword contract on the unchosen class is still unsafe
+    # for the shared constructor adapter. Never bypass module __getattr__.
+    mismatch = providers["large"].replace(
+        "    def read", "    def __init__(self, *, other: int) -> None:\n        self.n = other\n\n    def read"
+    )
+    protocol = providers["large"] + '\ndef __getattr__(name: str) -> int:\n    return 1\n'
+    library = header.format(flag=True) + branch + tail
+    for tag, body in (("signature", mismatch), ("protocol", protocol)):
+        modules = dict(providers, library=library, large=body)
+        yield "local-choice-reject-" + tag, modules, entry, b"small\nlarge\ntest\n4 11\n", None, False
+
     providers = {"selected": 'print("provider")\n\ndef value() -> int: return 42\n'}
     select = '''from sys import platform as target
 if target == "not-a-real-target":

@@ -2718,6 +2718,11 @@ impl Checker<'_> {
         };
         let a = class(value.body())?;
         let b = class(value.orelse())?;
+        self.shared_constructor(a, b).map(|(_, ty)| ty)
+    }
+
+    pub(super) fn shared_constructor(&self, a: usize, b: usize) -> Option<(usize, Type)> {
+        let classes = self.classes.declarations;
         let shared = std::iter::once(a)
             .chain(classes.definitions[a].bases.iter().copied())
             .filter(|&parent| classes.subclass(b, parent));
@@ -2731,7 +2736,7 @@ impl Checker<'_> {
         if params.contains(&Type::Unrepresented) {
             return None;
         }
-        Some(self.types.record_constructor(base, params))
+        Some((base, self.types.record_constructor(base, params)))
     }
 
     /// Build a capture-free constructor. Each call allocates the concrete subclass

@@ -304,6 +304,12 @@ itself and retains it for the lifetime of the last bound group.
 
 ## Callable values and callbacks
 
+A conditional expression can choose between class constructors with a
+unique most-specific common base and a compatible initializer. Imre checks
+both classes against the base's calling convention, including keyword
+names and defaults, as for an explicit `type[Base]` annotation. The selected
+class keeps its identity. Calling it constructs the actual subclass.
+
 When a function passes an argument straight through to an unannotated
 callback, Imre can infer the callback parameter from a concrete sibling
 argument. This includes a one-clause list comprehension that passes an
@@ -1235,6 +1241,12 @@ For a package CLI, pass the path to its `__main__.py`. Put imports before
 executable statements. Use `--extension-path DIRECTORY` to search an
 additional directory for source modules or [native extensions](extensions.md).
 Any imported Python must itself fit the native subset.
+
+After both providers have initialized, a two-arm module conditional can
+import either of two compatible classes into the same new name. The test
+runs once. The selected constructor can be aliased and used by later
+functions. Providers with dynamic attribute lookup, mutable exports or
+incompatible initializer signatures do not qualify.
 
 `imre check` and `imre build` resolve imports under one module root. By default this is the entry file's directory, or the parent of its outermost package when enclosing directories contain `__init__.py`. `--module-root DIRECTORY` selects the root explicitly. An entry inside a package follows `python -m package.program` semantics: enclosing package initializers are loaded and relative imports are valid. A package `__main__.py` can be the entry; `__init__.py` itself cannot.
 

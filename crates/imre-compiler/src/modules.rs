@@ -205,6 +205,9 @@ pub(crate) enum ModuleSnapshot {
     Shared,
     Intrinsic(Intrinsic),
     Values(Vec<DefinitionId>),
+    /// Both providers are published before this guard. The chosen class
+    /// is stored once and aliases read the same constructor value.
+    ClassChoice([DefinitionId; 2]),
     Absent {
         alias: TextRange,
         values: Vec<AbsentValue>,
@@ -2823,7 +2826,17 @@ impl SourceModule {
         self.implicit_value_name(index)
             .or_else(|| value_name(self.parsed.syntax().body().at(index)))
             .or_else(|| {
-                let name = branch_initializer(self.parsed.syntax().body().at(index))?;
+                let statement = self.parsed.syntax().body().at(index);
+                let name = if matches!(
+                    self.snapshots.get(&index),
+                    Some(ModuleSnapshot::ClassChoice(_))
+                ) {
+                    let import = statement.as_if_stmt()?.body().at(0).as_import_from_stmt()?;
+                    let [alias] = import.names().as_array()?;
+                    alias.asname().unwrap_or_else(|| alias.name()).as_str()
+                } else {
+                    branch_initializer(statement)?
+                };
                 (self.bindings.get(name) == Some(&Binding::Value(definition))).then_some(name)
             })
     }
@@ -5465,7 +5478,10 @@ impl<'a> Loader<'a> {
                             entry_global = true;
                         }
                     }
-                    let branch = branch_initializer(statement);
+                    let choice = self.published_class_choice(id, statement);
+                    let branch = choice
+                        .map(|(name, _)| name)
+                        .or_else(|| branch_initializer(statement));
                     if is_entry
                         && !entry_global
                         && index >= declaration_end
@@ -5486,6 +5502,18 @@ impl<'a> Loader<'a> {
                         (entry_global || !is_entry)
                             && !self.modules[id].bindings.contains_key(*name)
                     });
+                    if initializer.is_some()
+                        && let Some((_, classes)) = choice
+                    {
+                        // A previous bare import can execute the module while
+                        // leaving definitions cold. The snapshots need both.
+                        for class in classes {
+                            self.activate_definitions(class.module)?;
+                        }
+                        self.modules[id]
+                            .snapshots
+                            .insert(index, ModuleSnapshot::ClassChoice(classes));
+                    }
                     if let ast::StmtKind::If(guard) = statement.classify()
                         && initializer.is_none()
                         && guard

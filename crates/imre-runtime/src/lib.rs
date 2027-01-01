@@ -2674,6 +2674,33 @@ pub unsafe extern "C" fn imre_list_end_walk(list: *const List) {
 /// The arguments must be live list and integer handles.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_list_set(list: *const List, at: Word, value: Word) -> u32 {
+    // A nonnegative tagged index decodes to its unsigned shift. A negative
+    // tag shifts above MAX_LIST_LEN and cannot select a slot. Test only the
+    // two local tags, even when no whole-list proof has been established.
+    // SAFETY: the caller roots both words. No conversion, allocation or
+    // release occurs while the slice is exclusively borrowed.
+    let storage = unsafe { &(*list).0 };
+    if at & value & 1 != 0
+        && storage.flags.get() & ALL_I32_LIST_VALUES == 0
+        // SAFETY: the caller excludes concurrent access. Both immediate
+        // tags preserve any weaker width proof and the list length.
+        && unsafe { storage.words.with_mut(|items| {
+            if let Some(slot) = items.get_mut(usize_of(at >> 1))
+                && slot.0 & 1 != 0 {
+                slot.0 = value;
+                return true;
+            }
+            false
+        }) }
+    {
+        return 1;
+    }
+    // SAFETY: the fast path left both the list and its proofs untouched.
+    unsafe { set_int_item_checked(list, at, value) }
+}
+
+#[inline(never)]
+unsafe fn set_int_item_checked(list: *const List, at: Word, value: Word) -> u32 {
     // Every valid positive or negative index fits a tagged word.
     // SAFETY: the caller roots the index throughout the lookup.
     if let Some(raw) = unsafe { Int::borrow(at) }

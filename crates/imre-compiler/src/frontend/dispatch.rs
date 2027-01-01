@@ -350,6 +350,41 @@ impl Checker<'_> {
         mut alternatives: Vec<(usize, Expr)>,
         at: &impl Ranged,
     ) -> Result<Expr, String> {
+        let mut setup = vec![Statement::Assign(slot, receiver)];
+        let test = |class, owner: Expr| Expr {
+            ty: Type::Bool,
+            kind: ExprKind::Builtin(
+                if base.is_some() {
+                    Builtin::ExactRecord(class)
+                } else {
+                    Builtin::IsInstance(vec![ir::InstanceType::Exact(Type::Class(class))])
+                },
+                vec![owner],
+            ),
+        };
+        // Only normal exits contribute to the common result. Retain the
+        // receiver test and every effect of the selected call, including
+        // argument evaluation and the exception transfer. An annotation or
+        // an indirect, replaceable callable alone cannot supply this proof.
+        let stops =
+            |value: &Expr| matches!(value.kind, ExprKind::Call(..)) && self.terminating_call(value);
+        if alternatives.len() > 1 && alternatives.iter().any(|(_, value)| stops(value)) {
+            // Keep one arm as the final default even when all exits raise.
+            let keep = alternatives
+                .iter()
+                .position(|(_, value)| !stops(value))
+                .unwrap_or(0);
+            let default = alternatives[keep].0;
+            for (class, call) in
+                alternatives.extract_if(.., |(class, value)| *class != default && stops(value))
+            {
+                setup.push(Statement::If(
+                    test(class, self.local(slot)),
+                    vec![Statement::Expr(call)],
+                    Vec::new(),
+                ));
+            }
+        }
         self.adapt_bound_methods(&mut alternatives, at)?;
         // Start with a result layout supplied by a concrete override. A sibling can
         // also return None without changing any member of that union.
@@ -386,21 +421,17 @@ impl Checker<'_> {
                     return Err(error(
                         self.source,
                         at,
-                        "record overrides must have a common result layout",
+                        &format!(
+                            "record overrides must have a common result layout, found `{}` and `{}`",
+                            self.type_name(next.ty),
+                            self.type_name(value.ty),
+                        ),
                     ));
                 };
                 next = self.coerce(next, ty, at)?;
                 value = self.coerce(value, ty, at)?;
             }
-            let check = if base.is_some() {
-                Builtin::ExactRecord(class)
-            } else {
-                Builtin::IsInstance(vec![ir::InstanceType::Exact(Type::Class(class))])
-            };
-            let test = Expr {
-                ty: Type::Bool,
-                kind: ExprKind::Builtin(check, vec![self.local(slot)]),
-            };
+            let test = test(class, self.local(slot));
             // A store has no result to merge. Its remaining layouts can all raise.
             value = if value.ty == Type::None {
                 Expr::scope(
@@ -419,11 +450,7 @@ impl Checker<'_> {
                 }
             };
         }
-        Ok(Expr::scope(
-            vec![Statement::Assign(slot, receiver)],
-            value,
-            vec![slot],
-        ))
+        Ok(Expr::scope(setup, value, vec![slot]))
     }
 
     /// Containers compare their elements with equality even for !=.

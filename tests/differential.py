@@ -40,6 +40,7 @@ SPECIALIZATIONS = (
     "callables/container_arguments.py",
     "callables/inherited_factory.py",
     "classes/sequence_alias.py",
+    "classes/dispatch_exits.py",
     "iterator_pipelines/forward_enumerate.py",
     "iterator_pipelines/sequence_spread.py",
     "iterator_pipelines/sequence_list.py",

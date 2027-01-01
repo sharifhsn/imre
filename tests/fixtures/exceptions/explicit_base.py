@@ -57,3 +57,23 @@ def exercise() -> None:
 
 
 exercise()
+
+
+class InvalidName(ValueError):
+    def __init__(self, *, reason: str, name: str) -> None:
+        super().__init__(reason)
+        self.name = name
+
+    def __str__(self) -> str:
+        return f"invalid {self.name}"
+
+
+def display(label: str) -> None:
+    try:
+        raise InvalidName(reason=label, name="value")
+    except InvalidName as problem:
+        print(str(problem), repr(problem.args))
+
+
+display("")
+display("☃")

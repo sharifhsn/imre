@@ -8874,7 +8874,9 @@ impl Emitter<'_, '_> {
                 // underlying tuple. A specialized field only needs the view
                 // here. Constant-index reads access the record directly.
                 let boxed = self.module.types.is_plain_tuple(ty).then(|| self.boxed_value(&message));
-                let message = &boxed.as_ref().unwrap_or(&message).operand;
+                // A single string argument lives in an optional field. Its
+                // zero-or-address word must also cross this ABI as a pointer.
+                let message = self.optional_object_pointer(boxed.as_ref().unwrap_or(&message));
                 let desc = self.output.global_ref(format!("exception_type_{kind}"));
                 let text = text.map_or_else(
                     || "null".into(),

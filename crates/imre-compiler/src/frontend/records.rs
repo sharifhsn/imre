@@ -67,12 +67,7 @@ impl ClassInfo<'_> {
             .iter()
             .map(|arg| {
                 let name = arg.as_name_expr()?;
-                let ty = init
-                    .params
-                    .iter()
-                    .skip(1)
-                    .find(|p| p.name == name.id())?
-                    .ty;
+                let ty = init.params.iter().skip(1).find(|p| p.name == name.id())?.ty;
                 matches!(
                     ty,
                     Type::Str | Type::Bytes | Type::Bool | Type::Int | Type::Callable(_)

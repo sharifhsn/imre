@@ -56,7 +56,7 @@ directories. With the current benchmark scripts, run
 
 ```sh
 for mode in default wrap64; do
-  taskset -c 3 python3.14 -IB benchmarks/compare_saved_integer.py \
+  taskset -c 3 python3.14 -B benchmarks/compare_saved_integer.py \
     "$PREVIOUS/go" "$CURRENT/go" --rounds 12 --mode "$mode" >"paired-$mode.json"
 done
 ```

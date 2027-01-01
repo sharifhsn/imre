@@ -367,3 +367,5 @@ with future modes only after checking source hashes and semantics.
 See the [guarded workers](codon_native/results/2027-01-01/integers/guarded/README.md)
 and [signed-word operations](codon_native/results/2027-01-01/integers/words/README.md)
 for the subsequent measurements and the isolated Fannkuch repeat.
+
+The [record and private list profiles](codon_native/results/2027-01-01/integers/words/fields/README.md) include paired repeats and opcode counts for Go and the separate storage probe.

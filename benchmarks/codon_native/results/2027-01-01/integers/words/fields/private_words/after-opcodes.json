@@ -1,0 +1,35 @@
+{
+  "main": {
+    "symbol": "main",
+    "static_instructions": 154,
+    "instructions": 18000084,
+    "executed_opcodes": {
+      "add": 2000002,
+      "and": 2000000,
+      "call": 16,
+      "cmp": 1000001,
+      "cs": 1,
+      "inc": 1000000,
+      "je": 2000003,
+      "jmp": 2,
+      "jne": 4,
+      "js": 1,
+      "lea": 1000004,
+      "mov": 4000012,
+      "movabs": 1,
+      "movq": 10,
+      "movsd": 1,
+      "movzbl": 1000001,
+      "movzwl": 1000000,
+      "pop": 4,
+      "push": 4,
+      "shl": 1000000,
+      "sub": 1000001,
+      "subsd": 1,
+      "test": 1000006,
+      "xor": 9
+    },
+    "integer_call_sites": 1,
+    "integer_calls": 0
+  }
+}

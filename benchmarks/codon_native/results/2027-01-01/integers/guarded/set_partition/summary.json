@@ -1,0 +1,228 @@
+{
+  "args": [
+    "12"
+  ],
+  "expected": "220958",
+  "cpython": {
+    "wall_s": 0.5,
+    "user_s": 0.48,
+    "sys_s": 0.01,
+    "peak_kib": 7040
+  },
+  "python_source": "93ac3e7dbb57681854ddfbd90ce5273e04bdc4fb518f754a0a69769b4c38a62d",
+  "codon_source": "93ac3e7dbb57681854ddfbd90ce5273e04bdc4fb518f754a0a69769b4c38a62d",
+  "native": {
+    "default": {
+      "bytes": 5504488,
+      "sha256": "26a30fff9883f18c76c3c88643dd19ef68c6ace23027fd39d6e346a917252171",
+      "ir_calls": {
+        "low_word": 0,
+        "wrap_word": 0,
+        "imre_int_retain": 1,
+        "imre_int_release": 1
+      },
+      "process": {
+        "wall_s": 0.29,
+        "user_s": 0.23,
+        "sys_s": 0.01,
+        "peak_kib": 3428
+      }
+    },
+    "wrap64": {
+      "bytes": 5506424,
+      "sha256": "974645ff463176d9a4101bb96d8d04111a4201e1b7e35a6f9aa278f73759984e",
+      "ir_calls": {
+        "low_word": 6,
+        "wrap_word": 4,
+        "imre_int_retain": 1,
+        "imre_int_release": 1
+      },
+      "process": {
+        "wall_s": 0.33,
+        "user_s": 0.27,
+        "sys_s": 0.0,
+        "peak_kib": 3556
+      }
+    },
+    "codon": {
+      "bytes": 121472,
+      "sha256": "195e28f0ac299b3127c0aa64daca21aed0d588578256ac5269100a60b7e0d68f",
+      "process": {
+        "wall_s": 0.37,
+        "user_s": 0.28,
+        "sys_s": 0.01,
+        "peak_kib": 7900
+      }
+    },
+    "portable": {
+      "bytes": 105088,
+      "sha256": "cd544f2ebcafa6397e9e9572b2c55db9faef985cdd839140cd28124d411e63a9",
+      "process": {
+        "wall_s": 0.3,
+        "user_s": 0.22,
+        "sys_s": 0.02,
+        "peak_kib": 7888
+      }
+    }
+  },
+  "profiles": {
+    "default": {
+      "instructions": 411436329,
+      "observed_calls": {
+        "_rjem_malloc": 315694,
+        "_rjem_realloc": 3,
+        "_rjem_sdallocx": 315690,
+        "imre_list_release": 1242344,
+        "imre_list_retain": 464771,
+        "imre_record_release": 22
+      },
+      "top_self": [
+        [
+          "fn_1.frame'2",
+          39485503
+        ],
+        [
+          "imre_runtime::objects::sequences::joins::insert_row::{closure#0}",
+          38261550
+        ],
+        [
+          "fn_1.frame",
+          33108342
+        ],
+        [
+          "imre_sort_by_keys",
+          24600894
+        ],
+        [
+          "imre_list_release",
+          24290884
+        ],
+        [
+          "imre_runtime::objects::sequences::joins::prepend_int::{closure#0}::{closure#0}",
+          14669267
+        ],
+        [
+          "imre_runtime::cached_list",
+          11190619
+        ],
+        [
+          "<smallvec::SmallVec<[imre_runtime::Int; 4]> as core::iter::traits::collect::Extend<imre_runtime::Int>>::extend::<core::iter::adapters::cloned::Cloned<core::slice::iter::Iter<imre_runtime::Int>>>",
+          10806290
+        ],
+        [
+          "imre_seq_parts",
+          10571895
+        ],
+        [
+          "<imre_runtime::objects::words::Words as core::ops::drop::Drop>::drop",
+          9985392
+        ]
+      ]
+    },
+    "wrap64": {
+      "instructions": 412025947,
+      "observed_calls": {
+        "_rjem_malloc": 315694,
+        "_rjem_realloc": 3,
+        "_rjem_sdallocx": 315690,
+        "imre_list_release": 1242344,
+        "imre_list_retain": 464771,
+        "imre_record_release": 22
+      },
+      "top_self": [
+        [
+          "fn_1.frame'2",
+          39485503
+        ],
+        [
+          "imre_runtime::objects::sequences::joins::insert_row::{closure#0}",
+          38261550
+        ],
+        [
+          "fn_1.frame",
+          33108382
+        ],
+        [
+          "imre_sort_by_keys",
+          24600894
+        ],
+        [
+          "imre_list_release",
+          24290884
+        ],
+        [
+          "imre_runtime::objects::sequences::joins::prepend_int::{closure#0}::{closure#0}",
+          14669267
+        ],
+        [
+          "imre_runtime::cached_list",
+          11190619
+        ],
+        [
+          "<smallvec::SmallVec<[imre_runtime::Int; 4]> as core::iter::traits::collect::Extend<imre_runtime::Int>>::extend::<core::iter::adapters::cloned::Cloned<core::slice::iter::Iter<imre_runtime::Int>>>",
+          10806290
+        ],
+        [
+          "imre_seq_parts",
+          10571895
+        ],
+        [
+          "<imre_runtime::objects::words::Words as core::ops::drop::Drop>::drop",
+          9985392
+        ]
+      ]
+    },
+    "portable": {
+      "instructions": 393723237,
+      "observed_calls": {
+        "GC_malloc_kind": 1466065,
+        "seq_alloc": 1099542,
+        "seq_alloc_atomic": 366521
+      },
+      "top_self": [
+        [
+          "GC_malloc_kind",
+          83821465
+        ],
+        [
+          "0x0000000000409a30",
+          44264600
+        ],
+        [
+          "partition_filtered.0:0[std.internal.types.collections.list.List.0[.Int[64]],.Int[64],.Int[64]].0.resume",
+          41460184
+        ],
+        [
+          "GC_mark_from",
+          40731111
+        ],
+        [
+          "0x0000000000163280",
+          36310014
+        ],
+        [
+          "0x000000000040a9d0",
+          25866280
+        ],
+        [
+          "main",
+          18664577
+        ],
+        [
+          "partition_filtered.0:0[std.internal.types.collections.list.List.0[.Int[64]],.Int[64],.Int[64]].0.resume'2",
+          17153209
+        ],
+        [
+          "__tls_get_addr",
+          16126825
+        ],
+        [
+          "0x0000000000162880",
+          10399845
+        ]
+      ]
+    }
+  },
+  "wrap_wins": 7,
+  "paired_wall_ratio": 0.8469105766906626
+}

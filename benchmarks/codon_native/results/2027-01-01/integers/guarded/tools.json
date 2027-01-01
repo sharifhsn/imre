@@ -1,0 +1,10 @@
+{
+  "compiler": "ffa0125d216f50f15bcad5d10eccb79d5edb4d4e3dad6bb0d196341ab68f9df3",
+  "runtime": "b563784fd7ec4882e6f0c4e6c72dd21abfc7d02f6ed6befc8ba2a2641d30cb9d",
+  "codon": "4688133fdfd655e94a74a88e6715dcecfa2c4916d2fe94115e1bf02114283390",
+  "clang": "7965eca808fd8808a3825e361d85dd4cfa086e8593bcbd9bb9518753c65be3de",
+  "python": "c27397da5541f67655be462e128ca3d3eb6e0a8eb0d39036896c9042529f4304",
+  "cpu": [
+    0
+  ]
+}

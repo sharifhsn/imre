@@ -4,8 +4,11 @@ use super::*;
 use crate::classes::{ContainerFactory, FieldDefault, MethodKind};
 use ruff_python_ast::UnaryOp;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct MethodContext {
+    /// Bound class for cls and Self. A super() implementation can have
+    /// a different lexical descriptor owner.
+    pub receiver: usize,
     pub class: usize,
     pub index: usize,
 }
@@ -1099,7 +1102,7 @@ impl Checker<'_> {
     /// Body checking and type discovery must see the same statically bound class
     /// and the same narrow permission to initialize a generated frozen record.
     pub(super) fn method_context(&mut self, context: Option<MethodContext>) {
-        self.class = context.map(|context| context.class);
+        self.class = context.map(|context| context.receiver);
         let lexical_owner = context.map(|context| {
             let classes = &self.classes.declarations;
             let origin = classes.definitions[context.class].method_origins[context.index];
@@ -1110,7 +1113,10 @@ impl Checker<'_> {
                 let classes = &self.classes.declarations;
                 matches!(
                     context.kind(classes),
-                    MethodKind::Instance | MethodKind::Property | MethodKind::PropertySetter
+                    MethodKind::Instance
+                        | MethodKind::Class
+                        | MethodKind::Property
+                        | MethodKind::PropertySetter
                 ) && classes.definitions[context.class].initializer != Some(context.index)
             })
             .and(lexical_owner);

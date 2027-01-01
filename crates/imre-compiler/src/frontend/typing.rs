@@ -472,9 +472,7 @@ impl Checker<'_> {
 /// A literal type argument is inert even when the two named arguments
 /// are reversed. The value is returned unchanged, irrespective of what
 /// the string claims. Reject unpacking and ambiguous argument bindings.
-pub(super) fn quoted_cast_arguments(
-    call: &ast::ExprCall,
-) -> Option<(&ast::ExprStringLiteral, &ast::Expr)> {
+pub(super) fn cast_arguments(call: &ast::ExprCall) -> Option<(&ast::Expr, &ast::Expr)> {
     let named =
         |arg: &ast::Keyword, name: &str| arg.arg.as_ref().is_some_and(|id| id.as_str() == name);
     let (target, value) = match (
@@ -491,10 +489,16 @@ pub(super) fn quoted_cast_arguments(
         }
         _ => return None,
     };
-    let ast::Expr::StringLiteral(literal) = target else {
+    (!target.is_starred_expr() && !value.is_starred_expr()).then_some((target, value))
+}
+
+pub(super) fn quoted_cast_arguments(
+    call: &ast::ExprCall,
+) -> Option<(&ast::ExprStringLiteral, &ast::Expr)> {
+    let (ast::Expr::StringLiteral(literal), value) = cast_arguments(call)? else {
         return None;
     };
-    (!value.is_starred_expr()).then_some((literal, value))
+    Some((literal, value))
 }
 
 impl Checker<'_> {

@@ -2,39 +2,72 @@
 //! supply the parameter, a method is saved, or reflection obscures uses.
 //! Keep the declared receiver ABI and check the final argument binding.
 use super::*;
-use ruff_python_ast::visitor::{Visitor, walk_expr};
+use ruff_python_ast::visitor::{Visitor, walk_expr, walk_stmt};
+
+struct Invocation<'a> {
+    module: ModuleId,
+    scope: Option<TextRange>,
+    call: &'a ast::ExprCall,
+}
+
+fn reflective(name: &str) -> bool {
+    matches!(
+        name,
+        "getattr" | "vars" | "methodcaller" | "attrgetter" | "__getattribute__"
+    )
+}
 
 #[derive(Default)]
 struct Uses<'a> {
-    direct: HashMap<&'a str, Vec<(ModuleId, &'a ast::ExprCall)>>,
+    candidates: HashSet<&'a str>,
+    scope: Option<TextRange>,
+    direct: HashMap<&'a str, Vec<Invocation<'a>>>,
     escaped: HashSet<&'a str>,
     reflection: bool,
     module: ModuleId,
 }
 
 impl<'a> Visitor<'a> for Uses<'a> {
+    fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
+        if let ast::Stmt::ImportFrom(import) = stmt {
+            self.reflection |= import
+                .names
+                .iter()
+                .any(|name| reflective(name.name.as_str()));
+        }
+        let parent = self.scope;
+        if matches!(stmt, ast::Stmt::ClassDef(_) | ast::Stmt::FunctionDef(_)) {
+            self.scope = Some(stmt.range());
+        }
+        walk_stmt(self, stmt);
+        self.scope = parent;
+    }
+
     fn visit_expr(&mut self, expression: &'a ast::Expr) {
         match expression {
             ast::Expr::Call(call) if let ast::Expr::Attribute(attr) = &*call.func => {
-                self.direct
-                    .entry(attr.attr.as_str())
-                    .or_default()
-                    .push((self.module, call));
+                let name = attr.attr.as_str();
+                self.reflection |= reflective(name);
+                if self.candidates.contains(name) {
+                    self.direct.entry(name).or_default().push(Invocation {
+                        module: self.module,
+                        scope: self.scope,
+                        call,
+                    });
+                }
                 self.visit_expr(&attr.value);
                 self.visit_arguments(&call.arguments);
                 return;
             }
-            ast::Expr::Attribute(attr) => {
-                self.escaped.insert(attr.attr.as_str());
+            ast::Expr::Lambda(_) => {
+                let parent = self.scope.replace(expression.range());
+                walk_expr(self, expression);
+                self.scope = parent;
+                return;
             }
-            ast::Expr::Name(name) => {
-                // Also cover unqualified references in the class body.
-                self.escaped.insert(name.id.as_str());
-                self.reflection |= matches!(
-                    name.id.as_str(),
-                    "getattr" | "vars" | "methodcaller" | "attrgetter"
-                );
-            }
+            ast::Expr::Attribute(attr) => self.reference(attr.attr.as_str()),
+            // Also cover unqualified references in the class body.
+            ast::Expr::Name(name) => self.reference(name.id.as_str()),
             _ => {}
         }
         walk_expr(self, expression);
@@ -42,12 +75,25 @@ impl<'a> Visitor<'a> for Uses<'a> {
 }
 
 impl<'a> Uses<'a> {
-    fn collect(graph: &'a SourceGraph) -> Self {
-        let mut uses = Self::default();
+    fn reference(&mut self, name: &'a str) {
+        self.reflection |= reflective(name);
+        if self.candidates.contains(name) {
+            self.escaped.insert(name);
+        }
+    }
+
+    fn collect(graph: &'a SourceGraph, candidates: HashSet<&'a str>) -> Self {
+        let mut uses = Self {
+            candidates,
+            ..Self::default()
+        };
         for (module, unit) in graph.modules.iter().enumerate() {
             if unit.is_python_source() {
                 uses.module = module;
                 uses.visit_body(&unit.parsed.syntax().body);
+                if uses.reflection {
+                    break;
+                }
             }
         }
         uses
@@ -94,11 +140,17 @@ impl Uses<'_> {
             ParameterKind::KeywordOnly
         );
         let mut observed = false;
-        for &(unit, call) in calls {
+        for &Invocation {
+            module: unit,
+            scope,
+            call,
+        } in calls
+        {
             // A zero-argument super() in this body starts lookup *after*
             // the defining class. Do not count its explicit parent arguments.
             if unit == module
-                && function.range().contains_range(call.range())
+                && scope == Some(function.range())
+                && call.start() >= function.body.first().unwrap().start()
                 && let Some(receiver) = call
                     .func
                     .as_attribute_expr()
@@ -127,7 +179,27 @@ impl Uses<'_> {
 
 pub(super) fn collect(info: &ClassInfo) -> HashSet<(ModuleId, TextRange)> {
     let mut absent = HashSet::new();
-    let uses = Uses::collect(info.graph);
+    // Keep call sites for optional class methods only. Most member accesses
+    // in a large package can never supply one of these inputs.
+    let mut candidates = HashSet::new();
+    for class in &info.declarations.definitions {
+        for (kind, method) in class.method_kinds.iter().zip(&class.methods) {
+            if *kind == crate::classes::MethodKind::Class
+                && method
+                    .function
+                    .parameters
+                    .iter_non_variadic_params()
+                    .skip(1)
+                    .any(|arg| matches!(arg.default.as_deref(), Some(ast::Expr::NoneLiteral(_))))
+            {
+                candidates.insert(method.name.as_str());
+            }
+        }
+    }
+    if candidates.is_empty() {
+        return absent;
+    }
+    let uses = Uses::collect(info.graph, candidates);
     if uses.reflection {
         return absent;
     }
@@ -185,11 +257,50 @@ mod tests {
                 .as_class_def_stmt()
                 .unwrap();
             let function = class.body[0].as_function_def_stmt().unwrap();
-            let uses = Uses::collect(&graph);
+            let uses = Uses::collect(&graph, HashSet::from(["choose"]));
             assert_eq!(
                 uses.always_omitted(&graph, module, function, 1, "x"),
                 expected,
                 "{tail}"
+            );
+        }
+    }
+
+    #[test]
+    fn qualified_reflection_and_nested_super_are_observable() {
+        let head = "class C:\n    @classmethod\n    def choose(cls, x: int | None = None) -> int:\n        if x is None:\n            return 4\n        return x\n";
+        for (imports, definitions, use_site) in [
+            (
+                "import operator as op",
+                "",
+                "saved = op.attrgetter('choose')(C)",
+            ),
+            (
+                "from operator import attrgetter as get",
+                "",
+                "saved = get('choose')(C)",
+            ),
+            (
+                "",
+                "class D(C):\n    @classmethod\n    def choose(cls):\n        return super().choose(8)",
+                "print(D.choose())",
+            ),
+        ] {
+            let source = format!("{imports}\n{head}{definitions}\nprint(C.choose())\n{use_site}\n");
+            let graph = SourceGraph::single_with_mode(&source, true).unwrap();
+            let module = graph.entry;
+            let class = graph.modules[module]
+                .parsed
+                .syntax()
+                .body
+                .iter()
+                .find_map(|stmt| stmt.as_class_def_stmt())
+                .unwrap();
+            let function = class.body[0].as_function_def_stmt().unwrap();
+            let uses = Uses::collect(&graph, HashSet::from(["choose"]));
+            assert!(
+                !uses.always_omitted(&graph, module, function, 1, "x"),
+                "{source}"
             );
         }
     }

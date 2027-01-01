@@ -3179,7 +3179,11 @@ impl Inference {
         for (_, signature) in classes.delegated_rows.values_mut() {
             self.update(signature);
         }
-        for signature in classes.buffer_calls.values_mut() {
+        for signature in classes
+            .buffer_calls
+            .values_mut()
+            .chain(classes.super_methods.values_mut())
+        {
             self.update(signature);
         }
         for methods in classes.methods.iter_mut().chain(&mut classes.setters) {

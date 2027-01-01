@@ -45,6 +45,7 @@ mod caller_cache;
 mod calls;
 mod chainmap;
 mod class_data;
+mod class_super;
 mod closed_calls;
 mod cmp_keys;
 mod codecs;
@@ -312,6 +313,7 @@ struct ClassInfo<'a> {
     child_sequences: HashMap<usize, recursive_fields::Children>,
     child_sequence_reads: HashSet<(ModuleId, TextRange)>,
     methods: Vec<HashMap<String, Signature>>,
+    super_methods: HashMap<records::MethodContext, Signature>,
     setters: Vec<HashMap<String, Signature>>,
     /// Declared record types whose truth must be selected by concrete layout.
     truth_dispatch: HashSet<usize>,
@@ -662,6 +664,7 @@ impl<'a> ClassInfo<'a> {
             equality_dispatch,
             inequality_dispatch,
             methods: vec![HashMap::new(); fields.len()],
+            super_methods: HashMap::new(),
             setters: vec![HashMap::new(); fields.len()],
             keyword_copies: HashSet::new(),
             forwarded_initializers: HashMap::new(),
@@ -1425,16 +1428,21 @@ fn lower_graph(
                     .map_err(|error| format!("{}:{error}", module.path.display()))?;
             }
         }
-        for (index, method) in class.methods.iter().enumerate() {
+        let variants = class_super::variants(&classes, class_id);
+        let visible = (0..class.methods.len()).map(|index| records::MethodContext {
+            class: class_id,
+            receiver: class_id,
+            index,
+        });
+        for context in visible.chain(variants) {
+            let class = &classes.declarations.definitions[context.class];
+            let index = context.index;
+            let method = &class.methods[index];
             if class.forwarder.is_some() && method.name.as_str() == "__init__" {
                 continue;
             }
             let module_id = class.method_origins[index].module;
             let module = &graph.modules[module_id];
-            let context = records::MethodContext {
-                class: class_id,
-                index,
-            };
             let kind = class.method_kinds[index];
             // property(get, set) and reflected operator aliases retain the
             // original function. Infer its arguments and return once, even
@@ -1617,12 +1625,16 @@ fn lower_graph(
                     classes.nonreturning_functions.insert(signature.id);
                 }
             }
-            let table = if class.method_kinds[index] == crate::classes::MethodKind::PropertySetter {
-                &mut classes.setters[class_id]
+            if context.receiver != context.class {
+                classes.super_methods.insert(context, signature.clone());
             } else {
-                &mut classes.methods[class_id]
-            };
-            table.insert(method.name.to_string(), signature.clone());
+                let table = if kind == crate::classes::MethodKind::PropertySetter {
+                    &mut classes.setters[class_id]
+                } else {
+                    &mut classes.methods[class_id]
+                };
+                table.insert(method.name.to_string(), signature.clone());
+            }
             if let Some(handle) = manager {
                 classes.contexts.insert(signature.id, handle);
             }
@@ -2573,7 +2585,7 @@ fn signature(
     let types = class_info.types;
     let module = defaults.module;
     let source = &graph.modules[module].source;
-    let owner = method.map(|context| context.class);
+    let owner = method.map(|context| context.receiver);
     let receiver = method
         .filter(|context| {
             matches!(
@@ -6091,6 +6103,28 @@ impl<'a> Checker<'a> {
                 ty: expected,
                 kind: ExprKind::Builtin(Builtin::UnionInject, vec![view]),
             });
+        }
+        // A callback returning a child record already uses its parent's
+        // pointer ABI. Keep the actual callable owner and exact arguments.
+        if self.types.is_synchronous_callback(value.ty) {
+            let target = self.types.payload(expected).unwrap_or(expected);
+            let callback = self.types.callable_arm(target).unwrap_or(target);
+            if self.types.is_synchronous_callback(callback)
+                && callback != value.ty
+                && let Some((source, child)) = self.types.signature(value.ty)
+                && let Some((params, parent)) = self.types.signature(callback)
+                && source == params
+                && self.record_upcast(child, parent)
+                && !self.types.is_value_struct(child)
+                && !self.types.is_value_struct(parent)
+            {
+                let view = typing::typed_function(value, callback);
+                return if callback == expected {
+                    Ok(view)
+                } else {
+                    self.coerce(view, expected, node)
+                };
+            }
         }
         if self.record_upcast(value.ty, expected) {
             return Ok(Expr {
@@ -15919,6 +15953,11 @@ impl<'a> Checker<'a> {
                 return self.call_super_initializer(call);
             }
             if let Some(owner) = self.super_method_owner
+                && self.class_receiver.is_some()
+            {
+                return self.class_super(call, method, owner);
+            }
+            if let Some(owner) = self.super_method_owner
                 && let Some(storage) = self.classes.declarations.definitions[owner].storage_base
             {
                 let first = self.classes.declarations.definitions[owner].bases[0];
@@ -16394,9 +16433,26 @@ impl<'a> Checker<'a> {
                 ));
             }
             Some(Binding::Intrinsic(Intrinsic::Cast)) => {
-                if let Some((target, value)) = typing::quoted_cast_arguments(call) {
-                    check_string(target, self.source)?;
-                    return self.typed_expr(value);
+                if let Some((target, value)) = typing::cast_arguments(call) {
+                    match target {
+                        ast::Expr::StringLiteral(literal) => {
+                            check_string(literal, self.source)?;
+                            return self.typed_expr(value);
+                        }
+                        // These names have already been evaluated by the module's
+                        // static alias collector. Resolve the live binding, never
+                        // a TYPE_CHECKING-only name or a shadowed local. The
+                        // assertion supplies no type evidence for its operand.
+                        ast::Expr::Name(_) | ast::Expr::Attribute(_)
+                            if self.has_static_namespace_root(target)
+                                && matches!(self.resolve(target), Some(Binding::TypeAlias(owner, index))
+                                if matches!(self.graph.modules[owner].aliases[index],
+                                    crate::modules::TypeAlias::Expression(_) | crate::modules::TypeAlias::NewType(_))) =>
+                        {
+                            return self.typed_expr(value);
+                        }
+                        _ => {}
+                    }
                 }
                 self.reject_builtin_keywords(call)?;
                 if let [ast::Expr::Subscript(target), value] = call.arguments.args.as_ref()
@@ -16430,10 +16486,6 @@ impl<'a> Checker<'a> {
                                 | Intrinsic::TextIO
                                 | Intrinsic::TYPING_IO
                         ))
-                    ) || matches!(
-                        self.resolve(target),
-                        Some(Binding::TypeAlias(owner, index))
-                            if matches!(self.graph.modules[owner].aliases[index], crate::modules::TypeAlias::NewType(_))
                     ) || target.as_name_expr().is_some_and(|name| {
                         annotations::is_builtin_type(name.id.as_str())
                             && self.unshadowed_builtin(target, name.id.as_str())

@@ -61,6 +61,22 @@ additional proof or a more general representation. It does not promise support.
 
 ### Current enforcement points
 
+- [Class method inputs](../crates/imre-compiler/src/frontend/default_inputs.rs)
+  keep the declared optional parameter in the signature. In a closed build,
+  a use index can prove that all direct calls omit a guarded parameter. Only
+  the body gets this fact. Assignment kills it and an escape, argument unpack
+  or unresolved reflection keeps the general path.
+- [Class method dispatch](../crates/imre-compiler/src/frontend/class_super.rs)
+  uses the lexical class to start a `super()` lookup, the receiver's MRO to
+  choose a descriptor and the actual receiver to specialize a factory.
+  See [inherited factories](https://github.com/astral-experiments/imre/pull/4400).
+  A base implementation can still construct a derived instance.
+- A suspended generator with pending cleanup must unwind its protected
+  suites on an implicit close. Ordinary sequence iterators need no Python
+  close hook. See [iterator delegates](https://github.com/astral-experiments/imre/pull/5922)
+  and [prepared exception handlers](https://github.com/astral-experiments/imre/pull/6597).
+  General `send`, `throw`, suspension inside cleanup and arbitrary user
+  close hooks still need their own lifetime and exception handling.
 - [Checked local publication](../crates/imre-compiler/src/modules/local_imports.rs)
   can reuse a package child that the ordinary import order has already
   published. A local import must not run an initializer early.

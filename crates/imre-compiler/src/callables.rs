@@ -73,6 +73,18 @@ impl TargetCollector {
             // function of this signature cannot prove the target of a live lookup.
             self.open.insert(value.ty);
         }
+        if let ExprKind::Builtin(ir::Builtin::RecordView, args) = &value.kind
+            && let [source] = args.as_slice()
+            && types.is_synchronous_callback(source.ty)
+            && types.is_synchronous_callback(value.ty)
+            && types.signature(source.ty).map(|(_, result)| result)
+                != types.signature(value.ty).map(|(_, result)| result)
+        {
+            // A result upcast does not change the actual function entry. A
+            // singleton constructed at the wider signature is no longer a
+            // complete proof of this call's targets.
+            self.open.insert(value.ty);
+        }
         if let ExprKind::Builtin(
             ir::Builtin::DefaultCallable(adapter) | ir::Builtin::BoxedResultCallable(adapter),
             args,

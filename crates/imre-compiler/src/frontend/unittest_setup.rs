@@ -198,7 +198,36 @@ fn value_type(
 }
 
 mod method_fields;
+mod property_fields;
 mod typed_attributes;
+
+/// A base-typed access uses one offset for every possible receiver.
+/// Append after existing fields and hidden slots. A hole is a plain
+/// non-owning word, safe to destroy in a partially initialized object.
+fn reserve_group(
+    group: &[usize],
+    fields: &mut [Vec<Type>],
+    slots: &mut Slots,
+    types: &Types,
+    name: &str,
+    ty: Type,
+    overlaps: bool,
+) {
+    let end = group.iter().map(|&id| fields[id].len()).max().unwrap();
+    let shared = overlaps.then(|| class_data::Shadow::new(end, end + 1, ty, types));
+    let field = Field {
+        ready: Some(end),
+        value: end + 1,
+        ty,
+        shared,
+    };
+    let storage = if overlaps { types.optional(ty) } else { ty };
+    for &id in group {
+        fields[id].resize(end, Type::Bool);
+        fields[id].extend([Type::Bool, storage]);
+        slots[id].insert(name.to_owned(), field);
+    }
+}
 
 /// Reserve the same private offsets on related cases: a base helper can read a
 /// field first written by a subclass. Existing fields and descriptors keep their
@@ -268,6 +297,7 @@ pub(super) fn slots(
         }
     }
     method_fields::collect(graph, types, classes, fields, &mut slots);
+    property_fields::collect(graph, types, classes, fields, &mut slots);
     let Some(case) = classes.definitions.iter().position(|c| {
         let m = &graph.modules[c.definition.module];
         m.bundled && m.name == "unittest" && c.name == "TestCase"
@@ -379,7 +409,6 @@ pub(super) fn slots(
                     .or_insert(Some(ty));
             }
         }
-        let mut end = group.iter().map(|&id| fields[id].len()).max().unwrap();
         for (name, ty) in names {
             let Some(ty) = ty else { continue };
             if callables::contains_callable(ty, types) {
@@ -389,7 +418,8 @@ pub(super) fn slots(
             // Do not invent a second interpretation on a base-typed receiver.
             if group.iter().any(|&id| {
                 let c = &classes.definitions[id];
-                c.fields.iter().any(|f| f.name == name)
+                slots[id].contains_key(&name)
+                    || c.fields.iter().any(|f| f.name == name)
                     || c.methods.iter().any(|m| m.name.as_str() == name)
             }) {
                 continue;
@@ -423,19 +453,7 @@ pub(super) fn slots(
                     }
                 }
             }
-            let shared = overlaps.then(|| class_data::Shadow::new(end, end + 1, ty, types));
-            let field = Field {
-                ready: Some(end),
-                value: end + 1,
-                ty,
-                shared,
-            };
-            for &id in group {
-                fields[id].resize(end, Type::Bool);
-                fields[id].extend([Type::Bool, if overlaps { types.optional(ty) } else { ty }]);
-                slots[id].insert(name.to_owned(), field);
-            }
-            end += 2;
+            reserve_group(group, fields, &mut slots, types, &name, ty, overlaps);
         }
         if !private.is_empty() {
             // Only source attributes mangle. An inherited method keeps its declaring

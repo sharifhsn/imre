@@ -1615,6 +1615,8 @@ impl IntrinsicModule {
             (Self::Gettext, "ngettext") => Intrinsic::Named("gettext.ngettext"),
             (Self::Gettext, "textdomain") => Intrinsic::Named("gettext.textdomain"),
             (Self::Gettext, "bindtextdomain") => Intrinsic::Named("gettext.bindtextdomain"),
+            (Self::Pwd, "getpwuid") => Intrinsic::Named("pwd.getpwuid"),
+            (Self::Pwd, "getpwnam") => Intrinsic::Named("pwd.getpwnam"),
             (Self::GetPass, "getpass") => Intrinsic::Named("getpass.getpass"),
             (Self::GetPass, "GetPassWarning") => Intrinsic::Named("getpass.GetPassWarning"),
             (Self::Glob, "glob") => Intrinsic::Named("glob.glob"),
@@ -4160,9 +4162,18 @@ impl SourceGraph {
             return None;
         }
         let name = namespace_root(expression).as_name_expr()?.id();
+        // Repeated imports of the same name may dominate disjoint suites.
+        // Prefer the latest enclosing one, then verify the exact binding
+        // with the semantic index. Keep a non-dominating match so this
+        // local still shadows an outer binding before and after the suite.
+        let site = expression.range();
         imports
             .iter()
-            .find(|i| i.name == name && i.body.contains_range(expression.range()))
+            .filter(|i| i.name == name && i.body.contains_range(site))
+            .max_by_key(|i| {
+                (i.initialized <= site.start() && site.end() <= i.dominated_end)
+                    .then_some(i.initialized)
+            })
     }
 
     fn local_import_value(
@@ -4301,20 +4312,43 @@ fn function_imports(
     fn guarded(suite: ast::Suite<'_>) -> Option<(ast::Stmt<'_>, TextSize)> {
         let first = suite.first()?;
         let allowed = matches!(first.classify(), ast::StmtKind::ImportFrom(import)
-                if matches!(import.module().as_deref(), Some("difflib" | "glob" | "warnings")))
+                if matches!(import.module().as_deref(), Some("difflib" | "glob" | "warnings" | "pwd")))
             || matches!(first.classify(), ast::StmtKind::Import(import)
                     if matches!(import.names().as_array(), Some([alias])
                         if matches!(alias.name().as_str(),
-                            "annotationlib" | "shutil" | "fnmatch" | "glob" | "re" | "argparse" | "importlib.metadata" | "warnings")));
+                            "annotationlib" | "shutil" | "fnmatch" | "glob" | "re" | "argparse" | "importlib.metadata" | "warnings" | "pwd")));
         allowed.then(|| (first, suite.last().unwrap().end()))
     }
-    let candidates = f.body().iter().flat_map(|stmt| {
-        let branches = stmt.as_if_stmt().into_iter().flat_map(|branch| {
-            std::iter::once(branch.body())
-                .chain(branch.elif_else_clauses().iter().map(|c| c.body()))
-        });
-        std::iter::once((stmt, f.end())).chain(branches.filter_map(guarded))
-    });
+    // Keep sealed providers local to the suite they dominate. A with
+    // statement may suppress an exception, so no import in its body is
+    // known to have executed when control reaches the next statement.
+    let mut candidates = Vec::new();
+    let mut pending = vec![(f.body(), true)];
+    while let Some((suite, top)) = pending.pop() {
+        if !top && let Some(first) = guarded(suite) {
+            candidates.push(first);
+        }
+        for stmt in suite {
+            if top
+                && matches!(
+                    stmt.classify(),
+                    ast::StmtKind::Import(_) | ast::StmtKind::ImportFrom(_)
+                )
+            {
+                candidates.push((stmt, f.end()));
+            }
+            match stmt.classify() {
+                ast::StmtKind::If(branch) => {
+                    pending.push((branch.body(), false));
+                    pending.extend(branch.elif_else_clauses().iter().map(|c| (c.body(), false)));
+                }
+                ast::StmtKind::With(block) if !block.is_async() => {
+                    pending.push((block.body(), false))
+                }
+                _ => {}
+            }
+        }
+    }
     for (stmt, dominated_end) in candidates {
         // These sealed modules have no observable import-time work in the
         // supported subset. Local and global random calls use the same state.
@@ -4331,6 +4365,7 @@ fn function_imports(
                     "importlib.metadata" => (alias, "importlib.metadata", None, "importlib"),
                     "fnmatch" => (alias, "fnmatch", None, "fnmatch"),
                     "glob" => (alias, "glob", None, "glob"),
+                    "pwd" if IntrinsicModule::named("pwd").is_some() => (alias, "pwd", None, "pwd"),
                     "getpass" if IntrinsicModule::named("getpass").is_some() => {
                         (alias, "getpass", None, "getpass")
                     }
@@ -4356,6 +4391,7 @@ fn function_imports(
                     Some("fnmatch") => "fnmatch",
                     Some("glob") if alias.name().as_str() == "glob" => "glob",
                     Some("getpass") => "getpass",
+                    Some("pwd") => "pwd",
                     Some("re") => "re",
                     Some("warnings") => "warnings",
                     _ => continue,

@@ -3764,6 +3764,9 @@ pub(crate) enum ProcessOperation {
         bytes: bool,
     },
     GetPid,
+    AccountLookup {
+        by_name: bool,
+    },
     TerminalSize,
     System,
     GetCwd {

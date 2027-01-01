@@ -53,7 +53,7 @@ pub extern "C" fn imre_os_credential_id(word: Word, group: i32) -> Word {
     )
 }
 
-fn result_id(raw: u64, max: u64) -> Int {
+pub(super) fn result_id(raw: u64, max: u64) -> Int {
     if raw == max {
         Int::small(-1).unwrap()
     } else {

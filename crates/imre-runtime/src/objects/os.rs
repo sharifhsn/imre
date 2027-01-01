@@ -2,6 +2,7 @@
 //! can observe a closed number or a number subsequently reused by the kernel.
 use crate::Word;
 
+pub(super) mod accounts;
 #[cfg(target_os = "linux")]
 mod copy_range;
 mod credentials;

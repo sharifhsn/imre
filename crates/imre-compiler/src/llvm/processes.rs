@@ -976,6 +976,23 @@ impl Emitter<'_, '_> {
                 }
             }
             ProcessOperation::GetPid => self.call("imre_os_getpid", Type::Int, &[]),
+            ProcessOperation::AccountLookup { by_name } => {
+                let layout = self.output.record_layout(returns);
+                let (lookup, arg) = if by_name {
+                    ("getpwnam", "ptr")
+                } else {
+                    ("getpwuid", "i64")
+                };
+                let operand = self.checked_instruction(format!(
+                    "call ptr @imre_pwd_{lookup}({arg} {}, ptr @{layout})",
+                    args[0].value.operand
+                ));
+                self.owned(Value {
+                    ty: returns,
+                    operand,
+                    small_integer: false,
+                })
+            }
             ProcessOperation::TerminalSize => {
                 let tuple = self.record(returns);
                 self.line(format!(

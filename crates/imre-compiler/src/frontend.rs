@@ -17600,6 +17600,44 @@ impl<'a> Checker<'a> {
                     vec![],
                 ));
             }
+            Some(Binding::Intrinsic(Intrinsic::Named(
+                name @ ("pwd.getpwuid" | "pwd.getpwnam"),
+            ))) => {
+                let by_name = name == "pwd.getpwnam";
+                let (param, ty) = if by_name {
+                    ("name", Type::Str)
+                } else {
+                    ("uidobj", Type::Int)
+                };
+                let params = [ParameterKind::PositionalOnly.parameter(param, ty, None)];
+                let args = self.arguments(call, &params, None)?;
+                let entry = self.types.struct_sequence(
+                    "pwd.struct_passwd",
+                    &[
+                        "pw_name",
+                        "pw_passwd",
+                        "pw_uid",
+                        "pw_gid",
+                        "pw_gecos",
+                        "pw_dir",
+                        "pw_shell",
+                    ],
+                    vec![
+                        Type::Str,
+                        Type::Str,
+                        Type::Int,
+                        Type::Int,
+                        Type::Str,
+                        Type::Str,
+                        Type::Str,
+                    ],
+                );
+                return Ok(self.ordered_builtin(
+                    Builtin::process(ir::ProcessOperation::AccountLookup { by_name }),
+                    entry,
+                    args,
+                ));
+            }
             Some(Binding::Intrinsic(Intrinsic::Named("shutil.get_terminal_size"))) => {
                 let pair = self.types.tuple(vec![Type::Int, Type::Int]);
                 let default = Expr {

@@ -1,9 +1,9 @@
 //! POSIX path expansions use the shared process environment. Delimiters
 //! and unbraced names are ASCII in both the text and byte grammars.
 
-use super::{Error, Kind, Spelling, owned_path};
+use super::{Error, Spelling, owned_path};
+use crate::objects::os::accounts::account_home;
 use crate::objects::{StrEncoder, exceptions::Result, processes::with_environment_value};
-use std::ffi::{CStr, CString};
 use std::ptr;
 
 fn encoded_name(name: &[u8], bytes: bool) -> Result<Vec<u8>> {
@@ -77,59 +77,6 @@ fn variables(path: &[u8], bytes: bool) -> Result<Option<Vec<u8>>> {
         .map_err(|_| Error::allocation())?;
     result.extend_from_slice(&path[copied..]);
     Ok(Some(result))
-}
-
-/// The reentrant POSIX lookups place the returned directory in our buffer.
-/// Copy it before freeing the buffer or making another lookup.
-fn account_home(name: Option<&[u8]>) -> Result<Option<Vec<u8>>> {
-    let name = name
-        .map(CString::new)
-        .transpose()
-        .map_err(|_| Error::new(Kind::ValueError, "embedded null byte"))?;
-    let mut buffer = Vec::<libc::c_char>::new();
-    let mut size = 1024;
-    loop {
-        buffer
-            .try_reserve_exact(size)
-            .map_err(|_| Error::allocation())?;
-        let mut record = std::mem::MaybeUninit::<libc::passwd>::uninit();
-        let mut result = ptr::null_mut();
-        // SAFETY: the record and result are writable, the buffer has at
-        // least size bytes of capacity, and the optional name is terminated.
-        let status = unsafe {
-            match &name {
-                Some(name) => libc::getpwnam_r(
-                    name.as_ptr(),
-                    record.as_mut_ptr(),
-                    buffer.as_mut_ptr(),
-                    size,
-                    &mut result,
-                ),
-                None => libc::getpwuid_r(
-                    libc::getuid(),
-                    record.as_mut_ptr(),
-                    buffer.as_mut_ptr(),
-                    size,
-                    &mut result,
-                ),
-            }
-        };
-        if status == libc::ERANGE {
-            size = size.checked_mul(2).ok_or_else(Error::allocation)?;
-            continue;
-        }
-        if status != 0 || result.is_null() {
-            return Ok(None);
-        }
-        // SAFETY: success and a non-null result provide an initialized
-        // record. The directory is a terminated string in the live buffer.
-        let home = unsafe { (*result).pw_dir };
-        if home.is_null() {
-            return Ok(None);
-        }
-        // SAFETY: both the record and the buffer are still alive.
-        return Ok(Some(unsafe { CStr::from_ptr(home) }.to_bytes().to_vec()));
-    }
 }
 
 /// Pathlib expands only the first component. Lookup and filesystem decoding

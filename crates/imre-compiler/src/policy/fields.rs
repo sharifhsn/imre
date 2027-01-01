@@ -129,7 +129,7 @@ pub(crate) fn specialize(module: &mut Module) {
                                 | Builtin::IsNone
                                 | Builtin::ExactRecord(_)
                         ) && !matches!((op, args.as_slice()), (Builtin::Append, [list, item])
-                            if !wrapping && matches!(item.ty, Type::Class(_))
+                            if matches!(item.ty, Type::Class(_))
                                 && module.types.element(list.ty) == Some(item.ty))
                         {
                             exclude(expr.ty);
@@ -154,10 +154,11 @@ pub(crate) fn specialize(module: &mut Module) {
         .zip(selected)
         .zip(constructed)
     {
-        // Keep records with display hooks on their original ABI. The
-        // ordinary IR for those hooks is included in the all-uses proof
-        // for read-only source lists, like any other checked method.
-        meta.word_fields = ok && created && meta.repr_method.is_none() && meta.str_method.is_none();
+        // Explicit display methods are compiled functions. Like other
+        // checked users they participate in both the all-uses proof and
+        // the field rewrite below. Generated runtime display, equality
+        // and other opaque readers were excluded above.
+        meta.word_fields = ok && created;
     }
     let metadata = &module.class_metadata;
     if !metadata.iter().any(|m| m.word_fields) {
@@ -278,6 +279,36 @@ print(save(Cell(5), 17))
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn typed_lists_and_checked_display_share_the_selected_layout() {
+        let module = lower(
+            "class Cell:
+    def __init__(self, n: int):
+        self.n = n
+
+    def __repr__(self) -> str:
+        return str(self.n)
+
+def show(n: int) -> None:
+    items: list[Cell] = []
+    items.append(Cell(n))
+    print(items)
+
+show(-7)
+",
+        );
+        let class = module
+            .class_metadata
+            .iter()
+            .find(|m| m.repr_method.is_some())
+            .unwrap();
+        assert!(class.word_fields);
+        let repr = &module.functions[class.repr_method.unwrap()];
+        assert!(!ir::all_nodes(&repr.body, &mut |node, _| {
+            !matches!(node, Node::Expression(expr) if matches!(expr.kind, ExprKind::Builtin(Builtin::WordField(_), _)))
+        }));
     }
 
     #[test]

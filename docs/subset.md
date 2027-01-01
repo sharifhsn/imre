@@ -1195,6 +1195,9 @@ raises, the normal Python evaluation order still applies.
 This selection happens after specialization. Inherited layouts, records
 exposed through opaque operations, generated equality and representation
 methods, and classes with unrecognized writers keep the existing layout.
+Explicit Python display methods use the same field access checks as
+other compiled methods. Appending a record to a list of the same exact
+class transfers an owner without inspecting its fields.
 Optional integers keep their separate encoding for absence.
 
 Other calls, fields and containers can still carry a

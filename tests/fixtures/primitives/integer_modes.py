@@ -8,6 +8,19 @@ class Counter:
     def __init__(self, n: int) -> None:
         self.value = n
 
+    def __repr__(self) -> str:
+        return str(self.value)
+
+
+def render(n: int) -> None:
+    items: list[Counter] = []
+    cell = Counter(n)
+    items.append(cell)
+    print(items)
+    items[0].value += 1
+    print(items)
+    print(cell.value)
+
 
 def change(cell: Counter, value: int) -> int:
     cell.value = ~value
@@ -139,6 +152,7 @@ def run() -> None:
         170141183460469231731687303715884105735,
     ]
     for x in values:
+        render(x)
         print(-x, +x, ~x, abs(x), x**5, pow(x, 4))
         for shift in [0, 1, 42, 62, 63, 64, 65, 127]:
             cell = Counter(x)

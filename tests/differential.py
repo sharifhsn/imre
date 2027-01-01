@@ -492,6 +492,9 @@ def wrapped_reference(source):
     result = io.StringIO()
     values = list(map(signed, values))
     for x in values:
+        print([x], file=result)
+        print([signed(x + 1)], file=result)
+        print(signed(x + 1), file=result)
         print(signed(-x), x, ~x, signed(abs(x)), signed(x**5), signed(pow(x, 4)), file=result)
         for shift in (0, 1, 42, 62, 63, 64, 65, 127):
             shifted = signed(x << shift)

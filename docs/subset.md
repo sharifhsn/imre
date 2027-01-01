@@ -2430,7 +2430,17 @@ constructor must initialize its base exactly once. An explicit `Exception.__init
 or `BaseException.__init__(self, ...)` keeps the positional arguments in `.args`,
 including `None`, booleans, integers, strings, bytes, and fixed tuples of those
 values. The `super().__init__` form accepts zero arguments, one string, or
-multiple supported values. Constructor keyword arguments, typed fields, and custom `__str__` and
+multiple supported values. A fixed tuple can retain an unbound source
+function when every target of its signature has compatible metadata.
+An isolated class whose initializer only forwards two or more typed
+parameters to `super().__init__` can retain the tuple layout directly.
+Constant indexes then recover strings, bytes, booleans, integers and
+supported callable values with their original types. A negative index
+counts from the end. Dynamic and out-of-bounds indexes still use the
+ordinary tuple rules. A property annotation alone cannot authorize a
+cast from an erased argument.
+
+Constructor keyword arguments, typed fields, and custom `__str__` and
 `__repr__` methods use the same object after a raise. A class attribute can name
 such a constructor. A subclass can extend one inherited payload or inherit its
 constructor unchanged. A base handler sees its original fields, argument tuple

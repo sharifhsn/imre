@@ -8726,17 +8726,7 @@ impl Emitter<'_, '_> {
                     small_integer: false,
                 }
             }
-            Builtin::BoxValue => {
-                let value = &args[0].value;
-                let kind = representation_kind(value.ty, &self.module.types);
-                let word = self.word(value);
-                Value {
-                    ty: returns,
-                    operand: self
-                        .instruction(format!("call ptr @imre_box_value(i32 {kind}, i64 {word})")),
-                    small_integer: false,
-                }
-            }
+            Builtin::BoxValue => self.boxed_value(&args[0].value),
             Builtin::MappingObjectGet => self.call(
                 "imre_mapping_object_get",
                 returns,
@@ -8844,7 +8834,14 @@ impl Emitter<'_, '_> {
             } => {
                 let record = &args[0].value;
                 let slot = self.field_pointer(record, *message_field);
-                let message = self.instruction(format!("load ptr, ptr {slot}, align 8"));
+                let Type::Class(class) = record.ty else { unreachable!() };
+                let ty = self.module.class_fields[class][*message_field];
+                let message = self.field_value(&slot, ty);
+                // The runtime takes a borrowed object view and acquires the
+                // underlying tuple. A specialized field only needs the view
+                // here. Constant-index reads access the record directly.
+                let boxed = self.module.types.is_plain_tuple(ty).then(|| self.boxed_value(&message));
+                let message = &boxed.as_ref().unwrap_or(&message).operand;
                 let desc = self.output.global_ref(format!("exception_type_{kind}"));
                 let text = text.map_or_else(
                     || "null".into(),
@@ -8854,7 +8851,17 @@ impl Emitter<'_, '_> {
                     || "null".into(),
                     |f| format!("@{}", self.output.function_ref(self.module, f)),
                 );
-                Value{ty:returns,operand:self.instruction(format!("call ptr @imre_named_exception_record_new(ptr @{desc}, ptr {}, ptr {message}, ptr {text}, ptr {repr}, i32 {})",record.operand,(u32::from(*dataclass_repr) | (u32::from(self.resource_types.contains(&record.ty)) << 1) | (u32::from(*tuple_args) << 2)))),small_integer:false}
+                let flags = u32::from(*dataclass_repr)
+                    | (u32::from(self.resource_types.contains(&record.ty)) << 1)
+                    | (u32::from(*tuple_args) << 2);
+                let operand = self.instruction(format!(
+                    "call ptr @imre_named_exception_record_new(ptr @{desc}, ptr {}, ptr {message}, ptr {text}, ptr {repr}, i32 {flags})",
+                    record.operand
+                ));
+                if let Some(view) = boxed {
+                    self.release(&view);
+                }
+                Value { ty: returns, operand, small_integer: false }
             }
             Builtin::ExceptionRecord => {
                 self.call("imre_named_exception_record", returns, &[&args[0].value])
@@ -11706,6 +11713,16 @@ impl Emitter<'_, '_> {
         value.small_integer = ty == Type::Int && self.ranges.small_field(receiver.ty, field);
         self.retain(&value);
         self.owned(value)
+    }
+
+    fn boxed_value(&mut self, value: &Value) -> Value {
+        let kind = representation_kind(value.ty, &self.module.types);
+        let word = self.word(value);
+        Value {
+            ty: Type::ObjectValue,
+            operand: self.instruction(format!("call ptr @imre_box_value(i32 {kind}, i64 {word})")),
+            small_integer: false,
+        }
     }
 
     fn field_update_operand(&mut self, receiver: &Value, field: usize, rhs: &Expr) -> Operand {

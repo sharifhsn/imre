@@ -13,6 +13,76 @@ pub(super) struct MethodContext {
     pub index: usize,
 }
 
+// A direct forwarding constructor fixes the shape of the hidden tuple. Only
+// specialize an isolated layout. Inherited prefixes, forwarding packs, aliases,
+// reassignments and conditional initializers keep the existing object view.
+impl ClassInfo<'_> {
+    pub(super) fn specialize_exception_tuples(&mut self) {
+        for (class, record) in self.declarations.definitions.iter().enumerate() {
+            if !self
+                .declarations
+                .exceptions
+                .contains_key(&record.definition)
+                || record.positional_payload
+                || record.forwarder.is_some()
+                || record.dataclass.is_some()
+                || !record.bases.is_empty()
+                || !self.types.concrete_subclasses(class).is_empty()
+            {
+                continue;
+            }
+            let field = record.exception_argument_slot();
+            if record.fields[field].name != crate::classes::EXCEPTION_ARGS_SLOT {
+                continue;
+            }
+            if let Some(types) = self.forwarded_exception_fields(class) {
+                self.fields[class][field] = self.types.tuple(types);
+            }
+        }
+    }
+
+    fn forwarded_exception_fields(&self, class: usize) -> Option<Vec<Type>> {
+        let init = self.methods[class].get("__init__")?;
+        let context = init.method?;
+        let record = &self.declarations.definitions[class];
+        if context.class != class || record.method_origins[context.index] != record.definition {
+            return None;
+        }
+        let source = record.methods[context.index].node();
+        let mut body = source.body().iter().filter(|stmt| {
+            !matches!(
+                stmt.classify(), ast::StmtKind::Expr(expr) if expr.value().is_string_literal_expr()
+            )
+        });
+        let call = body.next()?.as_expr_stmt()?.value().as_call_expr()?;
+        if body.next().is_some()
+            || !crate::classes::super_init(call)
+            || !call.arguments().keywords().is_empty()
+            || call.arguments().args().len() < 2
+        {
+            return None;
+        }
+        call.arguments()
+            .args()
+            .iter()
+            .map(|arg| {
+                let name = arg.as_name_expr()?;
+                let ty = init
+                    .params
+                    .iter()
+                    .skip(1)
+                    .find(|p| p.name == name.id())?
+                    .ty;
+                matches!(
+                    ty,
+                    Type::Str | Type::Bytes | Type::Bool | Type::Int | Type::Callable(_)
+                )
+                .then_some(ty)
+            })
+            .collect()
+    }
+}
+
 impl MethodContext {
     pub(super) fn kind(self, classes: &Classes) -> MethodKind {
         classes.definitions[self.class].method_kinds[self.index]
@@ -3251,7 +3321,12 @@ impl Checker<'_> {
             ty: self.types.tuple(values.iter().map(|v| v.ty).collect()),
             kind: ExprKind::Tuple(values),
         };
-        let args = tuple.into_object_value();
+        let field = self.classes.declarations.definitions[class].exception_argument_slot();
+        let args = match self.classes.fields[class][field] {
+            Type::ObjectValue => tuple.into_object_value(),
+            ty if ty == tuple.ty => tuple,
+            _ => return Err("exception argument layout changed after signature inference".into()),
+        };
         Ok(self.store_exception_arguments(class, args))
     }
 

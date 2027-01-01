@@ -742,6 +742,7 @@ pub(super) fn validate_functions(
     graph: &SourceGraph,
     definitions: &[DefinitionId],
     targets: &crate::callables::TargetCollector,
+    class_fields: &[Vec<Type>],
 ) -> Result<(), String> {
     let mut reflected = HashSet::new();
     let mut copies = HashSet::new();
@@ -756,6 +757,38 @@ pub(super) fn validate_functions(
     let mut incompatible_union = false;
     for (id, function) in functions.iter().chain([entry]).enumerate() {
         ir::walk_expressions(&function.body, &mut |e| {
+            // Retaining or displaying a tuple needs the concrete function's
+            // metadata, never an erased calling convention. Named exceptions
+            // can store the tuple directly, even without a read of .args.
+            let tuple = match &e.kind {
+                ExprKind::Builtin(Builtin::BoxValue, values) => Some(values[0].ty),
+                ExprKind::Builtin(
+                    Builtin::NamedException {
+                        message_field,
+                        tuple_args: true,
+                        ..
+                    },
+                    values,
+                ) => {
+                    let Type::Class(id) = values[0].ty else {
+                        unreachable!()
+                    };
+                    Some(class_fields[id][*message_field])
+                }
+                _ => None,
+            };
+            if let Some(ty) = tuple
+                && types.is_plain_tuple(ty)
+                && let Some(fields) = types.fields(ty)
+            {
+                for field in fields {
+                    if matches!(field, Type::Callable(_)) {
+                        reflected.insert(field);
+                        tuple_functions.insert(field);
+                    }
+                }
+                return;
+            }
             let operand = match &e.kind {
                 ExprKind::Builtin(Builtin::FunctionWrappedSet { assigned, updated }, args) => {
                     if *assigned || *updated {
@@ -768,20 +801,6 @@ pub(super) fn validate_functions(
                 {
                     boxed.insert(args[0].ty);
                     reflected.insert(args[0].ty);
-                    return;
-                }
-                ExprKind::Builtin(Builtin::BoxValue, args) if types.is_plain_tuple(args[0].ty) => {
-                    // A tuple descriptor needs metadata for display and
-                    // ownership. Only a separately proven provider may
-                    // enter the erased, no-argument calling convention.
-                    if let Some(fields) = types.fields(args[0].ty) {
-                        for ty in fields {
-                            if matches!(ty, Type::Callable(_)) {
-                                reflected.insert(ty);
-                                tuple_functions.insert(ty);
-                            }
-                        }
-                    }
                     return;
                 }
                 ExprKind::Builtin(Builtin::UnionInject, args)

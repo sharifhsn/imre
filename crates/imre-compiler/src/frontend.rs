@@ -1787,6 +1787,7 @@ fn lower_graph(
             *function = rewritten;
         }
     }
+    classes.specialize_exception_tuples();
     let entry_statements = graph.modules[graph.entry].script();
     inference.solve(
         graph,
@@ -2116,6 +2117,7 @@ fn lower_graph(
                 graph,
                 &callable_definitions,
                 &callable_targets,
+                &classes.fields,
             )?;
         }
         let mut indirect = Vec::new();
@@ -14494,6 +14496,22 @@ impl<'a> Checker<'a> {
                     return Ok(read_only_mappings::item(list, key, field));
                 }
                 if list.ty == Type::ObjectValue {
+                    if let ExprKind::Builtin(Builtin::BoxValue, items) = &list.kind
+                        && self.types.is_plain_tuple(items[0].ty)
+                        && let Some(fields) = self.types.fields(items[0].ty)
+                        && let Some(i) =
+                            tuple_index::literal_offset(subscript.slice(), fields.len()).flatten()
+                    {
+                        self.graph
+                            .checked_index_read(self.module, subscript.range());
+                        let ExprKind::Builtin(_, mut items) = list.kind else {
+                            unreachable!()
+                        };
+                        return Ok(Expr {
+                            ty: fields[i],
+                            kind: ExprKind::Field(Box::new(items.pop().unwrap()), i),
+                        });
+                    }
                     let index = self.expr_expected(subscript.slice(), Type::Int)?;
                     // The runtime dispatches this exact integer access to the value's
                     // Python protocol and raises TypeError when it cannot be indexed.
@@ -15151,13 +15169,17 @@ impl<'a> Checker<'a> {
                     let field =
                         self.classes.declarations.definitions[class].exception_argument_slot();
                     if self.exception_tuple_slot(class) {
+                        // Retain the general tuple view (including identity,
+                        // repr and heterogeneous indexing) until a consumer
+                        // proves it can use the concrete payload directly.
                         return Ok(Expr {
-                            ty: Type::ObjectValue,
+                            ty: self.classes.fields[class][field],
                             kind: ExprKind::Field(
                                 Box::new(Self::exception_record(receiver)),
                                 field,
                             ),
-                        });
+                        }
+                        .into_object_value());
                     }
                     let message = Expr {
                         ty: self.types.optional(Type::Str),

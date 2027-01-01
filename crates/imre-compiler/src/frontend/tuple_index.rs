@@ -1,6 +1,27 @@
 //! Exact fixed tuples can use a runtime index when every selectable field has the same representation.
 use super::*;
 
+/// Distinguish a dynamic index from an out-of-bounds integer literal.
+/// A boxed tuple can always defer either case to Python's indexing rules.
+pub(super) fn literal_offset(key: ast::Expr<'_>, len: usize) -> Option<Option<usize>> {
+    let (operand, negative) = match key.classify() {
+        ast::ExprKind::UnaryOp(op) if op.op() == ast::UnaryOp::USub => (op.operand(), true),
+        _ => (key, false),
+    };
+    let number = operand.as_number_literal_expr()?;
+    let ast::Number::Int(n) = number.value() else {
+        return None;
+    };
+    Some(n.as_u64().and_then(|i| {
+        let i = usize::try_from(i).ok()?;
+        if negative && i != 0 {
+            len.checked_sub(i)
+        } else {
+            (i < len).then_some(i)
+        }
+    }))
+}
+
 impl Checker<'_> {
     pub(super) fn fixed_tuple_item(
         &mut self,
@@ -10,31 +31,12 @@ impl Checker<'_> {
         at: ast::Expr<'_>,
     ) -> Result<Expr, String> {
         // A known offset keeps its direct field access, including on heterogeneous tuples.
-        let (operand, negative) = match key.classify() {
-            ast::ExprKind::UnaryOp(op) if op.op() == ast::UnaryOp::USub => (op.operand(), true),
-            _ => (key, false),
-        };
-        let literal = if let ast::ExprKind::NumberLiteral(number) = operand.classify()
-            && let ast::Number::Int(n) = number.value()
-        {
-            Some(n)
-        } else {
-            None
-        };
-        if let Some(index) = literal.as_ref().and_then(|n| n.as_u64()) {
-            let offset = if negative && index != 0 {
-                fields.len() as i128 - i128::from(index)
-            } else {
-                i128::from(index)
-            };
-            if let Ok(i) = usize::try_from(offset)
-                && let Some(&ty) = fields.get(i)
-            {
-                return Ok(Expr {
-                    ty,
-                    kind: ExprKind::Field(Box::new(tuple), i),
-                });
-            }
+        let literal = literal_offset(key, fields.len());
+        if let Some(Some(i)) = literal {
+            return Ok(Expr {
+                ty: fields[i],
+                kind: ExprKind::Field(Box::new(tuple), i),
+            });
         }
         let element = self
             .types

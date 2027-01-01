@@ -15,6 +15,14 @@ class InvalidOption(Exception):
     def __init__(self, name: str, callback: Callable[[int], int]) -> None:
         super().__init__(name, callback)
 
+    @property
+    def option(self) -> str:
+        return self.args[0]
+
+    @property
+    def original(self) -> Callable[[int], int]:
+        return self.args[-1]
+
 
 def check(flag: bool) -> None:
     callback = adjusted if flag else doubled
@@ -27,7 +35,12 @@ def check(flag: bool) -> None:
         print(repr(args[0]), repr(args[1]).startswith("<function " + expected + " at 0x"))
         print(repr(args) == "('mode', " + repr(args[1]) + ")")
         print(str(exc) == repr(args))
-        print(callback(5))
+        print(exc.option.upper(), exc.original(5), callback(5))
+        print(exc.original is callback)
+        try:
+            print(exc.args[2])
+        except IndexError:
+            print("bounds")
 
 
 check(True)

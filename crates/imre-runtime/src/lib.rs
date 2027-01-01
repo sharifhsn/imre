@@ -3423,7 +3423,29 @@ pub unsafe extern "C" fn imre_list_sum(list: *const List, start: Word) -> Word {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_list_sum_word(list: *const List, start: u64) -> u64 {
     // SAFETY: the caller keeps every input alive until the borrow ends.
-    unsafe { (&*list).0.with(|xs| sum_words(xs.iter(), start)) }
+    unsafe { (&*list).0.with(|xs| sum_list_words(xs, start)) }
+}
+
+fn sum_list_words(xs: &[Int], start: u64) -> u64 {
+    // Don't scan the list twice if either endpoint already rules out
+    // the common representation. No speculative pointer dereferences.
+    if let [first, .., last] = xs
+        && first.0 & last.0 & 1 == 1
+    {
+        // For an odd word, toggling the sign bit before a logical shift
+        // yields the integer plus 2^62. Correct the bias once after the
+        // reduction. Both the sum and the tag check can vectorize.
+        let (sum, tags) = xs.iter().fold((0u64, 1 as Word), |(sum, tags), item| {
+            let biased = (item.0 as u64 ^ (1u64 << 63)) >> 1;
+            (sum.wrapping_add(biased), tags & item.0)
+        });
+        if tags != 0 {
+            return sum
+                .wrapping_sub((xs.len() as u64) << 62)
+                .wrapping_add(start);
+        }
+    }
+    sum_words(xs.iter(), start)
 }
 
 fn sum_words<'a>(xs: impl Iterator<Item = &'a Int>, start: u64) -> u64 {
@@ -3482,18 +3504,23 @@ fn sum_ints<'a>(values: impl Iterator<Item = &'a Int> + Clone) -> Int {
     // the exact-count proof for a chain even though Chain cannot implement
     // ExactSizeIterator generally: its component lengths might overflow usize.
     if upper == Some(length) && length <= i32::MAX as usize {
-        let (sum, invalid) = values.clone().fold((0_i64, 0), |(sum, invalid), value| {
-            // Biasing the tagged i32 interval into 33 bits also rejects heap
-            // words by their even tag. Decoding reads bits, never a pointer.
-            (
-                sum.wrapping_add((value.0 as i64) >> 1),
-                invalid | (value.0.wrapping_add((1 as Word) << 32) >> 33) | (!value.0 & 1),
-            )
-        });
-        if invalid == 0 {
-            // At most 2^31-1 signed i32 values sum within
-            // [-2^62+2^31, 2^62-2^32+1], including every prefix.
-            return Int::small(sum).unwrap();
+        // For a tagged i32, (2*x+1)+(2^32-1) is even and fits
+        // in 33 bits. Every other encoding sets at least one bit
+        // outside that mask. Accumulate tags and test the mask once.
+        const VALID: Word = ((1 as Word) << 33) - 2;
+        let (encoded, bits) = values
+            .clone()
+            .fold((0 as Word, 0 as Word), |(sum, bits), value| {
+                (
+                    sum.wrapping_add(value.0),
+                    bits | value.0.wrapping_add(((1 as Word) << 32) - 1),
+                )
+            });
+        if bits & !VALID == 0 {
+            // Subtract one tag per element modulo 2^64. Twice the exact
+            // sum of up to 2^31-1 signed i32 values fits in signed i64.
+            let twice = encoded.wrapping_sub(length as Word) as i64;
+            return Int::small(twice >> 1).unwrap();
         }
     }
     if values.clone().any(Int::is_prefix)
@@ -3921,6 +3948,29 @@ mod tests {
         assert_eq!(weak.strong_count(), 3);
         drop(list);
         assert!(weak.upgrade().is_none());
+    }
+
+    #[test]
+    fn word_sums_preserve_every_sign_bit_and_reject_non_immediate_lanes() {
+        let mut values = Vec::new();
+        let mut expected = u64::MAX;
+        for i in 0..65 {
+            let n = [MIN_SMALL, MAX_SMALL, MAX_SMALL, -1, 0][i % 5];
+            expected = expected.wrapping_add(n as u64);
+            values.push(Int::small(n).unwrap());
+            assert_eq!(sum_list_words(&values, u64::MAX), expected);
+        }
+        for i in 0..values.len() {
+            for n in [i64::MIN, MAX_SMALL + 1, i64::MAX] {
+                let mut mixed = values.clone();
+                let old = mixed[i].as_small().unwrap();
+                mixed[i] = Int::new(n.into());
+                assert_eq!(
+                    sum_list_words(&mixed, u64::MAX),
+                    expected.wrapping_sub(old as u64).wrapping_add(n as u64),
+                );
+            }
+        }
     }
 
     #[test]

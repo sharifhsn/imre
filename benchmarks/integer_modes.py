@@ -19,7 +19,10 @@ from native_profile import digest
 
 CASES = {"primes": ["5000"], "fannkuch": ["9"], "set_partition": ["12"], "go": []}
 # Opt-in compiler probes have no bearing on the application standings.
-PROBES = {"private_words": Path(__file__).resolve().parent / "kernels" / "private_words.py"}
+PROBES = {
+    name: Path(__file__).resolve().parent / "kernels" / f"{name}.py"
+    for name in ("private_words", "sum_words", "sum_wide")
+}
 # Count at one named layer. Nested allocator calls are not disjoint.
 COUNTERS = (
     "_rjem_malloc", "_rjem_calloc", "_rjem_realloc", "_rjem_sdallocx",

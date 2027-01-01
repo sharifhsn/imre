@@ -258,6 +258,26 @@ impl Checker<'_> {
         Ok(self.ordered_builtin(Builtin::process(ProcessOperation::Fd(op)), returns, args))
     }
 
+    /// Resolve a literal function lookup immediately consumed by a call.
+    /// Only immutable target exports with ordinary positional calling
+    /// conventions can go through the direct binder. A default would
+    /// require its own evaluation before any of the outer arguments.
+    pub(super) fn os_function_lookup(&self, node: ast::Expr<'_>) -> Option<&'static str> {
+        use crate::modules::IntrinsicModule;
+        let lookup = node.as_call_expr()?;
+        let [owner, key] = lookup.arguments().args().as_array()?;
+        if !lookup.arguments().keywords().is_empty()
+            || !self.unshadowed_builtin(lookup.func(), "getattr")
+            || self.resolve(owner) != Some(Binding::IntrinsicModule(IntrinsicModule::Os))
+        {
+            return None;
+        }
+        match IntrinsicModule::Os.symbol(key.as_string_literal_expr()?.value().to_str())? {
+            Binding::Intrinsic(Intrinsic::Credential(name)) => Some(name),
+            _ => None,
+        }
+    }
+
     /// A known descriptor constant is a load from the target runtime. A
     /// default is eager even if the attribute exists. Only platform flags
     /// known to be absent may resolve to a default at compile time.
@@ -286,6 +306,9 @@ impl Checker<'_> {
         }
         let key = key.value().to_str();
         let constant = match IntrinsicModule::Os.symbol(key) {
+            Some(Binding::Intrinsic(Intrinsic::Credential(_))) if hasattr => {
+                return Ok(Some(Expr::boolean(true)));
+            }
             Some(Binding::Intrinsic(Intrinsic::DescriptorConstant(name))) => Some(Expr {
                 ty: Type::Int,
                 kind: ExprKind::Builtin(

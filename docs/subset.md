@@ -85,8 +85,16 @@ must fit it, including writes through an alias.
 The same rules apply to each list in `names, sizes = [], []`. A call
 like `show([])` can use the element type inferred from a later
 `show(["one"])`. Without evidence from a write, annotation, call or
-return, an empty list still defaults to `list[int]`. An annotation
-may be needed if several assignments could supply a write's value.
+return, an empty list still defaults to `list[int]`. Several assignments
+may reach the same write. When a local already has a fixed native layout,
+that layout can determine the element type across branches, loop back
+edges and exception handlers. This does not prove the local is bound.
+Every read still needs definite assignment and each write must type-check.
+
+The [ty reaching-definitions review](https://github.com/astral-sh/ruff/pull/29685#discussion_r4463081956)
+discusses how synthetic loop headers affect the search for a single
+definition. Imre keeps that requirement for forwarding an expression.
+A layout hint uses the checked slot and leaves the control flow intact.
 
 No annotation permits `Any`, an unrestricted union, an untyped object, or a foreign container to enter native storage. ty checks ordinary Python typing first; Imre additionally enforces exact types, definite assignment, fixed bindings, and every container write. Suppression comments cannot waive Imre's contract.
 
@@ -933,6 +941,11 @@ the native engine’s size limit, the call raises `NotImplementedError`.
 
 ## Bounded unions and codec primitives
 
+A default f-string field or `str()` conversion can display finite scalar
+choices including a native path or `None`. This preserves the spelling
+of paths, raw text, and the quoted display of bytes. An example is
+`f"{error.filename}"` inside an `OSError` handler.
+
 An alias such as `TextPath = typing.Union[Path, str]` can name a supported
 union of concrete builtins, `pathlib.Path` and `None` in annotations.
 Reassigning a text-or-path parameter with `folder = Path(folder)` narrows
@@ -1218,7 +1231,7 @@ is unsupported.
 
 String indexing uses an exact `int` and returns a one-code-point string. Negative indexes count from the end; out-of-range indexes raise `IndexError`. Strings remain valid UTF-8, so indexing, slicing and iteration operate on Unicode scalar values, including combining marks and supplementary characters, rather than bytes or grapheme clusters.
 
-`sequence[start:stop:step]` accepts a concrete list, string, or bytes and returns that same type. Typed boundaries supply context through a slice to literal receivers, so `return [][:]` works in a function returning `list[str]`; an existing list cannot change its element type. Each component may be an `int`, `None`, or `int | None`; omission is equivalent to `None`. Booleans are not integer bounds. Bounds and steps may have arbitrary precision, negative steps reverse traversal, bounds are clipped to the sequence, and a zero step raises `ValueError`. In particular, `values[::-1]` and `values[:-1:-1]` have different meanings. List slices create a separate list with shallow copies of the selected element references, preserving alias-visible mutations of contained objects.
+`sequence[start:stop:step]` accepts a concrete list, string, or bytes and returns that same type. Typed boundaries supply context through a slice to literal receivers, so `return [][:]` works in a function returning `list[str]`; an existing list cannot change its element type. For a `str | bytes` receiver, a slice preserves the active type. Bounds can be integers, booleans or `None`, including nullable integer and boolean locals. A boolean supplies zero or one. Omission is equivalent to `None`. Bounds and steps may have arbitrary precision, negative steps reverse traversal, bounds are clipped to the sequence, and a zero step raises `ValueError`. In particular, `values[::-1]` and `values[:-1:-1]` have different meanings. List slices create a separate list with shallow copies of the selected element references, preserving alias-visible mutations of contained objects.
 
 The receiver evaluates first, followed by start, stop and step in source order. All remain owned until the read completes; mutations performed by a bound expression affect the slice's current contents and length. A failed evaluation prevents later expressions and the read itself. The fixed layout does not support slice assignment or deletion, slice objects as user values, or string item assignment.
 
@@ -1626,6 +1639,24 @@ named time attributes include fractions, and their `_ns` counterparts retain
 nanoseconds. Linux and macOS also expose block size, blocks and device type.
 macOS exposes birth time, file flags and generation. OS failures retain the
 original path spelling in `OSError.filename`.
+
+On POSIX, `os.path.splitdrive` and `posixpath.splitdrive` share CPython
+3.14.5's Python function. Its result contains an empty drive of the same
+type and the original path after `os.fspath`. Direct calls can combine
+text, bytes, `Path` and checked path providers in a bounded input union.
+No drive letters or UNC names are stripped on POSIX. This interface
+does not supply Windows path parsing. Verify the source with
+`python3 tools/posix_path.py /path/to/Lib/posixpath.py --check`.
+[CPython's splitroot review](https://github.com/python/cpython/pull/101002#discussion_r1068958781)
+explains why POSIX keeps its simple drive operation. The
+[path conversion review](https://github.com/python/cpython/pull/118355#discussion_r1589992630)
+explains why the result must retain the converted input type.
+
+The target's native user and group ID functions support literal
+`hasattr(os, "geteuid")` and immediate calls such as
+`getattr(os, "getuid")()` when the named export exists. This does not
+assume that an unknown export is absent. The immediate call requires
+a two-argument lookup and the usual native function signature.
 
 On POSIX, `os.path`, `genericpath` and `posixpath` share the Python bodies of
 `getsize`, `getmtime`, `getatime` and `getctime`. They accept `str`, `bytes` and

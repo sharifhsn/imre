@@ -315,7 +315,13 @@ impl Checker<'_> {
             regex(ty)
                 || matches!(
                     ty,
-                    Type::Str | Type::Bool | Type::Int | Type::Bytes | Type::Float
+                    Type::Str
+                        | Type::Bool
+                        | Type::Int
+                        | Type::Bytes
+                        | Type::Float
+                        | Type::Path
+                        | Type::PurePath(_)
                 )
         };
         let payload = self.types.payload(value.ty);

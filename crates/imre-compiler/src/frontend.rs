@@ -7560,6 +7560,31 @@ impl<'a> Checker<'a> {
         if let Some(fields) = self.types.fields(receiver.ty) {
             return self.fixed_tuple_slice(receiver, &fields, slice);
         }
+        if self.types.is_text_bytes_union(receiver.ty) {
+            // Evaluate receiver and all three bounds before choosing the
+            // layout. A bound may rebind the source or raise an exception.
+            let mut scope = calls::ArgumentScope::default();
+            let source = scope.hold(self, receiver);
+            let mut bounds = Vec::new();
+            self.push_slice_bounds(&mut bounds, slice_bounds(slice))?;
+            for value in &mut bounds {
+                *value = scope.hold(self, std::mem::replace(value, Expr::none()));
+            }
+            let result = self
+                .map_protocol_arms(&source, &slice, "slice", |checker, arm| {
+                    let mut args = Vec::with_capacity(4);
+                    let ty = arm.ty;
+                    args.push(arm);
+                    args.extend_from_slice(&bounds);
+                    let value = Expr {
+                        ty,
+                        kind: ExprKind::Builtin(Builtin::Slice, args),
+                    };
+                    checker.coerce(value, source.ty, &slice)
+                })?
+                .expect("a text and bytes union has two concrete layouts");
+            return Ok(scope.finish(result));
+        }
         if !matches!(
             receiver.ty,
             Type::Str
@@ -7595,6 +7620,20 @@ impl<'a> Checker<'a> {
         })
     }
 
+    fn slice_index(
+        &mut self,
+        mut value: Expr,
+        index_type: Type,
+        at: ast::Expr<'_>,
+    ) -> Result<Expr, String> {
+        // Python accepts bool through __index__. Keep the original
+        // expression (it can have effects) and convert its value once.
+        if value.ty.is_bool() {
+            value = self.coerce(value, Type::Bool, &at)?;
+        }
+        self.coerce(self.integer_value(value), index_type, &at)
+    }
+
     fn push_slice_bounds(
         &mut self,
         args: &mut Vec<Expr>,
@@ -7603,7 +7642,20 @@ impl<'a> Checker<'a> {
         let index_type = self.types.optional(Type::Int);
         for bound in bounds {
             args.push(if let Some(bound) = bound {
-                self.expr_expected(bound, index_type)?
+                let value = self.expr_expected_if(bound, index_type, |checker, ty| {
+                    let ty = checker.types.payload(ty).unwrap_or(ty);
+                    ty.is_bool() || checker.types.is_bool_or_int(ty)
+                })?;
+                if value.ty == index_type {
+                    value
+                } else if self.types.payload(value.ty).is_some() {
+                    self.map_protocol_arms(&value, &bound, "slice bound", |checker, arm| {
+                        checker.slice_index(arm, index_type, bound)
+                    })?
+                    .expect("a nullable slice bound has two arms")
+                } else {
+                    self.slice_index(value, index_type, bound)?
+                }
             } else {
                 Expr::absent(index_type)
             });
@@ -15701,6 +15753,9 @@ impl<'a> Checker<'a> {
         {
             return Err(self.unsupported_builtin("__import__", &call));
         }
+        if let Some(name) = self.os_function_lookup(call.func()) {
+            return self.credential_call(call, name);
+        }
         if let Some(value) = self.os_flag_lookup(call)? {
             return Ok(value);
         }
@@ -20775,7 +20830,10 @@ impl<'a> Checker<'a> {
                                 && self
                                     .types
                                     .fields(arg.ty)
-                                    .is_some_and(|fields| fields.into_iter().all(scalar)))
+                                    .is_some_and(|fields| fields.into_iter().all(|ty| {
+                                        scalar(ty) || self.types.members(ty)
+                                            .is_some_and(|arms| arms.into_iter().all(scalar))
+                                    })))
                             || self
                                 .types
                                 .members(arg.ty)

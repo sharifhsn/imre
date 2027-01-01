@@ -2946,6 +2946,14 @@ impl SourceModule {
         Some((name, slot))
     }
 
+    /// Strict checking includes unused bundled functions. A unary POSIX
+    /// path operation can be checked on text when no caller provides a
+    /// layout. An actual call takes precedence, including bytes and custom
+    /// path-like objects. Never supply a default for a user declaration.
+    pub(crate) fn path_input_default(&self, function: &str) -> bool {
+        self.is_bundled(PATH_METADATA) && function == "splitdrive"
+    }
+
     /// The public stub for this private fixed implementation, after import selection.
     pub(crate) fn implementation_stub(&self) -> Option<&'static str> {
         (self.is_bundled(TEXTWRAP_WRAPPER) || self.is_bundled(TEXTWRAP_FUNCTIONS))
@@ -4504,6 +4512,11 @@ fn checked_stdlib_owner(module: IntrinsicModule, name: &str) -> Option<&'static 
     match (module, name) {
         (IntrinsicModule::Contextlib, "suppress") => Some(CONTEXTLIB_SUPPRESS),
         (IntrinsicModule::Inspect, "cleandoc") => Some("inspect"),
+        (IntrinsicModule::PosixPath | IntrinsicModule::OsPath, "splitdrive")
+            if os::symbol("stat").is_some() =>
+        {
+            Some(PATH_METADATA)
+        }
         (
             IntrinsicModule::GenericPath | IntrinsicModule::PosixPath | IntrinsicModule::OsPath,
             "getsize" | "getmtime" | "getatime" | "getctime",
@@ -6665,7 +6678,14 @@ impl<'a> Loader<'a> {
                     }),
                     _ => false,
                 }))
-            .then_some((PATH_METADATA, include_str!("../stdlib/path_metadata.py"))),
+            .then_some((
+                PATH_METADATA,
+                concat!(
+                    include_str!("../stdlib/path_metadata.py"),
+                    "\n",
+                    include_str!("../stdlib/posix_path.py"),
+                ),
+            )),
             (module == Some(IntrinsicModule::Contextlib)
                 && imports.is_none_or(|names| {
                     names

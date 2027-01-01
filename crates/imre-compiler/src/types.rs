@@ -926,6 +926,21 @@ impl Types {
         self.0.borrow_mut().hashable_records = records;
     }
 
+    /// Text, raw bytes, Path and a checked path-protocol provider can
+    /// share a bounded input layout. Let canonical_union decide whether
+    /// their concrete tags are compatible and preserve a single dispatch.
+    pub(crate) fn path_input(&self, ty: Type) -> bool {
+        let supported = |ty| match ty {
+            Type::Str | Type::Bytes | Type::Path => true,
+            Type::Class(id) => self.0.borrow().pathlike_records.contains(&id),
+            _ => false,
+        };
+        supported(ty)
+            || self
+                .members(ty)
+                .is_some_and(|arms| arms.into_iter().all(supported))
+    }
+
     pub(crate) fn set_pathlike_records(&self, records: HashSet<usize>) {
         self.0.borrow_mut().pathlike_records = records;
     }

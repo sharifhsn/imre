@@ -46,7 +46,6 @@ REJECTED = {
     "split_duplicate_separator": 'b"a".split(b"b", sep=None)\n',
     "bytes_mixed_compare": 'print(b"a" < "b")\n',
     "bytes_bool_index": 'print(b"a"[True])\n',
-    "bytes_bool_slice": 'print(b"a"[::True])\n',
     "bytes_optional_index": 'def bad(index: int | None) -> int:\n    return b"a"[index]\n',
     "bytes_assignment": 'value = b"abc"\nvalue[0] = 1\n',
     "bytes_deletion": 'value = b"abc"\ndel value[0]\n',

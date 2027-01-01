@@ -433,8 +433,17 @@ impl Checker<'_> {
                 break ty;
             }
             match operand.classify() {
-                ast::ExprKind::Name(_) => {
-                    let rhs = match session.stored_value(self.module, operand, parsed)? {
+                ast::ExprKind::Name(name) => {
+                    // A loop header or a branch join can have several reaching
+                    // definitions while the local already has one checked ABI.
+                    // Use that layout for the empty container. Do not choose a
+                    // defining expression, assume the slot is initialized, or
+                    // forward a value. The ordinary read and all stores still
+                    // run through the binder, including on exceptional edges.
+                    let Some(stored) = session.stored_value(self.module, operand, parsed) else {
+                        break self.locals[*self.names.get(name.id())?];
+                    };
+                    let rhs = match stored {
                         StoredValue::Parameter => {
                             let storage = self.known_storage(operand)?;
                             // A guard may already have eliminated the record
@@ -3177,6 +3186,16 @@ impl Inference {
                 for (id, index) in self.empty_list_arguments.take() {
                     self.learn_parameter(id, index, Type::ListInt);
                 }
+                if !graph.reachable_only() {
+                    for (module, function, signature) in &*definitions {
+                        if graph.modules[*module]
+                            .path_input_default(function.node().name().as_str())
+                            && !self.pending.borrow()[signature.id].used_as_value
+                        {
+                            self.learn_parameter(signature.id, 0, Type::Str);
+                        }
+                    }
+                }
                 if self.revision.get() != before {
                     continue;
                 }
@@ -3711,6 +3730,9 @@ impl Checker<'_> {
                         {
                             return Some(types.int_or_float());
                         }
+                        if inferred && prior != actual && types.path_input(prior) && types.path_input(actual) {
+                            return types.join(prior, actual).filter(|&layout| layout != prior);
+                        }
                         if inferred
                             && (prior == Type::None || actual == Type::None)
                             && prior != Type::Unrepresented
@@ -3767,10 +3789,11 @@ impl Checker<'_> {
                         }
                         return direct_value(checker, supplied, ty, node);
                     }
-                    // An inferred argument can supply the optional layout for a prior
-                    // None or its payload, or the union of two supported text layouts.
+                    // Revisit finite path inputs even after the second
+                    // spelling established a union. Each newly observed
+                    // alternative invalidates the inferred result.
                     if inferred
-                        && (matches!(ty, Type::None | Type::Str | Type::Bytes)
+                        && (ty == Type::None || types.path_input(ty)
                             || types.element(ty) == Some(Type::Str))
                     {
                         let lines = types.list(Type::Str);

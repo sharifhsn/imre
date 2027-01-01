@@ -91,14 +91,23 @@ pub(super) unsafe fn insert_row(parts: &[ListPart]) -> Option<Result<*const Obje
                     .values
                     .try_reserve_exact(total)
                     .map_err(|_| Error::allocation())?;
-                for piece in [
-                    &input[first],
-                    std::slice::from_ref(&row.first),
-                    &input[last],
-                ] {
-                    crate::ListOwner::retain_repeated_words(piece, 1);
-                    result.values.extend_from_slice(piece);
+                // One pass over the source owners and one publication of
+                // the destination length. In particular a shared row in both
+                // slices needs a separate owner for each occurrence.
+                let mut out = result.values.as_mut_ptr();
+                let start = out;
+                for &word in input[first].iter().chain([&row.first]).chain(&input[last]) {
+                    // SAFETY: the three disjoint destination regions contain
+                    // exactly total words, reserved above. Both sources stay
+                    // rooted throughout and no callback runs during a retain.
+                    if word != 0 {
+                        crate::ListOwner::increment_strong_count(word as *const crate::List);
+                    }
+                    out.write(word);
+                    out = out.add(1);
                 }
+                debug_assert_eq!(out, start.add(total));
+                result.values.set_len(total);
                 crate::ObjectOwner::try_new(Object(StorageCell::new(result.into_storage())))
                     .map(crate::ObjectOwner::into_raw)
                     .map_err(|_| Error::memory_error())

@@ -148,6 +148,7 @@ SPECIALIZATIONS = (
     "classes/manual_post_init.py",
     "containers/sorted_pair_list.py",
     "containers/filtered_rows.py",
+    "containers/short_joins.py",
     "processes/explicit_capture.py",
     "containers/dictionaries.py",
     "containers/numbered_keys.py",

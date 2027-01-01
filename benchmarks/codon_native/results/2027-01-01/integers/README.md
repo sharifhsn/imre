@@ -6,6 +6,10 @@ addition, subtraction and multiplication (including augmented stores) wrap.
 Literals, division, shifts, conversions and storage still use Python integers.
 These diagnostic cases are separate from the [Python-semantics results](../README.md).
 
+The [inline literal measurements](literals/README.md) cover a later
+Python-semantics optimization. They compare a targeted loop with the
+same change applied to the Go benchmark.
+
 ## Results
 
 Median elapsed milliseconds for 12 interleaved process launches on one CPU

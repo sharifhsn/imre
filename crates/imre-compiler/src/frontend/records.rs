@@ -1220,7 +1220,11 @@ impl Checker<'_> {
 
     /// An erased receiver shadows module-level bindings with the same name.
     pub(super) fn is_class_receiver(&self, expression: ast::Expr<'_>) -> bool {
-        matches!(expression.classify(), ast::ExprKind::Name(name) if self.class_receiver.as_deref() == Some(name.id()))
+        self.class_receiver.as_deref().is_some_and(|receiver| {
+            expression
+                .as_name_expr()
+                .is_some_and(|name| name.id() == receiver)
+        })
     }
 
     /// Checks the lexical root before resolving a static namespace path.
@@ -1250,7 +1254,7 @@ impl Checker<'_> {
         {
             return Some(binding);
         }
-        if self.is_class_receiver(root)
+        if self.class_receiver.as_deref() == Some(name)
             || self.shadowing_locals.contains(name)
             || self
                 .names
@@ -1277,14 +1281,15 @@ impl Checker<'_> {
     /// Resolve a read from an initialized local or a class name. A receiver
     /// expression with effects must still be evaluated by ordinary attribute lowering.
     fn fixed_class_binding(&self, attr: ast::ExprAttribute<'_>) -> Option<Binding> {
-        if let ast::ExprKind::Attribute(parent) = attr.value().classify() {
+        let base = attr.value();
+        if let ast::ExprKind::Attribute(parent) = base.classify() {
             let Binding::IntrinsicModule(module) = self.fixed_class_binding(parent)? else {
                 return None;
             };
             return module.symbol(attr.attr().as_str());
         }
-        let name = attr.value().as_name_expr()?.id();
-        let class = if self.is_class_receiver(attr.value()) {
+        let name = base.as_name_expr()?.id();
+        let class = if self.class_receiver.as_deref() == Some(name) {
             self.class?
         } else if let Some(&slot) = self.names.get(name) {
             if !self.assigned.contains(&slot) {
@@ -1295,7 +1300,7 @@ impl Checker<'_> {
             };
             class
         } else {
-            let Binding::Definition(id) = self.graph.resolve(self.module, attr.value())? else {
+            let Binding::Definition(id) = self.graph.resolve(self.module, base)? else {
                 return None;
             };
             *self.classes.declarations.ids.get(&id)?

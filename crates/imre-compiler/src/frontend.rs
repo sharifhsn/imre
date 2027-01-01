@@ -14694,17 +14694,19 @@ impl<'a> Checker<'a> {
                 return self.task_await(value, false, &awaited);
             }
             ast::ExprKind::Attribute(attribute) => {
+                // Borrow each child once across the protocol and descriptor checks.
+                let member_name = attribute.attr().as_str();
+                let base_expr = attribute.value();
                 if self.graph.modules[self.module].reads_spec_parent(attribute)
                     && !self.names.contains_key("__spec__")
-                    && self.graph.reads_implicit(self.module, attribute.value())
+                    && self.graph.reads_implicit(self.module, base_expr)
                     && let Some(parent) = self.graph.module_package(self.module)
                 {
-                    self.graph
-                        .checked_spec_name(self.module, attribute.value().range());
+                    self.graph.checked_spec_name(self.module, base_expr.range());
                     return Ok(unpacking::string(parent.to_owned()));
                 }
-                if attribute.attr().as_str() == "__name__"
-                    && let Some(call) = attribute.value().as_call_expr()
+                if member_name == "__name__"
+                    && let Some(call) = base_expr.as_call_expr()
                     && self.unshadowed_builtin(call.func(), "type")
                     && call.arguments().keywords().is_empty()
                     && let Some([arg @ ast::ExprKind::Name(local)]) = call
@@ -14727,8 +14729,8 @@ impl<'a> Checker<'a> {
                         kind: ExprKind::Builtin(Builtin::ExceptionClassName, vec![exception]),
                     });
                 }
-                if attribute.attr().as_str() == "__qualname__"
-                    && let Some(call) = attribute.value().as_call_expr()
+                if member_name == "__qualname__"
+                    && let Some(call) = base_expr.as_call_expr()
                     && self.unshadowed_builtin(call.func(), "type")
                     && let Some([argument]) = call.arguments().args().as_array()
                     && call.arguments().keywords().is_empty()
@@ -14744,11 +14746,11 @@ impl<'a> Checker<'a> {
                 }
                 if self.unsupported_deque_descriptor(attribute) {
                     return Err(self.unsupported_builtin(
-                        &format!("collections.deque.{}", attribute.attr().as_str()),
+                        &format!("collections.deque.{}", member_name),
                         &attribute,
                     ));
                 }
-                if attribute.attr().as_str() == "MISSING"
+                if member_name == "MISSING"
                     && base_binding == Some(Binding::Intrinsic(Intrinsic::ContextToken))
                 {
                     return Ok(contextvars::op(
@@ -14757,7 +14759,7 @@ impl<'a> Checker<'a> {
                         vec![],
                     ));
                 }
-                if matches!(attribute.attr().as_str(), "machinery" | "metadata" | "util")
+                if matches!(member_name, "machinery" | "metadata" | "util")
                     && base_binding
                         == Some(Binding::IntrinsicModule(
                             crate::modules::IntrinsicModule::Importlib,
@@ -14774,8 +14776,8 @@ impl<'a> Checker<'a> {
                         ),
                     ));
                 }
-                if let Some(class) = self.local_class(attribute.value())? {
-                    let value = match attribute.attr().as_str() {
+                if let Some(class) = self.local_class(base_expr)? {
+                    let value = match member_name {
                         "__name__" => class.name.as_str(),
                         "__qualname__" => class.qualname.as_str(),
                         "__module__" => self.runtime_module_name(self.module),
@@ -14794,23 +14796,16 @@ impl<'a> Checker<'a> {
                 {
                     return Ok(flag);
                 }
-                if matches!(
-                    attribute.attr().as_str(),
-                    "__module__" | "__qualname__" | "__name__"
-                ) && let Some(owner) = attribute.value().as_attribute_expr()
+                if matches!(member_name, "__module__" | "__qualname__" | "__name__")
+                    && let Some(owner) = base_expr.as_attribute_expr()
                     && owner.attr().as_str() == "__class__"
                 {
                     let receiver = self.expr(owner.value())?;
-                    if matches!(receiver.ty, Type::PythonAst(_))
-                        && attribute.attr().as_str() == "__name__"
-                    {
+                    if matches!(receiver.ty, Type::PythonAst(_)) && member_name == "__name__" {
                         return Ok(python_ast::class_name(receiver));
                     }
                     if self.types.is_line_stream(receiver.ty) {
-                        return Ok(self.stream_class_text(
-                            receiver,
-                            attribute.attr().as_str() == "__module__",
-                        ));
+                        return Ok(self.stream_class_text(receiver, member_name == "__module__"));
                     }
                     if let Type::Class(base) = receiver.ty
                         && !self.unittest_case(base)
@@ -14826,7 +14821,7 @@ impl<'a> Checker<'a> {
                     return self.struct_time_class_field(attribute);
                 }
                 if matches!(
-                    (base_binding, attribute.attr().as_str()),
+                    (base_binding, member_name),
                     (
                         Some(Binding::Intrinsic(Intrinsic::SplitResult { bytes: false })),
                         "_encoded_counterpart"
@@ -14841,10 +14836,7 @@ impl<'a> Checker<'a> {
                 }
                 if let Some((origin, declaration)) = self.namedtuple_factory(base_binding) {
                     if matches!(origin, crate::types::TupleOrigin::Declaration(_))
-                        && declaration
-                            .fields
-                            .iter()
-                            .any(|field| field == attribute.attr().as_str())
+                        && declaration.fields.iter().any(|field| field == member_name)
                     {
                         return Err(
                             self.unsupported_builtin("namedtuple field descriptor", &attribute)
@@ -14852,20 +14844,18 @@ impl<'a> Checker<'a> {
                     }
                     return self.namedtuple_class_attribute(attribute, &declaration);
                 }
-                if let Some(method) = ir::StrDescriptor::named(attribute.attr().as_str())
-                    && self.unshadowed_builtin(attribute.value(), "str")
+                if let Some(method) = ir::StrDescriptor::named(member_name)
+                    && self.unshadowed_builtin(base_expr, "str")
                 {
                     return Ok(inspect::descriptor(method));
                 }
-                if attribute.attr().as_str() == "join"
-                    && self.unshadowed_builtin(attribute.value(), "str")
-                {
+                if member_name == "join" && self.unshadowed_builtin(base_expr, "str") {
                     return Ok(self.string_join_value(None));
                 }
                 if let Some(Binding::Intrinsic(
                     stream @ (Intrinsic::Stdin | Intrinsic::OriginalStdout | Intrinsic::Stderr),
                 )) = base_binding
-                    && matches!(attribute.attr().as_str(), "encoding" | "errors")
+                    && matches!(member_name, "encoding" | "errors")
                 {
                     let descriptor = match stream {
                         Intrinsic::Stdin => 0,
@@ -14878,24 +14868,22 @@ impl<'a> Checker<'a> {
                         kind: ExprKind::Builtin(
                             Builtin::SysStreamText {
                                 descriptor,
-                                errors: attribute.attr().as_str() == "errors",
+                                errors: member_name == "errors",
                             },
                             vec![],
                         ),
                     });
                 }
-                if let Some(class) =
-                    self.class_reference_with_binding(attribute.value(), || base_binding)
-                {
-                    if let Some(member) = self.enum_member(class, attribute.attr().as_str()) {
+                if let Some(class) = self.class_reference_with_binding(base_expr, || base_binding) {
+                    if let Some(member) = self.enum_member(class, member_name) {
                         return Ok(member);
                     }
                     return self.class_attribute(attribute, class, None, None);
                 }
                 // Read through a bound binary method without exposing its
                 // erased context as an arbitrary Python object.
-                if attribute.attr().as_str() == "name"
-                    && let ast::ExprKind::Attribute(owner) = attribute.value().classify()
+                if member_name == "name"
+                    && let ast::ExprKind::Attribute(owner) = base_expr.classify()
                     && owner.attr().as_str() == "__self__"
                     && let ast::ExprKind::Name(name) = owner.value().classify()
                     && let Some(&slot) = self.names.get(name.id())
@@ -14910,23 +14898,21 @@ impl<'a> Checker<'a> {
                         kind: ExprKind::Builtin(Builtin::BinaryReaderName, vec![reader]),
                     });
                 }
-                let receiver = self.expr(attribute.value())?;
-                if receiver.ty == Type::ExceptionClass && attribute.attr().as_str() == "__name__" {
+                let receiver = self.expr(base_expr)?;
+                if receiver.ty == Type::ExceptionClass && member_name == "__name__" {
                     return Ok(Expr {
                         ty: Type::Str,
                         kind: ExprKind::Builtin(Builtin::ExceptionClassName, vec![receiver]),
                     });
                 }
-                if matches!(receiver.ty, Type::NullContext(_))
-                    && attribute.attr().as_str() == "enter_result"
-                {
+                if matches!(receiver.ty, Type::NullContext(_)) && member_name == "enter_result" {
                     return Ok(self.null_result(receiver));
                 }
                 if let Type::BinaryStruct(id) = receiver.ty {
                     return self.binary_struct_member(attribute, receiver, id);
                 }
                 if matches!(receiver.ty, Type::RegexPattern | Type::RegexBytesPattern) {
-                    let member = match attribute.attr().as_str() {
+                    let member = match member_name {
                         "pattern" => Some((
                             if receiver.ty == Type::RegexBytesPattern {
                                 Type::Bytes
@@ -14946,12 +14932,10 @@ impl<'a> Checker<'a> {
                     }
                 }
                 if self.types.payload(receiver.ty).unwrap_or(receiver.ty) == Type::Unrepresented {
-                    return Err(self.unsupported_builtin(attribute.attr().as_str(), &attribute));
+                    return Err(self.unsupported_builtin(member_name, &attribute));
                 }
-                if receiver.ty == Type::Float
-                    && matches!(attribute.attr().as_str(), "real" | "imag")
-                {
-                    if attribute.attr().as_str() == "real" {
+                if receiver.ty == Type::Float && matches!(member_name, "real" | "imag") {
+                    if member_name == "real" {
                         return Ok(receiver);
                     }
                     let zero = Expr {
@@ -14961,12 +14945,12 @@ impl<'a> Checker<'a> {
                     return Ok(self.evaluated_receiver(Some(receiver), zero));
                 }
                 if let Type::Class(base) = receiver.ty
-                    && attribute.attr().as_str() == "__class__"
+                    && member_name == "__class__"
                 {
                     return self.instance_class(base, receiver, attribute);
                 }
                 if let Type::WeakProxy(class) = receiver.ty
-                    && attribute.attr().as_str() == "__class__"
+                    && member_name == "__class__"
                 {
                     return self.dispatch_record(
                         class,
@@ -14984,12 +14968,12 @@ impl<'a> Checker<'a> {
                     return Ok(wrapped);
                 }
                 let receiver = self.class_object_view(receiver);
-                if let Some(ty) = self.function_list(receiver.ty, attribute.attr().as_str()) {
+                if let Some(ty) = self.function_list(receiver.ty, member_name) {
                     return Ok(Expr {
                         ty,
                         kind: ExprKind::Builtin(
                             Builtin::Typing(ir::TypingOperation::GetList),
-                            vec![receiver, unpacking::string(attribute.attr().as_str())],
+                            vec![receiver, unpacking::string(member_name)],
                         ),
                     });
                 }
@@ -14999,7 +14983,7 @@ impl<'a> Checker<'a> {
                         Type::FunctionRef | Type::FunctionValue | Type::Callable(_)
                     )
                 {
-                    let name = attribute.attr().as_str();
+                    let name = member_name;
                     if name == "__doc__" {
                         return Ok(Expr {
                             ty: self.types.optional(Type::Str),
@@ -15023,7 +15007,7 @@ impl<'a> Checker<'a> {
                     return self.annotation_attribute(receiver, attribute);
                 }
                 if let Type::ChainMap(id) = receiver.ty
-                    && attribute.attr().as_str() == "maps"
+                    && member_name == "maps"
                 {
                     return Ok(Expr {
                         ty: self.types.list(Type::Dict(id)),
@@ -15031,12 +15015,11 @@ impl<'a> Checker<'a> {
                     });
                 }
                 if receiver.ty == Type::SourceModule
-                    && let Some(field) =
-                        self.source_metadata(attribute.attr().as_str(), vec![receiver.clone()])
+                    && let Some(field) = self.source_metadata(member_name, vec![receiver.clone()])
                 {
                     return Ok(field);
                 }
-                if attribute.attr().as_str() == "default_factory"
+                if member_name == "default_factory"
                     && self.types.is_default_sequence_dict(receiver.ty)
                 {
                     return self.default_factory(receiver, attribute);
@@ -15044,11 +15027,11 @@ impl<'a> Checker<'a> {
                 if let Type::ForwardRef(layout) = receiver.ty {
                     return self.forward_ref_attribute(layout, receiver, attribute);
                 }
-                if let Some(field) = self.partial_attribute(&receiver, attribute.attr().as_str()) {
+                if let Some(field) = self.partial_attribute(&receiver, member_name) {
                     return Ok(field);
                 }
                 if let Type::Placeholder(kind) = receiver.ty {
-                    let result = match (kind, attribute.attr().as_str()) {
+                    let result = match (kind, member_name) {
                         (ir::PlaceholderKind::Value, "__class__") => {
                             partials::singleton(ir::PlaceholderKind::Class)
                         }
@@ -15072,15 +15055,12 @@ impl<'a> Checker<'a> {
                     return Ok(partials::after(receiver, result));
                 }
                 if let Type::CmpKey(frame, bound) = receiver.ty
-                    && attribute.attr().as_str() == "obj"
+                    && member_name == "obj"
                 {
                     return Ok(self.cmp_key_obj(receiver, frame, bound));
                 }
                 if receiver.ty == Type::BuiltinClass
-                    && matches!(
-                        attribute.attr().as_str(),
-                        "__name__" | "__qualname__" | "__module__"
-                    )
+                    && matches!(member_name, "__name__" | "__qualname__" | "__module__")
                 {
                     return Ok(Self::class_name_part(receiver, attribute));
                 }
@@ -15090,7 +15070,7 @@ impl<'a> Checker<'a> {
                 if receiver.ty == Type::SysImplementation {
                     let index = crate::version::IMPLEMENTATION
                         .iter()
-                        .position(|&name| name == attribute.attr().as_str())
+                        .position(|&name| name == member_name)
                         .ok_or_else(|| {
                             error(
                                 self.source,
@@ -15103,7 +15083,7 @@ impl<'a> Checker<'a> {
                         kind: ExprKind::Field(Box::new(receiver), index),
                     });
                 }
-                if let Some(field) = self.url_property(&receiver, attribute.attr().as_str()) {
+                if let Some(field) = self.url_property(&receiver, member_name) {
                     return Ok(field);
                 }
                 if let Some(declaration) = self.types.tuple_metadata(receiver.ty) {
@@ -15114,24 +15094,23 @@ impl<'a> Checker<'a> {
                         return self.stat_result_attribute(receiver, attribute, &declaration);
                     }
                     if let Some(class) = self.tuple_class(receiver.ty)
-                        && self.has_property(class, attribute.attr().as_str())
+                        && self.has_property(class, member_name)
                     {
                         return self.class_attribute(attribute, class, Some(receiver), None);
                     }
                     return self.namedtuple_instance_attribute(attribute, receiver, &declaration);
                 }
-                if receiver.ty == Type::Str && attribute.attr().as_str() == "join" {
+                if receiver.ty == Type::Str && member_name == "join" {
                     return Ok(self.string_join_value(Some(receiver)));
                 }
                 if matches!(
                     receiver.ty,
                     Type::Str | Type::StrLiteral(_) | Type::StrEnum(_)
-                ) && imre_ast::strings::STR_METHODS.contains(&attribute.attr().as_str())
+                ) && imre_ast::strings::STR_METHODS.contains(&member_name)
                 {
-                    return Err(self.unsupported_builtin(
-                        &format!("bound str.{}", attribute.attr().as_str()),
-                        &attribute,
-                    ));
+                    return Err(
+                        self.unsupported_builtin(&format!("bound str.{}", member_name), &attribute)
+                    );
                 }
                 if matches!(
                     receiver.ty,
@@ -15140,16 +15119,14 @@ impl<'a> Checker<'a> {
                         | Type::TextIO
                         | Type::TextWrapper
                         | Type::StringIO
-                ) && attribute.attr().as_str() == "readline"
+                ) && member_name == "readline"
                 {
                     return self.readline_value(receiver, attribute);
                 }
-                if receiver.ty == Type::JsonDecoder && attribute.attr().as_str() == "decode" {
+                if receiver.ty == Type::JsonDecoder && member_name == "decode" {
                     return self.json_load_callable(Some(receiver), None, &attribute);
                 }
-                if attribute.attr().as_str() == "reverse"
-                    && self.types.element(receiver.ty).is_some()
-                {
+                if member_name == "reverse" && self.types.element(receiver.ty).is_some() {
                     let receiver = self.mutation_receiver(receiver, &attribute)?;
                     return Ok(self.builtin_callable(
                         Some(receiver),
@@ -15158,7 +15135,7 @@ impl<'a> Checker<'a> {
                         Type::None,
                     ));
                 }
-                if matches!(attribute.attr().as_str(), "keys" | "values" | "items")
+                if matches!(member_name, "keys" | "values" | "items")
                     && self.types.mapping(receiver.ty).is_some()
                 {
                     return Err(
@@ -15168,7 +15145,7 @@ impl<'a> Checker<'a> {
                 if let Some(element) = self.types.deque_element(receiver.ty) {
                     return self.deque_attribute(attribute, receiver, element);
                 }
-                if attribute.attr().as_str() == "args"
+                if member_name == "args"
                     && let Some(class) = self.exception_argument_owner(receiver.ty)
                 {
                     let field =
@@ -15194,7 +15171,7 @@ impl<'a> Checker<'a> {
                         }]),
                     });
                 }
-                if attribute.attr().as_str() == "__traceback__"
+                if member_name == "__traceback__"
                     && matches!(
                         receiver.ty,
                         Type::Exception
@@ -15205,17 +15182,15 @@ impl<'a> Checker<'a> {
                 {
                     return Err(self.unsupported_builtin("exception.__traceback__", &attribute));
                 }
-                let receiver = if matches!(
-                    attribute.attr().as_str(),
-                    "__cause__" | "__suppress_context__"
-                ) && matches!(receiver.ty, Type::NamedException(_))
+                let receiver = if matches!(member_name, "__cause__" | "__suppress_context__")
+                    && matches!(receiver.ty, Type::NamedException(_))
                 {
                     self.coerce(receiver, Type::Exception, &attribute)?
                 } else {
                     Self::exception_record(receiver)
                 };
                 let receiver = self.checked_record_receiver(Self::weak_target(receiver), attribute);
-                if let Some(value) = self.proxy_buffer(&receiver, attribute.attr().as_str())? {
+                if let Some(value) = self.proxy_buffer(&receiver, member_name)? {
                     return Ok(value);
                 }
                 let receiver = match self.select_stream_member(receiver, attribute, None)? {
@@ -15227,7 +15202,7 @@ impl<'a> Checker<'a> {
                 }
                 if let Type::IntEnum(class) | Type::StrEnum(class) | Type::Enum(class) = receiver.ty
                 {
-                    match attribute.attr().as_str() {
+                    match member_name {
                         "name" => {
                             return Ok(Expr {
                                 ty: Type::Str,
@@ -15295,7 +15270,7 @@ impl<'a> Checker<'a> {
                     }
                 }
                 if receiver.ty == Type::NativeModule {
-                    return Ok(self.errno_attribute(receiver, attribute.attr().as_str()));
+                    return Ok(self.errno_attribute(receiver, member_name));
                 }
                 if matches!(receiver.ty, Type::ZipFile | Type::ZipInfo) {
                     return self.zip_attribute(receiver, attribute);
@@ -15309,21 +15284,19 @@ impl<'a> Checker<'a> {
                 if let Type::SimpleNamespace(id) = receiver.ty {
                     return self.namespace_attribute(receiver, id, attribute);
                 }
-                if matches!(receiver.ty, Type::CsvReader(_))
-                    && attribute.attr().as_str() == "line_num"
-                {
+                if matches!(receiver.ty, Type::CsvReader(_)) && member_name == "line_num" {
                     return Ok(Expr {
                         ty: Type::Int,
                         kind: ExprKind::Builtin(Builtin::CsvLineNumber, vec![receiver]),
                     });
                 }
-                if receiver.ty == Type::CodecInfo && attribute.attr().as_str() == "name" {
+                if receiver.ty == Type::CodecInfo && member_name == "name" {
                     return Ok(Expr {
                         ty: Type::Str,
                         kind: ExprKind::Builtin(Builtin::CodecName, vec![receiver]),
                     });
                 }
-                if receiver.ty == Type::CodecInfo && attribute.attr().as_str() == "streamwriter" {
+                if receiver.ty == Type::CodecInfo && member_name == "streamwriter" {
                     return Ok(codecs::writer(
                         ir::WriterOperation::Class,
                         Type::CodecWriterClass,
@@ -15331,7 +15304,7 @@ impl<'a> Checker<'a> {
                     ));
                 }
                 if matches!(receiver.ty, Type::CodecWriterClass | Type::CodecWriter) {
-                    let (op, ty) = match (receiver.ty, attribute.attr().as_str()) {
+                    let (op, ty) = match (receiver.ty, member_name) {
                         (_, "encoding") => (ir::WriterOperation::Encoding, Type::Str),
                         (Type::CodecWriter, "errors") => (ir::WriterOperation::Errors, Type::Str),
                         (Type::CodecWriter, "stream") => {
@@ -15350,14 +15323,14 @@ impl<'a> Checker<'a> {
                 if receiver.ty == Type::Hash {
                     return self.hash_attribute(receiver, attribute);
                 }
-                if receiver.ty == Type::JsonDecoder && attribute.attr().as_str() == "memo" {
+                if receiver.ty == Type::JsonDecoder && member_name == "memo" {
                     return Ok(Expr {
                         ty: self.types.dict(Type::Str, Type::Str),
                         kind: ExprKind::Builtin(Builtin::JsonDecoderMemo, vec![receiver]),
                     });
                 }
-                if calendar::unsupported_member(receiver.ty, attribute.attr().as_str())
-                    || calendar::date_isoformat(receiver.ty, attribute.attr().as_str())
+                if calendar::unsupported_member(receiver.ty, member_name)
+                    || calendar::date_isoformat(receiver.ty, member_name)
                 {
                     return Err(self.unsupported_builtin("datetime instance member", &attribute));
                 }
@@ -15404,7 +15377,7 @@ impl<'a> Checker<'a> {
                 ) {
                     if receiver.ty == Type::Exception
                         && matches!(
-                            attribute.attr().as_str(),
+                            member_name,
                             "encoding" | "object" | "start" | "end" | "reason"
                         )
                     {
@@ -15412,7 +15385,7 @@ impl<'a> Checker<'a> {
                             self.unsupported_builtin("Unicode exception attributes", &attribute)
                         );
                     }
-                    if attribute.attr().as_str() == "args"
+                    if member_name == "args"
                         && let ExprKind::Local(slot) = receiver.kind
                         && let Some(issue) = self
                             .caught_exception(slot)
@@ -15426,7 +15399,7 @@ impl<'a> Checker<'a> {
                             ),
                         });
                     }
-                    let (ty, builtin) = match attribute.attr().as_str() {
+                    let (ty, builtin) = match member_name {
                         "characters_written" => (
                             Type::Int,
                             Builtin::process(ir::ProcessOperation::OsErrorField(4)),
@@ -15489,29 +15462,25 @@ impl<'a> Checker<'a> {
                         kind: ExprKind::Builtin(builtin, vec![receiver]),
                     });
                 }
-                if let Some(value) = self.context_attribute(&receiver, attribute.attr().as_str()) {
+                if let Some(value) = self.context_attribute(&receiver, member_name) {
                     return Ok(value);
                 }
                 if receiver.ty == Type::TextWrapper
-                    && let Some(value) =
-                        self.wrapper_attribute(&receiver, attribute.attr().as_str())
+                    && let Some(value) = self.wrapper_attribute(&receiver, member_name)
                 {
                     return Ok(value);
                 }
                 if receiver.ty == Type::StringIO
-                    && let Some(value) =
-                        self.string_io_attribute(&receiver, attribute.attr().as_str())
+                    && let Some(value) = self.string_io_attribute(&receiver, member_name)
                 {
                     return Ok(value);
                 }
-                if matches!(
-                    attribute.attr().as_str(),
-                    "buffer" | "write_through" | "line_buffering"
-                ) && self.types.payload(receiver.ty).unwrap_or(receiver.ty) == Type::TextIO
+                if matches!(member_name, "buffer" | "write_through" | "line_buffering")
+                    && self.types.payload(receiver.ty).unwrap_or(receiver.ty) == Type::TextIO
                 {
                     return Err(self.unsupported_builtin("text stream buffer", &attribute));
                 }
-                if matches!(attribute.attr().as_str(), "encoding" | "errors")
+                if matches!(member_name, "encoding" | "errors")
                     && matches!(
                         self.types.payload(receiver.ty).unwrap_or(receiver.ty),
                         Type::TextIO | Type::TextOutput
@@ -15521,20 +15490,18 @@ impl<'a> Checker<'a> {
                         ty: self.types.optional(Type::Str),
                         kind: ExprKind::Builtin(
                             Builtin::TextMetadata {
-                                errors: attribute.attr().as_str() == "errors",
+                                errors: member_name == "errors",
                             },
-                            vec![self.optional_stream(receiver, attribute.attr().as_str())],
+                            vec![self.optional_stream(receiver, member_name)],
                         ),
                     });
                 }
                 if self.types.is_io_union(receiver.ty)
-                    && matches!(attribute.attr().as_str(), "closed" | "encoding" | "errors")
+                    && matches!(member_name, "closed" | "encoding" | "errors")
                 {
-                    return Ok(self
-                        .io_operation(receiver, attribute.attr().as_str(), None)
-                        .unwrap());
+                    return Ok(self.io_operation(receiver, member_name, None).unwrap());
                 }
-                if receiver.ty == Type::TextOutput && attribute.attr().as_str() == "closed" {
+                if receiver.ty == Type::TextOutput && member_name == "closed" {
                     let file = Expr {
                         ty: Type::TextIO,
                         kind: ExprKind::Builtin(
@@ -15554,7 +15521,7 @@ impl<'a> Checker<'a> {
                         | Type::StringIO
                         | Type::BinaryIO
                         | Type::BytesIO
-                ) && attribute.attr().as_str() == "closed"
+                ) && member_name == "closed"
                 {
                     return Ok(Expr {
                         ty: Type::Bool,
@@ -15568,18 +15535,16 @@ impl<'a> Checker<'a> {
                         ),
                     });
                 }
-                if matches!(attribute.attr().as_str(), "object" | "multiple")
+                if matches!(member_name, "object" | "multiple")
                     && let Type::Class(class) = receiver.ty
                     && self.bundled_mock_class(class, "_PatchFactory")
                 {
                     return Err(self.unsupported_builtin(
-                        &format!("unittest.mock.patch.{}", attribute.attr().as_str()),
+                        &format!("unittest.mock.patch.{}", member_name),
                         &attribute,
                     ));
                 }
-                if matches!(attribute.attr().as_str(), "args" | "kwargs")
-                    && self.mock_call_record(receiver.ty)
-                {
+                if matches!(member_name, "args" | "kwargs") && self.mock_call_record(receiver.ty) {
                     return Err(self.unsupported_builtin("unittest.mock call tuple", &attribute));
                 }
                 let receiver = match self.record_member(receiver, attribute)? {
@@ -15588,11 +15553,11 @@ impl<'a> Checker<'a> {
                 };
                 if let Type::Class(class) = receiver.ty
                     && self.native_mock(class)
-                    && !Self::mock_state_member(attribute.attr().as_str())
+                    && !Self::mock_state_member(member_name)
                     && !self.classes.declarations.definitions[class]
                         .fields
                         .iter()
-                        .any(|field| field.name == attribute.attr().as_str())
+                        .any(|field| field.name == member_name)
                 {
                     return self.mock_child(class, receiver, attribute);
                 }
@@ -15610,10 +15575,10 @@ impl<'a> Checker<'a> {
                     ));
                 }
                 if receiver.ty == Type::BuiltinClass
-                    && imre_ast::strings::STR_METHODS.contains(&attribute.attr().as_str())
+                    && imre_ast::strings::STR_METHODS.contains(&member_name)
                     && self.graph.session.is_known_class(
                         self.module,
-                        attribute.value(),
+                        base_expr,
                         ty_python_semantic::types::KnownClass::Str,
                     )
                 {
@@ -16265,14 +16230,18 @@ impl<'a> Checker<'a> {
         key_view: Option<&mut bool>,
         receiver: Option<Expr>,
     ) -> Result<Expr, String> {
-        let tuple_binding = if self.is_class_receiver(call.func()) {
+        // Recognizers inspect syntax only. Preserve the order and number of
+        // semantic lookups and receiver evaluations below.
+        let callee = call.func();
+        let member_call = callee.as_attribute_expr().map(|m| (m, m.attr().as_str()));
+        let tuple_binding = if self.is_class_receiver(callee) {
             self.class
                 .map(|id| Binding::Definition(self.classes.declarations.definitions[id].definition))
         } else {
             binding
         };
         if receiver.is_none()
-            && let ast::ExprKind::Attribute(attr) = call.func().classify()
+            && let ast::ExprKind::Attribute(attr) = callee.classify()
             && attr.attr().as_str() == "_make"
             && let Some((origin @ crate::types::TupleOrigin::Declaration(_), declaration)) =
                 self.namedtuple_factory(self.resolve(attr.value()))
@@ -16283,7 +16252,7 @@ impl<'a> Checker<'a> {
             return self.namedtuple_call(origin, &declaration, call);
         }
         if binding == Some(Binding::Intrinsic(Intrinsic::NamedTuple))
-            && !self.local_collection_root(call.func())
+            && !self.local_collection_root(callee)
         {
             return Err(self.unsupported_builtin("collections.namedtuple", &call));
         }
@@ -16323,8 +16292,7 @@ impl<'a> Checker<'a> {
         if let Some(expr) = self.explicit_exception_initializer(call)? {
             return Ok(expr);
         }
-        if let ast::ExprKind::Attribute(method) = call.func().classify()
-            && method.attr().as_str() == "__missing__"
+        if let Some((method, "__missing__")) = member_call
             && self.resolve(method.value()) == Some(Binding::Intrinsic(Intrinsic::DefaultDict))
         {
             let Some((owner, rest)) = call.arguments().args().split_first() else {
@@ -16337,37 +16305,34 @@ impl<'a> Checker<'a> {
             let receiver = self.expr(owner)?;
             return self.defaultdict_missing(call, receiver, rest);
         }
-        if let ast::ExprKind::Attribute(method) = call.func().classify()
-            && method.attr().as_str() == "most_common"
+        if let Some((method, "most_common")) = member_call
             && self.resolve(method.value()) == Some(Binding::Intrinsic(Intrinsic::Counter))
         {
             return self.counter_most_common(call, None);
         }
-        if let ast::ExprKind::Attribute(method) = call.func().classify()
-            && matches!(method.attr().as_str(), "subtract" | "update")
+        if let Some((method, callee_name)) = member_call
+            && matches!(callee_name, "subtract" | "update")
             && self.resolve(method.value()) == Some(Binding::Intrinsic(Intrinsic::Counter))
             && !calls::starred(call)
         {
-            let op = if method.attr().as_str() == "subtract" {
+            let op = if callee_name == "subtract" {
                 Binary::Subtract
             } else {
                 Binary::Add
             };
-            return self.counter_unbound_update(call, op, method.attr().as_str());
+            return self.counter_unbound_update(call, op, callee_name);
         }
-        if let ast::ExprKind::Attribute(method) = call.func().classify()
-            && method.attr().as_str() == "elements"
+        if let Some((method, "elements")) = member_call
             && self.resolve(method.value()) == Some(Binding::Intrinsic(Intrinsic::Counter))
         {
             return self.counter_elements(call, None);
         }
-        if let ast::ExprKind::Attribute(attribute) = call.func().classify()
+        if let ast::ExprKind::Attribute(attribute) = callee.classify()
             && self.unsupported_deque_descriptor(attribute)
         {
             return self.unsupported_deque_call(attribute.attr().as_str(), call);
         }
-        if let ast::ExprKind::Attribute(method) = call.func().classify()
-            && method.attr().as_str() == "__len__"
+        if let Some((method, "__len__")) = member_call
             && self
                 .graph
                 .session
@@ -16375,9 +16340,7 @@ impl<'a> Checker<'a> {
         {
             return Err(self.unsupported_builtin("sequence length descriptor", &call));
         }
-        if let ast::ExprKind::Attribute(method) = call.func().classify()
-            && method.attr().as_str() == "reverse"
-        {
+        if let Some((method, "reverse")) = member_call {
             if self.unshadowed_builtin(method.value(), "list") {
                 return self.sequence_reverse(stdlib::ReverseSequence::List, None, call);
             }
@@ -16385,14 +16348,12 @@ impl<'a> Checker<'a> {
                 return self.sequence_reverse(stdlib::ReverseSequence::Deque, None, call);
             }
         }
-        if let ast::ExprKind::Attribute(method) = call.func().classify()
-            && method.attr().as_str() == "intersection"
+        if let Some((method, "intersection")) = member_call
             && self.unshadowed_builtin(method.value(), "set")
         {
             return self.unbound_intersection(call);
         }
-        if let ast::ExprKind::Attribute(method) = call.func().classify()
-            && method.attr().as_str() == "popitem"
+        if let Some((method, "popitem")) = member_call
             && self.unshadowed_builtin(method.value(), "dict")
         {
             let Some((owner, rest)) = call.arguments().args().split_first() else {
@@ -16405,10 +16366,10 @@ impl<'a> Checker<'a> {
             let receiver = self.expr(owner)?;
             return self.dict_popitem(call, receiver, rest);
         }
-        if let ast::ExprKind::Attribute(method) = call.func().classify()
-            && matches!(method.attr().as_str(), "clear" | "setdefault")
+        if let Some((method, callee_name)) = member_call
+            && matches!(callee_name, "clear" | "setdefault")
             && (self.unshadowed_builtin(method.value(), "dict")
-                || (method.attr().as_str() == "clear"
+                || (callee_name == "clear"
                     && (self.unshadowed_builtin(method.value(), "list")
                         || self.unshadowed_builtin(method.value(), "set")))
                 || matches!(
@@ -16419,7 +16380,7 @@ impl<'a> Checker<'a> {
                 ))
         {
             self.reject_builtin_keywords(call)?;
-            if method.attr().as_str() == "setdefault" {
+            if callee_name == "setdefault" {
                 let Some((owner, args)) = call.arguments().args().split_first() else {
                     return Err(error(
                         self.source,
@@ -16521,7 +16482,7 @@ impl<'a> Checker<'a> {
             {
                 return self.source_call(call, signature, None, 0);
             }
-            if let ast::ExprKind::Attribute(method) = call.func().classify()
+            if let Some((method, callee_name)) = member_call
                 && binding.is_none()
             {
                 if let Some(class) = self.class_reference(method.value()) {
@@ -16538,12 +16499,12 @@ impl<'a> Checker<'a> {
                 | Type::IntEnum(class)
                 | Type::StrEnum(class)
                 | Type::Enum(class) = object.ty
-                    && self.classes.methods[class].contains_key(method.attr().as_str())
+                    && self.classes.methods[class].contains_key(callee_name)
                 {
                     return self.class_method_call(call, method, class, Some(object));
                 }
             } else if binding.is_none() {
-                let callable = self.expr(call.func())?;
+                let callable = self.expr(callee)?;
                 if callable.ty == Type::FunctionValue {
                     return self.forward_packs(call, callable);
                 }
@@ -16572,7 +16533,7 @@ impl<'a> Checker<'a> {
         // concrete target still checks its own declaration before binding.
         if calls::unpacked_keywords(call)
             && binding.is_none()
-            && let Some(method) = call.func().as_attribute_expr()
+            && let Some((method, callee_name)) = member_call
             && self.class_reference(method.value()).is_none()
         {
             let object = match receiver {
@@ -16581,7 +16542,7 @@ impl<'a> Checker<'a> {
             };
             if let Type::Class(class) = object.ty
                 && let definition = &self.classes.declarations.definitions[class]
-                && definition.concrete_methods.contains(method.attr().as_str())
+                && definition.concrete_methods.contains(callee_name)
                 && self.graph.modules[definition.definition.module].is_python_source()
             {
                 return self.class_method_call(call, method, class, Some(object));
@@ -16596,13 +16557,13 @@ impl<'a> Checker<'a> {
         {
             return Err(error(self.source, &call, calls::UNSUPPORTED_UNPACKING));
         }
-        if self.unshadowed_builtin(call.func(), "dict")
+        if self.unshadowed_builtin(callee, "dict")
             && call.arguments().args().is_empty()
             && !call.arguments().keywords().is_empty()
         {
             return self.dict_constructor(call, None);
         }
-        if self.unshadowed_builtin(call.func(), "set")
+        if self.unshadowed_builtin(callee, "set")
             && let Some([input]) = call.arguments().args().as_array()
             && call.arguments().keywords().is_empty()
         {
@@ -16643,10 +16604,10 @@ impl<'a> Checker<'a> {
             }
             return Err(self.unsupported_builtin("set", &call));
         }
-        if let Some(cached) = self.local_cached_value(call.func()) {
+        if let Some(cached) = self.local_cached_value(callee) {
             return self.invoke(call, cached);
         }
-        if let Some(binding) = self.local_function_binding(call.func()) {
+        if let Some(binding) = self.local_function_binding(callee) {
             if binding.overload_stub {
                 let callable = self.local(
                     binding
@@ -16663,11 +16624,10 @@ impl<'a> Checker<'a> {
             if let Some(definition) = binding.generic.clone() {
                 return self.call_generic_awaitable(call, definition.node());
             }
-            let function = binding.target(self.source, &call.func())?.clone();
+            let function = binding.target(self.source, &callee)?.clone();
             return self.call_local_function(call, &function);
         }
-        if let ast::ExprKind::Attribute(method) = call.func().classify()
-            && method.attr().as_str() == "keys"
+        if let Some((method, "keys")) = member_call
             && let ast::ExprKind::Call(load) = method.value().classify()
             && let Some(Binding::Intrinsic(op @ (Intrinsic::TomllibLoad | Intrinsic::TomllibLoads))) =
                 self.resolve(load.func())
@@ -16682,7 +16642,7 @@ impl<'a> Checker<'a> {
                 kind: ExprKind::Builtin(Builtin::TomlKeys, vec![text]),
             });
         }
-        if let ast::ExprKind::Subscript(s) = call.func().classify()
+        if let ast::ExprKind::Subscript(s) = callee.classify()
             && self.resolve(s.value()) == Some(Binding::Intrinsic(Intrinsic::Deque))
         {
             let ty = annotation(
@@ -16694,7 +16654,7 @@ impl<'a> Checker<'a> {
             )?;
             return self.deque_new(call, Some(ty));
         }
-        if let ast::ExprKind::Subscript(s) = call.func().classify()
+        if let ast::ExprKind::Subscript(s) = callee.classify()
             && self.resolve(s.value()) == Some(Binding::Intrinsic(Intrinsic::Counter))
         {
             let ty = annotation(
@@ -17163,7 +17123,7 @@ impl<'a> Checker<'a> {
                     && args.keywords().iter().all(|kw| kw.arg().is_some())
                     && self.graph.session.is_stdlib_function(
                         self.module,
-                        call.func(),
+                        callee,
                         "_operator",
                         "call",
                     )
@@ -17197,7 +17157,7 @@ impl<'a> Checker<'a> {
                     && call.arguments().keywords().is_empty()
                     && self.graph.session.is_stdlib_function(
                         self.module,
-                        call.func(),
+                        callee,
                         "_operator",
                         "not_",
                     )
@@ -17225,7 +17185,7 @@ impl<'a> Checker<'a> {
                 if self
                     .graph
                     .session
-                    .is_stdlib_function(self.module, call.func(), "math", member)
+                    .is_stdlib_function(self.module, callee, "math", member)
                 {
                     let args = call
                         .arguments()
@@ -17300,7 +17260,7 @@ impl<'a> Checker<'a> {
                 });
             }
             Some(Binding::Intrinsic(Intrinsic::BinaryStruct(operation))) => {
-                if let ast::ExprKind::Attribute(attr) = call.func().classify()
+                if let ast::ExprKind::Attribute(attr) = callee.classify()
                     && self
                         .graph
                         .session
@@ -17312,7 +17272,7 @@ impl<'a> Checker<'a> {
                 return self.binary_struct_call(call, operation, None);
             }
             Some(Binding::Intrinsic(Intrinsic::Named("struct._clearcache"))) => {
-                if let ast::ExprKind::Attribute(attr) = call.func().classify()
+                if let ast::ExprKind::Attribute(attr) = callee.classify()
                     && self
                         .graph
                         .session
@@ -17365,7 +17325,7 @@ impl<'a> Checker<'a> {
                 if call.arguments().is_empty()
                     && self.graph.session.is_stdlib_function(
                         self.module,
-                        call.func(),
+                        callee,
                         "os",
                         "getpid",
                     ) =>
@@ -17518,12 +17478,10 @@ impl<'a> Checker<'a> {
             }
             Some(Binding::Intrinsic(Intrinsic::Named(name))) => {
                 if let Some(member) = name.strip_prefix("math.")
-                    && self.graph.session.is_stdlib_function(
-                        self.module,
-                        call.func(),
-                        "math",
-                        member,
-                    )
+                    && self
+                        .graph
+                        .session
+                        .is_stdlib_function(self.module, callee, "math", member)
                 {
                     return self.scalar_math(call, name);
                 }
@@ -17947,15 +17905,12 @@ impl<'a> Checker<'a> {
         if binding == Some(Binding::Intrinsic(Intrinsic::CheckOutput)) {
             return self.process_check_output(call);
         }
-        let attribute = call
-            .func()
-            .as_attribute_expr()
-            .map(|attr| (attr, self.resolve(attr.value())));
-        if let Some((attr, base)) = attribute {
+        let attribute = member_call.map(|(attr, name)| (attr, name, self.resolve(attr.value())));
+        if let Some((attr, member_name, base)) = attribute {
             if base == Some(Binding::Intrinsic(Intrinsic::Path))
-                && matches!(attr.attr().as_str(), "cwd" | "home")
+                && matches!(member_name, "cwd" | "home")
             {
-                return self.path_class_directory(call, attr.attr().as_str());
+                return self.path_class_directory(call, member_name);
             }
             if let Some(Binding::Intrinsic(
                 mapping @ (Intrinsic::Environ | Intrinsic::EnvironBytes),
@@ -17968,7 +17923,7 @@ impl<'a> Checker<'a> {
                     ir::CalendarType::DateTime,
                 )))
             {
-                match attr.attr().as_str() {
+                match member_name {
                     "fromisoformat" => return self.datetime_fromisoformat(call),
                     "now" => return self.calendar_now(call),
                     "combine" => return self.calendar_combine(call),
@@ -17977,7 +17932,7 @@ impl<'a> Checker<'a> {
             }
             self.calendar_class_attribute(attr, base)?;
         }
-        if let Some(class) = self.class_reference_with_binding(call.func(), || binding) {
+        if let Some(class) = self.class_reference_with_binding(callee, || binding) {
             return self.construct(call, class);
         }
         if let Some(Binding::Intrinsic(Intrinsic::PosixPath(operation))) = binding {
@@ -18043,7 +17998,7 @@ impl<'a> Checker<'a> {
 
         let gzip = binding == Some(Binding::Intrinsic(Intrinsic::GzipOpen));
         let imported_open = binding == Some(Binding::Intrinsic(Intrinsic::BuiltinsOpen))
-            && match call.func().classify() {
+            && match callee.classify() {
                 ast::ExprKind::Name(name) => !self.names.contains_key(name.id()),
                 ast::ExprKind::Attribute(attr) => attr
                     .value()
@@ -18051,10 +18006,10 @@ impl<'a> Checker<'a> {
                     .is_some_and(|name| !self.names.contains_key(name.id())),
                 _ => false,
             };
-        if gzip || imported_open || self.unshadowed_builtin(call.func(), "open") {
+        if gzip || imported_open || self.unshadowed_builtin(callee, "open") {
             return self.open(call, gzip);
         }
-        if self.unshadowed_builtin(call.func(), "issubclass") {
+        if self.unshadowed_builtin(callee, "issubclass") {
             let builtin_error = |expr: ast::Expr<'_>| match self.collection_binding(expr) {
                 Some(Binding::Intrinsic(_)) => self.exception_category(expr),
                 None if let ast::ExprKind::Name(name) = expr.classify()
@@ -18085,13 +18040,13 @@ impl<'a> Checker<'a> {
                 return Ok(answer);
             }
         }
-        if self.unshadowed_builtin(call.func(), "isinstance") {
+        if self.unshadowed_builtin(callee, "isinstance") {
             return self.isinstance(call);
         }
-        if self.unshadowed_builtin(call.func(), "issubclass") {
+        if self.unshadowed_builtin(callee, "issubclass") {
             return self.issubclass(call);
         }
-        if let Some(kind) = self.exception_category_with_binding(call.func(), || binding) {
+        if let Some(kind) = self.exception_category_with_binding(callee, || binding) {
             return self.simple_exception(call, kind);
         }
         if let Some(binding) = binding {
@@ -18108,7 +18063,7 @@ impl<'a> Checker<'a> {
                     | Binding::ConditionalValue
                     | Binding::Intrinsic(Intrinsic::DefaultDict | Intrinsic::FutureFeature)
             ) {
-                let callable = self.expr(call.func())?;
+                let callable = self.expr(callee)?;
                 return self.invoke(call, callable);
             }
             if binding == Binding::RuntimeClass {
@@ -18138,25 +18093,26 @@ impl<'a> Checker<'a> {
 
             return Ok(value);
         }
-        if matches!(call.func().classify(), ast::ExprKind::Name(name) if self.names.contains_key(name.id()))
+        if matches!(callee.classify(), ast::ExprKind::Name(name) if self.names.contains_key(name.id()))
             || !matches!(
-                call.func().classify(),
+                callee.classify(),
                 ast::ExprKind::Name(_) | ast::ExprKind::Attribute(_)
             )
         {
-            let callable = self.expr(call.func())?;
+            let callable = self.expr(callee)?;
             if callable.ty == Type::CodecWriterClass {
                 return self.codec_writer_new(callable, call);
             }
             return self.invoke(call, callable);
         }
-        if let Some((attribute, base)) = attribute {
-            if let Some(method) = ir::StrDescriptor::named(attribute.attr().as_str())
-                && self.unshadowed_builtin(attribute.value(), "str")
+        if let Some((attribute, member_name, base)) = attribute {
+            let base_expr = attribute.value();
+            if let Some(method) = ir::StrDescriptor::named(member_name)
+                && self.unshadowed_builtin(base_expr, "str")
             {
                 return self.invoke_descriptor(call, inspect::descriptor(method), method);
             }
-            if let Some(class) = self.class_reference_with_binding(attribute.value(), || base) {
+            if let Some(class) = self.class_reference_with_binding(base_expr, || base) {
                 if let Some(e) = self.exception_alias_call(call, attribute, class, None)? {
                     return Ok(e);
                 }
@@ -18176,9 +18132,7 @@ impl<'a> Checker<'a> {
                     ),
                 ));
             }
-            if attribute.attr().as_str() == "from_bytes"
-                && self.unshadowed_builtin(attribute.value(), "int")
-            {
+            if member_name == "from_bytes" && self.unshadowed_builtin(base_expr, "int") {
                 let params = [
                     parameter("bytes", Type::Bytes, None),
                     parameter("byteorder", Type::Str, Some(unpacking::string("big"))),
@@ -18200,9 +18154,7 @@ impl<'a> Checker<'a> {
                     kind: ExprKind::Builtin(Builtin::IntFromBytes { little }, args),
                 });
             }
-            if attribute.attr().as_str() == "__hash__"
-                && self.unshadowed_builtin(attribute.value(), "int")
-            {
+            if member_name == "__hash__" && self.unshadowed_builtin(base_expr, "int") {
                 let Some([arg]) = call.arguments().args().as_array() else {
                     return Err(error(
                         self.source,
@@ -18227,8 +18179,8 @@ impl<'a> Checker<'a> {
             self.check_namedtuple_asdict(attribute, None)?;
             if receiver.is_none()
                 && binding.is_none()
-                && let ast::ExprKind::Name(module) = attribute.value().classify()
-                && let Some(Binding::IntrinsicModule(_)) = self.resolve(attribute.value())
+                && let ast::ExprKind::Name(module) = base_expr.classify()
+                && let Some(Binding::IntrinsicModule(_)) = self.resolve(base_expr)
             {
                 return Err(self.unsupported_builtin(
                     &format!("{}.{}", module.id(), attribute.attr()),
@@ -18237,9 +18189,9 @@ impl<'a> Checker<'a> {
             }
             let receiver = match receiver {
                 Some(value) => value,
-                None => self.expr(attribute.value())?,
+                None => self.expr(base_expr)?,
             };
-            if attribute.attr().as_str() == "count"
+            if member_name == "count"
                 && let ExprKind::Builtin(Builtin::Path(ir::PathOperation::Parts), mut operands) =
                     receiver.kind
             {
@@ -18262,7 +18214,7 @@ impl<'a> Checker<'a> {
                 return Err(self.unsupported_call(call));
             }
             if matches!(receiver.ty, Type::NullContext(_)) {
-                return match attribute.attr().as_str() {
+                return match member_name {
                     "__enter__" if call.arguments().is_empty() => Ok(self.null_result(receiver)),
                     "__exit__"
                         if call.arguments().keywords().is_empty()
@@ -18283,7 +18235,7 @@ impl<'a> Checker<'a> {
                     _ => Err(self.unsupported_builtin("contextlib.nullcontext method", &call)),
                 };
             }
-            if attribute.attr().as_str() == "_replace"
+            if member_name == "_replace"
                 && let Some(origin @ crate::types::TupleOrigin::Declaration(_)) =
                     self.types.tuple_origin(receiver.ty)
                 && let Some(declaration) = self.types.namedtuple_metadata(origin)
@@ -18291,9 +18243,7 @@ impl<'a> Checker<'a> {
                 return self.namedtuple_replace(origin, &declaration, receiver, call);
             }
             self.check_namedtuple_asdict(attribute, Some(receiver.ty))?;
-            if let Some(result) =
-                self.url_result_method(&receiver, attribute.attr().as_str(), call)?
-            {
+            if let Some(result) = self.url_result_method(&receiver, member_name, call)? {
                 return Ok(result);
             }
             if let Some(layout) = self.types.dispatcher(receiver.ty) {
@@ -18302,13 +18252,13 @@ impl<'a> Checker<'a> {
             if let Some(wrapped) = self.callable_attribute(&receiver, attribute)? {
                 return self.invoke(call, wrapped);
             }
-            if attribute.attr().as_str() == "func"
+            if member_name == "func"
                 && let Some(func) = self.partial_attribute(&receiver, "func")
             {
                 return self.invoke(call, func);
             }
             if receiver.ty == Type::ModuleNamespace
-                && attribute.attr().as_str() == "keys"
+                && member_name == "keys"
                 && call.arguments().is_empty()
             {
                 return Ok(errno::op(
@@ -18318,17 +18268,17 @@ impl<'a> Checker<'a> {
                 ));
             }
             if matches!(receiver.ty, Type::FrozenStrings | Type::FrozenInts)
-                && attribute.attr().as_str() == "copy"
+                && member_name == "copy"
                 && call.arguments().is_empty()
             {
                 return Ok(receiver);
             }
-            if receiver.ty == Type::ImportException && attribute.attr().as_str() == "__init__" {
+            if receiver.ty == Type::ImportException && member_name == "__init__" {
                 return self.import_error(call, 41, Some(receiver));
             }
-            let receiver = self.optional_stream(receiver, attribute.attr().as_str());
+            let receiver = self.optional_stream(receiver, member_name);
             if let Type::NamedException(class) = receiver.ty
-                && attribute.attr().as_str() == "__init__"
+                && member_name == "__init__"
                 && self.classes.declarations.definitions[class].positional_payload
             {
                 // A bound repeat call runs only the validated store on the same
@@ -18338,7 +18288,7 @@ impl<'a> Checker<'a> {
                 return self.source_call(call, &init, Some(Self::exception_record(receiver)), 1);
             }
             if matches!(receiver.ty, Type::NamedException(_))
-                && matches!(attribute.attr().as_str(), "__init__" | "__post_init__")
+                && matches!(member_name, "__init__" | "__post_init__")
             {
                 return Err(error(
                     self.source,
@@ -18349,7 +18299,7 @@ impl<'a> Checker<'a> {
             let receiver = Self::exception_record(receiver);
             let receiver = self.checked_record_receiver(Self::weak_target(receiver), attribute);
             if matches!(
-                attribute.attr().as_str(),
+                member_name,
                 "pop" | "popitem" | "setdefault" | "clear" | "update"
             ) {
                 self.require_writable_map(&receiver);
@@ -18361,13 +18311,13 @@ impl<'a> Checker<'a> {
                 std::ops::ControlFlow::Break(value) => return Ok(value),
                 std::ops::ControlFlow::Continue(receiver) => receiver,
             };
-            if attribute.attr().as_str() == "get" && self.dict_or_record(receiver.ty).is_some() {
+            if member_name == "get" && self.dict_or_record(receiver.ty).is_some() {
                 return self.dict_or_record_get(receiver, attribute, call);
             }
             if let Type::Class(class) = receiver.ty {
                 if self.classes.declarations.definitions[class]
                     .exception_aliases
-                    .contains_key(attribute.attr().as_str())
+                    .contains_key(member_name)
                 {
                     return self
                         .exception_alias_call(call, attribute, class, Some(receiver))
@@ -18376,7 +18326,7 @@ impl<'a> Checker<'a> {
                 if let Some(field) = self.classes.declarations.definitions[class]
                     .fields
                     .iter()
-                    .position(|field| field.name == attribute.attr().as_str())
+                    .position(|field| field.name == member_name)
                 {
                     let ty = self.read_field_type(class, field)?;
                     if matches!(
@@ -18394,16 +18344,16 @@ impl<'a> Checker<'a> {
                 return self.class_method_call(call, attribute, class, Some(receiver));
             }
             if let Some(class) = self.tuple_class(receiver.ty)
-                && self.classes.methods[class].contains_key(attribute.attr().as_str())
+                && self.classes.methods[class].contains_key(member_name)
             {
                 return self.class_method_call(call, attribute, class, Some(receiver));
             }
             if let Type::IntEnum(class) | Type::StrEnum(class) | Type::Enum(class) = receiver.ty
-                && self.classes.methods[class].contains_key(attribute.attr().as_str())
+                && self.classes.methods[class].contains_key(member_name)
             {
                 return self.class_method_call(call, attribute, class, Some(receiver));
             }
-            if attribute.attr().as_str() == "zfill"
+            if member_name == "zfill"
                 && matches!(
                     receiver.ty,
                     Type::Str | Type::StrLiteral(_) | Type::StrEnum(_)
@@ -18417,19 +18367,19 @@ impl<'a> Checker<'a> {
                 return self.document_method(call, attribute, receiver);
             }
             if let Some((key, value)) = self.types.chainmap_entries(receiver.ty)
-                && attribute.attr().as_str() == "get"
+                && member_name == "get"
             {
                 return self.chainmap_get(call, receiver, key, value);
             }
             if matches!(
                 receiver.ty,
                 Type::JsonRoot | Type::JsonValue | Type::JsonObject
-            ) && attribute.attr().as_str() == "get"
+            ) && member_name == "get"
             {
                 return self.json_get(receiver, call);
             }
             let receiver = if matches!(
-                attribute.attr().as_str(),
+                member_name,
                 "append" | "insert" | "remove" | "pop" | "extend" | "sort" | "clear" | "reverse"
             ) {
                 self.mutation_receiver(receiver, &call)?
@@ -18445,7 +18395,7 @@ impl<'a> Checker<'a> {
             if matches!(receiver.ty, Type::CompletedProcess(..)) {
                 return self.process_method(receiver, attribute, call);
             }
-            if matches!(receiver.ty, Type::Coroutine(_)) && attribute.attr().as_str() == "send" {
+            if matches!(receiver.ty, Type::Coroutine(_)) && member_name == "send" {
                 return Err(self.unsupported_builtin("coroutine.send", &call));
             }
             if matches!(
@@ -18455,12 +18405,12 @@ impl<'a> Checker<'a> {
                 return self.task_method(receiver, attribute, call);
             }
             if numeric::is_buffer(receiver.ty) {
-                return self.numeric_method(receiver, attribute.attr().as_str(), call);
+                return self.numeric_method(receiver, member_name, call);
             }
             if receiver.ty == Type::ByteArray {
                 let mut args = vec![receiver];
                 let method = match (
-                    attribute.attr().as_str(),
+                    member_name,
                     call.arguments().args(),
                     call.arguments().keywords(),
                 ) {
@@ -18503,14 +18453,10 @@ impl<'a> Checker<'a> {
                 return self.deque_method(call, attribute, receiver, element);
             }
             if let Type::BinaryStruct(id) = receiver.ty {
-                return self.binary_struct_call(
-                    call,
-                    attribute.attr().as_str(),
-                    Some((receiver, id)),
-                );
+                return self.binary_struct_call(call, member_name, Some((receiver, id)));
             }
             if receiver.ty == Type::CsvRow {
-                if attribute.attr().as_str() == "get"
+                if member_name == "get"
                     && let Some([key]) = call.arguments().args().as_array()
                     && call.arguments().keywords().is_empty()
                 {
@@ -18523,7 +18469,7 @@ impl<'a> Checker<'a> {
                 ));
             }
             if receiver.ty == Type::CsvWriter {
-                return self.csv_write(call, attribute.attr().as_str(), receiver);
+                return self.csv_write(call, member_name, receiver);
             }
             if matches!(receiver.ty, Type::Union(_))
                 && matches!(
@@ -18548,13 +18494,11 @@ impl<'a> Checker<'a> {
             ) {
                 return self.regex_method(receiver, attribute, call);
             }
-            if matches!(receiver.ty, Type::Str | Type::StrLiteral(_))
-                && attribute.attr().as_str() == "encode"
-            {
+            if matches!(receiver.ty, Type::Str | Type::StrLiteral(_)) && member_name == "encode" {
                 return self.str_encode(Self::string_value(receiver), call);
             }
             if receiver.ty == Type::Bytes
-                && let Some(mode) = text::strip_mode(attribute.attr().as_str())
+                && let Some(mode) = text::strip_mode(member_name)
             {
                 let chars = self.types.optional(Type::Bytes);
                 let params = [ParameterKind::PositionalOnly.parameter(
@@ -18565,13 +18509,13 @@ impl<'a> Checker<'a> {
                 let args = self.arguments(call, &params, Some(receiver))?;
                 return Ok(self.ordered_builtin(Builtin::BytesStrip(mode), Type::Bytes, args));
             }
-            if receiver.ty == Type::Bytes && attribute.attr().as_str() == "split" {
+            if receiver.ty == Type::Bytes && member_name == "split" {
                 let params = text::split_parameters(self.types.optional(Type::Bytes));
                 let args = self.arguments(call, &params, Some(receiver))?;
                 let returns = self.types.list(Type::Bytes);
                 return Ok(self.ordered_builtin(Builtin::BytesSplit, returns, args));
             }
-            if receiver.ty == Type::Bytes && attribute.attr().as_str() == "decode" {
+            if receiver.ty == Type::Bytes && member_name == "decode" {
                 if call.arguments().keywords().is_empty() {
                     let builtin = match call.arguments().args() {
                         items0 if let Some([]) = items0.as_array() => Some(Builtin::Decode),
@@ -18642,7 +18586,7 @@ impl<'a> Checker<'a> {
             if receiver.ty == Type::CodecWriter {
                 return self.codec_writer_method(receiver, attribute, call);
             }
-            let method = attribute.attr().as_str();
+            let method = member_name;
             if receiver.ty == Type::Float && method == "hex" {
                 return Err(self.unsupported_builtin("float.hex", &call));
             }
@@ -18691,16 +18635,16 @@ impl<'a> Checker<'a> {
             if receiver.ty == Type::Hash {
                 return self.hash_method(receiver, attribute, call);
             }
-            if receiver.ty == Type::JsonEncoder && attribute.attr().as_str() == "encode" {
+            if receiver.ty == Type::JsonEncoder && member_name == "encode" {
                 return self.json_encoder_method(receiver, call);
             }
-            if receiver.ty == Type::JsonDecoder && attribute.attr().as_str() == "decode" {
+            if receiver.ty == Type::JsonDecoder && member_name == "decode" {
                 let args =
                     self.arguments(call, &[parameter("s", Type::Str, None)], Some(receiver))?;
                 return Ok(self.ordered_builtin(Builtin::JsonDecoderDecode, Type::JsonRoot, args));
             }
             if receiver.ty == Type::ZipInfo
-                && attribute.attr().as_str() == "is_dir"
+                && member_name == "is_dir"
                 && call.arguments().is_empty()
             {
                 return Ok(Expr {
@@ -18711,7 +18655,7 @@ impl<'a> Checker<'a> {
             if receiver.ty == Type::ZipFile {
                 return self.zipfile_method(receiver, attribute, call);
             }
-            if calendar::unsupported_member(receiver.ty, attribute.attr().as_str()) {
+            if calendar::unsupported_member(receiver.ty, member_name) {
                 return Err(self.unsupported_builtin("datetime instance member", &attribute));
             }
             if let Type::Calendar(kind) = receiver.ty {
@@ -18727,22 +18671,21 @@ impl<'a> Checker<'a> {
                 return self.log_record_method(receiver, attribute, call);
             }
             if receiver.ty == Type::ExitStack {
-                return self.exit_stack_method(receiver, attribute.attr().as_str(), call);
+                return self.exit_stack_method(receiver, member_name, call);
             }
             if receiver.ty == Type::HandlerLock {
-                return self.handler_lock_method(receiver, attribute.attr().as_str(), call);
+                return self.handler_lock_method(receiver, member_name, call);
             }
             if receiver.ty == Type::Logger {
                 return self.logger_method(receiver, attribute, call);
             }
             if matches!(receiver.ty, Type::Str | Type::StrLiteral(_) | Type::Bytes)
-                && let Some(op) =
-                    text::search_operation(receiver.ty, attribute.attr().as_str(), call)
+                && let Some(op) = text::search_operation(receiver.ty, member_name, call)
             {
                 return self.search_method(receiver, op, call);
             }
             if matches!(
-                attribute.attr().as_str(),
+                member_name,
                 "splitlines"
                     | "capitalize"
                     | "title"
@@ -18760,52 +18703,41 @@ impl<'a> Checker<'a> {
                     | "isupper"
             ) && matches!(receiver.ty, Type::Str | Type::StrLiteral(_))
             {
-                let value = self.splitlines_or_unary_text(
-                    Self::string_value(receiver),
-                    attribute.attr().as_str(),
-                    call,
-                )?;
+                let value =
+                    self.splitlines_or_unary_text(Self::string_value(receiver), member_name, call)?;
                 return Ok(value);
             }
-            if attribute.attr().as_str() == "expandtabs"
-                && matches!(receiver.ty, Type::Str | Type::StrLiteral(_))
+            if member_name == "expandtabs" && matches!(receiver.ty, Type::Str | Type::StrLiteral(_))
             {
                 return self.expandtabs(Self::string_value(receiver), call);
             }
             if receiver.ty == Type::BuiltinClass
-                && matches!(attribute.attr().as_str(), "removeprefix" | "removesuffix")
+                && matches!(member_name, "removeprefix" | "removesuffix")
                 && self.graph.session.is_known_class(
                     self.module,
-                    attribute.value(),
+                    base_expr,
                     ty_python_semantic::types::KnownClass::Str,
                 )
             {
                 return Err(self.unsupported_call(call));
             }
             if matches!(
-                attribute.attr().as_str(),
+                member_name,
                 "lower" | "upper" | "index" | "partition" | "rpartition"
             ) && matches!(receiver.ty, Type::Str | Type::StrLiteral(_))
             {
-                let value = self.text_method(
-                    Self::string_value(receiver),
-                    attribute.attr().as_str(),
-                    call,
-                )?;
+                let value = self.text_method(Self::string_value(receiver), member_name, call)?;
                 return Ok(value);
             }
-            if attribute.attr().as_str() == "format"
-                && matches!(receiver.ty, Type::Str | Type::StrLiteral(_))
-            {
+            if member_name == "format" && matches!(receiver.ty, Type::Str | Type::StrLiteral(_)) {
                 return self.string_format_call(Self::string_value(receiver), call, attribute);
             }
-            if attribute.attr().as_str() == "translate"
-                && matches!(receiver.ty, Type::Str | Type::StrLiteral(_))
+            if member_name == "translate" && matches!(receiver.ty, Type::Str | Type::StrLiteral(_))
             {
                 return self.translate_method(Self::string_value(receiver), call);
             }
             if matches!(receiver.ty, Type::Str | Type::JsonRoot | Type::JsonValue) {
-                match attribute.attr().as_str() {
+                match member_name {
                     "join" if receiver.ty == Type::Str => return self.join_call(receiver, call),
                     "replace" if receiver.ty == Type::Str => {
                         let value = self.replace_call(receiver, call)?;
@@ -18813,7 +18745,7 @@ impl<'a> Checker<'a> {
                     }
                     "split" | "rsplit" | "strip" | "lstrip" | "rstrip" | "startswith"
                     | "endswith" | "find" | "partition" | "rpartition" => {
-                        let name = attribute.attr().as_str();
+                        let name = member_name;
                         let receiver = if receiver.ty == Type::Str {
                             receiver
                         } else {
@@ -18825,18 +18757,16 @@ impl<'a> Checker<'a> {
                     _ => {}
                 }
             }
-            if attribute.attr().as_str() == "__missing__"
-                && self.types.is_default_sequence_dict(receiver.ty)
-            {
+            if member_name == "__missing__" && self.types.is_default_sequence_dict(receiver.ty) {
                 return self.defaultdict_missing(call, receiver, call.arguments().args());
             }
-            if attribute.attr().as_str() == "get"
+            if member_name == "get"
                 && let Some(entries) = self.types.read_only_entries(receiver.ty)
             {
                 return self.read_only_get(receiver, entries, call);
             }
             if self.types.is_counter(receiver.ty) {
-                match attribute.attr().as_str() {
+                match member_name {
                     "elements" => return self.counter_elements(call, Some(receiver)),
                     "most_common" => return self.counter_most_common(call, Some(receiver)),
                     "update" => return self.counter(call, Some(receiver), None),
@@ -18855,18 +18785,18 @@ impl<'a> Checker<'a> {
                     _ => {}
                 }
             }
-            if attribute.attr().as_str() == "update"
+            if member_name == "update"
                 && let Some((key, value)) = self.types.mapping(receiver.ty)
             {
                 return self.dict_update(call, receiver, key, value);
             }
-            if attribute.attr().as_str() == "reverse" && self.types.element(receiver.ty).is_some() {
+            if member_name == "reverse" && self.types.element(receiver.ty).is_some() {
                 return self.sequence_reverse(stdlib::ReverseSequence::List, Some(receiver), call);
             }
-            if attribute.attr().as_str() == "sort" && self.types.element(receiver.ty).is_some() {
+            if member_name == "sort" && self.types.element(receiver.ty).is_some() {
                 return self.list_sort(receiver, call);
             }
-            if attribute.attr().as_str() == "union"
+            if member_name == "union"
                 && let Some(key) = self.types.set_element(receiver.ty)
             {
                 let Some([arg]) = call.arguments().args().as_array() else {
@@ -18888,10 +18818,10 @@ impl<'a> Checker<'a> {
                 receiver.ty,
                 Type::Context | Type::ContextVar(_) | Type::ContextToken(_)
             ) {
-                return self.context_method(receiver, attribute.attr().as_str(), call);
+                return self.context_method(receiver, member_name, call);
             }
             if self.types.is_io_union(receiver.ty) {
-                let name = attribute.attr().as_str();
+                let name = member_name;
                 if name == "write"
                     && let Some([data]) = call.arguments().args().as_array()
                     && call.arguments().keywords().is_empty()
@@ -18928,34 +18858,32 @@ impl<'a> Checker<'a> {
             if matches!(
                 receiver.ty,
                 Type::TextIO | Type::TextWrapper | Type::StringIO
-            ) && attribute.attr().as_str() == "readlines"
+            ) && member_name == "readlines"
             {
                 return self.text_readlines(receiver, call);
             }
             if matches!(
                 receiver.ty,
                 Type::TextIO | Type::TextWrapper | Type::BinaryIO | Type::BytesIO
-            ) && let Some(value) =
-                self.stream_method(&receiver, attribute.attr().as_str(), call)?
+            ) && let Some(value) = self.stream_method(&receiver, member_name, call)?
             {
                 return Ok(value);
             }
             if receiver.ty == Type::StringIO
                 && matches!(
-                    attribute.attr().as_str(),
+                    member_name,
                     "getvalue" | "read" | "readline" | "seek" | "tell" | "truncate"
                 )
             {
-                return self.string_io_method(receiver, attribute.attr().as_str(), call);
+                return self.string_io_method(receiver, member_name, call);
             }
-            if attribute.attr().as_str() == "fromkeys" && self.types.mapping(receiver.ty).is_some()
-            {
+            if member_name == "fromkeys" && self.types.mapping(receiver.ty).is_some() {
                 return self.dict_fromkeys(call, None, Some(receiver));
             }
-            if receiver.ty == Type::BinaryIO && attribute.attr().as_str() == "writelines" {
+            if receiver.ty == Type::BinaryIO && member_name == "writelines" {
                 return Err(self.unsupported_builtin("binary writelines", &call));
             }
-            if attribute.attr().as_str() == "__getitem__"
+            if member_name == "__getitem__"
                 && let Some((key, value)) = self.types.mapping(receiver.ty)
                 && receiver.ty == self.types.dict(key, value)
             {
@@ -18971,8 +18899,7 @@ impl<'a> Checker<'a> {
             }
             self.reject_builtin_keywords(call)?;
             if receiver.ty == Type::StringIO
-                && let Some(value) =
-                    self.string_io_protocol(&receiver, attribute.attr().as_str(), call)?
+                && let Some(value) = self.string_io_protocol(&receiver, member_name, call)?
             {
                 return Ok(value);
             }
@@ -18983,7 +18910,7 @@ impl<'a> Checker<'a> {
                 let binary = matches!(receiver.ty, Type::BinaryIO | Type::BytesIO);
                 let data_type = if binary { Type::Bytes } else { Type::Str };
                 if binary
-                    && attribute.attr().as_str() == "seek"
+                    && member_name == "seek"
                     && let Some(([offset], rest)) = call.arguments().args().split_first_chunk()
                     && rest.len() <= 1
                 {
@@ -19003,7 +18930,7 @@ impl<'a> Checker<'a> {
                     });
                 }
                 // BytesIO has no raw device to refill, so read1 uses its ordinary memory read.
-                let method = match (receiver.ty, attribute.attr().as_str()) {
+                let method = match (receiver.ty, member_name) {
                     (Type::BytesIO, "read1") => "read",
                     (_, method) => method,
                 };
@@ -19078,7 +19005,7 @@ impl<'a> Checker<'a> {
                 });
             }
             if receiver.ty == Type::Bytes
-                && matches!(attribute.attr().as_str(), "startswith" | "endswith")
+                && matches!(member_name, "startswith" | "endswith")
                 && let Some([arg]) = call.arguments().args().as_array()
             {
                 let affix = self.expr_expected(arg, Type::Bytes)?;
@@ -19086,23 +19013,20 @@ impl<'a> Checker<'a> {
                     ty: Type::Bool,
                     kind: ExprKind::Builtin(
                         Builtin::BytesAffix {
-                            suffix: attribute.attr().as_str() == "endswith",
+                            suffix: member_name == "endswith",
                         },
                         vec![receiver, affix],
                     ),
                 });
             }
-            if receiver.ty == Type::Bytes
-                && attribute.attr().as_str() == "hex"
-                && call.arguments().is_empty()
-            {
+            if receiver.ty == Type::Bytes && member_name == "hex" && call.arguments().is_empty() {
                 return Ok(Expr {
                     ty: Type::Str,
                     kind: ExprKind::Builtin(Builtin::BytesHex, vec![receiver]),
                 });
             }
             if let Type::WeakKeyDict(id) = receiver.ty {
-                if attribute.attr().as_str() != "get"
+                if member_name != "get"
                     || call.arguments().args().len() != 1
                     || !call.arguments().keywords().is_empty()
                 {
@@ -19126,10 +19050,10 @@ impl<'a> Checker<'a> {
                 return self.weak_operation(receiver, key, None, self.types.optional(value), &call);
             }
             if let Some((key_type, value_type)) = self.types.mapping(receiver.ty) {
-                if attribute.attr().as_str() == "popitem" {
+                if member_name == "popitem" {
                     return self.dict_popitem(call, receiver, call.arguments().args());
                 }
-                if attribute.attr().as_str() == "copy" {
+                if member_name == "copy" {
                     if !call.arguments().is_empty() {
                         return Err(error(self.source, &call, "dict.copy() takes no arguments"));
                     }
@@ -19138,10 +19062,10 @@ impl<'a> Checker<'a> {
                         kind: ExprKind::Builtin(Builtin::DictCopy, vec![receiver]),
                     });
                 }
-                if attribute.attr().as_str() == "setdefault" {
+                if member_name == "setdefault" {
                     return self.dict_setdefault(call, receiver, call.arguments().args());
                 }
-                if attribute.attr().as_str() == "clear"
+                if member_name == "clear"
                     && call.arguments().args().is_empty()
                     && call.arguments().keywords().is_empty()
                 {
@@ -19150,20 +19074,19 @@ impl<'a> Checker<'a> {
                         kind: ExprKind::Builtin(Builtin::DictClear, vec![receiver]),
                     });
                 }
-                if attribute.attr().as_str() == "keys"
+                if member_name == "keys"
                     && call.arguments().args().is_empty()
                     && let Some(view) = key_view
                 {
                     *view = true;
                     return Ok(receiver);
                 }
-                if matches!(attribute.attr().as_str(), "keys" | "values" | "items")
-                    && call.arguments().is_empty()
+                if matches!(member_name, "keys" | "values" | "items") && call.arguments().is_empty()
                 {
                     return Err(self.unsupported_builtin("dictionary view", &call));
                 }
-                let pop = attribute.attr().as_str() == "pop";
-                if (!pop && attribute.attr().as_str() != "get")
+                let pop = member_name == "pop";
+                if (!pop && member_name != "get")
                     || !(1..=2).contains(&call.arguments().args().len())
                 {
                     return Err(error(
@@ -19233,7 +19156,7 @@ impl<'a> Checker<'a> {
                 return Err(self.unsupported_builtin(method, &call));
             }
             if let Some(element) = self.types.set_element(receiver.ty) {
-                if attribute.attr().as_str() == "clear"
+                if member_name == "clear"
                     && call.arguments().args().is_empty()
                     && call.arguments().keywords().is_empty()
                 {
@@ -19242,7 +19165,7 @@ impl<'a> Checker<'a> {
                         kind: ExprKind::Builtin(Builtin::SetClear, vec![receiver]),
                     });
                 }
-                let builtin = match attribute.attr().as_str() {
+                let builtin = match member_name {
                     "intersection"
                         if call.arguments().args().len() == 1
                             && call.arguments().keywords().is_empty() =>
@@ -19309,7 +19232,7 @@ impl<'a> Checker<'a> {
             }
             if receiver.ty == Type::ObjectValue
                 && matches!(
-                    attribute.attr().as_str(),
+                    member_name,
                     "read" | "write" | "seek" | "tell" | "close" | "getvalue"
                 )
             {
@@ -19327,11 +19250,11 @@ impl<'a> Checker<'a> {
                 {
                     return Err(self.unsupported_call(call));
                 }
-                if attribute.attr().as_str() == "__repr__"
-                    && self.unshadowed_builtin(attribute.value(), "object")
+                if member_name == "__repr__"
+                    && self.unshadowed_builtin(base_expr, "object")
                     && self.graph.session.is_known_class(
                         self.module,
-                        attribute.value(),
+                        base_expr,
                         ty_python_semantic::types::KnownClass::Object,
                     )
                     && fixed_positional_arguments(call)
@@ -19373,7 +19296,7 @@ impl<'a> Checker<'a> {
                 Builtin::Append
             };
             let declaration = self.value_declaration(&receiver);
-            if attribute.attr().as_str() == "extend" && call.arguments().args().len() == 1 {
+            if member_name == "extend" && call.arguments().args().len() == 1 {
                 return self
                     .extend_list(
                         receiver,
@@ -19384,25 +19307,22 @@ impl<'a> Checker<'a> {
                     .map_err(|e| e.expected_from(declaration, call.range()));
             }
             let mut args = Vec::new();
-            let (builtin, ty) = match attribute.attr().as_str() {
+            let (builtin, ty) = match member_name {
                 "append" | "insert" => {
-                    let (operation, arg) =
-                        match (attribute.attr().as_str(), call.arguments().args()) {
-                            ("append", items0) if let Some([arg]) = items0.as_array() => {
-                                (append, arg)
-                            }
-                            ("insert", items0) if let Some([index, arg]) = items0.as_array() => {
-                                args.push(self.expr_expected(index, Type::Int)?);
-                                (Builtin::ListInsert, arg)
-                            }
-                            _ => {
-                                return Err(error(
-                                    self.source,
-                                    &call,
-                                    "expected append(value) or insert(index, value)",
-                                ));
-                            }
-                        };
+                    let (operation, arg) = match (member_name, call.arguments().args()) {
+                        ("append", items0) if let Some([arg]) = items0.as_array() => (append, arg),
+                        ("insert", items0) if let Some([index, arg]) = items0.as_array() => {
+                            args.push(self.expr_expected(index, Type::Int)?);
+                            (Builtin::ListInsert, arg)
+                        }
+                        _ => {
+                            return Err(error(
+                                self.source,
+                                &call,
+                                "expected append(value) or insert(index, value)",
+                            ));
+                        }
+                    };
                     let coerce_item = Self::coerce_expression;
                     let value = if let Some(ValueSource::InferredListReturn(function)) = self.value_source(&receiver)
                         && let Some(inference) = self.inference
@@ -19435,7 +19355,7 @@ impl<'a> Checker<'a> {
                             // caller cannot constrain every incoming list.
                             let item = (arg.is_literal_expr()
                                 && self.graph.session.operand_types(self.module)
-                                    .unconditional_parameter(attribute.value()).is_some())
+                                    .unconditional_parameter(base_expr).is_some())
                                 .then_some(value.ty);
                             inference.demand_list_write(function, index, receiver.ty, item, self.types);
                         }
@@ -19529,7 +19449,7 @@ impl<'a> Checker<'a> {
 
             return Ok(value);
         }
-        let ast::ExprKind::Name(name) = call.func().classify() else {
+        let ast::ExprKind::Name(name) = callee.classify() else {
             return Err(error(
                 self.source,
                 &call,
@@ -19540,7 +19460,7 @@ impl<'a> Checker<'a> {
         if !crate::analysis::is_builtin_name(name) {
             return Err(self.unsupported_call(call));
         }
-        self.require_builtin(call.func(), name)?;
+        self.require_builtin(callee, name)?;
         self.named_builtin_call(call, name)
     }
 

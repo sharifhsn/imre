@@ -1,5 +1,8 @@
 """The default is exact. Tests also run these expressions in wrap64 mode."""
 
+import math
+from collections import Counter as Counts
+
 
 class Counter:
     def __init__(self, n: int) -> None:
@@ -100,6 +103,28 @@ def update(index: int, d: int) -> int:
     return buf[-1]
 
 
+def mutate(xs: list[int]) -> int:
+    xs.append(1)
+    return 1
+
+
+def reductions(top: int, zero: int) -> None:
+    xs = [top, top, 2]
+    total = sum(xs)
+    print(total, total == zero, total == 0, 0 != total, hash(total))
+    print(sum(xs, top), sum(xs[::-1]), sum(xs[:2], 2), sum(xs) - 1)
+    print(math.sumprod(xs, xs), math.sumprod([top, 1], [1, 1]))
+    try:
+        print(math.sumprod(xs, [1]))
+    except ValueError as error:
+        print(str(error))
+    by_key = {"first": top, "last": 1}
+    print(sum(by_key.values()), sum(by_key.values(), top))
+    counts = Counts(by_key)
+    print(counts.total())
+    print(sum(xs[::-1], mutate(xs)), sum(xs, mutate(xs)))
+
+
 def run() -> None:
     values = [
         -170141183460469231731687303715884105731,
@@ -135,6 +160,7 @@ def run() -> None:
             except (IndexError, ZeroDivisionError) as error:
                 print(str(error))
 
+    reductions(9223372036854775807, 0)
     boundary(9223372036854775803, 9223372036854775807, 3)
     boundary(-9223372036854775804, -9223372036854775808, -3)
     boundary(0, -9223372036854775808, -9223372036854775808)

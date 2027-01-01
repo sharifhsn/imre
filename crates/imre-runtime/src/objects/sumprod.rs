@@ -104,6 +104,29 @@ pub unsafe extern "C" fn imre_sumprod_int_lists(left: *const List, right: *const
     )
 }
 
+/// # Safety
+/// The caller roots both exact integer lists, which may alias. A zero
+/// return is meaningful only after checking the pending exception.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_sumprod_word(left: *const List, right: *const List) -> u64 {
+    use crate::prefix_words::low_word;
+    // SAFETY: no callbacks or changes to either list during this borrow.
+    let result = unsafe {
+        (&*left).0.with_pair(&(*right).0, |a, b| {
+            if a.len() != b.len() {
+                return Err(Error::new(
+                    Kind::ValueError,
+                    "Inputs are not the same length",
+                ));
+            }
+            Ok(a.iter().zip(b.iter()).fold(0u64, |acc, (x, y)| {
+                acc.wrapping_add(low_word(x).wrapping_mul(low_word(y)))
+            }))
+        })
+    };
+    finish(result, 0)
+}
+
 /// Both pointers must be rooted lists of exact floats throughout the reduction.
 unsafe fn reduce_float_lists(left: *const Object, right: *const Object) -> Result<Scalar> {
     // SAFETY: exact floats have no callbacks; neither shared borrow escapes the call.

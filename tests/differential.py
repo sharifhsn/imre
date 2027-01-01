@@ -541,6 +541,18 @@ def wrapped_reference(source):
                     print(buf[-1], file=result)
                 except (IndexError, ZeroDivisionError) as error:
                     print(str(error), file=result)
+    top = (1 << 63) - 1
+    xs = [top, top, 2]
+    xsum = sum(xs)
+    total = signed(xsum)
+    print(total, total == 0, total == 0, 0 != total, hash(total), file=result)
+    print(signed(xsum + top), total, signed(sum(xs[:2], 2)), signed(total - 1), file=result)
+    print(signed(sum(n * n for n in xs)), signed(top + 1), file=result)
+    print("Inputs are not the same length", file=result)
+    print(signed(top + 1), signed(top + 1 + top), file=result)
+    print(signed(top + 1), file=result)
+    # A copied slice sees neither append. A live list sees both.
+    print(signed(xsum + 1), signed(xsum + 3), file=result)
     for start, stop, step in [
         (2**63 - 5, 2**63 - 1, 3),
         (-2**63 + 4, -2**63, -3),

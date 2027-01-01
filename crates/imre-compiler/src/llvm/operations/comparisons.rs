@@ -247,7 +247,11 @@ impl Emitter<'_, '_> {
                 .instruction(format!("icmp {predicate} i64 {x}, {y}"));
             Value::condition(bit)
         };
-        let equality = !self.plain_native && matches!(order, Compare::Equal | Compare::NotEqual);
+        // Distinct unbounded integers can have the same low word. In
+        // wrapping mode only a pair of immediates can skip normalization.
+        let wrapping = self.module.policy.wraps_integers();
+        let equality =
+            !wrapping && !self.plain_native && matches!(order, Compare::Equal | Compare::NotEqual);
         let (known, combine) = if equality {
             (left.small_integer || right.small_integer, "or")
         } else {
@@ -256,12 +260,6 @@ impl Emitter<'_, '_> {
         if known {
             return direct(self);
         }
-        if self.module.policy.wraps_integers() {
-            let a = self.decode_i64(left);
-            let b = self.decode_i64(right);
-            let cmp = order.signed_predicate();
-            return Value::condition(self.instruction(format!("icmp {cmp} i64 {a}, {b}")));
-        }
         let tags = self.body().instruction(format!("{combine} i64 {x}, {y}"));
         let tagged = self.body().instruction(format!("trunc i64 {tags} to i1"));
         ValueJoin::select(
@@ -269,7 +267,15 @@ impl Emitter<'_, '_> {
             Self::body,
             |code, yes, no| code.body().conditional(&tagged, yes, no, Some(true)),
             direct,
-            fallback,
+            |code| {
+                if !wrapping {
+                    return fallback(code);
+                }
+                let a = code.decode_i64(left);
+                let b = code.decode_i64(right);
+                let cmp = order.signed_predicate();
+                Value::condition(code.instruction(format!("icmp {cmp} i64 {a}, {b}")))
+            },
         )
         .expect("a comparison has a normal edge")
     }

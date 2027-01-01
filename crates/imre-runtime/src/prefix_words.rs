@@ -187,11 +187,18 @@ pub(super) fn number(n: &Int) -> BigInt {
 pub unsafe extern "C" fn imre_int_low_word(value: Word) -> u64 {
     // SAFETY: the input remains live throughout this immutable borrow.
     let n = unsafe { Int::borrow(value) };
+    low_word(&n)
+}
+
+/// Read a borrowed limb for fixed-width reductions. Inline values and
+/// prefix rows are already in two's complement. Heap digits have a sign.
+#[inline]
+pub(super) fn low_word(n: &Int) -> u64 {
     if let Some(word) = n.as_inline() {
         return word as u64;
     }
     if n.is_prefix() {
-        return row(&n, &mut MaybeUninit::uninit())[0];
+        return row(n, &mut MaybeUninit::uninit())[0];
     }
     let big = n.big();
     let low = big.iter_u64_digits().next().unwrap_or(0);

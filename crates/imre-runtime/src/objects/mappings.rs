@@ -3441,6 +3441,24 @@ pub unsafe extern "C" fn imre_dict_sum_values(mapping: *const Object, start: Wor
 }
 
 /// # Safety
+/// The dictionary or Counter stays rooted with exact integer values.
+/// The input start and output are raw low words with no ownership.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_dict_sum_word(mapping: *const Object, start: u64) -> u64 {
+    let mut total = start;
+    // SAFETY: the table owns the values and the reduction cannot reenter it.
+    unsafe {
+        object(mapping).0.with(|s| {
+            s.dictionary().tables.all(|_, word| {
+                total = total.wrapping_add(crate::prefix_words::low_word(&Int::borrow(word)));
+                true
+            })
+        })
+    };
+    total
+}
+
+/// # Safety
 /// `value` roots an exact Counter; addition only reads its immutable integer words.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_counter_total(value: *const Object) -> Word {

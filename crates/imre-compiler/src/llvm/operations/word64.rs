@@ -263,6 +263,56 @@ impl Emitter<'_, '_> {
             ) if self.word_frame && list.ty == Type::ListInt => {
                 self.word_array_read(op, list, index)
             }
+            (
+                Builtin::ListSum | Builtin::DictSumValues | Builtin::CounterTotal,
+                [obj, rest @ ..],
+            ) if rest.is_empty() || matches!(rest, [x] if x.ty == Type::Int) => {
+                // Evaluate start before reading any element. It may mutate
+                // the object, rebind its source, or throw.
+                let object = self.operand(obj);
+                let start = rest
+                    .first()
+                    .map_or_else(|| "0".to_owned(), |x| self.word_operand(x));
+                let function = if matches!(op, Builtin::ListSum) {
+                    "imre_list_sum_word"
+                } else {
+                    "imre_dict_sum_word"
+                };
+                let result = self.instruction(format!(
+                    "call i64 @{function}(ptr {}, i64 {start})",
+                    object.value.operand
+                ));
+                self.release_operand(&object);
+                result
+            }
+            (Builtin::ListSliceSum, [obj, start, stop, step]) => {
+                // A fused slice captures its subtotal *before* any start
+                // expression. Its optional bounds retain the slice ABI.
+                let [list, lo, hi, by] = [obj, start, stop, step].map(|x| self.operand(x));
+                let result = self.at_builtin_origin(op, |e| {
+                    e.checked_instruction(format!(
+                        "call i64 @imre_list_slice_sum_word(ptr {}, i64 {}, i64 {}, i64 {})",
+                        list.value.operand, lo.value.operand, hi.value.operand, by.value.operand
+                    ))
+                });
+                for input in [list, lo, hi, by] {
+                    self.release_operand(&input);
+                }
+                result
+            }
+            (Builtin::Sumprod, [x, y]) if x.ty == Type::ListInt && y.ty == Type::ListInt => {
+                let a = self.operand(x);
+                let b = self.operand(y);
+                let result = self.at_builtin_origin(op, |e| {
+                    e.checked_instruction(format!(
+                        "call i64 @imre_sumprod_word(ptr {}, ptr {})",
+                        a.value.operand, b.value.operand
+                    ))
+                });
+                self.release_operand(&a);
+                self.release_operand(&b);
+                result
+            }
             (Builtin::WordField(field), [owner]) => {
                 let owner = self.operand(owner);
                 let slot = self.field_pointer(&owner.value, *field);

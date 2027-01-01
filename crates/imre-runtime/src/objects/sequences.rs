@@ -574,6 +574,27 @@ pub unsafe extern "C" fn imre_list_slice_sum(
     finish(subtotal.map(Int::into_raw), 1)
 }
 
+/// # Safety
+/// The caller roots the list and the nullable slice components. The
+/// result is a raw word. The caller checks errors before using it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_list_slice_sum_word(
+    value: *const List,
+    start: Word,
+    stop: Word,
+    step: Word,
+) -> u64 {
+    // SAFETY: the same normalization as the unbounded reduction runs
+    // before any subsequent start expression can mutate the input list.
+    let subtotal = unsafe {
+        (&*value).0.with(|values| {
+            let slice = SliceIndices::new(values.len(), start, stop, step)?;
+            Ok(crate::sum_words(slice.map(|i| &values[i]), 0))
+        })
+    };
+    finish(subtotal, 0)
+}
+
 /// Exposes unit and alternating strides as bounded slice iterators, so the
 /// checked integer reduction can vectorize without a bounds check per item.
 /// Both its speculative pass and arbitrary-precision fallback retain the

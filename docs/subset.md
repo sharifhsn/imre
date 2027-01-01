@@ -1159,6 +1159,7 @@ Keep these measurements separate from Python-compatible scores.
 | Bitwise operators and shifts | Shift counts below zero raise `ValueError`. Left shifts by 64 or more return zero. Right shifts sign-extend and saturate at a count of 63. |
 | `//`, `%`, `divmod` | Use floor rounding and give a nonzero remainder the divisor's sign. Zero divisors raise `ZeroDivisionError`. The minimum word divided by −1 gives the minimum word and remainder zero. |
 | Integer `**` and two-argument `pow` | For a nonnegative integer exponent, multiply modulo 2⁶⁴ by repeated squaring. Statically negative exponents use floating power. Modular `pow` applies its modulus to the mathematical power of the normalized operands. |
+| Integer list and slice sums, integer dictionary value sums, `Counter.total()` and `math.sumprod` on two integer lists | Accumulate products and sums modulo 2⁶⁴, including a supplied integer start. The signed result can feed arithmetic directly. Unequal list lengths still raise `ValueError`. |
 | Integer comparisons and hashing | Compare signed values. Integer hashes use the signed remainder modulo 2⁶¹ − 1 and map −1 to −2. |
 | True division and mixed float operations | Promote normalized operands using the existing Python rules. Floating results remain floating point. |
 | Direct `for` over `range` | Use signed bounds and stride. A step that would leave the signed interval exhausts the range. Reassigning the loop target does not change the cursor. |

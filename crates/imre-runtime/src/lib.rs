@@ -3415,6 +3415,22 @@ pub unsafe extern "C" fn imre_list_sum(list: *const List, start: Word) -> Word {
     unsafe { imre_int_binary(start, subtotal.0, 0) }
 }
 
+/// Sum borrowed integer limbs directly in the signed-word ABI.
+///
+/// # Safety
+/// The caller roots the exact integer list. No callback can mutate its
+/// storage here. Both start and return value are raw bits.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_list_sum_word(list: *const List, start: u64) -> u64 {
+    // SAFETY: the caller keeps every input alive until the borrow ends.
+    unsafe { (&*list).0.with(|xs| sum_words(xs.iter(), start)) }
+}
+
+fn sum_words<'a>(xs: impl Iterator<Item = &'a Int>, start: u64) -> u64 {
+    xs.map(prefix_words::low_word)
+        .fold(start, u64::wrapping_add)
+}
+
 /// Materializes the running totals of a rooted integer list into one output buffer.
 ///
 /// # Safety

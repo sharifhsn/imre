@@ -107,6 +107,7 @@ fn compile(path: &str, mut roots: Vec<String>) -> Result<Program, String> {
 }
 
 fn inspect(p: &Program, dump: bool) {
+    let mut locations = p.diagnostics();
     if dump {
         for (name, m) in &p.modules {
             println!(
@@ -141,7 +142,7 @@ fn inspect(p: &Program, dump: bool) {
                         v,
                         format!("pending {} in {}", p.name(reason), p.name(fun.name)),
                     );
-                    println!("{}", p.display(&issue));
+                    println!("{}", locations.display(&issue));
                 }
                 if dump {
                     let sym = op
@@ -204,8 +205,9 @@ fn report(p: &Program, a: &imre_analysis::Analysis, dump: bool) {
             println!("  {key:?} = {value:?}");
         }
     }
+    let mut locations = p.diagnostics();
     for issue in &a.issues {
-        eprintln!("{}", p.display(issue));
+        eprintln!("{}", locations.display(issue));
     }
     println!(
         "analysis {} live={live}/{} blocks={blocks} calls={calls} slots={} issues={} {:?}",

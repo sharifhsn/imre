@@ -281,3 +281,17 @@ taskset -c 3 python3.14 -B benchmarks/rewrite/black_graph.py \
     --site "$SITE" --time "$TIMER" --before "$BEFORE" --after "$AFTER" \
     --rounds 6 --output paired_effects.json
 ```
+
+## Bulk source diagnostics
+
+Adding `-I "$STDLIB"` after the site path for the Black probe exposed
+an expensive source-position lookup. In a pair of exploratory `inspect`
+runs the same 12,856 pending diagnostics and summary were emitted byte
+for byte. Wall times were 34.64 s and 12.28 s, of which frontend and
+verification occupied 12.30 s and 10.91 s. Diagnosis and other work
+therefore fell from about 22.34 s to 1.37 s. Each affected file now gets
+one line index. The source graph had 11,946 functions and 1,488 classes.
+The corresponding `analyze` runs emitted the same 2,877 unresolved
+diagnostics. These individual measurements overlapped the graph profile.
+This probe used a normal search path for the standard library, which
+misses protected modules such as `types`.

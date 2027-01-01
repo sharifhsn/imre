@@ -3,6 +3,8 @@
 #![forbid(unsafe_code)]
 
 mod body;
+mod diagnostics;
+pub use diagnostics::Diagnostics;
 mod graph;
 mod names;
 mod op;

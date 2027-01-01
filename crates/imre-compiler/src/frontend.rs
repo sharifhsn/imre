@@ -6997,6 +6997,15 @@ impl<'a> Checker<'a> {
                 self.set_literal(set, self.types.set_element(concrete), declaration)?
             }
             ast::ExprKind::Call(call)
+                if let Some(element) = self.types.var_tuple_element(concrete)
+                    && call.arguments().keywords().is_empty()
+                    && let Some([source]) = call.arguments().args().as_array()
+                    && matches!(source.classify(), ast::ExprKind::Generator(_))
+                    && self.unshadowed_builtin(call.func(), "tuple") =>
+            {
+                self.collect_tuple([(source, Some(source))], Some(element))?
+            }
+            ast::ExprKind::Call(call)
                 if self.types.element(concrete).is_some()
                     && (self.unshadowed_builtin(call.func(), "list")
                         || self.unshadowed_builtin(call.func(), "sorted")) =>
@@ -7478,8 +7487,13 @@ impl<'a> Checker<'a> {
         } else {
             (first, second)
         };
-        // Context can promote both concrete arms for optional storage. Keep the
-        // expression's narrower result when those original values agree.
+        // Two arms already checked against the same declared union have a
+        // common layout, even when we would not infer that union from
+        // scratch. Try the original narrower values first. In particular
+        // equal payloads should not acquire optional or union storage.
+        let checked_union = (yes.ty == no.ty
+            && matches!(self.types.payload(yes.ty).unwrap_or(yes.ty), Type::Union(_)))
+        .then_some(yes.ty);
         let yes = assignments::unpromoted(yes);
         let no = assignments::unpromoted(no);
         // An existing erased data arm can hold a sealed Enum singleton.
@@ -7492,6 +7506,7 @@ impl<'a> Checker<'a> {
             _ => self
                 .types
                 .join_results(yes.ty, no.ty)
+                .or(checked_union)
                 .ok_or_else(|| self.unsupported_builtin("conditional result storage", &value))?,
         };
         let yes = self.coerce(yes, ty, &value.body())?;
@@ -19713,7 +19728,7 @@ impl<'a> Checker<'a> {
         {
             // map and filter are consumed here. Pull once, in order, and
             // let the tuple buffer own completed fields through exceptions.
-            return self.collect_tuple([(source, Some(source))]);
+            return self.collect_tuple([(source, Some(source))], None);
         }
         match name {
             "list" => return self.list_call(call, None),

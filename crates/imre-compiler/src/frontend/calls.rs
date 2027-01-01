@@ -1233,7 +1233,7 @@ impl Checker<'_> {
                     };
                     (item, spread)
                 });
-                let value = self.collect_tuple(entries)?;
+                let value = self.collect_tuple(entries, None)?;
                 if self.types.var_tuple_element(value.ty) != Some(element) {
                     return Err(error(
                         self.source,
@@ -1264,7 +1264,7 @@ impl Checker<'_> {
                     .tuple_spread_width(self.module, star.start())
                     .is_none()
             {
-                let value = self.collect_tuple([(arg, Some(star.value()))])?;
+                let value = self.collect_tuple([(arg, Some(star.value()))], None)?;
                 if self.types.var_tuple_element(value.ty) != Some(Type::Str) {
                     return Err(error(
                         self.source,

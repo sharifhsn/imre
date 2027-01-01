@@ -3193,8 +3193,9 @@ impl<'s> Checker<'s> {
     pub(super) fn tuple_generator_input(
         &mut self,
         generator: ast::ExprGenerator<'_>,
+        element: Option<Type>,
     ) -> Result<Iteration, String> {
-        self.prepare_generator(generator, None, None, None, !self.module_scope)
+        self.prepare_generator(generator, element, None, None, !self.module_scope)
             .map(Iteration::Prepared)
     }
 

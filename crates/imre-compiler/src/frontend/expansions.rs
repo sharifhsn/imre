@@ -401,10 +401,13 @@ impl Checker<'_> {
                     "a tuple display with runtime width cannot guarantee a fixed layout",
                 ));
             }
-            return self.collect_tuple(tuple.elts().iter().map(|entry| {
-                let spread = entry.as_starred_expr().map(|star| star.value());
-                (entry, spread)
-            }));
+            return self.collect_tuple(
+                tuple.elts().iter().map(|entry| {
+                    let spread = entry.as_starred_expr().map(|star| star.value());
+                    (entry, spread)
+                }),
+                None,
+            );
         }
         let mut scope = calls::ArgumentScope::default();
         let mut values = Vec::new();
@@ -491,6 +494,7 @@ impl Checker<'_> {
     pub(super) fn collect_tuple<'a>(
         &mut self,
         entries: impl IntoIterator<Item = (ast::Expr<'a>, Option<ast::Expr<'a>>)>,
+        generator_element: Option<Type>,
     ) -> Result<Expr, String> {
         let buffer = self.hidden(Type::TupleBuffer);
         let mut body = vec![Statement::Assign(
@@ -513,7 +517,7 @@ impl Checker<'_> {
         for (entry, spread) in entries {
             if let Some(source) = spread {
                 let input = if let ast::ExprKind::Generator(generator) = source.classify() {
-                    self.tuple_generator_input(generator)?
+                    self.tuple_generator_input(generator, generator_element)?
                 } else {
                     self.expansion_input(source, None)?
                 };

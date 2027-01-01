@@ -1078,6 +1078,15 @@ Destination annotations can type empty source literals and promote copied values
 
 In module and function bodies, a tuple display consumes each `*source` completely before the next expression runs. A later mutation cannot change which elements an earlier spread captured, though mutable elements retain their identity. An iteration error stops the display before the following expression. A homogeneous result can be annotated `tuple[T, ...]` and accepts computed integer indexes. For mixed displays such as `(func, *args)`, a literal index is supported when every possible length gives that position the same type. Class fields and parameter defaults reject starred tuple displays.
 
+In a `tuple[T, ...]` destination, a direct `tuple(expression for ...)`
+checks each yielded value against `T`. This includes declared alternatives
+such as `str | int` and an optional tuple return. The two branches of a
+conditional can retain the common declared union when their original
+types have no narrower shared layout. An unrelated generator gets no
+such assumption. The [ordered tuple collector](https://github.com/astral-experiments/imre/pull/6863)
+evaluates filters and values at the original iteration and releases
+already collected elements if a later iteration raises.
+
 Plain tuples support concatenation and repetition by integers or booleans in either order. The result shares references to the original elements. Constant repetitions of small fixed layouts preserve their individual field types. Other lengths use a variable layout, so indexed reads must agree for every possible length. Counts outside the signed index range raise `OverflowError` before the empty tuple shortcut. An empty concatenation operand or a single repetition preserves the other exact tuple. `is` can check a variable tuple against a fixed tuple, including the empty singleton. Comparing or taking the address of two potentially pooled fixed literals remains outside the subset.
 
 ## Assignment expressions

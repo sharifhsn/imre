@@ -95,6 +95,7 @@ SPECIALIZATIONS = (
     "primitives/sys_presence.py",
     "primitives/union_truth.py",
     "primitives/union_slices.py",
+    "primitives/typed_tuple_generator.py",
     "primitives/union_display.py",
     "primitives/boolean_bounds.py",
     "primitives/version_prefixes.py",

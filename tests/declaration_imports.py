@@ -1236,6 +1236,48 @@ def local_examples():
     def package(body=user, implementation=helper):
         return {"pkg/__init__": "", "pkg/api": body, "pkg/helper": implementation}
 
+    # The spec is bound before the first source statement. Initializers
+    # that depend only on its parent retain their normal container shape.
+    spec = """names = {f"{__spec__.parent}.a", "far", f"{__spec__.parent}.a"}
+items = (__spec__.parent, f"{__spec__.parent}.b")
+path = [f"{__spec__.parent}.c"]
+base = __spec__.parent
+from . import child
+
+
+def describe() -> None:
+    print(base, len(names), "pkg.a" in names)
+    print(items[0], items[1], path[0])
+"""
+    for provider in ("pkg/__init__", "pkg/api"):
+        files = {"pkg/__init__": "", "pkg/child": "print('loaded')\n", provider: spec}
+        root = "pkg" if provider.endswith("/__init__") else "pkg.api"
+        yield "installed-local-spec-" + root, files, f"from {root} import describe\ndescribe()\n", b"loaded\npkg 2 True\npkg pkg.b pkg.c\n", None, True
+
+    missing = """from contextlib import suppress
+
+
+def answer(n: int) -> int:
+    with suppress(ImportError):
+        from imre_test_nonexistent_accelerator import result, run
+        return run(result, n)
+    return n + 3
+"""
+    yield "installed-local-suppress", package(missing), entry, b"before\n5 7\n", None, True
+    single = changed(missing, "from imre_test_nonexistent_accelerator import result, run\n        return run(result, n)", "import imre_test_nonexistent_accelerator as lib\n        return lib.add(n)")
+    nested = changed(single, "suppress(ImportError)", "suppress(KeyError), suppress(ModuleNotFoundError)")
+    yield "installed-local-suppress-pair", package(nested), entry, b"before\n5 7\n", None, True
+    uncaught = changed(single, "suppress(ImportError)", "suppress(KeyError)")
+    outer = """from pkg.api import answer
+try:
+    print(answer(5))
+except ModuleNotFoundError as exc:
+    print(exc.name)
+"""
+    yield "installed-local-suppress-outer", package(uncaught), outer, b"imre_test_nonexistent_accelerator\n", None, True
+    existing = {**package(single), "imre_test_nonexistent_accelerator": "def add(n: int) -> int:\n    return n * 3\n"}
+    yield "installed-local-suppress-present", existing, entry, b"before\n6 12\n", None, False
+
     yield "installed-local-import", package(), entry, b"before\n5 7\n", None, True
     yield "installed-local-optional", package("""def answer(n: int) -> int:
     count = None
@@ -1485,7 +1527,7 @@ def __getattr__(key: str) -> int:
     print(key)
     return 44
 """
-    changed = worker + """
+    rebound_worker = worker + """
 
 def plus(n: int) -> int:
     return n * 3
@@ -1496,7 +1538,7 @@ compute = plus
     yield "local-loaded-lazy", package | {"lib/worker": dynamic}, entry, (
         b"provider\n__path__\nentry\n__path__\n5 0\n"
     ), None, False
-    yield "local-loaded-rebound", package | {"lib/worker": changed}, entry, (
+    yield "local-loaded-rebound", package | {"lib/worker": rebound_worker}, entry, (
         b"provider\nentry\n9 0\n"
     ), None, False
 

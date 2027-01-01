@@ -1292,6 +1292,12 @@ value supplied by the loader. Keep relative imports above assignments
 to `__package__`. Changing a package's search path (`__path__`) or a
 module's `__builtins__` is unsupported.
 
+An imported source module can use its implicit `__spec__.parent` in a
+top-level string initializer, including plain f-string interpolations and
+list, tuple or set displays of those strings. These execute in source order.
+A script entry has no imported parent. Rebinding `__spec__` or using a
+computed format specifier does not have this guarantee.
+
 To load a child module explicitly, use `import plugins.ext`. Imre
 rejects `from plugins import ext` if resolving the import might call
 `plugins.__getattr__`.
@@ -2473,6 +2479,13 @@ projection with `python3.14 tools/contextlib_suppress.py` using that exact
 release. Nested and reusable managers match subclasses, propagate
 unmatched exceptions and return `None` on entry. An empty exception
 tuple suppresses nothing. Exception groups are outside the native domain.
+
+If a function's protected `try` or synchronous `with` body begins with
+an absolute import whose top-level provider is provably missing, it raises
+`ModuleNotFoundError` at the import. Managers enter before the import and
+can suppress or propagate the error. An existing package missing an
+attribute does not qualify. The search records missing files so that
+adding a provider invalidates this decision.
 
 A function or method can capture `*errors: type[BaseException]` from
 statically known exception classes. Its immutable tuple can be held in a

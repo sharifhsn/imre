@@ -61,8 +61,18 @@ impl Loader<'_> {
                 }
                 continue;
             }
+            if let ast::StmtKind::With(block) = stmt.classify()
+                && !block.is_async()
+            {
+                // The innermost suite begins only after every manager
+                // enters. Its exception may propagate or be suppressed.
+                self.protected_import(id, block.body());
+                continue;
+            }
             if let ast::StmtKind::Try(block) = stmt.classify() {
-                self.protected_import(id, block);
+                if !block.handlers().is_empty() && !block.handlers().iter().any(|h| h.is_star()) {
+                    self.protected_import(id, block.body());
+                }
                 // A local name from an exception handler only dominates
                 // subsequent uses in the same handler. Keep the protected
                 // suite opaque since import failure there can be caught.
@@ -402,11 +412,8 @@ fn plain_function(f: ast::StmtFunctionDef<'_>, context: Option<&str>) -> bool {
 /// tracks every failed path for incremental builds. An existing package
 /// whose child or attribute is unavailable is not proof of absence.
 impl Loader<'_> {
-    fn protected_import(&mut self, id: ModuleId, block: ast::StmtTry<'_>) {
-        if block.handlers().iter().any(|handler| handler.is_star()) || block.handlers().is_empty() {
-            return;
-        }
-        let Some(statement) = block.body().first() else {
+    fn protected_import(&mut self, id: ModuleId, body: ast::Suite<'_>) {
+        let Some(statement) = body.first() else {
             return;
         };
         let (path, site) = match statement.classify() {

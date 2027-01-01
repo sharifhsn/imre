@@ -210,6 +210,17 @@ impl Checker<'_> {
         }
     }
 
+    /// Only the first import of a protected suite can have an unconditional
+    /// negative resolution. Preserve its traceback site and let ordinary
+    /// handler or context-manager dispatch decide what observes the failure.
+    pub(super) fn missing_first_import(&mut self, body: ast::Suite<'_>) -> Option<Statement> {
+        let statement = body.first()?;
+        let name = self.graph.missing_import(self.module, statement)?;
+        let exception = self.missing_module_error(name);
+        let origin = self.fixed_origin(statement.range(), None);
+        Some(Statement::raise_at(exception, None, Some(origin)))
+    }
+
     pub(super) fn missing_module_error(&self, name: &str) -> Expr {
         self.import_error_value(
             exception_kind("ModuleNotFoundError").unwrap(),

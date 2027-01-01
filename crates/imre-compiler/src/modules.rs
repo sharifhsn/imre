@@ -2765,34 +2765,49 @@ impl SearchRoots {
     }
 }
 
+fn spec_parent(attr: ast::ExprAttribute<'_>) -> bool {
+    attr.attr().as_str() == "parent"
+        && attr
+            .value()
+            .as_name_expr()
+            .is_some_and(|name| name.id() == "__spec__")
+}
+
 impl SourceModule {
     /// A source import creates its spec before executing any statements.
-    /// Strings built solely from that package name need no later binding.
+    /// Each leaf must be a string whose value needs no later binding. Keep
+    /// ordinary evaluation and insertion in the original startup segment.
     fn package_strings(&self, value: ast::Expr<'_>) -> bool {
-        let ast::ExprKind::List(items) = value.classify() else {
+        if self.bindings.contains_key("__spec__") {
             return false;
+        }
+        let part = |item: ast::Expr<'_>| match item.classify() {
+            ast::ExprKind::StringLiteral(_) => true,
+            ast::ExprKind::Attribute(attr) => spec_parent(attr),
+            ast::ExprKind::FString(s) => s.value().elements().all(|element| {
+                element.as_interpolation().is_none_or(|field| {
+                    field.conversion() == ast::ConversionFlag::None
+                        && field.debug_text().is_none()
+                        && field.format_spec().is_none()
+                        && field
+                            .expression()
+                            .as_attribute_expr()
+                            .is_some_and(spec_parent)
+                })
+            }),
+            _ => false,
         };
-        !self.bindings.contains_key("__spec__")
-            && items.elts().iter().all(|item| match item.classify() {
-                ast::ExprKind::StringLiteral(_) => true,
-                ast::ExprKind::FString(s) => s.value().elements().all(|part| {
-                    part.as_interpolation().is_none_or(|field| {
-                        field.conversion() == ast::ConversionFlag::None
-                            && field.debug_text().is_none()
-                            && field.format_spec().is_none()
-                            && matches!(field.expression().classify(), ast::ExprKind::Attribute(a)
-                            if a.attr().as_str() == "parent"
-                            && matches!(&a.value().classify(), ast::ExprKind::Name(n) if n.id() == "__spec__"))
-                    })
-                }),
-                _ => false,
-            })
+        match value.classify() {
+            ast::ExprKind::List(items) => items.elts().iter().all(part),
+            ast::ExprKind::Tuple(items) => items.elts().iter().all(part),
+            ast::ExprKind::Set(items) => items.elts().iter().all(part),
+            _ => part(value),
+        }
     }
 
     /// Only a direct, unshadowed module initializer can use this fixed view.
     pub(crate) fn reads_spec_parent(&self, attr: ast::ExprAttribute<'_>) -> bool {
-        attr.attr().as_str() == "parent"
-            && matches!(attr.value().classify(), ast::ExprKind::Name(n) if n.id() == "__spec__")
+        spec_parent(attr)
             && self.parsed.syntax().body().iter().any(|stmt| {
                 stmt.range().contains_range(attr.range())
                     && value_name(stmt).is_some()

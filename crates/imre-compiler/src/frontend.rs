@@ -9988,7 +9988,15 @@ impl<'a> Checker<'a> {
                     keep_body || items.len() > 1,
                 )
             },
-            |scope, protected| scope.lower_block(body, keep_body.then_some(protected)),
+            |scope, protected| {
+                if let Some(failure) = scope.missing_first_import(body) {
+                    if keep_body {
+                        protected.push(failure);
+                    }
+                    return Ok(false);
+                }
+                scope.lower_block(body, keep_body.then_some(protected))
+            },
         )
     }
 
@@ -10794,20 +10802,12 @@ impl<'a> Checker<'a> {
         let outer_body = std::mem::replace(&mut self.in_try_body, true);
         let hint = self.optional_handler_target(try_);
         let previous = std::mem::replace(&mut self.optional_handler_store, hint);
-        let absent = try_.body().first().and_then(|stmt| {
-            self.graph
-                .missing_import(self.module, stmt)
-                .map(|root| (stmt, root.to_owned()))
-        });
+        let failure = self.missing_first_import(try_.body());
+        let import_failed = failure.is_some();
         let outer_cleanup = self.generator_cleanup;
         self.generator_cleanup |= !try_.finalbody().is_empty();
-        let protected = if let Some((statement, name)) = &absent {
-            let origin = self.fixed_origin(statement.range(), None);
-            let exception = self.missing_module_error(name);
-            Ok((
-                vec![Statement::raise_at(exception, None, Some(origin))],
-                false,
-            ))
+        let protected = if let Some(failure) = failure {
+            Ok((vec![failure], false))
         } else {
             self.block(try_.body())
         };
@@ -10816,7 +10816,7 @@ impl<'a> Checker<'a> {
         let (body, body_falls) = protected?;
         let reachable = self.reachable;
         self.reachable &= body_falls;
-        let (orelse, else_falls) = if absent.is_some() {
+        let (orelse, else_falls) = if import_failed {
             // A failed import never executes the success suite.
             (Vec::new(), false)
         } else {

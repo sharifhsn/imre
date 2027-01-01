@@ -189,7 +189,20 @@ pub(super) enum StringSort {
     Distinct,
 }
 
-pub(super) fn stable_sort<T: Copy>(values: &mut [T], compare: impl FnMut(&T, &T) -> Ordering) {
+pub(super) fn stable_sort<T: Copy>(values: &mut [T], mut compare: impl FnMut(&T, &T) -> Ordering) {
+    // Short runs commonly have only one displaced element. Preserve owners
+    // even on unwind and keep equal keys in encounter order in both directions.
+    // No scratch allocation or auxiliary merge is needed for this bound.
+    if values.len() <= 8 {
+        for end in 1..values.len() {
+            let mut pos = end;
+            while pos != 0 && compare(&values[pos], &values[pos - 1]).is_lt() {
+                values.swap(pos, pos - 1);
+                pos -= 1;
+            }
+        }
+        return;
+    }
     // Glidesort needs at least 48 scratch elements to avoid internal allocation.
     // A stack buffer also lets a large sort finish when the heap is full.
     let mut local = [std::mem::MaybeUninit::uninit(); 64];
@@ -1499,6 +1512,35 @@ pub extern "C" fn imre_wall_time() -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_runs_keep_equal_keys_in_order_on_both_sides_of_the_cutoff() {
+        for len in 0..=9 {
+            for mut bits in 0..3_usize.pow(len as u32) {
+                let keys: Vec<_> = (0..len)
+                    .map(|_| {
+                        let key = bits % 3;
+                        bits /= 3;
+                        key
+                    })
+                    .collect();
+                for reverse in [false, true] {
+                    let mut actual: Vec<_> = (0..len).collect();
+                    let mut expected = actual.clone();
+                    let compare = |&a: &usize, &b: &usize| {
+                        if reverse {
+                            keys[b].cmp(&keys[a])
+                        } else {
+                            keys[a].cmp(&keys[b])
+                        }
+                    };
+                    expected.sort_by(compare);
+                    stable_sort(&mut actual, compare);
+                    assert_eq!(actual, expected);
+                }
+            }
+        }
+    }
 
     #[test]
     fn permutation_growth_is_fallible_and_many_equal_keys_keep_their_positions() {

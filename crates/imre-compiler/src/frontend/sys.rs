@@ -459,9 +459,11 @@ impl Checker<'_> {
             }));
         }
         if self.unshadowed_builtin(call.func(), "getattr")
-            && let Some(value) = crate::modules::frozen_default(call, |expr| self.resolve(expr))
+            && let Some(default) = self
+                .graph
+                .sys_missing_default(call, |expr| self.resolve(expr))
         {
-            return Ok(Some(Expr::boolean(value)));
+            return self.expr(default).map(Some);
         }
         if hasattr
             && let Some(value) = self

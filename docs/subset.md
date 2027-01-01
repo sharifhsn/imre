@@ -1957,6 +1957,9 @@ version. Runtime operands retain their evaluation order.
 Literal `hasattr(sys, name)` tests on the resolved module can use known native
 exports or the executable target. This covers `getandroidapilevel`, the Windows
 attributes `getwindowsversion`, `winver` and `dllhandle`, and `_emscripten_info`.
+Native executables lack `frozen`, `pypy_version_info` and `pypy_translation_info`.
+For known absent attributes, three-argument `getattr` evaluates the supplied
+default once and returns it, preserving its concrete type and side effects.
 Unknown platforms and unrecognized attributes have no assumed presence.
 Attribute presence alone does not implement the corresponding operation.
 

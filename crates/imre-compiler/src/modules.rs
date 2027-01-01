@@ -907,30 +907,24 @@ pub(crate) enum Adapter {
     StarMap,
 }
 
-/// Native executables have no freezer overlay. Only replace a literal
-/// default, since Python evaluates even an unused getattr argument.
-pub(crate) fn frozen_default(
-    call: ast::ExprCall<'_>,
-    resolve: impl FnOnce(ast::Expr<'_>) -> Option<Binding>,
-) -> Option<bool> {
-    let Some((owner, ast::ExprKind::StringLiteral(key), ast::ExprKind::BooleanLiteral(default))) =
-        call.arguments()
-            .args()
-            .as_array()
-            .map(|[node0, node1, node2]| (node0, node1.classify(), node2.classify()))
-    else {
-        return None;
-    };
-    (key.value().to_str() == "frozen"
-        && call.arguments().keywords().is_empty()
-        && resolve(owner) == Some(Binding::IntrinsicModule(IntrinsicModule::Sys)))
-    .then_some(default.value())
-}
-
 impl SourceGraph {
-    /// A missing intrinsic is not evidence of absence. Fold only attributes
-    /// with a defined presence on the executable target. The same answer
-    /// must drive reachability and evaluation of the expression as a value.
+    /// Keep the actual default expression. Lowering evaluates it exactly
+    /// once while reachability may only fold a literal, side-effect-free test.
+    pub(crate) fn sys_missing_default<'a>(
+        &self,
+        call: ast::ExprCall<'a>,
+        resolve: impl FnOnce(ast::Expr<'a>) -> Option<Binding>,
+    ) -> Option<ast::Expr<'a>> {
+        let [owner, attr, default] = call.arguments().args().as_array()?;
+        if !call.arguments().keywords().is_empty()
+            || default.is_starred_expr()
+            || resolve(owner) != Some(Binding::IntrinsicModule(IntrinsicModule::Sys))
+        {
+            return None;
+        }
+        (!self.sys_presence(attr)?).then_some(default)
+    }
+
     pub(crate) fn sys_attribute_present(
         &self,
         call: ast::ExprCall<'_>,
@@ -942,6 +936,12 @@ impl SourceGraph {
         {
             return None;
         }
+        self.sys_presence(attr)
+    }
+
+    /// Missing intrinsics are not evidence of absence. Only fold tests
+    /// whose answers are fixed by the language implementation or target.
+    fn sys_presence(&self, attr: ast::Expr<'_>) -> Option<bool> {
         let ast::ExprKind::StringLiteral(attr) = attr.classify() else {
             return None;
         };
@@ -950,7 +950,7 @@ impl SourceGraph {
             "getandroidapilevel" => Some(self.target_platform? == "android"),
             "getwindowsversion" | "winver" | "dllhandle" => Some(self.target_platform? == "win32"),
             "_emscripten_info" => Some(self.target_platform? == "emscripten"),
-            "frozen" => Some(false),
+            "frozen" | "pypy_version_info" | "pypy_translation_info" => Some(false),
             _ => matches!(
                 IntrinsicModule::Sys.symbol(name),
                 Some(Binding::Intrinsic(

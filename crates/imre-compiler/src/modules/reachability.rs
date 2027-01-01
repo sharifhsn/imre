@@ -569,9 +569,10 @@ impl SourceGraph {
     /// Only fold tests whose operands are fixed by the resolved native modules.
     fn target_condition(&self, module: ModuleId, expr: ast::Expr<'_>) -> Option<bool> {
         match expr.classify() {
-            ast::ExprKind::Call(call) if self.reads_builtin(module, call.func(), "getattr") => {
-                super::frozen_default(call, |expr| self.resolve(module, expr))
-            }
+            ast::ExprKind::Call(call) if self.reads_builtin(module, call.func(), "getattr") => self
+                .sys_missing_default(call, |expr| self.resolve(module, expr))?
+                .as_boolean_literal_expr()
+                .map(|literal| literal.value()),
             ast::ExprKind::Call(call) if self.reads_builtin(module, call.func(), "hasattr") => {
                 self.sys_attribute_present(call, |expr| self.resolve(module, expr))
             }

@@ -47,6 +47,10 @@ impl ClassInfo<'_> {
         {
             return false;
         }
+        self.independent_annotation(class, index)
+    }
+
+    fn independent_annotation(&self, class: usize, index: usize) -> bool {
         let record = &self.declarations.definitions[class];
         let field = &record.fields[index];
         record.dataclass.is_none()
@@ -96,6 +100,74 @@ impl ClassInfo<'_> {
         })
     }
 
+    /// A declared literal inside an immutable tuple refines a scalar
+    /// without changing its representation. When a writer has only the
+    /// scalar type, retain that fact for every future reader. Never use
+    /// a broad store to manufacture a narrower literal domain.
+    pub(in crate::frontend) fn tuple_store_layout(
+        &self,
+        current: Type,
+        value: Type,
+    ) -> Option<Type> {
+        if current == value {
+            return None;
+        }
+        let optional = self.types.payload(current);
+        let into = optional.unwrap_or(current);
+        if !self.types.is_plain_tuple(into) {
+            return None;
+        }
+        let source = match self.types.payload(value) {
+            Some(_) if optional.is_none() => return None,
+            Some(ty) => ty,
+            None => value,
+        };
+        if !self.types.is_plain_tuple(source) {
+            return None;
+        }
+        let mut slots = self.types.fields(into)?;
+        let inputs = self.types.fields(source)?;
+        if inputs.len() != slots.len() {
+            return None;
+        }
+        let mut changed = false;
+        for (slot, input) in slots.iter_mut().zip(inputs) {
+            if *slot == input || literals::domain_fits(self.types, input, *slot) {
+                continue;
+            }
+            if !matches!(input, Type::Int | Type::Str | Type::Bool)
+                || !literals::domain_fits(self.types, *slot, input)
+            {
+                return None;
+            }
+            *slot = input;
+            changed = true;
+        }
+        changed.then(|| {
+            let widened = self.types.tuple(slots);
+            if optional.is_some() {
+                self.types.optional(widened)
+            } else {
+                widened
+            }
+        })
+    }
+
+    fn tuple_store_candidate(&self, class: usize, index: usize) -> bool {
+        let layout = self.fields[class][index];
+        let tuple = self.types.payload(layout).unwrap_or(layout);
+        self.types.is_plain_tuple(tuple)
+            && self.types.fields(tuple).is_some_and(|fields| {
+                fields.iter().any(|item| {
+                    matches!(
+                        item,
+                        Type::IntLiteral(_) | Type::StrLiteral(_) | Type::BoolLiteral(_)
+                    )
+                })
+            })
+            && self.independent_annotation(class, index)
+    }
+
     pub(super) fn has_record_store_candidates(&self) -> bool {
         // Only a declared field can be widened. The physical layout may
         // also contain cached getter results or unittest setup state.
@@ -107,6 +179,7 @@ impl ClassInfo<'_> {
                 (0..record.fields.len()).any(|field| {
                     self.record_store_candidate(class, field)
                         || self.stream_store_candidate(class, field)
+                        || self.tuple_store_candidate(class, field)
                 })
             })
     }
@@ -194,10 +267,11 @@ impl Inference {
                 };
                 let prior = classes.fields[class][field];
                 if prior != ty
-                    && classes
+                    && (classes
                         .types
                         .payload(ty)
                         .is_some_and(|value| classes.record_store_layout(prior, value) == Some(ty))
+                        || classes.tuple_store_layout(prior, ty) == Some(ty))
                 {
                     classes.widened_record_fields.insert((class, field));
                     for signature in classes.methods[class].values() {
@@ -525,6 +599,20 @@ impl Checker<'_> {
             return Ok(current);
         };
         let owner = self.classes.field_owner(class, field);
+        if self.classes.tuple_store_layout(current, value).is_some()
+            && self.classes.independent_annotation(owner, field)
+            && self.classes.independent_annotation(class, field)
+        {
+            // Join against earlier writes in this round as well as the
+            // published layout. Two branches can widen different positions.
+            let mut writes = inference.field_updates.borrow_mut();
+            let slot = writes.entry((owner, field)).or_insert(current);
+            *slot = self
+                .classes
+                .tuple_store_layout(*slot, value)
+                .unwrap_or(*slot);
+            return Ok(*slot);
+        }
         if let Some(proposed) = self.classes.stream_store_layout(current, value)
             && self.classes.stream_store_candidate(owner, field)
             && self.classes.stream_store_candidate(class, field)

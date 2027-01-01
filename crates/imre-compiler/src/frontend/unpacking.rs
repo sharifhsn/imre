@@ -445,6 +445,10 @@ impl Checker<'_> {
                             || checker
                                 .classes
                                 .stream_store_layout(expected, operand.ty)
+                                .is_some()
+                            || checker
+                                .classes
+                                .tuple_store_layout(expected, operand.ty)
                                 .is_some())
                     {
                         // Recheck the actual receiver and slot after evaluating the RHS.

@@ -63,3 +63,36 @@ parser dependency chain. A subsequent warm IR, frontend and driver build
 took 6.38 s. A frontend edit including concurrent lock wait took 20.20 s.
 The driver at this stage is 17,224,144 bytes and has no native backend.
 These are development samples, not equivalent full compiler comparisons.
+
+## First fixed point
+
+`imre analyze FILE --dump -C int-overflow=python` reports reachable blocks,
+value alternatives, integer ranges, allocation roots, effects, storage
+contents and unresolved sites. The wrap64 mode uses the same commands.
+These are candidate facts for lowering. The physical verifier must still
+check that each operation has a safe implementation.
+
+The queue subscribes blocks to semantic values, slots, callee returns and
+effects. Changes to any of these can activate new paths. Calls bind
+positional and keyword arguments, definition-time defaults and receivers.
+Recursion propagates on actual call edges. Expanding bounds widen per
+endpoint, separately from other alternatives. A failed solve cannot supply
+a layout. This version uses one context per function, conservative class-wide
+field joins, allocation-site elements and fresh solving after edits. More
+precise memory versions, context splitting and incremental solver reuse
+remain work.
+
+| Program | Mode | Live functions | Blocks | Call sites to source functions | Slots | Block evaluations | Unresolved sites |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| primes | Python | 2/2 | 14 | 1 | 4 | 94 | 0 |
+| primes | wrap64 | 2/2 | 14 | 1 | 4 | 110 | 0 |
+| Go | Python | 35/39 | 236 | 53 | 123 | 1,352 | 0 |
+| Go | wrap64 | 35/39 | 236 | 53 | 123 | 1,452 | 0 |
+
+Both Go solves took about 65 ms using the edit profile on this worker.
+The pending syntax in the previous table was unreachable for this entry.
+Run `cargo test --profile edit --locked -p imre-ir -p imre-frontend -p imre-analysis`.
+The first run passed 27 tests in 5.77 seconds including compilation.
+A recursive graph test checks equal effects across policies, a mutable
+integer field and stable children. It does not yet prove an emitted borrow
+or a performance win.

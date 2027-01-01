@@ -1,0 +1,13 @@
+[package]
+name = "imre-analysis"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+imre-ir = { path = "../imre-ir" }
+
+[lints]
+workspace = true

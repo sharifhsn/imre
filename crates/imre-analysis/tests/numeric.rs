@@ -1,0 +1,97 @@
+use imre_analysis::*;
+use imre_ir::*;
+
+const PY: Policy = Policy {
+    integers: Integers::Python,
+};
+const WRAP: Policy = Policy {
+    integers: Integers::Wrap64,
+};
+
+#[test]
+fn partial_word_operations_do_not_lose_python_edges() {
+    use Binary::*;
+    for p in [PY, WRAP] {
+        for (x, y, q, r) in [
+            (-7, 3, -3, 2),
+            (7, -3, -3, -2),
+            (-7, -3, 2, -1),
+            (7, 3, 2, 1),
+        ] {
+            assert_eq!(eval_integer(FloorDiv, x, y, p), Some(q));
+            assert_eq!(eval_integer(Rem, x, y, p), Some(r));
+        }
+        assert_eq!(eval_integer(Rem, i64::MIN, -1, p), Some(0));
+        for op in [Rem, FloorDiv] {
+            assert_eq!(eval_integer(op, 4, 0, p), None);
+        }
+        for op in [Shl, Shr] {
+            assert_eq!(eval_integer(op, 4, -1, p), None);
+        }
+        assert_eq!(eval_integer(Shr, -7, i64::MAX, p), Some(-1));
+        assert_eq!(eval_integer(Pow, 2, -2, p), None);
+        assert_eq!(eval_integer(Pow, -1, i64::MAX, p), Some(-1));
+    }
+    for (op, x, y, z) in [
+        (FloorDiv, i64::MIN, -1, i64::MIN),
+        (Pow, 2, 64, 0),
+        (Shl, -1, 64, 0),
+        (Add, i64::MAX, 1, i64::MIN),
+        (Sub, i64::MIN, 1, i64::MAX),
+        (Mul, i64::MAX, 2, -2),
+    ] {
+        assert_eq!(eval_integer(op, x, y, PY), None);
+        assert_eq!(eval_integer(op, x, y, WRAP), Some(z));
+    }
+    assert_eq!(literal_word("0xFFFF_FFFF_FFFF_FFFF", WRAP), Some(-1));
+    assert_eq!(literal_word("0xFFFF_FFFF_FFFF_FFFF", PY), None);
+    assert_eq!(literal_word("18446744073709551616003", WRAP), Some(3));
+}
+
+#[test]
+fn transfer_encloses_all_small_operand_pairs() {
+    use Binary::*;
+    for p in [PY, WRAP] {
+        for a in -6..=6 {
+            for b in -6..=6 {
+                for op in [Add, Sub, Mul, FloorDiv, Rem, Pow, And, Or, Xor, Shl, Shr] {
+                    let aa = Interval::new(a, a + 3);
+                    let bb = Interval::new(b, b + 3);
+                    let result = aa.binary(op, bb, p);
+                    for x in a..=a + 3 {
+                        for y in b..=b + 3 {
+                            if let Some(z) = eval_integer(op, x, y, p) {
+                                assert!(
+                                    !result.excludes(z),
+                                    "{x} {op:?} {y} = {z} outside {result:?}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn widening_is_sticky_and_preserves_independent_information() {
+    let mut x = Fact::int(Interval::point(3));
+    assert!(x.join(&Fact::int(Interval::point(5)), true, false));
+    assert_eq!(
+        x.interval,
+        Interval {
+            min: Some(3),
+            max: None
+        }
+    );
+    x.join(&Fact::of(Kind::None), false, false);
+    assert_eq!(x.without(Kind::None).interval.min, Some(3));
+    let mut s = Choices::Empty;
+    for n in 0..18 {
+        s.join(&Choices::One(n));
+    }
+    assert_eq!(s, Choices::Unknown);
+    assert!(!s.join(&Choices::One(0)));
+    assert_eq!(s, Choices::Unknown);
+}

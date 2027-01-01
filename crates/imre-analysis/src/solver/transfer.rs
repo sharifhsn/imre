@@ -1,0 +1,304 @@
+use super::{Obs, Solver};
+use crate::{Fact, Interval, Kind, Member, Place, Site, alternatives, literal_word, method};
+use imre_ir::{Binary, Builtin, Compare, Op, Symbol, Unary};
+
+impl Solver<'_> {
+    pub(super) fn transfer(&mut self, site: Site, op: Op, args: &[Fact]) -> Fact {
+        let policy = self.out.policy;
+        let wrap = policy.wrap();
+        let none = || Fact::of(Kind::None);
+        match op {
+            Op::None => none(),
+            Op::Bool(b) => Fact::boolean(Some(b)),
+            Op::Int(n) => Fact::int(
+                literal_word(self.p.name(n), policy).map_or(Interval::full(wrap), Interval::point),
+            ),
+            Op::Float(_) => Fact::of(Kind::Float),
+            Op::Str(s) => Fact {
+                text: Some(s),
+                ..Fact::of(Kind::Str)
+            },
+            Op::Builtin(b) => Fact::of(Kind::Native(b)),
+            Op::Function(f) => {
+                for (&n, arg) in self.p.function(f).defaults.iter().zip(args) {
+                    self.write(Place::Default(f, n), arg);
+                }
+                Fact::of(Kind::Function(f))
+            }
+            Op::Class(c) => Fact::of(Kind::Class(c)),
+            Op::Unbound(_) => Fact::of(Kind::Unbound),
+            Op::ReadLocal(_) => {
+                let val = args[0].without(Kind::Unbound);
+                if val.bottom() { none() } else { val }
+            }
+            Op::LoadGlobal(n) => self.read(Place::Global(n)),
+            Op::StoreGlobal(n) => {
+                self.observe_roots(&args[0], Obs::Escape);
+                self.write(Place::Global(n), &args[0]);
+                none()
+            }
+            Op::DeleteGlobal(n) => {
+                self.effect(Obs::Delete(Place::Global(n)));
+                none()
+            }
+            Op::Import(n) => match self.p.name(n) {
+                "time" | "sys" | "random" | "math" => Fact::of(Kind::Module(n)),
+                name => self.unknown(site, format!("unresolved import {name}")),
+            },
+            Op::Get(n) => self.get(site, &args[0], n),
+            Op::Set(n) | Op::Delete(n) => {
+                for &k in alternatives(&args[0]) {
+                    if let Kind::Record(class) = k {
+                        let slot = Place::Field(class, n);
+                        if let Some(v) = args.get(1) {
+                            self.write(slot, v);
+                        } else {
+                            self.effect(Obs::Delete(slot));
+                        }
+                    }
+                }
+                none()
+            }
+            Op::Unary(Unary::Not) => Fact::boolean(args[0].truth().map(|v| !v)),
+            Op::Unary(_) if args[0].kind() == Some(Kind::Float) => Fact::of(Kind::Float),
+            Op::Unary(u) if args[0].kind().is_some_and(Kind::integer) => {
+                Fact::int(args[0].interval.unary(u, policy))
+            }
+            Op::Unary(_) => self.unknown(site, "unresolved unary operator"),
+            Op::Binary(bin) | Op::Augment(bin) => self.binary(site, bin, &args[0], &args[1]),
+            Op::Compare(c) => {
+                if matches!(c, Compare::Is | Compare::IsNot) {
+                    for arg in args {
+                        self.observe_roots(arg, Obs::Identity);
+                    }
+                }
+                if matches!(c, Compare::In | Compare::NotIn) {
+                    self.each(&args[1], Place::Element);
+                }
+                let truth = if args.iter().all(|a| a.kind().is_some_and(Kind::integer)) {
+                    args[0].interval.compare(c, args[1].interval)
+                } else if matches!(c, Compare::Is | Compare::IsNot)
+                    && args.iter().any(|a| a.kind() == Some(Kind::None))
+                {
+                    let eq = if args.iter().all(|a| a.kind() == Some(Kind::None)) {
+                        Some(true)
+                    } else if args.iter().any(|a| !a.has(Kind::None)) {
+                        Some(false)
+                    } else {
+                        None
+                    };
+                    eq.map(|b| b == (c == Compare::Is))
+                } else if let (Some(a), Some(b)) = (args[0].text, args[1].text) {
+                    match c {
+                        Compare::Eq => Some(a == b),
+                        Compare::Ne => Some(a != b),
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                Fact::boolean(truth)
+            }
+            Op::Truth => Fact::boolean(args[0].truth()),
+            Op::Call | Op::CallNamed(_) => self.call(site, op, args),
+            Op::Tuple | Op::List | Op::SetLiteral | Op::Dict => {
+                let kind = match op {
+                    Op::Tuple => Kind::Tuple(args.len() as u32),
+                    Op::List => Kind::List,
+                    Op::SetLiteral => Kind::Set,
+                    _ => Kind::Dict,
+                };
+                for (i, item) in args.iter().enumerate() {
+                    if op == Op::Tuple {
+                        self.write(Place::Component(site, i as u32), item);
+                    }
+                    let slot = if op == Op::Dict && i % 2 == 0 {
+                        Place::Key(site)
+                    } else {
+                        Place::Element(site)
+                    };
+                    self.write(slot, item);
+                }
+                self.effect(Obs::Allocate(site));
+                Fact::object(kind, site)
+            }
+            Op::Index => {
+                let obj = &args[0];
+                match obj.kind() {
+                    Some(Kind::Argv | Kind::Str) => Fact::of(Kind::Str),
+                    Some(Kind::Tuple(len)) if args[1].exact_int().is_some() => {
+                        let i = args[1].exact_int().unwrap();
+                        let index = if i < 0 { i + i64::from(len) } else { i };
+                        if index < 0 || index >= i64::from(len) {
+                            return none();
+                        }
+                        self.each(obj, |s| Place::Component(s, index as u32))
+                    }
+                    _ => self.each(obj, Place::Element),
+                }
+            }
+            Op::SetIndex | Op::DeleteIndex => {
+                for &s in args[0].sites.as_slice().unwrap_or_default() {
+                    if let Some(v) = args.get(2) {
+                        self.write(Place::Element(s), v);
+                        if args[0].has(Kind::Dict) {
+                            self.write(Place::Key(s), &args[1]);
+                        }
+                    } else {
+                        self.effect(Obs::Delete(Place::Element(s)));
+                    }
+                }
+                none()
+            }
+            Op::Unpack(_) => args[0].clone(),
+            Op::Project(i) => {
+                if matches!(args[0].kind(), Some(Kind::Tuple(_))) {
+                    self.each(&args[0], |s| Place::Component(s, i))
+                } else {
+                    self.each(&args[0], Place::Element)
+                }
+            }
+            Op::Iter => self.iterator(site, &args[0]),
+            Op::Advance => Fact {
+                sites: args[0].sites.clone(),
+                ..Fact::of(Kind::Step)
+            },
+            Op::Ready => Fact::boolean(None),
+            Op::Item => self.each(&args[0], Place::Element),
+            Op::Exception | Op::Sent => self.unknown(site, "unresolved continuation payload"),
+            Op::Unsupported(s) => self.unknown(site, format!("unsupported {}", self.p.name(s))),
+            Op::Param => unreachable!(),
+        }
+    }
+
+    pub(super) fn iterator(&mut self, site: Site, source: &Fact) -> Fact {
+        let value = self.items(source);
+        self.write(Place::Element(site), &value);
+        Fact::object(Kind::Iterator, site)
+    }
+
+    pub(super) fn items(&mut self, source: &Fact) -> Fact {
+        match source.kind() {
+            Some(Kind::Argv | Kind::Str) => Fact::of(Kind::Str),
+            Some(Kind::Dict) => self.each(source, Place::Key),
+            _ => self.each(source, Place::Element),
+        }
+    }
+
+    pub(super) fn each(&mut self, fact: &Fact, slot: impl Fn(Site) -> Place) -> Fact {
+        let Some(sites) = fact.sites.as_slice() else {
+            return Fact::unknown();
+        };
+        let mut result = Fact::default();
+        for &s in sites {
+            let input = self.read(slot(s));
+            result.join(&input, false, self.out.policy.wrap());
+        }
+        result
+    }
+
+    pub(super) fn get(&mut self, site: Site, object: &Fact, name: Symbol) -> Fact {
+        let mut out = Fact::default();
+        let label = self.p.name(name);
+        let Some(tags) = object.kinds.as_slice() else {
+            return Fact::unknown();
+        };
+        for &k in tags {
+            let item = match k {
+                Kind::Module(m) => {
+                    use Builtin::*;
+                    match (self.p.name(m), label) {
+                        ("sys", "argv") => Fact::of(Kind::Argv),
+                        ("time", "time") => Fact::of(Kind::Native(Time)),
+                        ("math", "log") => Fact::of(Kind::Native(Log)),
+                        ("math", "sqrt") => Fact::of(Kind::Native(Sqrt)),
+                        ("random", "seed") => Fact::of(Kind::Native(Seed)),
+                        ("random", "random") => Fact::of(Kind::Native(Random)),
+                        ("random", "randrange") => Fact::of(Kind::Native(RandRange)),
+                        _ => self.unknown(
+                            site,
+                            format!("unresolved module member {}.{label}", self.p.name(m)),
+                        ),
+                    }
+                }
+                Kind::Record(c) => {
+                    let mut value = self.read(Place::Field(c, name));
+                    if let Some(f) = method(self.p, c, name) {
+                        let m = Fact {
+                            sites: object.sites.clone(),
+                            ..Fact::of(Kind::Method(f))
+                        };
+                        value.join(&m, false, self.out.policy.wrap());
+                    }
+                    value
+                }
+                Kind::Set | Kind::List | Kind::Dict => {
+                    let method = match label {
+                        "append" => Member::Append,
+                        "pop" => Member::Pop,
+                        "add" => Member::Add,
+                        "copy" => Member::Copy,
+                        "clear" => Member::Clear,
+                        "extend" => Member::Extend,
+                        "remove" => Member::Remove,
+                        _ => {
+                            return self
+                                .unknown(site, format!("unresolved container member {label}"));
+                        }
+                    };
+                    Fact {
+                        sites: object.sites.clone(),
+                        ..Fact::of(Kind::Member(method))
+                    }
+                }
+                Kind::None => continue,
+                _ => self.unknown(site, format!("unresolved {k:?}.{label}")),
+            };
+            out.join(&item, false, self.out.policy.wrap());
+        }
+        out
+    }
+
+    fn binary(&mut self, site: Site, op: Binary, a: &Fact, b: &Fact) -> Fact {
+        use Binary::*;
+        let policy = self.out.policy;
+        let (Some(left), Some(right)) = (a.kinds.as_slice(), b.kinds.as_slice()) else {
+            return Fact::unknown();
+        };
+        let mut result = Fact::default();
+        for &x in left {
+            for &y in right {
+                let item = if x.integer() && y.integer() && op != TrueDiv {
+                    if op == Pow && !b.interval.min.is_some_and(|v| v >= 0) {
+                        if b.interval.max.is_some_and(|v| v < 0) {
+                            Fact::of(Kind::Float)
+                        } else {
+                            result.join(&Fact::of(Kind::Float), false, policy.wrap());
+                            Fact::int(Interval::full(policy.wrap()))
+                        }
+                    } else if x == Kind::Bool && y == Kind::Bool && matches!(op, And | Or | Xor) {
+                        Fact::boolean(None)
+                    } else {
+                        Fact::int(a.interval.binary(op, b.interval, policy))
+                    }
+                } else if x.numeric() && y.numeric() {
+                    Fact::of(Kind::Float)
+                } else if (x == Kind::Str && y == Kind::Str && op == Add)
+                    || (op == Mul
+                        && ((x == Kind::Str && y.integer()) || (y == Kind::Str && x.integer())))
+                {
+                    Fact::of(Kind::Str)
+                } else if matches!(x, Kind::None) || matches!(y, Kind::None) {
+                    continue;
+                } else {
+                    return self.unknown(
+                        site,
+                        format!("unresolved binary operation {x:?} {op:?} {y:?}"),
+                    );
+                };
+                result.join(&item, false, policy.wrap());
+            }
+        }
+        result
+    }
+}

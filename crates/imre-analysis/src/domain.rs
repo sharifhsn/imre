@@ -1,0 +1,244 @@
+use crate::Interval;
+use imre_ir::{Builtin, Class, Func, Symbol, Value};
+
+/// The common case is one inline ID. Exact alternatives never turn into
+/// bottom on overflow. Once widened, a set remains unknown until invalidated.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Choices<T> {
+    #[default]
+    Empty,
+    One(T),
+    Many(Box<[T]>),
+    Unknown,
+}
+
+impl<T: Copy + Ord> Choices<T> {
+    pub fn as_slice(&self) -> Option<&[T]> {
+        match self {
+            Self::Empty => Some(&[]),
+            Self::One(x) => Some(std::slice::from_ref(x)),
+            Self::Many(xs) => Some(xs),
+            Self::Unknown => None,
+        }
+    }
+    pub fn only(&self) -> Option<T> {
+        if let Self::One(x) = self {
+            Some(*x)
+        } else {
+            None
+        }
+    }
+    pub fn contains(&self, x: T) -> bool {
+        self.as_slice().is_none_or(|v| v.contains(&x))
+    }
+
+    pub fn join(&mut self, other: &Self) -> bool {
+        if *self == *other || matches!(self, Self::Unknown) || matches!(other, Self::Empty) {
+            return false;
+        }
+        if matches!(self, Self::Empty) || matches!(other, Self::Unknown) {
+            *self = other.clone();
+            return true;
+        }
+        let old = self.as_slice().unwrap();
+        let mut new = old.to_vec();
+        new.extend_from_slice(other.as_slice().unwrap());
+        new.sort_unstable();
+        new.dedup();
+        if new.len() == old.len() {
+            return false;
+        }
+        *self = if new.len() > 16 {
+            Self::Unknown
+        } else {
+            Self::Many(new.into())
+        };
+        true
+    }
+
+    pub fn filtered(&self, test: impl Fn(T) -> bool) -> Self {
+        let Some(ids) = self.as_slice() else {
+            return Self::Unknown;
+        };
+        let mut result = Self::Empty;
+        for &id in ids {
+            if test(id) {
+                result.join(&Self::One(id));
+            }
+        }
+        result
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Site {
+    pub function: Func,
+    pub value: Value,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Member {
+    Append,
+    Pop,
+    Clear,
+    Add,
+    Copy,
+    Extend,
+    Remove,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Kind {
+    Unbound,
+    None,
+    Bool,
+    Int,
+    Float,
+    Str,
+    Range,
+    Iterator,
+    Step,
+    List,
+    Set,
+    Tuple(u32),
+    Dict,
+    Argv,
+    Class(Class),
+    Record(Class),
+    Function(Func),
+    Method(Func),
+    Native(Builtin),
+    Member(Member),
+    Module(Symbol),
+}
+
+impl Kind {
+    pub fn integer(self) -> bool {
+        matches!(self, Self::Int | Self::Bool)
+    }
+    pub fn numeric(self) -> bool {
+        self.integer() || self == Self::Float
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Fact {
+    pub kinds: Choices<Kind>,
+    pub sites: Choices<Site>,
+    /// Bounds on integer alternatives only. Other tags do not erase them.
+    pub interval: Interval,
+    /// Exact Unicode content when known for every incoming string.
+    pub text: Option<Symbol>,
+}
+
+impl Fact {
+    pub fn bottom(&self) -> bool {
+        self.kinds == Choices::Empty
+    }
+    pub fn unknown() -> Self {
+        Self {
+            kinds: Choices::Unknown,
+            sites: Choices::Unknown,
+            ..Self::default()
+        }
+    }
+    pub fn of(kind: Kind) -> Self {
+        Self {
+            kinds: Choices::One(kind),
+            ..Self::default()
+        }
+    }
+    pub fn object(kind: Kind, site: Site) -> Self {
+        Self {
+            sites: Choices::One(site),
+            ..Self::of(kind)
+        }
+    }
+    pub fn int(interval: Interval) -> Self {
+        Self {
+            interval,
+            ..Self::of(Kind::Int)
+        }
+    }
+    pub fn boolean(value: Option<bool>) -> Self {
+        Self {
+            interval: value.map_or_else(|| Interval::new(0, 1), |x| Interval::point(i64::from(x))),
+            ..Self::of(Kind::Bool)
+        }
+    }
+    pub fn kind(&self) -> Option<Kind> {
+        self.kinds.only()
+    }
+    pub fn has(&self, kind: Kind) -> bool {
+        self.kinds.contains(kind)
+    }
+    pub fn may_int(&self) -> bool {
+        self.has(Kind::Int) || self.has(Kind::Bool)
+    }
+    pub fn exact_int(&self) -> Option<i64> {
+        if self.kind().is_some_and(Kind::integer) {
+            self.interval.single()
+        } else {
+            None
+        }
+    }
+    pub fn truth(&self) -> Option<bool> {
+        match self.kind()? {
+            Kind::None => Some(false),
+            Kind::Int | Kind::Bool => {
+                if self.interval.excludes(0) {
+                    Some(true)
+                } else {
+                    self.interval.single().map(|x| x != 0)
+                }
+            }
+            Kind::Tuple(n) => Some(n != 0),
+            Kind::Class(_)
+            | Kind::Function(_)
+            | Kind::Method(_)
+            | Kind::Native(_)
+            | Kind::Member(_)
+            | Kind::Module(_)
+            | Kind::Iterator => Some(true),
+            _ => None,
+        }
+    }
+    pub fn without(&self, kind: Kind) -> Self {
+        let mut out = self.clone();
+        out.kinds = self.kinds.filtered(|k| k != kind);
+        if out.bottom() {
+            return Self::default();
+        }
+        out
+    }
+
+    pub fn join(&mut self, other: &Self, widen: bool, wrap: bool) -> bool {
+        if other.bottom() {
+            return false;
+        }
+        if self.bottom() {
+            *self = other.clone();
+            return true;
+        }
+        let mut changed = false;
+        if other.may_int() {
+            let range = if self.may_int() {
+                self.interval.union(other.interval, widen, wrap)
+            } else {
+                other.interval
+            };
+            changed |= self.interval != range;
+            self.interval = range;
+        }
+        if other.has(Kind::Str) {
+            let text = if !self.has(Kind::Str) || self.text == other.text {
+                other.text
+            } else {
+                None
+            };
+            changed |= self.text != text;
+            self.text = text;
+        }
+        changed | self.kinds.join(&other.kinds) | self.sites.join(&other.sites)
+    }
+}

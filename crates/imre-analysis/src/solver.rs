@@ -1,0 +1,348 @@
+use crate::{Analysis, Fact, Kind, Observation as Obs, Place, Site};
+use imre_ir::{BlockId, Body, EdgeId, Func, Op, Policy, Program, Term, Unwind, Value};
+use std::collections::{HashMap, HashSet, VecDeque};
+
+mod calls;
+mod transfer;
+
+/// A revision owns its subscriptions. Changes inside a solve are monotone.
+/// An edit may retract information and must start from fresh affected cells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Key {
+    Value(Site),
+    Memory(Place),
+    Return(Func),
+    Effects(Func),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct Task {
+    function: Func,
+    block: BlockId,
+}
+
+struct Solver<'a> {
+    p: &'a Program,
+    out: Analysis,
+    current: Task,
+    queue: VecDeque<Task>,
+    pending: HashSet<Task>,
+    users: HashMap<Key, Vec<Task>>,
+    changes: HashMap<Key, usize>,
+    messages: HashSet<Site>,
+}
+
+pub fn analyze(p: &Program, policy: Policy) -> Result<Analysis, String> {
+    imre_ir::verify(p)?;
+    let entry = Task {
+        function: Program::ENTRY,
+        block: Body::ENTRY,
+    };
+    let mut s = Solver {
+        p,
+        out: Analysis::new(p, policy),
+        current: entry,
+        queue: VecDeque::new(),
+        pending: HashSet::new(),
+        users: HashMap::new(),
+        changes: HashMap::new(),
+        messages: HashSet::new(),
+    };
+    s.activate(entry);
+    let n = p
+        .functions
+        .iter()
+        .map(|f| f.body.values().len())
+        .sum::<usize>();
+    let budget = n.saturating_mul(256).max(16384);
+    while let Some(next) = s.queue.pop_front() {
+        if s.out.stats.transfers > budget {
+            return Err(format!(
+                "analysis budget of {budget} block transfers exceeded, no proof published"
+            ));
+        }
+        s.current = next;
+        s.pending.remove(&next);
+        s.out.stats.transfers += 1;
+        s.run_block();
+    }
+    // A cycle without a grounded return, or an unbound slot read, must
+    // never become a vacuous proof. Report the earliest unsatisfied use.
+    for (i, f) in p.functions.iter().enumerate() {
+        let function = Func::at(i);
+        for block in f.body.blocks() {
+            let frame = s.out.frame(function);
+            if !frame.live(block) {
+                continue;
+            }
+            if let Some(&value) = f
+                .body
+                .params(block)
+                .iter()
+                .chain(f.body.ops(block))
+                .find(|&&v| frame.fact(v).bottom())
+            {
+                let site = Site { function, value };
+                s.issue(
+                    site,
+                    format!("unresolved {:?} in {}", f.body.op(value), p.name(f.name)),
+                );
+            }
+        }
+    }
+    Ok(s.out)
+}
+
+impl<'a> Solver<'a> {
+    fn site(&self, value: Value) -> Site {
+        Site {
+            function: self.current.function,
+            value,
+        }
+    }
+    fn schedule(&mut self, key: Task) {
+        if self.pending.insert(key) {
+            self.queue.push_back(key);
+            self.out.stats.peak_queue = self.out.stats.peak_queue.max(self.queue.len());
+        }
+    }
+    fn activate(&mut self, key: Task) {
+        let live = &mut self.out.frames[key.function.index()].blocks[key.block.index()];
+        if !*live {
+            *live = true;
+            self.schedule(key);
+        }
+    }
+    fn watch(&mut self, key: Key) {
+        let list = self.users.entry(key).or_default();
+        if !list.contains(&self.current) {
+            list.push(self.current);
+            self.out.stats.subscriptions += 1;
+        }
+    }
+    fn notify(&mut self, key: Key) {
+        self.out.stats.changes += 1;
+        for i in 0..self.users.get(&key).map_or(0, Vec::len) {
+            self.schedule(self.users[&key][i]);
+        }
+    }
+
+    fn publish(&mut self, key: Key, fact: &Fact) {
+        if fact.bottom() {
+            return;
+        }
+        let wrap = self.out.policy.wrap();
+        let old = match key {
+            Key::Value(v) => &mut self.out.frames[v.function.index()].values[v.value.index()],
+            Key::Memory(slot) => self.out.memory.entry(slot).or_default(),
+            Key::Return(f) => &mut self.out.frames[f.index()].result,
+            Key::Effects(_) => unreachable!(),
+        };
+        let count = self.changes.entry(key).or_default();
+        // Only a cell with repeatedly expanding integer bounds pays the
+        // widening cost. A late type or slot must still propagate.
+        let previous = old.interval;
+        let widen = *count >= 5;
+        if old.join(fact, widen, wrap) {
+            if old.interval != previous {
+                *count += 1;
+                if widen {
+                    self.out.stats.widenings += 1;
+                }
+            }
+            self.notify(key);
+        }
+    }
+
+    fn effect(&mut self, effect: Obs) {
+        let f = self.current.function;
+        if self.out.frames[f.index()].effects.insert(effect) {
+            self.notify(Key::Effects(f));
+        }
+    }
+
+    fn observe(&mut self, f: Func) {
+        self.watch(Key::Effects(f));
+        if f == self.current.function {
+            return;
+        }
+        let effects = self.out.frame(f).effects.clone();
+        let this = &mut self.out.frames[self.current.function.index()].effects;
+        let old = this.len();
+        this.extend(effects);
+        if old != this.len() {
+            self.notify(Key::Effects(self.current.function));
+        }
+    }
+
+    fn read(&mut self, slot: Place) -> Fact {
+        self.watch(Key::Memory(slot));
+        self.effect(Obs::Read(slot));
+        self.out.slot(slot)
+    }
+    fn write(&mut self, slot: Place, fact: &Fact) {
+        self.effect(Obs::Write(slot));
+        self.publish(Key::Memory(slot), fact);
+    }
+    fn operand(&mut self, v: Value) -> Fact {
+        let site = self.site(v);
+        self.watch(Key::Value(site));
+        self.out.value(site).clone()
+    }
+    fn issue(&mut self, site: Site, message: impl Into<String>) {
+        if self.messages.insert(site) {
+            self.out
+                .issues
+                .push(self.p.at(site.function, site.value, message));
+        }
+    }
+    fn unknown(&mut self, site: Site, message: impl Into<String>) -> Fact {
+        self.issue(site, message);
+        self.effect(Obs::Opaque);
+        Fact::unknown()
+    }
+
+    fn run_block(&mut self) {
+        let Task { function, block } = self.current;
+        let body = &self.p.function(function).body;
+        for &value in body.ops(block) {
+            let site = self.site(value);
+            let args: Vec<_> = body.args(value).iter().map(|&v| self.operand(v)).collect();
+            if args.iter().any(Fact::bottom) {
+                return;
+            }
+            let inst = body.inst(value);
+            let fact = self.transfer(site, inst.op, &args);
+            if inst.op.fallible() {
+                match inst.unwind {
+                    Unwind::Handler(e) => self.take(body, e, None),
+                    Unwind::Propagate if self.can_fail(inst.op, &args) => self.effect(Obs::Raise),
+                    _ => (),
+                }
+            }
+            if fact.bottom() {
+                return;
+            }
+            self.publish(Key::Value(site), &fact);
+        }
+        match body.term(block) {
+            Term::Jump(e) => self.take(body, e, None),
+            Term::Branch { condition, yes, no } => {
+                let cond = self.operand(condition);
+                if cond.bottom() {
+                    return;
+                }
+                if cond.truth() != Some(false) {
+                    self.take(body, yes, Some((condition, true)));
+                }
+                if cond.truth() != Some(true) {
+                    self.take(body, no, Some((condition, false)));
+                }
+            }
+            Term::Return(v) => {
+                let result = self.operand(v);
+                self.publish(Key::Return(function), &result);
+            }
+            Term::Raise(_) => self.effect(Obs::Raise),
+            Term::Yield {
+                value,
+                resume,
+                throw,
+                close,
+            } => {
+                self.effect(Obs::Suspend);
+                let fact = self.operand(value);
+                self.observe_roots(&fact, Obs::Escape);
+                for e in [resume, throw, close] {
+                    self.take(body, e, None);
+                }
+            }
+        }
+    }
+
+    fn take(&mut self, body: &Body, edge: EdgeId, test: Option<(Value, bool)>) {
+        let f = self.current.function;
+        let target = body.target(edge);
+        self.out.frames[f.index()].edges[edge.index()] = true;
+        for (&input, &param) in body.inputs(edge).iter().zip(body.params(target)) {
+            let mut fact = self.operand(input);
+            if let Some((condition, truth)) = test {
+                self.refine(body, input, &mut fact, condition, truth);
+            }
+            self.publish(Key::Value(self.site(param)), &fact);
+        }
+        self.activate(Task {
+            function: f,
+            block: target,
+        });
+    }
+
+    /// Restrict only SSA aliases of the tested subject. Loading the same
+    /// mutable attribute again would require a separate memory-version proof.
+    fn refine(
+        &mut self,
+        body: &Body,
+        input: Value,
+        fact: &mut Fact,
+        mut test: Value,
+        mut truth: bool,
+    ) {
+        use imre_ir::{Compare, Unary};
+        while matches!(body.op(test), Op::Truth | Op::Unary(Unary::Not)) {
+            if body.op(test) == Op::Unary(Unary::Not) {
+                truth = !truth;
+            }
+            test = body.args(test)[0];
+        }
+        let same = |mut v: Value| {
+            while let Op::ReadLocal(_) = body.op(v) {
+                if v == input {
+                    return true;
+                }
+                v = body.args(v)[0];
+            }
+            v == input
+        };
+        if truth && same(test) {
+            *fact = fact.without(Kind::None).without(Kind::Unbound);
+        } else if let Op::Compare(op @ (Compare::Is | Compare::IsNot)) = body.op(test) {
+            let args = body.args(test);
+            if (same(args[0]) && body.op(args[1]) == Op::None)
+                || (same(args[1]) && body.op(args[0]) == Op::None)
+            {
+                if truth == (op == Compare::Is) {
+                    *fact = Fact::of(Kind::None);
+                } else {
+                    *fact = fact.without(Kind::None);
+                }
+            }
+        }
+    }
+
+    fn observe_roots(&mut self, fact: &Fact, which: fn(Site) -> Obs) {
+        if let Some(roots) = fact.sites.as_slice() {
+            for &root in roots {
+                self.effect(which(root));
+            }
+        } else {
+            self.effect(Obs::Opaque);
+        }
+    }
+
+    fn can_fail(&self, op: Op, args: &[Fact]) -> bool {
+        match op {
+            Op::ReadLocal(_) => args[0].has(Kind::Unbound),
+            Op::Truth => !args[0].kinds.as_slice().is_some_and(|kinds| {
+                kinds
+                    .iter()
+                    .all(|k| matches!(k, Kind::Int | Kind::Bool | Kind::Float | Kind::None))
+            }),
+            Op::StoreGlobal(_) => false,
+            Op::Call | Op::CallNamed(_) => match args[0].kind() {
+                Some(Kind::Function(f)) => self.out.frame(f).effects.contains(&Obs::Raise),
+                _ => true,
+            },
+            _ => true,
+        }
+    }
+}

@@ -19,3 +19,6 @@ salsa-macro-rules.workspace = true
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+imre-analysis = { path = "../imre-analysis" }

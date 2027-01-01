@@ -5,7 +5,7 @@ use imre_frontend::Session;
 use imre_ir::{self as ir, Op, Program, Source};
 use std::{env, process::ExitCode, time::Instant};
 
-const HELP: &str = "Usage: imre inspect FILE [--dump]\n  Inspect verified semantic SSA before reachability or native lowering.";
+const HELP: &str = "Usage: imre inspect FILE [--dump]\n  Inspect verified semantic SSA before reachability or native lowering.\n       imre analyze FILE [--dump] [-C int-overflow=python|wrap64]";
 
 fn main() -> ExitCode {
     match run() {
@@ -26,6 +26,29 @@ fn run() -> Result<(), String> {
         }
         Some("-h" | "--help") => {
             println!("{HELP}");
+            Ok(())
+        }
+        Some("analyze") => {
+            let path = args.next().ok_or(HELP)?;
+            let mut policy = ir::Policy::default();
+            let mut dump = false;
+            while let Some(arg) = args.next() {
+                match arg.as_str() {
+                    "--dump" => dump = true,
+                    "-C" => policy = args.next().ok_or(HELP)?.parse()?,
+                    _ => return Err(HELP.into()),
+                }
+            }
+            let p = compile(&path)?;
+            let start = Instant::now();
+            let a = imre_analysis::analyze(&p, policy)?;
+            if env::var_os("IMRE_TIMINGS").is_some() {
+                eprintln!("analysis_us={}", start.elapsed().as_micros());
+            }
+            report(&p, &a, dump);
+            if !a.issues.is_empty() {
+                return Err(format!("{} unresolved analysis sites", a.issues.len()));
+            }
             Ok(())
         }
         Some("inspect") => {
@@ -122,5 +145,51 @@ fn inspect(p: &Program, dump: bool) {
         "semantic functions={} classes={} blocks={blocks} values={values} pending={unsupported}",
         p.functions.len(),
         p.classes.len()
+    );
+}
+
+fn report(p: &Program, a: &imre_analysis::Analysis, dump: bool) {
+    let mut live = 0;
+    let mut calls = 0;
+    let mut blocks = 0;
+    for (i, f) in a.frames.iter().enumerate() {
+        if !f.reachable() {
+            continue;
+        }
+        live += 1;
+        calls += f.calls.len();
+        blocks += f.blocks.iter().filter(|&&b| b).count();
+        let fun = &p.functions[i];
+        if dump {
+            println!("fn {i} {} -> {:?}", p.name(fun.name), f.result);
+            for b in fun.body.blocks().filter(|&b| f.live(b)) {
+                println!("  {b:?}");
+                for &v in fun.body.params(b).iter().chain(fun.body.ops(b)) {
+                    println!(
+                        "    {v:?} {:?} {:?} -> {:?}",
+                        fun.body.op(v),
+                        fun.body.args(v),
+                        f.fact(v)
+                    );
+                }
+            }
+            println!("  effects {:?}", f.effects);
+        }
+    }
+    if dump {
+        for (key, value) in &a.memory {
+            println!("  {key:?} = {value:?}");
+        }
+    }
+    for issue in &a.issues {
+        eprintln!("{}", p.display(issue));
+    }
+    println!(
+        "analysis {} live={live}/{} blocks={blocks} calls={calls} slots={} issues={} {:?}",
+        a.policy.fingerprint(),
+        a.frames.len(),
+        a.memory.len(),
+        a.issues.len(),
+        a.stats
     );
 }

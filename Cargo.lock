@@ -690,6 +690,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d3067d79b975e8844ca9eb072e16b31c3c1c36928edf9c6789548c524d0d954"
 
 [[package]]
+name = "imre-analysis"
+version = "0.2.2"
+dependencies = [
+ "imre-ir",
+]
+
+[[package]]
 name = "imre-ast"
 version = "0.2.2"
 dependencies = [
@@ -717,6 +724,7 @@ dependencies = [
 name = "imre-compiler"
 version = "0.2.2"
 dependencies = [
+ "imre-analysis",
  "imre-frontend",
  "imre-ir",
  "tempfile",
@@ -726,6 +734,7 @@ dependencies = [
 name = "imre-frontend"
 version = "0.2.2"
 dependencies = [
+ "imre-analysis",
  "imre-ir",
  "ruff_db",
  "ruff_python_ast",

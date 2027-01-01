@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 imre-ir = { path = "../imre-ir" }
 imre-frontend = { path = "../imre-frontend" }
+imre-analysis = { path = "../imre-analysis" }
 
 [dev-dependencies]
 tempfile = "=3.23.0"

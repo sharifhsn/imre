@@ -81,6 +81,7 @@ SPECIALIZATIONS = (
     "primitives/module_defaults.py",
     "classes/typed_module_defaults.py",
     "classes/context_regions.py",
+    "paths/metadata_source.py",
     "primitives/set_defaults.py",
     "primitives/sliced_moments.py",
     "primitives/guarded_float.py",

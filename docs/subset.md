@@ -1520,6 +1520,16 @@ nanoseconds. Linux and macOS also expose block size, blocks and device type.
 macOS exposes birth time, file flags and generation. OS failures retain the
 original path spelling in `OSError.filename`.
 
+On POSIX, `os.path`, `genericpath` and `posixpath` share the Python bodies of
+`getsize`, `getmtime`, `getatime` and `getctime`. They accept `str`, `bytes` and
+`Path`. The native `os.stat` and `os.lstat` calls can select the concrete encoding
+from a union of these path types after evaluating all arguments in source order.
+To verify the bundled bodies against CPython 3.14.5, run
+`python3 tools/path_metadata.py /path/to/Lib/genericpath.py --check`.
+[Imre PR #8883](https://github.com/astral-experiments/imre/pull/8883) describes
+why these imports should resolve to a single provider. File descriptors and
+custom path protocols are outside this interface.
+
 `Path.samefile(other_path)` follows symlinks and compares inode and device
 numbers. It reads the receiver's metadata first. For a typed operand with a
 `stat` method, it calls that method; a missing attribute or an `AttributeError`

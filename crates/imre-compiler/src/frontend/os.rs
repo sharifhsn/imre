@@ -397,7 +397,13 @@ impl Checker<'_> {
             _ => unreachable!(),
         };
         let args = self.arguments_with(call, &params, None, |checker, i, node| {
-            if op == Access && i == 0 {
+            if matches!(op, Stat | Lstat) && i == 0 {
+                let value = checker.expr(node)?;
+                if checker.types.members(value.ty).is_some() {
+                    return Ok(value);
+                }
+                checker.fspath_value(value, node)
+            } else if op == Access && i == 0 {
                 let value = checker.expr(node)?;
                 checker.filename_operand(value, node)
             } else if i < names {
@@ -406,7 +412,40 @@ impl Checker<'_> {
                 checker.expr_expected(node, params[i].ty)
             }
         })?;
+        if matches!(op, Stat | Lstat) && self.types.members(args.values[args.order[0]].ty).is_some()
+        {
+            // Path spellings have different native syscall encodings. Root all
+            // the operands in source order before selecting a concrete ABI.
+            let mut scope = calls::ArgumentScope::default();
+            let mut rooted = args;
+            for value in &mut rooted.values {
+                *value = scope.hold(self, std::mem::replace(value, Expr::none()));
+            }
+            let path = rooted.values[rooted.order[0]].clone();
+            return Ok(scope.finish(self.stat_path_arms(op, &rooted, path, &call.func)?));
+        }
         Ok(self.ordered_builtin(Builtin::process(ProcessOperation::Fd(op)), returns, args))
+    }
+
+    fn stat_path_arms(
+        &mut self,
+        op: FdOperation,
+        args: &ir::CallArgs,
+        path: Expr,
+        at: &ast::Expr,
+    ) -> Result<Expr, String> {
+        if let Some(result) = self.map_path_protocol_arms(&path, at, |checker, arm| {
+            checker.stat_path_arms(op, args, arm, at)
+        })? {
+            return Ok(result);
+        }
+        let mut args = args.clone();
+        args.values[args.order[0]] = self.fspath_value(path, at)?;
+        Ok(self.ordered_builtin(
+            Builtin::process(ProcessOperation::Fd(op)),
+            self.types.stat_result(),
+            args,
+        ))
     }
 
     fn os_path_at(&mut self, call: &ast::ExprCall, op: FdOperation) -> Result<Expr, String> {

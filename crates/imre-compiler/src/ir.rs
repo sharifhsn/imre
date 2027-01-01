@@ -460,6 +460,27 @@ impl Type {
         })
     }
 
+    /// Exact builtin values do not acquire __call__ from attributes.
+    /// Records, weak proxies and erased alternatives need their own dispatch.
+    pub(crate) fn fixed_callable(self) -> Option<bool> {
+        match self {
+            Self::Callable(_) => Some(true),
+            Self::None
+            | Self::StrLiteral(_)
+            | Self::ListInt
+            | Self::List(_)
+            | Self::Tuple(_)
+            | Self::VarTuple(_)
+            | Self::Dict(_)
+            | Self::Set(_)
+            | Self::Range
+            | Self::ByteArray
+            | Self::PrivateComplex => Some(false),
+            ty if ty.builtin_scalar_name().is_some() => Some(false),
+            _ => None,
+        }
+    }
+
     pub(crate) fn is_attribute_payload(self) -> bool {
         matches!(
             self,

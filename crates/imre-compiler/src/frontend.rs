@@ -60,6 +60,7 @@ mod counter;
 mod csv;
 mod dataclass_values;
 mod default_callbacks;
+mod default_inputs;
 mod defaultdict;
 mod defaultdict_factory;
 mod deque;
@@ -331,6 +332,7 @@ struct ClassInfo<'a> {
     cached_properties: cached_properties::Slots,
     setup_fields: unittest_setup::Slots,
     attribute_uses: Vec<std::cell::Cell<Option<AttributeUse>>>,
+    default_uses: std::cell::OnceCell<HashSet<(ModuleId, TextRange)>>,
     generators: HashSet<usize>,
     // Original signature and a separately checked specialization for this call site.
     delegated_rows: HashMap<(ModuleId, TextRange), (usize, Signature)>,
@@ -671,6 +673,7 @@ impl<'a> ClassInfo<'a> {
             cached_properties,
             setup_fields,
             attribute_uses: vec![std::cell::Cell::new(None); declarations.definitions.len()],
+            default_uses: std::cell::OnceCell::new(),
             generators: HashSet::new(),
             delegated_rows: HashMap::new(),
             buffer_calls: HashMap::new(),
@@ -4691,6 +4694,7 @@ struct Checker<'a> {
     context_handle: Option<Type>,
     fixed_tuple: Option<fixed_tuples::Call>,
     generator_item: Option<native_generators::Item>,
+    generator_cleanup: bool,
     asynchronous: bool,
     /// Capture only the outer sum of an assignment with a neighboring sum.
     zip_sum_rhs: Option<TextRange>,
@@ -4866,6 +4870,7 @@ impl<'a> Checker<'a> {
             context_handle: None,
             fixed_tuple: None,
             generator_item: None,
+            generator_cleanup: false,
             zip_sums: HashMap::new(),
             source: &graph.modules[module].source,
             graph,
@@ -5013,6 +5018,21 @@ impl<'a> Checker<'a> {
             }
             if layout.kind == ParameterKind::Variadic && parameter.annotation().is_some() {
                 self.positional_pack = Some((parameter.name().to_string(), slot));
+            }
+            if self.graph.reachable_only()
+                && matches!(layout.ty, Type::Optional(_))
+                && layout.default.is_some()
+                && signature.method.is_some_and(|m| {
+                    m.kind(self.classes.declarations) == crate::classes::MethodKind::Class
+                })
+                && self
+                    .classes
+                    .default_uses
+                    .get_or_init(|| default_inputs::collect(self.classes))
+                    .contains(&(self.module, parameter.name().range()))
+            {
+                self.assigned
+                    .set_value_source(slot, Some(ValueSource::OmittedNone));
             }
             if layout.ty == Type::None
                 && parameter.annotation().is_none()
@@ -7460,6 +7480,7 @@ impl<'a> Checker<'a> {
             | ValueSource::LiteralStrings(_)
             | ValueSource::InferredListReturn(_)
             | ValueSource::InferredListParameter { .. }
+            | ValueSource::OmittedNone
             | ValueSource::NoneDefault { .. }
             | ValueSource::Function(_)
             | ValueSource::MapOrigins(_)
@@ -10478,6 +10499,8 @@ impl<'a> Checker<'a> {
                 .missing_import(self.module, stmt)
                 .map(|root| (stmt, root.to_owned()))
         });
+        let outer_cleanup = self.generator_cleanup;
+        self.generator_cleanup |= !try_.finalbody.is_empty();
         let protected = if let Some((statement, name)) = &absent {
             let origin = self.fixed_origin(statement.range(), None);
             let exception = self.missing_module_error(name);
@@ -10499,6 +10522,7 @@ impl<'a> Checker<'a> {
         } else {
             self.placed_suite(&try_.orelse)?
         };
+        self.generator_cleanup = outer_cleanup;
         self.reachable = reachable;
         let mut normal_exit = (body_falls && else_falls).then(|| self.local_state());
 
@@ -10798,7 +10822,8 @@ impl<'a> Checker<'a> {
 
     /// Unreachable writes still decide which names are local in Python.
     /// Discard them only for existing slots or variables confined to this
-    /// suite. Never erase destructuring, global writes or named expressions.
+    /// suite. For destructuring require every target to be an existing
+    /// local slot. Preserve global writes and named expressions.
     fn dead_suite_preserves_bindings(&self, body: &[ast::Stmt]) -> bool {
         let Some((first, last)) = body.first().zip(body.last()) else {
             return true;
@@ -10806,14 +10831,27 @@ impl<'a> Checker<'a> {
         let region = TextRange::new(first.start(), last.end());
         body.iter().all(|stmt| match stmt {
             ast::Stmt::Expr(s) => narrowing::expression_assignments(&s.value).is_empty(),
-            ast::Stmt::Raise(s) => s.exc.iter().chain(&s.cause).all(|operand| {
-                narrowing::expression_assignments(operand).is_empty()
-            }),
-            ast::Stmt::Assign(s) if !self.module_scope && self.global_assignment(stmt).is_none() => {
-                matches!(s.targets.as_slice(), [ast::Expr::Name(name)]
-                    if narrowing::expression_assignments(&s.value).is_empty()
-                        && (self.names.contains_key(name.id.as_str())
-                            || self.graph.modules[self.module].name_confined_to(name.id.as_str(), region)))
+            ast::Stmt::Raise(s) => s
+                .exc
+                .iter()
+                .chain(&s.cause)
+                .all(|operand| narrowing::expression_assignments(operand).is_empty()),
+            ast::Stmt::Assign(s)
+                if !self.module_scope && self.global_assignment(stmt).is_none() =>
+            {
+                narrowing::expression_assignments(&s.value).is_empty()
+                    && match s.targets.as_slice() {
+                        [ast::Expr::Name(name)] => {
+                            self.names.contains_key(name.id.as_str())
+                                || self.graph.modules[self.module]
+                                    .name_confined_to(name.id.as_str(), region)
+                        }
+                        [ast::Expr::Tuple(target)] => target.elts.iter().all(|item| {
+                            item.as_name_expr()
+                                .is_some_and(|name| self.names.contains_key(name.id.as_str()))
+                        }),
+                        _ => false,
+                    }
             }
             _ => false,
         })
@@ -10823,6 +10861,11 @@ impl<'a> Checker<'a> {
         let (operand, present) = narrowing::none_identity(test.as_compare_expr()?, true)?;
         let name = operand.as_name_expr()?.id.as_str();
         if let Some(slot) = self.stored_name(name) {
+            if self.assigned.contains(&slot)
+                && self.assigned.value_source(slot) == Some(ValueSource::OmittedNone)
+            {
+                return Some(!present);
+            }
             return (self.locals[slot] == Type::None
                 && self.assigned.contains(&slot)
                 && (self.fixed_formals.contains(&slot)
@@ -10845,8 +10888,17 @@ impl<'a> Checker<'a> {
         // of solving an optional argument. A later concrete call widens
         // the parameter and invalidates the body before final emission.
         // Never infer presence from an annotation or conditional store.
-        if (clauses.is_empty() || matches!(clauses.as_slice(), [other] if other.test.is_none()))
-            && let Some(taken) = self.singleton_none_guard(&branch.test)
+        if let Some(taken) = self.singleton_none_guard(&branch.test)
+            && (clauses.is_empty()
+                || matches!(clauses.as_slice(), [other] if other.test.is_none())
+                || (taken
+                    && self.graph.reachable_only()
+                    && clauses.iter().all(|clause| {
+                        self.dead_suite_preserves_bindings(&clause.body)
+                            && clause.test.as_ref().is_none_or(|test| {
+                                narrowing::expression_assignments(test).is_empty()
+                            })
+                    })))
         {
             let condition = self.condition(&branch.test)?;
             if let Some(output) = arm.as_deref_mut() {
@@ -13521,7 +13573,7 @@ impl<'a> Checker<'a> {
                 if let Some(result) = self.optional_order(&values, &compare.ops) {
                     return Ok(result);
                 }
-                if let Some(eq) = self.path_union_equality(&mut values, &compare.ops) {
+                if let Some(eq) = self.disjoint_union_equality(&mut values, &compare.ops) {
                     return Ok(eq);
                 }
                 if let Some(eq) = self.document_string_equality(&mut values, &compare.ops) {
@@ -19366,12 +19418,12 @@ impl<'a> Checker<'a> {
         }
         if name == "callable"
             && let [value] = args.as_slice()
-            && matches!(value.ty, Type::Callable(_))
+            && let Some(result) = value.ty.fixed_callable()
         {
             // Preserve effects and errors even when the type proves the result.
             return Ok(Expr::scope(
                 vec![Statement::Expr(value.clone())],
-                Expr::boolean(true),
+                Expr::boolean(result),
                 vec![],
             ));
         }

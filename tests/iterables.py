@@ -29,7 +29,7 @@ REJECTED = {
     "ndiff_escape": 'from difflib import ndiff\nrows = ndiff(["a"], ["b"])\n',
     "ndiff_element_type": 'from difflib import ndiff\nrows = list(ndiff([1], [2]))\n',
     "producer_method_wrong": 'from collections.abc import Iterator\nclass Rows:\n    def entries(self) -> Iterator[str]:\n        yield 4\nprint(list(Rows().entries()))\n',
-    "producer_method_finally": 'from collections.abc import Iterator\nclass Rows:\n    def entries(self) -> Iterator[int]:\n        try:\n            yield 4\n        finally:\n            print("closed")\nprint(list(Rows().entries()))\n',
+    "producer_method_cleanup_yield": 'from collections.abc import Iterator\nclass Rows:\n    def entries(self) -> Iterator[int]:\n        try:\n            yield 4\n        finally:\n            yield 5\nprint(list(Rows().entries()))\n',
     "producer_method_alias": 'from collections.abc import Iterator\nclass Rows:\n    def entries(self) -> Iterator[int]:\n        yield 4\n        yield from self.other\nprint(list(Rows().entries()))\n',
     "generator_mapping_alias": 'from collections.abc import Iterator\nclass Example:\n    def __init__(self) -> None:\n        self.rows: dict[str, int] = {"a": 1}\n    def rows_view(self) -> Iterator[tuple[str, int]]:\n        yield from self.rows.items()\nprint(len(list(Example().rows_view())))\n',
     "generator_early_return": 'from collections.abc import Iterator\nclass Example:\n    def __init__(self) -> None:\n        pass\n    def values(self, stop: bool) -> Iterator[int]:\n        if stop:\n            return [2]\n        yield from [1]\nprint(len(list(Example().values(True))))\n',

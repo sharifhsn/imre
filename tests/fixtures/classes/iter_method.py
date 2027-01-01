@@ -7,8 +7,11 @@ class Counter:
 
     def __iter__(self) -> Iterator[int]:
         print("start")
-        yield self.n
-        yield self.n + 1
+        try:
+            yield self.n
+            yield self.n + 1
+        finally:
+            print("end")
 
 
 counter = Counter(3)

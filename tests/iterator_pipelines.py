@@ -325,7 +325,7 @@ for value in source([4]):
     "producer_recursive_no_seed": "def recursion(n: int):\n    for x in recursion(n - 1):\n        yield x\nprint(sum(recursion(3)))\n",
     "producer_handles": "from typing import TextIO\ndef bad():\n    yield open(\"in\", encoding=\"utf-8\")\nfor file in bad():\n    print(file.read())\n",
     "producer_wrong_item": "from collections.abc import Iterator\ndef values() -> Iterator[str]:\n    for i in range(2):\n        if i:\n            yield i\nprint(any(values()))\n",
-    "producer_handler": "from collections.abc import Iterator\ndef values() -> Iterator[int]:\n    for i in range(2):\n        try:\n            yield i\n        finally:\n            print(i)\nfor x in values():\n    print(x)\n",
+    "producer_suspended_cleanup": "from collections.abc import Iterator\ndef values() -> Iterator[int]:\n    try:\n        yield 1\n    finally:\n        yield from [2]\nprint(list(values()))\n",
     "sentinel_escaped": "saved = iter(lambda: 'x', 'x')\n",
     "sentinel_types": "for x in iter(lambda: b'x', 'x'):\n    print(x)\n",
     "sentinel_optional_capture": "def f(value: str | None) -> None:\n    if value is not None:\n        for x in iter(lambda: value, ''):\n            value = None\n",

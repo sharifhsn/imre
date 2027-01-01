@@ -163,6 +163,8 @@ pub(super) enum ValueSource {
         function: usize,
         index: usize,
     },
+    /// Closed callers omit this parameter. An assignment invalidates this fact.
+    OmittedNone,
     NoneDefault {
         function: usize,
         index: usize,

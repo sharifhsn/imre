@@ -44,28 +44,51 @@ impl Manager {
             return Ok(None);
         }
         drop(fiber);
-        self.generator.set(true);
-        *self.active.borrow_mut() = active_exception();
-        match self.resume(None) {
+        match self.resume_generator() {
             CoroutineResult::Yield(()) => Ok(Some(self.item.take().expect("generator item"))),
             CoroutineResult::Return(None) => Ok(None),
             CoroutineResult::Return(Some(error)) => Err(Error::raised(error)),
         }
     }
 
+    fn resume_generator(&self) -> CoroutineResult<(), Signal> {
+        self.generator.set(true);
+        // Standalone generators suspend outside handlers and cleanup. They
+        // inherit the current consumer's active exception on *each* pull.
+        // A context manager can suspend inside its own handler and therefore
+        // always uses resume() with an independent exception slot.
+        let active = active_exception();
+        if active.is_none() {
+            let result = self.resume_fiber(None);
+            debug_assert!(active_exception().is_none());
+            result
+        } else {
+            *self.active.borrow_mut() = active;
+            let result = self.resume(None);
+            self.active.take();
+            result
+        }
+    }
+
     fn resume(&self, signal: Signal) -> CoroutineResult<(), Signal> {
-        let previous = CURRENT.get();
-        let owner = OWNER.replace(self);
         let mut saved = self.active.take();
         swap_active(&mut saved);
+        let result = self.resume_fiber(signal);
+        swap_active(&mut saved);
+        *self.active.borrow_mut() = saved;
+        result
+    }
+
+    #[inline]
+    fn resume_fiber(&self, signal: Signal) -> CoroutineResult<(), Signal> {
+        let previous = CURRENT.get();
+        let owner = OWNER.replace(self);
         let result = self
             .fiber
             .borrow_mut()
             .as_mut()
             .expect("live context")
             .resume(signal);
-        swap_active(&mut saved);
-        *self.active.borrow_mut() = saved;
         CURRENT.set(previous);
         OWNER.set(owner);
         if matches!(result, CoroutineResult::Return(_)) {
@@ -213,6 +236,11 @@ pub unsafe extern "C" fn imre_generator_yield(word: Word, kind: u32) -> u32 {
     let owner = OWNER.get();
     // SAFETY: resume installs the manager for the entire dynamic extent of its frame.
     let owner = unsafe { owner.as_ref() }.expect("yield outside a generator");
+    if owner.closing.get() {
+        // A cleanup exception may have redirected control into an outer
+        // handler. Drop must never leave a suspended native stack behind.
+        return Error::new(Kind::RuntimeError, "generator ignored GeneratorExit").returning(0);
+    }
     // SAFETY: the caller roots a word of exactly this representation.
     let value = unsafe { WordKind::new(kind).acquire(word) };
     *owner.item.borrow_mut() = Some(value);
@@ -240,9 +268,7 @@ pub unsafe extern "C" fn imre_generator_next(handle: *const Object) -> u32 {
     if owner.fiber.borrow().is_none() {
         return 0;
     }
-    owner.generator.set(true);
-    *owner.active.borrow_mut() = active_exception();
-    match owner.resume(None) {
+    match owner.resume_generator() {
         CoroutineResult::Yield(()) => 1,
         CoroutineResult::Return(None) => 0,
         CoroutineResult::Return(Some(error)) => {
@@ -258,11 +284,18 @@ pub unsafe extern "C" fn imre_generator_next(handle: *const Object) -> u32 {
 /// The caller has completed one successful pull and takes the item exactly once.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_generator_take(handle: *const Object) -> Word {
-    // SAFETY: the caller roots the exact generator throughout the transfer.
-    let owner = unsafe { manager(handle) };
-    owner
-        .item
-        .take()
-        .expect("successful generator pull")
-        .into_word()
+    // Unlike a resume, transferring a ready word cannot reenter Python.
+    // SAFETY: the handle roots this storage until the owner is transferred.
+    unsafe {
+        object(handle).0.with(|storage| {
+            let Storage::GeneratorContext(owner) = storage else {
+                unreachable!("typed generator")
+            };
+            owner
+                .item
+                .take()
+                .expect("successful generator pull")
+                .into_word()
+        })
+    }
 }

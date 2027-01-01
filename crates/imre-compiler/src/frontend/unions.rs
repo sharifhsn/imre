@@ -1456,10 +1456,12 @@ impl Checker<'_> {
         Some(scope.finish(result))
     }
 
-    /// The members of a native filename union have disjoint equality domains.
+    /// Equality with a concrete scalar can skip alternatives whose Python
+    /// comparison cannot match it. Function handles are distinct from
+    /// callable records with user-defined rich comparisons.
     /// Evaluate both operands even when the union is absent or has a different
     /// tag. Only project a live owner after checking its concrete member.
-    pub(super) fn path_union_equality(
+    pub(super) fn disjoint_union_equality(
         &mut self,
         values: &mut Vec<Expr>,
         ops: &[CmpOp],
@@ -1479,7 +1481,15 @@ impl Checker<'_> {
         let target = values[1 - index].ty;
         let union = self.types.payload(source).unwrap_or(source);
         let members = self.types.members(union)?;
-        if !members.contains(&target) || !members.into_iter().all(scalar) {
+        if !members.contains(&target)
+            || !members.into_iter().all(|member| {
+                scalar(member)
+                    || matches!(
+                        member,
+                        Type::FunctionValue | Type::Callable(_) | Type::ListInt
+                    )
+            })
+        {
             return None;
         }
         Some(self.compare_member(std::mem::take(values), index, target, *op))
@@ -2485,6 +2495,20 @@ impl Checker<'_> {
             }
             ExprKind::Bool(value) => Some(*value),
             ExprKind::Scope { value, .. } => self.instance_condition(value),
+            ExprKind::Boolean(and, values) => {
+                // One decisive operand determines the successful result
+                // even when an earlier test has an unknown truth value.
+                // Keep the original short-circuit evaluation in the IR.
+                let mut result = Some(*and);
+                for value in values {
+                    match self.instance_condition(value) {
+                        Some(truth) if truth != *and => return Some(truth),
+                        None => result = None,
+                        _ => {}
+                    }
+                }
+                result
+            }
             ExprKind::Builtin(Builtin::IsInstance(classes), args) => {
                 let mut result = None;
                 for member in self.instance_members(args[0].ty) {

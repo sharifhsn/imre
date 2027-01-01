@@ -1,6 +1,7 @@
 //! Direct consumers can suspend and resume a source-defined, annotated producer.
-//! Keeping suspension outside handlers makes the close edge an ordinary
-//! early return: no producer can catch GeneratorExit or yield during cleanup.
+//! Bare frames close with an early return. Inside a protected suite we
+//! inject GeneratorExit so ordinary finally lowering runs the cleanup.
+//! A producer cannot catch GeneratorExit or yield during cleanup.
 
 use super::*;
 use ruff_python_ast::visitor::{Visitor, walk_expr, walk_stmt};
@@ -11,6 +12,7 @@ struct Yields {
     delegates: bool,
     found: bool,
     protected: bool,
+    finalizing: bool,
     unsupported: bool,
 }
 
@@ -40,19 +42,30 @@ impl<'a> Visitor<'a> for Yields {
             }
             // No handler is active in a try body or its else suite. The
             // checker separately verifies that a close cannot be caught.
-            ast::Stmt::Try(block) if !block.is_star && block.finalbody.is_empty() => {
+            ast::Stmt::Try(block) if !block.is_star => {
+                let previous = std::mem::take(&mut self.found);
                 self.visit_body(&block.body);
                 self.visit_body(&block.orelse);
+                let suspended = self.found;
+                self.found |= previous;
                 let old = self.protected;
                 self.protected = true;
                 for handler in &block.handlers {
                     self.visit_except_handler(handler);
                 }
+                let outer = self.finalizing;
+                self.finalizing |= suspended;
+                self.visit_body(&block.finalbody);
+                self.finalizing = outer;
                 self.protected = old;
             }
+            // Do not let a transfer out of cleanup swallow the close and
+            // return to the yielding loop.
+            ast::Stmt::Break(_) | ast::Stmt::Continue(_) if self.finalizing => {
+                self.unsupported = true;
+            }
             ast::Stmt::Try(_) | ast::Stmt::With(_) => {
-                // Early close is a return. No handler can inspect GeneratorExit,
-                // swallow it, or suspend again while a consumer is unwinding.
+                // A user __exit__ could suppress the close and resume yielding.
                 let old = self.protected;
                 self.protected = true;
                 walk_stmt(self, stmt);
@@ -555,7 +568,7 @@ pub(super) fn item_type(
     {
         return Err(graph.modules[module].error(
             function,
-            "a generator requires standalone yields or typed delegation with no active cleanup",
+            "a generator requires standalone yields or typed delegation outside handlers and cleanup",
         ));
     }
     // An Iterator annotation can also describe an ordinary function.

@@ -64,9 +64,22 @@ pub(super) fn push_if(
     (yes, no)
 }
 
-fn yield_item(item: Expr) -> Statement {
+fn yield_item(item: Expr, cleanup: bool) -> Statement {
     let resume = contexts::op(ir::ProcessOperation::GeneratorYield, Type::Bool, vec![item]);
-    Statement::If(resume, Vec::new(), vec![Statement::Return(Expr::none())])
+    // A suspended finally suite observes an active GeneratorExit. Build
+    // the exception only on early close and only for protected sites.
+    let close = if cleanup {
+        Statement::raise(Expr {
+            ty: Type::Exception,
+            kind: ExprKind::Exception {
+                kind: exception_kind("GeneratorExit").unwrap(),
+                message: None,
+            },
+        })
+    } else {
+        Statement::Return(Expr::none())
+    };
+    Statement::If(resume, Vec::new(), vec![close])
 }
 
 impl Checker<'_> {
@@ -152,7 +165,9 @@ impl Checker<'_> {
         input.next.push(pipelines::Prepared::exhaust_if_empty(
             self.local(input.ready),
         ));
-        input.next.push(yield_item(self.local(input.value)));
+        input
+            .next
+            .push(yield_item(self.local(input.value), self.generator_cleanup));
         input.next.push(Statement::Clear(input.value));
         input.loop_suite(Vec::new(), Vec::new())
     }
@@ -249,7 +264,7 @@ impl Checker<'_> {
                     item
                 }
             };
-            return Ok((Some(yield_item(item)), true));
+            return Ok((Some(yield_item(item, self.generator_cleanup)), true));
         }
         if let ast::Expr::Yield(yielded) = expr
             && let Some(handle) = self.context_handle
@@ -260,7 +275,7 @@ impl Checker<'_> {
                     Some(value) => self.expr_expected(value, element)?,
                     None => self.coerce(Expr::none(), element, expr)?,
                 };
-                return Ok((Some(yield_item(value)), true));
+                return Ok((Some(yield_item(value, false)), true));
             }
             debug_assert!(yielded.value.is_none());
             return Ok((

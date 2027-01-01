@@ -51,15 +51,33 @@ impl Checker<'_> {
                     let condition = self.condition_guarded(value, Some(value.into()), field)?;
                     if index + 1 < boolean.values.len() {
                         field = self.record_edge(&condition, and, field);
-                        let known = match condition.kind {
-                            ExprKind::Bool(truth) => Some(truth),
-                            _ => None,
+                        let known = if self.graph.reachable_only() {
+                            self.instance_condition(&condition)
+                        } else if let ExprKind::Bool(truth) = condition.kind {
+                            Some(truth)
+                        } else {
+                            None
                         };
                         exits.operand(self, value, and, known);
+                        // The whole prefix still executes with normal short
+                        // circuiting. A skipped walrus can determine a local
+                        // binding even though it never evaluates its RHS.
+                        if known == Some(!and)
+                            && self.graph.reachable_only()
+                            && boolean.values[index + 1..]
+                                .iter()
+                                .all(|expr| narrowing::expression_assignments(expr).is_empty())
+                        {
+                            values.push(condition);
+                            break;
+                        }
                     }
                     values.push(condition);
                 }
                 exits.finish(self);
+                if values.len() == 1 {
+                    return Ok(values.pop().unwrap());
+                }
                 if and && let Some(test) = guarded_string_boundary(&values) {
                     return Ok(test);
                 }

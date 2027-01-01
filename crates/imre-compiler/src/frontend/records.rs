@@ -2066,6 +2066,40 @@ impl Checker<'_> {
         error(self.source, node, diagnostic)
     }
 
+    pub(super) fn read_property(
+        &mut self,
+        signature: &Signature,
+        attribute: ast::ExprAttribute<'_>,
+        receiver: Expr,
+    ) -> Result<Expr, String> {
+        let signature = if let Some(inference) = self.inference {
+            inference.callable_signature(signature, 1, None, self, &attribute)?
+        } else {
+            Cow::Borrowed(signature)
+        };
+        let context = signature.method.unwrap();
+        self.calls.insert(signature.id);
+        if let Some(&(ready, value)) = self
+            .classes
+            .cached_properties
+            .get(&(context.class, context.index))
+        {
+            if context.class != context.receiver {
+                return Err(error(
+                    self.source,
+                    &attribute,
+                    "super() cannot read a cached property",
+                ));
+            }
+            return Ok(self.cached_property(receiver, &signature, ready, value));
+        }
+        Ok(self.accessor_call(
+            &signature,
+            attribute,
+            ir::CallArgs::positional(vec![receiver]),
+        ))
+    }
+
     pub(super) fn direct_class_attribute(
         &mut self,
         attribute: ast::ExprAttribute<'_>,
@@ -2112,24 +2146,7 @@ impl Checker<'_> {
                 let receiver = receiver.ok_or_else(|| {
                     error(self.source, &attribute, "a property requires an instance")
                 })?;
-                let signature = if let Some(inference) = self.inference {
-                    inference.callable_signature(signature, 1, None, self, &attribute)?
-                } else {
-                    Cow::Borrowed(signature)
-                };
-                self.calls.insert(signature.id);
-                if let Some(&(ready, value)) = self
-                    .classes
-                    .cached_properties
-                    .get(&(class, signature.method.unwrap().index))
-                {
-                    return Ok(self.cached_property(receiver, &signature, ready, value));
-                }
-                Ok(self.accessor_call(
-                    &signature,
-                    attribute,
-                    ir::CallArgs::positional(vec![receiver]),
-                ))
+                self.read_property(signature, attribute, receiver)
             }
             MethodKind::Instance => self.callable_value(signature, receiver, expected, &attribute),
             MethodKind::PropertySetter => unreachable!("setters are resolved only on assignment"),

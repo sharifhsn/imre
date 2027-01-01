@@ -1,15 +1,25 @@
-//! A class method selected through super() uses the receiver's class,
-//! even when lookup finds an implementation on a different MRO entry.
+//! super() starts after the lexical owner in the actual receiver's MRO.
+//! The selected getter or class method still sees the original receiver.
 //! Keep these checked variants separate from the receiver's descriptors.
 use super::*;
 use crate::classes::MethodKind;
 use records::MethodContext;
 use ruff_python_ast::visitor::{Visitor, walk_expr, walk_stmt};
 
-fn after(classes: &Classes, receiver: usize, lexical: usize, name: &str) -> Option<MethodContext> {
+// Reachability may have pruned the first descriptor. Recover its source
+// site instead of silently calling a later implementation.
+fn after(
+    graph: &SourceGraph,
+    classes: &Classes,
+    receiver: usize,
+    lexical: usize,
+    name: &str,
+) -> StdResult<Option<MethodContext>, crate::modules::MethodId> {
     let bases = &classes.definitions[receiver].bases;
     let mut mro = std::iter::once(receiver).chain(bases.iter().copied());
-    mro.find(|&class| class == lexical)?;
+    if !mro.any(|class| class == lexical) {
+        return Ok(None);
+    }
     for class in mro {
         let owner = &classes.definitions[class];
         if let Some(index) = owner
@@ -20,19 +30,31 @@ fn after(classes: &Classes, receiver: usize, lexical: usize, name: &str) -> Opti
                 method.name.as_str() == name && owner.method_origins[index] == owner.definition
             })
         {
-            return Some(MethodContext {
+            return Ok(Some(MethodContext {
                 receiver,
                 class,
                 index,
-            });
+            }));
         }
         // A pruned or unsupported descriptor must not silently resolve to
         // an older implementation. Inherited methods have another origin.
         if owner.static_bindings.contains_key(name) {
-            return None;
+            return Ok(None);
+        }
+        let module = owner.definition.module;
+        if let Some(declared) = owner.node().body().iter().rev().find_map(|stmt| {
+            graph
+                .runtime_class_item(module, stmt)
+                .as_function_def_stmt()
+                .filter(|f| f.name().as_str() == name)
+        }) {
+            if graph.reachable_only() && !graph.includes_method(module, declared) {
+                return Err((module, declared.start()));
+            }
+            return Ok(None);
         }
     }
-    None
+    Ok(None)
 }
 
 struct Edges<'a, 'src> {
@@ -40,6 +62,7 @@ struct Edges<'a, 'src> {
     module: ModuleId,
     classes: &'a Classes<'src>,
     lexical: usize,
+    class_method: bool,
     receiver: usize,
     pending: &'a mut Vec<MethodContext>,
 }
@@ -55,16 +78,21 @@ impl<'a> Visitor<'a> for Edges<'_, '_> {
     }
 
     fn visit_expr(&mut self, expr: ast::Expr<'a>) {
-        if let ast::ExprKind::Call(call) = expr.classify()
-            && let Some((method, function)) = crate::classes::super_method(call)
-            && self.graph.reads_builtin(self.module, function, "super")
-            && let Some(target) = after(
+        if let ast::ExprKind::Attribute(attr) = expr.classify()
+            && let Some(proxy) = attr.value().as_call_expr()
+            && proxy.arguments().is_empty()
+            && self.graph.reads_builtin(self.module, proxy.func(), "super")
+            && let Ok(Some(target)) = after(
+                self.graph,
                 self.classes,
                 self.receiver,
                 self.lexical,
-                method.attr().as_str(),
+                attr.attr().as_str(),
             )
-            && target.kind(self.classes) == MethodKind::Class
+            && matches!(
+                (self.class_method, target.kind(self.classes)),
+                (true, MethodKind::Class) | (false, MethodKind::Property)
+            )
             && !self.pending.contains(&target)
         {
             self.pending.push(target);
@@ -80,7 +108,11 @@ pub(super) fn variants(info: &ClassInfo, receiver: usize) -> Vec<MethodContext> 
     let mut pending = Vec::new();
     let scan = |class: usize, index: usize, pending: &mut Vec<MethodContext>| {
         let definition = &classes.definitions[class];
-        if definition.method_kinds[index] != MethodKind::Class {
+        let kind = definition.method_kinds[index];
+        if definition.bases.is_empty()
+            || kind == MethodKind::Static
+            || definition.initializer == Some(index)
+        {
             return;
         }
         let origin = definition.method_origins[index];
@@ -89,6 +121,7 @@ pub(super) fn variants(info: &ClassInfo, receiver: usize) -> Vec<MethodContext> 
             module: origin.module,
             classes,
             lexical: classes.ids[&origin],
+            class_method: kind == MethodKind::Class,
             receiver,
             pending,
         }
@@ -108,6 +141,69 @@ pub(super) fn variants(info: &ClassInfo, receiver: usize) -> Vec<MethodContext> 
 }
 
 impl Checker<'_> {
+    fn after_super(
+        &self,
+        receiver: usize,
+        lexical: usize,
+        attr: ast::ExprAttribute<'_>,
+    ) -> Result<MethodContext, String> {
+        let missing = || {
+            error(
+                self.source,
+                &attr,
+                "super() needs a known parent descriptor",
+            )
+        };
+        after(
+            self.graph,
+            self.classes.declarations,
+            receiver,
+            lexical,
+            attr.attr().as_str(),
+        )
+        .map_err(|site| missing().classify(Kind::MissingMethod(site)))?
+        .ok_or_else(missing)
+    }
+
+    pub(super) fn super_property(
+        &mut self,
+        attr: ast::ExprAttribute<'_>,
+        function: ast::Expr<'_>,
+        lexical: usize,
+    ) -> Result<Expr, String> {
+        let receiver = self.class.expect("instance receiver");
+        if self
+            .graph
+            .session
+            .class_cell(self.module, &function)
+            .is_none()
+            || !self.assigned.contains(&0)
+            || self.local(0).ty != Type::Class(receiver)
+        {
+            return Err(error(
+                self.source,
+                &attr,
+                "super() needs the defining class and a bound instance",
+            ));
+        }
+        let target = self.after_super(receiver, lexical, attr)?;
+        if target.kind(self.classes.declarations) != MethodKind::Property {
+            return Err(error(
+                self.source,
+                &attr,
+                "super() attribute access needs a parent property",
+            ));
+        }
+        let Some(signature) = self.classes.super_methods.get(&target) else {
+            return Err(error(
+                self.source,
+                &attr,
+                "missing parent property specialization",
+            ));
+        };
+        self.read_property(signature, attr, self.local(0))
+    }
+
     pub(super) fn class_super(
         &mut self,
         call: ast::ExprCall<'_>,
@@ -117,13 +213,7 @@ impl Checker<'_> {
         let receiver = self.class.expect("class method receiver");
         let name = method.attr().as_str();
         let classes = self.classes.declarations;
-        let target = after(classes, receiver, lexical, name).ok_or_else(|| {
-            error(
-                self.source,
-                &method,
-                "super() needs a known parent descriptor",
-            )
-        })?;
+        let target = self.after_super(receiver, lexical, method)?;
         let (signature, owner) = match target.kind(classes) {
             MethodKind::Class => (
                 self.classes.super_methods.get(&target),

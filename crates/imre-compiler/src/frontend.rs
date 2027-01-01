@@ -1487,6 +1487,7 @@ fn lower_graph(
                 _ => false,
             };
             if alias
+                && context.receiver == context.class
                 && let Some(original) =
                     classes.methods[class_id].get(method.function.node().name().as_str())
                 && let Some(owner) = original.method
@@ -2678,7 +2679,7 @@ fn signature(
                     | crate::classes::MethodKind::PropertySetter
             )
         })
-        .map(|context| classes.instance(context.class));
+        .map(|context| classes.instance(context.receiver));
     // The class collector has already resolved method decorators to their descriptor kinds.
     if function.type_params().is_some() || (method.is_none() && !decorators.is_empty()) {
         return Err(Report::at(
@@ -14720,6 +14721,14 @@ impl<'a> Checker<'a> {
                 // Borrow each child once across the protocol and descriptor checks.
                 let member_name = attribute.attr().as_str();
                 let base_expr = attribute.value();
+                if let Some(lexical) = self.super_method_owner
+                    && self.class_receiver.is_none()
+                    && let Some(proxy) = base_expr.as_call_expr()
+                    && proxy.arguments().is_empty()
+                    && self.unshadowed_builtin(proxy.func(), "super")
+                {
+                    return self.super_property(attribute, proxy.func(), lexical);
+                }
                 if self.graph.modules[self.module].reads_spec_parent(attribute)
                     && !self.names.contains_key("__spec__")
                     && self.graph.reads_implicit(self.module, base_expr)

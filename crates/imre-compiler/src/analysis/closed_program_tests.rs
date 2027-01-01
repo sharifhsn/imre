@@ -778,6 +778,36 @@ fn quoted_annotations_use_a_linked_class_reexported_for_type_checking() {
 }
 
 #[test]
+fn an_eager_union_resolves_class_literals_in_a_graph_with_declarations() {
+    let project = tempdir().unwrap();
+    let root = project.path();
+    let app = root.join("app.py");
+    fs::write(root.join("labels.py"), "class Marker: pass\n").unwrap();
+    fs::write(
+        root.join("model.py"),
+        "class Packet:\n    def __init__(self, name: str): self.name = name\n",
+    )
+    .unwrap();
+    let source = "from typing import TYPE_CHECKING\n\
+                  from model import Packet\n\
+                  if TYPE_CHECKING:\n    from labels import Marker\n\
+                  Key = Packet | str\n\
+                  Count = int | float\n\
+                  def name(x: Key) -> str:\n    if isinstance(x, str): return x\n    return x.name\n\
+                  def emit(n: Count): print(n)\n\
+                  print(name(Packet('one')), name('two'))\nemit(3)\nemit(0.25)\n";
+    fs::write(&app, source).unwrap();
+    crate::check_file(&app, Some(root)).unwrap();
+    crate::compile_file(&app, Some(root), &Default::default()).unwrap();
+    fs::write(&app, source.replace("name('two')", "name(42)")).unwrap();
+    let error = crate::check_file(&app, Some(root)).unwrap_err();
+    assert!(
+        error.contains("expected str | model.Packet, got int"),
+        "{error}"
+    );
+}
+
+#[test]
 fn a_guarded_builtin_alias_uses_the_selected_stub() {
     let project = tempdir().unwrap();
     let root = project.path();

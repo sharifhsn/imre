@@ -1975,7 +1975,11 @@ impl Session {
         if ty.is_none(&self.db) {
             return Some(AnnotationClass::Builtin(Some(crate::ir::Type::None)));
         }
-        let class_type = if matches!(ty, Type::NominalInstance(_)) {
+        // In an evaluated alias (e.g. T = Packet | str) ty gives the
+        // class object itself. In a type position it normally gives the
+        // instance. Resolve both through the selected definition. Falling
+        // back to the spelling would misread a shadowed builtin.
+        let class_type = if matches!(ty, Type::NominalInstance(_) | Type::ClassLiteral(_)) {
             ty
         } else if let Some(binding) = self.reaching_binding(module, annotation) {
             // A float annotation is widened in type position. The imported class object

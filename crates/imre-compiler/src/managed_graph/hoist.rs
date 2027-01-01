@@ -286,7 +286,7 @@ fn builtin_mutates_container(b: &Builtin) -> bool {
             | Builtin::Pop
             | Builtin::ListExtendSnapshot
             | Builtin::ByteArrayAppend
-            | Builtin::ByteArrayExtend
+            | Builtin::ByteArrayExtend { .. }
             | Builtin::ByteArrayReverse
             | Builtin::DictSetDefault
             | Builtin::DictClear

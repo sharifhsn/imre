@@ -325,6 +325,35 @@ instructions. Of the counts labeled `fn_1.frame`, 1,091,412 came from
 `fn_1.frame` was 71,432,709 including recursive activations. A logical
 profile and a disassembly answer different questions here.
 
+## Inspect native decisions before LLVM
+
+Set `IMRE_IR_DUMP=1` on an uncached native build to print the lowered
+functions on stderr. Disabled by default. Keep the output private until
+reviewed, since string constants and other source values can appear.
+For example, run the following where `python.py` is the Go workload.
+
+```bash
+mkdir -p stages
+IMRE_STAGES="$PWD/stages" IMRE_IR_DUMP=1 imre build python.py --no-cache \
+    --opt-level 3 --runtime "$RUNTIME" --clang "$CLANG" \
+    --emit-llvm go.ll -o go 2>go.ir
+grep 'Board.useful' stages/functions.tsv
+grep -F '^=' go.ir
+```
+
+Repeat in another directory with `-C int-overflow=wrap64`. Join `fN`
+in the dump to `fn_N` in that build's function table. Local numbers
+and record field offsets are local to the build. Look for field reads
+such as `word_field[2](%0)`, typed list reads and arithmetic marked
+`wrap64`. Check the resulting LLVM for conversions, guards and ownership.
+A physical field layout by itself does not establish whether its inputs
+still cost a conversion.
+
+The dump is a lossy debugging aid. Some operations appear as numeric
+discriminants. Count instructions on the final executable and collect
+compilation timings with dumping disabled. The managed target retains its
+separate `IMRE_ESCAPE_DUMP` switch.
+
 ## Attributing Go list costs
 
 The [three-runtime experiment](codon_native/results/2027-01-01/go/README.md)

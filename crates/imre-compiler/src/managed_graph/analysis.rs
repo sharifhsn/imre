@@ -94,7 +94,7 @@ pub(super) fn is_inline_expr(expr: &Expr) -> bool {
                         | Builtin::ExceptionCause
                         | Builtin::ExceptionSuppressContext
                         | Builtin::Encode
-                        | Builtin::Str
+                        | Builtin::Str(_)
                         | Builtin::Bool
                         | Builtin::FormatField(_)
                         | Builtin::SysArgv
@@ -448,7 +448,7 @@ fn builtin_can_fail(b: &Builtin, args: &[Expr]) -> bool {
         | Builtin::ExceptionSuppressContext
         | Builtin::Encode
         | Builtin::Append
-        | Builtin::Str
+        | Builtin::Str(_)
         | Builtin::FormatField(_)
         | Builtin::Bool
         | Builtin::IsNone

@@ -84,7 +84,7 @@ impl<'a> Body<'a> {
                     }
                     WritePart::Literal(s.clone())
                 }
-                E::Builtin(Builtin::Str | Builtin::FormatField(_), args)
+                E::Builtin(Builtin::Str(_) | Builtin::FormatField(_), args)
                     if let [arg] = args.as_slice() =>
                 {
                     if arg.ty == ir::Type::Int {
@@ -537,7 +537,7 @@ fn match_wrapped_text(expr: &Expr, locals: &[ir::Type]) -> Option<(usize, Option
 fn str_local_slot(expr: &Expr, locals: &[ir::Type]) -> Option<usize> {
     match &expr.kind {
         E::Local(slot) if locals[*slot] == ir::Type::Str => Some(*slot),
-        E::Builtin(Builtin::Str | Builtin::FormatField(_), args)
+        E::Builtin(Builtin::Str(_) | Builtin::FormatField(_), args)
             if let [arg] = args.as_slice()
                 && arg.ty == ir::Type::Str =>
         {

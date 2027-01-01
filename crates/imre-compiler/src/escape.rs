@@ -15,7 +15,6 @@
 //! with a single compiler binary); the stats line then reports `disabled`.
 
 mod columns;
-mod dump;
 mod returns;
 
 use crate::ir::{Module, Type};
@@ -27,7 +26,7 @@ fn flag(name: &str) -> bool {
 /// Debug hook: print the module when `IMRE_ESCAPE_DUMP` is set.
 pub(crate) fn dump(module: &Module, stage: &str) {
     if flag("IMRE_ESCAPE_DUMP") {
-        dump::module(module, stage);
+        crate::ir_dump::module(module, stage);
     }
 }
 

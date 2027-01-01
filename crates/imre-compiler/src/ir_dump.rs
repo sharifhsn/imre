@@ -1,11 +1,46 @@
-//! A compact, lossy IR printer for `IMRE_ESCAPE_DUMP`. Development aid only.
+//! Compact diagnostic output for the native and managed IR pipelines.
 
 use std::fmt::Write;
 
-use crate::ir::{Expr, ExprKind, Function, Module, Statement, Type, children};
+use crate::ir::{Binary, Builtin, Expr, ExprKind, Function, Module, Statement, Type, children};
 
 fn ty(t: Type) -> String {
     format!("{t:?}")
+}
+
+fn op_name(op: Binary) -> String {
+    let prefix = if matches!(op, Binary::Wrap64(_)) {
+        "wrap64"
+    } else {
+        ""
+    };
+    format!("{prefix}{}", op.protocol())
+}
+
+// The compact printer is deliberately lossy. Use readable names for
+// operations at the integer and container representation boundaries.
+fn builtin(b: &Builtin) -> String {
+    match b {
+        Builtin::Random(op) => return format!("random.{op:?}"),
+        Builtin::WordField(i) => return format!("word_field[{i}]"),
+        Builtin::Len => "len",
+        Builtin::Int(_) => "int",
+        Builtin::IntBounded { .. } => "int_bounded",
+        Builtin::ListGet(_) => "list_get",
+        Builtin::ListGetI32(_) => "list_get_i32",
+        Builtin::ListGetStable(_) => "list_get_stable",
+        Builtin::ListGetBounded { .. } => "list_get_bounded",
+        Builtin::ListGetBoundedInBounds { .. } => "list_get_bounded_in_bounds",
+        Builtin::SequenceGetInBounds => "sequence_get_in_bounds",
+        Builtin::SequenceTakeInBounds => "sequence_take_in_bounds",
+        Builtin::ListReserveRange => "reserve_range",
+        Builtin::ListForFill => "list_for_fill",
+        Builtin::Append => "append",
+        Builtin::SetAdd => "set_add",
+        Builtin::SetContains => "set_contains",
+        _ => return format!("B{:?}", std::mem::discriminant(b)),
+    }
+    .to_owned()
 }
 
 pub(crate) fn expr(e: &Expr) -> String {
@@ -44,11 +79,13 @@ pub(crate) fn expr(e: &Expr) -> String {
             let _ = write!(out, "{}.{i}", expr(r));
         }
         ExprKind::Builtin(b, args) => {
-            let _ = write!(out, "B{:?}({})", std::mem::discriminant(b), list(args));
+            let _ = write!(out, "{}({})", builtin(b), list(args));
+        }
+        ExprKind::Binary(op, a, b, _) => {
+            let _ = write!(out, "({} {} {})", expr(a), op_name(*op), expr(b));
         }
         other => {
             let name = match other {
-                ExprKind::Binary(..) => "bin",
                 ExprKind::Compare(..) => "cmp",
                 ExprKind::Boolean(..) => "bool",
                 ExprKind::BooleanValue(..) => "boolv",
@@ -119,14 +156,21 @@ fn stmt(s: &Statement, d: usize, out: &mut String) {
         Statement::SetItem(_, a, b, c) => {
             let _ = writeln!(out, "{pad}{}[{}] = {}", expr(a), expr(b), expr(c));
         }
-        Statement::AugmentItem(a, b, _, c) => {
-            let _ = writeln!(out, "{pad}{}[{}] op= {}", expr(a), expr(b), expr(c));
+        Statement::AugmentItem(a, b, op, c) => {
+            let _ = writeln!(
+                out,
+                "{pad}{}[{}] {}= {}",
+                expr(a),
+                expr(b),
+                op_name(*op),
+                expr(c)
+            );
         }
         Statement::SetField(a, f, b) => {
             let _ = writeln!(out, "{pad}{}.{} = {}", expr(a), *f, expr(b));
         }
-        Statement::AugmentField(a, f, _, b) => {
-            let _ = writeln!(out, "{pad}{}.{} op= {}", expr(a), *f, expr(b));
+        Statement::AugmentField(a, f, op, b) => {
+            let _ = writeln!(out, "{pad}{}.{} {}= {}", expr(a), *f, op_name(*op), expr(b));
         }
         Statement::Expr(v) => {
             let _ = writeln!(out, "{pad}{}", expr(v));

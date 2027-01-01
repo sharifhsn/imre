@@ -20,6 +20,7 @@ use frontend::phase::Kind as LoweringKind;
 mod guarded_text;
 mod integer_updates;
 mod ir;
+mod ir_dump;
 mod json_predicates;
 mod json_rows;
 mod list_bounds;
@@ -455,6 +456,9 @@ fn process_program(
     }
     if !options.plain_native && module.policy.wraps_integers() {
         Passes::new(module).run("signed integer fields", policy::fields::specialize)?;
+    }
+    if std::env::var_os("IMRE_IR_DUMP").is_some_and(|v| !v.is_empty() && v != "0") {
+        ir_dump::module(module, "native before LLVM");
     }
     stage_mark("emit-llvm:start");
     output.emit_fixed(&graph, &mut fixed, options, program);

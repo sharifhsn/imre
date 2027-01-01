@@ -571,7 +571,7 @@ fn builtin_mutates_arg0(b: &Builtin) -> bool {
             | Builtin::Pop
             | Builtin::ListExtendSnapshot
             | Builtin::ByteArrayAppend
-            | Builtin::ByteArrayExtend
+            | Builtin::ByteArrayExtend { .. }
             | Builtin::ByteArrayReverse
             | Builtin::DictSetDefault
             | Builtin::DictClear
@@ -771,7 +771,7 @@ fn expr_may_alias_escaped(expr: &Expr, escaped: &[bool]) -> bool {
                 | Builtin::Encode
                 | Builtin::Decode
                 | Builtin::Bytes
-                | Builtin::Str
+                | Builtin::Str(_)
                 | Builtin::FormatField(_)
                 | Builtin::FormatJoin
                 | Builtin::Len

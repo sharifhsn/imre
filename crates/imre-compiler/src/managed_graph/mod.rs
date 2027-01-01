@@ -6,7 +6,7 @@ use cilly::{
     cilnode::{BinOp, ExtendKind, MethodKind},
     pe_exporter::export::ExportOptions,
 };
-use ruff_python_ast::{self as ast, Stmt};
+use ruff_python_ast as ast;
 use ruff_text_size::Ranged;
 use std::collections::HashMap;
 use std::path::Path;
@@ -274,15 +274,13 @@ fn emit(
         let (name, params, access) = if i == module.functions.len() {
             ("__module_entry".to_owned(), vec![], Access::Public)
         } else if let Some(d) = def.filter(|_| owners[i] == graph.entry) {
-            let n = d.name.to_string();
+            let n = d.name().as_str().to_owned();
             if matches!(n.as_str(), "entrypoint" | "__module_entry") || n.starts_with("__imre_") {
                 return Err(format!("reserved export name {n}"));
             }
             let params = d
-                .parameters
-                .posonlyargs
-                .iter()
-                .chain(&d.parameters.args)
+                .parameters()
+                .iter_positionals()
                 .map(|p| Some(asm.alloc_string(p.name().to_string())))
                 .collect::<Vec<_>>();
             if params.len() != f.params.len() {

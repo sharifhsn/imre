@@ -376,7 +376,14 @@ impl<'a> Body<'a> {
                     self.op("ByteArrayAppend", &a, flow)
                 }
             }
-            Builtin::ByteArrayExtend if a.len() == 2 => self.op("ByteArrayExtend", &a, flow),
+            // The managed extend helper copies a self-source. In-place
+            // concatenation of a potentially aliased mutable buffer must
+            // instead observe the live export and may raise BufferError.
+            Builtin::ByteArrayExtend { augmented }
+                if a.len() == 2 && (!*augmented || args[1].ty == ir::Type::Bytes) =>
+            {
+                self.op("ByteArrayExtend", &a, flow)
+            }
             Builtin::ByteArrayReverse if a.len() == 1 => {
                 let ba_ty = self.py_byte_array_type();
                 if a[0].ty == ba_ty || args[0].ty == ir::Type::ByteArray {
@@ -607,7 +614,7 @@ impl<'a> Body<'a> {
                     self.op("Repeat", &a, flow)
                 }
             }
-            Builtin::Str | Builtin::FormatField(_) if a.len() == 1 => {
+            Builtin::Str(_) | Builtin::FormatField(_) if a.len() == 1 => {
                 if a[0].ty == self.py_int_type() {
                     let sig = self.asm.sig([self.py_int_type()], Type::PlatformString);
                     let method = self.asm.new_methodref(

@@ -3035,7 +3035,7 @@ pub(crate) struct SourceGraph {
     pub(crate) python_layout: Option<Arc<imre_ast::layout::InterpreterLayout>>,
     pub(crate) virtual_command: bool,
     pub(crate) plain_native: bool,
-    pub(crate) wrap_int_arithmetic: bool,
+    pub(crate) policy: crate::OptimizationPolicy,
     pub(crate) empty_keywords: empty_keywords::EmptyKeywords,
     pub(crate) keyword_bounds: keyword_bounds::KeywordBounds,
     /// Import proofs belong to source resolution and survive representation changes.
@@ -4877,7 +4877,7 @@ impl<'a> Loader<'a> {
                 .unwrap_or_default(),
             mutable_builtin_len: false,
             plain_native: false,
-            wrap_int_arithmetic: false,
+            policy: crate::OptimizationPolicy::default(),
             reachable: None,
             entry_filename,
             inputs: self.inputs,

@@ -32,14 +32,34 @@ pub(crate) fn specialize(module: &mut Module) {
             && no.is_empty()
             && let [Statement::Assign(slot, increment)] = yes.as_slice()
             && slot == count
-            && let Some((source, delta)) = increment.local_integer_offset()
+            && let Some((source, delta)) = increment.guarded_local_offset()
             && source == *count
             && delta != 0
             && total_predicate(test, *target, args)
         {
-            // Arbitrary precision prevents wraparound. After one hit the
-            // counter cannot return to zero, even for a negative increment.
-            yes.push(Statement::Break);
+            if increment.local_integer_offset().is_some() {
+                // An exact nonzero increment cannot return to zero.
+                yes.push(Statement::Break);
+            } else if delta.unsigned_abs() == 1
+                && let [start, stop] = args.as_slice()
+                && literal(start).is_some_and(|n| n >= 0)
+                && let ExprKind::Local(bound) = stop.kind
+                && bound != *target
+                && bound != *count
+            {
+                // Only the target and count change, so the stop still names
+                // the captured bound. An excessively long range can bring a
+                // unit increment back to zero. Preserve the original loop
+                // there. This check runs only after a hit.
+                let bounded = Expr {
+                    ty: Type::Bool,
+                    kind: ExprKind::Compare(
+                        vec![stop.clone(), Expr::integer(super::MAX_SMALL)],
+                        vec![CmpOp::LtE],
+                    ),
+                };
+                yes.push(Statement::If(bounded, vec![Statement::Break], vec![]));
+            }
         }
     }
 }
@@ -84,6 +104,32 @@ fn total_predicate(test: &Expr, target: usize, args: &[Expr]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wrapping_counter_requires_a_trip_bound() {
+        for (start, stop, step, expected) in [
+            ("2", "n", "1", true),
+            ("0", "n", "-1", true),
+            ("0", "n", "2", false),
+            ("-1", "n", "1", false),
+            ("0", "count", "1", false),
+            ("0", "i", "1", false),
+        ] {
+            let source = format!(
+                "def test(n: int) -> bool:\n    i = 8\n    count = 0\n    for i in range({start}, {stop}):\n        if i == 1:\n            count += {step}\n    return count == 0\n"
+            );
+            let mut graph = crate::modules::SourceGraph::single(&source).unwrap();
+            graph.policy.integers = crate::IntegerSemantics::Wrap64;
+            let mut module = crate::frontend::lower(&graph).unwrap();
+            crate::tuples::scalarize(&mut module);
+            specialize(&mut module);
+            let mut found = false;
+            crate::ir::walk_statements(&module.functions[0].body, &mut |s| {
+                found |= matches!(s, Statement::Break);
+            });
+            assert_eq!(found, expected, "{source}");
+        }
+    }
 
     #[test]
     fn skip_only_unobservable_iterations() {

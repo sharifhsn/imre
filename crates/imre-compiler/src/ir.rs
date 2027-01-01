@@ -691,6 +691,7 @@ pub(crate) enum SourceFrame {
 }
 
 pub(crate) struct Module {
+    pub policy: crate::OptimizationPolicy,
     /// Runtime settings selected by the launcher.
     pub command_flags: Option<crate::CommandFlags>,
     /// Exact storage shapes survive checking so lowering need not erase them to
@@ -1076,16 +1077,27 @@ impl Expr {
 
     /// Split an integer index into its local and the literal offset added to it.
     pub(crate) fn local_integer_offset(&self) -> Option<(usize, i64)> {
+        if matches!(self.kind, ExprKind::Binary(Binary::Wrap64(_), ..)) {
+            return None;
+        }
+        self.guarded_local_offset()
+    }
+
+    /// The returned offset may wrap at 64 bits. Only use it with an
+    /// independent bound on the operands or with modular reasoning.
+    pub(crate) fn guarded_local_offset(&self) -> Option<(usize, i64)> {
         if self.ty != Type::Int {
             return None;
         }
         match &self.kind {
             ExprKind::Local(slot) => Some((*slot, 0)),
-            ExprKind::Binary(Binary::Add, left, right, ..) => match (&left.kind, &right.kind) {
-                (ExprKind::Local(slot), _) => Some((*slot, right.tagged_integer_literal()?)),
-                (_, ExprKind::Local(slot)) => Some((*slot, left.tagged_integer_literal()?)),
-                _ => None,
-            },
+            ExprKind::Binary(Binary::Add | Binary::Wrap64(WrappingOp::Add), left, right, ..) => {
+                match (&left.kind, &right.kind) {
+                    (ExprKind::Local(slot), _) => Some((*slot, right.tagged_integer_literal()?)),
+                    (_, ExprKind::Local(slot)) => Some((*slot, left.tagged_integer_literal()?)),
+                    _ => None,
+                }
+            }
             _ => None,
         }
     }
@@ -1410,6 +1422,29 @@ pub(crate) enum WrappingOp {
     Add,
     Subtract,
     Multiply,
+}
+
+impl Binary {
+    /// Use only in a region whose input and intermediate bounds prove
+    /// the equivalence, or for an operation that retries on overflow.
+    pub(crate) fn under_no_overflow(self) -> Self {
+        match self {
+            Self::Wrap64(op) => op.exact(),
+            op => op,
+        }
+    }
+}
+
+impl WrappingOp {
+    /// The mathematical operation. Only substitute it when the result is
+    /// known to fit or when a guarded computation can abandon and retry.
+    pub(crate) fn exact(self) -> Binary {
+        match self {
+            Self::Add => Binary::Add,
+            Self::Subtract => Binary::Subtract,
+            Self::Multiply => Binary::Multiply,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

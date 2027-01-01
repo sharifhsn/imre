@@ -29,7 +29,9 @@ mod modules;
 mod narrowing;
 mod numbered_keys;
 mod pair_tables;
+mod policy;
 mod range_specialization;
+pub use policy::{IntegerSemantics, OptimizationPolicy};
 mod ranges;
 mod record_copies;
 mod reductions;
@@ -151,9 +153,8 @@ pub struct CompileOptions {
     pub reachable_only: bool,
     /// Disable optional Imre specializations for native differential testing.
     pub plain_native: bool,
-    /// Wrap native binary integer +, - and * at signed 64 bits. The
-    /// default preserves Python arithmetic, including arbitrary precision.
-    pub wrap_int_arithmetic: bool,
+    /// Explicit opt-ins to changes to Python semantics.
+    pub policy: OptimizationPolicy,
     /// Marks generated functions for LLVM's AddressSanitizer pass.
     pub address_sanitizer: bool,
     /// Installation paths for the launcher, including sites that do not exist yet.
@@ -242,7 +243,7 @@ pub fn compile(source: &str, options: &CompileOptions) -> Result<String, String>
         target_os: options.target_os,
         reachable_only: options.reachable_only,
         plain_native: options.plain_native,
-        wrap_int_arithmetic: options.wrap_int_arithmetic,
+        policy: options.policy,
         address_sanitizer: options.address_sanitizer,
         ..Default::default()
     };
@@ -421,9 +422,10 @@ fn process_program(
     };
     site_probes.record(&mut graph.inputs);
     graph.plain_native = options.plain_native;
-    graph.wrap_int_arithmetic = options.wrap_int_arithmetic;
+    graph.policy = options.policy;
     // Incremental lowering caches can contain already-specialized bodies.
-    let cache = cache.filter(|_| !options.plain_native && !options.wrap_int_arithmetic);
+    let cache =
+        cache.filter(|_| !options.plain_native && options.policy == OptimizationPolicy::default());
     let mut fixed = checked_lower_with(&mut graph, cache)?;
     let (module, owners) = &mut fixed.ir;
     let program = callables::layouts(module, std::mem::take(&mut fixed.callables))?;
@@ -773,6 +775,9 @@ fn checked_lower_observing(
 
 fn specialize(module: &mut ir::Module, targets: &callables::Targets) -> Result<Vec<usize>, String> {
     let mut passes = Passes::new(module);
+    if passes.module.policy.wraps_integers() {
+        passes.run("proven exact word operations", ranges::simplify_wraps)?;
+    }
     passes.run("direct extension calls", extension_calls::specialize)?;
     passes.run("stable list slice iteration", |m| {
         borrows::slices::specialize(m, targets)

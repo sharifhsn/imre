@@ -77,14 +77,18 @@ impl Terms {
             ExprKind::Builtin(Builtin::Len, args) if matches!(args.as_slice(), [v] if local(v, self.row)) => {
                 Some(Value::Width)
             }
-            ExprKind::Binary(op, a, b, _) if matches!(op, Binary::Add | Binary::Subtract) => {
+            // Fold::add enforces a strict signed bound on the entire graph.
+            ExprKind::Binary(op, a, b, _)
+                if matches!(op.under_no_overflow(), Binary::Add | Binary::Subtract) =>
+            {
+                let op = op.under_no_overflow();
                 let (a, b) = (self.value(a)?, self.value(b)?);
                 let id = self.ops.len();
                 if id >= 16 {
                     return None;
                 }
                 self.ops
-                    .push((if *op == Binary::Add { "add" } else { "sub" }, a, b));
+                    .push((if op == Binary::Add { "add" } else { "sub" }, a, b));
                 Some(Value::Result(id))
             }
             _ => Some(Value::Literal(
@@ -222,10 +226,10 @@ impl Predicate {
         let Statement::Assign(target, value) = update else {
             return None;
         };
-        let ExprKind::Binary(Binary::Add, a, b, _) = &value.kind else {
+        let ExprKind::Binary(op, a, b, _) = &value.kind else {
             return None;
         };
-        if target != sum {
+        if op.under_no_overflow() != Binary::Add || target != sum {
             return None;
         }
         let delta = terms.value(if local(a, *sum) {

@@ -86,7 +86,8 @@ impl Bound {
         let ExprKind::Present(v) = &expr.kind else {
             return None;
         };
-        if let Some((slot, offset)) = v.local_integer_offset() {
+        // Both operands must pass the signed 32-bit checks below.
+        if let Some((slot, offset)) = v.guarded_local_offset() {
             return Some(Self::Value(Input::Local(slot), offset.try_into().ok()?));
         }
         Some(Self::Value(Input::parse(v)?, 0))
@@ -302,6 +303,10 @@ mod tests {
         let optimized = compile(source, &CompileOptions::default()).unwrap();
         let guard = "call i1 @imre_recursion_available()";
         assert_eq!(optimized.matches(guard).count(), 3);
+        let mut wrapping = CompileOptions::default();
+        wrapping.policy.integers = crate::IntegerSemantics::Wrap64;
+        let wrapped = compile(source, &wrapping).unwrap();
+        assert_eq!(wrapped.matches(guard).count(), 3);
         assert_eq!(optimized.matches("call ptr @imre_seq_parts(").count(), 5);
         let plain = compile(
             source,

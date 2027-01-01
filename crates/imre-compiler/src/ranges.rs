@@ -293,6 +293,25 @@ pub(crate) fn integer_bounds(function: &Function) -> IntegerFacts {
     IntegerFacts(analyzer.intervals)
 }
 
+/// Recover exact-operation fast paths. A wrapped result always fits i64;
+/// the proof must instead use the mathematical result of its two operands.
+/// Only change the operation in place, keeping all fact keys valid.
+pub(crate) fn simplify_wraps(module: &mut Module) {
+    let facts = analyze(module).into_original_integers();
+    for f in module.functions.iter_mut().chain([&mut module.entry]) {
+        crate::ir::walk_expressions_mut(&mut f.body, &mut |value| {
+            if let ExprKind::Binary(op, left, right, _) = &mut value.kind
+                && let Binary::Wrap64(wrap) = *op
+                && let Some(a) = facts.0.get(&std::ptr::from_ref(left.as_ref()))
+                && let Some(b) = facts.0.get(&std::ptr::from_ref(right.as_ref()))
+                && a.binary(wrap.exact(), *b).signed_word().is_some()
+            {
+                *op = wrap.exact();
+            }
+        });
+    }
+}
+
 /// An absent endpoint denotes infinity. Checked i128 arithmetic discards bounds
 /// on analysis overflow; it never truncates Python's arbitrary-precision values.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -323,6 +342,10 @@ impl Interval {
 
     fn singleton(self) -> Option<i128> {
         (self.min == self.max).then_some(self.min).flatten()
+    }
+
+    fn signed_word(self) -> Option<Self> {
+        (self.min? >= i128::from(i64::MIN) && self.max? <= i128::from(i64::MAX)).then_some(self)
     }
 
     fn small(self) -> Option<IntRange> {
@@ -501,10 +524,10 @@ impl Interval {
                     max: self.max.map(|value| value >> shift.min(127)),
                 }
             }
-            Binary::Wrap64(_) => Self {
-                min: Some(i128::from(i64::MIN)),
-                max: Some(i128::from(i64::MAX)),
-            },
+            Binary::Wrap64(op) => self
+                .binary(op.exact(), other)
+                .signed_word()
+                .unwrap_or_else(|| Self::bounded(i128::from(i64::MIN), i128::from(i64::MAX))),
             Binary::Power | Binary::MatrixMultiply | Binary::Divide => Self::UNKNOWN,
         }
     }
@@ -1716,6 +1739,47 @@ mod tests {
         let mut output = Vec::new();
         crate::ir::walk_expressions(&function.body, &mut |expression| output.push(expression));
         output
+    }
+
+    #[test]
+    fn recover_only_mathematically_exact_wrapped_operations() {
+        use crate::ir::WrappingOp::{Add, Multiply, Subtract};
+        for (a, op, b, exact) in [
+            (i64::MAX, Add, 1, false),
+            (i64::MIN, Subtract, 1, false),
+            (i64::MIN, Multiply, -1, false),
+            (i64::MAX, Multiply, 1, true),
+            (i64::MAX, Add, -1, true),
+            (i64::MIN, Subtract, -1, true),
+        ] {
+            let mut program = module("pass\n");
+            let operation = Binary::Wrap64(op);
+            let mut value = Expr::integer(0);
+            value.kind = ExprKind::Binary(
+                operation,
+                Box::new(Expr::integer(a)),
+                Box::new(Expr::integer(b)),
+                None,
+            );
+            program.entry.body = vec![Statement::Expr(value)];
+            simplify_wraps(&mut program);
+            let Statement::Expr(Expr {
+                kind: ExprKind::Binary(result, ..),
+                ..
+            }) = &program.entry.body[0]
+            else {
+                panic!()
+            };
+            assert_eq!(*result == op.exact(), exact);
+        }
+        // A merge that straddles the sign boundary must lose its lower
+        // bound. There is no evidence for skipping the wrap in the loop.
+        let interval = Interval::bounded(0, i128::from(i64::MAX));
+        let result = interval.binary(Binary::Wrap64(Add), Interval::exact(1));
+        assert_eq!(
+            result,
+            Interval::bounded(i128::from(i64::MIN), i128::from(i64::MAX))
+        );
     }
 
     #[test]

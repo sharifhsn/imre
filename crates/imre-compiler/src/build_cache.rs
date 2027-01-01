@@ -497,12 +497,13 @@ impl Cache {
         // Pre-policy objects and executables may contain registered code.
         // Version 3: record descriptors gained a class id that type tests read inline.
         // Version 4: record, list and exception layouts changed together.
+        // Version 5: all semantic options use a single serialized policy.
         let object_inputs = serde_json::to_vec(&(
-            4,
+            5,
             (env::consts::ARCH, env::consts::OS),
             opt.to_str()?,
             options.plain_native,
-            options.wrap_int_arithmetic,
+            options.policy,
             path.to_str()?,
             Stamp::read(&env::current_exe().ok()?)?,
             &runtime,

@@ -471,6 +471,7 @@ mod tests {
             types: Default::default(),
             class_fields: Vec::new(),
             class_metadata: Vec::new(),
+            policy: crate::OptimizationPolicy::default(),
             command_flags: None,
             json_records: Vec::new(),
             globals: Vec::new(),

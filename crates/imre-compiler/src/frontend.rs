@@ -2308,6 +2308,7 @@ fn lower_graph(
     callable_targets.keep_source_frames(python_frames);
     let mut lowered = (
         ir::Module {
+            policy: graph.policy,
             command_flags: graph
                 .command_startup
                 .as_ref()
@@ -11903,19 +11904,7 @@ impl<'a> Checker<'a> {
             ast::Operator::Mod => Binary::Modulo,
             _ => return Err(error(self.source, node, "unsupported numeric operator")),
         };
-        // Decide only after Python protocol dispatch and numeric promotion.
-        // Item and field augmentation use this same operation selection.
-        let op = if self.graph.wrap_int_arithmetic && result == Type::Int {
-            match op {
-                Binary::Add => Binary::Wrap64(ir::WrappingOp::Add),
-                Binary::Subtract => Binary::Wrap64(ir::WrappingOp::Subtract),
-                Binary::Multiply => Binary::Wrap64(ir::WrappingOp::Multiply),
-                _ => op,
-            }
-        } else {
-            op
-        };
-        Ok((op, result))
+        Ok((self.graph.policy.arithmetic(op, result), result))
     }
 
     /// MIME module tables are rebound by init(). Qualified loads and stores

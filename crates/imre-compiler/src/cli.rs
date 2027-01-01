@@ -2,7 +2,7 @@ use std::env;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
-use imre_compiler::CompileOptions;
+use imre_compiler::{CompileOptions, IntegerSemantics};
 
 use super::build_output::Verbosity;
 use super::{Allocator, USAGE};
@@ -469,9 +469,9 @@ impl BuildOptions {
 impl BuildOptions {
     fn codegen(&mut self, option: &str) -> Result<(), String> {
         if let Some(mode) = option.strip_prefix("int-overflow=") {
-            self.compile.wrap_int_arithmetic = match mode {
-                "python" => false,
-                "wrap64" => true,
+            self.compile.policy.integers = match mode {
+                "python" => IntegerSemantics::Python,
+                "wrap64" => IntegerSemantics::Wrap64,
                 _ => return Err("-C int-overflow expects python or wrap64".to_owned()),
             };
             return Ok(());
@@ -570,10 +570,10 @@ mod tests {
                 ),
             ] {
                 let mut options = BuildOptions::initial();
-                assert!(!options.compile.wrap_int_arithmetic);
+                assert!(!options.compile.policy.wraps_integers());
                 let mut args = std::iter::once("main.py").chain(flags).map(OsString::from);
                 options.read(OsStr::new(command), &mut args, true).unwrap();
-                assert_eq!(options.compile.wrap_int_arithmetic, expected);
+                assert_eq!(options.compile.policy.wraps_integers(), expected);
             }
         }
         assert!(

@@ -172,9 +172,12 @@ impl Worker {
             ExprKind::Binary(op, x, y, _) => {
                 let a = self.expr(frame, x)?;
                 let b = self.expr(frame, y)?;
-                match op {
+                // Every intermediate in this private frame is guarded as
+                // signed 63-bit. A failed guard retries the entire operation.
+                let math = op.under_no_overflow();
+                match math {
                     Binary::Add | Binary::Subtract => {
-                        Some(self.offset(&a, &b, *op == Binary::Subtract))
+                        Some(self.offset(&a, &b, math == Binary::Subtract))
                     }
                     Binary::FloorDivide | Binary::Modulo => {
                         // Unsigned quotient/remainder agree with Python here.
@@ -307,7 +310,12 @@ impl Worker {
                     let address = self.item(frame, list, index)?;
                     self.store(&address, &value);
                 }
-                Statement::AugmentItem(list, at, Binary::Add, expr) => {
+                Statement::AugmentItem(
+                    list,
+                    at,
+                    Binary::Add | Binary::Wrap64(crate::ir::WrappingOp::Add),
+                    expr,
+                ) => {
                     let address = self.item(frame, list, at)?;
                     let old = self.load(&address);
                     let increment = self.expr(frame, expr)?;
@@ -686,6 +694,11 @@ mod tests {
     #[test]
     fn worker_producer_keeps_original_exception_path() {
         let source = include_str!("../../../../tests/fixtures/primitives/private_reduction.py");
+        let mut wrapping = CompileOptions::default();
+        wrapping.policy.integers = crate::IntegerSemantics::Wrap64;
+        let wrapped = compile(source, &wrapping).unwrap();
+        assert!(wrapped.contains("define internal i64 @int_reduce_"));
+        assert!(wrapped.contains("call ptr @fn_0("));
         let llvm = compile(source, &CompileOptions::default()).unwrap();
         assert!(llvm.contains("define internal i64 @int_reduce_"));
         let score = llvm

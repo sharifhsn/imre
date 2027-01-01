@@ -305,6 +305,7 @@ mod tests {
             }
         }
         let module = Module {
+            policy: crate::OptimizationPolicy::default(),
             command_flags: None,
             types,
             functions,
@@ -358,6 +359,7 @@ mod tests {
             types: Default::default(),
             class_fields: Vec::new(),
             class_metadata: Vec::new(),
+            policy: crate::OptimizationPolicy::default(),
             command_flags: None,
             json_records: Vec::new(),
             globals: Vec::new(),
@@ -419,6 +421,7 @@ mod tests {
             types: Default::default(),
             class_fields: Vec::new(),
             class_metadata: Vec::new(),
+            policy: crate::OptimizationPolicy::default(),
             command_flags: None,
             json_records: Vec::new(),
             globals: Vec::new(),
@@ -481,6 +484,7 @@ def integers(values: list[int]) -> int:
             types: Default::default(),
             class_fields: Vec::new(),
             class_metadata: Vec::new(),
+            policy: crate::OptimizationPolicy::default(),
             command_flags: None,
             json_records: Vec::new(),
             globals: Vec::new(),

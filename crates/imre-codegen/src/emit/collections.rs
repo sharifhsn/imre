@@ -48,6 +48,17 @@ impl Emit<'_> {
                     self.convert(&View::new(*elem, format!("{s}->data[{i}->index]")), *item)?;
                 writeln!(out," if ({s} && {i}->index<{s}->n) {{ {v}.ready=true; {v}.item={next}; {i}->index++; }} else {s}=NULL;").unwrap();
             }
+            Layout::Text => {
+                let next = self.convert(
+                    &View::new(Ty::TEXT, format!("text_next({s},&{i}->index)")),
+                    *item,
+                )?;
+                writeln!(
+                    out,
+                    " if ({i}->index<{s}.n) {{ {v}.ready=true; {v}.item={next}; }}"
+                )
+                .unwrap();
+            }
             Layout::Argv => {
                 writeln!(out," if ({i}->index<im_argc) {{ {v}.ready=true; {v}.item=argument({i}->index++); }}").unwrap();
             }
@@ -117,6 +128,9 @@ impl Emit<'_> {
             Index | SetIndex => {
                 let s = &src().code;
                 match self.layout(src().ty) {
+                    Layout::Text if args.len() == 2 => {
+                        format!("text_at({s},{})", self.as_index(&args[1])?)
+                    }
                     Layout::Argv if args.len() == 2 => {
                         format!("argument({})", self.as_index(&args[1])?)
                     }

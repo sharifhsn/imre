@@ -106,6 +106,7 @@ fn item_edge(body: &Body, graph: &Graph, b: BlockId, step: Value) -> bool {
 }
 
 pub fn verify(program: &Program) -> Result<Vec<Graph>, String> {
+    program.versions.verify(program)?;
     let names = &program.names;
     if program.functions.is_empty() || !program.function(Program::ENTRY).params.is_empty() {
         return Err("missing parameterless module entry".into());
@@ -184,10 +185,11 @@ pub fn verify(program: &Program) -> Result<Vec<Graph>, String> {
                     return Err("missing parent for conditional import".into());
                 }
                 Op::Function(f)
-                    if program
-                        .functions
-                        .get(f.index())
-                        .is_none_or(|fun| fun.defaults.len() != body.args(v).len()) =>
+                    if program.versions.definition(f) != f
+                        || program
+                            .functions
+                            .get(f.index())
+                            .is_none_or(|fun| fun.defaults.len() != body.args(v).len()) =>
                 {
                     return Err("invalid callee".into());
                 }

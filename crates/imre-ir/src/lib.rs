@@ -10,6 +10,7 @@ mod names;
 mod op;
 mod policy;
 mod verify;
+mod versions;
 
 pub use body::*;
 pub use graph::*;
@@ -17,6 +18,7 @@ pub use names::*;
 pub use op::*;
 pub use policy::*;
 pub use verify::*;
+pub use versions::*;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Span {
@@ -81,7 +83,7 @@ pub struct Function {
     pub defaults: Vec<Symbol>,
     pub positional_only: usize,
     pub keyword_only: usize,
-    pub body: Body,
+    pub body: std::sync::Arc<Body>,
 }
 
 #[derive(Debug, Clone)]
@@ -112,6 +114,7 @@ pub struct Program {
     pub files: Vec<Source>,
     pub modules: std::collections::BTreeMap<Symbol, Module>,
     pub functions: Vec<Function>,
+    pub versions: Versions,
     pub classes: Vec<ClassDef>,
     /// Keyword names in source order, following all positional arguments.
     pub keywords: Vec<Vec<Symbol>>,

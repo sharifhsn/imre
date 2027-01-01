@@ -6,20 +6,27 @@ use imre_analysis::{Analysis, analyze};
 use imre_ir::{Func, Policy, Program, verify_body};
 
 mod loops;
+mod specialize;
+pub use specialize::{Budget, specialize};
 mod reductions;
 
 #[derive(Default, Debug)]
 pub struct Statistics {
     pub shortened_reductions: usize,
     pub revised_bodies: usize,
+    pub versions: usize,
+    pub extra_rows: usize,
+    pub specialization_rounds: usize,
+    pub redirected_calls: usize,
+    pub reused_calls: usize,
+    pub deferred_groups: usize,
 }
 
 /// Compute all proofs against the same immutable revision. A rewrite
 /// changes data and control dependencies, so discard the previous solve
 /// before feeding facts to layout. Never mix value IDs across revisions.
 pub fn optimize(p: &mut Program, policy: Policy) -> Result<(Analysis, Statistics), String> {
-    let a = analyze(p, policy)?;
-    let mut report = Statistics::default();
+    let (a, mut report) = specialize(p, policy, None)?;
     if !a.issues.is_empty() {
         return Ok((a, report));
     }
@@ -42,7 +49,7 @@ pub fn optimize(p: &mut Program, policy: Policy) -> Result<(Analysis, Statistics
     }
     drop(a);
     for (i, body) in edits {
-        p.functions[i].body = body;
+        p.functions[i].body = body.into();
     }
     Ok((analyze(p, policy)?, report))
 }

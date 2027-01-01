@@ -145,7 +145,8 @@ pub(super) fn compile(
                 keyword_only: 0,
                 body: body
                     .finish()
-                    .map_err(|s| Problem::new(id, Span::default(), s))?,
+                    .map_err(|s| Problem::new(id, Span::default(), s))?
+                    .into(),
             });
             continue;
         };

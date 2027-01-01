@@ -176,6 +176,11 @@ fn inspect(p: &Program, dump: bool) {
 }
 
 fn report(p: &Program, a: &imre_analysis::Analysis, dump: bool) {
+    if dump {
+        for (version, definition) in p.versions.iter() {
+            println!("version {} of {}", version.index(), definition.index());
+        }
+    }
     let mut live = 0;
     let mut calls = 0;
     let mut blocks = 0;
@@ -277,10 +282,11 @@ fn solve(
     policy: ir::Policy,
     optimize: bool,
 ) -> Result<imre_analysis::Analysis, String> {
-    if !optimize {
-        return imre_analysis::analyze(p, policy);
-    }
-    let (a, changes) = imre_opt::optimize(p, policy)?;
+    let (a, changes) = if optimize {
+        imre_opt::optimize(p, policy)?
+    } else {
+        imre_opt::specialize(p, policy, None)?
+    };
     if env::var_os("IMRE_TIMINGS").is_some() {
         eprintln!("specialize {changes:?}");
     }

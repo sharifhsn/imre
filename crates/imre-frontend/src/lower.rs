@@ -171,7 +171,7 @@ impl<'ast> Unit<'ast, '_> {
             defaults,
             positional_only,
             keyword_only,
-            body,
+            body: body.into(),
         });
         Ok(())
     }

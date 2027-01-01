@@ -138,7 +138,10 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                                 Input::Receiver => plan.ty(args[0]),
                                 Input::Default(name) => p
                                     .slots
-                                    .get(&Place::Default(call.callee, name))
+                                    .get(&Place::Default(
+                                        p.program.versions.definition(call.callee),
+                                        name,
+                                    ))
                                     .copied()
                                     .ok_or_else(|| err("missing default value".into()))?,
                             };

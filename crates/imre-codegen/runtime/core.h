@@ -226,6 +226,39 @@ static inline word text_len(text x) {
     return n;
 }
 
+// Text stores UTF-8 bytes, including embedded zeroes. Return a borrowed
+// slice at a code point boundary. Advancing an iterator keeps a byte
+// offset, so a complete traversal takes linear time.
+static inline bool continuation(char c) {
+    return ((unsigned char)c & 0xc0) == 0x80;
+}
+static inline text text_next(text s, word *offset) {
+    word first = *offset;
+    if (first >= s.n) fail("IndexError","string index out of range");
+    word end = first + 1;
+    while (end < s.n && continuation(s.p[end])) end++;
+    *offset = end;
+    return (text){s.p + first, end - first};
+}
+static inline text text_at(text s, word index) {
+    if (index < 0) {
+        // Walk backwards without negating the minimum signed index.
+        word pos = s.n, end;
+        do {
+            if (!pos) fail("IndexError","string index out of range");
+            end = pos;
+            do { pos--; } while (pos && continuation(s.p[pos]));
+        } while (++index < 0);
+        return (text){s.p + pos, end - pos};
+    }
+    word pos = 0;
+    while (index > 0) {
+        (void)text_next(s, &pos);
+        index--;
+    }
+    return text_next(s, &pos);
+}
+
 static double math_sqrt(double x) {
     if (x<0) fail("ValueError","math domain error");
     return sqrt(x);

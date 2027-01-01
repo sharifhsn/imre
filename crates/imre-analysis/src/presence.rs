@@ -238,7 +238,7 @@ impl Proof<'_> {
         for call in frame.calls.get(&v).into_iter().flatten() {
             for input in &call.inputs {
                 if let Input::Default(n) = *input {
-                    let key = Place::Default(call.callee, n);
+                    let key = Place::Default(self.p.versions.definition(call.callee), n);
                     if remaining.contains(&key) {
                         observed.insert(key);
                     }
@@ -301,7 +301,11 @@ impl Proof<'_> {
                     return;
                 };
                 let input = match (i, frame.fact(arg).kind()) {
-                    (0, Some(Kind::Method(f, _))) if f == call.callee => Input::Receiver,
+                    (0, Some(Kind::Method(f, _)))
+                        if f == self.p.versions.definition(call.callee) =>
+                    {
+                        Input::Receiver
+                    }
                     (1.., Some(Kind::Record(c))) if c == class => Input::Value(arg),
                     _ => {
                         observed.extend(&*remaining);

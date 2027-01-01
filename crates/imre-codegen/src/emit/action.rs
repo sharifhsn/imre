@@ -342,7 +342,7 @@ impl Emit<'_> {
                 Input::Instance => instance.clone(),
                 Input::Receiver => receiver.clone(),
                 Input::Default(n) => {
-                    let key = Place::Default(binding.callee, n);
+                    let key = Place::Default(self.p.program.versions.definition(binding.callee), n);
                     let s = slot(key);
                     if self.p.needs_flag(key) {
                         writeln!(

@@ -405,3 +405,30 @@ and [#26688](https://github.com/astral-sh/ruff/pull/26688) examine
 unproven writes and descriptors. Retain lower-priority reads until a
 higher-priority binding is proven present. Check for hooks on the raw
 descriptor value before using the result of binding.
+
+## Choosing and verifying call contexts
+
+[LLVM #219269](https://github.com/llvm/llvm-project/pull/219269)
+shows a branch becoming reachable after specialization, exposing a
+missing lattice entry. Changing a call edge can change both dataflow and
+reachability. Imre starts the new revision from bottom, including abstract
+memory. A shape can motivate a copy. It cannot prove what reaches that
+copy. [LLVM #245175](https://github.com/llvm/llvm-project/pull/245175)
+demonstrates a budget overrun from division rounding down. Charge the
+whole recursive group, in integer rows, before redirecting a single call.
+
+[Julia #64120](https://github.com/JuliaLang/julia/pull/64120) discusses a
+recursion limiter that missed a useful cached result. Reviewers questioned
+a new numerical heuristic. Use actual cycles to identify recursive calls,
+widen changes inside a cycle and pin each external specialization to its
+own copy of the component. Growth limits affect precision, never the
+meaning of operations. For now the cost model bounds IR work. It makes
+no prediction about machine-code size.
+
+[OxCaml #7109](https://github.com/oxcaml/oxcaml/pull/7109) documents a
+case where lifting direct calls lost the specialization otherwise exposed
+by inlining a wrapper. A callee can have useful versions even if the
+actual wrapper argument is initially unknown. Revisit forwarding calls
+after solving the new graph. Reuse the version for the same declaration
+and input shape. Keep declaration-owned defaults shared, including when
+the original implementation no longer has any callers.

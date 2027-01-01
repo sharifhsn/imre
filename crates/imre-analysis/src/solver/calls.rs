@@ -111,14 +111,19 @@ impl Solver<'_> {
         results
     }
 
-    pub(super) fn invoke(&mut self, site: Site, call: Call, receiver: &Fact) -> Fact {
-        let callee = call.callee;
+    pub(super) fn invoke(&mut self, site: Site, mut call: Call, receiver: &Fact) -> Fact {
+        let definition = call.callee;
+        let callee = self
+            .p
+            .versions
+            .resolve(site.function, site.value, definition);
+        call.callee = callee;
         let body = &self.p.function(callee).body;
         for (&param, &input) in body.params(Body::ENTRY).iter().zip(&call.inputs) {
             let fact = match input {
                 Input::Receiver | Input::Instance => receiver.clone(),
                 Input::Value(v) => self.operand(v),
-                Input::Default(n) => self.read(Place::Default(callee, n)),
+                Input::Default(n) => self.read(Place::Default(definition, n)),
             };
             self.publish(
                 Key::Value(Site {

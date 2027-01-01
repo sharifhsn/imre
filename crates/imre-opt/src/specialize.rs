@@ -1,0 +1,293 @@
+//! Split observed, incompatible argument shapes at actual call edges.
+//! Shapes are a cost heuristic, never facts asserted about the new body.
+//! Each revision starts its solve at bottom with the real inputs.
+//
+//! The residual implementation takes every unselected call. Clones share
+//! the source body and cover an entire recursive component at a time. A
+//! recursive call which changes shape widens inside its own component.
+
+use super::Statistics;
+use imre_analysis::{Analysis, Call, Fact, Input, Kind, Place, Site, analyze};
+use imre_ir::{Func, Op, Policy, Program};
+use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, Copy)]
+pub struct Budget {
+    /// Includes the original residual implementation.
+    pub versions_per_source: usize,
+    /// Additional instruction, edge and block rows, including dead blocks.
+    pub extra_rows: usize,
+    /// Bounds repeated whole-program solves on chains of forwarders.
+    pub rounds: usize,
+}
+
+fn weight(p: &Program, f: Func) -> usize {
+    let b = &p.function(f).body;
+    b.values().len() + b.edges().len() + b.blocks().len()
+}
+impl Budget {
+    /// Spend up to one extra copy of the reachable program, capped for
+    /// large graphs. Small drivers have room for several tiny helpers.
+    pub fn for_program(p: &Program, a: &Analysis) -> Self {
+        let rows = a
+            .frames
+            .iter()
+            .enumerate()
+            .filter(|(_, frame)| frame.reachable())
+            .map(|(i, _)| weight(p, Func::at(i)))
+            .sum::<usize>();
+        Self {
+            versions_per_source: 8,
+            extra_rows: rows.clamp(1024, 65536),
+            rounds: 6,
+        }
+    }
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord, Clone, Copy, Debug)]
+enum Shape {
+    Kind(Kind),
+    Word,
+    Flag(bool),
+    Items(Kind, Kind),
+}
+fn shape(a: &Analysis, value: &Fact) -> Option<Shape> {
+    let kind = value.kind()?;
+    Some(match kind {
+        Kind::Int if value.interval.word() => Shape::Word,
+        Kind::Bool => Shape::Flag(value.truth()?),
+        Kind::List | Kind::Set | Kind::Dict | Kind::Iterator => a
+            .elements(&value.sites)
+            .kind()
+            .map_or(Shape::Kind(kind), |k| Shape::Items(kind, k)),
+        _ => Shape::Kind(kind),
+    })
+}
+
+type Key = (Func, Vec<Shape>);
+
+fn signature(p: &Program, a: &Analysis, site: Site, call: &Call) -> Option<Key> {
+    let frame = a.frame(site.function);
+    let body = &p.function(site.function).body;
+    let callee = body.args(site.value)[0];
+    let args = call
+        .inputs
+        .iter()
+        .map(|&input| match input {
+            Input::Value(v) => shape(a, frame.fact(v)),
+            Input::Default(n) => shape(
+                a,
+                &a.slot(Place::Default(p.versions.definition(call.callee), n)),
+            ),
+            Input::Receiver => match frame.fact(callee).kind()? {
+                Kind::Method(_, c) => Some(Shape::Kind(Kind::Record(c))),
+                _ => None,
+            },
+            Input::Instance => match frame.fact(callee).kind()? {
+                Kind::Class(c) => Some(Shape::Kind(Kind::Record(c))),
+                _ => None,
+            },
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some((call.callee, args))
+}
+
+#[derive(Default)]
+struct Entries {
+    /// All routes lacking a fixed target and shape stay on the residual.
+    residual: bool,
+    keys: BTreeMap<Key, Vec<Site>>,
+}
+
+fn inputs(p: &Program, a: &Analysis) -> Vec<Entries> {
+    let mut groups: Vec<_> = a.calls.order.iter().map(|_| Entries::default()).collect();
+    for (i, frame) in a.frames.iter().enumerate().filter(|(_, s)| s.reachable()) {
+        let f = Func::at(i);
+        let owner = a.calls.component(f);
+        let body = &p.function(f).body;
+        for (&v, calls) in &frame.calls {
+            for call in calls {
+                let group = a
+                    .calls
+                    .component(call.callee)
+                    .expect("a bound call targets a live function");
+                if Some(group) == owner {
+                    continue;
+                }
+                let site = Site {
+                    function: f,
+                    value: v,
+                };
+                let row = &mut groups[group.index()];
+                if calls.len() == 1
+                    && matches!(body.op(v), Op::Call | Op::CallNamed(_))
+                    && let Some(key) = signature(p, a, site, call)
+                {
+                    row.keys.entry(key).or_default().push(site);
+                } else {
+                    row.residual = true;
+                }
+            }
+        }
+    }
+    groups
+}
+
+/// Clone internal calls as a unit. A later-discovered target without a
+/// route naturally falls back to the original definition.
+fn copy_group(
+    p: &mut Program,
+    a: &Analysis,
+    members: &[Func],
+    entry: Func,
+    sites: &[Site],
+) -> Func {
+    let versions = members
+        .iter()
+        .map(|&f| (f, p.fork_function(f)))
+        .collect::<BTreeMap<_, _>>();
+    for (&f, &version) in &versions {
+        for (&v, calls) in &a.frame(f).calls {
+            for call in calls {
+                if let Some(&target) = versions.get(&call.callee) {
+                    p.versions.select(version, v, target);
+                }
+            }
+        }
+    }
+    for site in sites {
+        p.versions
+            .select(site.function, site.value, versions[&entry]);
+    }
+    versions[&entry]
+}
+
+fn split(
+    p: &mut Program,
+    a: &Analysis,
+    budget: &mut Budget,
+    stats: &mut Statistics,
+    cache: &mut BTreeMap<Key, Func>,
+) -> bool {
+    let mut counts = vec![1usize; p.functions.len()];
+    for (_, root) in p.versions.iter() {
+        counts[root.index()] += 1;
+    }
+    let mut frozen = vec![false; p.functions.len()];
+    frozen[Program::ENTRY.index()] = true;
+    for m in p.modules.values() {
+        frozen[m.init.index()] = true;
+    }
+    let mut changed = false;
+    for (component, mut group) in a.calls.order.iter().zip(inputs(p, a)) {
+        // A forwarding caller can become precise only after an earlier
+        // split. Reuse the already selected source shape even if the
+        // residual now has just one remaining call site.
+        group.keys.retain(|(entry, shapes), sites| {
+            if cache.is_empty() {
+                return true;
+            }
+            let key = (p.versions.definition(*entry), shapes.clone());
+            let Some(&existing) = cache.get(&key) else {
+                return true;
+            };
+            if existing == *entry {
+                group.residual = true;
+            } else {
+                for site in sites.iter() {
+                    p.versions.select(site.function, site.value, existing);
+                }
+                changed = true;
+                stats.reused_calls += sites.len();
+            }
+            false
+        });
+        if group.keys.len() < 2 && (!group.residual || group.keys.is_empty()) {
+            continue;
+        }
+        // Every published class currently owns one static namespace.
+        // Duplicating its creation requires a fresh class context as well.
+        if component.members.iter().any(|&f| {
+            let b = &p.function(f).body;
+            frozen[f.index()]
+                || b.values()
+                    .any(|v| matches!(b.op(v), Op::Class(_) | Op::Function(_)))
+        }) {
+            continue;
+        }
+        // Distinct entry points alone give no evidence of a type conflict.
+        let mut conflicts = group.residual;
+        let mut previous = None;
+        for &(entry, _) in group.keys.keys() {
+            conflicts |= previous == Some(entry);
+            previous = Some(entry);
+        }
+        if !conflicts {
+            continue;
+        }
+        let mut entries = group.keys.into_iter().collect::<Vec<_>>();
+        if !group.residual {
+            // Keep the largest equivalent group in the original body.
+            let largest = entries
+                .iter()
+                .enumerate()
+                .max_by_key(|(_, (_, sites))| sites.len())
+                .unwrap()
+                .0;
+            entries.remove(largest);
+        }
+        let weight = component
+            .members
+            .iter()
+            .map(|&f| weight(p, f))
+            .sum::<usize>();
+        let mut per_source = BTreeMap::<usize, usize>::new();
+        for &f in &component.members {
+            *per_source
+                .entry(p.versions.definition(f).index())
+                .or_default() += 1;
+        }
+        for ((entry, shapes), sites) in entries {
+            if weight > budget.extra_rows
+                || per_source
+                    .iter()
+                    .any(|(&i, &n)| counts[i].saturating_add(n) > budget.versions_per_source)
+            {
+                stats.deferred_groups += 1;
+                continue;
+            }
+            let key = (p.versions.definition(entry), shapes);
+            let target = copy_group(p, a, &component.members, entry, &sites);
+            cache.insert(key, target);
+            for (&i, &n) in &per_source {
+                counts[i] += n;
+            }
+            budget.extra_rows -= weight;
+            stats.extra_rows += weight;
+            stats.versions += component.members.len();
+            stats.redirected_calls += sites.len();
+            changed = true;
+        }
+    }
+    changed
+}
+
+pub fn specialize(
+    p: &mut Program,
+    policy: Policy,
+    budget: Option<Budget>,
+) -> Result<(Analysis, Statistics), String> {
+    let mut a = analyze(p, policy)?;
+    let mut stats = Statistics::default();
+    let mut budget = budget.unwrap_or_else(|| Budget::for_program(p, &a));
+    let mut cache = BTreeMap::new();
+    for _ in 0..budget.rounds {
+        if !split(p, &a, &mut budget, &mut stats, &mut cache) {
+            break;
+        }
+        drop(a);
+        stats.specialization_rounds += 1;
+        a = analyze(p, policy)?;
+    }
+    Ok((a, stats))
+}

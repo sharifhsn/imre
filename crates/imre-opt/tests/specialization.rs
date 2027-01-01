@@ -1,0 +1,195 @@
+use imre_analysis::{Kind, Place};
+use imre_frontend::Session;
+use imre_ir::{Body, Func, Integers, Op, Policy, Program, Source, verify};
+use imre_opt::{Budget, specialize};
+use std::sync::Arc;
+
+fn program(text: &str) -> Program {
+    Session::new()
+        .unwrap()
+        .compile(Source {
+            name: "contexts.py".into(),
+            text: text.into(),
+        })
+        .unwrap()
+}
+
+#[test]
+fn the_first_solve_may_contain_false_cross_products() {
+    let mut p = program(
+        "def apply(fn,x):return fn(x)\ndef twice(x):return x+x\ndef last(x):return x[-1]\nprint(apply(twice,11),apply(last,'abc'),apply(twice,21))",
+    );
+    let broad = imre_analysis::analyze(&p, Policy::default()).unwrap();
+    assert!(!broad.issues.is_empty());
+    let (a, s) = specialize(&mut p, Policy::default(), None).unwrap();
+    assert!(a.issues.is_empty(), "{:?}", a.issues);
+    assert_eq!(s.versions, 1);
+    let (copy, original) = p.versions.iter().next().unwrap();
+    assert!(Arc::ptr_eq(
+        &p.function(copy).body,
+        &p.function(original).body
+    ));
+    assert_eq!(a.frame(Func::new(2)).result.kind(), Some(Kind::Int));
+    assert_eq!(a.frame(Func::new(3)).result.kind(), Some(Kind::Str));
+    let calls = &a.frame(Program::ENTRY).calls;
+    let targets: Vec<_> = calls.values().map(|row| row[0].callee).collect();
+    assert_eq!(targets[0], targets[2]);
+    assert_ne!(targets[0], targets[1]);
+    verify(&p).unwrap();
+}
+
+#[test]
+fn recursive_edges_stay_with_their_concrete_family() {
+    let mut p = program(
+        "def even(n,x):\n if n:return odd(n-1,x)\n return x\ndef odd(n,x):\n if n:return even(n-1,x)\n return x\nprint(even(7,4),even(5,'abc'))",
+    );
+    let (a, s) = specialize(&mut p, Policy::default(), None).unwrap();
+    assert!(a.issues.is_empty(), "{:?}", a.issues);
+    assert_eq!(s.versions, 2);
+    let families: Vec<_> = a.calls.order.iter().filter(|c| c.recursive).collect();
+    assert_eq!(families.len(), 2);
+    for family in families {
+        let [f, g] = family.members.as_slice() else {
+            panic!("incomplete recursive family")
+        };
+        assert!(a.frame(*f).result.kind().is_some());
+        assert_eq!(a.frame(*f).result.kind(), a.frame(*g).result.kind());
+    }
+}
+
+#[test]
+fn default_storage_belongs_to_the_declaration() {
+    let mut p = program("def f(x,y=[]):\n y.append(1)\n return x, len(y)\nprint(f(1),f('s'))");
+    let (a, s) = specialize(&mut p, Policy::default(), None).unwrap();
+    assert!(a.issues.is_empty(), "{:?}", a.issues);
+    assert_eq!(s.versions, 1);
+    let declaration = p.versions.iter().next().unwrap().1;
+    let defaults: Vec<_> = a
+        .memory
+        .keys()
+        .filter_map(|k| match k {
+            Place::Default(f, _) => Some(*f),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(defaults, [declaration]);
+}
+
+#[test]
+fn no_budget_preserves_the_residual_and_its_errors() {
+    for budget in [
+        Budget {
+            extra_rows: 0,
+            versions_per_source: 16,
+            rounds: 4,
+        },
+        Budget {
+            extra_rows: 1024,
+            versions_per_source: 1,
+            rounds: 4,
+        },
+        Budget {
+            extra_rows: 1024,
+            versions_per_source: 8,
+            rounds: 0,
+        },
+    ] {
+        let mut p = program("def add(x):return x+x\nprint(add(1), add('s'))");
+        let (a, s) = specialize(&mut p, Policy::default(), Some(budget)).unwrap();
+        assert!(!a.issues.is_empty());
+        assert_eq!(s.versions, 0);
+        assert_eq!(p.functions.len(), 2);
+    }
+}
+
+#[test]
+fn signed_word_eligibility_is_specific_to_one_policy() {
+    for (integers, copies) in [(Integers::Python, 1), (Integers::Wrap64, 0)] {
+        let mut p = program("def plus(x):return x+1\nprint(plus(5), plus(9223372036854775808))");
+        let (a, s) = specialize(&mut p, Policy { integers }, None).unwrap();
+        assert_eq!(s.versions, copies);
+        let mut flags: Vec<_> = a
+            .frame(Program::ENTRY)
+            .calls
+            .values()
+            .map(|row| {
+                let f = row[0].callee;
+                a.frame(f)
+                    .fact(p.function(f).body.params(Body::ENTRY)[0])
+                    .interval
+                    .word()
+            })
+            .collect();
+        flags.sort_unstable();
+        assert_eq!(flags, [integers == Integers::Wrap64, true]);
+    }
+}
+
+#[test]
+fn verify_rejects_implementations_on_non_calls() {
+    let mut p = program("def f():return 1\nprint(f())");
+    let version = p.fork_function(Func::new(1));
+    let body = &p.function(Program::ENTRY).body;
+    let value = body
+        .values()
+        .find(|&v| matches!(body.op(v), Op::Function(_)))
+        .unwrap();
+    p.versions.select(Program::ENTRY, value, version);
+    assert!(verify(&p).err().unwrap().contains("specialized call edge"));
+}
+
+#[test]
+fn forwarders_reuse_existing_implementations() {
+    let mut p = program(
+        "def select(flag):return 1 if flag else 'x'\ndef forward(flag):return select(flag)\nprint(select(True),select(False),forward(True),forward(False))",
+    );
+    let (a, s) = specialize(&mut p, Policy::default(), None).unwrap();
+    assert!(a.issues.is_empty(), "{:?}", a.issues);
+    assert_eq!(s.versions, 3);
+    assert_eq!(s.reused_calls, 2);
+    let calls = &a.frame(Program::ENTRY).calls;
+    let targets: Vec<_> = calls.values().map(|row| row[0].callee).collect();
+    for (&direct, &wrapper) in targets[..2].iter().zip(&targets[2..]) {
+        assert_eq!(
+            direct,
+            a.frame(wrapper).calls.values().next().unwrap()[0].callee
+        );
+    }
+    assert!(!a.frame(Func::new(1)).reachable());
+}
+
+#[test]
+fn budget_charges_the_entire_recursive_family_atomically() {
+    let mut p = program(
+        "def left(x,n):return right(x,n-1) if n else x\ndef right(x,n):return left(x,n-1) if n else x\nprint(left(2,2),left('a',1))",
+    );
+    let weight = p.functions[1..]
+        .iter()
+        .map(|f| f.body.values().len() + f.body.edges().len() + f.body.blocks().len())
+        .sum::<usize>();
+    let mut exact = p.clone();
+    let (_, s) = specialize(
+        &mut p,
+        Policy::default(),
+        Some(Budget {
+            extra_rows: weight - 1,
+            versions_per_source: 2,
+            rounds: 3,
+        }),
+    )
+    .unwrap();
+    assert_eq!(s.versions, 0);
+    assert_eq!(s.deferred_groups, 1);
+    let (_, s) = specialize(
+        &mut exact,
+        Policy::default(),
+        Some(Budget {
+            extra_rows: weight,
+            versions_per_source: 2,
+            rounds: 3,
+        }),
+    )
+    .unwrap();
+    assert_eq!(s.versions, 2);
+    assert_eq!(s.extra_rows, weight);
+}

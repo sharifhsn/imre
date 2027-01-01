@@ -346,3 +346,37 @@ On the same Black and CPython source graph the unresolved count became
 73 unresolved or non-unique bases. Only 252 of 9,401 functions were
 marked live. Some unresolved class inputs now block entire definitions,
 so the count is not an estimate of remaining implementation work.
+
+## Context-sensitive calls
+
+Function definitions own defaults and Python callable identity. An
+implementation shares the immutable body with the original until a
+rewrite changes it. A route is keyed by caller, instruction and source
+declaration. The residual definition handles every unselected input.
+A copy includes its whole recursive component and redirects internal
+calls together. The verifier checks signatures, identities and route sites.
+
+The selection key includes concrete receiver and callback kinds, boolean
+constants, word eligibility, and known item kinds. Both optimization
+levels can split conflicting calls, including calls that produced a
+spurious error in the broad solve. Recompute all flow facts after every
+round. Once the graph stops changing, unresolved uses still fail. A
+maximum of eight implementations per declaration, six rounds and an
+additional live program's worth of rows (clamped to 1,024–65,536)
+bound growth. The [research notes](research.md#choosing-and-verifying-call-contexts)
+explain the invariants and limitations.
+
+All 59 scoped Rust tests passed, including a one-row-short budget for
+mutual recursion and two wrappers that reuse existing versions. Native
+differential checks passed on 39 scripts and 18 package cases with UBSan
+traps. They cover shared mutable defaults and UTF-8 indexing, including
+out-of-bounds negatives. A forward string cursor advances by one code
+point without rescanning its prefix.
+
+With the Black and standard library inputs, two rounds added 52 function
+versions and 1,500 rows. The final solve has 304 live implementations out
+of 9,453, 1,264 unresolved sites and 1,142 distinct diagnostic lines.
+The earlier 1,115 sites corresponded to 1,111 distinct diagnostic lines.
+Some newly separated calls expose additional unsupported operations.
+This graph still fails analysis. Rechecking all unchanged bodies per
+round also makes the rejection slower.

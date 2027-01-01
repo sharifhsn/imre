@@ -22,6 +22,68 @@ def lines(*rows):
 
 
 SAME = {
+    "callback-specialization": """
+        def apply(callback, data):
+            return callback(data)
+        def twice(x):
+            return x+x
+        def last(x):
+            return x[-1]
+        print(apply(twice,21),apply(last,"rebound"))
+        class Base:
+            def result(self):
+                return self.value + self.factor
+        class A(Base):
+            factor=4
+            def __init__(self,value):
+                self.value=value
+        class B(Base):
+            factor=8
+            def __init__(self,value):
+                self.value=value
+        a=A(3)
+        b=B(7)
+        print(a.result(), b.result())
+    """,
+    "recursive-contexts": """
+        def left(value, n):
+            if n:
+                return right(value, n-1)
+            return value
+        def right(value, n):
+            if n:
+                return left(value, n-1)
+            return value
+        print(left(3,5)+2, left("xy",8)[-1], left(6,1)+1)
+    """,
+    "context-defaults": """
+        def apply(item, history=[]):
+            history.append(1)
+            return item, len(history)
+        a, count_a = apply(2)
+        b, count_b = apply("str")
+        c, count_c = apply(4)
+        print(a, count_a, b, count_b, c, count_c)
+    """,
+    "inherited-layouts": """
+        class Common:
+            def __init__(self, x):
+                self.x=x
+            def read(self):
+                return self.x
+        class A(Common): pass
+        class B(Common): pass
+        a=A(22)
+        b=B("hello")
+        print(a.read()+2,b.read()[-1],b.read()[0])
+    """,
+    "unicode-index": """
+        s = "aπ⚓😁z"
+        print(len(s),s[0],s[1],s[2],s[3],s[4],s[-1],s[-2],s[-3],s[-4],s[-5])
+        print(s[True],s[False])
+        for ch in s:
+            print(ch,len(ch))
+    """,
     "class-scope": """
         size = 10
         i = -5
@@ -285,6 +347,9 @@ CASES = {
     ),
 }
 ERRORS = {
+    "negative-unicode-index": ('print("é"[-9223372036854775808])', "IndexError"),
+    "end-unicode-index": ('print("q中"[2])', "IndexError"),
+    "empty-index": ('print(""[-1])', "IndexError"),
     "invalid-init": (
         """
         class C:

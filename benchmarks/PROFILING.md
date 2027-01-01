@@ -1,4 +1,70 @@
-# Dependency planner profiling
+# Native profiling
+
+Use the compiler itself to study compile time, or a prebuilt executable to
+study program behavior. The Linux sampling driver needs GNU gprofng and
+Python 3.10 or newer. It runs the supplied command **once** in the current
+directory. Use a fresh directory for each result. Pin the program to the same
+CPU as the separate time trials when comparing builds.
+
+```sh
+python3 benchmarks/native_profile.py --output benchmarks/local/compiler \
+  --label "reachable check" --period-ms 5 -- \
+  "$IMRE" check "$ENTRY" --module-root "$ROOT" --reachable-only
+python3 benchmarks/native_profile.py --output benchmarks/local/program \
+  --label "program" -- "$BINARY" "$INPUT"
+python3 benchmarks/native_profile.py --output benchmarks/local/allocated \
+  --metric bytes -- "$BINARY" "$INPUT"
+python3 benchmarks/native_profile.py --output benchmarks/local/calls \
+  --metric allocations -- "$BINARY" "$INPUT"
+python3 benchmarks/native_profile.py --output benchmarks/local/replay \
+  --tree benchmarks/local/program/tree.txt
+```
+
+For a failing compiler check use `--expect-exit 1` and verify the diagnostic
+in `stderr`. This measures work only to the diagnostic. Use the original
+workload harness to verify full output and record uninstrumented wall time,
+user and system CPU, peak RSS, binary size and input identity. When measuring
+a cold build, bypass Imre's artifact cache and use an isolated output location.
+For warm builds describe the exact prior inputs and cache state. The profiler
+forces the C locale and follows only the selected process. Profile clang and
+the linker separately for a full build. GNU gprofng can print its own
+experiment announcement to standard output.
+
+The CPU report warns when it has fewer than about 200 samples or when its
+weight differs by more than 50% from CPU charged to the collector and its
+children. Both thresholds are screening heuristics. A small fraction can
+reflect missed timer signals or child processes outside the sampled target.
+The viewer keeps the original weights and never scales them up to wall time.
+For very short runs use a representative larger input or repeat in process,
+then compare repeated independent measurements outside the profiler.
+
+Open `index.html` locally. Select a frame to zoom, use Escape to move up,
+and search to show the fraction of the selected tree covered by matching
+frames. The viewer counts recursive or nested matches once per stack.
+`profile.json` records parent indices, inclusive and self weights, the
+text tree digest and, when collected here, the executable digest, size,
+sampling period and tool version. `profile.folded` exports **self** weights
+for stack tools. `functions.txt`, `overview.txt`, `tree.txt`, `display.log`,
+`stdout` and `stderr` remain available after the temporary experiment is
+removed. Review paths, arguments and symbols before sharing reports.
+The parser rejects inconsistent totals, fractional units and empty samples.
+
+- CPU weights are samples multiplied by the profiler's nominal period.
+  Lost ticks, poor unwinding and stripped symbols can distort a profile.
+  Compare the total with the process CPU reported by a separate run.
+  Increase useful work per run and repeat if the sample is sparse.
+- Heap weights cover allocation calls intercepted by gprofng. With a private
+  allocator, they may reflect only page acquisition. Use the system allocator
+  for allocations at call sites. Requested bytes, live bytes, retained
+  objects, high-water RSS and allocation counts answer different questions.
+- Keep profiling separate from scoring. A suspected hot path needs a
+  controlled source or compiler variant, a correctness comparison and
+  repeated uninstrumented trials. Use disassembly, dynamic instruction counts
+  or the deterministic tools below for a second view of a proposed change.
+
+Run `python3 benchmarks/test_native_profile.py` to check the converter.
+
+## Dependency planner profiling
 
 `dependency_profile.py` profiles prebuilt native executables with Callgrind and
 DHAT. It reuses the complete captured inputs and expected outputs in a dependency
@@ -66,3 +132,128 @@ DHAT replaces allocator routines. Its byte totals describe requested heap
 allocation traffic and live allocations, rather than process RSS. Lifetimes use
 executed instructions as their unit. Instrumented elapsed times are preserved
 only as diagnostics and never contribute to reported performance speedups.
+
+## Deployment size on ELF systems
+
+Measure programs together if they share a runtime. Supply each shipped
+library directory in search order. Only explicit directories count toward
+the bundle. The inventory reads ELF headers with GNU readelf and never runs
+the program. It follows transitive `DT_NEEDED` entries, counts each inode
+once and lists unresolved dependencies under `external`. Those entries
+usually come from the host. Verify them against the intended distribution.
+It does not simulate loader configuration, discover `dlopen` calls, count
+source data, or claim that every loadable byte becomes resident.
+
+```sh
+python3 benchmarks/native_deployment.py "$IMRE_APP"
+python3 benchmarks/native_deployment.py "$CODON_APP" --lib-dir "$CODON_HOME/lib/codon"
+python3 benchmarks/native_deployment.py "$APP_A" "$APP_B" --lib-dir "$LIBS"
+```
+
+`bytes` is the full on-disk file length. `load_file_bytes` and
+`load_memory_bytes` sum the ELF LOAD segment sizes without page rounding.
+The latter includes zero-fill space such as BSS. Neither is RSS. Look at
+`.text` for machine code, `.rodata` for constants and `.symtab` and
+`.strtab` for the cost of native names. Disabling section GC for a second
+build isolates the benefit of dropping unreachable data and code.
+
+### Go board game on Linux x86-64, 1 January 2027
+
+These are sizes of saved binaries. Both originals and both stripped
+copies printed checksum `3162`. The Python source from the Codon harness
+has SHA-256 `12ace3a9a23259542b2f2bd77b55e5f5953f4bf2d19a15fdf877ae9c3764fbff`.
+The native Codon source has SHA-256
+`f30105b61daa824a84f9696cbcab2c1adffa9d4d0ac2aa8959147f025a88161d`.
+Use the pinned [Codon CI build](codon_native/build.py) at `e0cf82cc` and
+Imre at `2ab23419` with the jemalloc runtime. The Imre executable here
+was built with `--no-cache --opt-level 3 --emit-llvm go.ll` using Clang
+18. The Codon executable used `codon build -release`. Generate the sources
+using `benchmarks/codon_applications.py --only go` with the matching
+checkout and compilers. Rebuilding can change section sizes and paths.
+
+| Program | Executable bytes | Bundled libraries | Sum |
+| --- | ---: | ---: | ---: |
+| Imre | 5,348,112 | 0 | 5,348,112 |
+| Codon | 62,856 | 57,454,547 | 57,517,403 |
+| Imre stripped copy | 4,281,408 | 0 | 4,281,408 |
+| Codon stripped copies | 59,656 | 55,217,736 | 55,277,392 |
+
+Use GNU `strip -s -o DEST SOURCE` on executables and
+`strip --strip-unneeded -o DEST SOURCE` on library copies. Re-run the
+inventory on the copies and check the program with the copy directory
+first in the library search path. This isolates stripping from compiler
+changes. The new Linux `-C strip=symbols` option requests stripping during
+linking. Run the profiler on builds that keep symbol names.
+
+The Codon bundle includes libcodonrt, libgfortran, libomp, libgcc_s and
+libquadmath from the official artifact. Most of that cost is shared among
+programs on a single installation. Imre used the host libgcc_s. The
+comparison excludes external system libraries on both sides. The absolute
+on-disk size difference says little about allocation traffic or peak RSS.
+
+## Exact instruction counts on Linux
+
+Use Callgrind when sampling coverage is low or you need to distinguish a
+removed branch from one that simply ran less often. Install Valgrind and
+GNU binutils. Keep symbols in the binary. The driver records one invocation,
+the executable and trace digests, command, CPU affinity and captured output.
+Use `--expected FILE` for a byte-for-byte stdout check on deterministic
+commands, and `--stdin FILE` when required. Standard input defaults to EOF.
+Only replay trusted self-collected traces. These files can include paths,
+arguments, symbols and program data.
+
+```sh
+mkdir stages
+IMRE_STAGES="$PWD/stages" imre build python.py --no-cache --opt-level 3 \
+    --runtime "$RUNTIME" --clang "$CLANG" --emit-llvm go.ll -o go
+python3 benchmarks/native_instructions.py --output counts \
+    --symbols stages/functions.tsv --function fn_24 -- ./go
+head -n 1 counts/stdout | grep -Fx 3162
+python3 benchmarks/native_instructions.py --output replay \
+    --trace counts/callgrind.out --symbols stages/functions.tsv \
+    --binary ./go --sha256 "$(python3 -c 'import json; print(json.load(open("counts/manifest.json"))["binary_sha256"])')" \
+    --function fn_24 --function fn_21
+cmp counts/profile.json replay/profile.json
+```
+
+The example uses the board game program in the deployment section.
+Check raw symbols in the matching `functions.tsv` before disassembling.
+The first output line is the game result. The second is elapsed time
+and varies on every invocation. The profiler requires the sum of
+exclusive counts to match the trace total. It keeps overlapping
+inclusive edge costs separate. With `--function`, every executed
+address for the named symbol in this executable must match objdump.
+The TSV includes zero-count instructions. The driver also accepts
+line-only traces without disassembly. It can profile either a native
+executable or the compiler itself.
+
+### Board game instruction profile, 1 January 2027
+
+The Go program came from the application harness above. The three
+diagnostic builds used the same Clang 18, runtime archive and CPU target.
+The runtime was the release jemalloc archive from revision `2ab23419`
+with SHA-256
+`fa8d6320d17ef8e6957df46874ed1eddda3f9312430de5b3b0e3f385400fdb48`.
+Each returned 3162 under Valgrind 3.24.0 with `--tool=callgrind
+--dump-instr=yes --collect-jumps=yes`. Values in function columns are
+exclusive instructions.
+
+| Implementation stage | Total | Board.useful | Board.move | ZobristHash.update |
+| --- | ---: | ---: | ---: | ---: |
+| Before copy propagation | 13,252,095,947 | 2,509,275,954 | 1,555,130,295 | 981,070,290 |
+| Bounded copies | 13,030,819,403 | 2,440,365,432 | 1,497,276,550 | 886,346,262 |
+| Also omit ownership for proven fields | 12,984,118,592 | 2,440,365,432 | 1,464,718,681 | 886,346,262 |
+
+The combined change removed 2.02% of the executed instructions on this
+input. These are development checkpoints with intervening front-end work.
+Reproduce the comparisons by varying the two range-analysis changes on a
+fixed checkout. Validate independently with ordinary release runs before
+claiming a speedup. Memory allocation, cache and branch behavior can all
+affect time differently from instruction count.
+
+Valgrind rejected instructions in the native Codon release build on
+this host. The same application compiled with
+`codon build -release --disable-native --mcpu=x86-64 --mattr=+sse2`
+at `e0cf82cc` returned 3162 and executed 4,495,411,643 instructions
+under Callgrind. This diagnostic target differs from the timing build.
+Keep it out of the performance scoreboard.

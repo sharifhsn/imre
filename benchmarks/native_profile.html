@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Native profile</title>
+<style>
+:root { font: 15px/1.5 system-ui, sans-serif; color: #112837; background: #f7fafb }
+body { margin: auto; max-width: 1700px; padding: 2vw }
+h1 { font-size: 1.4rem; overflow-wrap: anywhere; margin-bottom: 0 }
+p { color: #415766; margin: .4em 0 }
+header { position: sticky; top: 0; background: #f7fafb; z-index: 2; padding: .6rem 0 }
+nav { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center }
+button, input { font: inherit; border: 1px solid #8ba2b0; background: white; color: inherit; border-radius: 5px; padding: .25em .7em }
+input { flex: 1; min-width: 9rem }
+button:enabled { cursor: pointer }
+button:disabled { opacity: .5 }
+#details { font: 13px/1.5 monospace; padding: .5em; min-height: 3em; max-height: 8em; overflow: auto; overflow-wrap: anywhere; background: #e6eef2; margin-top: .7em }
+#chart { position: relative; overflow: hidden }
+#chart button { position: absolute; height: 23px; box-sizing: border-box; border: 0; border-right: 1px solid white; border-radius: 0; text-align: left; font: 12px monospace; white-space: nowrap; overflow: hidden; padding: 0; text-indent: 4px; color: #141b27 }
+#chart button:hover, #chart button:focus { outline: 2px solid #0b4654; outline-offset: -2px; z-index: 1; opacity: 1 !important }
+#coverage:not(:empty) { color: #703000; background: #fff3d4; border-left: 3px solid #cb7100; padding: .5rem .75rem }
+#sha { overflow-wrap: anywhere; font: 12px/1.6 monospace }
+</style>
+<h1 id="title"></h1>
+<p id="total"></p>
+<p id="coverage" role="status"></p>
+<p>Stacks grow upward. Width shows inclusive weight. Select a frame to zoom in. Press Escape to zoom out.</p>
+<header>
+<nav>
+<button id="up">Up one level</button>
+<button id="reset">Full tree</button>
+<input type="search" aria-label="Find a symbol" placeholder="Find a symbol">
+<output></output>
+</nav>
+<div id="details"></div>
+</header>
+<div id="chart" aria-label="Call tree"></div>
+<p id="sha"></p>
+<script>
+"use strict";
+const data = /*PROFILE*/;
+const {nodes, unit} = data;
+const get = selector => document.querySelector(selector);
+const fmt = n => n.toLocaleString("en-US");
+const pct = (n, total) => (100 * n / total).toFixed(2) + "%";
+const children = nodes.map(() => []);
+nodes.forEach(({parent}, index) => { if (parent >= 0) children[parent].push(index); });
+document.title = get("#title").textContent = data.label;
+get("#total").textContent = fmt(nodes[0].inclusive) + " " + unit + " · " + fmt(nodes.length) + " frames";
+get("#coverage").textContent = (data.warnings || []).join(" ");
+get("#sha").textContent = ["Tree SHA-256 " + data.tree_sha256,
+    data.binary_sha256 && "Executable SHA-256 " + data.binary_sha256, data.profiler].filter(Boolean).join(" · ");
+let focusIndex = 0;
+function describe(i) {
+    const node = nodes[i];
+    return node.name + "  |  " + fmt(node.inclusive) + " " + unit + " inclusive · "
+        + fmt(node.self) + " self · " + pct(node.inclusive, nodes[0].inclusive)
+        + " of total · " + pct(node.inclusive, nodes[focusIndex].inclusive) + " of selection";
+}
+function draw(index) {
+    focusIndex = index;
+    get("#reset").disabled = get("#up").disabled = index === 0;
+    const chart = get("#chart");
+    const details = get("#details");
+    const needle = get("input").value.trim().toLowerCase();
+    const total = nodes[index].inclusive;
+    const fragment = document.createDocumentFragment();
+    const pending = [[index, 0, 0, false]];
+    let depth = 0, covered = 0, hits = 0;
+    while (pending.length) {
+        const [i, level, start, ancestorMatch] = pending.pop();
+        const node = nodes[i];
+        const match = needle && node.name.toLowerCase().includes(needle);
+        if (match) {
+            hits++;
+            if (!ancestorMatch) covered += node.inclusive;
+        }
+        let offset = start;
+        for (const child of children[i]) {
+            pending.push([child, level + 1, offset, match || ancestorMatch]);
+            offset += nodes[child].inclusive;
+        }
+        if (!node.inclusive) continue;
+        depth = Math.max(depth, level);
+        const button = document.createElement("button");
+        button.textContent = node.name;
+        button.title = describe(i);
+        button.style.bottom = level * 24 + "px";
+        button.style.left = 100 * start / total + "%";
+        button.style.width = 100 * node.inclusive / total + "%";
+        let hash = 0;
+        for (const c of node.name) hash = (hash * 31 + c.charCodeAt(0)) >>> 0;
+        button.style.background = match ? "#4fdad0" : "hsl(" + (9 + hash % 38) + ",89%,73%)";
+        if (needle && !match) button.style.opacity = "0.35";
+        button.onfocus = button.onmouseenter = () => { details.textContent = button.title; };
+        button.onclick = () => draw(i);
+        fragment.appendChild(button);
+    }
+    chart.replaceChildren(fragment);
+    chart.style.height = (depth + 1) * 24 + "px";
+    get("output").textContent = needle ? fmt(hits) + " hits · " + pct(covered, total) + " covered" : "";
+    details.textContent = describe(index);
+}
+get("#up").onclick = () => draw(Math.max(0, nodes[focusIndex].parent));
+get("#reset").onclick = () => draw(0);
+get("input").oninput = () => draw(focusIndex);
+document.addEventListener("keydown", event => {
+    if (event.key === "Escape" && event.target !== get("input")) get("#up").click();
+});
+draw(0);
+</script>
+</html>

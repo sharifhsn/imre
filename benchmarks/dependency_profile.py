@@ -62,9 +62,15 @@ def contains_digest(value: object, expected: str) -> bool:
     return value == expected
 
 
-def callgrind(path: Path) -> dict:
+def callgrind(path: Path, addresses: Counter | None = None) -> dict:
+    """Read a single Ir trace, optionally collecting exclusive costs by address."""
     lines = path.read_text().splitlines()
-    assert "positions: instr line" in lines and "events: Ir" in lines
+    positions = [s.split()[1:] for s in lines if s.startswith("positions:")]
+    if positions not in ([["instr", "line"]], [["line"]]) or "events: Ir" not in lines:
+        raise ValueError("Expected a single Callgrind trace with event Ir")
+    width = len(positions[0])
+    if addresses is not None and width != 2:
+        raise ValueError("Address counts require --dump-instr=yes")
     names = {}
     objects = {}
     for line in lines:
@@ -80,6 +86,7 @@ def callgrind(path: Path) -> dict:
     current_object = None
     function_objects = {}
     call_cost = False
+    pc = 0
     for line in lines:
         match = re.match(r"ob=\((\d+)\)", line)
         if match:
@@ -102,17 +109,32 @@ def callgrind(path: Path) -> dict:
             continue
         if re.match(r"^(?:0x[0-9a-f]+|[+\-]\d+|\*|\d+) ", line):
             columns = line.split()
-            if len(columns) != 3:
+            if addresses is not None:
+                # A jump record can move the cursor even at zero cost.
+                # A call association charges the callee's inclusive cost
+                # to this site, not another batch of executed instructions.
+                address = columns[0]
+                if address.startswith(("+", "-")):
+                    pc += int(address, 0)
+                elif address != "*":
+                    pc = int(address, 0)
+            if len(columns) == width:
+                call_cost = False
                 continue
-            count = int(columns[2])
+            if len(columns) != width + 1:
+                raise ValueError(f"Unexpected Callgrind record: {line}")
+            count = int(columns[width])
             if call_cost:
                 inclusive[names[callee]] += count
                 edge_costs[names[function], names[callee]] += count
                 call_cost = False
             else:
                 exclusive[names[function]] += count
+                if addresses is not None:
+                    addresses[current_object, names[function], pc] += count
     total = int(next(line.split()[1] for line in lines if line.startswith("summary:")))
-    assert sum(exclusive.values()) == total
+    if not total or sum(exclusive.values()) != total:
+        raise ValueError("Callgrind self counts do not match the trace total")
     return {
         "total_instructions": total,
         "exclusive_sum_verified": True,

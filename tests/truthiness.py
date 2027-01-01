@@ -16,8 +16,8 @@ REJECTED = {
         "    if bool(gate and (saved := 1)):\n"
         "        print(saved)\n"
     ),
-    "unrelated_and_result": 'value = 1 and "text"\n',
-    "unrelated_or_result": 'value = 1 or "text"\n',
+    "wrong_and_result": 'value: int = 1 and "text"\n',
+    "wrong_or_result": 'value: str = 1 or "text"\n',
     "different_container_results": 'value = [1] or ["text"]\n',
     "different_optional_results": "def bad(left: int | None, right: str | None) -> int | None:\n    return left or right\n",
     "wrong_contextual_empty": "values: list[str] = [] or [1]\n",

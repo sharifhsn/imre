@@ -1,0 +1,7 @@
+values: set[int | None] = set()
+values.add(None)
+values.add(0)
+values.add(1 << 100)
+print(len(values), None in values, 0 in values, 1 << 100 in values)
+values.discard(None)
+print(len(values), None in values, 0 in values)

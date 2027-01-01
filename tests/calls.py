@@ -79,7 +79,7 @@ REJECTED = {
     "arithmetic_default": "def take(value: int = 1 + 2) -> None:\n    pass\n",
     "late_default": "def take(value: int = default) -> None:\n    pass\ndefault = 1\n",
     "rebound_default": "default = 1\ndef take(value: int = default) -> None:\n    pass\ndefault = 2\n",
-    "mutable_default": "items = [1]\ndef take(value: list[int] = items) -> None:\n    pass\n",
+    "wrong_mutable_default": "items = [1]\ndef take(value: list[str] = items) -> None:\n    pass\n",
     "wrong_named_default": "default = True\ndef take(value: int = default) -> None:\n    pass\n",
     "fstring_default": 'def take(value: str = f"literal") -> None:\n    pass\n',
     "unary_bool_default": "def take(value: int = -True) -> None:\n    pass\n",

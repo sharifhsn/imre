@@ -298,6 +298,16 @@ impl Checker<'_> {
         // A skipped right operand can still affect type checking. Build each
         // right-hand result before its enclosing short-circuit expression.
         for (first, left, known, selected) in operands.into_iter().rev() {
+            // Both sides have been checked. A literal bool has no evaluation
+            // effects, and the unselected operand need not share its layout
+            // with the result (True and 1 returns the integer). Never send
+            // a fictitious conversion down the dead edge of a native phi.
+            if let ExprKind::Bool(bit) = left.kind {
+                if bit != and {
+                    right = left;
+                }
+                continue;
+            }
             let ty = if known == Some(and) {
                 right.ty
             } else if known == Some(!and) {

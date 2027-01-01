@@ -454,7 +454,7 @@ print(point(), value("wrong"))
     "set_mixed_literal": 'values: set[int] = {1, "one"}\n',
     "set_list_elements": "values: set[list[int]] = set()\n",
     "set_mutable_tuple_elements": "values: set[tuple[int, list[int]]] = set()\n",
-    "set_optional_elements": "values: set[int | None] = set()\n",
+    "set_optional_wrong_member": 'values: set[int | None] = set()\nvalues.add("wrong")\n',
     "set_none_elements": "values: set[None] = set()\n",
     "set_unhashable_nominal_elements": """
         from dataclasses import dataclass

@@ -62,3 +62,6 @@ Reproduce with the [baseline procedure](../README.md#reproduction) at
 the linked revisions. Use `--rounds 12` and add `--case fannkuch` for the
 second run. Compare the [first](tools.json) and [repeat](scans/tools.json)
 tool hashes. All native outputs matched the CPython reference.
+
+The [isolated update experiment](updates/README.md) measures conversion
+costs in Go again after specializing operations with two tagged inputs.

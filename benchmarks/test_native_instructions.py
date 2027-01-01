@@ -83,5 +83,25 @@ fn=(1) fn_0
             profile.assembly(Path("/app"), addresses, ["fn_0"])
 
 
+    @patch("native_instructions.subprocess.check_output")
+    def test_physical_addresses_across_coroutine_and_recursive_labels(self, objdump):
+        addresses = Counter({
+            ("/app", "frame", 0x10): 5,
+            ("/app", "frame'2", 0x10): 7,
+            ("/app", "resume", 0x12): 9,
+            ("/app", "frame", 0x91): 2,
+            ("/lib", "frame", 0x10): 200,
+        })
+        objdump.return_value = "10: mov r2, r1\n12: ret\n"
+        physical = {}
+        rows = profile.assembly(Path("/app"), addresses, ["frame"], physical=physical)
+        self.assertEqual([r[2] for r in rows], [12, 9])
+        self.assertEqual(physical["frame"]["instructions"], 21)
+        self.assertEqual(physical["frame"]["same_label_outside_symbol"], 2)
+        self.assertEqual(physical["frame"]["callgrind_labels"]["resume"], 9)
+        with self.assertRaisesRegex(ValueError, "matching execution"):
+            profile.assembly(Path("/else"), addresses, ["frame"], physical={})
+
+
 if __name__ == "__main__":
     unittest.main()

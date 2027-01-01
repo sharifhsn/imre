@@ -264,3 +264,35 @@ this host. The same application compiled with
 at `e0cf82cc` returned 3162 and executed 4,495,411,643 instructions
 under Callgrind. This diagnostic target differs from the timing build.
 Keep it out of the performance scoreboard.
+
+### Callgrind across native stack switches
+
+Keep the default symbol check when every instruction belongs to its reported
+routine. For a suspended generator, Callgrind can assign instructions after
+a stack switch to the coroutine that resumed it. It can also give a recursive
+activation a distinct label such as `fn_1.frame'2`. To audit those cases,
+repeat the same command with `--physical-pcs` and one or more `--function`
+arguments. Use a new output directory. For example, with the paths from an
+existing collection run, in the directory used to run the program,
+
+```bash
+python3 benchmarks/native_instructions.py --trace "$TRACE" --output counts-by-pc \
+    --binary "$BIN" --sha256 "$RECORDED_SHA256" --physical-pcs \
+    --function fn_1.frame --function imre_context_yield
+```
+
+This joins by object path and instruction address within the exact binary,
+including differently labeled samples. It keeps the original logical
+function and edge totals. The `physical_symbols` section in `profile.json`
+reports each selected symbol's physical count, its contributing labels
+and the count charged to its name outside the disassembly. Overlapping
+symbols can describe the same machine instructions. Do not sum them.
+A mismatched executable hash or a requested symbol with no matching
+executed instructions still fails.
+
+For example, in a local diagnostic run of set partition with argument 12,
+the CPython and Imre score was 220958. Callgrind recorded 435,235,656
+instructions. Of the counts labeled `fn_1.frame`, 1,091,412 came from
+21 instruction addresses in `imre_context_yield`. The physical count of
+`fn_1.frame` was 71,432,709 including recursive activations. A logical
+profile and a disassembly answer different questions here.

@@ -14,7 +14,7 @@ from dependency_profile import callgrind
 from native_profile import annotate, digest
 
 
-def assembly(binary, addresses, names):
+def assembly(binary, addresses, names, *, physical=None):
     """Join object-relative addresses only within the recorded executable."""
     # One symbol at a time avoids retaining a compiler-sized disassembly.
     rows = []
@@ -25,17 +25,37 @@ def assembly(binary, addresses, names):
         for (obj, function, pc), count in addresses.items():
             if function == name and obj in matching:
                 costs[pc] += count
-        if not costs:
+        if not costs and physical is None:
             raise ValueError(f"No recorded instructions in {binary.name} for {name!r}")
         listing = subprocess.check_output(
             ["objdump", "-d", "--no-show-raw-insn", f"--disassemble={name}", binary],
             text=True,
         )
+        instructions = {}
         for line in listing.splitlines():
             match = re.fullmatch(r"\s*([0-9a-fA-F]+):\s+(.+)", line)
             if match:
-                address = int(match[1], 16)
-                rows.append((name, hex(address), costs.pop(address, 0), match[2]))
+                instructions[int(match[1], 16)] = match[2]
+        if physical is not None:
+            # Coroutine switches and recursion can both change the label
+            # without changing the instruction that ran. Use addresses in
+            # this exact object and retain both directions of the difference.
+            labels = Counter()
+            outside = sum(n for pc, n in costs.items() if pc not in instructions)
+            costs.clear()
+            for (obj, function, pc), count in addresses.items():
+                if obj in matching and pc in instructions:
+                    costs[pc] += count
+                    labels[function] += count
+            if not costs:
+                raise ValueError(f"No matching execution addresses for {name!r}")
+            physical[name] = {
+                "instructions": sum(costs.values()),
+                "callgrind_labels": dict(sorted(labels.items())),
+                "same_label_outside_symbol": outside,
+            }
+        for address, instruction in instructions.items():
+            rows.append((name, hex(address), costs.pop(address, 0), instruction))
         if costs:
             raise ValueError(
                 f"{len(costs)} unmatched instruction addresses for {name!r}"
@@ -43,13 +63,16 @@ def assembly(binary, addresses, names):
     return rows
 
 
-def summary(path, out, binary, symbols, functions):
+def summary(path, out, binary, symbols, functions, physical_pcs=False):
     addresses = Counter() if functions else None
     data = callgrind(path, addresses)
     if symbols:
         annotate(data["functions"], symbols.read_text())
     if functions:
-        rows = assembly(binary, addresses, functions)
+        physical = {} if physical_pcs else None
+        rows = assembly(binary, addresses, functions, physical=physical)
+        if physical is not None:
+            data["physical_symbols"] = physical
         with (out / "assembly.tsv").open("x", newline="") as target:
             writer = csv.writer(target, delimiter="\t")
             writer.writerow(["symbol", "address", "count", "instruction"])
@@ -66,7 +89,9 @@ def collect(args):
     program = args.command
     if program[:1] == ["--"]:
         program = program[1:]
-    metadata = {}
+    if args.physical_pcs and not args.function:
+        raise ValueError("--physical-pcs needs at least one --function")
+    metadata = {"physical_pcs": args.physical_pcs}
     if args.trace:
         if program or args.expected or args.stdin:
             raise ValueError("Trace replay cannot run a command or verify I/O")
@@ -124,7 +149,7 @@ def collect(args):
         symbols_sha256=digest(args.symbols) if args.symbols else None,
     )
     (out / "manifest.json").write_text(json.dumps(metadata, indent=2) + "\n")
-    summary(trace, out, binary, args.symbols, args.function)
+    summary(trace, out, binary, args.symbols, args.function, args.physical_pcs)
 
 
 def main():
@@ -142,6 +167,11 @@ def main():
     parser.add_argument("--symbols", type=Path, help="This build's functions.tsv")
     parser.add_argument(
         "--function", action="append", default=[], help="Raw symbol to disassemble"
+    )
+    parser.add_argument(
+        "--physical-pcs",
+        action="store_true",
+        help="Join exact instruction addresses across logical Callgrind labels",
     )
     parser.add_argument("command", nargs=argparse.REMAINDER)
     collect(parser.parse_args())

@@ -53,9 +53,21 @@ def machine_code(directory, mode):
             name, module, qualname, _ = line.split("\t")
             if module == "__main__" and qualname in {"Board.useful", "Board.move"}:
                 names[name] = qualname
+    # A result projection can keep the same source location but have a
+    # distinct ABI. LLVM can remove the original entry if no value escapes.
+    # Attribute each surviving body once, independent of metadata order.
+    listing = subprocess.check_output(
+        ["nm", "--defined-only", "--format=posix", directory / mode], text=True,
+    )
+    defined = {row.split()[0] for row in listing.splitlines() if row.strip()}
+    names = {symbol: owner for symbol, owner in names.items() if symbol in defined}
     if set(names.values()) != {"Board.useful", "Board.move"}:
         raise ValueError("Go method mapping changed")
-    return symbol_counts(directory, mode, names)
+    variants = Counter(names.values())
+    return symbol_counts(directory, mode, {
+        symbol: owner if variants[owner] == 1 else f"{owner} [{symbol}]"
+        for symbol, owner in names.items()
+    })
 
 
 def symbol_counts(directory, mode, names):

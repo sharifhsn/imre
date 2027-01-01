@@ -43,6 +43,7 @@ mod slice_sum_validation;
 mod sorted_rows;
 mod split_fields;
 mod tir;
+mod truth_results;
 mod tuples;
 #[cfg(feature = "cranelift")]
 pub use tir::explain_cranelift;
@@ -796,6 +797,7 @@ fn specialize(module: &mut ir::Module, targets: &callables::Targets) -> Result<V
     passes.run("sorted record rows", sorted_rows::specialize)?;
     let mut reader_origins = passes.run("record copy scalarization", record_copies::scalarize)?;
     reader_origins.extend(passes.run("tuple argument scalarization", tuples::scalarize_arguments)?);
+    reader_origins.extend(passes.run("scalar predicate returns", truth_results::specialize)?);
     passes.run("tuple scalarization", tuples::scalarize)?;
     passes.run("private integer forwarding", integer_updates::specialize)?;
     passes.run("invariant numeric loop prefixes", |m| {

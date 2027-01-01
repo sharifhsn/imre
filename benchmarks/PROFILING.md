@@ -246,8 +246,9 @@ exclusive instructions.
 
 The combined change removed 2.02% of the executed instructions on this
 input. These are development checkpoints with intervening front-end work.
-Reproduce the comparisons by varying the two range-analysis changes on a
-fixed checkout. Validate independently with ordinary release runs before
+To isolate the compiler changes, use `ddf4a1981` as the baseline, then
+`d25bd0178` for the copy analysis and `fd5571811` for ownership.
+Use the same runtime for all three builds. Validate independently with ordinary release runs before
 claiming a speedup. Memory allocation, cache and branch behavior can all
 affect time differently from instruction count.
 

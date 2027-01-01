@@ -30,11 +30,6 @@ pub(crate) const PARTS: &[(&str, &str, &str)] = &[
         "IMRE_OPT_NORMALIZATION",
         "unicodedata.normalize and the IDNA codec",
     ),
-    (
-        "parser",
-        "IMRE_OPT_PARSER",
-        "multi-line call anchors in tracebacks",
-    ),
 ];
 
 /// Codec names (after lowercasing and `-`/space to `_`) served by the CJK tables.
@@ -70,9 +65,6 @@ const NORMALIZING_MODULES: &[&str] = &[
     "encodings",
 ];
 
-/// Modules that format tracebacks into program output.
-const TRACEBACK_MODULES: &[&str] = &["traceback", "logging", "unittest", "doctest", "pdb", "code"];
-
 /// The part names one source file needs.
 pub(crate) fn needed(source: &str) -> BTreeSet<&'static str> {
     let mut finder = Finder::default();
@@ -105,9 +97,6 @@ impl Finder {
         let top = module.split('.').next().unwrap_or(module);
         if NORMALIZING_MODULES.contains(&top) {
             self.parts.insert("normalization");
-        }
-        if TRACEBACK_MODULES.contains(&top) {
-            self.parts.insert("parser");
         }
         if let Some(name) = module.strip_prefix("encodings.") {
             self.literal(name);
@@ -181,7 +170,7 @@ mod tests {
             parts("from http.client import HTTPConnection\n"),
             ["normalization"]
         );
-        assert_eq!(parts("import traceback\n"), ["parser"]);
+        assert!(parts("import traceback\n").is_empty());
         assert_eq!(
             parts("from encodings import big5\n"),
             ["cjk", "normalization"]
@@ -204,10 +193,7 @@ mod tests {
         );
         assert_eq!(
             link_args(["import traceback\n'sjis'\n"]),
-            [
-                "-Wl,--undefined=IMRE_OPT_CJK",
-                "-Wl,--undefined=IMRE_OPT_PARSER"
-            ]
+            ["-Wl,--undefined=IMRE_OPT_CJK"]
         );
     }
 }

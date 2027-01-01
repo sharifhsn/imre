@@ -2,9 +2,9 @@
 //! Only this builder sees raw slots. A parent is published after its children.
 use super::{Arena, Kind as K, Layout, Literal, NodeId, Row};
 use a::token::{TokenKind, Tokens};
-use ruff_python_ast as a;
-use ruff_python_parser::{self as parser, ParseOptions};
-use ruff_text_size::{Ranged, TextRange, TextSize};
+use flat_python_ast as a;
+use flat_python_parser::{self as parser, ParseOptions};
+use flat_text_size::{Ranged, TextRange, TextSize};
 use std::num::NonZeroU32;
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -94,15 +94,17 @@ pub fn parse(source: &str, options: Options) -> Result<Arena> {
         0
     };
     let range = syntax.syntax().range();
-    let root = match syntax.syntax() {
-        a::Mod::Module(module) => {
-            let body = b.suite(&module.body)?;
+    let root = match syntax.syntax().classify() {
+        a::ModKind::Module(module) => {
+            let body = b.suite(module.body())?;
             if matches!(options.mode, Mode::Single) {
-                if module.body.is_empty()
-                    || module.body.windows(2).any(|pair| {
-                        let gap = &source[pair[0].end().to_usize()..pair[1].start().to_usize()];
-                        gap.contains(['\r', '\n'])
-                    })
+                if module.body().is_empty()
+                    || module.body().iter().zip(module.body().iter().skip(1)).any(
+                        |(left, right)| {
+                            let gap = &source[left.end().to_usize()..right.start().to_usize()];
+                            gap.contains(['\r', '\n'])
+                        },
+                    )
                 {
                     return Err(ParseError::at(range, "expected one input statement"));
                 }
@@ -111,8 +113,8 @@ pub fn parse(source: &str, options: Options) -> Result<Arena> {
                 b.record(K::Module, range, &[body, ignores])?
             }
         }
-        a::Mod::Expression(expr) => {
-            let body = b.expr(&expr.body)?;
+        a::ModKind::Expression(expr) => {
+            let body = b.expr(expr.body())?;
             b.record(K::Expression, range, &[body])?
         }
     };
@@ -166,7 +168,7 @@ impl Builder<'_> {
         id
     }
 
-    fn identifier(&mut self, value: Option<&a::Identifier>) -> u32 {
+    fn identifier(&mut self, value: Option<a::Identifier<'_>>) -> u32 {
         value.map_or(0, |s| self.text(s.as_str()))
     }
 
@@ -265,17 +267,17 @@ impl Builder<'_> {
         id
     }
 
-    fn opt(&mut self, v: Option<&a::Expr>) -> Result<u32> {
+    fn opt(&mut self, v: Option<a::Expr<'_>>) -> Result<u32> {
         v.map_or(Ok(0), |expr| self.expr(expr))
     }
 
-    fn exprs(&mut self, items: &[a::Expr]) -> Result<u32> {
+    fn exprs(&mut self, items: a::NodeList<'_, a::kind::Expr>) -> Result<u32> {
         self.many(items, Self::expr)
     }
-    fn suite(&mut self, items: &[a::Stmt]) -> Result<u32> {
+    fn suite(&mut self, items: a::Suite<'_>) -> Result<u32> {
         self.many(items, Self::stmt)
     }
-    fn names(&mut self, items: &[a::Identifier]) -> Result<u32> {
+    fn names(&mut self, items: a::NodeList<'_, a::kind::Identifier>) -> Result<u32> {
         self.many(items, |b, n| Ok(b.text(n.as_str())))
     }
     fn ctx(&mut self, ctx: a::ExprContext) -> Result<u32> {
@@ -300,139 +302,139 @@ impl Builder<'_> {
     fn constant(&mut self, range: TextRange, value: Literal, kind: u32) -> Result<u32> {
         node!(self, K::Constant, range, self.literal(value), kind)
     }
-    fn generators(&mut self, gens: &[a::Comprehension]) -> Result<u32> {
+    fn generators(&mut self, gens: a::NodeList<'_, a::kind::Comprehension>) -> Result<u32> {
         self.many(gens, |b, g| {
             node!(
                 b,
                 K::PythonComprehension,
                 g.range(),
-                b.expr(&g.target)?,
-                b.expr(&g.iter)?,
-                b.exprs(&g.ifs)?,
-                u32::from(g.is_async)
+                b.expr(g.target())?,
+                b.expr(g.iter())?,
+                b.exprs(g.ifs())?,
+                u32::from(g.is_async())
             )
         })
     }
-    fn keywords(&mut self, args: &a::Arguments) -> Result<u32> {
-        self.many(&args.keywords, |b, k| {
+    fn keywords(&mut self, args: a::Arguments<'_>) -> Result<u32> {
+        self.many(args.keywords(), |b, k| {
             node!(
                 b,
                 K::PythonKeyword,
                 k.range(),
-                b.identifier(k.arg.as_ref()),
-                b.expr(&k.value)?
+                b.identifier(k.arg()),
+                b.expr(k.value())?
             )
         })
     }
 
-    fn expr(&mut self, item: &a::Expr) -> Result<u32> {
+    fn expr(&mut self, item: a::Expr<'_>) -> Result<u32> {
         stacker::maybe_grow(128 * 1024, 2 * 1024 * 1024, || self.expr_inner(item))
     }
-    fn expr_inner(&mut self, item: &a::Expr) -> Result<u32> {
-        use a::Expr as E;
+    fn expr_inner(&mut self, item: a::Expr<'_>) -> Result<u32> {
+        use a::ExprKind as E;
         let r = item.range();
-        match item {
+        match item.classify() {
             E::BoolOp(n) => node!(
                 self,
                 K::BoolOp,
                 r,
-                atom!(self, n.op, BoolOp, And, Or)?,
-                self.exprs(&n.values)?
+                atom!(self, n.op(), BoolOp, And, Or)?,
+                self.exprs(n.values())?
             ),
             E::Named(n) => node!(
                 self,
                 K::NamedExpr,
                 r,
-                self.expr(&n.target)?,
-                self.expr(&n.value)?
+                self.expr(n.target())?,
+                self.expr(n.value())?
             ),
             E::BinOp(n) => node!(
                 self,
                 K::BinOp,
                 r,
-                self.expr(&n.left)?,
-                self.operator(n.op)?,
-                self.expr(&n.right)?
+                self.expr(n.left())?,
+                self.operator(n.op())?,
+                self.expr(n.right())?
             ),
             E::UnaryOp(n) => node!(
                 self,
                 K::UnaryOp,
                 r,
-                atom!(self, n.op, UnaryOp, Invert, Not, UAdd, USub)?,
-                self.expr(&n.operand)?
+                atom!(self, n.op(), UnaryOp, Invert, Not, UAdd, USub)?,
+                self.expr(n.operand())?
             ),
             E::Lambda(n) => node!(
                 self,
                 K::Lambda,
                 r,
-                self.params(n.parameters.as_deref())?,
-                self.expr(&n.body)?
+                self.params(n.parameters())?,
+                self.expr(n.body())?
             ),
             E::If(n) => node!(
                 self,
                 K::IfExp,
                 r,
-                self.expr(&n.test)?,
-                self.expr(&n.body)?,
-                self.expr(&n.orelse)?
+                self.expr(n.test())?,
+                self.expr(n.body())?,
+                self.expr(n.orelse())?
             ),
             E::Dict(n) => node!(
                 self,
                 K::Dict,
                 r,
-                self.many(&n.items, |b, p| b.opt(p.key.as_ref()))?,
-                self.many(&n.items, |b, p| b.expr(&p.value))?
+                self.many(n.items(), |b, p| b.opt(p.key))?,
+                self.many(n.items(), |b, p| b.expr(p.value))?
             ),
-            E::Set(n) => node!(self, K::Set, r, self.exprs(&n.elts)?),
+            E::Set(n) => node!(self, K::Set, r, self.exprs(n.elts())?),
             E::ListComp(n) => node!(
                 self,
                 K::ListComp,
                 r,
-                self.expr(&n.elt)?,
-                self.generators(&n.generators)?
+                self.expr(n.elt())?,
+                self.generators(n.generators())?
             ),
             E::SetComp(n) => node!(
                 self,
                 K::SetComp,
                 r,
-                self.expr(&n.elt)?,
-                self.generators(&n.generators)?
+                self.expr(n.elt())?,
+                self.generators(n.generators())?
             ),
             E::DictComp(n) => node!(
                 self,
                 K::DictComp,
                 r,
-                self.opt(n.key.as_deref())?,
-                self.expr(&n.value)?,
-                self.generators(&n.generators)?
+                self.opt(n.key())?,
+                self.expr(n.value())?,
+                self.generators(n.generators())?
             ),
             E::Generator(n) => node!(
                 self,
                 K::GeneratorExp,
                 r,
-                self.expr(&n.elt)?,
-                self.generators(&n.generators)?
+                self.expr(n.elt())?,
+                self.generators(n.generators())?
             ),
-            E::Await(n) => node!(self, K::Await, r, self.expr(&n.value)?),
-            E::Yield(n) => node!(self, K::Yield, r, self.opt(n.value.as_deref())?),
-            E::YieldFrom(n) => node!(self, K::YieldFrom, r, self.expr(&n.value)?),
+            E::Await(n) => node!(self, K::Await, r, self.expr(n.value())?),
+            E::Yield(n) => node!(self, K::Yield, r, self.opt(n.value())?),
+            E::YieldFrom(n) => node!(self, K::YieldFrom, r, self.expr(n.value())?),
             E::Compare(n) => node!(
                 self,
                 K::Compare,
                 r,
-                self.expr(&n.operands[0])?,
-                self.many(n.ops.iter(), |b, &op| atom!(
+                self.expr(n.first_operand())?,
+                self.many(n.ops().iter(), |b, op| atom!(
                     b, op, CmpOp, Eq, NotEq, Lt, LtE, Gt, GtE, Is, IsNot, In, NotIn
                 ))?,
-                self.exprs(&n.operands[1..])?
+                self.exprs(n.comparators())?
             ),
             E::Call(n) => node!(
                 self,
                 K::Call,
                 r,
-                self.expr(&n.func)?,
-                self.arguments(&n.arguments)?,
-                self.keywords(&n.arguments)?
+                self.expr(n.func())?,
+                self.arguments(n.arguments())?,
+                self.keywords(n.arguments())?
             ),
             E::FString(n) => self.fstring(n),
             E::TString(n) => self.tstring(n),
@@ -442,12 +444,12 @@ impl Builder<'_> {
                 } else {
                     0
                 };
-                self.constant(r, Literal::Text(n.value.to_str().into()), kind)
+                self.constant(r, Literal::Text(n.value().to_str().into()), kind)
             }
-            E::BytesLiteral(n) => self.constant(r, Literal::Bytes(n.value.bytes().collect()), 0),
+            E::BytesLiteral(n) => self.constant(r, Literal::Bytes(n.value().bytes().collect()), 0),
             E::NumberLiteral(n) => self.constant(
                 r,
-                match &n.value {
+                match n.value() {
                     a::Number::Int(i) => {
                         if let Some(small) = i.as_u64() {
                             Literal::Integer(small)
@@ -457,59 +459,65 @@ impl Builder<'_> {
                             Literal::BigInteger(Box::new(big))
                         }
                     }
-                    a::Number::Float(f) => Literal::Float(*f),
-                    a::Number::Complex { imag, .. } => Literal::Imaginary(*imag),
+                    a::Number::Float(f) => Literal::Float(f),
+                    a::Number::Complex { imag, .. } => Literal::Imaginary(imag),
                 },
                 0,
             ),
-            E::BooleanLiteral(n) => self.constant(r, Literal::Boolean(n.value), 0),
+            E::BooleanLiteral(n) => self.constant(r, Literal::Boolean(n.value()), 0),
             E::NoneLiteral(_) => self.constant(r, Literal::None, 0),
             E::EllipsisLiteral(_) => self.constant(r, Literal::Ellipsis, 0),
             E::Attribute(n) => node!(
                 self,
                 K::Attribute,
                 r,
-                self.expr(&n.value)?,
-                self.text(n.attr.as_str()),
-                self.ctx(n.ctx)?
+                self.expr(n.value())?,
+                self.text(n.attr().as_str()),
+                self.ctx(n.ctx())?
             ),
             E::Subscript(n) => node!(
                 self,
                 K::Subscript,
                 r,
-                self.expr(&n.value)?,
-                self.expr(&n.slice)?,
-                self.ctx(n.ctx)?
+                self.expr(n.value())?,
+                self.expr(n.slice())?,
+                self.ctx(n.ctx())?
             ),
-            E::Starred(n) => node!(self, K::Starred, r, self.expr(&n.value)?, self.ctx(n.ctx)?),
-            E::Name(n) => node!(self, K::Name, r, self.text(n.id.as_str()), self.ctx(n.ctx)?),
-            E::List(n) => node!(self, K::List, r, self.exprs(&n.elts)?, self.ctx(n.ctx)?),
-            E::Tuple(n) => node!(self, K::Tuple, r, self.exprs(&n.elts)?, self.ctx(n.ctx)?),
+            E::Starred(n) => node!(
+                self,
+                K::Starred,
+                r,
+                self.expr(n.value())?,
+                self.ctx(n.ctx())?
+            ),
+            E::Name(n) => node!(self, K::Name, r, self.text(n.id()), self.ctx(n.ctx())?),
+            E::List(n) => node!(self, K::List, r, self.exprs(n.elts())?, self.ctx(n.ctx())?),
+            E::Tuple(n) => node!(self, K::Tuple, r, self.exprs(n.elts())?, self.ctx(n.ctx())?),
             E::Slice(n) => node!(
                 self,
                 K::Slice,
                 r,
-                self.opt(n.lower.as_deref())?,
-                self.opt(n.upper.as_deref())?,
-                self.opt(n.step.as_deref())?
+                self.opt(n.lower())?,
+                self.opt(n.upper())?,
+                self.opt(n.step())?
             ),
             E::IpyEscapeCommand(_) => Err(ParseError::at(r, "expected a Python expression")),
         }
     }
 }
 impl Builder<'_> {
-    fn arg(&mut self, p: &a::Parameter, end: TextSize) -> Result<u32> {
+    fn arg(&mut self, p: a::Parameter<'_>) -> Result<u32> {
         node!(
             self,
             K::PythonArg,
-            TextRange::new(p.name.start(), p.end()),
-            self.text(p.name.as_str()),
-            self.opt(p.annotation.as_deref())?,
-            self.comment(end, true, false).map_or(0, |v| v.0)
+            TextRange::new(p.name().start(), p.range_without_default(self.tokens).end()),
+            self.text(p.name().as_str()),
+            self.opt(p.annotation())?,
+            self.comment(p.end(), true, false).map_or(0, |v| v.0)
         )
     }
 
-    fn params(&mut self, params: Option<&a::Parameters>) -> Result<u32> {
+    fn params(&mut self, params: Option<a::Parameters<'_>>) -> Result<u32> {
         let Some(p) = params else {
             return self.record(K::PythonArguments, TextRange::default(), &[0; 7]);
         };
@@ -517,78 +525,73 @@ impl Builder<'_> {
             self,
             K::PythonArguments,
             p.range(),
-            self.many(&p.posonlyargs, |b, v| b.arg(&v.parameter, v.end()))?,
-            self.many(&p.args, |b, v| b.arg(&v.parameter, v.end()))?,
-            p.vararg
-                .as_deref()
-                .map_or(Ok(0), |v| self.arg(v, v.end()))?,
-            self.many(&p.kwonlyargs, |b, v| b.arg(&v.parameter, v.end()))?,
-            self.many(&p.kwonlyargs, |b, v| b.opt(v.default.as_deref()))?,
-            p.kwarg.as_deref().map_or(Ok(0), |v| self.arg(v, v.end()))?,
             self.many(
-                p.posonlyargs
-                    .iter()
-                    .chain(&p.args)
-                    .filter_map(|v| v.default.as_deref()),
-                Self::expr
-            )?
+                p.iter_positionals().filter(|v| v.is_positional_only()),
+                Self::arg
+            )?,
+            self.many(p.iter_positional_or_keyword(), Self::arg)?,
+            p.first_vararg().map_or(Ok(0), |v| self.arg(v))?,
+            self.many(p.iter_keyword_only(), Self::arg)?,
+            self.many(p.iter_keyword_only(), |b, v| b.opt(v.default()))?,
+            p.last_kwarg().map_or(Ok(0), |v| self.arg(v))?,
+            self.many(p.iter_positionals().filter_map(|v| v.default()), Self::expr)?
         )
     }
 
-    fn generics(&mut self, params: Option<&a::TypeParams>) -> Result<u32> {
+    fn generics(&mut self, params: Option<a::TypeParams<'_>>) -> Result<u32> {
         let Some(p) = params else { return Ok(0) };
-        self.many(&p.type_params, |b, v| match v {
-            a::TypeParam::TypeVar(t) => node!(
+        self.many(p, |b, t| match t.kind() {
+            a::TypeParamKind::TypeVar => node!(
                 b,
                 K::TypeVar,
                 t.range(),
-                b.text(t.name.as_str()),
-                b.opt(t.bound.as_deref())?,
-                b.opt(t.default.as_deref())?
+                b.text(t.name().as_str()),
+                b.opt(t.bound())?,
+                b.opt(t.default())?
             ),
-            a::TypeParam::TypeVarTuple(t) => node!(
+            a::TypeParamKind::TypeVarTuple => node!(
                 b,
                 K::TypeVarTuple,
                 t.range(),
-                b.text(t.name.as_str()),
-                b.opt(t.default.as_deref())?
+                b.text(t.name().as_str()),
+                b.opt(t.default())?
             ),
-            a::TypeParam::ParamSpec(t) => node!(
+            a::TypeParamKind::ParamSpec => node!(
                 b,
                 K::ParamSpec,
                 t.range(),
-                b.text(t.name.as_str()),
-                b.opt(t.default.as_deref())?
+                b.text(t.name().as_str()),
+                b.opt(t.default())?
             ),
         })
     }
 
-    fn aliases(&mut self, items: &[a::Alias]) -> Result<u32> {
+    fn aliases(&mut self, items: a::NodeList<'_, a::kind::Alias>) -> Result<u32> {
         self.many(items, |b, t| {
             node!(
                 b,
                 K::PythonAlias,
                 t.range(),
-                b.text(t.name.as_str()),
-                b.identifier(t.asname.as_ref())
+                b.text(t.name().as_str()),
+                b.identifier(t.asname())
             )
         })
     }
 
-    fn decorators(&mut self, items: &[a::Decorator]) -> Result<u32> {
-        self.many(items, |b, v| b.expr(&v.expression))
+    fn decorators(&mut self, items: a::NodeList<'_, a::kind::Decorator>) -> Result<u32> {
+        self.many(items, |b, v| b.expr(v.expression()))
     }
 
-    fn stmt(&mut self, item: &a::Stmt) -> Result<u32> {
+    fn stmt(&mut self, item: a::Stmt<'_>) -> Result<u32> {
         stacker::maybe_grow(128 * 1024, 2 * 1024 * 1024, || self.stmt_inner(item))
     }
-    fn stmt_inner(&mut self, item: &a::Stmt) -> Result<u32> {
-        use a::Stmt as S;
+    fn stmt_inner(&mut self, item: a::Stmt<'_>) -> Result<u32> {
+        use a::StmtKind as S;
         let r = item.range();
-        match item {
+        match item.classify() {
             S::FunctionDef(s) => {
-                let r = self.definition(r, &s.decorator_list);
-                let kind = if s.is_async {
+                let r = self.definition(r, s.decorator_list());
+                let kind = if s.is_async() {
                     K::AsyncFunctionDef
                 } else {
                     K::FunctionDef
@@ -597,18 +600,18 @@ impl Builder<'_> {
                     self,
                     kind,
                     r,
-                    self.text(s.name.as_str()),
-                    self.params(Some(&s.parameters))?,
-                    self.suite(&s.body)?,
-                    self.decorators(&s.decorator_list)?,
-                    self.opt(s.returns.as_deref())?,
-                    self.header_comment(&s.body, true),
-                    self.generics(s.type_params.as_deref())?
+                    self.text(s.name().as_str()),
+                    self.params(Some(s.parameters()))?,
+                    self.suite(s.body())?,
+                    self.decorators(s.decorator_list())?,
+                    self.opt(s.returns())?,
+                    self.header_comment(s.body(), true),
+                    self.generics(s.type_params())?
                 )
             }
             S::ClassDef(s) => {
-                let r = self.definition(r, &s.decorator_list);
-                let (bases, kw) = if let Some(args) = &s.arguments {
+                let r = self.definition(r, s.decorator_list());
+                let (bases, kw) = if let Some(args) = s.arguments() {
                     (self.arguments(args)?, self.keywords(args)?)
                 } else {
                     (0, 0)
@@ -617,23 +620,23 @@ impl Builder<'_> {
                     self,
                     K::ClassDef,
                     r,
-                    self.text(s.name.as_str()),
+                    self.text(s.name().as_str()),
                     bases,
                     kw,
-                    self.suite(&s.body)?,
-                    self.decorators(&s.decorator_list)?,
-                    self.generics(s.type_params.as_deref())?
+                    self.suite(s.body())?,
+                    self.decorators(s.decorator_list())?,
+                    self.generics(s.type_params())?
                 )
             }
-            S::Return(s) => node!(self, K::Return, r, self.opt(s.value.as_deref())?),
-            S::Delete(s) => node!(self, K::Delete, r, self.exprs(&s.targets)?),
+            S::Return(s) => node!(self, K::Return, r, self.opt(s.value())?),
+            S::Delete(s) => node!(self, K::Delete, r, self.exprs(s.targets())?),
             S::TypeAlias(s) => node!(
                 self,
                 K::TypeAlias,
                 r,
-                self.expr(&s.name)?,
-                self.generics(s.type_params.as_deref())?,
-                self.expr(&s.value)?
+                self.expr(s.name())?,
+                self.generics(s.type_params())?,
+                self.expr(s.value())?
             ),
             S::Assign(s) => {
                 let (comment, end) = self.comment(r.end(), false, false).unwrap_or((0, r.end()));
@@ -641,8 +644,8 @@ impl Builder<'_> {
                     self,
                     K::Assign,
                     TextRange::new(r.start(), end),
-                    self.exprs(&s.targets)?,
-                    self.expr(&s.value)?,
+                    self.exprs(s.targets())?,
+                    self.expr(s.value())?,
                     comment
                 )
             }
@@ -650,45 +653,45 @@ impl Builder<'_> {
                 self,
                 K::AugAssign,
                 r,
-                self.expr(&s.target)?,
-                self.operator(s.op)?,
-                self.expr(&s.value)?
+                self.expr(s.target())?,
+                self.operator(s.op())?,
+                self.expr(s.value())?
             ),
             S::AnnAssign(s) => node!(
                 self,
                 K::AnnAssign,
                 r,
-                self.expr(&s.target)?,
-                self.expr(&s.annotation)?,
-                self.opt(s.value.as_deref())?,
-                s.simple as u32
+                self.expr(s.target())?,
+                self.expr(s.annotation())?,
+                self.opt(s.value())?,
+                s.simple() as u32
             ),
             S::For(s) => {
-                let kind = if s.is_async { K::AsyncFor } else { K::For };
+                let kind = if s.is_async() { K::AsyncFor } else { K::For };
                 node!(
                     self,
                     kind,
                     r,
-                    self.expr(&s.target)?,
-                    self.expr(&s.iter)?,
-                    self.suite(&s.body)?,
-                    self.suite(&s.orelse)?,
-                    self.header_comment(&s.body, false)
+                    self.expr(s.target())?,
+                    self.expr(s.iter())?,
+                    self.suite(s.body())?,
+                    self.suite(s.orelse())?,
+                    self.header_comment(s.body(), false)
                 )
             }
             S::While(s) => node!(
                 self,
                 K::While,
                 r,
-                self.expr(&s.test)?,
-                self.suite(&s.body)?,
-                self.suite(&s.orelse)?
+                self.expr(s.test())?,
+                self.suite(s.body())?,
+                self.suite(s.orelse())?
             ),
             S::If(s) => {
                 let mut tail = 0;
-                for clause in s.elif_else_clauses.iter().rev() {
-                    let body = self.suite(&clause.body)?;
-                    tail = if let Some(test) = &clause.test {
+                for clause in s.elif_else_clauses().iter().rev() {
+                    let body = self.suite(clause.body())?;
+                    tail = if let Some(test) = clause.test() {
                         let span = TextRange::new(clause.start(), r.end());
                         let nested = node!(self, K::If, span, self.expr(test)?, body, tail)?;
                         self.list(&[nested])
@@ -700,20 +703,20 @@ impl Builder<'_> {
                     self,
                     K::If,
                     r,
-                    self.expr(&s.test)?,
-                    self.suite(&s.body)?,
+                    self.expr(s.test())?,
+                    self.suite(s.body())?,
                     tail
                 )
             }
             S::With(s) => {
-                let kind = if s.is_async { K::AsyncWith } else { K::With };
-                let items = self.many(&s.items, |b, it| {
+                let kind = if s.is_async() { K::AsyncWith } else { K::With };
+                let items = self.many(s.items(), |b, it| {
                     node!(
                         b,
                         K::PythonWithitem,
                         it.range(),
-                        b.expr(&it.context_expr)?,
-                        b.opt(it.optional_vars.as_deref())?
+                        b.expr(it.context_expr())?,
+                        b.opt(it.optional_vars())?
                     )
                 })?;
                 node!(
@@ -721,73 +724,64 @@ impl Builder<'_> {
                     kind,
                     r,
                     items,
-                    self.suite(&s.body)?,
-                    self.header_comment(&s.body, false)
+                    self.suite(s.body())?,
+                    self.header_comment(s.body(), false)
                 )
             }
             S::Match(s) => node!(
                 self,
                 K::Match,
                 r,
-                self.expr(&s.subject)?,
-                self.many(&s.cases, |b, c| node!(
+                self.expr(s.subject())?,
+                self.many(s.cases(), |b, c| node!(
                     b,
                     K::PythonMatchCase,
                     c.range(),
-                    b.pattern(&c.pattern)?,
-                    b.opt(c.guard.as_deref())?,
-                    b.suite(&c.body)?
+                    b.pattern(c.pattern())?,
+                    b.opt(c.guard())?,
+                    b.suite(c.body())?
                 ))?
             ),
-            S::Raise(s) => node!(
-                self,
-                K::Raise,
-                r,
-                self.opt(s.exc.as_deref())?,
-                self.opt(s.cause.as_deref())?
-            ),
+            S::Raise(s) => node!(self, K::Raise, r, self.opt(s.exc())?, self.opt(s.cause())?),
             S::Try(s) => {
-                let kind = if s.is_star { K::TryStar } else { K::Try };
-                let handlers =
-                    self.many(&s.handlers, |b, a::ExceptHandler::ExceptHandler(h)| {
-                        node!(
-                            b,
-                            K::ExceptHandler,
-                            h.range(),
-                            b.opt(h.type_.as_deref())?,
-                            b.identifier(h.name.as_ref()),
-                            b.suite(&h.body)?
-                        )
-                    })?;
+                let kind = if s.handlers().first().is_some_and(a::ExceptHandler::is_star) {
+                    K::TryStar
+                } else {
+                    K::Try
+                };
+                let handlers = self.many(s.handlers(), |b, h| {
+                    node!(
+                        b,
+                        K::ExceptHandler,
+                        h.range(),
+                        b.opt(h.type_())?,
+                        b.identifier(h.name()),
+                        b.suite(h.body())?
+                    )
+                })?;
                 node!(
                     self,
                     kind,
                     r,
-                    self.suite(&s.body)?,
+                    self.suite(s.body())?,
                     handlers,
-                    self.suite(&s.orelse)?,
-                    self.suite(&s.finalbody)?
+                    self.suite(s.orelse())?,
+                    self.suite(s.finalbody())?
                 )
             }
-            S::Assert(s) => node!(
-                self,
-                K::Assert,
-                r,
-                self.expr(&s.test)?,
-                self.opt(s.msg.as_deref())?
-            ),
-            S::Import(s) if !s.is_lazy => node!(self, K::Import, r, self.aliases(&s.names)?),
-            S::ImportFrom(s) if !s.is_lazy => node!(
+            S::Assert(s) => node!(self, K::Assert, r, self.expr(s.test())?, self.opt(s.msg())?),
+            S::Import(s) if !s.is_lazy() => node!(self, K::Import, r, self.aliases(s.names())?),
+            S::ImportFrom(s) if !s.is_lazy() => node!(
                 self,
                 K::ImportFrom,
                 r,
-                self.identifier(s.module.as_ref()),
-                self.aliases(&s.names)?,
-                s.level
+                self.identifier(s.module()),
+                self.aliases(s.names())?,
+                s.level()
             ),
-            S::Global(s) => node!(self, K::Global, r, self.names(&s.names)?),
-            S::Nonlocal(s) => node!(self, K::Nonlocal, r, self.names(&s.names)?),
-            S::Expr(s) => node!(self, K::Expr, r, self.expr(&s.value)?),
+            S::Global(s) => node!(self, K::Global, r, self.names(s.names())?),
+            S::Nonlocal(s) => node!(self, K::Nonlocal, r, self.names(s.names())?),
+            S::Expr(s) => node!(self, K::Expr, r, self.expr(s.value())?),
             S::Pass(_) => node!(self, K::Pass, r),
             S::Break(_) => node!(self, K::Break, r),
             S::Continue(_) => node!(self, K::Continue, r),
@@ -797,16 +791,16 @@ impl Builder<'_> {
         }
     }
 
-    fn pattern(&mut self, item: &a::Pattern) -> Result<u32> {
+    fn pattern(&mut self, item: a::Pattern<'_>) -> Result<u32> {
         stacker::maybe_grow(128 * 1024, 2 * 1024 * 1024, || self.pattern_inner(item))
     }
-    fn pattern_inner(&mut self, item: &a::Pattern) -> Result<u32> {
-        use a::Pattern as P;
+    fn pattern_inner(&mut self, item: a::Pattern<'_>) -> Result<u32> {
+        use a::PatternKind as P;
         let r = item.range();
-        match item {
-            P::MatchValue(p) => node!(self, K::MatchValue, r, self.expr(&p.value)?),
+        match item.classify() {
+            P::MatchValue(p) => node!(self, K::MatchValue, r, self.expr(p.value())?),
             P::MatchSingleton(p) => {
-                let value = match p.value {
+                let value = match p.value() {
                     a::Singleton::None => Literal::None,
                     a::Singleton::True => Literal::Boolean(true),
                     a::Singleton::False => Literal::Boolean(false),
@@ -817,37 +811,44 @@ impl Builder<'_> {
                 self,
                 K::MatchSequence,
                 r,
-                self.many(&p.patterns, Self::pattern)?
+                self.many(p.patterns(), Self::pattern)?
             ),
             P::MatchMapping(p) => node!(
                 self,
                 K::MatchMapping,
                 r,
-                self.exprs(&p.keys)?,
-                self.many(&p.patterns, Self::pattern)?,
-                self.identifier(p.rest.as_ref())
+                self.many(p.key_pattern_pairs().map(|(key, _)| key), Self::expr)?,
+                self.many(
+                    p.key_pattern_pairs().map(|(_, pattern)| pattern),
+                    Self::pattern
+                )?,
+                self.identifier(p.rest())
             ),
             P::MatchClass(p) => {
-                let args = &p.arguments;
+                let args = p.arguments();
+                let keywords = args.items().iter().filter_map(|item| match item {
+                    a::PatternOrKeyword::Keyword(kw) => Some(kw),
+                    a::PatternOrKeyword::Pattern(_) => None,
+                });
                 node!(
                     self,
                     K::MatchClass,
                     r,
-                    self.expr(&p.cls)?,
-                    self.many(&args.patterns, Self::pattern)?,
-                    self.many(&args.keywords, |b, kw| Ok(b.text(kw.attr.as_str())))?,
-                    self.many(&args.keywords, |b, kw| b.pattern(&kw.pattern))?
+                    self.expr(p.cls())?,
+                    self.many(args.iter_positionals(), Self::pattern)?,
+                    self.many(keywords.clone(), |b, kw| Ok(b.text(kw.attr().as_str())))?,
+                    self.many(keywords, |b, kw| b.pattern(kw.pattern()))?
                 )
             }
-            P::MatchStar(p) => node!(self, K::MatchStar, r, self.identifier(p.name.as_ref())),
+            P::MatchStar(p) => node!(self, K::MatchStar, r, self.identifier(p.name())),
             P::MatchAs(p) => node!(
                 self,
                 K::MatchAs,
                 r,
-                p.pattern.as_deref().map_or(Ok(0), |v| self.pattern(v))?,
-                self.identifier(p.name.as_ref())
+                p.pattern().map_or(Ok(0), |v| self.pattern(v))?,
+                self.identifier(p.name())
             ),
-            P::MatchOr(p) => node!(self, K::MatchOr, r, self.many(&p.patterns, Self::pattern)?),
+            P::MatchOr(p) => node!(self, K::MatchOr, r, self.many(p.patterns(), Self::pattern)?),
         }
     }
 }
@@ -879,24 +880,26 @@ impl Pieces {
 }
 
 impl Builder<'_> {
-    fn fstring(&mut self, v: &a::ExprFString) -> Result<u32> {
+    fn fstring(&mut self, v: a::ExprFString<'_>) -> Result<u32> {
         let start = self.scratch.len();
         let mut pieces = Pieces::default();
-        for part in v.value.iter() {
+        for part in v.value().iter() {
             match part {
-                a::FStringPartRef::Literal(s) => pieces.append(&s.value, s.range()),
-                a::FStringPartRef::FString(s) => self.elements(&s.elements, &mut pieces, false)?,
+                a::FStringPartView::Literal(s) => pieces.append(s.value(), s.range()),
+                a::FStringPartView::FString(s) => {
+                    self.elements(s.elements(), &mut pieces, false)?
+                }
             }
         }
         pieces.flush(self)?;
         node!(self, K::JoinedStr, v.range(), self.finish_list(start))
     }
 
-    fn tstring(&mut self, v: &a::ExprTString) -> Result<u32> {
+    fn tstring(&mut self, v: a::ExprTString<'_>) -> Result<u32> {
         let start = self.scratch.len();
         let mut pieces = Pieces::default();
-        for part in v.value.iter() {
-            self.elements(&part.elements, &mut pieces, true)?;
+        for part in v.value().iter() {
+            self.elements(part.elements(), &mut pieces, true)?;
         }
         pieces.flush(self)?;
         node!(self, K::TemplateStr, v.range(), self.finish_list(start))
@@ -904,35 +907,39 @@ impl Builder<'_> {
 
     fn elements(
         &mut self,
-        elements: &a::InterpolatedStringElements,
+        elements: a::InterpolatedStringElements<'_>,
         pieces: &mut Pieces,
         template: bool,
     ) -> Result<()> {
-        use a::InterpolatedStringElement as E;
+        use a::InterpolatedStringElementKind as E;
 
         for element in elements.iter() {
-            match element {
-                E::Literal(lit) => pieces.append(&lit.value, lit.range()),
+            match element.classify() {
+                E::Literal(lit) => pieces.append(lit.value(), lit.range()),
                 E::Interpolation(v) => {
                     let start = v.start() + TextSize::new(1);
-                    if let Some(debug) = &v.debug_text {
-                        let text = debug.as_str();
-                        pieces.append(text, TextRange::at(start, TextSize::of(text)));
+                    if let Some(debug) = v.debug_text() {
+                        let mut at = start;
+                        for text in [debug.leading(), debug.expression(), debug.trailing()] {
+                            let span = TextRange::at(at, TextSize::of(text));
+                            pieces.append(text, span);
+                            at = span.end();
+                        }
                     }
                     pieces.flush(self)?;
-                    let value = self.expr(&v.expression)?;
+                    let value = self.expr(v.expression())?;
                     let mut end = v.end() - TextSize::new(1);
-                    let spec = if let Some(spec) = &v.format_spec {
+                    let spec = if let Some(spec) = v.format_spec() {
                         let base = self.scratch.len();
                         let mut nested = Pieces::default();
-                        self.elements(&spec.elements, &mut nested, false)?;
+                        self.elements(spec.elements(), &mut nested, false)?;
                         nested.flush(self)?;
                         // Ruff starts the format range after ':'. Python
                         // includes the colon, even in a zero-width spec.
-                        let colon = self.source[v.expression.end().to_usize()..end.to_usize()]
+                        let colon = self.source[v.expression().end().to_usize()..end.to_usize()]
                             .find(':')
                             .map_or(spec.start(), |offset| {
-                                v.expression.end() + TextSize::new(offset as u32)
+                                v.expression().end() + TextSize::new(offset as u32)
                             });
                         let r = TextRange::new(colon, end);
                         end = colon;
@@ -940,17 +947,17 @@ impl Builder<'_> {
                     } else {
                         0
                     };
-                    let conversion = if v.debug_text.is_some()
+                    let conversion = if v.debug_text().is_some()
                         && spec == 0
-                        && v.conversion == a::ConversionFlag::None
+                        && v.conversion() == a::ConversionFlag::None
                     {
                         b'r' as u32
                     } else {
-                        v.conversion as i8 as u32
+                        v.conversion() as i8 as u32
                     };
                     let id = if template {
                         let source = &self.source[start.to_usize()..end.to_usize()];
-                        let suffix = &self.source[v.expression.end().to_usize()..end.to_usize()];
+                        let suffix = &self.source[v.expression().end().to_usize()..end.to_usize()];
                         let text = if let Some(pos) = suffix.find(['!', '=']) {
                             &source[..source.len() - suffix.len() + pos]
                         } else {
@@ -1054,7 +1061,7 @@ impl<'s> Builder<'s> {
         Some((self.text(text), end))
     }
 
-    fn header_comment(&mut self, body: &[a::Stmt], multiline: bool) -> u32 {
+    fn header_comment(&mut self, body: a::Suite<'_>, multiline: bool) -> u32 {
         if self.comments.is_empty() {
             return 0;
         }
@@ -1072,7 +1079,11 @@ impl<'s> Builder<'s> {
             .map_or(0, |v| v.0)
     }
 
-    fn definition(&self, range: TextRange, decorators: &[a::Decorator]) -> TextRange {
+    fn definition(
+        &self,
+        range: TextRange,
+        decorators: a::NodeList<'_, a::kind::Decorator>,
+    ) -> TextRange {
         let Some(last) = decorators.last() else {
             return range;
         };
@@ -1089,20 +1100,21 @@ impl<'s> Builder<'s> {
             .map_or(range, |t| TextRange::new(t.start(), range.end()))
     }
 
-    fn arguments(&mut self, args: &a::Arguments) -> Result<u32> {
-        if let [a::Expr::Generator(g)] = args.args.as_ref()
-            && !g.parenthesized
+    fn arguments(&mut self, args: a::Arguments<'_>) -> Result<u32> {
+        if args.args().len() == 1
+            && let Some(a::ExprKind::Generator(g)) = args.args().first().map(a::Expr::classify)
+            && !g.parenthesized()
         {
             // The generator borrows the enclosing call's parentheses.
             let gen_id = node!(
                 self,
                 K::GeneratorExp,
                 args.range(),
-                self.expr(&g.elt)?,
-                self.generators(&g.generators)?
+                self.expr(g.elt())?,
+                self.generators(g.generators())?
             )?;
             return Ok(self.list(&[gen_id]));
         }
-        self.exprs(&args.args)
+        self.exprs(args.args())
     }
 }

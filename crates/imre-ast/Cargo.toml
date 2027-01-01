@@ -7,6 +7,9 @@ repository.workspace = true
 license.workspace = true
 
 [dependencies]
+flat_python_ast = { package = "ruff_python_ast", git = "https://github.com/sharifhsn/ruff.git", rev = "1720ef03997ae951aa668afcbf83a409741a62f5" }
+flat_python_parser = { package = "ruff_python_parser", git = "https://github.com/sharifhsn/ruff.git", rev = "1720ef03997ae951aa668afcbf83a409741a62f5" }
+flat_text_size = { package = "ruff_text_size", git = "https://github.com/sharifhsn/ruff.git", rev = "1720ef03997ae951aa668afcbf83a409741a62f5" }
 indexmap = "=2.14.2"
 memchr = "=2.8.3"
 num-bigint.workspace = true

@@ -1,7 +1,7 @@
 # Python syntax trees on Imre
 
-`imre_ast::python_ast` parses Python source with the same native Ruff parser
-as the compiler. CPython supplies the field schema at development time and
+`imre_ast::python_ast` parses Python source with the flat Ruff parser from
+[Micha Reiser’s PR 29817](https://github.com/astral-sh/ruff/pull/29817). CPython supplies the field schema at development time and
 acts as a differential oracle in tests. Neither building Imre nor parsing
 a file requires a Python interpreter.
 
@@ -16,12 +16,22 @@ variable-length lists share a pool of 32-bit words. Identifiers share a
 UTF-8 buffer. Only literal fields require a tagged scalar. No per-node
 attribute dictionary or per-edge reference count is needed.
 
-The compiler still uses the pinned Ruff revision in Cargo.lock. The
-projection visits its syntax once, then releases that tree. Both layouts
-exist during conversion. A future direct arena parser could remove this
-peak memory cost. The builder visits children before publishing a parent
-and discards the entire arena on failure. It does not speculate, so it
-does not need the parser's checkpoint and rewind mechanism.
+The runtime parser, its syntax views and its offset type come from
+[the fork at 1720ef0](https://github.com/sharifhsn/ruff/tree/1720ef03997ae951aa668afcbf83a409741a62f5).
+The lowerer walks borrowed handles and list iterators. It never constructs
+a recursive boxed Ruff tree. The Python-facing arena is a separate schema.
+For example, Python represents parameter defaults separately, splits keys
+from values in dictionary displays and exposes shared operator singletons.
+The builder publishes a parent after its children and drops the whole
+destination on error. The compact input and destination coexist while this
+conversion runs. Peak memory still includes both.
+
+The compiler's source frontend and its matching ty semantic model still
+use the earlier fork revision. Its precomputed declaration index cannot be
+interchanged with a different parser's IDs. Keep one revision per connected
+set of consumers until the compiler's indexed nodes, visitors and rewrites
+can move together. This temporary overlap adds a second Cargo dependency
+graph. It does not select a second parser at runtime on failure.
 
 A borrowed view combines a file reference and an ID. Check numeric IDs at
 the file boundary. A child handle is meaningful only in its original file.
@@ -128,11 +138,13 @@ constraints for the remaining work.
   parser progress and interns names. Later changes
   [validate children](https://github.com/astral-sh/ruff/commit/f85cfe08ea76a1963284804075ccb53b65d257b9)
   and [restore list state on unwind](https://github.com/astral-sh/ruff/commit/8526124de8a2fda1c54fd672da0986b669418698).
-  A direct Imre parser would need to checkpoint all columns, pending
-  lists, type comments and interned IDs together. It would also need to
-  preserve the CPython projection for operator singletons, missing
-  children and syntax translations. Measure peak live bytes, parse time
-  and traversal time separately before replacing the pinned parser.
+  [Parser recovery](https://github.com/astral-sh/ruff/pull/29817#discussion_r4415619408)
+  is why the adapter waits for a successful parse before exposing any
+  Python IDs. A partially parsed tree can contain abandoned nodes.
+  [The downstream migration discussion](https://github.com/astral-sh/ruff/pull/29817#issuecomment-7983233962)
+  also highlights why mutable consumers need an explicit editing model.
+  Measure input parsing, schema conversion, peak live bytes and subsequent
+  traversal independently when evaluating a fused builder.
 - Ruff's [rewriter](https://github.com/astral-sh/ruff/blob/1720ef03997ae951aa668afcbf83a409741a62f5/crates/ruff_python_ast/src/arena/rewrite.rs)
   emits replacement nodes into a destination builder.
   [Rowan](https://github.com/rust-analyzer/rowan/blob/e3640be87f7e147350cea3f16c3f9fd928225ed3/src/cursor.rs#L371)
@@ -171,8 +183,11 @@ order, scalar type and value, list length, absent child, and source location.
 It compares floats by bits and compares syntax rejection separately from
 native process failures. It does not compare error messages.
 
-On 2026-12-31, 374 comparisons passed with 1,126,717 matching traversal
-records. That covers 166 files from Black, Ruff, uv and CPython in both type
-comment modes plus 42 smaller probes. This measures the parser projection.
-The full Black program and formatting performance
+On 2027-01-01 the flat parser matched CPython in **386 comparisons**
+and 1,127,237 traversal records. That covers 166 files from Black, Ruff,
+uv and CPython in both type comment modes plus 54 smaller probes. The
+original 374 cases still matched on all 1,126,717 records. The additional
+12 check parenthesized annotations, implicit generator parentheses, debug
+f-strings, class and mapping patterns and exception groups. These results
+measure the parser projection. Full Black and formatting performance
 require separate end-to-end checks.

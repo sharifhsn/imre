@@ -66,6 +66,12 @@ def cases(inputs):
         "x = 0  # type: int\n# type: ignore[union-attr]\n",
         "def f(a,  # type: int\n b  # type: str\n):  # type: (...) -> bool\n return True",
         "for x in xs:  # type: str\n with open(x) as f:  # type: IO\n  pass",
+        "def f(x: (int) = (7), /, y: (list[str]) = [], *v: int, flag=False, **kw): pass",
+        "answers = collect(x for x in xs if a <= x < b != c)\nother = f((x for x in xs), 2)",
+        'f"π { (foo(x) + 0x12) = !s:>{w}}" f"{x =}"',
+        "match obj:\n case {'a': Point(x, y=y), 'b': [a, b], **rest}: pass",
+        "try: work()\nexcept* ValueError: pass\nexcept* TypeError as exc: raise\nfinally: end()\n",
+        "try: work()\nexcept ValueError: pass\nexcept* TypeError: pass\n",
         "def broken(: pass",
     ]
     for comments in (False, True):

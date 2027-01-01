@@ -16,7 +16,6 @@ imre-ast = { path = "../imre-ast" }
 imre-opt-cjk = { path = "../imre-opt-cjk" }
 imre-opt-names = { path = "../imre-opt-names" }
 imre-opt-normalization = { path = "../imre-opt-normalization" }
-imre-opt-parser = { path = "../imre-opt-parser" }
 imre-regex = { path = "../imre-regex" }
 base64 = "=0.22.1"
 constant_time_eq = "=0.4.2"

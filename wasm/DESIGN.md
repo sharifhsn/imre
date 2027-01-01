@@ -130,7 +130,6 @@ exporting one `#[no_mangle]` static:
 | `imre-opt-names` | `IMRE_OPT_NAMES` | the `namereplace` error handler (Unicode names) |
 | `imre-opt-cjk` | `IMRE_OPT_CJK` | the Shift JIS, EUC-JP and Big5 codecs |
 | `imre-opt-normalization` | `IMRE_OPT_NORMALIZATION` | `unicodedata.normalize`, the IDNA codec |
-| `imre-opt-parser` | `IMRE_OPT_PARSER` | multi-line call anchors in tracebacks (Ruff's parser) |
 
 On wasm the runtime refers to each static weakly (`imre-runtime/src/optional.rs`,
 `#[linkage = "extern_weak"]`), so the linker leaves the crate out and the

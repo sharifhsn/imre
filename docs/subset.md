@@ -938,6 +938,12 @@ union of concrete builtins, `pathlib.Path` and `None` in annotations.
 Reassigning a text-or-path parameter with `folder = Path(folder)` narrows
 it to a path for subsequent operations.
 
+For a local with a finite union type, a truth test can remove arms whose
+truth value is known to be the opposite. After `if not value: return`,
+a `str | Literal[False] | None` argument must be a string. The false branch
+can still contain an empty string. A general `bool` arm remains possible on
+both exits. This also applies to `bool(value)` when `bool` is the builtin.
+
 `str | bytes` and `typing.Union[str, bytes]` denote the same sealed two-member type; either can additionally include `None`. Function, return, local, field, tuple, and container storage enforce those exact members. Concrete strings and bytes promote into union storage without copying or allocating a wrapper. This does not allow arbitrary unions or heterogeneous untyped containers.
 
 `bool | int` stores either boolean singleton or an arbitrary-precision integer, optionally alongside `None`. A mutable field can switch between `False` and `0` without losing the distinction. Both compare equal numerically, but only the boolean is identical to `False`. Tests against `int` accept either member, as in Python.

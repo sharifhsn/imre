@@ -2868,6 +2868,20 @@ impl Checker<'_> {
             matches!(payload, Type::Union(_)).then(|| (slot, self.instance_members(current)))
         };
         match test.classify() {
+            ast::ExprKind::Name(name) => {
+                let (slot, mut members) = local(name)?;
+                // Both an empty and a nonempty string can reach this
+                // guard. Only remove an arm with a known, opposite truth.
+                members.retain(|&ty| self.known_truth(ty).is_none_or(|value| value == truth));
+                Some((slot, members))
+            }
+            ast::ExprKind::Call(call)
+                if self.unshadowed_builtin(call.func(), "bool")
+                    && call.arguments().keywords().is_empty()
+                    && let Some([arg]) = call.arguments().args().as_array() =>
+            {
+                self.guarded_members(arg, truth)
+            }
             ast::ExprKind::Compare(compare) => {
                 let (value, present) = narrowing::none_identity(compare, truth)?;
                 let (slot, mut members) = local(value.as_name_expr()?)?;
@@ -2937,8 +2951,13 @@ impl Checker<'_> {
             expression = unary.operand();
             branch = !branch;
         }
-        if let ast::ExprKind::BoolOp(op) = expression.classify()
-            && branch != (op.op() == ast::BoolOp::And)
+        let partition = match expression.classify() {
+            ast::ExprKind::Name(_) => true,
+            ast::ExprKind::Call(call) => self.unshadowed_builtin(call.func(), "bool"),
+            ast::ExprKind::BoolOp(op) => branch != (op.op() == ast::BoolOp::And),
+            _ => false,
+        };
+        if partition
             && let Some((slot, members)) = self.guarded_members(expression, branch)
             && let Some(ty) = self.types.declared_union(&members)
             && self

@@ -186,6 +186,9 @@ def invalid_optional_join(test: str = "callable(seed)", later: str = "") -> str:
 
 
 REJECTED = {
+    "truth_unknown_bool": 'def f(x: str | bool | None) -> bool:\n    if not bool(x): return False\n    return "a" in x\nprint(f(True))',
+    "truth_opposite_literal": 'from typing import Literal\ndef f(x: str | Literal[False]) -> bool:\n    if x: return True\n    return "a" in x\nprint(f(False))',
+    "truth_false_supplied_true": 'from typing import Literal\ndef f(x: str | Literal[False]) -> bool:\n    if not x: return False\n    return "a" in x\nprint(f(True))',
     "literal_optional_domain": 'from typing import Literal\ndef f(x: Literal["a", None]) -> None: pass\nf("b")',
     "literal_optional_bad_return": 'from typing import Literal\ndef f() -> Literal[None, 2]: return 0\nprint(f())',
     "proved_falsey": '''class Card:

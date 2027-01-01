@@ -3235,7 +3235,10 @@ impl Checker<'_> {
         let mut values = Vec::with_capacity(nodes.len());
         for node in nodes {
             let value = Self::string_value(self.expr(node)?);
-            if !self.boxable_value(value.ty) {
+            // A tuple field can retain the function and render its name.
+            // validate_functions checks every target after inference. This
+            // grants no right to invoke an erased pointer.
+            if !self.boxable_value(value.ty) && !matches!(value.ty, Type::Callable(_)) {
                 return Err(error(
                     self.source,
                     &node,

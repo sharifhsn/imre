@@ -752,6 +752,7 @@ pub(super) fn validate_functions(
     let mut erased_sources = HashSet::new();
     let mut observes_erased = false;
     let mut boxed = HashSet::new();
+    let mut tuple_functions = HashSet::new();
     let mut incompatible_union = false;
     for (id, function) in functions.iter().chain([entry]).enumerate() {
         ir::walk_expressions(&function.body, &mut |e| {
@@ -767,6 +768,20 @@ pub(super) fn validate_functions(
                 {
                     boxed.insert(args[0].ty);
                     reflected.insert(args[0].ty);
+                    return;
+                }
+                ExprKind::Builtin(Builtin::BoxValue, args) if types.is_plain_tuple(args[0].ty) => {
+                    // A tuple descriptor needs metadata for display and
+                    // ownership. Only a separately proven provider may
+                    // enter the erased, no-argument calling convention.
+                    if let Some(fields) = types.fields(args[0].ty) {
+                        for ty in fields {
+                            if matches!(ty, Type::Callable(_)) {
+                                reflected.insert(ty);
+                                tuple_functions.insert(ty);
+                            }
+                        }
+                    }
                     return;
                 }
                 ExprKind::Builtin(Builtin::UnionInject, args)
@@ -831,6 +846,9 @@ pub(super) fn validate_functions(
                 })
         })
         .collect();
+    if !tuple_functions.is_subset(&safe) {
+        return Err("boxed tuple fields require known unbound source functions".into());
+    }
     // A provider may be routed through an alias or a mutable mapping.
     // Repacking an erased owner into a tagged union is sound only if
     // that union calls the function with the same ABI.

@@ -29,6 +29,7 @@ SPECIALIZATIONS = (
     "unions/record_list.py",
     "paths/split_protocol.py",
     "exceptions/pickle_categories.py",
+    "exceptions/function_argument.py",
     "iterator_pipelines/sequence_enumerate.py",
     "iterator_pipelines/sequence_producers.py",
     "iterator_pipelines/callback_producers.py",
@@ -211,6 +212,29 @@ def integer_input() -> str:
 
 
 REJECTED = {
+    "bound_callback_in_exception": """from typing import Callable
+
+
+class InvalidOption(Exception):
+    def __init__(self, name: str, callback: Callable[[int], int]) -> None:
+        super().__init__(name, callback)
+
+
+class Offset:
+    def __init__(self, delta: int) -> None:
+        self.delta = delta
+
+    def shift(self, value: int) -> int:
+        return self.delta + value
+
+
+def make(delta: int) -> InvalidOption:
+    source = Offset(delta)
+    return InvalidOption("code", source.shift)
+
+
+print(make(1).args)
+""",
     "distinct_literal_alias": (
         "from typing import Literal, cast\n"
         "Open = Literal['a', 'b']\nClosed = Literal['a', 'b']\n"

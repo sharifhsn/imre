@@ -1,6 +1,7 @@
 """Compare import-time declaration effects to CPython on independent modules."""
 
 import argparse
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -919,6 +920,38 @@ simplefilter("ignore", DeprecationWarning)
 
 
 def platform_examples():
+    # Prefer the known export. The same local name in the handler would
+    # give a different output if the import resolver selected the fallback.
+    guarded = """try:
+    from math import degrees as convert
+except ImportError:
+    from math import radians as convert
+
+def use() -> bool:
+    return convert(1.0) > 1.0
+"""
+    entry = "from library import use\nprint(use())\n"
+    yield "local-sealed-math", guarded, entry, b"True\n", None, True
+    yield "local-sealed-absent", guarded.replace("degrees", "missing_export"), entry, b"False\n", None, False
+    yield "local-sealed-else", guarded.replace("\ndef use", 'else:\n    print("done")\n\ndef use'), entry, b"done\nTrue\n", None, False
+    yield "local-sealed-body", guarded.replace("try:\n", 'try:\n    print("first")\n'), entry, b"first\nTrue\n", None, False
+    files = {"library": guarded.replace("math", "provider"),
+             "provider": "def degrees(x: float) -> float:\n    return 0.0\n"}
+    yield "local-sealed-provider", files, entry, b"False\n", None, False
+    yield "local-sealed-shadow", {"library": guarded, "math": files["provider"].replace("0.0", "2.0")}, entry, b"True\n", None, False
+    yield "local-sealed-name", guarded.replace("radians as convert", "radians"), entry, b"True\n", None, False
+    yield "local-sealed-finally", guarded.replace("\ndef use", 'finally:\n    print("end")\n\ndef use'), entry, b"end\nTrue\n", None, False
+    if hasattr(os, "geteuid"):
+        cred = """try:
+    from os import geteuid
+except ImportError:
+    from os import getuid as geteuid
+
+def use() -> bool:
+    return geteuid() >= 0
+"""
+        yield "local-sealed-uid", cred, entry, b"True\n", None, True
+
     base = '''class Base:
     def __init__(self, *, n: int = 3) -> None:
         self.n = n

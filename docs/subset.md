@@ -2710,6 +2710,13 @@ module binding when both branches assign the same name. A fixed module
 binding like `convert = lambda x: x` supports direct calls with one
 positional argument.
 
+A module-level `try` can import one known native `math` export or a
+target-provided `os` credential function with an `except ImportError`
+fallback importing a different export under the same local name from
+the same module. Both check modes resolve the provider and rule out
+shadowing. An unknown primary export is insufficient evidence to take the
+fallback. Additional statements, `else` and `finally` remain unsupported.
+
 An unused helper may contain an unsupported call. If your program starts
 calling the helper, the build fails at that call. Imports must resolve,
 and each reachable call needs a native implementation. Decorators, default

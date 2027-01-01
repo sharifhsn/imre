@@ -5113,8 +5113,7 @@ impl<'a> Loader<'a> {
                         matches!(stmt.classify(), ast::StmtKind::Import(_) | ast::StmtKind::ImportFrom(_))
                     }) =>
                 {
-                    if self.reachable_only
-                        && let Some(import) = self.sealed_declaration(guard)?
+                    if let Some(import) = self.sealed_import(guard)?
                     {
                         self.import(id, index, import)
                             .map_err(|error| self.modules[id].error(&import, &error))?;
@@ -5971,10 +5970,11 @@ impl<'a> Loader<'a> {
         Ok(true)
     }
 
-    /// A single import from a sealed 3.14 module cannot take the fallback
-    /// when its exact export exists. Preserve the normal resolver and shadow
-    /// checks. Declaration-only bindings still reject runtime reads.
-    fn sealed_declaration<'s>(
+    /// Select an infallible export before recording bindings. The intrinsic
+    /// resolver still verifies provider identity and records shadow probes.
+    /// A missing symbol never proves the handler will run: the frontend may
+    /// simply have no implementation for an existing Python export.
+    fn sealed_import<'s>(
         &mut self,
         guard: ast::StmtTry<'s>,
     ) -> Result<Option<ast::Stmt<'s>>, String> {
@@ -6001,23 +6001,67 @@ impl<'a> Loader<'a> {
             || !matches!(handler.type_().map(|node|node.classify()), Some(ast::ExprKind::Name(n)) if n.id() == "ImportError")
             || import.is_lazy()
             || import.level() != 0
-            || !matches!(
-                (name, alias.name().as_str()),
-                ("typing", "AnyStr" | "Never" | "override") | ("warnings", "deprecated")
-            )
         {
             return Ok(None);
+        }
+        let exported = alias.name().as_str();
+        let declaration = self.reachable_only
+            && matches!(
+                (name, exported),
+                ("typing", "AnyStr" | "Never" | "override") | ("warnings", "deprecated")
+            );
+        if !declaration {
+            // Start with the target credential table and the native math
+            // module. Other adapters can contain declarations, synthetic
+            // members or names whose initialization executes Python.
+            let Some(owner) = self.selected_intrinsic(name) else {
+                return Ok(None);
+            };
+            if !matches!(
+                (owner, owner.symbol(exported)),
+                (
+                    IntrinsicModule::Os,
+                    Some(Binding::Intrinsic(Intrinsic::Credential(_)))
+                ) | (IntrinsicModule::Math, Some(Binding::Intrinsic(_)))
+            ) {
+                return Ok(None);
+            }
+            let Some([fallback]) = handler.body().as_array() else {
+                return Ok(None);
+            };
+            let ast::StmtKind::ImportFrom(other) = fallback.classify() else {
+                return Ok(None);
+            };
+            let Some([replacement]) = other.names().as_array() else {
+                return Ok(None);
+            };
+            if other.is_lazy()
+                || other.level() != 0
+                || replacement.name().as_str() == "*"
+                || other.module().map(|m| m.as_str()) != Some(name)
+                || replacement
+                    .asname()
+                    .unwrap_or_else(|| replacement.name())
+                    .as_str()
+                    != alias.asname().unwrap_or_else(|| alias.name()).as_str()
+            {
+                return Ok(None);
+            }
         }
         let Some(owner) = self.intrinsic_module(name, Some(import.names()))? else {
             return Ok(None);
         };
-        Ok(matches!(
-            owner.symbol(alias.name().as_str()),
-            Some(Binding::Intrinsic(
-                Intrinsic::Declaration(_) | Intrinsic::Override
-            ))
-        )
-        .then_some(stmt.view()))
+        if declaration
+            && !matches!(
+                owner.symbol(exported),
+                Some(Binding::Intrinsic(
+                    Intrinsic::Declaration(_) | Intrinsic::Override
+                ))
+            )
+        {
+            return Ok(None);
+        }
+        Ok(Some(stmt.view()))
     }
 
     /// Select one source-ordered declaration import under a proven

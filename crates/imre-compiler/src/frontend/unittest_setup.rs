@@ -11,10 +11,77 @@ use super::*;
 
 #[derive(Clone, Copy)]
 pub(super) struct Field {
-    pub(super) ready: usize,
+    ready: Option<usize>,
     pub(super) value: usize,
     pub(super) ty: Type,
     pub(super) shared: Option<class_data::Shadow>,
+}
+
+impl Field {
+    /// Ordinary inferred attributes cannot be confused with a class shadow,
+    /// a slot that accepts None, or a descriptor. For an exact int the unused
+    /// zero word represents absence, including for 0 (encoded as 1).
+    pub(super) fn inferred(layout: &mut Vec<Type>, types: &Types, ty: Type) -> Self {
+        let ready = if ty == Type::Int {
+            None
+        } else {
+            let slot = layout.len();
+            layout.push(Type::Bool);
+            Some(slot)
+        };
+        let value = layout.len();
+        layout.push(if ready.is_none() {
+            types.optional(ty)
+        } else {
+            ty
+        });
+        Self {
+            ready,
+            value,
+            ty,
+            shared: None,
+        }
+    }
+
+    fn raw(self, types: &Types, owner: Expr) -> Expr {
+        let ty = if self.ready.is_none() {
+            types.optional(self.ty)
+        } else {
+            self.ty
+        };
+        Expr {
+            ty,
+            kind: ExprKind::Field(Box::new(owner), self.value),
+        }
+    }
+
+    pub(super) fn present(self, types: &Types, owner: Expr) -> Expr {
+        if let Some(ready) = self.ready {
+            return Expr {
+                ty: Type::Bool,
+                kind: ExprKind::Field(Box::new(owner), ready),
+            };
+        }
+        Expr::not(Expr {
+            ty: Type::Bool,
+            kind: ExprKind::Builtin(Builtin::IsNone, vec![self.raw(types, owner)]),
+        })
+    }
+
+    fn read(self, types: &Types, owner: Expr) -> Expr {
+        if let Some(shared) = self.shared {
+            return shared.payload(&owner);
+        }
+        let value = self.raw(types, owner);
+        if self.ready.is_none() {
+            Expr {
+                ty: self.ty,
+                kind: ExprKind::Unwrap(Box::new(value)),
+            }
+        } else {
+            value
+        }
+    }
 }
 
 pub(super) type Slots = Vec<HashMap<String, Field>>;
@@ -125,6 +192,7 @@ fn value_type(
 }
 
 mod method_fields;
+mod typed_attributes;
 
 /// Reserve the same private offsets on related cases: a base helper can read a
 /// field first written by a subclass. Existing fields and descriptors keep their
@@ -185,7 +253,7 @@ pub(super) fn slots(
             slots[id].insert(
                 declaration.name.clone(),
                 Field {
-                    ready,
+                    ready: Some(ready),
                     value,
                     ty,
                     shared: None,
@@ -346,7 +414,7 @@ pub(super) fn slots(
             }
             let shared = overlaps.then(|| class_data::Shadow::new(end, end + 1, ty, types));
             let field = Field {
-                ready: end,
+                ready: Some(end),
                 value: end + 1,
                 ty,
                 shared,
@@ -443,24 +511,58 @@ impl Checker<'_> {
         };
         let slot = self.hidden(receiver.ty);
         let local = self.local(slot);
-        let ready = Expr {
-            ty: Type::Bool,
-            kind: ExprKind::Field(Box::new(local.clone()), field.ready),
+        let ready = field.present(self.types, local.clone());
+        let clear = if let Some(flag) = field.ready {
+            vec![
+                Statement::set_field(local.clone(), field.value, empty),
+                Statement::set_field(local, flag, Expr::boolean(false)),
+            ]
+        } else {
+            vec![Statement::set_field(
+                local,
+                field.value,
+                Expr::absent(self.types.optional(field.ty)),
+            )]
         };
         Some(Statement::Scope {
             body: vec![
                 Statement::Assign(slot, receiver.clone()),
-                Statement::If(
-                    ready,
-                    vec![
-                        Statement::set_field(local.clone(), field.value, empty),
-                        Statement::set_field(local, field.ready, Expr::boolean(false)),
-                    ],
-                    vec![self.missing_setup_field(id, name)],
-                ),
+                Statement::If(ready, clear, vec![self.missing_setup_field(id, name)]),
             ],
             clear: vec![slot],
         })
+    }
+
+    /// Both fixed and extra names evaluate the default before testing
+    /// presence. Keep its actual type when a tagged alternative is needed.
+    fn attribute_default(
+        &mut self,
+        ready: Expr,
+        value: Expr,
+        fallback: Expr,
+        call: &ast::ExprCall,
+    ) -> Result<Option<Expr>, String> {
+        let ty = if value.ty == fallback.ty
+            || matches!(
+                (value.ty, fallback.ty),
+                (Type::Str, Type::StrLiteral(_))
+                    | (Type::Bool, Type::BoolLiteral(_))
+                    | (Type::Int, Type::IntLiteral(_))
+            ) {
+            value.ty
+        } else if fallback.ty == Type::None {
+            self.types.optional(value.ty)
+        } else if let Some(ty) = self.types.union(&[value.ty, fallback.ty]) {
+            ty
+        } else {
+            return Ok(None);
+        };
+        let yes = self.coerce(value, ty, call)?;
+        let no = self.coerce(fallback, ty, call)?;
+        Ok(Some(Expr {
+            ty,
+            kind: ExprKind::Conditional(Box::new(ready), Box::new(yes), Box::new(no)),
+        }))
     }
 
     /// The optional default may itself change the selected attribute.
@@ -487,14 +589,16 @@ impl Checker<'_> {
             ("setattr", [value]) => {
                 let value = self.coerce(value.clone(), field.ty, call)?;
                 let value = scope.hold(self, value);
-                scope
-                    .body
-                    .push(Statement::set_field(object.clone(), field.value, value));
-                scope.body.push(Statement::set_field(
-                    object,
-                    field.ready,
-                    Expr::boolean(true),
-                ));
+                let stored = if let Some(ready) = field.ready {
+                    scope
+                        .body
+                        .push(Statement::set_field(object.clone(), field.value, value));
+                    Statement::set_field(object, ready, Expr::boolean(true))
+                } else {
+                    let stored = self.coerce(value, self.types.optional(field.ty), call)?;
+                    Statement::set_field(object, field.value, stored)
+                };
+                scope.body.push(stored);
                 Expr::none()
             }
             ("delattr", []) => {
@@ -505,31 +609,14 @@ impl Checker<'_> {
                 Expr::none()
             }
             ("getattr", [] | [_]) => {
-                let ready = Expr {
-                    ty: Type::Bool,
-                    kind: ExprKind::Field(Box::new(object.clone()), field.ready),
-                };
-                let value = Expr {
-                    ty: field.ty,
-                    kind: ExprKind::Field(Box::new(object), field.value),
-                };
+                let ready = field.present(self.types, object.clone());
+                let value = field.read(self.types, object);
                 if let [default] = rest {
                     let fallback = scope.hold(self, default.clone());
-                    let ty = if field.ty == fallback.ty {
-                        field.ty
-                    } else if fallback.ty == Type::None {
-                        self.types.optional(field.ty)
-                    } else if let Some(ty) = self.types.union(&[field.ty, fallback.ty]) {
-                        ty
-                    } else {
+                    let Some(result) = self.attribute_default(ready, value, fallback, call)? else {
                         return Ok(None);
                     };
-                    let yes = self.coerce(value, ty, call)?;
-                    let no = self.coerce(fallback, ty, call)?;
-                    Expr {
-                        ty,
-                        kind: ExprKind::Conditional(Box::new(ready), Box::new(yes), Box::new(no)),
-                    }
+                    result
                 } else {
                     scope.body.push(Statement::If(
                         Expr::not(ready),
@@ -569,14 +656,8 @@ impl Checker<'_> {
                 .concrete_layouts(class)
                 .all(|id| id == class)
         {
-            let ready = Expr {
-                ty: Type::Bool,
-                kind: ExprKind::Field(Box::new(receiver.clone()), field.ready),
-            };
-            let result = Expr {
-                ty: field.ty,
-                kind: ExprKind::Field(Box::new(receiver), field.value),
-            };
+            let ready = field.present(self.types, receiver.clone());
+            let result = field.read(self.types, receiver);
             return Ok(Expr::scope(
                 vec![Statement::If(
                     ready,
@@ -590,10 +671,6 @@ impl Checker<'_> {
         let object = self.hidden(receiver.ty);
         let result = self.hidden(field.ty);
         let local = self.local(object);
-        let load = |index, ty| Expr {
-            ty,
-            kind: ExprKind::Field(Box::new(local.clone()), index),
-        };
         let absent = |checker: &mut Self, id: usize| -> Result<Statement, String> {
             let definition = &checker.classes.declarations.definitions[id];
             if definition.static_bindings.contains_key(name) {
@@ -624,13 +701,8 @@ impl Checker<'_> {
                 body: vec![
                     Statement::Assign(object, receiver),
                     Statement::If(
-                        load(field.ready, Type::Bool),
-                        vec![Statement::Assign(
-                            result,
-                            field
-                                .shared
-                                .map_or_else(|| load(field.value, field.ty), |s| s.payload(&local)),
-                        )],
+                        field.present(self.types, local.clone()),
+                        vec![Statement::Assign(result, field.read(self.types, local))],
                         vec![missing],
                     ),
                 ],
@@ -648,6 +720,10 @@ impl Checker<'_> {
         field: Field,
     ) -> Result<Statement, String> {
         let value = self.coerce(value, field.ty, at)?;
+        let Some(ready) = field.ready else {
+            let value = self.coerce(value, self.types.optional(field.ty), at)?;
+            return Ok(Statement::set_field(receiver, field.value, value));
+        };
         let stored = if field.shared.is_some() {
             self.types.optional(field.ty)
         } else {
@@ -661,7 +737,7 @@ impl Checker<'_> {
             return Ok(Statement::Scope {
                 body: vec![
                     Statement::set_field(receiver.clone(), field.value, value),
-                    Statement::set_field(receiver, field.ready, Expr::boolean(true)),
+                    Statement::set_field(receiver, ready, Expr::boolean(true)),
                 ],
                 clear: vec![],
             });
@@ -672,7 +748,7 @@ impl Checker<'_> {
                 Statement::Assign(rhs, value),
                 Statement::Assign(object, receiver),
                 Statement::set_field(self.local(object), field.value, self.local(rhs)),
-                Statement::set_field(self.local(object), field.ready, Expr::boolean(true)),
+                Statement::set_field(self.local(object), ready, Expr::boolean(true)),
             ],
             clear: vec![rhs, object],
         })

@@ -1,7 +1,7 @@
 //! Checks concrete JSON/TOML shapes and proves constructors used during decoding.
 
 use super::*;
-use crate::ir::{JsonDefault, JsonField, JsonRecordSchema};
+use crate::ir::{JsonDefault, JsonFallback, JsonField, JsonRecordSchema};
 use ruff_python_ast::UnaryOp;
 use ruff_python_ast::visitor::{Visitor, walk_expr, walk_stmt};
 
@@ -500,7 +500,7 @@ pub(super) fn add(left: Expr, right: Expr) -> Expr {
         let ExprKind::Builtin(
             Builtin::JsonGet {
                 key: Some(key),
-                empty_list: false,
+                fallback: JsonFallback::Argument,
             },
             args,
         ) = &expr.kind
@@ -698,9 +698,12 @@ impl Checker<'_> {
             }
             (None, Some(value))
         };
-        let default = match default {
-            None => Some(Expr::none()),
-            Some(ast::Expr::List(list)) if list.elts.is_empty() => None,
+        let (fallback, default) = match default {
+            None => (JsonFallback::Argument, Some(Expr::none())),
+            Some(ast::Expr::List(list)) if list.elts.is_empty() => (JsonFallback::EmptyList, None),
+            Some(ast::Expr::Dict(dict)) if dict.items.is_empty() => {
+                (JsonFallback::EmptyObject, None)
+            }
             Some(default) => {
                 let default = self.expr(default)?;
                 if !matches!(
@@ -715,10 +718,10 @@ impl Checker<'_> {
                     return Err(error(
                         self.source,
                         call,
-                        "get() on a parsed table requires a scalar or empty list default",
+                        "get() on a parsed table requires a scalar, empty list or empty dict default",
                     ));
                 }
-                Some(default)
+                (JsonFallback::Argument, Some(default))
             }
         };
         // Attribute resolution precedes both arguments. Inert reads leave
@@ -736,13 +739,12 @@ impl Checker<'_> {
         } else {
             receiver
         };
-        let empty_list = default.is_none();
         let mut values = vec![receiver];
         values.extend(operand);
         values.extend(default);
         Ok(Expr {
             ty: Type::JsonValue,
-            kind: ExprKind::Builtin(Builtin::JsonGet { key, empty_list }, values),
+            kind: ExprKind::Builtin(Builtin::JsonGet { key, fallback }, values),
         })
     }
 
@@ -1173,6 +1175,9 @@ fn needs_document(display: &ast::Expr) -> bool {
 }
 
 fn check_standard_encoding(ty: Type, types: &Types) -> std::result::Result<(), &'static str> {
+    if types.recursive_list(ty) {
+        return Err("json.dumps needs a finite encoding schema");
+    }
     if let Some(child) = types.payload(ty).or_else(|| types.element(ty)) {
         return check_standard_encoding(child, types);
     }
@@ -1347,6 +1352,9 @@ fn check_type(
     types: &Types,
     pending: &mut Vec<usize>,
 ) -> std::result::Result<(), &'static str> {
+    if types.recursive_list(ty) {
+        return Err("JSON schemas cannot contain a recursive list alias");
+    }
     if types.is_default_sequence_dict(ty) || types.is_counter(ty) || types.is_ordered_dict(ty) {
         return Err("JSON schemas require ordinary dictionaries");
     }

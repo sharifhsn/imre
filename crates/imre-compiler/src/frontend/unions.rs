@@ -1885,27 +1885,43 @@ impl Checker<'_> {
             };
             return Ok(documents::op(op, Type::Bool, vec![value]));
         }
-        if matches!(value.ty, Type::JsonRoot | Type::JsonValue)
-            && matches!(classes.as_slice(), [InstanceType::Exact(Type::Int)])
-        {
-            return Ok(Expr {
-                ty: Type::Bool,
-                kind: ExprKind::Builtin(Builtin::JsonIsInt, vec![value]),
-            });
-        }
         if matches!(
             self.types.payload(value.ty).unwrap_or(value.ty),
             Type::JsonRoot | Type::JsonValue | Type::JsonObject
         ) {
-            return Err(error(
-                self.source,
-                call,
-                "select into an exact type before calling isinstance on a parsed document",
-            ));
+            use imre_ast::document::ParsedKind as Kind;
+            // The input stays a rooted document view. Reuse the class
+            // hierarchy for primitive types (notably bool <: int).
+            let mut mask = 0;
+            for class in classes {
+                for (ty, kind) in [
+                    (Type::None, Kind::Null),
+                    (Type::Bool, Kind::Bool),
+                    (Type::Int, Kind::Int),
+                    (Type::Float, Kind::Float),
+                    (Type::Str, Kind::Str),
+                ] {
+                    if class.accepts(ty, self.types) {
+                        mask |= kind.bit();
+                    }
+                }
+                mask |= match class {
+                    InstanceType::List => Kind::List.bit(),
+                    InstanceType::Dict => Kind::Dict.bit(),
+                    InstanceType::Exact(Type::Calendar(ir::CalendarType::Date)) => {
+                        Kind::Date.bit() | Kind::DateTime.bit()
+                    }
+                    InstanceType::Exact(Type::Calendar(ir::CalendarType::DateTime)) => {
+                        Kind::DateTime.bit()
+                    }
+                    _ => 0,
+                };
+            }
+            return Ok(Expr {
+                ty: Type::Bool,
+                kind: ExprKind::Builtin(Builtin::JsonIsInstance(mask), vec![value]),
+            });
         }
-        // An erased enum stores its original member tag. Include the
-        // applicable nominal classes for builtin and enum base tests, but
-        // leave exact type comparisons and their projections unchanged.
         let mut classes = classes;
         if (self.types.payload(value.ty).unwrap_or(value.ty) == Type::ObjectValue
             || self.types.value_callback(value.ty).is_some())

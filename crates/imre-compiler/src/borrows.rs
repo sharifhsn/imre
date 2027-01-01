@@ -75,6 +75,7 @@ pub(crate) fn analyze(module: &Module, targets: &Targets) -> Vec<FunctionBorrows
                 *borrowed |= selected;
             }
         }
+        borrow_scoped_aliases(function, &module.types, &mut facts.locals);
         result.push(facts);
     }
     result
@@ -153,6 +154,60 @@ fn summaries(
         }
     }
     summaries
+}
+
+/// A private copy can share the original local's owner until scope cleanup.
+/// This does not prove anything about the receiver's fields: a call can
+/// replace any of them. In particular the borrowed copy is not a new root.
+fn borrow_scoped_aliases(function: &Function, types: &Types, borrowed: &mut [bool]) {
+    let mut uses = None;
+    ir::walk_statements(&function.body, &mut |stmt| {
+        let Statement::Scope { body, clear } = stmt else {
+            return;
+        };
+        for (i, stmt) in body.iter().enumerate() {
+            let Statement::Assign(alias, value) = stmt else {
+                continue;
+            };
+            let ExprKind::Local(owner) = value.kind else {
+                continue;
+            };
+            let alias = *alias;
+            if alias == owner
+                || borrowed[alias]
+                || !matches!(value.ty, Type::Class(_))
+                || types.is_value_struct(value.ty)
+                || !clear.contains(&alias)
+            {
+                continue;
+            }
+            let (reads, writes) = uses.get_or_insert_with(|| function.local_uses());
+            // Exactly one initialization and this scope's implicit clear.
+            // Move, parameter initialization and writes in expressions count too.
+            if writes[alias] != 2 {
+                continue;
+            }
+            let rest = &body[i + 1..];
+            let mut intact = true;
+            ir::walk_writes(rest, |slot, _| intact &= slot != owner);
+            if !intact {
+                continue;
+            }
+            let mut inside = 0;
+            let local = ir::all_nodes(rest, &mut |node, _| {
+                match node {
+                    ir::Node::Statement(Statement::Return(_)) => return false,
+                    ir::Node::Expression(Expr {
+                        kind: ExprKind::Local(slot),
+                        ..
+                    }) if *slot == alias => inside += 1,
+                    _ => {}
+                }
+                true
+            });
+            borrowed[alias] = local && reads[alias] == inside;
+        }
+    });
 }
 
 /// Records every local writer, including cleanup and hidden iterator outputs.
@@ -543,6 +598,45 @@ mod tests {
             functions,
             entry: function(Vec::new(), Vec::new(), Vec::new()),
         }
+    }
+
+    #[test]
+    fn scoped_aliases_require_a_live_local_throughout_their_uses() {
+        let ty = Type::Class(0);
+        let module = module(vec![]);
+        let alias = |mut statements: Vec<Statement>, outside| {
+            let mut body = vec![Statement::Assign(1, Expr::local(0, ty))];
+            body.append(&mut statements);
+            body.push(Statement::Expr(Expr::local(1, ty)));
+            let mut suite = vec![Statement::Scope {
+                body,
+                clear: vec![1],
+            }];
+            if outside {
+                suite.push(Statement::Expr(Expr::local(1, ty)));
+            }
+            let mut borrowed = vec![false; 3];
+            let f = function(vec![0, 2], vec![ty; 3], suite);
+            borrow_scoped_aliases(&f, &module.types, &mut borrowed);
+            borrowed[1]
+        };
+        assert!(alias(vec![], false));
+        assert!(!alias(vec![], true));
+        assert!(!alias(vec![Statement::Move(0, 2)], false));
+        assert!(!alias(vec![Statement::Clear(0)], false));
+        assert!(!alias(
+            vec![Statement::Assign(1, Expr::local(2, ty))],
+            false
+        ));
+        let rebound = Expr {
+            ty,
+            kind: ExprKind::Scope {
+                body: vec![Statement::Assign(0, Expr::local(2, ty))],
+                value: Box::new(Expr::local(0, ty)),
+                clear: vec![],
+            },
+        };
+        assert!(!alias(vec![Statement::Expr(rebound)], false));
     }
 
     #[test]
@@ -1190,6 +1284,20 @@ def total(rows: list[Row], fail: bool) -> int:
         assert!(!result[0].rooted.iter().any(|&x| x));
         assert!(!result[0].preserves_list_fields);
         assert!(result[0].stable_record_buffers);
+        for ty in [Type::Int, rows] {
+            let optional = module.types.optional(ty);
+            module.class_fields[0].push(optional);
+            module.functions[1].body.push(Statement::SetField(
+                Expr::local(0, record),
+                3,
+                Expr::absent(optional),
+            ));
+            let cleared = analyze(&module);
+            assert_eq!(cleared[0].stable_record_buffers, ty == Type::Int);
+            assert_eq!(cleared[0].locals[2], ty == Type::Int);
+            module.functions[1].body.pop();
+            module.class_fields[0].pop();
+        }
         module.functions[1].body.push(Statement::Expr(Expr {
             ty: Type::None,
             kind: ExprKind::Builtin(

@@ -16,6 +16,16 @@ pub(super) fn operation(kind: PathOperation, ty: Type, args: Vec<Expr>) -> Expr 
     }
 }
 
+pub(super) fn current_directory(bytes: bool) -> Expr {
+    Expr {
+        ty: if bytes { Type::Bytes } else { Type::Str },
+        kind: ExprKind::Builtin(
+            Builtin::process(ir::ProcessOperation::GetCwd { bytes }),
+            vec![],
+        ),
+    }
+}
+
 fn joined(left: Expr, right: Expr) -> Expr {
     Expr {
         ty: left.ty,
@@ -240,6 +250,12 @@ impl Checker<'_> {
                 .is_some_and(|items| items == [Type::Str, Type::Path])
     }
 
+    /// Only display admits an absent path. Filesystem operations still
+    /// require a present string or path.
+    pub(super) fn printed_path(&self, ty: Type) -> bool {
+        self.builtin_path_display(self.types.payload(ty).unwrap_or(ty))
+    }
+
     pub(super) fn path_text(&self, value: Expr, node: &impl Ranged) -> Result<Expr, String> {
         match value.ty {
             Type::Str => Ok(value),
@@ -271,6 +287,52 @@ impl Checker<'_> {
             self.types.directory_context(source),
             vec![value],
         ))
+    }
+
+    pub(super) fn path_class_directory(
+        &mut self,
+        call: &ast::ExprCall,
+        name: &str,
+    ) -> Result<Expr, String> {
+        self.arguments(call, &[], None)?;
+        let mut scope = calls::ArgumentScope::default();
+        let text = if name == "cwd" {
+            current_directory(false)
+        } else {
+            // Share the env/account lookup with os.path.expanduser. The
+            // pathlib class method reports an unresolved home explicitly.
+            let tilde = unpacking::string("~");
+            let home = scope.hold(
+                self,
+                Expr {
+                    ty: Type::Str,
+                    kind: ExprKind::Builtin(
+                        Builtin::PosixPath(ir::PosixPathOperation::ExpandUser),
+                        vec![tilde.clone()],
+                    ),
+                },
+            );
+            let missing = Expr {
+                ty: Type::Bool,
+                kind: ExprKind::Compare(vec![home.clone(), tilde], vec![CmpOp::Eq]),
+            };
+            let failure = Expr {
+                ty: Type::Exception,
+                kind: ExprKind::Exception {
+                    kind: exception_kind("RuntimeError").unwrap(),
+                    message: Some(Box::new(unpacking::string(
+                        "Could not determine home directory.",
+                    ))),
+                },
+            };
+            scope.body.push(Statement::If(
+                missing,
+                vec![Statement::raise(failure)],
+                vec![],
+            ));
+            home
+        };
+        Ok(scope.finish(operation(PathOperation::New, Type::Path, vec![text])))
     }
 
     pub(super) fn path_constructor(
@@ -360,6 +422,11 @@ impl Checker<'_> {
             "suffix" => (PathOperation::Suffix, Type::Str),
             "suffixes" => (PathOperation::Suffixes, self.types.list(Type::Str)),
             "parts" => (PathOperation::Parts, self.types.var_tuple(Type::Str)),
+            // Do not expose the immutable tuple as pathlib's view. This
+            // projection is valid only when iteration consumes it directly.
+            "parents" if self.iterator_source == Some(attribute.range()) => {
+                (PathOperation::Parents, self.types.var_tuple(receiver.ty))
+            }
             "parent" => (PathOperation::Parent, receiver.ty),
             "drive" => (PathOperation::Drive, Type::Str),
             "root" => (PathOperation::Root, Type::Str),
@@ -601,6 +668,7 @@ impl Checker<'_> {
         }
         let (kind, ty, arity) = match name {
             "absolute" => (PathOperation::Absolute, Type::Path, 0),
+            "expanduser" => (PathOperation::ExpandUser, Type::Path, 0),
             "as_posix" => (PathOperation::AsPosix, Type::Str, 0),
             "is_absolute" => (PathOperation::IsAbsolute, Type::Bool, 0),
             "read_bytes" => (PathOperation::ReadBytes, Type::Bytes, 0),

@@ -11,6 +11,7 @@ use super::{Object, fail, words::WordKind};
 mod cycles;
 pub(super) mod strings;
 pub(super) mod tuples;
+mod typed_attributes;
 pub(super) mod weak;
 mod wrappers;
 

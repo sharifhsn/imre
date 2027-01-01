@@ -207,7 +207,7 @@ pub(super) fn list_copies(
         .filter_map(|param| {
             let sub = param.annotation()?.as_subscript_expr()?;
             if param.default.is_some()
-                || !annotations::sequence_annotation(graph.resolve(module, &sub.value))
+                || !annotations::sequence_annotation(graph.resolve_type(module, &sub.value))
             {
                 return None;
             }
@@ -216,7 +216,15 @@ pub(super) fn list_copies(
         .collect()
 }
 
-/// Returns whether these reads can use an exact tuple through the same item contract.
+/// Parameter layout selected from all observations, including local
+/// replacements. A conditional tuple store needs a tag even when every
+/// caller currently passes a list.
+pub(super) enum Layout {
+    List,
+    Specialize,
+    ListOrTuple,
+}
+
 pub(super) fn check_reads(
     function: &ast::StmtFunctionDef,
     parameter: &str,
@@ -225,7 +233,7 @@ pub(super) fn check_reads(
     graph: &SourceGraph,
     module: ModuleId,
     source: &str,
-) -> Result<bool, String> {
+) -> Result<Layout, String> {
     let (method, classes) = initializer;
     let mut reads = Reads {
         parameter,
@@ -236,6 +244,7 @@ pub(super) fn check_reads(
             Access::Sequence
         },
         tuple_reads: !empty_tuple_default,
+        tuple_store: false,
         graph,
         module,
         allowed: method
@@ -290,7 +299,13 @@ pub(super) fn check_reads(
             },
         ))
     } else {
-        Ok(reads.tuple_reads)
+        Ok(if !reads.tuple_reads {
+            Layout::List
+        } else if reads.tuple_store {
+            Layout::ListOrTuple
+        } else {
+            Layout::Specialize
+        })
     }
 }
 
@@ -498,6 +513,7 @@ pub(super) fn pack_layout(
         constructors: None,
         access,
         tuple_reads: matches!(ty, Type::VarTuple(_)),
+        tuple_store: false,
         graph,
         module,
         allowed: HashSet::new(),
@@ -534,6 +550,7 @@ struct Reads<'a, 'ast> {
     constructors: Option<(&'a Classes<'a>, HashSet<String>)>,
     access: Access,
     tuple_reads: bool,
+    tuple_store: bool,
     graph: &'a SourceGraph,
     module: ModuleId,
     allowed: HashSet<TextRange>,
@@ -648,7 +665,7 @@ impl Reads<'_, '_> {
             let Some(ast::Expr::Subscript(annotation)) = param.annotation() else {
                 return false;
             };
-            let kind = self.graph.resolve(def.module, &annotation.value);
+            let kind = self.graph.resolve_type(def.module, &annotation.value);
             param.default.is_none()
                 && (annotations::sequence_annotation(kind)
                     || kind == Some(Binding::Intrinsic(Intrinsic::Iterable)))
@@ -715,6 +732,19 @@ impl<'ast> Visitor<'ast> for Reads<'_, 'ast> {
         match stmt {
             ast::Stmt::For(loop_) => {
                 self.allow(&loop_.iter);
+            }
+            ast::Stmt::Assign(assign)
+                if matches!(self.access, Access::Sequence)
+                    && let [target] = assign.targets.as_slice()
+                    && let ast::Expr::Call(call) = &*assign.value
+                    && self.graph.reads_builtin(self.module, &call.func, "tuple")
+                    && call.arguments.keywords.is_empty()
+                    && matches!(call.arguments.args.as_ref(), [ast::Expr::Generator(_)])
+                    && self.allow(target) =>
+            {
+                // Do not skip the RHS or subsequent uses. Assignment must
+                // still check the new tuple against the declared item type.
+                self.tuple_store = true;
             }
             ast::Stmt::Assign(assign)
                 if matches!(self.access, Access::TuplePack)

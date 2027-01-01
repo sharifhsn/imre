@@ -918,6 +918,40 @@ REJECTED = {
 }
 
 ACCEPTED = {
+    "static_module_directories": {
+        "main.py": """import catalog
+import reports
+names = dir(catalog)
+print(names)
+names.append("extra")
+print(dir(catalog), "extra" in dir(catalog))
+print([k for k in dir(reports) if k[0] != "_"])
+""",
+        "catalog.py": """from typing import Final
+Z: Final = 5
+A: Final = 14
+_hidden: Final = 99
+labels: Final[dict[int, str]] = {}
+for key, value in list(globals().items()):
+    if type(value) is int:
+        labels[value] = key
+""",
+        "reports.py": """from __future__ import annotations
+from typing import Final as Constant
+status: Constant = 7
+def run() -> int:
+    return status
+""",
+    },
+    "directory_from_import": {
+        "main.py": "from data.publish import exported\nprint(exported)\n",
+        "data/__init__.py": "",
+        "data/flags.py": "ON = 1\nOFF = 0\n_hidden = 2\n",
+        "data/publish.py": """from . import flags as _flags
+exported = [key for key in dir(_flags) if key[0] != "_"] + ["more"]
+del _flags
+""",
+    },
     "local_function_shadow": {
         "main.py": "from helper import f\ndef g() -> None:\n    f = 1\n    print(f)\n\ng()\nprint(f(4))\n",
         "helper.py": HELPER,

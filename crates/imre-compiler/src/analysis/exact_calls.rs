@@ -621,9 +621,9 @@ impl<'db> Calls<'db, '_> {
             } else {
                 Some(actual)
             }
-            && !Session::written_scalar_union_accepts(owner, annotation, actual)
             && let Some(mut error) =
                 Session::scalar_contract_error(&self.model, expected, value, actual, || true)
+            && !Session::written_scalar_union_accepts(owner, annotation, actual)
             && !parameter.is_some_and(|(function, name)| {
                 Session::sign_argument(owner, function, name, expected, actual)
                     && match call.func.as_ref() {

@@ -11,6 +11,7 @@ use super::exceptions::{Error, Kind, sequence_allocation_failed};
 use super::{Bytes, Str};
 
 mod expansion;
+pub(super) use expansion::home_text;
 
 // A borrow permits reading the payload. Keep the allocation's original
 // pointer to acquire a reference count outside that payload.

@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use crate::ir::JsonDefault;
+use crate::ir::{JsonDefault, JsonFallback};
 
 use super::*;
 
@@ -53,7 +53,7 @@ impl Emitter<'_, '_> {
     pub(super) fn json_get(
         &mut self,
         key: Option<&str>,
-        empty_list: bool,
+        default: JsonFallback,
         result: Type,
         args: &[Operand],
     ) -> Value {
@@ -64,19 +64,21 @@ impl Emitter<'_, '_> {
             (format!("ptr {data}, i64 {len}"), &args[2..])
         };
         let mode = self.json_mode(result, false);
-        let (kind, fallback) = if empty_list {
-            (1, "0".to_owned())
-        } else {
-            let value = &defaults[0].value;
-            let kind = match value.ty {
-                Type::None => 0,
-                Type::Int => 2,
-                Type::Str | Type::StrLiteral(_) => 3,
-                Type::Bool => 4,
-                Type::Float => 5,
-                _ => unreachable!("checked JSON default"),
-            };
-            (kind, self.word(value))
+        let (kind, fallback) = match default {
+            JsonFallback::EmptyList => (1, "0".to_owned()),
+            JsonFallback::EmptyObject => (6, "0".to_owned()),
+            JsonFallback::Argument => {
+                let value = &defaults[0].value;
+                let kind = match value.ty {
+                    Type::None => 0,
+                    Type::Int => 2,
+                    Type::Str | Type::StrLiteral(_) => 3,
+                    Type::Bool => 4,
+                    Type::Float => 5,
+                    _ => unreachable!("checked JSON default"),
+                };
+                (kind, self.word(value))
+            }
         };
         let word = self.checked_instruction(format!(
             "call i64 @imre_json_get(ptr {}, {key}, i32 {mode}, i32 {kind}, i64 {fallback})",

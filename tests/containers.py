@@ -520,12 +520,6 @@ take({1})
     "set_first_class_enumerate": "values = {1}\niterator = enumerate(values)\n",
     "set_optional_receiver": "def add(values: set[int] | None) -> None:\n    values.add(1)\n",
     "set_optional_membership": "def has(values: set[int] | None) -> bool:\n    return 1 in values\n",
-    "set_maybe_unbound_target": """
-        def last(values: set[int]) -> int:
-            for value in values:
-                pass
-            return value
-    """,
     "set_optional_target_invalidates_fact": """
         def use(values: set[int] | None, sources: list[set[int] | None]) -> None:
             if values is not None:
@@ -593,12 +587,6 @@ take({1})
             edges: dict[int, "Node | None"]
             def __init__(self, edges: dict[int, "Node | None"]) -> None:
                 self.edges = edges
-    """,
-    "iteration_maybe_unbound_target": """
-        def last(values: list[int]) -> int:
-            for item in values:
-                pass
-            return item
     """,
     "iteration_maybe_unbound_enumerate_target": """
         def last(values: list[str]) -> str:
@@ -811,6 +799,16 @@ show(Item("x"))
 }
 
 ERRORS = {
+    "set_maybe_unbound_target": (
+        "def last(values: set[int]) -> int:\n    for value in values:\n        pass\n    return value\n"
+        "print(last({73}))\nempty: set[int] = set()\nlast(empty)\n",
+        "UnboundLocalError",
+    ),
+    "iteration_maybe_unbound_target": (
+        "def last(values: list[int]) -> int:\n    for item in values:\n        pass\n    return item\n"
+        "print(last([7, 9]))\nlast([])\n",
+        "UnboundLocalError",
+    ),
     "optional_while_condition_backedge": (
         dedent("""
             def use(value: int | None) -> None:

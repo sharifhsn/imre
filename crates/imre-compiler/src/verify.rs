@@ -699,6 +699,56 @@ impl Verifier<'_> {
                             "str.format needs one supported value per field label",
                         )?;
                     }
+                    Builtin::FindTypedAttribute
+                    | Builtin::SetTypedAttribute
+                    | Builtin::DeleteTypedAttribute => {
+                        let Some(Type::Class(id)) = args.first().map(|arg| arg.ty) else {
+                            return Err("typed attribute receiver must be a class".into());
+                        };
+                        let types = &self.module.types;
+                        let payload = self
+                            .module
+                            .class_metadata
+                            .get(id)
+                            .and_then(|meta| meta.attribute_type)
+                            .ok_or("missing typed attribute payload")?;
+                        require(
+                            payload.is_attribute_payload()
+                                && (value.ty == Type::None
+                                    || types.payload(value.ty) == Some(payload))
+                                && args.get(2).is_none_or(|item| item.ty == payload),
+                            "attribute operation differs from the declared payload",
+                        )?;
+                        for layout in std::iter::once(Type::Class(id))
+                            .chain(types.concrete_subclasses(id).iter().copied())
+                        {
+                            let Type::Class(class) = layout else {
+                                return Err("invalid typed attribute subclass".into());
+                            };
+                            let info = self
+                                .module
+                                .class_metadata
+                                .get(class)
+                                .ok_or("missing typed attribute metadata")?;
+                            let fields = self
+                                .module
+                                .class_fields
+                                .get(class)
+                                .ok_or("missing typed attribute layout")?;
+                            let count = info.fields.len();
+                            require(
+                                info.attribute_type == Some(payload)
+                                    && fields.len() == 2 * count + 1
+                                    && fields[..count].iter().all(|&t| t == payload)
+                                    && fields[count..2 * count].iter().all(|&t| t == Type::Bool)
+                                    && types
+                                        .payload(fields[2 * count])
+                                        .and_then(|dict| types.mapping(dict))
+                                        == Some((Type::Str, payload)),
+                                "inconsistent typed attribute layout",
+                            )?;
+                        }
+                    }
                     Builtin::RecordFromFields => {
                         let layout: &[Type] = match value.ty {
                             Type::Range => &[Type::Int; 3],
@@ -896,6 +946,35 @@ mod tests {
             module.entry.body = vec![format(invalid)];
             reject(&module, "str.format needs one supported value");
         }
+    }
+
+    #[test]
+    fn extra_attributes_depend_on_checked_uses_and_exact_payloads() {
+        let source = "class Cell:\n    value: int\n\nx = Cell()\nx.value = 7\nprint(x.value)\n";
+        let check = |input: &str| {
+            let graph = crate::modules::SourceGraph::single(input).unwrap();
+            crate::frontend::lower(&graph).unwrap()
+        };
+        let plain = check(source);
+        let cell = plain
+            .class_metadata
+            .iter()
+            .position(|c| c.name == "Cell")
+            .unwrap();
+        assert_eq!(plain.class_metadata[cell].attribute_type, None);
+        assert_eq!(plain.class_fields[cell], [Type::Int, Type::Bool]);
+        let mut module = check(&format!(
+            "{source}def put(cell: Cell, name: str) -> None:\n    setattr(cell, name, 9)\nput(x, 'extra')\n"
+        ));
+        super::module(&module).unwrap();
+        assert_eq!(module.class_metadata[cell].attribute_type, Some(Type::Int));
+        assert_eq!(&module.class_fields[cell][..2], &plain.class_fields[cell]);
+        assert_eq!(module.class_fields[cell].len(), 3);
+        module.class_metadata[cell].attribute_type = Some(Type::Bytes);
+        reject(&module, "attribute operation differs");
+        module.class_metadata[cell].attribute_type = Some(Type::Int);
+        module.class_fields[cell][2] = Type::Int;
+        reject(&module, "inconsistent typed attribute layout");
     }
 
     #[test]

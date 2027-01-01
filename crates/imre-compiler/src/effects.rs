@@ -171,12 +171,14 @@ fn expression(value: &Expr, functions: &[bool], targets: Context<'_>) -> bool {
                     pair[0].ty,
                     Type::Class(_)
                         | Type::Tuple(_)
+                        | Type::VarTuple(_)
                         | Type::List(_)
                         | Type::Dict(_)
                         | Type::Set(_)
                         | Type::Deque(_)
                         | Type::SimpleNamespace(_)
-                )
+                ) || matches!(pair[0].ty, Type::Union(_))
+                    && targets.types.tuple_pair(pair[0].ty).is_some()
             }) || values
                 .iter()
                 .any(|value| expression(value, functions, targets))

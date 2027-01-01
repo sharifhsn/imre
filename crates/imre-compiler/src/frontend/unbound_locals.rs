@@ -122,6 +122,20 @@ pub(super) fn local_assignments(
                     self.visit_body(&s.orelse);
                     self.visit_body(&s.finalbody);
                 }
+                ast::Stmt::For(s) if !s.is_async && s.target.is_name_expr() => {
+                    // A successful pull binds the target. An empty iterable
+                    // leaves a previous binding (if any) untouched.
+                    let name = &s.target.as_name_expr().unwrap().id;
+                    self.guarded.insert(name.to_string());
+                    self.visit_expr(&s.iter);
+                    let before = self.inside_loop;
+                    self.inside_loop = true;
+                    self.visit_body(&s.body);
+                    // A break (including from finally) bypasses else. A
+                    // local first assigned there also needs a presence flag.
+                    self.visit_body(&s.orelse);
+                    self.inside_loop = before;
+                }
                 ast::Stmt::For(_) | ast::Stmt::While(_) => {
                     let before = self.inside_loop;
                     self.inside_loop = true;
@@ -231,7 +245,13 @@ pub(super) fn assigned(target: &ast::Stmt) -> Option<&str> {
 }
 
 impl Checker<'_> {
-    pub(super) fn checked_bound_read(&self, slot: usize, flag: usize, name: &str) -> Expr {
+    pub(super) fn checked_bound_read(
+        &self,
+        slot: usize,
+        flag: usize,
+        name: &str,
+        origin: ir::FixedOrigin,
+    ) -> Expr {
         let value = self.read_local(slot);
         let failure = unbound_failure(
             name,
@@ -240,6 +260,7 @@ impl Checker<'_> {
             } else {
                 Missing::Local
             },
+            Some(origin),
         );
         Expr {
             ty: value.ty,
@@ -354,7 +375,7 @@ enum Missing {
     Interactive,
     Free,
 }
-fn unbound_failure(name: &str, missing: Missing) -> Statement {
+fn unbound_failure(name: &str, missing: Missing, origin: Option<ir::FixedOrigin>) -> Statement {
     let (kind, message) = match missing {
         Missing::Interactive => ("NameError", format!("name '{name}' is not defined")),
         Missing::Local => (
@@ -370,21 +391,25 @@ fn unbound_failure(name: &str, missing: Missing) -> Statement {
             ),
         ),
     };
-    Statement::raise(Expr {
-        ty: Type::Exception,
-        kind: ExprKind::Exception {
-            kind: exception_kind(kind).unwrap(),
-            message: Some(Box::new(Expr {
-                ty: Type::Str,
-                kind: ExprKind::Str(message),
-            })),
+    Statement::raise_at(
+        Expr {
+            ty: Type::Exception,
+            kind: ExprKind::Exception {
+                kind: exception_kind(kind).unwrap(),
+                message: Some(Box::new(Expr {
+                    ty: Type::Str,
+                    kind: ExprKind::Str(message),
+                })),
+            },
         },
-    })
+        None,
+        origin,
+    )
 }
 
 /// Reuse the ordinary NameError construction for a proven absent module name.
 pub(super) fn module_name_failure(name: &str) -> Statement {
-    unbound_failure(name, Missing::Interactive)
+    unbound_failure(name, Missing::Interactive, None)
 }
 
 impl Checker<'_> {
@@ -510,7 +535,7 @@ impl Checker<'_> {
         Ok(Expr {
             ty,
             kind: ExprKind::Scope {
-                body: vec![unbound_failure(name, missing)],
+                body: vec![unbound_failure(name, missing, None)],
                 value: Box::new(self.local(unreachable_slot)),
                 clear: vec![],
             },

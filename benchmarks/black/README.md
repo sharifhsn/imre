@@ -48,7 +48,8 @@ python3.14 -m pip download --only-binary=:all: --platform any --abi none \
 curl -fsSL https://files.pythonhosted.org/packages/source/b/black/black-26.12.0.tar.gz \
     -o "$work/black.tar.gz"
 echo "2b60cd9e63f3d3e792766392fcefc6319a5d061d087a923e4d794df908c53824  $work/black.tar.gz" | sha256sum -c -
-tar -xzf "$work/black.tar.gz" --strip-components=1 -C "$work/inputs/black" black-26.12.0/src
+tar -xzf "$work/black.tar.gz" --strip-components=1 -C "$work/inputs/black" \
+    black-26.12.0/src black-26.12.0/pyproject.toml
 
 python3.14 -BS - "$work" <<'PY'
 import subprocess
@@ -235,6 +236,92 @@ visitors=(python3.14 -BS verify_visitors.py --wheels "$work/wheels")
 ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 "${visitors[@]}" \
     --program "$work/visitors" --output "$work/visitors.json"
 cmp visitors.json "$work/visitors.json"
+```
+
+## Check the tokenizer used by Black
+
+[Imre `120a756d`](https://github.com/sharifhsn/imre/commit/120a756d0d4bd369553f655676959d0e1a8a6731)
+compiled the unmodified `pytokens` 0.4.1 iterator. The optimized and
+AddressSanitizer runs produced [the same report](iterator.json).
+The verifier compares the kind, absolute start and end indices, and both
+line and column pairs for every token against CPython's call to the
+package's public `tokenize` function. It checks stdout byte for byte
+and rejects diagnostics. The source is decoded with `tokenize.open`.
+
+| Project | Files | Matching tokens |
+| --- | ---: | ---: |
+| Black | 43 | 155,422 |
+| Ruff | 29 | 54,038 |
+| uv | 33 | 56,556 |
+| CPython | 61 | 209,903 |
+| Total | 166 | 475,919 |
+
+The constructor check uses the default issue-handling setting and
+keeps f-string tokens separate. It exercises the dependency independently
+of Black's token translation, parsing and formatting. The report hashes
+each file's token stream, then hashes those digests in sorted path order.
+
+```bash
+tok=(python3.14 -BS verify_tokens.py --wheels "$work/wheels" --iterator)
+"${tok[@]}" --prepare "$work/iter"
+for mode in optimized sanitized
+do
+    flags=()
+    if [ "$mode" = sanitized ]; then flags=(--sanitize); fi
+    ../../target/release/imre build "$work/iter/driver.py" --no-cache --opt-level 3 \
+        --site-packages "$work/iter/site" --stdlib-dir "$work/stdlib" --reachable-only \
+        --runtime ../../target/release/libimre_runtime.a --clang "$(command -v clang-18)" \
+        "${flags[@]}" -o "$work/iter/$mode"
+    ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 "${tok[@]}" --inputs "$work/inputs" \
+        --program "$work/iter/$mode" --output "$work/iter/$mode.json"
+    cmp iterator.json "$work/iter/$mode.json"
+done
+```
+
+[Imre `feee24d0`](https://github.com/sharifhsn/imre/commit/feee24d05355f7615add752eebfd4119710ba829)
+compiled the public `pytokens.tokenize` entry point as well. Both builds
+matched [the public entry point report](tokens.json). The per-project
+counts and digests match the constructor check. The driver digest and
+entry name differ. To reproduce, repeat the commands above with
+`--iterator` removed, replace `$work/iter` with a fresh `$work/public`
+directory throughout, and compare each report with `tokens.json`.
+
+## Check project discovery
+
+[Imre 756a3d08](https://github.com/sharifhsn/imre/commit/756a3d08f32e66d7146e26adbd09378056b19770)
+matched Black 26.12.0 on all 80 root and reason pairs in each of three
+builds. The [report](roots.json) covers all eight input directories across
+the four repositories and eight additional layouts, including a Git file,
+nested markers, invalid TOML and missing markers. Each directory gets a
+fresh process. Five calls exercise paths, strings, stdin substitution,
+multiple sources, empty input and cache reuse. Output bytes are compared
+before stripping the temporary directory prefix.
+
+The CPython reference imports the whole wheel. The native driver copies
+four functions verbatim from the verified `black/files.py`, including
+decorators, and supplies their imports. This measures a component of source
+discovery. Running the CLI, filtering files and formatting them remain
+separate checks. Use a temporary directory with no ancestor project markers.
+The script needs the three pinned root configuration files as well as the
+source files in the corpus.
+
+```bash
+roots=(python3.14 -BS verify_roots.py --wheels "$work/wheels")
+"${roots[@]}" --prepare "$work/roots"
+for mode in opt plain asan; do
+    case "$mode" in
+        opt)   flags=(--opt-level 3) ;;
+        plain) flags=(--opt-level 0 --plain-native) ;;
+        asan)  flags=(--opt-level 3 --sanitize) ;;
+    esac
+    ../../target/release/imre build "$work/roots/driver.py" --no-cache --reachable-only \
+        --site-packages "$work/roots/site" --stdlib-dir "$work/stdlib" \
+        --runtime ../../target/release/libimre_runtime.a --clang "$(command -v clang-18)" \
+        "${flags[@]}" -o "$work/roots/$mode"
+    ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 "${roots[@]}" --inputs "$work/inputs" \
+        --program "$work/roots/$mode" --output "$work/roots/$mode.json"
+    cmp roots.json "$work/roots/$mode.json"
+done
 ```
 
 ## Measure formatter performance

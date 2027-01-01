@@ -91,9 +91,14 @@ pub(super) fn stable(module: &Module) -> Option<Vec<Stability>> {
             safe = match node {
                 ir::Node::Statement(stmt) => match stmt {
                     Statement::SetField(target, i, _) | Statement::AugmentField(target, i, ..) => {
-                        matches!(target.ty,Type::Class(class) if matches!(
-                            module.class_fields[class].get(*i),
-                            Some(Type::Int|Type::Float|Type::Bool|Type::Class(_))))
+                        // A late-initialized exact integer may use its null
+                        // word as the readiness bit. Neither setting it nor
+                        // clearing it can release a record-list owner.
+                        matches!(target.ty, Type::Class(class) if
+                        module.class_fields[class].get(*i).is_some_and(|&ty| {
+                            matches!(ty, Type::Int | Type::Float | Type::Bool | Type::Class(_))
+                                || module.types.payload(ty) == Some(Type::Int)
+                        }))
                     }
                     Statement::SetItem(_, list, ..) | Statement::AugmentItem(list, ..) => {
                         list.ty == Type::ListInt

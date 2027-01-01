@@ -747,6 +747,57 @@ impl Checker<'_> {
         }
     }
 
+    /// A self-iterating record can cross an Iterator[T] boundary without
+    /// materialization. Calling iter() on the resulting cursor must have no
+    /// effects, so check the body as well as the declared result.
+    pub(super) fn record_cursor_return(
+        &mut self,
+        value: Expr,
+        expected: Type,
+        at: &impl Ranged,
+    ) -> Result<Expr, String> {
+        let (Type::Class(class), Some(element)) = (value.ty, self.types.cursor_element(expected))
+        else {
+            return Ok(value);
+        };
+        if self.classes.has_concrete_subclasses(class) {
+            return Ok(value);
+        }
+        let Some((_, iter)) = self.classes.source_method(class, "__iter__") else {
+            return Ok(value);
+        };
+        let Some(receiver) = iter.parameters.iter_non_variadic_params().next() else {
+            return Ok(value);
+        };
+        let [ast::Stmt::Return(ret)] = iter.body.as_slice() else {
+            return Ok(value);
+        };
+        if iter.is_async
+            || !iter.decorator_list.is_empty()
+            || !matches!(ret.value.as_deref(), Some(ast::Expr::Name(n)) if n.id.as_str() == receiver.name().as_str())
+        {
+            return Ok(value);
+        }
+        self.require_protocol(class, "__next__", at)?;
+        let Some(next) = self.classes.methods[class].get("__next__") else {
+            return Ok(value);
+        };
+        if next.asynchronous
+            || next.returns != element
+            || !matches!(next.params.as_slice(), [owner] if owner.ty == value.ty)
+            || !next.method.is_some_and(|site| {
+                site.kind(self.classes.declarations) == crate::classes::MethodKind::Instance
+            })
+        {
+            return Ok(value);
+        }
+        let callback = self.callable_value(next, Some(value), None, at)?;
+        Ok(Expr {
+            ty: expected,
+            kind: ExprKind::Builtin(Builtin::RecordCursor, vec![callback]),
+        })
+    }
+
     pub(super) fn iter_cursor(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
         self.reject_builtin_keywords(call)?;
         let cursor = self.cursor_source_value(&call.arguments.args[0])?;
@@ -883,6 +934,14 @@ impl Checker<'_> {
                 .types
                 .cursor_element(source.ty)
                 .ok_or_else(|| error(self.source, call, "next requires a supported iterator"))?;
+            if rest.is_empty() {
+                // A record adapter must propagate the original StopIteration
+                // (including its arguments) to a required next() call.
+                return Ok(Expr {
+                    ty: element,
+                    kind: ExprKind::Builtin(Builtin::RequiredCursorNext, vec![source]),
+                });
+            }
             self.prepare_cursor(source, element)
         };
         self.next_prepared(prepared, rest, call)

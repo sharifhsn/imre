@@ -25,8 +25,8 @@ does not need the parser's checkpoint and rewind mechanism.
 
 A borrowed view combines a file reference and an ID. Check numeric IDs at
 the file boundary. A child handle is meaningful only in its original file.
-Operator and context nodes are singletons within the arena. Clearing an
-optional text field updates its slot in place. Source locations use 1-based
+Operator and context nodes are singletons within the arena. Edits live outside the original
+rows. Source locations use 1-based
 lines and 0-based UTF-8 byte offsets. Type comment recognition reads real
 comment tokens and allocates a side table only when requested.
 
@@ -46,12 +46,10 @@ records its parent ID and schema index. Node identity compares the arena
 and node ID. Access to list fields currently materializes a list of handles.
 Strings that would otherwise alias a mutable text slot are snapshots.
 Clearing an optional text field is visible to other views of the node.
-General attribute assignment and mutation through a list snapshot are
-outside this subset.
 
 The compiler builds CPython's Python implementations of `iter_fields`,
-`iter_child_nodes`, `walk` and the loop in `NodeVisitor.generic_visit` as
-native functions. The extraction script
+`iter_child_nodes`, `walk`, `increment_lineno` and the loop in
+`NodeVisitor.generic_visit` as native functions. The extraction script
 checks the hash of CPython 3.14.5's `Lib/ast.py`, adds static annotations
 and moves the local deque import to module scope. The bodies still use
 ordinary generators and a deque. The generated source and PSF license are
@@ -69,6 +67,87 @@ outside this subset.
 [The equivalence comparison](../benchmarks/black/README.md#validate-the-compiled-equivalence-walk)
 exercises Black's Python parser and normalization code before and after
 safe formatting and checks the native output against CPython byte for byte.
+
+## Attribute edits and reference semantics
+
+Read a selector from the actual kind's generated schema. A field has
+priority over a same-named location. For example, `TypeIgnore.lineno`
+is a field even though the node has no source span. Both direct reads and
+`getattr` consult [the same selector](../crates/imre-ast/src/python_ast/attributes.rs).
+`hasattr` tests whether a read would find a value. The metadata tuples
+come from the class schema and stay unchanged by instance deletion.
+
+The [sparse edit table](../crates/imre-ast/src/python_ast/edits.rs)
+belongs to the file. Its empty representation is one null pointer per
+arena, with no extra words in a row. The first successful edit allocates
+storage keyed by node ID and selector. A read on an unedited file takes
+a presence check before reading the parsed payload. Text, integers and
+`None` can replace compatible declared values. Deleting a required
+field hides it. Deleting an optional field or either end coordinate
+exposes the class default of `None`. Deleting either a second time raises
+`AttributeError`. A subsequent write reestablishes instance presence.
+A missing field and a present `None` have different behavior with
+`getattr(node, name, default)`. The default expression still runs in both
+cases. Location edits leave the original source byte range available for
+diagnostics.
+
+Python identity and tree rewrites need different operations. Existing
+node aliases share the file and ID, hence observe the latest edit.
+Scalar results capture the value they read. A retained view of a parsed
+list or constant can still read its original payload after deletion.
+This does **not** give the materialized lists full alias semantics. Code
+that mutates a list through one read and expects another read to see the
+change remains outside the current subset. Other limits include arbitrary
+extra instance attributes, changing field types, metadata overrides,
+subtree assignment, cross-file references and a full `NodeTransformer`.
+
+For mutable children the next unit of identity should be a list,
+independent of which parent currently references it. A first observable
+list read can materialize a handle backed by compact IDs. An in-place
+splice updates that same list. Rebinding a parent selector must leave
+existing views of the previous list intact. Each insertion must validate
+the child's kind and owning file. An ID alone cannot refer to a different
+file. Storing handles with strong back-edges to their own file would
+create ownership cycles. Keep same-file edges as IDs and define ownership
+and cycle handling before supporting cross-file graphs. These are design
+constraints for the remaining work.
+
+## Sources and implementation choices
+
+- The [arena introduction](https://github.com/astral-sh/ruff/commit/816aeb99e44984fa4d7c53b8c5ebb6c13c3c5fe0)
+  in Ruff PR 29817 separates typed build handles from borrowed views.
+  [Storage](https://github.com/astral-sh/ruff/blob/1720ef03997ae951aa668afcbf83a409741a62f5/crates/ruff_python_ast/src/arena/storage.rs)
+  packs disjoint row and range columns in one allocation. Imre keeps two
+  safe vectors and the same separation on the read path. The generated
+  accessors, kind checks and visitor walks suggest putting layout facts
+  in the schema, with independent traversal policies. CPython field
+  order can differ from token order, especially for call arguments.
+- Ruff's [parser](https://github.com/astral-sh/ruff/blob/1720ef03997ae951aa668afcbf83a409741a62f5/crates/ruff_python_parser/src/parser/mod.rs#L171)
+  emits build IDs and freezes a finished tree. Its [builder](https://github.com/astral-sh/ruff/blob/1720ef03997ae951aa668afcbf83a409741a62f5/crates/ruff_python_ast/src/arena/mod.rs#L865)
+  tracks coordinated lengths, uses scratch buffers, reserves against
+  parser progress and interns names. Later changes
+  [validate children](https://github.com/astral-sh/ruff/commit/f85cfe08ea76a1963284804075ccb53b65d257b9)
+  and [restore list state on unwind](https://github.com/astral-sh/ruff/commit/8526124de8a2fda1c54fd672da0986b669418698).
+  A direct Imre parser would need to checkpoint all columns, pending
+  lists, type comments and interned IDs together. It would also need to
+  preserve the CPython projection for operator singletons, missing
+  children and syntax translations. Measure peak live bytes, parse time
+  and traversal time separately before replacing the pinned parser.
+- Ruff's [rewriter](https://github.com/astral-sh/ruff/blob/1720ef03997ae951aa668afcbf83a409741a62f5/crates/ruff_python_ast/src/arena/rewrite.rs)
+  emits replacement nodes into a destination builder.
+  [Rowan](https://github.com/rust-analyzer/rowan/blob/e3640be87f7e147350cea3f16c3f9fd928225ed3/src/cursor.rs#L371)
+  can rebuild an ancestor path while sharing unchanged green nodes.
+  Both designs fit producing a separate tree for a compiler pass.
+  [CPython's transformer](https://github.com/python/cpython/blob/5607950ef232dad16d75c0cf53101d9649d89115/Lib/ast.py#L555)
+  assigns into an existing list slice, so publishing a fresh root alone
+  would lose observable aliases.
+- [Roslyn](https://github.com/dotnet/roslyn/blob/3d56c95bad984d562e02812340f7f0b9c7d11723/src/Compilers/Core/Portable/Syntax/SyntaxNode.cs#L137)
+  creates contextual child wrappers on demand. This supports keeping
+  parent and position data off the hot row. The
+  [Oxc allocator](https://github.com/oxc-project/oxc/blob/20200fc5c185002a22ce90edba06400a5e336803/crates/oxc_allocator/src/allocator.rs#L13)
+  grows in chunks to keep references stable. Imre can keep contiguous
+  vectors because its handles retain the file and address nodes by ID.
+  Columns may move during construction without invalidating an ID.
 
 ## Reproduction
 

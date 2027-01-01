@@ -257,18 +257,8 @@ pub(super) fn collect(
         classes.definitions[id].pending_slots.extend(candidates);
         for (name, ty) in names {
             let Some(ty) = ty else { continue };
-            let ready = fields[id].len();
-            fields[id].extend([Type::Bool, ty]);
             classes.definitions[id].pending_slots.insert(name.clone());
-            slots[id].insert(
-                name,
-                Field {
-                    ready,
-                    value: ready + 1,
-                    ty,
-                    shared: None,
-                },
-            );
+            slots[id].insert(name, Field::inferred(&mut fields[id], types, ty));
         }
     }
 }

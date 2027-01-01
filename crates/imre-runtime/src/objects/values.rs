@@ -26,7 +26,7 @@ const MODULE_SPEC: u32 = 2;
 /// Both pointers root initialized tuples of the same exact ordered type.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imre_tuple_compare(left: *const Word, right: *const Word) -> i32 {
-    // SAFETY: the caller proves the identical static ordered tuple shape.
+    // SAFETY: the static type proves matching kinds throughout the common prefix.
     unsafe { tuple_order(left, right) }.map_or_else(
         || super::exceptions::Error::allocation().returning(0),
         |order| order as i32,
@@ -121,13 +121,6 @@ pub(super) unsafe fn check_priorities(words: &[Word]) -> Result<(), Error> {
     Ok(())
 }
 
-/// # Safety
-/// Both rooted tuples share a descriptor containing only ordered scalar/tuple fields.
-pub(super) unsafe fn tuple_order(left: *const Word, right: *const Word) -> Option<Ordering> {
-    // SAFETY: the caller proves the same fixed layout at each level.
-    unsafe { tuple_order_impl::<false>(left, right) }
-}
-
 /// Compare two tuple arms with a common typed prefix.
 ///
 /// # Safety
@@ -138,7 +131,7 @@ pub(super) unsafe fn tuple_order(left: *const Word, right: *const Word) -> Optio
 pub unsafe extern "C" fn imre_tuple_prefix_compare(left: Word, right: Word) -> i32 {
     let payload = |word| super::unions::member(word).0 as *const Word;
     // SAFETY: guaranteed by the compiler's structural prefix check.
-    unsafe { tuple_order_impl::<true>(payload(left), payload(right)) }.map_or_else(
+    unsafe { tuple_order(payload(left), payload(right)) }.map_or_else(
         || super::exceptions::Error::allocation().returning(0),
         |order| order as i32,
     )
@@ -146,11 +139,8 @@ pub unsafe extern "C" fn imre_tuple_prefix_compare(left: Word, right: Word) -> i
 
 /// # Safety
 /// The tuples are rooted and corresponding fields have identical kinds.
-/// With VARIABLE=false, the two lengths also agree at every nesting level.
-unsafe fn tuple_order_impl<const VARIABLE: bool>(
-    left: *const Word,
-    right: *const Word,
-) -> Option<Ordering> {
+/// A homogeneous tuple may have a different length at any level.
+pub(super) unsafe fn tuple_order(left: *const Word, right: *const Word) -> Option<Ordering> {
     if left == right {
         return Some(Ordering::Equal);
     }
@@ -161,12 +151,9 @@ unsafe fn tuple_order_impl<const VARIABLE: bool>(
         // SAFETY: the exact tuple type supplies this live immutable descriptor.
         let layout = unsafe { descriptor(left_tuple) };
         let lhs = layout.len();
-        let rhs = if VARIABLE {
-            // SAFETY: the right tuple is rooted independently of the left.
-            unsafe { descriptor(right_tuple) }.len()
-        } else {
-            lhs
-        };
+        // SAFETY: both operands are rooted. Equal static types, including
+        // tuple[T, ...] inside fixed records, don't imply equal lengths.
+        let rhs = unsafe { descriptor(right_tuple) }.len();
         let length = lhs.min(rhs);
         for index in position..length {
             // SAFETY: the shared prefix has identical field types.

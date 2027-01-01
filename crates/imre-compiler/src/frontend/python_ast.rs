@@ -1,7 +1,7 @@
 //! Static binding and field selection for Python's sealed ast module.
 use super::*;
 use crate::ir::InstanceType;
-use imre_ast::python_ast::{AstOp as Op, AstType as Shape, Kind, Layout};
+use imre_ast::python_ast::{AstOp as Op, AstType as Shape, Kind, Layout, Metadata, location_index};
 
 pub(super) const FIELD: Type = Type::PythonAst(Shape::Field);
 
@@ -20,12 +20,63 @@ pub(super) fn class_name(value: Expr) -> Expr {
     operation(Op::ClassName, Type::Str, vec![value])
 }
 
-pub(super) fn clear(value: Expr, name: &str) -> Expr {
-    operation(
-        Op::ClearText,
+/// Direct writes hold their RHS before the receiver. Reflective calls
+/// already evaluate receiver, name and value in that order.
+pub(super) fn assignment(ty: Type) -> Option<Op> {
+    Some(match ty {
+        Type::Str => Op::SetText,
+        Type::Int => Op::SetInt,
+        Type::None => Op::SetNone,
+        _ => return None,
+    })
+}
+
+pub(super) fn reflection(name: &str, args: &[Expr], types: &Types) -> Option<(Op, Type)> {
+    let [receiver, key, rest @ ..] = args else {
+        return None;
+    };
+    if !matches!(receiver.ty, Type::PythonAst(_)) || key.ty != Type::Str {
+        return None;
+    }
+    // Every schema uses integer line and column numbers. With a known
+    // name and integer default the checked result can keep that type.
+    // Supplying a default does not replace an inherited None.
+    if name == "getattr"
+        && let [fallback] = rest
+        && fallback.ty == Type::Int
+        && let ExprKind::Str(name) = &key.kind
+        && let Some(index) = location_index(name)
+    {
+        return Some(if index >= 2 {
+            (Op::OptionalPositionOrInt, types.optional(Type::Int))
+        } else {
+            (Op::PositionOrInt, Type::Int)
+        });
+    }
+    Some(match (name, rest) {
+        ("getattr", []) => (Op::Get, FIELD),
+        ("getattr", [fallback]) => (
+            match fallback.ty {
+                Type::None => Op::GetDefaultNone,
+                Type::Str => Op::GetDefaultText,
+                Type::Int => Op::GetDefaultInt,
+                _ => return None,
+            },
+            FIELD,
+        ),
+        ("hasattr", []) => (Op::Has, Type::Bool),
+        ("delattr", []) => (Op::Delete, Type::None),
+        ("setattr", [value]) => (assignment(value.ty)?, Type::None),
+        _ => return None,
+    })
+}
+
+pub(super) fn delete(receiver: Expr, name: &str) -> Statement {
+    Statement::Expr(operation(
+        Op::Delete,
         Type::None,
-        vec![value, unpacking::string(name)],
-    )
+        vec![receiver, unpacking::string(name)],
+    ))
 }
 
 pub(super) fn coerce(value: &Expr, expected: Type, types: &Types) -> Option<Expr> {
@@ -167,42 +218,54 @@ impl Checker<'_> {
         attribute: &ast::ExprAttribute,
     ) -> Result<Expr, String> {
         let field = attribute.attr.as_str();
-        if field == "_fields" {
+        if let Some(key) = Metadata::named(field) {
             return Ok(operation(
-                Op::Fields,
+                match key {
+                    Metadata::Fields => Op::Fields,
+                    Metadata::Attributes => Op::Attributes,
+                },
                 self.types.var_tuple(Type::Str),
                 vec![value],
             ));
         }
-        if let Some(position) = ["lineno", "col_offset", "end_lineno", "end_col_offset"]
-            .iter()
-            .position(|&s| s == field)
+        let projection = match shape {
+            Shape::Node(kind) => kind.field_projection(field),
+            Shape::Alternatives(id) => {
+                self.types
+                    .members(Type::Union(id as usize))
+                    .and_then(|members| {
+                        let select = |ty| match ty {
+                            Type::PythonAst(Shape::Node(kind)) => kind.field_projection(field),
+                            _ => None,
+                        };
+                        let mut arms = members.into_iter();
+                        let common = select(arms.next()?)?;
+                        arms.all(|arm| select(arm) == Some(common))
+                            .then_some(common)
+                    })
+            }
+            Shape::Field => None,
+        };
+        if projection.is_none()
+            && let Some(position) = location_index(field)
         {
-            return Ok(operation(
-                Op::Position,
-                Type::Int,
-                vec![value, Expr::integer(position)],
-            ));
+            let (op, ty) = if position >= 2 {
+                (Op::OptionalPosition, self.types.optional(Type::Int))
+            } else {
+                (Op::Position, Type::Int)
+            };
+            return Ok(operation(op, ty, vec![value, Expr::integer(position)]));
         }
-        if let Shape::Node(kind) = shape
-            && let Some(index) = kind.field_index(field)
-        {
-            let spec = kind.schema().fields[index];
+        if let Some((index, spec)) = projection {
             let (op, ty) = match spec.layout {
                 Layout::Node(base) => (Op::ReadNode, tree(base)),
                 Layout::Text if spec.optional => (Op::ReadOptionalText, Type::Str),
                 Layout::Text => (Op::ReadText, Type::Str),
+                Layout::Integer if spec.optional => (Op::ReadOptionalInt, Type::Int),
                 Layout::Integer => (Op::ReadInt, Type::Int),
-                Layout::Nodes(base)
-                    if !matches!(
-                        (kind, field),
-                        (Kind::Dict, "keys") | (Kind::PythonArguments, "kw_defaults")
-                    ) =>
-                {
-                    (Op::ReadNodes, self.types.list(tree(base)))
-                }
+                Layout::Nodes(base) => (Op::ReadNodes, self.types.list(tree(base))),
                 Layout::Texts => (Op::ReadTexts, self.types.list(Type::Str)),
-                Layout::Nodes(_) | Layout::Constant => {
+                Layout::NullableNodes(_) | Layout::Constant => {
                     return Ok(operation(
                         Op::Get,
                         FIELD,
@@ -210,7 +273,7 @@ impl Checker<'_> {
                     ));
                 }
             };
-            let ty = if spec.optional && op != Op::ReadInt {
+            let ty = if spec.optional {
                 self.types.optional(ty)
             } else {
                 ty
@@ -260,5 +323,23 @@ fn parse_kind(mode: &Expr) -> Kind {
             _ => Kind::Ast,
         },
         _ => Kind::Ast,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn projections_and_mutations_work_without_narrowing_the_receiver() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/expressions");
+        for name in ["python_ast_mutation.py", "python_ast_projections.py"] {
+            for plain_native in [false, true] {
+                let options = crate::CompileOptions {
+                    plain_native,
+                    ..Default::default()
+                };
+                crate::check_file_with_options(&root.join(name), None, &options).unwrap();
+            }
+        }
     }
 }

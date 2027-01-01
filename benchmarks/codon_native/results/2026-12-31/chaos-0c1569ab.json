@@ -1,0 +1,33 @@
+{
+  "width": 2048,
+  "height": 2048,
+  "iterations": 1000000,
+  "seed": 1234,
+  "timings": false,
+  "outputs": {
+    "cpython": {
+      "sha256": "02824530e4f075c38375c5681d6590977bd6ffb2ac93a651a15ea2d2bc286cbf",
+      "black": 756691,
+      "white": 3437613,
+      "different_pixels": 0
+    },
+    "imre": {
+      "sha256": "02824530e4f075c38375c5681d6590977bd6ffb2ac93a651a15ea2d2bc286cbf",
+      "black": 756691,
+      "white": 3437613,
+      "different_pixels": 0
+    },
+    "codon": {
+      "sha256": "d1d0a4306e5d6bef0087ed5feef03ed144c5c12daec4d0f99c49bf527fc94f27",
+      "black": 758550,
+      "white": 3435754,
+      "different_pixels": 1083171
+    },
+    "imre_upstream": {
+      "sha256": "02824530e4f075c38375c5681d6590977bd6ffb2ac93a651a15ea2d2bc286cbf",
+      "black": 756691,
+      "white": 3437613,
+      "different_pixels": 0
+    }
+  }
+}

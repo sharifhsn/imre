@@ -506,7 +506,11 @@ impl Checker<'_> {
         };
         for (entry, spread) in entries {
             if let Some(source) = spread {
-                let input = self.expansion_input(source, None)?;
+                let input = if let ast::Expr::Generator(generator) = source {
+                    self.tuple_generator_input(generator)?
+                } else {
+                    self.expansion_input(source, None)?
+                };
                 if let Iteration::Container { iterable, .. } = &input {
                     let scalar = match iterable.ty {
                         Type::Int => Some("int"),

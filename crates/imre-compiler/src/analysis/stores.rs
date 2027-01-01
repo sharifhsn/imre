@@ -496,10 +496,10 @@ fn contract_error<'db>(
     }
     if items.is_empty() && concrete_scalar(db, &env, scalar) {
         let actual = value.inferred_type(model)?;
+        let mut error = Session::scalar_contract_error(model, scalar, value, actual, || true)?;
         if Session::written_scalar_union_accepts(owner, written, actual) {
             return None;
         }
-        let mut error = Session::scalar_contract_error(model, scalar, value, actual, || true)?;
         error.annotate(type_declaration(owner.file(), written, label));
         return Some(error);
     }

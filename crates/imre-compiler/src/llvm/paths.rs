@@ -417,6 +417,7 @@ impl Emitter<'_, '_> {
                 let name = match operation {
                     PathOperation::Scripts => "imre_sysconfig_scripts",
                     PathOperation::Absolute => "imre_path_absolute",
+                    PathOperation::ExpandUser => "imre_path_expanduser",
                     PathOperation::New => "imre_path_new",
                     PathOperation::AsPosix => "imre_path_as_posix",
                     PathOperation::Text => "imre_path_text",
@@ -424,6 +425,7 @@ impl Emitter<'_, '_> {
                     PathOperation::InfoRepr => "imre_path_info_repr",
                     PathOperation::Name => "imre_path_name",
                     PathOperation::Parts => "imre_path_parts",
+                    PathOperation::Parents => "imre_path_parents",
                     PathOperation::CountPart => "imre_path_count_part",
                     PathOperation::Stem => "imre_path_stem",
                     PathOperation::Suffix => "imre_path_suffix",

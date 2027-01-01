@@ -449,6 +449,31 @@ impl Session {
         self.inferred_definitions(module, target, false)
     }
 
+    /// Only an undeclared local with one ordinary initializer and subsequent
+    /// augmented updates can acquire an accumulator layout this way. The
+    /// semantic index distinguishes shadowed names and loop header entries.
+    pub(crate) fn accumulator_site(&self, module: usize, target: &Expr) -> Option<u32> {
+        use ty_python_core::definition::DefinitionKind;
+
+        let parsed = self.parsed(self.files[module]);
+        let update = target.as_name_expr()?.range.start().to_u32();
+        let mut first = None;
+        let mut updated = false;
+        for definition in self.inferred_local_definitions(module, target)? {
+            match definition.kind(&self.db) {
+                DefinitionKind::LoopHeader(_) => {}
+                DefinitionKind::AugmentedAssignment(_) => updated = true,
+                DefinitionKind::Assignment(store)
+                    if store.unpack().is_none() && first.is_none() =>
+                {
+                    first = Some(store.target(&parsed).as_name_expr()?.range.start().to_u32());
+                }
+                _ => return None,
+            }
+        }
+        first.filter(|&site| updated && site < update)
+    }
+
     pub(crate) fn assigned_none(&self, module: usize, target: &Expr) -> bool {
         let Some(mut definitions) = self.inferred_local_definitions(module, target) else {
             return false;
@@ -1950,7 +1975,11 @@ impl Session {
         if ty.is_none(&self.db) {
             return Some(AnnotationClass::Builtin(Some(crate::ir::Type::None)));
         }
-        let class_type = if matches!(ty, Type::NominalInstance(_)) {
+        // In an evaluated alias (e.g. T = Packet | str) ty gives the
+        // class object itself. In a type position it normally gives the
+        // instance. Resolve both through the selected definition. Falling
+        // back to the spelling would misread a shadowed builtin.
+        let class_type = if matches!(ty, Type::NominalInstance(_) | Type::ClassLiteral(_)) {
             ty
         } else if let Some(binding) = self.reaching_binding(module, annotation) {
             // A float annotation is widened in type position. The imported class object
@@ -2704,11 +2733,11 @@ impl Session {
                                 &model.program_environment(),
                                 expected,
                             )
-                            && !Self::written_scalar_union_accepts(&model, annotation, actual)
                             && let Some(mut error) =
                                 Self::scalar_contract_error(&model, expected, value, actual, || {
                                     true
                                 })
+                            && !Self::written_scalar_union_accepts(&model, annotation, actual)
                             && !index.is_in_type_checking_block(
                                 scope.file_scope_id(&self.db),
                                 function.range(),

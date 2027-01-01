@@ -11,7 +11,7 @@ present:
   %slot = getelementptr i64, ptr %value, i64 -2
   %count = load i64, ptr %slot, align 8
   %ok = icmp ne i64 %count, -1
-  br i1 %ok, label %fast, label %overflow
+  br i1 %ok, label %fast, label %overflow, !prof !1
 fast:
   %next = add nuw i64 %count, 1
   store i64 %next, ptr %slot, align 8
@@ -31,7 +31,7 @@ present:
   %slot = getelementptr i64, ptr %value, i64 -2
   %count = load i64, ptr %slot, align 8
   %alive = icmp ugt i64 %count, 1
-  br i1 %alive, label %fast, label %last
+  br i1 %alive, label %fast, label %last, !prof !1
 fast:
   %next = sub nuw i64 %count, 1
   store i64 %next, ptr %slot, align 8

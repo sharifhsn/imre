@@ -342,12 +342,43 @@ impl Checker<'_> {
         actual: Type,
         failure: Failure,
     ) -> Result<Expr> {
+        // A parameter may be omitted at every call and receive its first
+        // concrete value inside the function. Recheck the entire function
+        // with optional storage. Rebinding a copy is not evidence about the
+        // parameter that originally supplied its value.
+        if expected == Type::None
+            && let Some(inference) = self.inference
+            && let Some(name) = target.as_name_expr()
+            && let Some(slot) = self.stored_name(name.id.as_str())
+            && let Some(ValueSource::NoneDefault {
+                function,
+                index,
+                slot: original,
+            }) = self.assigned.value_source(slot)
+            && slot == original
+            && inference.none_default(function, index)
+            && inference.widen_none_default(function, index, actual, self.types) != Type::None
+        {
+            return Err(failure);
+        }
         let Some(name) = target
             .as_name_expr()
             .filter(|_| self.inferred_store_conflict(target, site, &failure))
         else {
             return Err(failure);
         };
+        // Use the checked update as evidence. Source-level annotations
+        // alone cannot tell whether an inferred method returns a float.
+        // Revisit the initializer too, so the zero-trip path stays an int.
+        if expected == Type::Int
+            && actual == Type::Float
+            && let Some(inference) = self.inference
+            && let Some(site) = self.graph.session.accumulator_site(self.module, target)
+            && self.types.widen_accumulator(self.module, site)
+        {
+            inference.layout_changed();
+            return Err(failure);
+        }
         let name = name.id.as_str();
         self.unrepresented.borrow_mut().get_or_insert_with(|| {
             let help = match (expected, actual) {
@@ -528,7 +559,7 @@ impl Checker<'_> {
 
     /// Split the storage of a string converted in place by int(). Require a
     /// fresh binding in this suite or a direct, unannotated parameter store.
-    pub(super) fn convert_fresh_text(
+    pub(super) fn convert_fresh_integer_input(
         &mut self,
         statement: &ast::Stmt,
         first_store: usize,
@@ -551,7 +582,7 @@ impl Checker<'_> {
         let Some(old) = self.stored_name(name) else {
             return Ok(None);
         };
-        if self.locals[old] != Type::Str
+        if !matches!(self.locals[old], Type::Str | Type::Float)
             || self.declared_slots.contains_key(&old)
             || !self.assigned.contains(&old)
             || !self.local_functions.is_empty()
@@ -1393,12 +1424,16 @@ impl Checker<'_> {
                 {
                     break 'place self.set_module_spec_location(attribute, receiver, value)?;
                 }
-                if matches!(receiver.ty, Type::PythonAst(_)) && matches!(value.kind, ExprKind::None)
+                if matches!(receiver.ty, Type::PythonAst(_))
+                    && let Some(op) = super::python_ast::assignment(value.ty)
                 {
-                    break 'place Statement::Expr(super::python_ast::clear(
-                        receiver,
-                        attribute.attr.as_str(),
-                    ));
+                    let mut scope = super::calls::ArgumentScope::default();
+                    let rhs = scope.hold(self, value);
+                    break 'place Statement::Expr(scope.finish(super::python_ast::operation(
+                        op,
+                        Type::None,
+                        vec![receiver, string(attribute.attr.as_str()), rhs],
+                    )));
                 }
                 if receiver.ty == Type::LogRecord {
                     let value = self.check_record_value(value, target)?;
@@ -1597,6 +1632,47 @@ impl Checker<'_> {
         }))
     }
 
+    /// Only a destructuring assignment may adapt the fields of an already
+    /// constructed tuple this way. Its identity cannot escape. Capture
+    /// each selected source once, before any destination is evaluated.
+    fn optional_tuple_arm(
+        &mut self,
+        source: &ast::Expr,
+        targets: &[Type],
+        layout: Type,
+    ) -> Result<Expr, String> {
+        let tuple = self.expr(source)?;
+        if tuple.ty == layout || !self.types.is_plain_tuple(tuple.ty) {
+            return Ok(tuple);
+        }
+        let fields = self.types.fields(tuple.ty).unwrap();
+        if fields.len() != targets.len()
+            || !fields.iter().zip(targets).all(|(&item, &target)| {
+                item == target
+                    || self
+                        .types
+                        .payload(target)
+                        .is_some_and(|payload| item == payload || item == Type::None)
+            })
+        {
+            return Ok(tuple);
+        }
+        let mut scope = calls::ArgumentScope::default();
+        let owner = scope.hold(self, tuple);
+        let mut items = Vec::with_capacity(fields.len());
+        for (index, ty) in fields.into_iter().enumerate() {
+            let item = Expr {
+                ty,
+                kind: ExprKind::Field(Box::new(owner.clone()), index),
+            };
+            items.push(self.coerce(item, targets[index], source)?);
+        }
+        Ok(scope.finish(Expr {
+            ty: layout,
+            kind: ExprKind::Tuple(items),
+        }))
+    }
+
     fn unpacking_value(&mut self, target: &ast::Expr, value: &ast::Expr) -> Result<Expr, String> {
         if let Some(targets) = pattern_elements(target) {
             let star = targets
@@ -1606,6 +1682,19 @@ impl Checker<'_> {
                 && let Some(pair) = self.exception_pair(value)?
             {
                 return Ok(pair);
+            }
+            if star.is_none()
+                && let ast::Expr::If(choice) = value
+                && let Some(fields) = targets
+                    .iter()
+                    .map(|dest| self.target_context(dest, None))
+                    .collect::<Option<Vec<_>>>()
+                && fields.iter().any(|&ty| self.types.payload(ty).is_some())
+            {
+                let layout = self.types.tuple(fields.clone());
+                return self.conditional_with(choice, false, |checker, arm| {
+                    checker.optional_tuple_arm(arm, &fields, layout)
+                });
             }
             let fixed = targets.len() - usize::from(star.is_some());
             let literal = match value {

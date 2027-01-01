@@ -1010,12 +1010,7 @@ impl Checker<'_> {
                 let value = match item {
                     AbsentValue::None => Expr::none(),
                     AbsentValue::Zero => Expr::integer(0),
-                    AbsentValue::Error(name) => self.import_error_value(
-                        exception_kind("ModuleNotFoundError").unwrap(),
-                        vec![unpacking::string(format!("No module named '{name}'"))],
-                        vec![unpacking::string(name.clone())],
-                        [Some(1), None, None],
-                    ),
+                    AbsentValue::Error(name) => self.missing_module_error(name),
                 };
                 let slot = self.globals.insert_fixed(definition, member, value.ty);
                 if let Some(body) = body.as_deref_mut() {
@@ -1289,6 +1284,9 @@ impl Checker<'_> {
 }
 
 fn class_data_type(ty: Type, types: &Types, classes: &ClassInfo<'_>) -> bool {
+    if types.recursive_list(ty) {
+        return false;
+    }
     match ty {
         Type::None
         | Type::Bool
@@ -1964,9 +1962,10 @@ fn collect(
         }
         // A replacement needs the previous value to release it.
         ExprKind::Builtin(Builtin::MutableGlobalSet(slot), _) => access(*slot, "update"),
-        ExprKind::Builtin(Builtin::ReprWithMethods(methods), _) => {
-            calls.extend(methods.iter().copied().map(InitializerCall::unknown))
-        }
+        ExprKind::Builtin(
+            Builtin::ReprWithMethods(methods) | Builtin::PercentFormatWithMethods(methods),
+            _,
+        ) => calls.extend(methods.iter().copied().map(InitializerCall::unknown)),
         ExprKind::Builtin(Builtin::FormatField(field), _) => {
             calls.extend(
                 field

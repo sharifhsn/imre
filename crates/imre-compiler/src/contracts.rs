@@ -111,9 +111,10 @@ impl Builtin {
             Self::FunctionWrappedGet(_) => Contract::new(true, PreservesLists),
             // Rendering an erased list member can reach the same Python
             // display paths as repr. Preserve argument and heap effects.
-            Self::Repr | Self::ReprWithMethods(_) | Self::StringFormat(_) => {
-                Contract::new(true, Unknown)
-            }
+            Self::Repr
+            | Self::ReprWithMethods(_)
+            | Self::PercentFormatWithMethods(_)
+            | Self::StringFormat(_) => Contract::new(true, Unknown),
             Self::BaseObjectRepr | Self::DefaultRecordRepr => Contract::new(true, PreservesLists),
             Self::Str(_)
                 if args
@@ -181,6 +182,7 @@ impl Builtin {
             | Self::ObjectEnumName
             | Self::ObjectProviderProject
             | Self::ObjectBufferProject
+            | Self::FindTypedAttribute
             | Self::RecordFromFields => Contract::new(true, PreservesOwners),
             Self::BoxValue
             | Self::ObjectRecordProject(_)
@@ -291,10 +293,12 @@ impl Builtin {
                     | PathOperation::Readlink
                     | PathOperation::Link(_)
                     | PathOperation::Absolute
+                    | PathOperation::ExpandUser
                     | PathOperation::Drive
                     | PathOperation::Root
                     | PathOperation::Anchor
                     | PathOperation::Parts
+                    | PathOperation::Parents
                     | PathOperation::Name
                     | PathOperation::Stem
                     | PathOperation::Suffix
@@ -757,7 +761,7 @@ impl Builtin {
             | Self::TryDigitSums(_)
             | Self::IsNone
             | Self::MarkMockCallList
-            | Self::JsonIsInt
+            | Self::JsonIsInstance(_)
             | Self::WallTime
             | Self::CacheNew
             | Self::CacheTable
@@ -881,6 +885,8 @@ impl Builtin {
             | Self::WeakProbeNext
             | Self::WeakProbeGet
             | Self::WeakProbeSet
+            | Self::SetTypedAttribute
+            | Self::DeleteTypedAttribute
             | Self::WeakDictNew
             | Self::WeakDictSet
             | Self::WeakDictContains
@@ -988,6 +994,7 @@ impl Builtin {
             | Self::TextFlush
             | Self::TextOpen(_)
             | Self::TextRead
+            | Self::RequiredCursorNext
             | Self::TextReadlines
             | Self::TextWrite
             | Self::TomlKeys => Contract::new(true, Unknown),
@@ -996,6 +1003,7 @@ impl Builtin {
             }
             Self::Heap(..) => Contract::new(true, Unknown),
             Self::BytesUntil
+            | Self::RecordCursor
             | Self::GeneratorCursor
             | Self::Tokenizer
             | Self::Repeat
@@ -1117,12 +1125,32 @@ impl Builtin {
                     Op::AsNode => receiver(&[]) && node(result),
                     Op::AsObject => receiver(&[]) && result == Type::ObjectValue,
                     Op::ClassName => receiver(&[]) && result == Type::Str,
-                    Op::Fields => {
+                    Op::Fields | Op::Attributes => {
                         receiver(&[]) && types.var_tuple_element(result) == Some(Type::Str)
                     }
                     Op::Get => receiver(&[Type::Str]) && result == field,
                     Op::Has => receiver(&[Type::Str]) && result == Type::Bool,
-                    Op::ClearText => receiver(&[Type::Str]) && result == Type::None,
+                    Op::Delete => receiver(&[Type::Str]) && result == Type::None,
+                    Op::GetDefaultNone => receiver(&[Type::Str, Type::None]) && result == field,
+                    Op::GetDefaultText => receiver(&[Type::Str, Type::Str]) && result == field,
+                    Op::GetDefaultInt => receiver(&[Type::Str, Type::Int]) && result == field,
+                    Op::PositionOrInt | Op::OptionalPositionOrInt => {
+                        receiver(&[Type::Str, Type::Int])
+                            && matches!(&args[1].kind, ExprKind::Str(name)
+                            if imre_ast::python_ast::location_index(name).is_some_and(|index| {
+                                if index >= 2 {
+                                    *op == Op::OptionalPositionOrInt && types.payload(result) == Some(Type::Int)
+                                } else {
+                                    *op == Op::PositionOrInt && result == Type::Int
+                                }
+                            }))
+                    }
+                    Op::SetNone => receiver(&[Type::Str, Type::None]) && result == Type::None,
+                    Op::SetText => receiver(&[Type::Str, Type::Str]) && result == Type::None,
+                    Op::SetInt => receiver(&[Type::Str, Type::Int]) && result == Type::None,
+                    Op::ReadOptionalInt | Op::OptionalPosition => {
+                        receiver(&[Type::Int]) && types.payload(result) == Some(Type::Int)
+                    }
                     Op::ReadInt | Op::Position => receiver(&[Type::Int]) && result == Type::Int,
                     Op::ReadNode => {
                         receiver(&[Type::Int]) && node(types.payload(result).unwrap_or(result))
@@ -1254,6 +1282,13 @@ impl Builtin {
             }
             Self::TupleGet => {
                 matches!(args, [tuple, index] if index.ty == Type::Int && types.homogeneous_tuple_element(tuple.ty) == Some(result))
+            }
+            Self::JsonIsInstance(mask) => {
+                *mask & !imre_ast::document::ParsedKind::ALL == 0
+                    && result == Type::Bool
+                    && matches!(args, [v] if matches!(
+                        types.payload(v.ty).unwrap_or(v.ty),
+                        Type::JsonRoot | Type::JsonValue | Type::JsonObject))
             }
             Self::JsonSetField(_) => {
                 signature(&[Type::JsonValue, Type::JsonRoot, Type::Str], Type::None)
@@ -1585,6 +1620,24 @@ impl Builtin {
             }
             Self::CacheClear => {
                 matches!(args, [state] if state.ty.cache_table().is_some()) && result == Type::None
+            }
+            Self::RecordCursor => {
+                matches!(args, [callback]
+                    if matches!(types.source_method_site(callback.ty), Some((_, _, Some(Type::Class(_)))))
+                    && types.signature(callback.ty).is_some_and(|(params, ret)|
+                        params.is_empty() && types.cursor_element(result) == Some(ret)))
+            }
+            Self::RequiredCursorNext => {
+                matches!(args, [cursor] if types.cursor_element(cursor.ty) == Some(result))
+            }
+            Self::FindTypedAttribute | Self::SetTypedAttribute | Self::DeleteTypedAttribute => {
+                matches!(args, [receiver, name, tail @ ..]
+                if matches!(receiver.ty, Type::Class(_)) && name.ty == Type::Str
+                && match self {
+                    Self::FindTypedAttribute => tail.is_empty() && types.payload(result).is_some_and(Type::is_attribute_payload),
+                    Self::SetTypedAttribute => matches!(tail, [v] if v.ty.is_attribute_payload()) && result == Type::None,
+                    _ => tail.is_empty() && result == Type::None,
+                })
             }
             Self::TupleCacheNew => args.is_empty() && matches!(result, Type::Tuple(_)),
             Self::TupleCacheResult => matches!(args, [value]
@@ -2098,6 +2151,7 @@ pub(crate) fn runtime_call_may_raise(name: &str) -> bool {
                 | "imre_path_link"
                 | "imre_path_replace"
                 | "imre_path_absolute"
+                | "imre_path_expanduser"
                 | "imre_path_with_name"
                 | "imre_path_change_extension"
                 | "imre_path_relative_to"
@@ -2105,6 +2159,7 @@ pub(crate) fn runtime_call_may_raise(name: &str) -> bool {
                 | "imre_path_stem"
                 | "imre_path_suffix"
                 | "imre_path_parts"
+                | "imre_path_parents"
                 | "imre_path_suffixes"
                 | "imre_path_resolve"
                 | "imre_tempdir_new"
@@ -2225,8 +2280,12 @@ pub(crate) fn runtime_call_may_raise(name: &str) -> bool {
                 | "imre_seq_repeat"
                 | "imre_str_repeat"
                 | "imre_seq_slice"
+                | "imre_tuple_slice"
                 | "imre_str_list_copy"
                 | "imre_record_shallow_copy"
+                | "imre_record_set_typed_attribute"
+                | "imre_record_delete_typed_attribute"
+                | "imre_cursor_next_required"
                 | "imre_dict_copy"
                 | "imre_dict_fromkeys_target"
                 | "imre_dict_get"

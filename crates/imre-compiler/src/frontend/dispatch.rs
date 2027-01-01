@@ -637,12 +637,11 @@ impl Checker<'_> {
             };
             inputs.push(self.coerce(argument.clone(), ty, at)?);
         }
-        self.calls.insert(method.id);
-        Ok(self.call_value(
-            &method,
-            method.returns,
-            ir::CallArgs::positional_at(inputs, site),
-        ))
+        // Like an explicit call, a slot can supply evidence for its
+        // parameters before its return layout is known. Propagating the
+        // provisional signature would specialize a consumer on None.
+        let returns = self.enter_source_call(at, &method)?;
+        Ok(self.call_value(&method, returns, ir::CallArgs::positional_at(inputs, site)))
     }
 
     /// `type(record)()` uses the default constructor of the actual fixed layout.

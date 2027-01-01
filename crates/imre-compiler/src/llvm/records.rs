@@ -99,6 +99,10 @@ pub(super) fn semantics(
                 | (u32::from(scalar_fields) << 6)
                 | display
                 | (u32::from(metadata.async_str) << 11)
+                | (metadata
+                    .attribute_type
+                    .map_or(0, |payload| payload.word_kind() as u32)
+                    << 16)
                 | (u32::from(module.types.identity_key(ty)) << 15)
                 | (u32::from(!metadata.traced_slots.is_empty()) << 13)
                 | (u32::from(metadata.traced_slots.iter().any(|&slot| {
@@ -211,7 +215,21 @@ pub(super) fn semantics(
                 module.types.tuple_origin(ty) == Some(crate::types::TupleOrigin::HashedRecord);
             let flags =
                 3 | (u32::from(exact) << 5) | (u32::from(leaf) << 6) | (u32::from(hashed) << 16);
-            (1, flags, "", "", "null".to_owned())
+            if let Some(edges) = module.types.recursive_slots(ty) {
+                // Trace only the tuple slots closing recursive list aliases.
+                // Indirect owners in lists, maps and union arms can keep a
+                // tuple alive independently of the graph's original root.
+                let layout = (0..fields.len()).map(|i| ("", u32::from(edges.contains(&i)) << 3));
+                (
+                    1,
+                    flags | (1 << 13) | (1 << 14),
+                    "",
+                    "",
+                    field_metadata(output, name, layout),
+                )
+            } else {
+                (1, flags, "", "", "null".to_owned())
+            }
         }
         _ => unreachable!("only public record layouts have value behavior"),
     };
@@ -326,6 +344,35 @@ mod tests {
                 .any(|line| line.starts_with("@semantics_tuple_")
                     && line.contains("{ i32 1, i32 67,"))
         );
+    }
+
+    #[test]
+    fn a_computed_field_replacement_transfers_its_temporary_owner() {
+        let source = include_str!("../../../../tests/fixtures/classes/field_transfers.py");
+        for plain_native in [false, true] {
+            let ir = compile(
+                source,
+                &CompileOptions {
+                    plain_native,
+                    ..CompileOptions::default()
+                },
+            )
+            .unwrap();
+            let function = ir
+                .split("\ndefine ")
+                .find(|f| f.contains("call i64 @int_add(") && f.contains("store ptr"))
+                .unwrap();
+            let line = function
+                .lines()
+                .find(|s| s.contains("call i64 @int_add("))
+                .unwrap();
+            let result = line.split_whitespace().next().unwrap();
+            assert!(function.contains(&format!("store i64 {result},")));
+            assert_eq!(
+                function.contains(&format!("call void @retain_int_nonzero(i64 {result})")),
+                plain_native
+            );
+        }
     }
 
     #[test]

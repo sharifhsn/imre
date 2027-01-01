@@ -96,9 +96,6 @@ impl Session {
         annotation: &Expr,
         actual: Type<'db>,
     ) -> bool {
-        use ruff_python_ast::Operator;
-        use ty_python_semantic::types::SpecialFormType;
-
         if let Some(Type::TypeAlias(alias)) = annotation.inferred_type(model) {
             // Reject cyclic aliases before following their written union arms.
             if super::annotation_type(model.db(), model, annotation).is_none() {
@@ -114,36 +111,100 @@ impl Session {
             )
             .unwrap_or(false);
         }
-        let mut pending = match annotation {
-            Expr::BinOp(union) if union.op == Operator::BitOr => {
-                vec![union.left.as_ref(), union.right.as_ref()]
-            }
-            Expr::Subscript(union)
-                if union.value.inferred_type(model)
-                    == Some(Type::SpecialForm(SpecialFormType::Union)) =>
+        // PEP 613 and ordinary assignment aliases do not produce a
+        // TypeAlias object. Resolve a single declaration in its own
+        // lexical scope. Never infer a union from the simplified type
+        // alone: an annotation of float also admits int in ty.
+        let db = model.db();
+        let binding = match annotation {
+            Expr::Name(name) => super::resolved_name_definition(
+                model,
+                name,
+                super::ImportAliasResolution::ResolveAliases,
+            ),
+            Expr::Attribute(attr)
+                if !matches!(attr.value.inferred_type(model), Some(Type::Union(_))) =>
             {
-                match union.slice.as_ref() {
-                    Expr::Tuple(members) => members.elts.iter().collect(),
-                    arm => vec![arm],
+                use ty_python_semantic::types::ide_support::ResolvedDefinition;
+                match ty_python_semantic::definitions_for_attribute(model, attr).as_slice() {
+                    [ResolvedDefinition::Definition(def)] => Some(*def),
+                    _ => None,
                 }
             }
-            _ => return false,
+            _ => None,
         };
+        if let Some(definition) = binding {
+            use ty_python_core::definition::DefinitionKind;
+            let parsed = ruff_db::parsed::parsed_module(db, definition.python_file(db)).load(db);
+            let value = match definition.kind(db) {
+                DefinitionKind::Assignment(a)
+                    if a.unpack().is_none() && a.target(&parsed).is_name_expr() =>
+                {
+                    Some(a.value(&parsed))
+                }
+                DefinitionKind::AnnotatedAssignment(a) if a.target(&parsed).is_name_expr() => {
+                    a.value(&parsed)
+                }
+                _ => None,
+            };
+            if let Some(value) = value {
+                let origin = SemanticModel::new(db, definition.program_file(db));
+                return Self::explicit_scalar_arm(&origin, value, actual);
+            }
+        }
+        Self::explicit_scalar_arm(model, annotation, actual)
+    }
+
+    fn explicit_scalar_arm<'db>(
+        model: &SemanticModel<'db>,
+        annotation: &Expr,
+        actual: Type<'db>,
+    ) -> bool {
+        use ruff_python_ast::Operator;
+        use ty_python_semantic::types::{KnownClass, SpecialFormType};
         let db = model.db();
         let env = model.program_environment();
         let Some(actual) = Self::scalar_layout(db, &env, actual, ScalarMatch::Assignable) else {
             return false;
         };
+        let mut pending = vec![annotation];
         while let Some(arm) = pending.pop() {
-            if let Expr::BinOp(part) = arm
-                && part.op == Operator::BitOr
-            {
-                pending.extend([part.left.as_ref(), part.right.as_ref()]);
-            } else if super::annotation_type(db, model, arm)
-                .and_then(|ty| Self::scalar_layout(db, &env, ty, ScalarMatch::Exact))
-                == Some(actual)
-            {
-                return true;
+            match arm {
+                Expr::BinOp(part) if part.op == Operator::BitOr => {
+                    pending.extend([part.left.as_ref(), part.right.as_ref()]);
+                }
+                Expr::Subscript(part)
+                    if part.value.inferred_type(model)
+                        == Some(Type::SpecialForm(SpecialFormType::Union)) =>
+                {
+                    match part.slice.as_ref() {
+                        Expr::Tuple(members) => pending.extend(members.elts.iter()),
+                        member => pending.push(member),
+                    }
+                }
+                _ if std::ptr::eq(arm, annotation) => return false,
+                _ => {
+                    let Some(ty) = super::annotation_type(db, model, arm) else {
+                        continue;
+                    };
+                    if Self::scalar_layout(db, &env, ty, ScalarMatch::Exact) == Some(actual) {
+                        return true;
+                    }
+                    // Evaluated operators see class objects instead of instances.
+                    // Compare the resolved class definition, never the spelling.
+                    if ty.is_class_literal() {
+                        let class = match actual {
+                            crate::ir::Type::Bool => KnownClass::Bool,
+                            crate::ir::Type::Int => KnownClass::Int,
+                            _ => continue,
+                        };
+                        if let Some(definition) = ty.definition(db, &env)
+                            && class.to_instance(db, &env).definition(db, &env) == Some(definition)
+                        {
+                            return true;
+                        }
+                    }
+                }
             }
         }
         false

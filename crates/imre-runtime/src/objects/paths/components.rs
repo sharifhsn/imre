@@ -160,6 +160,38 @@ pub unsafe extern "C" fn imre_path_parts(path: *const Object) -> *const Word {
     )
 }
 
+/// Materialize lexical ancestors for an immediately consumed parents view.
+/// Start with the direct parent and include the anchor exactly once. A root
+/// has no ancestors and a literal '..' remains an ordinary component.
+///
+/// # Safety
+/// The caller roots a concrete path. Each later cursor is owned by the
+/// accumulating field vector. No user code runs while computing parents.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_path_parents(path: *const Object) -> *const Word {
+    use crate::objects::records::tuples::tuple_from_words;
+    use crate::objects::words::{OwnedWord, WordKind};
+    let mut parents = Vec::new();
+    let mut cursor = path;
+    // SAFETY: each path remains live through the lexical basename test.
+    while unsafe { object(cursor).0.with(|s| !s.basename().is_empty()) } {
+        if parents.try_reserve(1).is_err() {
+            return Error::memory_error().returning(std::ptr::null());
+        }
+        // SAFETY: the previous borrow ended and the cursor is rooted.
+        cursor = unsafe { imre_path_parent(cursor) };
+        if cursor.is_null() {
+            return std::ptr::null();
+        }
+        // SAFETY: parent transfers one path owner, also on Windows paths.
+        parents.push(unsafe { OwnedWord::from_owned(cursor as Word, WordKind::OBJECT) });
+    }
+    finish(
+        tuple_from_words(parents.into_iter()).map(|tuple| tuple.into_word() as *const Word),
+        std::ptr::null(),
+    )
+}
+
 /// # Safety
 /// The input path stays rooted until each suffix is installed in its own result list.
 #[unsafe(no_mangle)]

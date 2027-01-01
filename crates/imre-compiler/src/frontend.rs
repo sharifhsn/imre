@@ -303,6 +303,8 @@ struct ClassInfo<'a> {
     cached: HashMap<usize, function_caches::Policy>,
     cached_properties: cached_properties::Slots,
     setup_fields: unittest_setup::Slots,
+    /// The common payload of each class reached by checked reflective operations.
+    attribute_types: Vec<std::cell::Cell<Option<Type>>>,
     generators: HashSet<usize>,
     // Original signature and a separately checked specialization for this call site.
     delegated_rows: HashMap<(ModuleId, TextRange), (usize, Signature)>,
@@ -629,6 +631,7 @@ impl<'a> ClassInfo<'a> {
             cached: HashMap::new(),
             cached_properties,
             setup_fields,
+            attribute_types: vec![std::cell::Cell::new(None); declarations.definitions.len()],
             generators: HashSet::new(),
             delegated_rows: HashMap::new(),
             buffer_calls: HashMap::new(),
@@ -1297,7 +1300,7 @@ fn lower_graph(
                         if signature.asynchronous
                             || function.returns.is_none()
                             || !signature.params.iter().all(|p| {
-                                (types.hashable_key(p.ty)
+                                (function_caches::key_supported(&types, p.ty)
                                     || function_caches::record_key(&classes, p.ty)
                                     || signature.params.len() > 1 && p.ty == Type::Bool)
                                     && p.default.is_none()
@@ -1371,13 +1374,18 @@ fn lower_graph(
                 index,
             };
             let kind = class.method_kinds[index];
-            // property(get, set) retains the original functions. Both spellings
-            // must infer one signature even if only the property is used.
-            if matches!(
-                kind,
-                crate::classes::MethodKind::Property | crate::classes::MethodKind::PropertySetter
-            ) && let Some(original) =
-                classes.methods[class_id].get(method.function.name.as_str())
+            // property(get, set) and reflected operator aliases retain the
+            // original function. Infer its arguments and return once, even
+            // if only one spelling is called. An inherited alias still
+            // refers to its original implementation after an override.
+            let alias = match kind {
+                crate::classes::MethodKind::Property
+                | crate::classes::MethodKind::PropertySetter => true,
+                crate::classes::MethodKind::Instance => method.name != method.function.name,
+                _ => false,
+            };
+            if alias
+                && let Some(original) = classes.methods[class_id].get(method.function.name.as_str())
                 && let Some(owner) = original.method
                 && class.method_kinds[owner.index] == crate::classes::MethodKind::Instance
                 && class.method_origins[owner.index] == class.method_origins[index]
@@ -2191,6 +2199,7 @@ fn lower_graph(
     } else {
         Vec::new()
     };
+    classes.finish_attribute_layouts(&types);
     globals
         .class_data
         .borrow_mut()
@@ -2585,7 +2594,7 @@ fn signature(
             .unwrap_or(module);
         let source = origin.map_or(source, |id| &graph.modules[id].source);
         let sequence = parameter.annotation().is_some_and(|value|
-            matches!(value, ast::Expr::Subscript(subscript) if annotations::sequence_annotation(graph.resolve(module, &subscript.value))));
+            matches!(value, ast::Expr::Subscript(subscript) if annotations::sequence_annotation(graph.resolve_type(module, &subscript.value))));
         let empty_sequence = sequence
             && matches!(parameter.default.as_deref(), Some(ast::Expr::Tuple(tuple)) if tuple.elts.is_empty());
         let default = parameter.default.as_deref().map(|value| {
@@ -2703,9 +2712,9 @@ fn signature(
         } else {
             annotation.map(|value| {
                     if let ast::Expr::Subscript(sequence) = value
-                        && (annotations::sequence_annotation(graph.resolve(module, &sequence.value))
+                        && (annotations::sequence_annotation(graph.resolve_type(module, &sequence.value))
                             || (method.is_none() && parameter.default.is_none()
-                                && graph.resolve(module, &sequence.value)==Some(Binding::Intrinsic(Intrinsic::Iterable))
+                                && graph.resolve_type(module, &sequence.value)==Some(Binding::Intrinsic(Intrinsic::Iterable))
                                 && sequences::iteration_only(function, parameter.name().as_str())))
                     {
                         let tuple_reads = sequences::check_reads(
@@ -2735,7 +2744,10 @@ fn signature(
                                 && !class_info.has_concrete_subclasses(m.class)
                                 && !function.name.as_str().starts_with("__")
                         });
-                        if tuple_reads && parameter.default.is_none() {
+                        if matches!(tuple_reads, sequences::Layout::ListOrTuple) && parameter.default.is_none() && direct {
+                            return Ok(types.sequence_union(list));
+                        }
+                        if matches!(tuple_reads, sequences::Layout::Specialize) && parameter.default.is_none() {
                             if direct {
                                 sequence_parameters.push((index, list));
                             } else if element == Type::Str
@@ -3081,7 +3093,7 @@ annotation_in_class(value, graph,module,classes,types,owner)
                 annotation_in_class(&subscript.slice, graph, module, classes, types, owner)
                     .map(|_| Type::Bool)
             } else if let ast::Expr::Subscript(subscript) = value
-                && graph.resolve(module, &subscript.value)
+                && graph.resolve_type(module, &subscript.value)
                     == Some(Binding::Intrinsic(Intrinsic::Iterator))
                 && !imre_ast::code_flags::is_generator(method.map_or(&function.body, |context| {
                     &classes.definitions[context.class].methods[context.index].body
@@ -3099,7 +3111,7 @@ annotation_in_class(value, graph,module,classes,types,owner)
                         .map(|element| types.cursor(element))
                 }
             } else if let ast::Expr::Subscript(subscript) = value
-                && annotations::sequence_annotation(graph.resolve(module, &subscript.value))
+                && annotations::sequence_annotation(graph.resolve_type(module, &subscript.value))
             {
                 annotation_in_class(&subscript.slice, graph, module, classes, types, owner).map(
                     |element| {
@@ -3113,6 +3125,24 @@ annotation_in_class(value, graph,module,classes,types,owner)
                 )
             } else if document_return == Some(documents::ANY) {
                 Ok(Type::ObjectValue)
+            } else if let Some(arms) =
+                import_errors::available_return_arms(graph, module, function, value)
+            {
+                let members = arms
+                    .into_iter()
+                    .map(|arm| annotation_in_class(arm, graph, module, classes, types, owner))
+                    .collect::<StdResult<Vec<_>, _>>()?;
+                if let [only] = members.as_slice() {
+                    Ok(*only)
+                } else {
+                    annotation_union(types, classes, members).ok_or_else(|| {
+                        Report::at(
+                            &graph.modules[module].source,
+                            value,
+                            "return alternatives have no native representation",
+                        )
+                    })
+                }
             } else {
                 annotation_in_class(value, graph, module, classes, types, owner)
             }
@@ -3560,6 +3590,29 @@ fn annotation_with_aliases(
     if let Some(Binding::TypeAlias(origin, index)) = binding {
         let module = &graph.modules[origin];
         if let Some(value) = module.aliases[index].annotation_value(module) {
+            if let ast::Expr::Subscript(list) = value
+                && (matches!(&*list.value, ast::Expr::Name(name) if name.id == "list")
+                    || graph.resolve_type(origin, &list.value)
+                        == Some(Binding::Intrinsic(Intrinsic::Named("typing.List"))))
+                && graph.resolve_type(origin, &list.slice)
+                    != Some(Binding::Intrinsic(Intrinsic::Any))
+            {
+                return types
+                    .list_alias((origin, index), || {
+                        annotation_with_aliases(
+                            &list.slice,
+                            graph,
+                            (origin, &module.source),
+                            classes,
+                            types,
+                            owner,
+                            alias_depth + 1,
+                        )
+                    })?
+                    .ok_or_else(|| {
+                        invalid("recursive list aliases require fixed tuple back references")
+                    });
+            }
             return annotation_with_aliases(
                 value,
                 graph,
@@ -4111,7 +4164,7 @@ fn annotation_with_aliases(
                 }
             }
             item if matches!(
-                graph.resolve(module, item),
+                graph.resolve_type(module, item),
                 Some(Binding::Intrinsic(
                     Intrinsic::Iterable | Intrinsic::Iterator
                 ))
@@ -4120,7 +4173,8 @@ fn annotation_with_aliases(
                 let element = nested(&value.slice)?;
                 if owner.is_some_and(|id| classes.definitions[id].dataclass.is_some())
                     && element == Type::Str
-                    && graph.resolve(module, item) == Some(Binding::Intrinsic(Intrinsic::Iterable))
+                    && graph.resolve_type(module, item)
+                        == Some(Binding::Intrinsic(Intrinsic::Iterable))
                 {
                     Ok(Type::StringIterable)
                 } else {
@@ -4484,7 +4538,7 @@ struct Checker<'a> {
     document_list_sites: HashMap<usize, u32>,
     nullable_assignments: HashMap<String, Type>,
     /// Fresh store whose only handler assigns None to the same local.
-    optional_text_store: Option<TextRange>,
+    optional_handler_store: Option<TextRange>,
     /// Private module loop names that have an adjacent explicit deletion.
     module_loop_flags: HashMap<String, (TextRange, usize)>,
     bound_flags: HashMap<String, usize>,
@@ -4643,7 +4697,7 @@ impl<'a> Checker<'a> {
             unstored_targets: HashSet::new(),
             document_list_sites: HashMap::new(),
             nullable_assignments: HashMap::new(),
-            optional_text_store: None,
+            optional_handler_store: None,
             module_loop_flags: HashMap::new(),
             bound_flags: HashMap::new(),
             omitted_assert_locals: HashMap::new(),
@@ -4747,6 +4801,21 @@ impl<'a> Checker<'a> {
             }
             if layout.kind == ParameterKind::Variadic && parameter.annotation().is_some() {
                 self.positional_pack = Some((parameter.name().to_string(), slot));
+            }
+            if layout.ty == Type::None
+                && parameter.annotation().is_none()
+                && self
+                    .inference
+                    .is_some_and(|inference| inference.none_default(signature.id, index))
+            {
+                self.assigned.set_value_source(
+                    slot,
+                    Some(ValueSource::NoneDefault {
+                        function: signature.id,
+                        index,
+                        slot,
+                    }),
+                );
             }
             if self.types.element(layout.ty).is_some()
                 && parameter.annotation().is_none()
@@ -5696,7 +5765,7 @@ impl<'a> Checker<'a> {
                     .find_map(|arm| self.types.var_tuple_element(arm))
             })
             && source != target
-            && self.types.text_enum_view(source, target)
+            && self.types.tuple_item_view(source, target)
         {
             let view = Expr {
                 ty: self.types.var_tuple(target),
@@ -5715,10 +5784,7 @@ impl<'a> Checker<'a> {
             return self.coerce(tuple, expected, node);
         }
         if let Some(element) = self.types.var_tuple_element(expected)
-            && self
-                .types
-                .fields(value.ty)
-                .is_some_and(|fields| fields.iter().all(|&ty| ty == element))
+            && self.types.variable_tuple_view(value.ty, element)
         {
             return Ok(Expr {
                 ty: expected,
@@ -5910,32 +5976,9 @@ impl<'a> Checker<'a> {
             };
             return Ok(Expr { ty: expected, kind });
         }
-        // Each text or enum arm has a stable tag. Widening by adding
-        // alternatives preserves every existing payload and its owner.
-        if matches!(value.ty, Type::Union(_)) && self.types.text_enum_view(value.ty, expected) {
-            return Ok(Expr {
-                ty: expected,
-                kind: ExprKind::Builtin(Builtin::RecordView, vec![value]),
-            });
-        }
         // Adding concrete stream wrappers never changes the owner or tag
         // of a previously checked stream. Dropping a record arm is unsafe.
         if self.types.stream_widens(value.ty, expected) {
-            return Ok(Expr {
-                ty: expected,
-                kind: ExprKind::Builtin(Builtin::RecordView, vec![value]),
-            });
-        }
-        // Text, buffer and path unions share the same representation for each member.
-        if let (Some(actual), Some(target)) =
-            (self.types.members(value.ty), self.types.members(expected))
-            && actual.iter().all(|ty| {
-                matches!(
-                    ty,
-                    Type::Int | Type::Str | Type::Bytes | Type::ByteArray | Type::Path
-                ) && target.contains(ty)
-            })
-        {
             return Ok(Expr {
                 ty: expected,
                 kind: ExprKind::Builtin(Builtin::RecordView, vec![value]),
@@ -7018,13 +7061,18 @@ impl<'a> Checker<'a> {
         }
         if !matches!(
             receiver.ty,
-            Type::Str | Type::Bytes | Type::ByteArray | Type::JsonRoot | Type::JsonValue
+            Type::Str
+                | Type::Bytes
+                | Type::ByteArray
+                | Type::JsonRoot
+                | Type::JsonValue
+                | Type::VarTuple(_)
         ) && self.types.element(receiver.ty).is_none()
         {
             return Err(error(
                 self.source,
                 slice,
-                "slicing requires a concrete list, string, or bytes",
+                "slicing requires a concrete list, tuple, string, or bytes",
             ));
         }
         let ty = self.types.sequence_layout(receiver.ty);
@@ -7174,6 +7222,7 @@ impl<'a> Checker<'a> {
             | ValueSource::LiteralStrings(_)
             | ValueSource::InferredListReturn(_)
             | ValueSource::InferredListParameter { .. }
+            | ValueSource::NoneDefault { .. }
             | ValueSource::Function(_)
             | ValueSource::MapOrigins(_)
             | ValueSource::ReboundMethod => None,
@@ -7640,7 +7689,10 @@ impl<'a> Checker<'a> {
         if let Some(rows) = integer_rows {
             return self.integer_row_loop(loop_, rows, emit);
         }
-        let module_flag = self.module_loop_flag(loop_);
+        let bound_flag = self.module_loop_flag(loop_).or_else(|| {
+            let name = loop_.target.as_name_expr()?.id.as_str();
+            self.bound_flags.get(name).copied()
+        });
         self.lower_iteration_after(
             (target, index),
             input,
@@ -7648,7 +7700,7 @@ impl<'a> Checker<'a> {
             Vec::new(),
             written,
             |checker, body| {
-                if let Some(flag) = module_flag {
+                if let Some(flag) = bound_flag {
                     body.push(Statement::Assign(flag, Expr::boolean(true)));
                 }
                 if let Some(domain) = item_strings
@@ -7699,6 +7751,9 @@ impl<'a> Checker<'a> {
                         kind: ExprKind::Field(Box::new(self.local(captured)), index),
                     },
                 ));
+                if let Some(&flag) = self.bound_flags.get(target.id.as_str()) {
+                    body.push(Statement::Assign(flag, Expr::boolean(true)));
+                }
                 body
             });
             self.lower_block(&loop_.body, output)?;
@@ -8276,7 +8331,7 @@ impl<'a> Checker<'a> {
                 && self.name_generator(name, value, body)?
             {
                 true
-            } else if let Some(stores) = self.convert_fresh_text(statement, first_store)? {
+            } else if let Some(stores) = self.convert_fresh_integer_input(statement, first_store)? {
                 statements::append_block(body, stores);
                 true
             } else if !self.module_scope
@@ -8295,7 +8350,11 @@ impl<'a> Checker<'a> {
                     ast::Stmt::For(_) => false,
                     ast::Stmt::If(_) | ast::Stmt::Assert(_) => {
                         statements.get(index + 1).is_some_and(|next| {
-                            next.is_return_stmt() || next.is_if_stmt() || length_guard.is_some()
+                            next.is_return_stmt()
+                                || next.is_if_stmt()
+                                || next.is_for_stmt()
+                                || next.is_expr_stmt()
+                                || length_guard.is_some()
                         })
                     }
                     _ => true,
@@ -8873,6 +8932,29 @@ impl<'a> Checker<'a> {
                             true,
                         ));
                     }
+                    if matches!(ty, Type::Union(_)) && ty == self.types.int_or_float() {
+                        // Hold the receiver until the store. The ordinary numeric
+                        // union operation captures the old value before the RHS,
+                        // even if the latter writes through another alias.
+                        let slot = self.hidden(receiver.ty);
+                        let old = Expr {
+                            ty,
+                            kind: ExprKind::Field(Box::new(self.local(slot)), field),
+                        };
+                        let rhs = self.expr(&assign.value)?;
+                        let result = self.binary_expr(assign.op, old, rhs, statement)?;
+                        let value = self.coerce(result, ty, statement)?;
+                        return Ok((
+                            vec![Statement::Scope {
+                                body: vec![
+                                    Statement::Assign(slot, receiver),
+                                    Statement::set_field(self.local(slot), field, value),
+                                ],
+                                clear: vec![slot],
+                            }],
+                            true,
+                        ));
+                    }
                     if !matches!(ty, Type::Int | Type::Float) {
                         return Err(error(
                             self.source,
@@ -9078,6 +9160,10 @@ impl<'a> Checker<'a> {
                     }
                     if let ast::Expr::Attribute(attr) = target {
                         let receiver = self.expr(&attr.value)?;
+                        if matches!(receiver.ty, Type::PythonAst(_)) {
+                            statements.push(python_ast::delete(receiver, attr.attr.as_str()));
+                            continue;
+                        }
                         if let Some(delete) =
                             self.delete_late_attribute(&receiver, attr.attr.as_str())
                         {
@@ -10044,12 +10130,8 @@ impl<'a> Checker<'a> {
 
     /// Plan storage for one fresh local. Do not declare or initialize it before
     /// checking the RHS, which can raise before the first store takes place.
-    fn optional_text_target(&self, stmt: &ast::StmtTry) -> Option<TextRange> {
-        if self.module_scope
-            || self.block_depth != 1
-            || !stmt.orelse.is_empty()
-            || !stmt.finalbody.is_empty()
-        {
+    fn optional_handler_target(&self, stmt: &ast::StmtTry) -> Option<TextRange> {
+        if self.module_scope || !stmt.orelse.is_empty() || !stmt.finalbody.is_empty() {
             return None;
         }
         let [ast::Stmt::Assign(store)] = stmt.body.as_slice() else {
@@ -10069,8 +10151,7 @@ impl<'a> Checker<'a> {
             || !matches!(fallback.targets.as_slice(), [ast::Expr::Name(n)] if n.id == name.id)
             || self.names.contains_key(name.id.as_str())
             || self.nullable_assignments.contains_key(name.id.as_str())
-            || self.exception_category(handler.type_.as_deref()?)?
-                != exception_kind("AttributeError")?
+            || self.exception_category(handler.type_.as_deref()?).is_none()
         {
             return None;
         }
@@ -10108,15 +10189,34 @@ impl<'a> Checker<'a> {
             self.take_breaks()
         };
         let outer_body = std::mem::replace(&mut self.in_try_body, true);
-        let hint = self.optional_text_target(try_);
-        let previous = std::mem::replace(&mut self.optional_text_store, hint);
-        let protected = self.block(&try_.body);
-        self.optional_text_store = previous;
+        let hint = self.optional_handler_target(try_);
+        let previous = std::mem::replace(&mut self.optional_handler_store, hint);
+        let absent = try_.body.first().and_then(|stmt| {
+            self.graph
+                .missing_import(self.module, stmt)
+                .map(|root| (stmt, root.to_owned()))
+        });
+        let protected = if let Some((statement, name)) = &absent {
+            let origin = self.fixed_origin(statement.range(), None);
+            let exception = self.missing_module_error(name);
+            Ok((
+                vec![Statement::raise_at(exception, None, Some(origin))],
+                false,
+            ))
+        } else {
+            self.block(&try_.body)
+        };
+        self.optional_handler_store = previous;
         self.in_try_body = outer_body;
         let (body, body_falls) = protected?;
         let reachable = self.reachable;
         self.reachable &= body_falls;
-        let (orelse, else_falls) = self.placed_suite(&try_.orelse)?;
+        let (orelse, else_falls) = if absent.is_some() {
+            // A failed import never executes the success suite.
+            (Vec::new(), false)
+        } else {
+            self.placed_suite(&try_.orelse)?
+        };
         self.reachable = reachable;
         let mut normal_exit = (body_falls && else_falls).then(|| self.local_state());
 
@@ -10765,8 +10865,17 @@ impl<'a> Checker<'a> {
         } else if let Some(partial) = self.types.partial_function(value.ty) {
             // Different partials can share a call signature without sharing a capture frame.
             self.coerce(value, partial.callable, target)?
-        } else if value.ty == Type::Str && self.optional_text_store == Some(target.range()) {
-            self.coerce(value, self.types.optional(Type::Str), target)?
+        } else if value.ty == Type::Int
+            && self
+                .types
+                .numeric_accumulator(self.module, target.start().to_u32())
+        {
+            self.coerce(value, self.types.int_or_float(), target)?
+        } else if matches!(value.ty, Type::Str | Type::Class(_))
+            && self.optional_handler_store == Some(target.range())
+        {
+            let optional = self.types.optional(value.ty);
+            self.coerce(value, optional, target)?
         } else if let Some(&nullable) = self.nullable_assignments.get(name.id.as_str())
             && (value.ty == Type::None || self.types.payload(nullable) == Some(value.ty))
         {
@@ -11113,6 +11222,29 @@ impl<'a> Checker<'a> {
             return Ok(Expr {
                 ty: Type::Str,
                 kind: ExprKind::Builtin(Builtin::PercentFormat, vec![left, right]),
+            });
+        }
+        if op == ast::Operator::Mod
+            && left.ty == Type::Str
+            && self.types.is_plain_tuple(right.ty)
+            && let Some(fields) = self.types.fields(right.ty)
+            && fields
+                .iter()
+                .any(|&ty| matches!(self.types.element(ty), Some(Type::Class(_))))
+            && fields
+                .iter()
+                .all(|&ty| ty.is_format_scalar() || self.types.element(ty).is_some())
+            && let Some(methods) = self.field_repr_methods(right.ty, &node)?
+        {
+            // The formatter receives the complete tuple. Conversions, callbacks
+            // and errors run in format order, after argument evaluation.
+            self.calls.extend(&methods);
+            return Ok(Expr {
+                ty: Type::Str,
+                kind: ExprKind::Builtin(
+                    Builtin::PercentFormatWithMethods(methods),
+                    vec![left, right],
+                ),
             });
         }
         if op == ast::Operator::Pow {
@@ -11474,7 +11606,32 @@ impl<'a> Checker<'a> {
             .iter()
             .map(|at| self.expr(at).map(Self::inferred_stream))
             .collect::<StdResult<Vec<_>, _>>()?;
-        let shared = self.classes.declarations.shared_record_view(&values);
+        let shared = self
+            .classes
+            .declarations
+            .shared_record_view(&values)
+            .or_else(|| {
+                // Match an annotated list[T | None] regardless of display order.
+                // Only add presence to an existing invariant payload. Nested
+                // mutable containers must not change their element type here.
+                if !values
+                    .iter()
+                    .any(|v| matches!(v.ty, Type::None | Type::Optional(_)))
+                {
+                    return None;
+                }
+                let ty = values.iter().find(|v| v.ty != Type::None)?.ty;
+                let payload = self.types.payload(ty).unwrap_or(ty);
+                if matches!(payload, Type::Unrepresented | Type::ObjectValue)
+                    || !values.iter().all(|item| {
+                        item.ty == Type::None
+                            || self.types.payload(item.ty).unwrap_or(item.ty) == payload
+                    })
+                {
+                    return None;
+                }
+                Some(self.types.optional(payload))
+            });
         let mut element = values.first().map_or(Type::Int, |item| item.ty);
         let mut mixed = false;
         for (item, value) in values.iter().zip(&list.elts) {
@@ -11613,7 +11770,8 @@ impl<'a> Checker<'a> {
                 self.unstored_targets.remove(&slot);
                 self.graph
                     .checked_unbound_local_read(self.module, expression.range());
-                return Ok(self.checked_bound_read(slot, flag, name));
+                let origin = self.fixed_origin(expression.range(), None);
+                return Ok(self.checked_bound_read(slot, flag, name, origin));
             }
             return Err(error(
                 self.source,
@@ -12657,8 +12815,16 @@ impl<'a> Checker<'a> {
                             ty => ty,
                         };
                         if !fields.is_empty()
-                            && (!matches!(scalar, Type::Str | Type::Int | Type::Bool | Type::Bytes)
-                                || fields.iter().any(|&field| field != scalar))
+                            && (!matches!(
+                                scalar,
+                                Type::Str
+                                    | Type::Int
+                                    | Type::Bool
+                                    | Type::Bytes
+                                    | Type::IntEnum(_)
+                                    | Type::StrEnum(_)
+                                    | Type::Enum(_)
+                            ) || fields.iter().any(|&field| field != scalar))
                         {
                             self.defer_layout_error(compare);
                         }
@@ -12963,7 +13129,7 @@ impl<'a> Checker<'a> {
                     });
                 }
                 if let Some(first) = values.first()
-                    && self.types.ordered_tuple_pair(first.ty)
+                    && self.types.ordered_tuple_comparison(first.ty)
                     && values.iter().all(|v| v.ty == first.ty)
                     && compare
                         .ops
@@ -15408,6 +15574,12 @@ impl<'a> Checker<'a> {
             }
         }
         if let ast::Expr::Attribute(method) = &*call.func
+            && method.attr.as_str() == "intersection"
+            && self.unshadowed_builtin(&method.value, "set")
+        {
+            return self.unbound_intersection(call);
+        }
+        if let ast::Expr::Attribute(method) = &*call.func
             && method.attr.as_str() == "popitem"
             && self.unshadowed_builtin(&method.value, "dict")
         {
@@ -16581,11 +16753,7 @@ impl<'a> Checker<'a> {
             }
             Some(Binding::Intrinsic(Intrinsic::GetCwd { bytes })) => {
                 self.arguments(call, &[], None)?;
-                let op = ir::ProcessOperation::GetCwd { bytes };
-                return Ok(Expr {
-                    ty: if bytes { Type::Bytes } else { Type::Str },
-                    kind: ExprKind::Builtin(Builtin::process(op), vec![]),
-                });
+                return Ok(paths::current_directory(bytes));
             }
             Some(Binding::Intrinsic(Intrinsic::Popen)) => return self.popen(call, None),
             Some(Binding::Intrinsic(Intrinsic::PopenCleanup)) => {
@@ -16930,6 +17098,11 @@ impl<'a> Checker<'a> {
             .as_attribute_expr()
             .map(|attr| (attr, self.resolve(&attr.value)));
         if let Some((attr, base)) = attribute {
+            if base == Some(Binding::Intrinsic(Intrinsic::Path))
+                && matches!(attr.attr.as_str(), "cwd" | "home")
+            {
+                return self.path_class_directory(call, attr.attr.as_str());
+            }
             if let Some(Binding::Intrinsic(
                 mapping @ (Intrinsic::Environ | Intrinsic::EnvironBytes),
             )) = base
@@ -18479,8 +18652,8 @@ impl<'a> Checker<'a> {
             let mut values = Vec::new();
             for arg in &call.arguments.args {
                 let mut value = self.evaluated_argument(arg)?;
-                if self.builtin_path_display(value.ty) {
-                    value = self.path_text(value, arg)?;
+                if self.printed_path(value.ty) {
+                    value = self.checked_string(value, call)?;
                 }
                 if !matches!(
                     value.ty,
@@ -18703,8 +18876,13 @@ impl<'a> Checker<'a> {
         let tuple_dir =
             name == "dir" && call.arguments.keywords.is_empty() && call.arguments.args.len() == 1;
         if tuple_dir {
-            // Static tuple declarations may be used as constructors but not as first-class values.
             let target = &call.arguments.args[0];
+            if let Some(Binding::Module(id)) = self.resolve(target)
+                && let Some(names) = self.module_directory(id, call)
+            {
+                return Ok(names);
+            }
+            // Static tuple declarations are only usable as constructors.
             if self.unshadowed_builtin(target, "tuple")
                 || matches!(
                     self.namedtuple_factory(self.resolve(target)),
@@ -18740,8 +18918,8 @@ impl<'a> Checker<'a> {
             {
                 field_names = Some(domain);
             }
-            args.push(if name == "print" && self.builtin_path_display(value.ty) {
-                self.path_text(value, arg)?
+            args.push(if name == "print" && self.printed_path(value.ty) {
+                self.checked_string(value, call)?
             } else {
                 value
             });
@@ -19257,10 +19435,12 @@ impl<'a> Checker<'a> {
             && let Some(slot) = self.setup_field(receiver.ty, member)
         {
             self.reject_builtin_keywords(call)?;
-            return Ok(Expr {
-                ty: Type::Bool,
-                kind: ExprKind::Field(Box::new(receiver.clone()), slot.ready),
-            });
+            return Ok(slot.present(self.types, receiver.clone()));
+        }
+        if matches!(name, "setattr" | "getattr" | "hasattr" | "delattr")
+            && let Some(value) = self.typed_attribute_builtin(name, &args, call)?
+        {
+            return Ok(value);
         }
         if name == "hasattr"
             && let [receiver, key] = args.as_slice()
@@ -19308,16 +19488,8 @@ impl<'a> Checker<'a> {
         {
             return Ok(value);
         }
-        if matches!(name, "getattr" | "hasattr")
-            && args.len() == 2
-            && matches!(args[0].ty, Type::PythonAst(_))
-            && args[1].ty == Type::Str
-        {
-            let (op, ty) = if name == "getattr" {
-                (imre_ast::python_ast::AstOp::Get, python_ast::FIELD)
-            } else {
-                (imre_ast::python_ast::AstOp::Has, Type::Bool)
-            };
+        if let Some((op, ty)) = python_ast::reflection(name, &args, self.types) {
+            self.reject_builtin_keywords(call)?;
             return Ok(python_ast::operation(op, ty, args));
         }
         if name == "repr" && args.len() == 1 && matches!(args[0].ty, Type::PythonAst(_)) {
@@ -19512,7 +19684,9 @@ impl<'a> Checker<'a> {
             "id" if args.len() == 1 && args[0].ty == Type::Float => {
                 return Err(self.unsupported_builtin("float identity", call));
             }
-            "id" if args.len() == 1 && (args[0].ty == Type::Hash || self.types.stable_tuple_identity(args[0].ty)) => {
+            "id" if args.len() == 1 && (matches!(args[0].ty, Type::Hash | Type::Cursor(_))
+                    || matches!(args[0].ty, Type::Class(_)) && !self.types.is_value_struct(args[0].ty)
+                    || self.types.stable_tuple_identity(args[0].ty)) => {
                 (Builtin::PointerIdentity, Type::Int)
             }
             "id" if args.len() == 1

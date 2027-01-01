@@ -4,6 +4,10 @@
 use ruff_text_size::TextRange;
 use std::num::NonZeroU32;
 
+mod attributes;
+mod edits;
+pub use attributes::{Attribute, Metadata, location_index};
+pub use edits::{Edit, EditError};
 mod lower;
 mod operations;
 pub use lower::{Mode, Options, ParseError, parse};
@@ -14,13 +18,14 @@ pub use operations::{AstOp, AstType};
 pub enum Layout {
     Node(Kind),
     Nodes(Kind),
+    NullableNodes(Kind),
     Text,
     Texts,
     Integer,
     Constant,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Field {
     pub name: &'static str,
     pub layout: Layout,
@@ -33,6 +38,7 @@ pub struct Schema {
     pub parent: Kind,
     pub located: bool,
     pub fields: &'static [Field],
+    pub field_names: &'static [&'static str],
 }
 
 macro_rules! kinds {
@@ -55,6 +61,7 @@ macro_rules! kinds {
                     name: $name,
                     parent: Kind::$base,
                     located: $located,
+                    field_names: &[$($field,)*],
                     fields: &[$(Field {
                         name: $field,
                         layout: Layout::$layout $(($item))?,
@@ -131,6 +138,7 @@ pub struct Arena {
     ends: Vec<u32>,
     literals: Vec<Literal>,
     lines: Vec<u32>,
+    changes: Option<Box<edits::Changes>>,
 }
 
 #[derive(Clone, Copy)]
@@ -149,7 +157,8 @@ pub struct Sequence<'a> {
 #[derive(Clone, Copy)]
 pub enum Value<'a> {
     None,
-    Integer(i32),
+    Integer(i64),
+    Names(Kind, Metadata),
     Literal(&'a Literal),
     Text(&'a str),
     Node(Node<'a>),
@@ -179,6 +188,7 @@ impl Arena {
             ends: vec![0],
             literals: Vec::new(),
             lines,
+            changes: None,
         }
     }
 
@@ -233,27 +243,6 @@ impl Arena {
             self.extra[row.words[0] as usize + index]
         }
     }
-
-    /// Clear an optional text field in place. Sibling handles share the
-    /// mutation. An absent string and an empty string have distinct IDs.
-    pub fn clear_text(&mut self, id: NodeId, name: &str) -> bool {
-        let Some(row) = self.rows.get_mut(id.index()) else {
-            return false;
-        };
-        let Some(index) = row.kind.field_index(name) else {
-            return false;
-        };
-        let fields = row.kind.schema().fields;
-        if !fields[index].optional || fields[index].layout != Layout::Text {
-            return false;
-        }
-        if fields.len() <= row.words.len() {
-            row.words[index] = 0;
-        } else {
-            self.extra[row.words[0] as usize + index] = 0;
-        }
-        true
-    }
 }
 
 impl<'a> Node<'a> {
@@ -280,27 +269,33 @@ impl<'a> Node<'a> {
         self.at(self.kind().field_index(name)?)
     }
     pub fn at(self, index: usize) -> Option<Value<'a>> {
+        self.select(Attribute::Field(index))
+    }
+
+    /// Access the parsed payload of a previously captured constant or list.
+    /// Normal attribute reads, including iteration, use the current value.
+    pub fn parsed_at(self, index: usize) -> Option<Value<'a>> {
         let row = &self.arena.rows[self.id.index()];
         let layout = row.kind.schema().fields.get(index)?.layout;
         let word = self.arena.word(row, index);
         Some(match layout {
             Layout::Node(_) => self.arena.view(word).map_or(Value::None, Value::Node),
-            Layout::Nodes(_) | Layout::Texts => {
+            Layout::Nodes(_) | Layout::NullableNodes(_) | Layout::Texts => {
                 Value::List(self.arena.sequence(word, layout == Layout::Texts))
             }
-            Layout::Integer => Value::Integer(word as i32),
+            Layout::Integer => Value::Integer(i64::from(word as i32)),
             Layout::Constant => Value::Literal(self.arena.literals.get(word as usize)?),
             Layout::Text if word == 0 => Value::None,
             Layout::Text => Value::Text(self.arena.string(word)),
         })
     }
-    pub fn fields(self) -> impl ExactSizeIterator<Item = (&'static str, Value<'a>)> {
+    pub fn fields(self) -> impl Iterator<Item = (&'static str, Value<'a>)> {
         self.kind()
             .schema()
             .fields
             .iter()
             .enumerate()
-            .map(move |(i, f)| (f.name, self.at(i).expect("schema index")))
+            .filter_map(move |(i, f)| Some((f.name, self.at(i)?)))
     }
 }
 

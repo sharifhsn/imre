@@ -1,0 +1,97 @@
+# Compiler goals and acceptance criteria
+
+Imre compiles Python into native programs. This roadmap applies across
+compiler, runtime and benchmark work. A passing component test gives evidence
+for that component. Only a complete application run establishes application
+compatibility.
+
+## Priorities
+
+1. **Beat Codon on every applicable benchmark.** Review current Imre,
+   Codon's current implementation and its change history. Evaluate each
+   applicable optimization independently. Run both compilers on comparable
+   inputs, validate the full result against an independent reference and
+   repeat measurements in balanced order. Keep losses, exclusions, wrong
+   results and unsupported inputs visible. Recheck earlier wins after
+   changes to shared code. See the [method](../benchmarks/codon_native/README.md),
+   [architecture notes](../benchmarks/codon_native/ARCHITECTURE.md) and
+   [application results](../benchmarks/codon_native/results/2026-12-31/README.md).
+2. **Compile and run unmodified Black in parallel with that work.** Preserve
+   the upstream parser, semantic equivalence check and stability check. Use
+   CPython Black as the oracle for files, modes, diagnostics, exit status
+   and repeat formatting. Test real repositories. [The Black harness](../benchmarks/black/README.md)
+   separates tokenization, syntax trees, visitors and safety checks from
+   the full command line.
+3. **Exceed Ruff formatting performance.** Once Black is correct and the
+   Codon goal is met, time full formatting runs, including startup and I/O,
+   on fresh copies of the same repositories. Record output differences
+   between Ruff and Black independently of the Imre correctness comparison.
+4. **Run unmodified pytest and substantially improve on CPython pytest.**
+   After the higher priorities, use real test suites to exercise assertion
+   rewriting, discovery, decorators, fixtures, plugins and execution. Compare
+   collected node IDs, outcomes, assertion introspection, tracebacks, other
+   diagnostics and exit status. Separate startup, collection and execution
+   from end-to-end time. Measure peak memory and report versions, plugin
+   inventory, options, cache state and the distribution of repeated samples.
+
+## General semantics before specialization
+
+Every accepted feature needs a general native implementation. The checked
+IR expresses the semantics, including operand evaluation order, failure
+edges and ownership. Structural recognition belongs in optional
+[specialization passes](design.md#specialization-and-safety). A failed
+proof leaves ordinary lowering available. Turning those passes off must
+preserve accepted programs and observable results. Never substitute an
+interpreter, a universal Python object representation, a package-specific
+branch or a benchmark shortcut.
+
+Review existing recognizers as new examples arrive. In particular, test
+an operation across module and function boundaries, with local aliases,
+reordered keyword arguments, equivalent control flow and values outside
+the fast path. Check that a source transformation only affects optimization
+opportunities. A verifier checks IR consistency. Differential tests must
+also exercise assumptions behind a rewrite.
+
+Keep native scalar payloads and fixed record layouts. Resolve known members
+by direct offset. Where names vary at runtime, generate metadata describing
+names, slots, payload kinds and presence. Generalize the current integer
+attribute path around those descriptors and a shared implementation.
+Use typed dictionaries for extra names and closed tagged unions for
+mixed payloads. Allocate extra storage only on the first observable write
+that needs it. Static programs must carry no extra dynamic storage.
+Preserve missing versus present-with-None, deletion, repeated assignment,
+reference identity and cleanup on exceptions.
+
+## Syntax tree design
+
+Keep a compact, per-file arena and parallel source ranges. Generate a single
+attribute resolution schema for fields, locations, metadata, direct access,
+`getattr`, `hasattr`, assignment and deletion. A field named `lineno` on
+`ast.TypeIgnore` is data even though that class has no location attributes.
+Continue compiling compatible parts of CPython's Python-written `ast.py`.
+Validate both fast and reflective access against CPython.
+
+Keep traversal cheap on unmodified trees. Evaluate lazy mutation overlays,
+persistent trees and arena rewriting for replacement, insertion, deletion,
+shared subtrees and stable Python identity. Repeated reads of a child list
+must eventually expose the same mutable object. Editing via an alias must
+update every observer, while rebinding a parent field must leave a retained
+old list intact. Test cycles, cross-file references, missing fields and
+exceptional exits. Full mutation support can follow the Black work.
+Investigate building compact rows directly in the parser to remove the
+intermediate tree. See [implementation and limitations](python_ast.md).
+
+## Evidence to keep with a change
+
+- Add independent regression tests with equivalent source variants, boundary
+  values, exceptions and ownership checks.
+- Compare CPython, Imre with `--plain-native` and optimized Imre. Exercise
+  the IR verifier and AddressSanitizer where applicable. Keep LLVM's
+  optimization level separate from the compiler's specialization switch.
+- For an optimization, prove the general path still works and measure the
+  benefit against it. Prefer removal or consolidation when a second
+  implementation brings no reproducible benefit.
+- Document exact source and toolchain revisions, inputs and hashes, build
+  flags, execution commands, resource limits, raw samples and remaining
+  limitations. Report correctness before speed and distinguish current
+  measurements from historical results.

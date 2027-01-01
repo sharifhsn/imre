@@ -507,7 +507,7 @@ impl crate::ProgramOutput {
         let ranges = if options.plain_native {
             RangeFacts::default()
         } else {
-            crate::ranges::analyze(module)
+            crate::ranges::analyze_native(module)
         };
         output.emit(module, &ranges, options, program);
         self.compilation.units = units;

@@ -1614,9 +1614,14 @@ impl Emitter<'_, '_> {
         if self.plain_native {
             return None;
         }
-        Some(match &expression.kind {
+        let mut value = match &expression.kind {
             ExprKind::Local(slot) => self.borrow_slot(*slot),
             ExprKind::Call(..) => self.selected_list_field(expression)?,
+            // A successful presence check cannot detach the local root.
+            // Emit it before touching the payload, including its raise arm.
+            ExprKind::Scope { .. } if read_only_guarded_field(expression) => {
+                self.emit_checked_projection(expression)
+            }
             // An inert index cannot replace a field in the receiver. The
             // selected nonnullable handle already has an owner in the list,
             // except when reading a packed value struct creates a new record.
@@ -1653,7 +1658,13 @@ impl Emitter<'_, '_> {
                 self.field_value(&pointer, expression.ty)
             }
             _ => return None,
-        })
+        };
+        // The proof belongs to this read, independent of how we keep its
+        // receiver alive. Never transfer the fact to an old owner at a store.
+        if value.ty == Type::Int {
+            value.small_integer |= self.ranges.integer(expression).is_some();
+        }
+        Some(value)
     }
 
     /// Select a field address before loading its list. The receiver is a local
@@ -3072,6 +3083,7 @@ impl Emitter<'_, '_> {
                 .iter()
                 .any(|c| !c.traced_slots.is_empty())
                 || self.module.types.has_function_lists()
+                || self.module.types.has_recursive_lists()
             {
                 self.line("call void @imre_record_collect_cycles(i1 true)");
             }
@@ -4400,7 +4412,7 @@ impl Emitter<'_, '_> {
             self.instruction(format!("icmp {predicate} i32 {equal}, 0"))
         } else {
             match left.ty {
-                Type::Union(_) if self.module.types.ordered_tuple_pair(left.ty) => {
+                Type::Union(_) if self.module.types.ordered_tuple_comparison(left.ty) => {
                     debug_assert_eq!(left.ty, right.ty);
                     let order = self.instruction(format!(
                         "call i32 @imre_tuple_prefix_compare(i64 {}, i64 {})",
@@ -4904,7 +4916,11 @@ impl Emitter<'_, '_> {
                 ownership: Ownership::Borrowed,
             };
         }
-        if matches!(expression.kind, ExprKind::Field(..)) && stable() {
+        if matches!(
+            expression.kind,
+            ExprKind::Field(..) | ExprKind::Scope { .. }
+        ) && stable()
+        {
             return self.immediate_receiver(expression);
         }
         if let ExprKind::Builtin(op @ Builtin::ListGet(_), args) = &expression.kind
@@ -5356,7 +5372,10 @@ impl Emitter<'_, '_> {
                     || (index == 0
                         && matches!(
                             builtin,
-                            Builtin::Len | Builtin::Bool | Builtin::RegexCapture { .. }
+                            Builtin::Len
+                                | Builtin::Bool
+                                | Builtin::IsNone
+                                | Builtin::RegexCapture { .. }
                         ))
                 {
                     self.immediate_receiver(arg)
@@ -6293,7 +6312,7 @@ impl Emitter<'_, '_> {
                 self.void_call("imre_time_sleep", &[&args[0].value]);
                 none()
             }
-            Builtin::PercentFormat => {
+            Builtin::PercentFormat | Builtin::PercentFormatWithMethods(_) => {
                 let name = match args[1].value.ty {
                     Type::ObjectValue => "imre_str_percent_object",
                     Type::Dict(_) => "imre_str_percent_dict",
@@ -6608,8 +6627,8 @@ impl Emitter<'_, '_> {
                 self.call(function, returns, &[&args[0].value])
             }
             Builtin::JsonLen => self.call("imre_json_len", returns, &[&args[0].value]),
-            Builtin::JsonGet { key, empty_list } => {
-                self.json_get(key.as_deref(), *empty_list, returns, &args)
+            Builtin::JsonGet { key, fallback } => {
+                self.json_get(key.as_deref(), *fallback, returns, &args)
             }
             Builtin::JsonAdd => {
                 self.call("imre_json_add", returns, &[&args[0].value, &args[1].value])
@@ -6641,10 +6660,10 @@ impl Emitter<'_, '_> {
                     small_integer: false,
                 }
             }
-            Builtin::JsonIsInt => {
+            Builtin::JsonIsInstance(mask) => {
+                let value = self.optional_object_pointer(&args[0].value);
                 let bit = self.instruction(format!(
-                    "call i32 @imre_json_is_int(ptr {})",
-                    args[0].value.operand
+                    "call i32 @imre_json_is_instance(ptr {value}, i32 {mask})"
                 ));
                 Value {
                     ty: Type::Bool,
@@ -6758,6 +6777,12 @@ impl Emitter<'_, '_> {
                 let value = self.own_operand(args.into_iter().next().unwrap());
                 return self.union_inject(value, returns);
             }
+            Builtin::FindTypedAttribute => self.call("imre_record_find_typed_attribute", returns, &[&args[0].value, &args[1].value]),
+            Builtin::SetTypedAttribute => {
+                let word = Value { ty: Type::Int, operand: self.word(&args[2].value), small_integer: false };
+                self.call("imre_record_set_typed_attribute", returns, &[&args[0].value, &args[1].value, &word])
+            }
+            Builtin::DeleteTypedAttribute => self.call("imre_record_delete_typed_attribute", returns, &[&args[0].value, &args[1].value]),
             Builtin::ExactRecord(class) => Value {
                 ty: Type::Bool,
                 operand: self.exact_record_test(&args[0].value, *class),
@@ -9719,6 +9744,20 @@ impl Emitter<'_, '_> {
                     small_integer: false,
                 }
             }
+            Builtin::RecordCursor => {
+                let element = self.module.types.cursor_element(returns).unwrap();
+                let kind = representation_kind(element, &self.module.types);
+                let operand = self.checked_pointer(format!(
+                    "call ptr @imre_record_cursor(ptr {}, i32 {kind})", args[0].value.operand
+                ));
+                Value { ty: returns, operand, small_integer: false }
+            }
+            Builtin::RequiredCursorNext => {
+                let word = self.checked_instruction(format!(
+                    "call i64 @imre_cursor_next_required(ptr {})", args[0].value.operand
+                ));
+                self.decode_word(word, returns)
+            }
             Builtin::GeneratorCursor => {
                 debug_assert_eq!(args[0].value.ty, Type::GeneratorContext);
                 self.call("imre_generator_cursor", returns, &[&args[0].value])
@@ -9861,6 +9900,7 @@ impl Emitter<'_, '_> {
                         Type::ByteArray => "imre_bytearray_slice",
                         Type::ListInt => "imre_list_slice",
                         Type::List(_) => "imre_seq_slice",
+                        Type::VarTuple(_) => "imre_tuple_slice",
                         _ => unreachable!("slice receiver was checked"),
                     },
                     returns,
@@ -11258,7 +11298,7 @@ impl Emitter<'_, '_> {
     /// Converts a typed value to the runtime's word representation without
     /// changing ownership. The slot's representation tag controls reclamation.
     fn check_key_comparison(&mut self, key: Type) {
-        if matches!(key, Type::Tuple(_) | Type::Class(_)) {
+        if matches!(key, Type::Tuple(_) | Type::VarTuple(_) | Type::Class(_)) {
             self.check_error();
         }
     }
@@ -11297,7 +11337,17 @@ impl Emitter<'_, '_> {
     /// Only is and id() consume these addresses. All storage and lifetime
     /// operations continue to use the original rooted record.
     fn identity_operand<'v>(&mut self, value: &'v Value) -> std::borrow::Cow<'v, Value> {
-        if matches!(value.ty, Type::VarTuple(_)) || self.module.types.is_plain_tuple(value.ty) {
+        if matches!(value.ty, Type::Cursor(_)) {
+            std::borrow::Cow::Owned(Value {
+                operand: self.instruction(format!(
+                    "call ptr @imre_cursor_identity_address(ptr {})",
+                    value.operand
+                )),
+                ..*value
+            })
+        } else if matches!(value.ty, Type::VarTuple(_))
+            || self.module.types.is_plain_tuple(value.ty)
+        {
             std::borrow::Cow::Owned(Value {
                 operand: self.instruction(format!(
                     "call ptr @imre_tuple_identity_address(ptr {})",
@@ -11438,6 +11488,7 @@ impl Emitter<'_, '_> {
         let operand = if !self.loops.is_empty()
             && matches!(ty, Type::Tuple(_))
             && self.module.types.tuple_origin(ty).is_none()
+            && !self.module.types.recursive_tuple(ty)
             && self
                 .module
                 .types
@@ -11481,6 +11532,9 @@ impl Emitter<'_, '_> {
                 if self.module.types.is_plain_or_declared_tuple(ty)
                     || self.module.types.tuple_metadata(ty).is_none() =>
             {
+                if self.module.types.recursive_tuple(ty) {
+                    self.line("call void @imre_record_collect_cycles(i1 false)");
+                }
                 self.module.types.fields(ty).unwrap().len()
             }
             _ => {
@@ -11605,11 +11659,17 @@ impl Emitter<'_, '_> {
 
     /// A fresh record has no previous owner to drop. On any later error,
     /// destruction of the partially filled record releases installed fields.
-    fn initialize_field(&mut self, receiver: &Value, field: usize, item: &Operand) {
+    /// The destination takes one owner. Transfer a temporary's existing
+    /// owner or retain a borrowed alias before releasing the prior value.
+    fn acquire_field_owner(&mut self, item: &Operand) {
         match item.ownership {
             Ownership::Borrowed => self.retain(&item.value),
             Ownership::Owned => self.forget(&item.value),
         }
+    }
+
+    fn initialize_field(&mut self, receiver: &Value, field: usize, item: &Operand) {
+        self.acquire_field_owner(item);
         let pointer = self.field_pointer(receiver, field);
         self.write_field(&pointer, &item.value);
     }
@@ -12091,6 +12151,42 @@ fn read_only_field_operand(expression: &Expr) -> bool {
     }
 }
 
+/// The short-lived result of a direct field read can share the local
+/// receiver's owner. Both readiness representations have a single success
+/// path with no effects. Exclude other scopes, including cleanups that
+/// could invalidate the borrow before it is consumed.
+fn read_only_guarded_field(expression: &Expr) -> bool {
+    let ExprKind::Scope { body, value, clear } = &expression.kind else {
+        return false;
+    };
+    let [Statement::If(flag, yes, no)] = body.as_slice() else {
+        return false;
+    };
+    if !clear.is_empty()
+        || !yes.is_empty()
+        || flag.ty != Type::Bool
+        || value.ty != expression.ty
+        || !matches!(value.ty, Type::Int | Type::Class(_))
+        || !matches!(no.as_slice(), [Statement::Raise(Some(raised))]
+            if raised.cause.is_none()
+                && matches!(&raised.exception.kind, ExprKind::Exception {message: Some(message), ..}
+                    if matches!(message.kind, ExprKind::Str(_))))
+    {
+        return false;
+    }
+    let direct = |e: &Expr| {
+        matches!(&e.kind, ExprKind::Field(owner, _)
+        if matches!(owner.kind, ExprKind::Local(_)) && matches!(owner.ty, Type::Class(_)))
+    };
+    if direct(flag) {
+        return direct(value);
+    }
+    value.ty == Type::Int
+        && matches!((&flag.kind, &value.kind), (ExprKind::Unary(UnaryOp::Not, test), ExprKind::Unwrap(payload))
+            if matches!(&test.kind, ExprKind::Builtin(Builtin::IsNone, args)
+                if matches!(args.as_slice(), [raw] if direct(raw))) && direct(payload))
+}
+
 /// Evaluation cannot mutate a list, rebind a global or invoke user code.
 /// Allocation, arithmetic errors and bounds checks stay in their original order.
 fn read_only_integer(expression: &Expr) -> bool {
@@ -12102,22 +12198,7 @@ fn read_only_integer(expression: &Expr) -> bool {
         | ExprKind::Local(_)
         | ExprKind::Builtin(Builtin::GlobalGet(_) | Builtin::MutableGlobalGet(_), _) => true,
         ExprKind::Field(..) => read_only_field_operand(expression),
-        // A method-initialized integer has an explicit readiness guard.
-        // Do not look through scopes that write a slot, run arbitrary
-        // exception construction, or clear an owner on exit.
-        ExprKind::Scope { body, value, clear } if clear.is_empty() => {
-            matches!(body.as_slice(), [Statement::If(flag, yes, no)]
-                if yes.is_empty()
-                    && flag.ty == Type::Bool
-                    && matches!(flag.kind, ExprKind::Field(..))
-                    && read_only_field_operand(flag)
-                    && matches!(no.as_slice(), [Statement::Raise(Some(raised))]
-                        if raised.cause.is_none()
-                            && matches!(&raised.exception.kind, ExprKind::Exception {message: Some(message), ..}
-                                if matches!(message.kind, ExprKind::Str(_)))))
-                && matches!(value.kind, ExprKind::Field(..))
-                && read_only_field_operand(value)
-        }
+        ExprKind::Scope { .. } => read_only_guarded_field(expression),
         // Exact integer operators cannot dispatch user code, including bitwise
         // expressions commonly used to mask an index.
         ExprKind::Binary(_, left, right, ..) => read_only_integer(left) && read_only_integer(right),
@@ -12663,6 +12744,7 @@ declare i64 @imre_path_count_part(ptr, ptr)
 declare ptr @imre_path_with_name(ptr, ptr)
 declare ptr @imre_path_change_extension(ptr, ptr, i32)
 declare ptr @imre_path_parts(ptr)
+declare ptr @imre_path_parents(ptr)
 declare ptr @imre_path_suffixes(ptr)
 declare i32 @imre_path_is_relative_to(ptr, ptr)
 declare ptr @imre_path_relative_to(ptr, ptr, i32)
@@ -12681,6 +12763,7 @@ declare ptr @imre_posix_normalize(ptr, i32, i32)
 declare i64 @imre_posix_commonpath(ptr, i32)
 declare i32 @imre_path_is_absolute(ptr)
 declare ptr @imre_path_absolute(ptr)
+declare ptr @imre_path_expanduser(ptr)
 declare ptr @imre_path_resolve(ptr, i32)
 declare ptr @imre_prepare_directory_frame(ptr, ptr, i64)
 declare void @imre_error_frame_keep_directory(ptr, ptr)
@@ -13099,8 +13182,8 @@ declare ptr @imre_source_module_with_package(ptr, ptr, i64)
 declare i64 @imre_source_module_package(ptr)
 declare ptr @imre_source_module_name(ptr)
 declare ptr @imre_source_module_filename(ptr)
-declare ptr @imre_named_exception_new(ptr, ptr)
-declare ptr @imre_exception_new(i32, ptr)
+declare ptr @imre_named_exception_new(ptr, ptr) cold
+declare ptr @imre_exception_new(i32, ptr) cold
 declare i1 @imre_exception_exact(ptr, i32) nounwind
 declare i1 @imre_builtin_exception_subclass(i32, i32) nounwind memory(none)
 declare i32 @imre_exception_matches(ptr, i32)
@@ -13173,12 +13256,12 @@ declare ptr @imre_exception_repr(ptr)
 declare ptr @imre_named_exception_record(ptr)
 declare ptr @imre_named_exception_record_new(ptr, ptr, ptr, ptr, ptr, i32)
 declare ptr @imre_exception_with_cause(ptr, ptr)
-declare ptr @imre_exception_at_frame(ptr, ptr, i64, ptr, i64, i32, i32, i32, i32)
+declare ptr @imre_exception_at_frame(ptr, ptr, i64, ptr, i64, i32, i32, i32, i32) cold
 declare ptr @imre_exception_cause(ptr)
 declare i32 @imre_exception_suppress_context(ptr)
 declare ptr @imre_exception_current()
 declare ptr @imre_exception_swap_active(ptr)
-declare void @imre_exception_raise(ptr)
+declare void @imre_exception_raise(ptr) cold
 declare void @imre_exception_reraise()
 declare i32 @imre_finish_stdio()
 declare void @imre_typed_start(i32, ptr)
@@ -13230,7 +13313,7 @@ declare i32 @imre_json_equal(ptr, ptr)
 declare i32 @imre_json_set_field(ptr, ptr, ptr)
 declare ptr @imre_json_get_receiver(ptr)
 declare ptr @imre_json_add_fields(ptr, ptr, i64, i64, ptr, i64, i64)
-declare i32 @imre_json_is_int(ptr)
+declare i32 @imre_json_is_instance(ptr, i32)
 declare i64 @imre_json_select(ptr, ptr, i64, i32, ptr)
 declare i64 @imre_json_field_index(ptr, ptr, i64, i32)
 declare i64 @imre_json_project_index(ptr, i64, i32, ptr)
@@ -13249,6 +13332,9 @@ declare void @imre_function_set_wrapped(ptr, ptr) nounwind
 declare ptr @imre_function_get_wrapped(ptr)
 declare void @imre_record_release(ptr)
 declare i32 @imre_record_equal(ptr, ptr) nounwind
+declare i64 @imre_record_find_typed_attribute(ptr, ptr) nounwind
+declare i8 @imre_record_set_typed_attribute(ptr, ptr, i64) nounwind
+declare i8 @imre_record_delete_typed_attribute(ptr, ptr) nounwind
 declare i32 @imre_forward_ref_equal(ptr, ptr) nounwind
 declare i32 @imre_annotation_kind(ptr) nounwind
 declare i32 @imre_annotation_equal(ptr, ptr) nounwind
@@ -13874,6 +13960,7 @@ declare ptr @imre_tee(i32, i64, ptr)
 declare ptr @imre_islice(i32, i64, i64, i64, i64)
 declare i64 @imre_tuple_len(ptr)
 declare i64 @imre_tuple_get(ptr, i64)
+declare ptr @imre_tuple_slice(ptr, i64, i64, i64)
 declare ptr @imre_tuple_repeat(ptr, i64)
 declare ptr @imre_tuple_concat(ptr, ptr)
 declare ptr @imre_tuple_buffer_new()
@@ -13891,6 +13978,9 @@ declare ptr @imre_combinatorial(i32, i64, ptr, ptr, i64)
 declare i64 @imre_cursor_length_hint(ptr, i64)
 declare ptr @imre_generator_cursor(ptr)
 declare ptr @imre_tokenizer(ptr, ptr, i32, i32)
+declare ptr @imre_record_cursor(ptr, i32)
+declare ptr @imre_cursor_identity_address(ptr)
+declare i64 @imre_cursor_next_required(ptr)
 declare ptr @imre_bytes_until(ptr, ptr)
 declare ptr @imre_repeat(i32, i64, i64)
 declare ptr @imre_formatter_parser(ptr, ptr)
@@ -13978,7 +14068,7 @@ declare ptr @imre_list_update_view(ptr, ptr)
 declare ptr @imre_list_walk_view(ptr, ptr)
 declare ptr @imre_list_cached_walk(ptr, ptr)
 declare void @imre_list_end_walk(ptr)
-declare void @imre_list_index_error(i64, i32) nounwind
+declare void @imre_list_index_error(i64, i32) nounwind cold
 {LIST_COPY_INDEX}
 {LIST_APPEND}
 {LIST_APPEND_OWNED}
@@ -13987,7 +14077,7 @@ declare void @imre_list_index_error(i64, i32) nounwind
     )
     .unwrap();
     output.push_str(
-        r#"declare i64 @imre_list_len(ptr)
+        r#"declare i64 @imre_list_len(ptr nocapture readonly) nounwind memory(argmem: read)
 declare i64 @imre_list_bisect_left(ptr, i64)
 declare i64 @imre_list_bisect_right(ptr, i64)
 declare i64 @imre_list_bisect_left_bounds(ptr, i64, i64, i64)
@@ -14212,34 +14302,47 @@ slow:
 fn bitwise_helpers() -> String {
     let mut output = String::new();
     for (op, number) in [("and", 5), ("or", 6), ("xor", 7)] {
-        writeln!(
-            output,
-            r#"
-define internal i64 @int_{op}(i64 %a, i64 %b) alwaysinline {{
-entry:
-  %both = and i64 %a, %b
+        // AND/OR commonly mask a small value with a literal. XOR often
+        // combines full-width values whose high bits vary independently.
+        // Share its arithmetic for both widths rather than predicting them.
+        let short_path = if op == "xor" {
+            String::new()
+        } else {
+            format!(
+                r#"  %both = and i64 %a, %b
   %tag = and i64 %both, 1
   %small = icmp eq i64 %tag, 1
-  br i1 %small, label %fast, label %extended
+  br i1 %small, label %fast, label %extended, !prof !1
 fast:
   %result = {op} i64 %a, %b
   %encoded = or i64 %result, 1
   ret i64 %encoded
 extended:
-  %at = and i64 %a, 3
+"#
+            )
+        };
+        // Neither a negative short nor two wide values make an invalid
+        // pair on their own. Only a mixed-width pair with a negative
+        // short needs signed extension beyond the inline positive range.
+        writeln!(
+            output,
+            r#"
+define internal i64 @int_{op}(i64 %a, i64 %b) alwaysinline {{
+entry:
+{short_path}  %at = and i64 %a, 3
   %bt = and i64 %b, 3
   %ax = icmp eq i64 %at, 2
   %bx = icmp eq i64 %bt, 2
-  %ao = trunc i64 %a to i1
-  %bo = trunc i64 %b to i1
-  %ap = icmp sgt i64 %a, 0
-  %bp = icmp sgt i64 %b, 0
-  %alow = and i1 %ap, %ao
-  %blow = and i1 %bp, %bo
-  %aok = or i1 %ax, %alow
-  %bok = or i1 %bx, %blow
-  %both_inline = and i1 %aok, %bok
-  br i1 %both_inline, label %scalar, label %slow
+  %ia = icmp ne i64 %at, 0
+  %ib = icmp ne i64 %bt, 0
+  %inlines = and i1 %ia, %ib
+  %an = icmp slt i64 %a, 0
+  %bn = icmp slt i64 %b, 0
+  %mixed = xor i1 %ax, %bx
+  %smallnegative = select i1 %ax, i1 %bn, i1 %an
+  %outofrange = and i1 %mixed, %smallnegative
+  %slowpath = select i1 %inlines, i1 %outofrange, i1 true
+  br i1 %slowpath, label %slow, label %scalar, !prof !0
 scalar:
   %ahalf = lshr i64 %a, 1
   %bhalf = lshr i64 %b, 1
@@ -14252,7 +14355,7 @@ scalar:
   %word = select i1 %wide, i64 %long, i64 %short
   ret i64 %word
 slow:
-  %fallback = call i64 @imre_int_binary(i64 %a, i64 %b, i32 {number})
+  %fallback = call i64 @imre_int_binary(i64 %a, i64 %b, i32 {number}) cold
   ret i64 %fallback
 }}"#
         )
@@ -15071,6 +15174,38 @@ print(count)"
         let reentrant = update("reset()");
         let (before_reset, _) = reentrant.split_once("@fn_1(").unwrap();
         assert!(before_reset.contains("@retain_int"));
+    }
+
+    #[test]
+    fn checked_integer_reads_borrow_only_until_a_possible_writer() {
+        let read = |rhs| {
+            function_body(&format!(
+                "class Row:
+    def __init__(self):
+        self.label = 'row'
+    def set(self, n: int):
+        self.count = n
+    def clear(self):
+        self.count = 0
+
+def larger(row: Row) -> bool:
+    row.label = 'checked'
+    return row.count > {rhs}
+
+def reset(row: Row) -> int:
+    row.clear()
+    return 1
+
+r = Row()
+r.set(1 << 100)
+print(larger(r))"
+            ))
+        };
+        let direct = read("1");
+        assert!(!direct.contains("@retain_int"), "{direct}");
+        assert!(direct.contains("@imre_exception_new"), "{direct}");
+        let changed = read("reset(row)");
+        assert!(changed.contains("@retain_int"), "{changed}");
     }
 
     #[test]

@@ -353,6 +353,27 @@ fn source_stores_and_results_preserve_declared_types() {
 }
 
 #[test]
+fn evaluated_scalar_aliases_keep_exact_arms_without_widening_plain_annotations() {
+    let dir = tempdir().unwrap();
+    let entry = dir.path().join("main.py");
+    for value in ["int | float", "Union[float, int]", "Union[int, float]"] {
+        for annotation in ["Reading", "'Reading'"] {
+            fs::write(&entry, format!("from typing import Union\nReading = {value}\ndef show(x: {annotation}) -> None:\n    print(x)\nshow(1 << 100)\nshow(0.5)\n")).unwrap();
+            crate::check_file(&entry, None).unwrap_or_else(|e| panic!("{value}: {e}"));
+        }
+    }
+    for (alias, annotation) in [("", "float"), ("Reading = float\n", "Reading")] {
+        fs::write(
+            &entry,
+            format!("{alias}def show(x: {annotation}) -> None:\n    print(x)\nshow(3)\n"),
+        )
+        .unwrap();
+        let error = crate::check_file(&entry, None).unwrap_err();
+        assert!(error.contains("expected float, got int"), "{error}");
+    }
+}
+
+#[test]
 fn explicitly_written_bool_and_int_union_arms_keep_both_contracts() {
     let dir = tempdir().unwrap();
     let entry = dir.path().join("main.py");
@@ -754,6 +775,36 @@ fn quoted_annotations_use_a_linked_class_reexported_for_type_checking() {
         let mut graph = crate::modules::SourceGraph::load(&main, Some(root), &[]).unwrap();
         crate::checked_lower(&mut graph).unwrap();
     }
+}
+
+#[test]
+fn an_eager_union_resolves_class_literals_in_a_graph_with_declarations() {
+    let project = tempdir().unwrap();
+    let root = project.path();
+    let app = root.join("app.py");
+    fs::write(root.join("labels.py"), "class Marker: pass\n").unwrap();
+    fs::write(
+        root.join("model.py"),
+        "class Packet:\n    def __init__(self, name: str): self.name = name\n",
+    )
+    .unwrap();
+    let source = "from typing import TYPE_CHECKING\n\
+                  from model import Packet\n\
+                  if TYPE_CHECKING:\n    from labels import Marker\n\
+                  Key = Packet | str\n\
+                  Count = int | float\n\
+                  def name(x: Key) -> str:\n    if isinstance(x, str): return x\n    return x.name\n\
+                  def emit(n: Count): print(n)\n\
+                  print(name(Packet('one')), name('two'))\nemit(3)\nemit(0.25)\n";
+    fs::write(&app, source).unwrap();
+    crate::check_file(&app, Some(root)).unwrap();
+    crate::compile_file(&app, Some(root), &Default::default()).unwrap();
+    fs::write(&app, source.replace("name('two')", "name(42)")).unwrap();
+    let error = crate::check_file(&app, Some(root)).unwrap_err();
+    assert!(
+        error.contains("expected str | model.Packet, got int"),
+        "{error}"
+    );
 }
 
 #[test]

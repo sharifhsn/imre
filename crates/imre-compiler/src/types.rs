@@ -4,6 +4,8 @@ use std::cell::{Ref, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::{self, Write};
 
+mod recursive;
+
 use crate::ir::{CalendarType, Type};
 use crate::modules::DefinitionId;
 use imre_ast::python_ast::AstType;
@@ -46,6 +48,7 @@ enum Shape {
     IntegerLiterals(Vec<String>),
     Cursor(Type),
     List(Type),
+    RecursiveList((usize, usize)),
     /// A module's single read-only list. Aliases retain its identity, copies do not.
     StaticStrings(&'static str),
     Dict(Type, Type),
@@ -179,6 +182,8 @@ pub(crate) enum CoroutineTarget {
 }
 #[derive(Default)]
 struct Storage {
+    recursive: recursive::Lists,
+    numeric_accumulators: HashSet<(usize, u32)>,
     // One homogeneous table layout per source allocation, shared by aliases.
     weak_sites: HashMap<(usize, u32), usize>,
     weak_keys: HashMap<usize, Type>,
@@ -245,6 +250,20 @@ pub(crate) struct Types(RefCell<Storage>);
 pub(crate) struct ShapePrefix(Vec<Shape>);
 
 impl Types {
+    pub(crate) fn widen_accumulator(&self, module: usize, site: u32) -> bool {
+        self.0
+            .borrow_mut()
+            .numeric_accumulators
+            .insert((module, site))
+    }
+
+    pub(crate) fn numeric_accumulator(&self, module: usize, site: u32) -> bool {
+        self.0
+            .borrow()
+            .numeric_accumulators
+            .contains(&(module, site))
+    }
+
     pub(crate) fn weak_dictionary(&self, site: (usize, u32)) -> Type {
         let mut storage = self.0.borrow_mut();
         let next = storage.weak_values.len();
@@ -414,7 +433,7 @@ impl Types {
             Type::Cursor(id) => matches!(storage.shapes.get(id), Some(Shape::Cursor(_))),
             Type::List(id) => matches!(
                 storage.shapes.get(id),
-                Some(Shape::List(_) | Shape::StaticStrings(_))
+                Some(Shape::List(_) | Shape::RecursiveList(_) | Shape::StaticStrings(_))
             ),
             Type::ReadOnlyMapping(id) => matches!(storage.shapes.get(id), Some(Shape::Dict(..))),
             Type::CacheState(id) => matches!(storage.shapes.get(id), Some(Shape::Dict(..))),
@@ -607,6 +626,13 @@ impl Types {
         for (id, shape) in storage.shapes.iter().enumerate() {
             let children: Vec<Type> = match shape {
                 Shape::StringLiterals(_) | Shape::IntegerLiterals(_) | Shape::StaticStrings(_) => {
+                    Vec::new()
+                }
+                Shape::RecursiveList(_) => {
+                    let item = self
+                        .recursive_element(id)
+                        .ok_or_else(|| format!("unbound recursive list #{id}"))?;
+                    self.verify_type(item, classes)?;
                     Vec::new()
                 }
                 Shape::LenFrame(prefix) => prefix.clone(),
@@ -893,7 +919,7 @@ impl Types {
     pub(crate) fn fallible_key(&self, ty: Type) -> bool {
         match ty {
             Type::Class(id) => self.0.borrow().fallible_keys.contains(&id),
-            Type::Tuple(_) | Type::Optional(_) => self
+            Type::Tuple(_) | Type::VarTuple(_) | Type::Optional(_) => self
                 .children(ty)
                 .into_iter()
                 .any(|child| self.fallible_key(child)),
@@ -936,7 +962,8 @@ impl Types {
                 | Type::LogManager
                 | Type::Path
                 | Type::PurePath(_)
-        ) || matches!(ty, Type::Tuple(_) | Type::Class(_)) && self.immutable_key_field(ty)
+        ) || matches!(ty, Type::Tuple(_) | Type::VarTuple(_) | Type::Class(_))
+            && self.immutable_key_field(ty)
     }
 
     pub(crate) fn immutable_key_field(&self, ty: Type) -> bool {
@@ -966,6 +993,11 @@ impl Types {
             | Type::None => true,
             Type::Union(_) => self.is_bool_or_int(ty),
             Type::Class(id) => self.0.borrow().hashable_records.contains(&id),
+            // Variable-length displays carry a descriptor per allocation. Only
+            // homogeneous tuples whose elements have immutable semantics are keys.
+            Type::VarTuple(_) => self
+                .var_tuple_element(ty)
+                .is_some_and(|item| self.immutable_key_field(item)),
             Type::Tuple(_) if self.is_callback_storage(ty) => false,
             Type::Tuple(_) => self
                 .fields(ty)
@@ -1097,12 +1129,13 @@ impl Types {
         })
     }
 
-    /// A read-only tuple may expose a wider tagged item type if all source
-    /// words are already valid at the destination. Raw text has tag zero.
-    /// A raw enum needs a shift, so it cannot cross this boundary unchanged.
-    pub(crate) fn text_enum_view(&self, source: Type, target: Type) -> bool {
-        self.text_enum_values(target)
-            && self.members(target).is_some_and(|arms| {
+    /// A read-only tuple may expose a wider item type only if all stored
+    /// words already use the destination encoding. Str has tag zero. A raw
+    /// path, enum or integer would need retagging. Never reinterpret a
+    /// mutable container's elements, even when their tags happen to agree.
+    pub(crate) fn tuple_item_view(&self, source: Type, target: Type) -> bool {
+        source == target
+            || self.members(target).is_some_and(|arms| {
                 if source == Type::Str {
                     arms.contains(&source)
                 } else {
@@ -1112,8 +1145,6 @@ impl Types {
             })
     }
 
-    /// Canonicalizes a deliberately bounded union. Mutable container layouts
-    /// remain invariant, and distinct numeric kinds keep their Python identity.
     pub(crate) fn union(&self, values: &[Type]) -> Option<Type> {
         self.canonical_union(values, false)
     }
@@ -1147,7 +1178,7 @@ impl Types {
 
     /// Unlike a general sort key, a comparison can consume a variable
     /// length tuple in a shared position, checking both lengths recursively.
-    pub(crate) fn ordered_tuple_pair(&self, ty: Type) -> bool {
+    pub(crate) fn ordered_tuple_comparison(&self, ty: Type) -> bool {
         fn ordered(types: &Types, ty: Type) -> bool {
             match ty {
                 Type::Tuple(_) if types.is_plain_tuple(ty) => types
@@ -1162,8 +1193,13 @@ impl Types {
                 _ => false,
             }
         }
-        self.tuple_pair(ty)
-            .is_some_and(|[_, long]| ordered(self, long))
+        match ty {
+            Type::Tuple(_) | Type::VarTuple(_) => ordered(self, ty),
+            Type::Union(_) => self
+                .tuple_pair(ty)
+                .is_some_and(|[_, long]| ordered(self, long)),
+            _ => false,
+        }
     }
 
     /// Explicit annotations and their narrowed subsets can use the tagged
@@ -1368,6 +1404,9 @@ impl Types {
                 self.int_or_float()
             }
             [Type::Str, Type::Int] | [Type::Int, Type::Str] if declared => self.string_or_int(),
+            [Type::Int, tuple] | [tuple, Type::Int] if declared && self.is_plain_tuple(*tuple) => {
+                Type::Union(self.intern(Shape::Union(vec![Type::Int, *tuple])))
+            }
             choices @ [_, _, ..]
                 if declared
                     && choices
@@ -2100,6 +2139,44 @@ impl Types {
 
     pub(crate) fn var_tuple(&self, element: Type) -> Type {
         Type::VarTuple(self.intern(Shape::VarTuple(element)))
+    }
+
+    /// Plain tuples and variable tuples share record ownership and per-field
+    /// descriptors. Viewing nested immutable records need not rebuild either
+    /// the outer tuple or any of its elements. Never widen mutable children.
+    pub(crate) fn variable_tuple_view(&self, source: Type, element: Type) -> bool {
+        let Some(fields) = self.fields(source) else {
+            return false;
+        };
+        if fields.iter().all(|&ty| self.tuple_item_view(ty, element)) {
+            return true;
+        }
+        if !self.is_plain_tuple(source) || self.var_tuple_element(element).is_none() {
+            return false;
+        }
+        let mut pending = vec![(source, element)];
+        let mut seen = HashSet::new();
+        while let Some((tuple, item)) = pending.pop() {
+            if !seen.insert((tuple, item)) {
+                continue;
+            }
+            let fields = if self.is_plain_tuple(tuple) {
+                self.fields(tuple).unwrap()
+            } else if let Some(source) = self.var_tuple_element(tuple) {
+                vec![source]
+            } else {
+                return false;
+            };
+            for field in fields {
+                if !self.tuple_item_view(field, item) {
+                    let Some(nested) = self.var_tuple_element(item) else {
+                        return false;
+                    };
+                    pending.push((field, nested));
+                }
+            }
+        }
+        true
     }
 
     pub(crate) fn var_tuple_element(&self, ty: Type) -> Option<Type> {
@@ -3241,6 +3318,7 @@ impl Types {
             Type::ListInt => Some(Type::Int),
             Type::List(id) => match self.0.borrow().shapes[id] {
                 Shape::List(element) => Some(element),
+                Shape::RecursiveList(_) => self.recursive_element(id),
                 Shape::StaticStrings(_) => Some(Type::Str),
                 _ => unreachable!("list type identity has a list shape"),
             },
@@ -3433,6 +3511,10 @@ impl Types {
 
     /// Enumerates stored types for the class-field acyclicity check.
     pub(crate) fn children(&self, ty: Type) -> Vec<Type> {
+        // Like a class, a nominal list is a leaf of the structural DAG.
+        if self.recursive_list(ty) {
+            return vec![];
+        }
         if let Type::ForwardRef(id)
         | Type::AnnotationValue(id)
         | Type::CmpKey(id, _)
@@ -3628,6 +3710,7 @@ impl TypeDescription<'_> {
                 self.write_str("Iterator[")?;
                 self.write_type(*element)?;
             }
+            Shape::RecursiveList(_) => return self.write_str("list[...]"),
             Shape::StaticStrings(name) => return write!(self, "read-only {name}"),
             Shape::List(element) | Shape::Set(element) => {
                 self.write_str(if matches!(shape, Shape::List(_)) {
@@ -3687,6 +3770,25 @@ impl TypeDescription<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tuple_views_only_admit_words_already_in_the_target_representation() {
+        let types = Types::default();
+        let mixed = types.union(&[Type::Str, Type::Path]).unwrap();
+        let wider = types.union(&[Type::Str, Type::Path, Type::Int]).unwrap();
+        assert!(types.tuple_item_view(Type::Str, mixed));
+        assert!(types.tuple_item_view(mixed, wider));
+        assert!(!types.tuple_item_view(wider, mixed));
+        assert!(!types.tuple_item_view(Type::Path, mixed));
+        assert!(!types.tuple_item_view(Type::Int, wider));
+        assert!(!types.tuple_item_view(types.list(Type::Str), types.list(mixed)));
+        let text = types.tuple(vec![Type::Str, Type::Str]);
+        let paths = types.tuple(vec![Type::Path]);
+        assert!(types.variable_tuple_view(text, mixed));
+        assert!(!types.variable_tuple_view(paths, mixed));
+        assert!(types.variable_tuple_view(types.tuple(vec![text]), types.var_tuple(mixed)));
+        assert!(!types.variable_tuple_view(types.tuple(vec![paths]), types.var_tuple(mixed)));
+    }
 
     #[test]
     fn tuple_elements_can_own_resources_through_contexts_and_suspended_frames() {

@@ -176,8 +176,10 @@ unsafe fn hash_tuple<H: Hasher>(value: *const Word, state: &mut H) -> Result<(),
             continue;
         }
         if position == 0 {
-            // Tuple equality requires the same descriptor. Hash it once per tuple.
-            std::ptr::from_ref(layout).hash(state);
+            // A tuple can compare equal across descriptors, including an exact
+            // display and a fresh tuple built by iteration. Frame the fields
+            // with their count instead of the address of the allocation.
+            length.hash(state);
         }
         // SAFETY: a rooted record's semantic metadata is immutable and static.
         let semantics = unsafe { layout.semantics.as_ref() };
@@ -4992,6 +4994,31 @@ pub(super) unsafe fn set_iter(value: *const Object) -> Result<*const Object, Err
 /// the Object storage borrow before a composed iterator can pull another cursor.
 #[inline(always)]
 pub(super) fn pull(cursor: &Object) -> Result<Option<(OwnedWord, Option<OwnedWord>)>, Error> {
+    pull_item::<false>(cursor)
+}
+
+/// Preserve a user __next__ method's own StopIteration when no default
+/// was supplied. Ordinary loop pulls still consume it as exhaustion.
+///
+/// # Safety
+/// Root a native cursor that yields exactly one word per successful pull.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_cursor_next_required(cursor: *const Object) -> Word {
+    // SAFETY: the caller keeps the cursor alive even if its callback reenters.
+    match pull_item::<true>(unsafe { &*cursor }) {
+        Ok(Some((item, value))) => {
+            debug_assert!(value.is_none());
+            item.into_word()
+        }
+        Ok(None) => Error::new(Kind::StopIteration, "").returning(0),
+        Err(error) => error.returning(0),
+    }
+}
+
+#[inline(always)]
+fn pull_item<const REQUIRED: bool>(
+    cursor: &Object,
+) -> Result<Option<(OwnedWord, Option<OwnedWord>)>, Error> {
     let mut adapter = None;
     // SAFETY: leaf cursor pulls cannot reenter. Only owners escape the borrow.
     let next = unsafe {
@@ -5031,7 +5058,15 @@ pub(super) fn pull(cursor: &Object) -> Result<Option<(OwnedWord, Option<OwnedWor
         )
     }?;
     match adapter {
-        Some(adapter) => adapter.next().map(|item| item.map(|item| (item, None))),
+        Some(adapter) => {
+            let item =
+                if REQUIRED && let super::itertools::Adapter::Record(record) = adapter.as_ref() {
+                    record.pull(true)
+                } else {
+                    adapter.next()
+                };
+            item.map(|item| item.map(|item| (item, None)))
+        }
         None => Ok(next),
     }
 }
@@ -5239,6 +5274,27 @@ mod tests {
     }
 
     #[test]
+    fn equal_tuples_with_independent_descriptors_share_a_table_hash() {
+        fn fresh() -> TupleKey {
+            // SAFETY: each field is an immediate integer with no borrowed owner.
+            let fields = [1, 7, -3].map(|n| unsafe { WordKind::new(2).acquire(integer(n)) });
+            let Ok(owner) = crate::objects::records::tuples::tuple_from_words(fields.into_iter())
+            else {
+                panic!("tuple allocation failed")
+            };
+            TupleKey(owner.into_word() as *const Word)
+        }
+        let left = fresh();
+        let right = fresh();
+        assert_ne!(left.0, right.0);
+        assert!(matches!(left.try_eq(&right), Ok(true)));
+        let Ok(hash) = left.try_hash() else {
+            panic!("tuple hashing failed")
+        };
+        assert!(matches!(right.try_hash(), Ok(other) if hash == other));
+    }
+
+    #[test]
     fn deeply_nested_tuple_keys_hash_every_field_in_order() {
         use crate::objects::records::{
             RecordDescriptor, RecordSemantics, imre_record_new, imre_record_release,
@@ -5272,10 +5328,10 @@ mod tests {
                 parent.write(key as Word);
                 parent.add(1).write(integer(i));
                 key = parent;
-                std::ptr::from_ref(&layout).hash(&mut expected);
+                layout.len().hash(&mut expected);
                 true.hash(&mut expected);
             }
-            std::ptr::from_ref(&layout).hash(&mut expected);
+            layout.len().hash(&mut expected);
             false.hash(&mut expected);
             IntKey::borrow(integer(7)).hash(&mut expected);
             for i in 0..20_000 {

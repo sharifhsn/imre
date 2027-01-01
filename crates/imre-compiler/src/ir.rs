@@ -460,6 +460,13 @@ impl Type {
         })
     }
 
+    pub(crate) fn is_attribute_payload(self) -> bool {
+        matches!(
+            self,
+            Self::Int | Self::Str | Self::Bool | Self::Float | Self::Bytes
+        )
+    }
+
     pub(crate) fn is_format_scalar(self) -> bool {
         self.builtin_scalar_name().is_some()
     }
@@ -775,6 +782,9 @@ pub(crate) struct ClassMetadata {
     /// Field index for each parameter of a generated, field-only initializer.
     pub initializer_fields: Option<Vec<usize>>,
     pub fields: Vec<ClassFieldMetadata>,
+    /// Homogeneous declared values, their readiness words, then a private
+    /// nullable dict[str, payload] for undeclared names.
+    pub attribute_type: Option<Type>,
     /// Physical owner slots include method-initialized attributes that
     /// are absent from the constructor and generated dataclass fields.
     pub traced_slots: Vec<usize>,
@@ -1737,6 +1747,15 @@ impl ScalarMath {
     }
 }
 
+/// Empty displays used directly as parsed-table defaults have no external
+/// owner. Materialize a fresh native container only on a miss.
+#[derive(Clone, Copy)]
+pub(crate) enum JsonFallback {
+    Argument,
+    EmptyList,
+    EmptyObject,
+}
+
 #[derive(Clone)]
 pub(crate) enum Builtin {
     /// An indeterminate operand during source checking. Its containing body retains
@@ -1763,6 +1782,10 @@ pub(crate) enum Builtin {
     Random(RandomOperation),
     Linecache(LinecacheOperation, Type, bool),
     GeneratorCursor,
+    /// Capture an exact record's bound __next__ for a first-class cursor.
+    RecordCursor,
+    /// A next() without a default preserves the exception from __next__.
+    RequiredCursorNext,
     Tokenizer,
     BytesUntil,
     Repeat,
@@ -1995,6 +2018,8 @@ pub(crate) enum Builtin {
         stdout: bool,
     },
     PercentFormat,
+    /// Percent-format operands whose list elements can call source __repr__ methods.
+    PercentFormatWithMethods(Box<[usize]>),
     Logging(LogOperation),
     Timed(TimedOperation),
     Calendar(CalendarOp),
@@ -2474,6 +2499,11 @@ pub(crate) enum Builtin {
         split: bool,
     },
     ExactRecord(usize),
+    /// Read a typed attribute, returning the optional payload's zero word
+    /// for absence. No universal value or boxed attribute dictionary.
+    FindTypedAttribute,
+    SetTypedAttribute,
+    DeleteTypedAttribute,
     CsvWriter {
         delimiter: char,
         quote: char,
@@ -2524,7 +2554,7 @@ pub(crate) enum Builtin {
     /// For a nonliteral key the second operand is its string owner.
     JsonGet {
         key: Option<String>,
-        empty_list: bool,
+        fallback: JsonFallback,
     },
     JsonAdd,
     /// Compare two parsed values, observing mutations to an original root list.
@@ -2532,7 +2562,7 @@ pub(crate) enum Builtin {
     JsonContains,
     /// Both lookups borrow the same local JSON document and use literal integer defaults.
     JsonAddFields(String, String),
-    JsonIsInt,
+    JsonIsInstance(u32),
     /// Bind the JSON object method before effectful arguments are evaluated.
     JsonGetReceiver,
     /// Stores into a private parsed root used only for serialization.
@@ -3118,6 +3148,7 @@ pub(crate) enum PathOperation {
     Root,
     Anchor,
     Parts,
+    Parents,
     CountPart,
     AsPosix,
     Match {
@@ -3136,6 +3167,7 @@ pub(crate) enum PathOperation {
     Parent,
     IsAbsolute,
     Absolute,
+    ExpandUser,
     Resolve,
     Info,
     InfoRepr,

@@ -4,6 +4,32 @@ use std::result::Result;
 
 mod keywords;
 
+pub(super) fn available_return_arms<'a>(
+    graph: &SourceGraph,
+    module: ModuleId,
+    function: &ast::StmtFunctionDef,
+    annotation: &'a ast::Expr,
+) -> Option<Vec<&'a ast::Expr>> {
+    let arms = match annotation {
+        ast::Expr::BinOp(union) if union.op == ast::Operator::BitOr => {
+            union_arms(union).collect::<Vec<_>>()
+        }
+        ast::Expr::Subscript(sub)
+            if graph.resolve_type(module, &sub.value)
+                == Some(Binding::Intrinsic(Intrinsic::Union)) =>
+        {
+            sub.slice.as_tuple_expr()?.elts.iter().collect()
+        }
+        _ => return None,
+    };
+    let kept: Vec<_> = arms
+        .iter()
+        .copied()
+        .filter(|arm| !graph.unavailable_return_arm(module, function, arm))
+        .collect();
+    (!kept.is_empty() && kept.len() < arms.len()).then_some(kept)
+}
+
 impl Checker<'_> {
     /// Instance methods receive the fixed record, while a caught or
     /// constructed exception carries the owning exception object. Both
@@ -182,6 +208,15 @@ impl Checker<'_> {
             ty: self.types.tuple(args.iter().map(|arg| arg.ty).collect()),
             kind: ExprKind::Tuple(args),
         }
+    }
+
+    pub(super) fn missing_module_error(&self, name: &str) -> Expr {
+        self.import_error_value(
+            exception_kind("ModuleNotFoundError").unwrap(),
+            vec![unpacking::string(format!("No module named '{name}'"))],
+            vec![unpacking::string(name)],
+            [Some(1), None, None],
+        )
     }
 
     pub(super) fn import_error_value(

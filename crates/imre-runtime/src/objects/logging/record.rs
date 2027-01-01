@@ -495,15 +495,19 @@ pub(super) fn percent_text(
     }
     // SAFETY: the argument retains its concrete payload throughout representation.
     let (kind, word) = unsafe { boxed_values::concrete(value.kind, value.word) };
-    if conversion == 's' && kind.raw() == 5 && word != 0 {
-        // A retained exception has distinct str and repr renderings.
-        // The value root, rather than a storage borrow, spans formatting.
-        let value = boxed_values::word_text(kind, word, false).map_err(|_| Error::allocation())?;
-        let s = value.as_str();
-        append(&mut text, &s[..end(s)])?;
-        return Ok(text);
-    }
-    if conversion != 's'
+    if kind.raw() == 5 && word != 0 {
+        // The retained argument roots the container while a record's repr
+        // runs. Preserve the original exception if that callback raises.
+        let rendered = boxed_values::word_text(kind, word, conversion != 's').map_err(|_| {
+            super::super::exceptions::take_pending().map_or_else(Error::allocation, Error::raised)
+        })?;
+        let s = rendered.as_str();
+        if conversion != 'a' {
+            append(&mut text, &s[..end(s)])?;
+            return Ok(text);
+        }
+        append(&mut text, s)?;
+    } else if conversion != 's'
         || !boxed_values::write_string_value(&mut values::ReprWriter(&mut text), kind, word)
             .map_err(|_| Error::allocation())?
     {

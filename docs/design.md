@@ -4,7 +4,8 @@ Every accepted application follows one path through the compiler. Imre
 resolves a closed import graph, types its operations, specializes them and
 emits LLVM. Clang compiles the generated code and links it with Imre's
 Rust runtime. [Compiler entry points](../crates/imre-compiler/src/lib.rs) ·
-[Native-only policy](native-only.md)
+[Native-only policy](native-only.md) ·
+[Goals and acceptance criteria](compiler_goals.md)
 
 ## Checking
 

@@ -120,8 +120,66 @@ pub(super) fn record_key(classes: &ClassInfo<'_>, ty: Type) -> bool {
         })
 }
 
+/// Cache a closed union only when alternatives are immutable, have
+/// disjoint equality domains and cannot run user code during lookup.
+/// Numeric cross-type equality makes bool and float unsuitable here.
+fn key_members(types: &Types, ty: Type) -> Option<Vec<Type>> {
+    types.members(ty).filter(|members| {
+        members
+            .iter()
+            .all(|member| matches!(member, Type::Int | Type::Str | Type::Bytes | Type::Path))
+    })
+}
+
+pub(super) fn key_supported(types: &Types, ty: Type) -> bool {
+    types.hashable_key(ty) || key_members(types, ty).is_some() || optional_key(types, ty)
+}
+
+/// None has a distinct presence bit in an immutable tuple field. Keep the
+/// checked payload representation, including wide integers and native paths.
+fn optional_key(types: &Types, ty: Type) -> bool {
+    matches!(ty, Type::Optional(_)) && types.immutable_key_field(ty)
+}
+
+/// Use the existing tuple key ABI. The occupied position represents the
+/// tag and retains the actual value, including native path equality.
+fn union_key(types: &Types, arg: &Expr, key: Type, members: Vec<Type>) -> Expr {
+    let fields = members
+        .into_iter()
+        .map(|member| {
+            let ty = types.optional(member);
+            let active = builtin(
+                Builtin::IsInstance(vec![ir::InstanceType::Exact(member)]),
+                Type::Bool,
+                vec![arg.clone()],
+            );
+            let value = builtin(Builtin::UnionProject, member, vec![arg.clone()]);
+            let present = Expr {
+                ty,
+                kind: ExprKind::Present(Box::new(value)),
+            };
+            Expr {
+                ty,
+                kind: ExprKind::Conditional(
+                    Box::new(active),
+                    Box::new(present),
+                    Box::new(Expr::absent(ty)),
+                ),
+            }
+        })
+        .collect();
+    Expr {
+        ty: key,
+        kind: ExprKind::Tuple(fields),
+    }
+}
+
 fn key_type(types: &Types, ty: Type) -> Type {
-    if matches!(ty, Type::Class(_)) && !types.hashable_key(ty) {
+    if let Some(members) = key_members(types, ty) {
+        types.tuple(members.into_iter().map(|t| types.optional(t)).collect())
+    } else if optional_key(types, ty) {
+        types.tuple(vec![ty])
+    } else if matches!(ty, Type::Class(_)) && !types.hashable_key(ty) {
         types.namedtuple_layout(crate::types::TupleOrigin::HashedRecord, vec![Type::Int, ty])
     } else {
         ty
@@ -234,6 +292,23 @@ fn build_wrapper(
     for key in &mut keys {
         let ty = key_type(types, key.ty);
         if ty == key.ty {
+            continue;
+        }
+        let normalized = if let Some(members) = key_members(types, key.ty) {
+            Some(union_key(types, key, ty, members))
+        } else if optional_key(types, key.ty) {
+            Some(Expr {
+                ty,
+                kind: ExprKind::Tuple(vec![key.clone()]),
+            })
+        } else {
+            None
+        };
+        if let Some(value) = normalized {
+            let slot = locals.len();
+            locals.push(ty);
+            body.push(Statement::Assign(slot, value));
+            *key = Expr::local(slot, ty);
             continue;
         }
         let hash = if policy.capacity == 0 {
@@ -454,7 +529,7 @@ impl Checker<'_> {
         if matches!(returns, Type::Coroutine(_))
             || !params
                 .iter()
-                .all(|&ty| self.types.hashable_key(ty) || self.types.is_len_argument(ty))
+                .all(|&ty| key_supported(self.types, ty) || self.types.is_len_argument(ty))
         {
             return Err(error(
                 self.source,

@@ -60,6 +60,9 @@ impl Checker<'_> {
     }
 
     fn forwarding_member_supported(&self, ty: Type, inside_list: bool) -> bool {
+        if self.types.recursive_list(ty) {
+            return false;
+        }
         // An erased element of a mutable list could point back into that list.
         // Immutable tuples of independently rooted views cannot introduce such a cycle.
         if ty == Type::ObjectValue {

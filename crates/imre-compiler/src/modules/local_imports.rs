@@ -60,6 +60,7 @@ impl Loader<'_> {
                 continue;
             }
             if let ast::Stmt::Try(block) = stmt {
+                self.protected_import(id, block);
                 // A local name from an exception handler only dominates
                 // subsequent uses in the same handler. Keep the protected
                 // suite opaque since import failure there can be caught.
@@ -357,4 +358,114 @@ fn plain_function(f: &ast::StmtFunctionDef, context: Option<&str>) -> bool {
             }
             _ => false,
         }
+}
+
+/// Record a negative import search at the actual statement. The loader
+/// tracks every failed path for incremental builds. An existing package
+/// whose child or attribute is unavailable is not proof of absence.
+impl Loader<'_> {
+    fn protected_import(&mut self, id: ModuleId, block: &ast::StmtTry) {
+        if block.is_star || block.handlers.is_empty() {
+            return;
+        }
+        let Some(statement) = block.body.first() else {
+            return;
+        };
+        let (path, site) = match statement {
+            ast::Stmt::Import(s) if !s.is_lazy => {
+                let Some(first) = s.names.first() else { return };
+                // Match the exact alias checked by the diagnostic engine,
+                // including any local spelling, not the entire statement.
+                (first.name.as_str(), first.range())
+            }
+            ast::Stmt::ImportFrom(s) if s.level == 0 && !s.is_lazy => {
+                let Some(parent) = &s.module else { return };
+                (parent.as_str(), parent.range())
+            }
+            _ => return,
+        };
+        let root = path.split('.').next().unwrap();
+        if self.missing_top_level(root) {
+            self.modules[id]
+                .absent_imports
+                .insert(statement.range(), (root.to_owned(), site));
+        }
+    }
+
+    pub(super) fn absent_type_provider(
+        &mut self,
+        id: ModuleId,
+        module: &str,
+        alias: &str,
+        site: TextRange,
+    ) {
+        let root = module.split('.').next().unwrap();
+        if !self.modules[id].bindings.contains_key(alias)
+            && self.modules[id]
+                .absent_imports
+                .values()
+                .any(|(name, _)| name == root)
+        {
+            self.modules[id]
+                .absent_types
+                .insert(alias.to_owned(), (root.to_owned(), site));
+        }
+    }
+}
+
+impl SourceGraph {
+    /// Keep diagnostics for every import except the one with a known
+    /// runtime failure and the corresponding type-only declaration.
+    pub(crate) fn missing_import<'a>(
+        &'a self,
+        module: ModuleId,
+        statement: &ast::Stmt,
+    ) -> Option<&'a str> {
+        let (root, site) = self.modules[module]
+            .absent_imports
+            .get(&statement.range())?;
+        self.checked_diagnostics.borrow_mut()[module].push(CheckedDiagnostic::CaughtImport(*site));
+        Some(root)
+    }
+
+    /// A postponed return union can name an optional library imported
+    /// only for checking. Select the remaining alternatives only in the
+    /// function that actually guards the missing provider. Other return
+    /// sites must still satisfy the checked signature.
+    pub(crate) fn unavailable_return_arm(
+        &self,
+        module: ModuleId,
+        function: &ast::StmtFunctionDef,
+        arm: &ast::Expr,
+    ) -> bool {
+        let source = &self.modules[module];
+        if source.absent_types.is_empty() {
+            return false;
+        }
+        let parsed;
+        let arm = if let ast::Expr::StringLiteral(s) = arm {
+            let Ok(tree) = ruff_python_parser::parse_expression(s.value.to_str()) else {
+                return false;
+            };
+            parsed = tree;
+            parsed.expr()
+        } else {
+            arm
+        };
+        let Some(name) = namespace_root(arm).as_name_expr() else {
+            return false;
+        };
+        let Some((root, site)) = source.absent_types.get(name.id.as_str()) else {
+            return false;
+        };
+        if source.type_bindings.contains_key(name.id.as_str())
+            || !source.absent_imports.iter().any(|(range, (missing, _))| {
+                missing == root && function.range().contains_range(*range)
+            })
+        {
+            return false;
+        }
+        self.checked_diagnostics.borrow_mut()[module].push(CheckedDiagnostic::CaughtImport(*site));
+        true
+    }
 }

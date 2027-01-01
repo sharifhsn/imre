@@ -226,6 +226,7 @@ struct GeneratorPull {
 struct GeneratorClauses<'a, 'g> {
     checker: &'a mut Checker<'g>,
     pulls: Vec<GeneratorPull>,
+    immediate: bool,
 }
 
 impl ClauseLowering for GeneratorClauses<'_, '_> {
@@ -234,8 +235,16 @@ impl ClauseLowering for GeneratorClauses<'_, '_> {
     type Body = Expr;
 
     fn before_pull(&mut self, plan: &Plan<'_>, depth: usize) {
-        // Only private target slots remain stable while paused inside an inner iterator.
+        // A single-clause generator drained directly into a fresh tuple
+        // cannot interleave an enclosing store between its pulls. The input
+        // and assignment expressions can still write their own slots.
         let checker = &mut *self.checker;
+        if self.immediate {
+            checker.narrowed.forget_paths();
+            checker.forget_comprehension_writes(plan, depth);
+            return;
+        }
+        // Only private target slots remain stable while paused inside an inner iterator.
         let stable = checker
             .comprehension_targets
             .iter()
@@ -1873,6 +1882,105 @@ impl<'s> Checker<'s> {
         self.collect_set_items(source, node, None)
     }
 
+    /// Evaluate every argument before entering set.intersection. In particular
+    /// a later yield can mutate an earlier set or raise, even when the first
+    /// set was empty. Only the shared, fixed key representation reaches IR.
+    pub(super) fn unbound_intersection(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+        self.reject_builtin_keywords(call)?;
+        let args = call.arguments.args.as_ref();
+        let missing = "unbound method set.intersection() needs an argument";
+        let intersect = |left: Expr, right: Expr| Expr {
+            ty: left.ty,
+            kind: ExprKind::Builtin(Builtin::KeyIntersection, vec![left, right]),
+        };
+        let mut scope = calls::ArgumentScope::default();
+        if let [ast::Expr::Starred(star)] = args {
+            let input = if let ast::Expr::Generator(generator) = star.value.as_ref() {
+                Iteration::Prepared(self.generator_input(generator, None, None, None)?)
+            } else {
+                self.expansion_input(&star.value, None)?
+            };
+            let rows = self.collect_list(input, false, None, star)?;
+            let Some(ty) = self
+                .types
+                .element(rows.ty)
+                .filter(|&ty| self.types.set_element(ty).is_some())
+            else {
+                return Err(error(
+                    self.source,
+                    star,
+                    "set.intersection requires a sequence of compatible sets",
+                ));
+            };
+            let rows = scope.hold(self, rows);
+            let result = self.hidden(ty);
+            let empty = self.hidden(Type::Bool);
+            let mut body = vec![Statement::Assign(empty, Expr::boolean(true))];
+            let input = Iteration::Container {
+                iterable: rows,
+                items: false,
+            };
+            body.extend(self.expand_items(input, star, |checker, value| {
+                // The first result is always a fresh set, even for one argument.
+                Ok(vec![Statement::If(
+                    checker.local(empty),
+                    vec![
+                        Statement::Assign(result, intersect(value.clone(), value.clone())),
+                        Statement::Assign(empty, Expr::boolean(false)),
+                    ],
+                    vec![Statement::Assign(
+                        result,
+                        intersect(checker.local(result), value),
+                    )],
+                )])
+            })?);
+            body.push(Statement::If(
+                self.local(empty),
+                vec![Statement::Expr(calls::type_error(
+                    Type::None,
+                    vec![],
+                    missing.to_owned(),
+                ))],
+                vec![],
+            ));
+            let value = Expr::scope(body, self.local(result), vec![empty, result]);
+            return Ok(scope.finish(value));
+        }
+
+        let Some((first, rest)) = args.split_first() else {
+            return Ok(calls::type_error(Type::None, vec![], missing.to_owned()));
+        };
+        if calls::starred(call) {
+            return Err(error(
+                self.source,
+                call,
+                "mixed unpacking in set.intersection is unsupported",
+            ));
+        }
+        let receiver = self.expr(first)?;
+        let ty = receiver.ty;
+        let Some(element) = self.types.set_element(ty) else {
+            return Err(error(
+                self.source,
+                first,
+                "set.intersection expects a set receiver",
+            ));
+        };
+        if let [other] = rest {
+            return self.intersect_set(receiver, other, element);
+        }
+        let mut result = scope.hold(self, receiver);
+        if rest.is_empty() {
+            result = intersect(result.clone(), result);
+        } else {
+            for other in rest {
+                let right = self.expr_expected(other, ty)?;
+                result = intersect(result, scope.hold(self, right));
+            }
+        }
+        Ok(scope.finish(result))
+    }
+
     pub(super) fn intersect_set(
         &mut self,
         receiver: Expr,
@@ -2967,7 +3075,27 @@ impl<'s> Checker<'s> {
         zip_sum: Option<&mut Option<zip_sums::Sum>>,
         join: Option<&mut RowJoin<'_>>,
     ) -> Result<Prepared, String> {
+        self.prepare_generator(generator, element, zip_sum, join, false)
+    }
+
+    pub(super) fn tuple_generator_input(
+        &mut self,
+        generator: &ast::ExprGenerator,
+    ) -> Result<Iteration, String> {
+        self.prepare_generator(generator, None, None, None, !self.module_scope)
+            .map(Iteration::Prepared)
+    }
+
+    fn prepare_generator(
+        &mut self,
+        generator: &ast::ExprGenerator,
+        element: Option<Type>,
+        zip_sum: Option<&mut Option<zip_sums::Sum>>,
+        join: Option<&mut RowJoin<'_>>,
+        immediate: bool,
+    ) -> Result<Prepared, String> {
         let plan = Plan::generator(generator);
+        let immediate = immediate && plan.clauses.len() == 1;
         // A synchronous consumer cannot resume an asynchronous generator.
         if plan.body_suspends() {
             return Err(error(
@@ -2997,12 +3125,19 @@ impl<'s> Checker<'s> {
         let scope = self.enter_comprehension(plan.collect_target_names::<Vec<_>>());
         // Suspended generators can observe later enclosing writes. Facts about
         // those mutable slots must be proved again inside the lazy body.
-        self.narrowed = assignments::Narrowed::new();
+        if immediate {
+            for slot in &first.writes {
+                self.narrowed.remove_mut(slot);
+            }
+        } else {
+            self.narrowed = assignments::Narrowed::new();
+        }
         first.evaluate.append(&mut first.acquire);
         // Only the body runs in the virtual generator frame. In particular,
         // errors acquiring the outer input belong to the caller.
         let enclosing = frame.map(|frame| std::mem::replace(&mut self.frame, frame));
         let mut clauses = GeneratorClauses {
+            immediate,
             checker: self,
             pulls: Vec::with_capacity(plan.clauses.len()),
         };

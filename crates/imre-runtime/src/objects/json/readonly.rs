@@ -92,20 +92,25 @@ impl Node {
         }
     }
 
-    pub(super) fn kind(&self) -> &'static str {
+    fn parsed_kind(&self) -> imre_ast::document::ParsedKind {
+        use imre_ast::document::ParsedKind as Kind;
         match self {
-            Self::Null => "NoneType",
+            Self::Null => Kind::Null,
             // TOML stores the normalized Python ISO representation.
-            Self::Datetime(v) if v.contains(' ') => "datetime.datetime",
-            Self::Datetime(v) if v.contains(':') => "datetime.time",
-            Self::Datetime(_) => "datetime.date",
-            Self::Bool(_) => "bool",
-            Self::Integer(_) => "int",
-            Self::Float(_) | Self::Nan(_) => "float",
-            Self::String(_) => "str",
-            Self::Array(_) | Self::Deferred(_) => "list",
-            Self::Object(_) => "dict",
+            Self::Datetime(v) if v.contains(' ') => Kind::DateTime,
+            Self::Datetime(v) if v.contains(':') => Kind::Time,
+            Self::Datetime(_) => Kind::Date,
+            Self::Bool(_) => Kind::Bool,
+            Self::Integer(_) => Kind::Int,
+            Self::Float(_) | Self::Nan(_) => Kind::Float,
+            Self::String(_) => Kind::Str,
+            Self::Array(_) | Self::Deferred(_) => Kind::List,
+            Self::Object(_) => Kind::Dict,
         }
+    }
+
+    pub(super) fn kind(&self) -> &'static str {
+        self.parsed_kind().name()
     }
 
     pub(super) fn lookup(&self, key: &str) -> Option<usize> {
@@ -1152,15 +1157,17 @@ pub unsafe extern "C" fn imre_json_equal(left: *const Object, right: *const Obje
 }
 
 /// # Safety
-/// The caller roots a JSON view. Python bools also satisfy isinstance(value, int).
+/// A non-null operand is a rooted document view. An absent optional
+/// handle and a parsed null are both Python None.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imre_json_is_int(value: *const Object) -> u32 {
-    // SAFETY: only the scalar type test escapes the borrow.
-    unsafe {
-        with_view(value, |v| {
-            u32::from(matches!(v.nodes[v.index], Node::Integer(_) | Node::Bool(_)))
-        })
-    }
+pub unsafe extern "C" fn imre_json_is_instance(value: *const Object, mask: u32) -> u32 {
+    let kind = if value.is_null() {
+        imre_ast::document::ParsedKind::Null
+    } else {
+        // SAFETY: only the scalar tag escapes the borrow.
+        unsafe { with_view(value, |v| v.nodes[v.index].parsed_kind()) }
+    };
+    u32::from(mask & kind.bit() != 0)
 }
 
 /// # Safety
@@ -1193,6 +1200,7 @@ pub unsafe extern "C" fn imre_json_get(
                 }
                 4 => Node::Bool(word != 0),
                 5 => Node::Float(f64::from_bits(word as u64)),
+                6 => empty_object()?,
                 _ => unreachable!("checked JSON fallback type"),
             };
             View::single(fallback).project(0, mode, None)
@@ -1234,14 +1242,18 @@ pub unsafe extern "C" fn imre_json_add_fields(
     finish(result.map(View::into_handle), std::ptr::null())
 }
 
+fn empty_object() -> Result<Node, Error> {
+    KeyMemo::default()
+        .fields(Vec::new())
+        .map(Node::Object)
+        .map_err(|_| Error::allocation())
+}
+
 /// Creates one separate read-only dictionary for a dataclass default factory.
 #[unsafe(no_mangle)]
 pub extern "C" fn imre_json_empty_object() -> *const Object {
     finish(
-        KeyMemo::default()
-            .fields(Vec::new())
-            .map(|fields| View::single(Node::Object(fields)).into_handle())
-            .map_err(|_| Error::allocation()),
+        empty_object().map(|node| View::single(node).into_handle()),
         std::ptr::null(),
     )
 }

@@ -292,11 +292,30 @@ impl Checker<'_> {
     /// The scalar formatter borrows the single rooted word, including
     /// nullable zero and both boolean singletons, and decodes its actual tag.
     pub(super) fn scalar_union_text(&self, value: &Expr) -> Option<Expr> {
-        let scalar = |ty| {
+        let regex = |ty| {
             matches!(
                 ty,
-                Type::Str | Type::Bool | Type::Int | Type::Bytes | Type::Float
+                Type::RegexPattern
+                    | Type::RegexBytesPattern
+                    | Type::RegexMatch
+                    | Type::RegexBytesMatch
             )
+        };
+        // These exact native objects inherit the default str and format
+        // implementations. A union formatter must still distinguish a raw
+        // string from the quoted spelling inside a compiled pattern.
+        if regex(value.ty) {
+            return Some(Expr {
+                ty: Type::Str,
+                kind: ExprKind::Builtin(Builtin::Repr, vec![value.clone()]),
+            });
+        }
+        let scalar = |ty| {
+            regex(ty)
+                || matches!(
+                    ty,
+                    Type::Str | Type::Bool | Type::Int | Type::Bytes | Type::Float
+                )
         };
         let payload = self.types.payload(value.ty);
         let ty = payload.unwrap_or(value.ty);

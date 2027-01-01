@@ -186,8 +186,6 @@ pub(super) fn repr_supported(ty: Type, types: &Types) -> bool {
         | Type::CsvReader(_)
         | Type::CsvWriter
         | Type::BinaryStruct(_)
-        | Type::RegexBytesPattern
-        | Type::RegexPattern
         | Type::ObjectValue
         | Type::RedirectStdout { .. }
         | Type::TextIO

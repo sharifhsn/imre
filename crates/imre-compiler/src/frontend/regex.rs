@@ -567,12 +567,7 @@ impl Checker<'_> {
                 (
                     std::borrow::Cow::Borrowed(text),
                     unpacking::string(text),
-                    match (ascii, flags & IGNORECASE_FLAG != 0) {
-                        (false, false) => imre_regex::Alphabet::Unicode,
-                        (false, true) => imre_regex::Alphabet::UnicodeIgnoreCase,
-                        (true, false) => imre_regex::Alphabet::Ascii,
-                        (true, true) => imre_regex::Alphabet::AsciiIgnoreCase,
-                    },
+                    imre_regex::Alphabet::text(flags),
                     Type::RegexPattern,
                 )
             }
@@ -678,8 +673,13 @@ impl Checker<'_> {
         ) {
             return self.fixed_regex(pattern, bits);
         }
+        if ast::helpers::is_constant(pattern) {
+            return self.fixed_regex(pattern, bits);
+        }
+        // A computed spelling can have effects. Check and lower the
+        // operand once even when a literal optimization does not apply.
+        let value = self.expr(pattern)?;
         if pattern.is_bin_op_expr() {
-            let value = self.expr(pattern)?;
             let mut spelling = String::new();
             if self
                 .regex_spelling(pattern, &value, &mut spelling)
@@ -696,40 +696,72 @@ impl Checker<'_> {
                 });
             }
         }
-        if self.graph.session.is_regex_pattern(self.module, pattern) {
-            let value = self.expr(pattern)?;
-            if matches!(value.ty, Type::RegexPattern | Type::RegexBytesPattern) {
-                if bits == 0 {
-                    return Ok(value);
-                }
-                let exception = Expr {
-                    ty: Type::Exception,
-                    kind: ExprKind::Exception {
-                        kind: exception_kind("ValueError").unwrap(),
-                        message: Some(Box::new(Expr {
-                            ty: Type::Str,
-                            kind: ExprKind::Str(
-                                "cannot process flags argument with a compiled pattern".into(),
-                            ),
-                        })),
-                    },
-                };
-                return Ok(Expr {
-                    ty: value.ty,
-                    kind: ExprKind::Builtin(Builtin::RaiseException, vec![value, exception]),
-                });
+        if pattern.is_name_expr()
+            && let Some(literal) = self.local_pattern_literal(pattern, &value)
+        {
+            return self.fixed_regex(&literal, bits);
+        }
+        self.compile_pattern_value(value, pattern, bits)
+    }
+
+    fn compile_pattern_value(
+        &mut self,
+        value: Expr,
+        pattern: &ast::Expr,
+        bits: i64,
+    ) -> Result<Expr, String> {
+        if matches!(value.ty, Type::RegexPattern | Type::RegexBytesPattern) {
+            if bits == 0 {
+                return Ok(value);
             }
+            let exception = Expr {
+                ty: Type::Exception,
+                kind: ExprKind::Exception {
+                    kind: exception_kind("ValueError").unwrap(),
+                    message: Some(Box::new(Expr {
+                        ty: Type::Str,
+                        kind: ExprKind::Str(
+                            "cannot process flags argument with a compiled pattern".into(),
+                        ),
+                    })),
+                },
+            };
+            return Ok(Expr {
+                ty: value.ty,
+                kind: ExprKind::Builtin(Builtin::RaiseException, vec![value, exception]),
+            });
         }
-        if pattern.is_name_expr() {
-            let value = self.expr(pattern)?;
-            if let Some(literal) = self.local_pattern_literal(pattern, &value) {
-                return self.fixed_regex(&literal, bits);
+        if let Some(result) =
+            self.map_protocol_arms(&value, pattern, "re.compile", |checker, arm| {
+                checker.compile_pattern_value(arm, pattern, bits)
+            })?
+        {
+            return Ok(result);
+        }
+        let ty = match value.ty {
+            Type::Str | Type::StrLiteral(_) => Type::RegexPattern,
+            Type::Bytes if bits & IGNORECASE_FLAG != 0 => {
+                return Err(self.unsupported_builtin("bytes regex with re.IGNORECASE", pattern));
             }
-        }
-        if ast::helpers::is_constant(pattern) {
-            return self.fixed_regex(pattern, bits);
-        }
-        Err(self.unsupported_builtin("re.compile", pattern))
+            Type::Bytes if bits & UNICODE_FLAG != 0 => {
+                return Err(error(
+                    self.source,
+                    pattern,
+                    "cannot use UNICODE flag with a bytes pattern",
+                ));
+            }
+            Type::Bytes => Type::RegexBytesPattern,
+            _ => return Err(self.unsupported_builtin("re.compile", pattern)),
+        };
+        Ok(Expr {
+            ty,
+            kind: ExprKind::Builtin(
+                Builtin::RegexCompileDynamic {
+                    supplied_flags: u16::try_from(bits).expect("checked regex flags"),
+                },
+                vec![value],
+            ),
+        })
     }
 
     /// Only fixed patterns with a native collector and known result shape are accepted.
@@ -1090,6 +1122,20 @@ impl Checker<'_> {
             Type::Str
         };
         let value = Self::string_value(self.expr(text)?);
+        let result = self.types.optional(if bytes_pattern {
+            Type::RegexBytesMatch
+        } else {
+            Type::RegexMatch
+        });
+        if self.types.is_text_bytes_union(value.ty) {
+            return self.dispatch_builtin_argument(
+                operation,
+                result,
+                ir::CallArgs::positional(vec![pattern, value]),
+                1,
+                text,
+            );
+        }
         // Preserve the supplied argument's kind. The pattern's matcher owns
         // Python's wrong-subject exception after both operands have run.
         let value = if matches!(value.ty, Type::Str | Type::Bytes) {
@@ -1098,11 +1144,7 @@ impl Checker<'_> {
             self.coerce(value, subject_type, text)?
         };
         Ok(Expr {
-            ty: self.types.optional(if bytes_pattern {
-                Type::RegexBytesMatch
-            } else {
-                Type::RegexMatch
-            }),
+            ty: result,
             kind: ExprKind::Builtin(operation, vec![pattern, value]),
         })
     }
@@ -1160,13 +1202,25 @@ impl Checker<'_> {
                     return checker.coerce(powers::integer(value), Type::Int, node);
                 }
                 let value = Self::string_value(value);
-                if matches!(value.ty, Type::Str | Type::Bytes) {
+                if matches!(value.ty, Type::Str | Type::Bytes)
+                    || checker.types.is_text_bytes_union(value.ty)
+                {
                     Ok(value)
                 } else {
                     checker.coerce(value, subject, node)
                 }
             })?;
-        if arguments.values[1].ty != subject {
+        let actual = arguments.values[arguments.order[1]].ty;
+        if self.types.is_text_bytes_union(actual) {
+            return self.dispatch_builtin_argument(
+                operation,
+                self.types.optional(result),
+                arguments,
+                1,
+                call,
+            );
+        }
+        if actual != subject {
             // The runtime checks both indices before the wrong-subject
             // exception. Keep diagnostics from any nested calls.
             self.graph.checked_overload(self.module, call.range());

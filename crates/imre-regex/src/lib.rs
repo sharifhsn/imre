@@ -558,6 +558,16 @@ pub enum Alphabet {
 }
 
 impl Alphabet {
+    /// A str spelling and a runtime str with the same flags must agree.
+    pub fn text(bits: i64) -> Self {
+        match (bits & flags::ASCII != 0, bits & flags::IGNORECASE != 0) {
+            (false, false) => Self::Unicode,
+            (false, true) => Self::UnicodeIgnoreCase,
+            (true, false) => Self::Ascii,
+            (true, true) => Self::AsciiIgnoreCase,
+        }
+    }
+
     fn ignores_case(self) -> bool {
         matches!(self, Self::UnicodeIgnoreCase | Self::AsciiIgnoreCase)
     }
@@ -609,7 +619,29 @@ pub fn translate_pattern_with_line_mode(
     literal_guards: bool,
     multiline: bool,
 ) -> Result<FixedPattern, String> {
-    translate_fixed(
+    compile_pattern_with_line_mode(
+        pattern,
+        verbose,
+        alphabet,
+        dotall,
+        literal_guards,
+        multiline,
+    )
+    .map(|(checked, ..)| checked)
+}
+
+/// Build a Python matcher once when its source is only known at runtime.
+/// Both literal and runtime callers must use the same validation, flag
+/// normalization, capture checks and engine resource limits.
+pub fn compile_pattern_with_line_mode(
+    pattern: &str,
+    verbose: bool,
+    alphabet: Alphabet,
+    dotall: bool,
+    literal_guards: bool,
+    multiline: bool,
+) -> Result<(FixedPattern, Hir, Regex), String> {
+    compile_fixed(
         pattern,
         verbose,
         alphabet,
@@ -641,7 +673,7 @@ pub fn translate_substitution_with_flags(
     multiline: bool,
     dotall: bool,
 ) -> Result<FixedPattern, String> {
-    translate_fixed(
+    compile_fixed(
         pattern,
         verbose,
         alphabet,
@@ -649,16 +681,17 @@ pub fn translate_substitution_with_flags(
         Assertions::Substitution,
         multiline,
     )
+    .map(|(checked, ..)| checked)
 }
 
-fn translate_fixed(
+fn compile_fixed(
     pattern: &str,
     verbose: bool,
     alphabet: Alphabet,
     dotall: bool,
     assertions: Assertions,
     multiline: bool,
-) -> Result<FixedPattern, String> {
+) -> Result<(FixedPattern, Hir, Regex), String> {
     let mut parsed = regular_pattern(pattern, verbose, alphabet, dotall, assertions, multiline)?;
     // Serialize the outer flag into the engine source so analysis,
     // capture programs and runtime reconstruction share dot semantics.
@@ -671,20 +704,12 @@ fn translate_fixed(
     if alphabet == Alphabet::UnicodeIgnoreCase {
         parsed.source.insert_str(0, "(?i)");
     }
-    fixed_pattern(parsed, alphabet == Alphabet::Bytes, multiline).map(|(pattern, ..)| pattern)
+    fixed_pattern(parsed, alphabet == Alphabet::Bytes, multiline)
 }
 
 /// Keep the validated engine for a pattern first encountered at runtime.
 pub fn compile_text(pattern: &str, verbose: bool) -> Result<(FixedPattern, Hir, Regex), String> {
-    let parsed = regular_pattern(
-        pattern,
-        verbose,
-        Alphabet::Unicode,
-        false,
-        Assertions::LiteralGuards,
-        false,
-    )?;
-    fixed_pattern(parsed, false, false)
+    compile_pattern_with_line_mode(pattern, verbose, Alphabet::Unicode, false, true, false)
 }
 
 #[derive(Clone, Copy, PartialEq)]

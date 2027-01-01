@@ -74,6 +74,51 @@ fn leading_literal(hir: &Hir) -> Option<&[u8]> {
 }
 
 impl Pattern {
+    /// CPython 3.14 Modules/_sre/sre.c, pattern_repr. The 200-character
+    /// precision applies to the quoted input, excluding flags and wrapper.
+    pub(super) fn write_repr(&self, out: &mut super::values::ReprWriter<'_>) -> std::fmt::Result {
+        use std::fmt::Write;
+        out.write_str("re.compile(")?;
+        let start = out.0.len();
+        let mut bits = self.flags;
+        match &self.spelling {
+            Spelling::Bytes(data) => super::bytes::write_quoted_repr(out, data)?,
+            Spelling::Text(text) => {
+                super::exceptions::write_quoted_repr(text, out)?;
+                if bits & (flags::LOCALE | flags::UNICODE | flags::ASCII) == flags::UNICODE {
+                    bits &= !flags::UNICODE;
+                }
+            }
+        }
+        if let Some((cut, _)) = out.0[start..].char_indices().nth(200) {
+            out.0.truncate(start + cut);
+        }
+        if bits != 0 {
+            let mut separator = ", ";
+            for (bit, name) in [
+                (flags::IGNORECASE, "re.IGNORECASE"),
+                (flags::LOCALE, "re.LOCALE"),
+                (flags::MULTILINE, "re.MULTILINE"),
+                (flags::DOTALL, "re.DOTALL"),
+                (flags::UNICODE, "re.UNICODE"),
+                (flags::VERBOSE, "re.VERBOSE"),
+                (flags::DEBUG, "re.DEBUG"),
+                (flags::ASCII, "re.ASCII"),
+            ] {
+                if bits & bit != 0 {
+                    out.write_str(separator)?;
+                    out.write_str(name)?;
+                    separator = "|";
+                    bits &= !bit;
+                }
+            }
+            if bits != 0 {
+                write!(out, "{separator}{bits:#x}")?;
+            }
+        }
+        out.write_char(')')
+    }
+
     #[cfg(test)]
     fn new(source: &str) -> Self {
         Self::from_literal(LiteralPattern {
@@ -966,18 +1011,95 @@ pub unsafe extern "C" fn imre_regex_flags(pattern: *const Object) -> Word {
 }
 
 fn dynamic_pattern(spelling: &str, verbose: bool) -> Result<ObjectOwner, String> {
-    let (checked, hir, engine) = imre_regex::compile_text(spelling, verbose)?;
+    build_pattern(
+        spelling,
+        spelling.as_bytes(),
+        false,
+        if verbose { flags::VERBOSE as u16 } else { 0 },
+    )
+}
+
+fn build_pattern(
+    source: &str,
+    spelling: &[u8],
+    bytes: bool,
+    supplied_flags: u16,
+) -> Result<ObjectOwner, String> {
+    let bits = i64::from(supplied_flags);
+    let alphabet = if bytes {
+        imre_regex::Alphabet::Bytes
+    } else {
+        imre_regex::Alphabet::text(bits)
+    };
+    let (checked, hir, engine) = imre_regex::compile_pattern_with_line_mode(
+        source,
+        bits & flags::VERBOSE != 0,
+        alphabet,
+        bits & flags::DOTALL != 0,
+        !bytes,
+        bits & flags::MULTILINE != 0,
+    )?;
     let literal = LiteralPattern {
-        bytes: false,
-        supplied_flags: 0,
+        bytes,
+        supplied_flags,
         verbose: checked.verbose,
         source: &checked.source,
-        spelling: spelling.as_bytes(),
+        spelling,
     };
     let compiled = Pattern::from_engine(literal, hir, engine);
     Ok(ObjectOwner::new(Object(StorageCell::new(
         Storage::RegexPattern(Box::new(compiled)),
     ))))
+}
+
+/// Compile a checked text/bytes operand without materializing a second
+/// engine. A dynamically selected pattern has no static group layout.
+///
+/// # Safety
+/// The caller roots the indicated spelling and validates the flag mask.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn imre_regex_compile(
+    value: *const c_void,
+    bytes: u32,
+    bits: u32,
+) -> *const Object {
+    let supplied = u16::try_from(bits).expect("checked regex flag bits");
+    let compiled = if bytes != 0 {
+        // SAFETY: a rooted bytes object as selected by the compiler.
+        let data = unsafe { &*value.cast::<crate::Bytes>() };
+        build_pattern(&imre_regex::byte_pattern(data), data, true, supplied)
+    } else {
+        // SAFETY: a rooted text object as selected by the compiler.
+        let text = unsafe { &*value.cast::<Str>() };
+        build_pattern(text, text.as_bytes(), false, supplied)
+    };
+    match compiled {
+        Ok(pattern) => ObjectOwner::into_raw(pattern),
+        Err(reason) => {
+            // A feature outside the engine's subset is not evidence that
+            // Python rejects the pattern. Only definite syntax errors can
+            // enter a handler for re.PatternError.
+            let kind = if matches!(
+                reason.as_str(),
+                "nothing to repeat"
+                    | "multiple repeat"
+                    | "unbalanced parenthesis"
+                    | "unclosed regex character class"
+                    | "incomplete regex escape"
+                    | "missing ), unterminated comment"
+                    | "global flags not at the start of the expression"
+            ) || reason.starts_with("bad escape ")
+                || reason.starts_with("bad character range ")
+                || reason.ends_with("error: unclosed group")
+            {
+                Kind::PatternError
+            } else {
+                Kind::NotImplementedError
+            };
+            Error::new(kind, reason).raise();
+            ptr::null()
+        }
+    }
 }
 
 /// Compile an exception assertion's runtime string with the same translator as

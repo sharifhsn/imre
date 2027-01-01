@@ -2653,6 +2653,11 @@ pub(crate) enum Builtin {
     },
     RegexFlags,
     RegexSpelling,
+    /// Compile from an evaluated native spelling. No capture layout is
+    /// assumed at checking time and the operation can raise.
+    RegexCompileDynamic {
+        supplied_flags: u16,
+    },
     UnittestCompilePattern,
     RegexSearch(Option<std::sync::Arc<imre_regex::FixedPattern>>),
     RegexSearchText {

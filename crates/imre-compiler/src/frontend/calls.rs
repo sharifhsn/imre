@@ -1977,6 +1977,34 @@ impl Checker<'_> {
         })
     }
 
+    /// Select a concrete layout for one argument of a native operation.
+    /// Root the source prefix before the tag test. Emit the remaining
+    /// arguments only on the chosen edge, still in source order. The
+    /// caller has checked every possible arm against the same return ABI.
+    pub(super) fn dispatch_builtin_argument(
+        &mut self,
+        operation: Builtin,
+        returns: Type,
+        mut args: ir::CallArgs,
+        formal: usize,
+        at: &impl Ranged,
+    ) -> Result<Expr, String> {
+        let source = args.order[formal];
+        let mut scope = ArgumentScope::default();
+        for value in &mut args.values[..source] {
+            *value = scope.hold(self, std::mem::replace(value, Expr::none()));
+        }
+        let argument = std::mem::replace(&mut args.values[source], Expr::none());
+        let result = self
+            .map_protocol_arms(&argument, at, "argument", |checker, arm| {
+                let mut branch = args.clone();
+                branch.values[source] = arm;
+                Ok(checker.ordered_builtin(operation.clone(), returns, branch))
+            })?
+            .ok_or_else(|| self.unsupported_builtin("argument dispatch", at))?;
+        Ok(scope.finish(result))
+    }
+
     pub(super) fn reject_builtin_keywords(&self, call: &ast::ExprCall) -> Result<(), String> {
         if call.arguments.keywords.is_empty() {
             Ok(())

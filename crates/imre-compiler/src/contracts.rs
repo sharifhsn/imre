@@ -682,6 +682,7 @@ impl Builtin {
             | Self::RegexFullMatch
             | Self::RegexSub(_)
             | Self::RegexLiteralSub(_, _)
+            | Self::RegexCompileDynamic { .. }
             | Self::UnittestCompilePattern
             | Self::RegexSearch(_)
             | Self::RegexMatchStart(_)

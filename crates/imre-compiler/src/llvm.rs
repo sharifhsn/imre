@@ -5781,6 +5781,15 @@ impl Emitter<'_, '_> {
             Builtin::RegexCompile { .. } => unreachable!("compiled from its literal operand"),
             Builtin::RegexFlags => self.call("imre_regex_flags", returns, &[&args[0].value]),
             Builtin::RegexSpelling => self.call("imre_regex_spelling", returns, &[&args[0].value]),
+            Builtin::RegexCompileDynamic { supplied_flags } => Value {
+                ty: returns,
+                operand: self.checked_instruction(format!(
+                    "call ptr @imre_regex_compile(ptr {}, i32 {}, i32 {supplied_flags})",
+                    args[0].value.operand,
+                    u32::from(args[0].value.ty == Type::Bytes)
+                )),
+                small_integer: false,
+            },
             Builtin::UnittestCompilePattern => Value {
                 ty: returns,
                 operand: self.checked_instruction(format!(
@@ -13809,6 +13818,7 @@ declare i32 @imre_sys_is_interned(ptr)
 declare ptr @imre_regex_literal(ptr, i64)
 declare i64 @imre_regex_flags(ptr)
 declare ptr @imre_regex_spelling(ptr)
+declare ptr @imre_regex_compile(ptr, i32, i32)
 declare ptr @imre_unittest_compile_pattern(ptr)
 declare i64 @imre_patch_len(ptr)
 declare ptr @imre_patch_parse(ptr)

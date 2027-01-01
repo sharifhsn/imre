@@ -14,34 +14,39 @@ pub(super) struct Site {
 impl Checker<'_> {
     pub(super) fn forward_packs(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         callable: Expr,
     ) -> Result<Expr, String> {
         let source = self.source;
         let refusal = || {
             error(
                 source,
-                call,
+                &call,
                 "callback expansion requires a positional pack and a local keyword dictionary",
             )
         };
-        let [ast::Expr::Starred(star)] = call.arguments.args.as_ref() else {
+        let Some([ast::ExprKind::Starred(star)]) = call
+            .arguments()
+            .args()
+            .as_array()
+            .map(|nodes| nodes.map(|node| node.classify()))
+        else {
             return Err(refusal());
         };
-        let [kw] = call.arguments.keywords.as_ref() else {
+        let Some([kw]) = call.arguments().keywords().as_array() else {
             return Err(refusal());
         };
-        if kw.arg.is_some() || !kw.value.is_name_expr() || !star.value.is_name_expr() {
+        if kw.arg().is_some() || !kw.value().is_name_expr() || !star.value().is_name_expr() {
             return Err(refusal());
         }
-        let args = self.expr(&star.value)?;
+        let args = self.expr(star.value())?;
         if !matches!(args.kind, ExprKind::Local(slot) if self.positional_pack.as_ref().is_some_and(|(_,s)| *s == slot))
             || !(self.types.var_tuple_element(args.ty).is_some()
                 || args.ty == self.types.list(Type::ObjectValue))
         {
             return Err(refusal());
         }
-        let keywords = self.expr(&kw.value)?;
+        let keywords = self.expr(kw.value())?;
         if !matches!(keywords.kind, ExprKind::Local(_))
             || !matches!(keywords.ty, Type::Dict(_))
             || !matches!(self.types.mapping(keywords.ty), Some((Type::Str, _)))
@@ -139,15 +144,20 @@ pub(super) fn finish<'a>(
         for &id in &sources {
             let key = definitions[id];
             let module = &checker.graph.modules[key.module];
-            let Some(ast::Stmt::FunctionDef(decl)) = module.parsed.syntax().body.get(key.statement)
+            let Some(ast::StmtKind::FunctionDef(decl)) = module
+                .parsed
+                .syntax()
+                .body()
+                .get(key.statement)
+                .map(|node| node.classify())
             else {
                 return Err(bad("callback expansion requires a source definition"));
             };
             let sig = &checker.functions[&key];
             let f = &functions[id];
             if !module.is_python_source()
-                || !decl.decorator_list.is_empty()
-                || decl.type_params.is_some()
+                || !decl.decorator_list().is_empty()
+                || decl.type_params().is_some()
                 || sig.keyword_entry.is_some()
                 || sig.returns != f.returns
                 || !f
@@ -168,7 +178,7 @@ pub(super) fn finish<'a>(
             let name = format!(
                 "{}.{}",
                 checker.runtime_module_name(key.module),
-                decl.name.as_str()
+                decl.name().as_str()
             );
             let branch = checker
                 .packed_branch(sig, name, &args, &kwargs, slots)

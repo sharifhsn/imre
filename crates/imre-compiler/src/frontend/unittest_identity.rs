@@ -37,7 +37,7 @@ impl Checker<'_> {
 
     pub(super) fn unittest_identity(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         receiver: &Expr,
         negated: bool,
     ) -> Result<Expr, String> {
@@ -49,24 +49,24 @@ impl Checker<'_> {
             .ok_or_else(|| {
                 error(
                     self.source,
-                    call,
+                    &call,
                     "native TestCase identity formatter is unavailable",
                 )
             })?;
         let params = &failure.params[1..];
         let both_classes = call
-            .arguments
-            .args
+            .arguments()
+            .args()
             .iter()
             .take(2)
             .chain(
-                call.arguments
-                    .keywords
+                call.arguments()
+                    .keywords()
                     .iter()
-                    .filter(|kw| matches!(kw.arg.as_deref(), Some("expr1" | "expr2")))
-                    .map(|kw| &kw.value),
+                    .filter(|kw| matches!(kw.arg().as_deref(), Some("expr1" | "expr2")))
+                    .map(|kw| kw.value()),
             )
-            .filter(|arg| self.class_reference(arg).is_some())
+            .filter(|arg| self.class_reference(*arg).is_some())
             .count()
             == 2;
         let mut class_operands = [None; 2];
@@ -89,11 +89,11 @@ impl Checker<'_> {
                     )))
                 } else {
                     // These fresh empty literals only expose their identity and repr.
-                    match arg {
-                        ast::Expr::List(list) if list.elts.is_empty() => {
+                    match arg.classify() {
+                        ast::ExprKind::List(list) if list.elts().is_empty() => {
                             checker.expr_expected(arg, Type::ListInt)
                         }
-                        ast::Expr::Dict(dict) if dict.items.is_empty() => {
+                        ast::ExprKind::Dict(dict) if dict.items().is_empty() => {
                             let ty = checker.types.dict(Type::Str, Type::Int);
                             checker.expr_expected(arg, ty)
                         }
@@ -127,7 +127,7 @@ impl Checker<'_> {
         } else if right.ty == Type::None {
             Self::identity_is_none(left.clone(), op)
         } else {
-            self.identity_values(left.clone(), right.clone(), op, call)?
+            self.identity_values(left.clone(), right.clone(), op, &call)?
         };
         let none = Expr::none();
         // Each formatter may catch a Python exception. Finish both before
@@ -136,7 +136,7 @@ impl Checker<'_> {
         let repr = if class_operands[0].is_some() {
             left
         } else {
-            self.unittest_identity_repr(left, call)?
+            self.unittest_identity_repr(left, &call)?
         };
         let first_repr = diagnostic.hold(self, repr);
         let second_repr = if negated {
@@ -144,9 +144,9 @@ impl Checker<'_> {
         } else if class_operands[1].is_some() {
             right
         } else {
-            self.unittest_identity_repr(right, call)?
+            self.unittest_identity_repr(right, &call)?
         };
-        let formatted = self.coerce(second_repr, params[1].ty, call)?;
+        let formatted = self.coerce(second_repr, params[1].ty, &call)?;
         let formatted = diagnostic.hold(self, formatted);
         self.calls.insert(failure.id);
         let fail = Expr {
@@ -154,7 +154,7 @@ impl Checker<'_> {
             kind: ExprKind::Call(
                 failure.id,
                 ir::CallArgs::positional(vec![
-                    self.coerce(values[*case].clone(), failure.params[0].ty, call)?,
+                    self.coerce(values[*case].clone(), failure.params[0].ty, &call)?,
                     first_repr,
                     formatted,
                     values[*msg].clone(),

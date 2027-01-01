@@ -45,21 +45,26 @@ fn exposed_method(name: &str) -> bool {
         )
 }
 
-/// Materialize the iterable without looking up `list` in the caller's scope.
-fn starred_list(value: Box<ast::Expr>) -> ast::Expr {
+/// Materialize the iterable without looking up list in the caller's scope.
+fn starred_list(b: &mut ast::Builder, value: ast::Expr<'_>) -> syntax::ExprId {
     let range = value.range();
-    let items = ast::ExprStarred {
-        node_index: ast::AtomicNodeIndex::NONE,
-        range,
-        value,
-        ctx: ast::ExprContext::Load,
-    };
-    ast::Expr::List(ast::ExprList {
-        node_index: ast::AtomicNodeIndex::NONE,
-        range,
-        elts: vec![items.into()],
-        ctx: ast::ExprContext::Load,
-    })
+    let value = b.copy_node(value);
+    let ctx = ast::ExprContext::Load;
+    let items: syntax::ExprId = b.add(ast::build::ExprStarred { range, value, ctx }).into();
+    let elts = b.list([items]);
+    b.add(ast::build::ExprList { range, elts, ctx }).into()
+}
+
+struct Materialize<'a>(ast::Expr<'a>);
+
+impl ast::Rewriter for Materialize<'_> {
+    fn replace_expr(
+        &mut self,
+        b: &mut ast::Builder,
+        expr: ast::Expr<'_>,
+    ) -> Option<syntax::ExprId> {
+        ast::AstNode::is_same_node(expr, self.0).then(|| starred_list(b, expr))
+    }
 }
 
 /// Validate the original receiver before preparing the checked method body.
@@ -69,77 +74,90 @@ pub(super) fn executable_method<'a>(
     classes: &Classes,
     graph: &SourceGraph,
     types: &Types,
-) -> std::result::Result<(Cow<'a, ast::StmtFunctionDef>, bool), String> {
-    let mut method = Cow::Borrowed(&*binding.function);
-    if binding.name != method.name {
-        method.to_mut().name.clone_from(&binding.name);
+) -> std::result::Result<(Declaration<'a>, bool), String> {
+    let method = binding.node();
+    let mut changes = None;
+    if binding.name.as_str() != method.name().as_str() {
+        let mut edit = FunctionEdit::new(method);
+        edit.name = Some(syntax::ident(
+            &mut edit.builder,
+            method.name().range(),
+            binding.name.as_str(),
+        ));
+        changes = Some(edit);
     }
     if classes.definitions[context.class].forwarder.is_some()
-        && matches!(method.name.as_str(), "__str__" | "__repr__")
-        && method.returns.is_none()
+        && matches!(binding.name.as_str(), "__str__" | "__repr__")
+        && method.returns().is_none()
     {
-        method.to_mut().returns = Some(Box::new(
-            ruff_python_parser::parse_expression("str")
-                .expect("static annotation")
-                .expr()
-                .clone(),
-        ));
+        let edit = changes.get_or_insert_with(|| FunctionEdit::new(method));
+        edit.returns = Some(Some(syntax::load(
+            &mut edit.builder,
+            method.name().range(),
+            "str",
+        )));
     }
     let origin = classes.definitions[context.class].method_origins[context.index].module;
-    let returns_iterator = !contexts::decorated(&method, graph, origin)
-        && matches!(method.returns.as_deref(), Some(ast::Expr::Subscript(annotation))
-            if graph.resolve_type(origin, &annotation.value) == Some(Binding::Intrinsic(Intrinsic::Iterator)));
+    let returns_iterator = !contexts::decorated(method, graph, origin)
+        && matches!(method.returns().map(|e|e.classify()), Some(ast::ExprKind::Subscript(annotation))
+            if graph.resolve_type(origin, annotation.value()) == Some(Binding::Intrinsic(Intrinsic::Iterator)));
     // Python calls an ordinary iterator method immediately. Only a
     // generator function defers its body until the first pull.
     // Ordinary bound methods can use the same suspended frame as a
     // standalone generator. Keep the existing iterator protocol and
     // terminal delegation for containers with immediate consumers.
     let delegated = returns_iterator
-        && imre_ast::code_flags::is_generator(&method.body)
-        && !native_generators::resumable_method(&method, context.kind(classes));
+        && imre_ast::code_flags::is_generator(method.body())
+        && !native_generators::resumable_method(method, context.kind(classes));
     if delegated {
-        let Some(ast::Stmt::Expr(stmt)) = method.body.last() else {
-            return Err(graph.modules[origin].error(
-                method.as_ref(),
-                "a record iterator requires a final yield from",
-            ));
+        let Some(ast::StmtKind::Expr(stmt)) = method.body().last().map(|s| s.classify()) else {
+            return Err(graph.modules[origin]
+                .error(&method, "a record iterator requires a final yield from"));
         };
-        let ast::Expr::YieldFrom(yielded) = &*stmt.value else {
+        let ast::ExprKind::YieldFrom(yielded) = stmt.value().classify() else {
             return Err(
-                graph.modules[origin].error(stmt, "a record iterator requires a final yield from")
+                graph.modules[origin].error(&stmt, "a record iterator requires a final yield from")
             );
         };
-        let prelude = &method.body[..method.body.len() - 1];
+        let prelude = method.body().slice(..method.body().len() - 1);
         if early_generator_exit(prelude) {
             return Err(
-                graph.modules[origin].error(stmt, "only one terminal yield from is supported")
+                graph.modules[origin].error(&stmt, "only one terminal yield from is supported")
             );
         }
-        let range = stmt.range;
-        let mut value = yielded.value.clone();
+        let range = stmt.range();
+        let value = yielded.value();
+        let edit = changes.get_or_insert_with(|| FunctionEdit::new(method));
+        let b = &mut edit.builder;
         // A local freshly accumulated mapping owns its items until the pull is
         // complete. Materialize that private view at first next, in source order.
-        if let ast::Expr::Call(call) = &*value
-            && let ast::Expr::Attribute(method) = &*call.func
-            && method.attr.as_str() == "items"
+        let value = if let ast::ExprKind::Call(call) = value.classify()
+            && let ast::ExprKind::Attribute(method) = call.func().classify()
+            && method.attr().as_str() == "items"
         {
-            if !private_items(prelude, &method.value, graph, origin) {
+            if !private_items(prelude, method.value(), graph, origin) {
                 return Err(graph.modules[origin].error(
-                    stmt,
+                    &stmt,
                     "yield from a mapping's items requires a fresh, unaliased local mapping",
                 ));
             }
-            value = Box::new(starred_list(value));
-        }
-        *method.to_mut().body.last_mut().unwrap() = ast::Stmt::Return(ast::StmtReturn {
-            range,
-            node_index: ast::AtomicNodeIndex::NONE,
-            value: Some(value),
-        });
-    } else if !returns_iterator && method.name.as_str() == "__iter__" {
+            starred_list(b, value)
+        } else {
+            b.copy_node(value)
+        };
+        let ret: syntax::StmtId = b
+            .add(ast::build::StmtReturn {
+                range,
+                value: Some(value),
+            })
+            .into();
+        let mut body: Vec<_> = prelude.iter().map(|s| b.copy_node(s)).collect();
+        body.push(ret);
+        edit.body = Some(b.list(body));
+    } else if !returns_iterator && binding.name.as_str() == "__iter__" {
         // A record can return a fixed iterator, including itself. The body is still checked
         // against its declaration and called on each acquisition.
-        let record = method.returns.as_deref().is_some_and(|annotation| {
+        let record = method.returns().is_some_and(|annotation| {
             matches!(
                 annotation_in_class(annotation, graph, origin, classes, types, Some(context.class)),
                 Ok(Type::Class(id)) if classes.definitions[id].methods.iter()
@@ -147,24 +165,24 @@ pub(super) fn executable_method<'a>(
             )
         });
         if !record
-            || method.is_async
-            || !method.decorator_list.is_empty()
-            || imre_ast::code_flags::is_generator(&method.body)
+            || method.is_async()
+            || !method.decorator_list().is_empty()
+            || imre_ast::code_flags::is_generator(method.body())
         {
             return Err(graph.modules[origin].error(
-                method.as_ref(),
+                &method,
                 "__iter__ requires an Iterator[T] annotation or a fixed iterator class",
             ));
         }
     }
     if context.kind(classes) == MethodKind::Class {
-        let receiver = method.parameters.iter_non_variadic_params().next().unwrap();
+        let receiver = method.parameters().iter_non_variadic().next().unwrap();
         let module = classes.definitions[context.class].method_origins[context.index].module;
         let source = &graph.modules[module].source;
-        if receiver.default.is_some() {
+        if receiver.default().is_some() {
             return Err(diagnostic_message(
                 source,
-                receiver,
+                &receiver,
                 "a class receiver cannot have a default",
             ));
         }
@@ -180,28 +198,31 @@ pub(super) fn executable_method<'a>(
             )?;
         }
     }
-    Ok((method, delegated))
+    Ok((
+        changes.map_or(Declaration::Parsed(method), FunctionEdit::finish),
+        delegated,
+    ))
 }
 
 /// A generator's early return ends iteration and discards its value. Only a
 /// single terminal delegation can use the ordinary native function return.
-pub(super) fn early_generator_exit(body: &[ast::Stmt]) -> bool {
+pub(super) fn early_generator_exit(body: ast::Suite<'_>) -> bool {
     use ruff_python_ast::visitor::{Visitor, walk_expr, walk_stmt};
     #[derive(Default)]
     struct Exits(bool);
     impl<'ast> Visitor<'ast> for Exits {
-        fn visit_stmt(&mut self, stmt: &'ast ast::Stmt) {
-            match stmt {
-                ast::Stmt::Return(_) => self.0 = true,
-                ast::Stmt::FunctionDef(_) | ast::Stmt::ClassDef(_) => {}
-                _ => walk_stmt(self, stmt),
+        fn visit_stmt(&mut self, stmt: ast::Stmt<'ast>) {
+            match stmt.classify() {
+                ast::StmtKind::Return(_) => self.0 = true,
+                ast::StmtKind::FunctionDef(_) | ast::StmtKind::ClassDef(_) => {}
+                _ => walk_stmt(self, stmt.classify()),
             }
         }
-        fn visit_expr(&mut self, expr: &'ast ast::Expr) {
-            match expr {
-                ast::Expr::Yield(_) | ast::Expr::YieldFrom(_) => self.0 = true,
-                ast::Expr::Lambda(_) => {}
-                _ => walk_expr(self, expr),
+        fn visit_expr(&mut self, expr: ast::Expr<'ast>) {
+            match expr.classify() {
+                ast::ExprKind::Yield(_) | ast::ExprKind::YieldFrom(_) => self.0 = true,
+                ast::ExprKind::Lambda(_) => {}
+                _ => walk_expr(self, expr.classify()),
             }
         }
     }
@@ -213,52 +234,51 @@ pub(super) fn early_generator_exit(body: &[ast::Stmt]) -> bool {
 /// Snapshotting a local items view at the first pull preserves later pulls
 /// only if user code cannot mutate the mapping while the generator is paused.
 fn private_items(
-    body: &[ast::Stmt],
-    receiver: &ast::Expr,
+    body: ast::Suite<'_>,
+    receiver: ast::Expr<'_>,
     graph: &SourceGraph,
     module: usize,
 ) -> bool {
     use ruff_python_ast::visitor::{Visitor, walk_expr};
-    let ast::Expr::Name(name) = receiver else {
+    let ast::ExprKind::Name(name) = receiver.classify() else {
         return false;
     };
     let Some(created) = body.iter().rposition(|stmt| {
-        let ast::Stmt::Assign(assign) = stmt else { return false };
-        matches!(assign.targets.as_slice(), [ast::Expr::Name(target)] if target.id == name.id)
-            && (matches!(&*assign.value, ast::Expr::Dict(_))
-                || matches!(&*assign.value, ast::Expr::Call(call) if call.arguments.is_empty()
-                    && graph.resolve(module, &call.func) == Some(Binding::Intrinsic(Intrinsic::Counter))))
+        let ast::StmtKind::Assign(assign) = stmt.classify() else { return false };
+        matches!(assign.targets().as_array().map(|nodes|nodes.map(|node|node.classify())), Some([ast::ExprKind::Name(target)]) if target.id() == name.id())
+            && (matches!(assign.value().classify(), ast::ExprKind::Dict(_))
+                || matches!(assign.value().classify(), ast::ExprKind::Call(call) if call.arguments().is_empty()
+                    && graph.resolve(module, call.func()) == Some(Binding::Intrinsic(Intrinsic::Counter))))
     }) else { return false };
     struct Uses<'a> {
         name: &'a str,
         escapes: bool,
     }
     impl<'ast> Visitor<'ast> for Uses<'_> {
-        fn visit_expr(&mut self, value: &'ast ast::Expr) {
-            let owner =
-                |value: &ast::Expr| matches!(value, ast::Expr::Name(n) if n.id == self.name);
-            match value {
-                ast::Expr::Subscript(sub) if owner(&sub.value) => self.visit_expr(&sub.slice),
-                ast::Expr::Call(call) if matches!(&*call.func, ast::Expr::Attribute(a) if a.attr.as_str() == "update" && owner(&a.value)) =>
+        fn visit_expr(&mut self, value: ast::Expr<'ast>) {
+            let owner = |value: ast::Expr<'_>| matches!(value.classify(), ast::ExprKind::Name(n) if n.id() == self.name);
+            match value.classify() {
+                ast::ExprKind::Subscript(sub) if owner(sub.value()) => self.visit_expr(sub.slice()),
+                ast::ExprKind::Call(call) if matches!(call.func().classify(), ast::ExprKind::Attribute(a) if a.attr().as_str() == "update" && owner(a.value())) =>
                 {
-                    self.visit_arguments(&call.arguments);
+                    self.visit_arguments(call.arguments());
                 }
                 _ if owner(value) => self.escapes = true,
-                _ => walk_expr(self, value),
+                _ => walk_expr(self, value.classify()),
             }
         }
     }
     let mut uses = Uses {
-        name: name.id.as_str(),
+        name: name.id(),
         escapes: false,
     };
-    uses.visit_body(&body[created + 1..]);
+    uses.visit_body(body.slice(created + 1..));
     !uses.escapes
 }
 
 /// Class receivers use a compile-time type object, including quoted annotations.
 fn class_receiver_annotation(
-    expression: &ast::Expr,
+    expression: ast::Expr<'_>,
     class: usize,
     module: usize,
     classes: &Classes,
@@ -266,13 +286,13 @@ fn class_receiver_annotation(
     types: &Types,
     source: &str,
 ) -> std::result::Result<(), String> {
-    if let ast::Expr::StringLiteral(value) = expression {
+    if let ast::ExprKind::StringLiteral(value) = expression.classify() {
         check_string(value, source)?;
-        let contents = value.value.to_str();
+        let contents = value.value().to_str();
         let parsed = ruff_python_parser::parse_expression(contents).map_err(|_| {
             diagnostic_message(
                 source,
-                expression,
+                &expression,
                 "invalid quoted class receiver annotation",
             )
         })?;
@@ -285,12 +305,12 @@ fn class_receiver_annotation(
             types,
             contents,
         )
-        .map_err(|message| diagnostic_message(source, expression, &message));
+        .map_err(|message| diagnostic_message(source, &expression, &message));
     }
-    if let ast::Expr::Subscript(annotation) = expression
-        && matches!(&*annotation.value, ast::Expr::Name(name) if name.id == "type")
+    if let ast::ExprKind::Subscript(annotation) = expression.classify()
+        && matches!(annotation.value().classify(), ast::ExprKind::Name(name) if name.id() == "type")
         && annotation_at(
-            &annotation.slice,
+            annotation.slice(),
             graph,
             module,
             classes,
@@ -303,7 +323,7 @@ fn class_receiver_annotation(
     } else {
         Err(diagnostic_message(
             source,
-            expression,
+            &expression,
             "cls must be annotated as type[Self] or type[its class]",
         ))
     }
@@ -322,7 +342,7 @@ pub(super) fn field_default(
     };
     let factory = match default {
         FieldDefault::Scalar(value) => {
-            return calls::scalar_default(value, ty, types, source).map(Some);
+            return calls::scalar_default(value.node(), ty, types, source).map(Some);
         }
         // The factory's initializer must be known before its native call is bound.
         FieldDefault::Record { .. } => return Ok(None),
@@ -386,24 +406,39 @@ fn plain_factory(graph: &SourceGraph, class: &crate::classes::Class) -> bool {
         return false;
     };
     let init = &class.methods[index];
-    let Some(receiver) = init.parameters.iter_non_variadic_params().next() else {
+    let Some(receiver) = init.node().parameters().iter_non_variadic().next() else {
         return false;
     };
     if class.dataclass.is_some()
         || !class.can_instantiate()
-        || class.node.arguments.as_ref().is_some_and(|a| !a.is_empty())
-        || !class.node.decorator_list.is_empty()
-        || class.node.type_params.is_some()
+        || class
+            .node()
+            .arguments()
+            .as_ref()
+            .is_some_and(|a| !a.is_empty())
+        || !class.node().decorator_list().is_empty()
+        || class.node().type_params().is_some()
         || class.attribute_delegate.is_some()
         || class.init_exposes_self
         || !class.pending_slots.is_empty()
         || class.method_origins[index] != class.definition
         || class.method_kinds[index] != MethodKind::Instance
-        || init.is_async
-        || !init.decorator_list.is_empty()
-        || init.parameters.len() != 1
-        || init.parameters.posonlyargs.len() + init.parameters.args.len() != 1
-        || receiver.default.is_some()
+        || init.node().is_async()
+        || !init.node().decorator_list().is_empty()
+        || init.node().parameters().len() != 1
+        || init
+            .node()
+            .parameters()
+            .iter_positionals()
+            .take_while(|p| p.is_positional_only())
+            .count()
+            + init
+                .node()
+                .parameters()
+                .iter_positional_or_keyword()
+                .count()
+            != 1
+        || receiver.default().is_some()
         || class.concrete_methods.contains("__new__")
         || class.concrete_methods.contains("__setattr__")
         || class.concrete_methods.contains("__del__")
@@ -411,43 +446,43 @@ fn plain_factory(graph: &SourceGraph, class: &crate::classes::Class) -> bool {
         return false;
     }
     let receiver = receiver.name().as_str();
-    let scalar = |e: &ast::Expr| {
+    let scalar = |e: ast::Expr<'_>| {
         matches!(
-            e,
-            ast::Expr::BooleanLiteral(_)
-                | ast::Expr::NoneLiteral(_)
-                | ast::Expr::StringLiteral(_)
-                | ast::Expr::BytesLiteral(_)
-                | ast::Expr::NumberLiteral(_)
+            e.classify(),
+            ast::ExprKind::BooleanLiteral(_)
+                | ast::ExprKind::NoneLiteral(_)
+                | ast::ExprKind::StringLiteral(_)
+                | ast::ExprKind::BytesLiteral(_)
+                | ast::ExprKind::NumberLiteral(_)
         )
     };
-    let simple = |value: &ast::Expr| match value {
-        ast::Expr::List(items) => items.elts.is_empty(),
-        ast::Expr::Dict(items) => items.items.is_empty(),
-        ast::Expr::Attribute(attr)
-            if matches!(&*attr.value, ast::Expr::Name(n)
-            if n.id != receiver && graph.resolve(class.definition.module, &attr.value)
+    let simple = |value: ast::Expr<'_>| match value.classify() {
+        ast::ExprKind::List(items) => items.elts().is_empty(),
+        ast::ExprKind::Dict(items) => items.items().is_empty(),
+        ast::ExprKind::Attribute(attr)
+            if matches!(attr.value().classify(), ast::ExprKind::Name(n)
+            if n.id() != receiver && graph.resolve(class.definition.module, attr.value())
                 == Some(Binding::Definition(class.definition))) =>
         {
-            match class.static_bindings.get(attr.attr.as_str()) {
+            match class.static_bindings.get(attr.attr().as_str()) {
                 Some(ClassValue::Runtime { owner, ordinal }) if *owner == class.definition => {
-                    matches!(class.node.body.get(*ordinal), Some(ast::Stmt::Assign(a))
-                        if scalar(&a.value))
+                    matches!(class.node().body().get(*ordinal).map(|node|node.classify()), Some(ast::StmtKind::Assign(a))
+                        if scalar(a.value()))
                 }
                 Some(ClassValue::String(_)) => true,
                 _ => false,
             }
         }
-        v => scalar(v),
+        v => scalar(v.view()),
     };
     let mut remaining: HashSet<_> = class.fields.iter().map(|f| f.name.as_str()).collect();
-    for stmt in &init.body {
-        if matches!(stmt, ast::Stmt::Pass(_))
-            || matches!(stmt, ast::Stmt::Expr(e) if e.value.is_string_literal_expr())
+    for stmt in init.node().body() {
+        if matches!(stmt.classify(), ast::StmtKind::Pass(_))
+            || matches!(stmt.classify(), ast::StmtKind::Expr(e) if e.value().is_string_literal_expr())
         {
             continue;
         }
-        let Some(([target], value)) = crate::classes::initializer_assignment(init, stmt) else {
+        let Some((target, value)) = crate::classes::initializer_slot(init.node(), stmt) else {
             return false;
         };
         let Some(field) = crate::classes::receiver_field(target, receiver) else {
@@ -498,7 +533,7 @@ pub(super) fn record_factories(
             if let Some(lambda) = lambda {
                 graph
                     .source_reads(field.module, &HashSet::new(), &mut reads)
-                    .visit_expr(&lambda.body);
+                    .visit_expr(lambda.node().body().classify().view());
                 // The helper already calls the target's initializer.
                 reads.remove(&target);
             }
@@ -546,14 +581,11 @@ pub(super) fn class_object(graph: &SourceGraph, definition: &crate::classes::Cla
 
 /// Diagnostics and descriptor binding for a named lookup on a saved
 /// receiver. The original expression supplies a site, never a second read.
-pub(super) fn member_site(at: &ast::Expr, name: &str) -> ast::ExprAttribute {
-    ast::ExprAttribute {
-        node_index: ast::AtomicNodeIndex::NONE,
-        range: at.range(),
-        value: Box::new(at.clone()),
-        attr: ast::Identifier::new(name, at.range()),
-        ctx: ast::ExprContext::Load,
-    }
+pub(super) fn member_site(at: ast::Expr<'_>, name: &str) -> ast::Tree<ast::kind::ExprAttribute> {
+    let mut b = ast::Builder::for_rewrite();
+    let value = b.copy_node(at);
+    let site = syntax::member(&mut b, at.range(), value, name);
+    b.finish_tree(site)
 }
 
 impl Checker<'_> {
@@ -565,9 +597,9 @@ impl Checker<'_> {
         &mut self,
         base: usize,
         receiver: Expr,
-        at: &ast::ExprAttribute,
+        at: ast::ExprAttribute<'_>,
     ) -> Result<Expr, String> {
-        self.dispatch_record(base, receiver, at, |checker, class, _| {
+        self.dispatch_record(base, receiver, &at, |checker, class, _| {
             let record = &checker.classes.declarations.definitions[class];
             let module = &checker.graph.modules[record.definition.module];
             if !module.is_python_source()
@@ -588,7 +620,7 @@ impl Checker<'_> {
             {
                 return Err(error(
                     checker.source,
-                    at,
+                    &at,
                     "class lookup requires the original class descriptor",
                 ));
             }
@@ -596,12 +628,12 @@ impl Checker<'_> {
         })
     }
 
-    pub(super) fn class_name_part(receiver: Expr, attribute: &ast::ExprAttribute) -> Expr {
+    pub(super) fn class_name_part(receiver: Expr, attribute: ast::ExprAttribute<'_>) -> Expr {
         Expr {
             ty: Type::Str,
             kind: ExprKind::Builtin(
                 Builtin::ClassNamePart {
-                    module: attribute.attr.as_str() == "__module__",
+                    module: attribute.attr().as_str() == "__module__",
                 },
                 vec![receiver],
             ),
@@ -614,33 +646,24 @@ impl Checker<'_> {
         factory: RecordFactory,
     ) -> Result<comprehensions::Helper, String> {
         let RecordFactory { class, reads } = factory;
-        let name = &self.classes.declarations.definitions[class].node.name;
+        let name = &self.classes.declarations.definitions[class].node().name();
         let range = name.range();
         let returns = Type::Class(class);
-        let callee = ast::Expr::Name(ast::ExprName {
-            range,
-            node_index: ast::AtomicNodeIndex::NONE,
-            id: name.id.clone(),
-            ctx: ast::ExprContext::Load,
-        });
-        let source = [ast::Stmt::Return(ast::StmtReturn {
-            range,
-            node_index: ast::AtomicNodeIndex::NONE,
-            value: Some(Box::new(ast::Expr::Call(ast::ExprCall {
-                range_start: range.start(),
-                node_index: ast::AtomicNodeIndex::NONE,
-                func: Box::new(callee),
-                arguments: ast::Arguments {
-                    range,
-                    node_index: ast::AtomicNodeIndex::NONE,
-                    args: Default::default(),
-                    keywords: Default::default(),
-                },
-            }))),
-        })];
+        let mut builder = ast::Builder::for_rewrite();
+        let callee = syntax::load(&mut builder, range, name.as_str());
+        let call = syntax::call(&mut builder, range, callee, range, [], []);
+        let ret: syntax::StmtId = builder
+            .add(ast::build::StmtReturn {
+                range,
+                value: Some(call.into()),
+            })
+            .into();
+        let body = builder.list([ret]);
+        let module = builder.add(ast::build::ModModule { range, body });
+        let source = builder.finish_tree(module);
         self.returns = returns;
         self.frame = LexicalFrame::Named("__imre_record_factory".into());
-        let result = self.block(&source);
+        let result = self.block(source.root().body());
         let (body, _) = self.finish_region(result)?;
         self.binding_reads.get_mut().extend(reads);
         Ok(comprehensions::Helper {
@@ -764,20 +787,20 @@ impl Checker<'_> {
     /// no Python effects. Check every concrete target, including inherited
     /// methods. A getter, a factory or a decorated descriptor could instead
     /// mutate the guarded field before its first argument is evaluated.
-    fn inert_local_method(&self, callee: &ast::Expr) -> bool {
+    fn inert_local_method(&self, callee: ast::Expr<'_>) -> bool {
         let Some(attr) = callee.as_attribute_expr() else {
             return false;
         };
-        let Some(name) = attr.value.as_name_expr() else {
+        let Some(name) = attr.value().as_name_expr() else {
             return false;
         };
-        let Some(&index) = self.names.get(name.id.as_str()) else {
+        let Some(&index) = self.names.get(name.id()) else {
             return false;
         };
         let Type::Class(class) = self.locals[index] else {
             return false;
         };
-        let member = attr.attr.as_str();
+        let member = attr.attr().as_str();
         let defs = self.classes.declarations;
         let mut targets = defs.concrete_layouts(class).peekable();
         targets.peek().is_some()
@@ -795,8 +818,8 @@ impl Checker<'_> {
                         .source_method(layout, member)
                         .is_some_and(|(owner, method)| {
                             self.graph.modules[owner.module].is_python_source()
-                                && !method.is_async
-                                && method.decorator_list.is_empty()
+                                && !method.is_async()
+                                && method.decorator_list().is_empty()
                         })
             })
     }
@@ -804,15 +827,18 @@ impl Checker<'_> {
     /// Comparisons between an exact local string and a string literal
     /// cannot call Python or rebind a field. A short-circuit prefix of
     /// those comparisons can precede the first guarded read.
-    fn inert_text_test(&self, value: &ast::Expr) -> bool {
-        match value {
-            ast::Expr::Compare(test)
-                if matches!(test.ops.as_ref(), [ast::CmpOp::Eq | ast::CmpOp::NotEq]) =>
+    fn inert_text_test(&self, value: ast::Expr<'_>) -> bool {
+        match value.classify() {
+            ast::ExprKind::Compare(test)
+                if matches!(
+                    test.ops().as_array(),
+                    Some([ast::CmpOp::Eq | ast::CmpOp::NotEq])
+                ) =>
             {
-                matches!(test.operands.as_ref(), [ast::Expr::Name(name), ast::Expr::StringLiteral(_)]
-                    if self.stored_name(name.id.as_str()).is_some_and(|slot| self.locals[slot] == Type::Str))
+                matches!(test.operands().as_array().map(|nodes|nodes.map(|node|node.classify())), Some([ast::ExprKind::Name(name), ast::ExprKind::StringLiteral(_)])
+                    if self.stored_name(name.id()).is_some_and(|slot| self.locals[slot] == Type::Str))
             }
-            ast::Expr::BoolOp(op) => op.values.iter().all(|part| self.inert_text_test(part)),
+            ast::ExprKind::BoolOp(op) => op.values().iter().all(|part| self.inert_text_test(part)),
             _ => false,
         }
     }
@@ -822,47 +848,48 @@ impl Checker<'_> {
     /// write through a different reference to the guarded receiver.
     pub(super) fn first_field_read<'a>(
         &self,
-        mut operand: &'a ast::Expr,
-    ) -> Option<&'a ast::ExprAttribute> {
+        mut operand: ast::Expr<'a>,
+    ) -> Option<ast::ExprAttribute<'a>> {
         loop {
-            operand = match operand {
-                ast::Expr::Attribute(read) if read.value.is_name_expr() => return Some(read),
-                ast::Expr::Attribute(read) => &read.value,
-                ast::Expr::Subscript(subscript) => &subscript.value,
-                ast::Expr::BinOp(binary) => &binary.left,
-                ast::Expr::BoolOp(op) => {
-                    op.values.iter().find(|part| !self.inert_text_test(part))?
-                }
-                ast::Expr::Compare(compare) => match compare.operands.first()? {
+            operand = match operand.classify() {
+                ast::ExprKind::Attribute(read) if read.value().is_name_expr() => return Some(read),
+                ast::ExprKind::Attribute(read) => read.value(),
+                ast::ExprKind::Subscript(subscript) => subscript.value(),
+                ast::ExprKind::BinOp(binary) => binary.left(),
+                ast::ExprKind::BoolOp(op) => op
+                    .values()
+                    .iter()
+                    .find(|part| !self.inert_text_test(*part))?,
+                ast::ExprKind::Compare(compare) => match (compare.operands().first()?).classify() {
                     // Only a literal can be skipped. Neither its evaluation
                     // nor an earlier comparison can invoke a callback.
-                    ast::Expr::StringLiteral(_)
-                    | ast::Expr::BytesLiteral(_)
-                    | ast::Expr::NumberLiteral(_)
-                    | ast::Expr::BooleanLiteral(_)
-                    | ast::Expr::NoneLiteral(_) => compare.operands.get(1)?,
-                    first => first,
+                    ast::ExprKind::StringLiteral(_)
+                    | ast::ExprKind::BytesLiteral(_)
+                    | ast::ExprKind::NumberLiteral(_)
+                    | ast::ExprKind::BooleanLiteral(_)
+                    | ast::ExprKind::NoneLiteral(_) => compare.operands().get(1)?,
+                    first => first.view(),
                 },
-                ast::Expr::List(display) => display.elts.first()?,
-                ast::Expr::Tuple(display) => display.elts.first()?,
-                ast::Expr::Call(call) => {
+                ast::ExprKind::List(display) => display.elts().first()?,
+                ast::ExprKind::Tuple(display) => display.elts().first()?,
+                ast::ExprKind::Call(call) => {
                     if let Some((_, inner)) = self.quoted_cast(operand) {
                         inner
-                    } else if call.func.is_name_expr()
-                        || self.inert_local_method(&call.func)
-                        || (self.has_static_namespace_root(&call.func)
-                            && matches!(&*call.func,ast::Expr::Attribute(attr)
-                                if matches!(self.resolve(&attr.value),Some(Binding::Module(_) | Binding::IntrinsicModule(_))))
+                    } else if call.func().is_name_expr()
+                        || self.inert_local_method(call.func())
+                        || (self.has_static_namespace_root(call.func())
+                            && matches!(call.func().classify(),ast::ExprKind::Attribute(attr)
+                                if matches!(self.resolve(attr.value()),Some(Binding::Module(_) | Binding::IntrinsicModule(_))))
                             && matches!(
-                                self.resolve(&call.func),
+                                self.resolve(call.func()),
                                 Some(Binding::Definition(_) | Binding::Intrinsic(_))
                             ))
                     {
-                        let first = call.arguments.args.first()?;
+                        let first = call.arguments().args().first()?;
                         if first.is_starred_expr()
                             || call
-                                .arguments
-                                .keywords
+                                .arguments()
+                                .keywords()
                                 .first()
                                 .is_some_and(|kw| kw.start() < first.start())
                         {
@@ -870,7 +897,7 @@ impl Checker<'_> {
                         }
                         first
                     } else {
-                        &call.func
+                        call.func()
                     }
                 }
                 _ => return None,
@@ -878,7 +905,7 @@ impl Checker<'_> {
         }
     }
 
-    pub(super) fn guard_field_read(&mut self, value: &ast::Expr, field: Option<(usize, usize)>) {
+    pub(super) fn guard_field_read(&mut self, value: ast::Expr<'_>, field: Option<(usize, usize)>) {
         if let Some(field) = field
             && let Some(read) = self.first_field_read(value)
         {
@@ -889,10 +916,10 @@ impl Checker<'_> {
 
     /// A direct read through a local, exact record cannot run a getter.
     /// Used only to follow guards across other such reads, never calls.
-    fn plain_field(&self, expr: &ast::Expr) -> Option<((usize, usize), Type)> {
+    fn plain_field(&self, expr: ast::Expr<'_>) -> Option<((usize, usize), Type)> {
         let attr = expr.as_attribute_expr()?;
-        let name = attr.attr.as_str();
-        let owner = self.stored_name(attr.value.as_name_expr()?.id.as_str())?;
+        let name = attr.attr().as_str();
+        let owner = self.stored_name(attr.value().as_name_expr()?.id())?;
         let Type::Class(id) = self.locals[owner] else {
             return None;
         };
@@ -914,39 +941,46 @@ impl Checker<'_> {
     /// descriptor or computed index anywhere in the prefix stops the proof.
     fn guarded_display(
         &self,
-        mut body: &[ast::Stmt],
+        mut body: ast::Suite<'_>,
         field: (usize, usize),
     ) -> Option<PresentField> {
-        while let [ast::Stmt::Assert(check), rest @ ..] = body {
-            let ast::Expr::Compare(test) = &*check.test else {
+        while let Some(((ast::StmtKind::Assert(check),), rest)) = body
+            .split_first_chunk()
+            .map(|([node0], tail)| ((node0.classify(),), tail))
+        {
+            let ast::ExprKind::Compare(test) = check.test().classify() else {
                 return None;
             };
-            let [left, ast::Expr::NoneLiteral(_)] = test.operands.as_ref() else {
+            let Some((left, ast::ExprKind::NoneLiteral(_))) = test
+                .operands()
+                .as_array()
+                .map(|[node0, node1]| (node0, node1.classify()))
+            else {
                 return None;
             };
-            if !matches!(test.ops.as_ref(), [ast::CmpOp::IsNot]) {
+            if !matches!(test.ops().as_array(), Some([ast::CmpOp::IsNot])) {
                 return None;
             }
             self.plain_field(left)?;
             body = rest;
         }
-        let value = match body.first()? {
-            ast::Stmt::Expr(stmt) => &*stmt.value,
-            ast::Stmt::Return(stmt) => stmt.value.as_deref()?,
-            ast::Stmt::Assign(stmt) => &*stmt.value,
+        let value = match (body.first()?).classify() {
+            ast::StmtKind::Expr(stmt) => &stmt.value(),
+            ast::StmtKind::Return(stmt) => &stmt.value()?,
+            ast::StmtKind::Assign(stmt) => &stmt.value(),
             _ => return None,
         };
-        let packed = if let ast::Expr::Call(call) = value {
-            let method = call.func.as_attribute_expr()?;
-            let (_, owner) = self.plain_field(&method.value)?;
-            if self.types.element(owner).is_none() || !call.arguments.keywords.is_empty() {
+        let packed = if let ast::ExprKind::Call(call) = value.classify() {
+            let method = call.func().as_attribute_expr()?;
+            let (_, owner) = self.plain_field(method.value())?;
+            if self.types.element(owner).is_none() || !call.arguments().keywords().is_empty() {
                 return None;
             }
-            call.arguments.args.first()?
+            call.arguments().args().first()?
         } else {
-            value
+            *value
         };
-        for item in &packed.as_tuple_expr()?.elts {
+        for item in packed.as_tuple_expr()?.elts() {
             if self.plain_field(item)?.0 == field {
                 return Some(PresentField::Read(field, item.range()));
             }
@@ -959,7 +993,7 @@ impl Checker<'_> {
     /// observe a write through an alias or a callback.
     pub(super) fn guard_immediate_field(
         &mut self,
-        body: &[ast::Stmt],
+        body: ast::Suite<'_>,
         field: Option<(usize, usize)>,
     ) {
         if let Some(proof) = field.and_then(|owner| self.guarded_display(body, owner)) {
@@ -971,7 +1005,7 @@ impl Checker<'_> {
 
     pub(super) fn branch_field(
         &self,
-        body: &[ast::Stmt],
+        body: ast::Suite<'_>,
         test: &Expr,
         truth: bool,
     ) -> Option<PresentField> {
@@ -983,26 +1017,43 @@ impl Checker<'_> {
         self.projected_field(test, truth, self.immediate_field_operand(body)?)
     }
 
-    fn immediate_field_operand<'a>(&self, body: &'a [ast::Stmt]) -> Option<&'a ast::Expr> {
+    fn immediate_field_operand<'a>(&self, body: ast::Suite<'a>) -> Option<ast::Expr<'a>> {
         match body.first() {
-            Some(ast::Stmt::Return(ret)) => ret.value.as_deref(),
-            Some(ast::Stmt::For(loop_)) if !loop_.is_async => Some(&loop_.iter),
-            Some(ast::Stmt::Assign(store))
-                if matches!(store.targets.as_slice(), [ast::Expr::Name(_)]) =>
-            {
-                Some(store.value.as_ref())
+            items0 if let Some(ast::StmtKind::Return(ret)) = items0.map(|node| node.classify()) => {
+                ret.value()
             }
-            Some(ast::Stmt::AnnAssign(store))
-                if !self.module_scope && store.target.is_name_expr() =>
+            items0
+                if let Some(ast::StmtKind::For(loop_)) = items0.map(|node| node.classify())
+                    && !loop_.is_async() =>
             {
-                store.value.as_deref()
+                Some(loop_.iter())
+            }
+            items0
+                if let Some(ast::StmtKind::Assign(store)) = items0.map(|node| node.classify())
+                    && matches!(
+                        store
+                            .targets()
+                            .as_array()
+                            .map(|nodes| nodes.map(|node| node.classify())),
+                        Some([ast::ExprKind::Name(_)])
+                    ) =>
+            {
+                Some(store.value())
+            }
+            items0
+                if let Some(ast::StmtKind::AnnAssign(store)) =
+                    items0.map(|node| node.classify())
+                    && !self.module_scope
+                    && store.target().is_name_expr() =>
+            {
+                store.value()
             }
             // Only a statically resolved builtin sees this fact. No
             // part of a nested branch inherits a reusable field fact.
-            Some(ast::Stmt::If(branch)) => {
-                let test = match &*branch.test {
-                    ast::Expr::UnaryOp(op) if op.op == ast::UnaryOp::Not => op.operand.as_ref(),
-                    other => other,
+            items0 if let Some(ast::StmtKind::If(branch)) = items0.map(|node| node.classify()) => {
+                let test = match branch.test().classify() {
+                    ast::ExprKind::UnaryOp(op) if op.op() == ast::UnaryOp::Not => op.operand(),
+                    other => other.view(),
                 };
                 Some(test)
             }
@@ -1016,7 +1067,7 @@ impl Checker<'_> {
     pub(super) fn checked_record_receiver(
         &mut self,
         receiver: Expr,
-        attr: &ast::ExprAttribute,
+        attr: ast::ExprAttribute<'_>,
     ) -> Expr {
         let Some(payload) = self.types.payload(receiver.ty) else {
             return receiver;
@@ -1024,17 +1075,17 @@ impl Checker<'_> {
         match payload {
             // Both fields hold native Object handles when set.
             Type::LogFormatter | Type::HandlerLock => {
-                return require_object_receiver(receiver, payload, attr.attr.as_str());
+                return require_object_receiver(receiver, payload, attr.attr().as_str());
             }
             // None shares special methods with strings, but has none of
             // their public operations. Lookup precedes argument evaluation.
-            Type::Str | Type::Bytes if !attr.attr.as_str().starts_with('_') => {}
+            Type::Str | Type::Bytes if !attr.attr().as_str().starts_with('_') => {}
             // Ordinary instance attributes cannot be found on None.
             // Preserve the lookup error even if a declaration or a
             // preceding check suggests that the receiver is present.
             // None has its own special attributes, which cannot share
             // this fast path or a record descriptor.
-            Type::Class(_) if !attr.attr.as_str().starts_with("__") => {}
+            Type::Class(_) if !attr.attr().as_str().starts_with("__") => {}
             _ => return receiver,
         }
         let slot = self.hidden(receiver.ty);
@@ -1043,7 +1094,7 @@ impl Checker<'_> {
             ty: Type::Bool,
             kind: ExprKind::Builtin(Builtin::IsNone, vec![local.clone()]),
         };
-        let suffix = if attr.ctx == ast::ExprContext::Store {
+        let suffix = if attr.ctx() == ast::ExprContext::Store {
             " and no __dict__ for setting new attributes"
         } else {
             ""
@@ -1056,7 +1107,7 @@ impl Checker<'_> {
                     ty: Type::Str,
                     kind: ExprKind::Str(format!(
                         "'NoneType' object has no attribute '{}'{suffix}",
-                        attr.attr
+                        attr.attr()
                     )),
                 })),
             },
@@ -1079,7 +1130,7 @@ impl Checker<'_> {
 
     pub(super) fn iteration_expression(
         &mut self,
-        expr: &ast::Expr,
+        expr: ast::Expr<'_>,
         hint: Option<Type>,
     ) -> Result<Expr, String> {
         let previous = self.iterator_source.replace(expr.range());
@@ -1100,8 +1151,8 @@ impl Checker<'_> {
     /// Check a method at an immediate consumer after its receiver has been evaluated.
     pub(super) fn iteration_method_call(
         &mut self,
-        call: &ast::ExprCall,
-        method: &ast::ExprAttribute,
+        call: ast::ExprCall<'_>,
+        method: ast::ExprAttribute<'_>,
         class: usize,
         receiver: Expr,
     ) -> Result<Expr, String> {
@@ -1154,8 +1205,9 @@ impl Checker<'_> {
             let declaration = &self.classes.declarations.definitions[context.class];
             (context.kind(self.classes.declarations) == MethodKind::Class).then(|| {
                 declaration.methods[context.index]
-                    .parameters
-                    .iter_non_variadic_params()
+                    .node()
+                    .parameters()
+                    .iter_non_variadic()
                     .next()
                     .unwrap()
                     .name()
@@ -1167,33 +1219,33 @@ impl Checker<'_> {
     }
 
     /// An erased receiver shadows module-level bindings with the same name.
-    pub(super) fn is_class_receiver(&self, expression: &ast::Expr) -> bool {
-        matches!(expression, ast::Expr::Name(name) if self.class_receiver.as_deref() == Some(name.id.as_str()))
+    pub(super) fn is_class_receiver(&self, expression: ast::Expr<'_>) -> bool {
+        matches!(expression.classify(), ast::ExprKind::Name(name) if self.class_receiver.as_deref() == Some(name.id()))
     }
 
     /// Checks the lexical root before resolving a static namespace path.
-    pub(super) fn has_static_namespace_root(&self, expression: &ast::Expr) -> bool {
+    pub(super) fn has_static_namespace_root(&self, expression: ast::Expr<'_>) -> bool {
         let mut root = expression;
-        while let ast::Expr::Attribute(attribute) = root {
-            root = &attribute.value;
+        while let ast::ExprKind::Attribute(attribute) = root.classify() {
+            root = attribute.value();
         }
-        matches!(root, ast::Expr::Name(name)
-            if !self.names.contains_key(name.id.as_str())
-                && !self.comprehension_targets.contains(name.id.as_str()))
+        matches!(root.classify(), ast::ExprKind::Name(name)
+            if !self.names.contains_key(name.id())
+                && !self.comprehension_targets.contains(name.id()))
     }
 
     /// Static receiver attributes must not accidentally resolve through an
     /// identically named module import or global binding.
-    pub(super) fn resolve(&self, expression: &ast::Expr) -> Option<Binding> {
+    pub(super) fn resolve(&self, expression: ast::Expr<'_>) -> Option<Binding> {
         let mut root = expression;
-        while let ast::Expr::Attribute(attribute) = root {
-            root = &attribute.value;
+        while let ast::ExprKind::Attribute(attribute) = root.classify() {
+            root = attribute.value();
         }
-        let name = root.as_name_expr()?.id.as_str();
+        let name = root.as_name_expr()?.id();
         if self.unbound_assert_root(root).is_some() || self.comprehension_targets.contains(name) {
             return None;
         }
-        if let ast::Expr::Attribute(attr) = expression
+        if let ast::ExprKind::Attribute(attr) = expression.classify()
             && let Some(binding) = self.fixed_class_binding(attr)
         {
             return Some(binding);
@@ -1224,15 +1276,15 @@ impl Checker<'_> {
 
     /// Resolve a read from an initialized local or a class name. A receiver
     /// expression with effects must still be evaluated by ordinary attribute lowering.
-    fn fixed_class_binding(&self, attr: &ast::ExprAttribute) -> Option<Binding> {
-        if let ast::Expr::Attribute(parent) = &*attr.value {
+    fn fixed_class_binding(&self, attr: ast::ExprAttribute<'_>) -> Option<Binding> {
+        if let ast::ExprKind::Attribute(parent) = attr.value().classify() {
             let Binding::IntrinsicModule(module) = self.fixed_class_binding(parent)? else {
                 return None;
             };
-            return module.symbol(attr.attr.as_str());
+            return module.symbol(attr.attr().as_str());
         }
-        let name = attr.value.as_name_expr()?.id.as_str();
-        let class = if self.is_class_receiver(&attr.value) {
+        let name = attr.value().as_name_expr()?.id();
+        let class = if self.is_class_receiver(attr.value()) {
             self.class?
         } else if let Some(&slot) = self.names.get(name) {
             if !self.assigned.contains(&slot) {
@@ -1243,14 +1295,14 @@ impl Checker<'_> {
             };
             class
         } else {
-            let Binding::Definition(id) = self.graph.resolve(self.module, &attr.value)? else {
+            let Binding::Definition(id) = self.graph.resolve(self.module, attr.value())? else {
                 return None;
             };
             *self.classes.declarations.ids.get(&id)?
         };
         let owner = &self.classes.declarations.definitions[class];
         let crate::classes::ClassValue::Binding(binding) =
-            owner.static_bindings.get(attr.attr.as_str())?
+            owner.static_bindings.get(attr.attr().as_str())?
         else {
             return None;
         };
@@ -1259,11 +1311,14 @@ impl Checker<'_> {
     }
 
     /// The class binding is usable in static dispatch, never as a runtime value.
-    pub(super) fn reject_class_receiver_value(&self, expression: &ast::Expr) -> Result<(), String> {
+    pub(super) fn reject_class_receiver_value(
+        &self,
+        expression: ast::Expr<'_>,
+    ) -> Result<(), String> {
         if self.is_class_receiver(expression) {
             return Err(error(
                 self.source,
-                expression,
+                &expression,
                 "a class receiver is only supported for construction, method access, and JSON schemas",
             ));
         }
@@ -1272,24 +1327,24 @@ impl Checker<'_> {
 
     /// Classes exist only at compile time. `cls` can name its concrete owner in
     /// constructor calls and schema arguments without becoming a storable value.
-    pub(super) fn class_reference(&self, expression: &ast::Expr) -> Option<usize> {
+    pub(super) fn class_reference(&self, expression: ast::Expr<'_>) -> Option<usize> {
         self.class_reference_with_binding(expression, || self.resolve(expression))
     }
 
     pub(super) fn class_reference_with_binding(
         &self,
-        expression: &ast::Expr,
+        expression: ast::Expr<'_>,
         binding: impl FnOnce() -> Option<Binding>,
     ) -> Option<usize> {
         if self.is_class_receiver(expression) {
             return self.class;
         }
-        if let ast::Expr::Attribute(a) = expression
-            && let Some(class) = self.class_reference(&a.value)
+        if let ast::ExprKind::Attribute(a) = expression.classify()
+            && let Some(class) = self.class_reference(a.value())
             && let Some(crate::classes::ExceptionAlias::Named(def)) =
                 self.classes.declarations.definitions[class]
                     .exception_aliases
-                    .get(a.attr.as_str())
+                    .get(a.attr().as_str())
         {
             return self.classes.declarations.ids.get(def).copied();
         }
@@ -1305,20 +1360,20 @@ impl Checker<'_> {
     /// An upcast receiver selects the override on its concrete record layout.
     pub(super) fn exception_alias_call(
         &mut self,
-        call: &ast::ExprCall,
-        attr: &ast::ExprAttribute,
+        call: ast::ExprCall<'_>,
+        attr: ast::ExprAttribute<'_>,
         class: usize,
         receiver: Option<Expr>,
     ) -> Result<Option<Expr>, String> {
         if !self.classes.declarations.definitions[class]
             .exception_aliases
-            .contains_key(attr.attr.as_str())
+            .contains_key(attr.attr().as_str())
         {
             return Ok(None);
         }
         let direct = |checker: &mut Self, id: usize| -> Result<Expr, String> {
             match &checker.classes.declarations.definitions[id].exception_aliases
-                [attr.attr.as_str()]
+                [attr.attr().as_str()]
             {
                 crate::classes::ExceptionAlias::Builtin { kind, .. } => {
                     checker.simple_exception(call, *kind)
@@ -1335,9 +1390,9 @@ impl Checker<'_> {
         if let Some(receiver) = receiver {
             if self.classes.has_concrete_subclasses(class) {
                 return self
-                    .dispatch_record(class, receiver, call, |checker, id, _| {
+                    .dispatch_record(class, receiver, &call, |checker, id, _| {
                         let e = direct(checker, id)?;
-                        checker.coerce(e, Type::Exception, call)
+                        checker.coerce(e, Type::Exception, &call)
                     })
                     .map(Some);
             }
@@ -1604,7 +1659,7 @@ impl Checker<'_> {
     pub(super) fn finite_field_getattr(
         &mut self,
         args: &[Expr],
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         field_names: Option<Type>,
     ) -> Result<Option<Expr>, String> {
         let [receiver, key, rest @ ..] = args else {
@@ -1622,7 +1677,7 @@ impl Checker<'_> {
                 .exceptions
                 .contains_key(&declaration.definition)
             || rest.len() > 1
-            || !call.arguments.keywords.is_empty()
+            || !call.arguments().keywords().is_empty()
         {
             return Ok(None);
         }
@@ -1659,7 +1714,7 @@ impl Checker<'_> {
         };
         let mut scope = calls::ArgumentScope::default();
         let receiver = scope.hold(self, receiver.clone());
-        let key = self.coerce(key.clone(), Type::Str, call)?;
+        let key = self.coerce(key.clone(), Type::Str, &call)?;
         let key = scope.hold(self, key);
         if let [default] = rest {
             scope.hold(self, default.clone());
@@ -1672,7 +1727,7 @@ impl Checker<'_> {
                     kind: ExprKind::Field(Box::new(receiver.clone()), index),
                 },
                 result,
-                call,
+                &call,
             )?;
             selected = Some(if let Some(miss) = selected {
                 let test = pipelines::compare(Compare::Equal, key.clone(), unpacking::string(name));
@@ -1703,19 +1758,20 @@ impl Checker<'_> {
         {
             return None;
         }
-        let hint = record.node.body.iter().find_map(|item| match item {
-            ast::Stmt::AnnAssign(decl)
-                if decl.simple
-                    && decl.value.is_none()
-                    && decl
-                        .target
-                        .as_name_expr()
-                        .is_some_and(|n| n.id.as_str() == name) =>
-            {
-                Some(decl.annotation.as_ref())
-            }
-            _ => None,
-        })?;
+        let hint = record
+            .node()
+            .body()
+            .iter()
+            .find_map(|item| match item.classify() {
+                ast::StmtKind::AnnAssign(decl)
+                    if decl.simple()
+                        && decl.value().is_none()
+                        && decl.target().as_name_expr().is_some_and(|n| n.id() == name) =>
+                {
+                    Some(decl.annotation())
+                }
+                _ => None,
+            })?;
         let ty = annotation_in_class(
             hint,
             self.graph,
@@ -1734,13 +1790,13 @@ impl Checker<'_> {
 
     pub(super) fn interface_data_read(
         &mut self,
-        attribute: &ast::ExprAttribute,
+        attribute: ast::ExprAttribute<'_>,
         class: usize,
         receiver: Expr,
         ty: Type,
     ) -> Result<Expr, String> {
-        let name = attribute.attr.as_str();
-        self.dispatch_record(class, receiver, attribute, |checker, layout, view| {
+        let name = attribute.attr().as_str();
+        self.dispatch_record(class, receiver, &attribute, |checker, layout, view| {
             let decl = &checker.classes.declarations.definitions[layout];
             if decl.attribute_delegate.is_some()
                 || decl.concrete_methods.contains("__getattr__")
@@ -1748,7 +1804,7 @@ impl Checker<'_> {
             {
                 return Err(error(
                     checker.source,
-                    attribute,
+                    &attribute,
                     "the attribute requires a closed source layout",
                 ));
             }
@@ -1757,7 +1813,7 @@ impl Checker<'_> {
             } else if decl.static_bindings.contains_key(name) {
                 checker.concrete_attribute(attribute, layout, Some(view), Some(ty))?
             } else if decl.concrete_methods.contains(name) {
-                checker.require_protocol(layout, name, attribute)?;
+                checker.require_protocol(layout, name, &attribute)?;
                 if !checker.classes.methods[layout]
                     .get(name)
                     .and_then(|sig| sig.method)
@@ -1767,7 +1823,7 @@ impl Checker<'_> {
                 {
                     return Err(error(
                         checker.source,
-                        attribute,
+                        &attribute,
                         "an instance data read requires a field or a property",
                     ));
                 }
@@ -1789,14 +1845,14 @@ impl Checker<'_> {
                     )),
                 )
             };
-            checker.expect(ty, value.ty, attribute)?;
+            checker.expect(ty, value.ty, &attribute)?;
             Ok(value)
         })
     }
 
     pub(super) fn class_attribute(
         &mut self,
-        attribute: &ast::ExprAttribute,
+        attribute: ast::ExprAttribute<'_>,
         class: usize,
         receiver: Option<Expr>,
         expected: Option<Type>,
@@ -1807,7 +1863,7 @@ impl Checker<'_> {
             return self.dispatch_record(
                 class,
                 receiver,
-                attribute,
+                &attribute,
                 |checker, layout, receiver| {
                     checker.concrete_attribute(attribute, layout, Some(receiver), expected)
                 },
@@ -1819,7 +1875,7 @@ impl Checker<'_> {
     /// A subclass may supply its own plain data or a property for inherited data.
     fn concrete_attribute(
         &mut self,
-        attribute: &ast::ExprAttribute,
+        attribute: ast::ExprAttribute<'_>,
         class: usize,
         receiver: Option<Expr>,
         expected: Option<Type>,
@@ -1828,18 +1884,18 @@ impl Checker<'_> {
         let decl = &self.classes.declarations.definitions[class];
         if decl
             .deprecated_forwards
-            .contains_key(attribute.attr.as_str())
+            .contains_key(attribute.attr().as_str())
         {
             return Err(error(
                 self.source,
-                attribute,
+                &attribute,
                 "a deprecated forwarding method requires a direct call",
             ));
         }
         // A string in the class dictionary does not rename the type.
         // The class lookup uses the type descriptor ahead of that string.
         if receiver.is_none()
-            && attribute.attr.as_str() == "__name__"
+            && attribute.attr().as_str() == "__name__"
             && matches!(
                 decl.static_bindings.get("__name__"),
                 Some(ClassValue::String(_))
@@ -1848,9 +1904,9 @@ impl Checker<'_> {
             self.binding_reads.borrow_mut().insert(decl.definition);
             return Ok(unpacking::string(decl.name.clone()));
         }
-        if self.implicit_documentation(class, attribute.attr.as_str()) {
+        if self.implicit_documentation(class, attribute.attr().as_str()) {
             self.binding_reads.borrow_mut().insert(decl.definition);
-            let value = self.initial_documentation(class, attribute)?;
+            let value = self.initial_documentation(class, &attribute)?;
             return self.data_attribute(class, attribute, receiver, value);
         }
         // A bare class lookup sees the original default. Instance reads
@@ -1863,21 +1919,21 @@ impl Checker<'_> {
                 .exceptions
                 .contains_key(&decl.definition)
             && decl.fields.iter().any(|field| {
-                field.name == attribute.attr.as_str()
+                field.name == attribute.attr().as_str()
                     && matches!(&field.default, Some(crate::classes::FieldDefault::Scalar(value))
-                        if value.is_none_literal_expr())
+                        if value.node().is_none_literal_expr())
             })
         {
             self.binding_reads.borrow_mut().insert(decl.definition);
             return Ok(Expr::none());
         }
-        let value = match decl.static_bindings.get(attribute.attr.as_str()) {
+        let value = match decl.static_bindings.get(attribute.attr().as_str()) {
             Some(ClassValue::Runtime { owner, ordinal }) => {
                 self.binding_reads.borrow_mut().insert(decl.definition);
                 let value = self.globals.class_value(*owner, *ordinal).ok_or_else(|| {
                     error(
                         self.source,
-                        attribute,
+                        &attribute,
                         "class value is read before its declaration",
                     )
                 })?;
@@ -1890,7 +1946,7 @@ impl Checker<'_> {
                 self.globals.class_value(*owner, *ordinal).ok_or_else(|| {
                     error(
                         self.source,
-                        attribute,
+                        &attribute,
                         "class tuple is read before its declaration",
                     )
                 })?
@@ -1942,52 +1998,52 @@ impl Checker<'_> {
 
     pub(super) fn direct_class_attribute(
         &mut self,
-        attribute: &ast::ExprAttribute,
+        attribute: ast::ExprAttribute<'_>,
         class: usize,
         receiver: Option<Expr>,
         expected: Option<Type>,
     ) -> Result<Expr, String> {
-        let name = attribute.attr.as_str();
+        let name = attribute.attr().as_str();
         if receiver.is_some() && self.graph.receiver_method(name) && !name.starts_with("__") {
-            self.require_receiver_methods(class, name, attribute)?;
+            self.require_receiver_methods(class, name, &attribute)?;
         } else if matches!(
             name,
             "__call__" | "__repr__" | "__getstate__" | "__setstate__" | "__replace__"
         ) || self.graph.receiver_method(name)
         {
-            self.require_protocol(class, name, attribute)?;
+            self.require_protocol(class, name, &attribute)?;
         }
-        if self.mock_implementation_method(class, attribute.attr.as_str()) {
+        if self.mock_implementation_method(class, attribute.attr().as_str()) {
             return Err(error(
                 self.source,
-                attribute,
+                &attribute,
                 "private native mock operations cannot be accessed directly",
             ));
         }
-        if attribute.attr.as_str() == "__module__" && self.fraction_class(class) {
+        if attribute.attr().as_str() == "__module__" && self.fraction_class(class) {
             return Ok(self.evaluated_receiver(receiver, unpacking::string("fractions")));
         }
-        if attribute.attr.as_str() == "__float__" && self.decimal_class(class) {
-            return Err(self.unsupported_builtin("Decimal.__float__", attribute));
+        if attribute.attr().as_str() == "__float__" && self.decimal_class(class) {
+            return Err(self.unsupported_builtin("Decimal.__float__", &attribute));
         }
-        if !exposed_method(attribute.attr.as_str()) {
+        if !exposed_method(attribute.attr().as_str()) {
             return Err(error(
                 self.source,
-                attribute,
+                &attribute,
                 "special methods cannot be used as function values",
             ));
         }
-        let name = attribute.attr.as_str();
+        let name = attribute.attr().as_str();
         let Some(signature) = self.classes.methods[class].get(name) else {
-            return Err(self.missing_class_member(class, name, attribute, "unknown class member"));
+            return Err(self.missing_class_member(class, name, &attribute, "unknown class member"));
         };
         match signature.method.unwrap().kind(self.classes.declarations) {
             MethodKind::Property => {
                 let receiver = receiver.ok_or_else(|| {
-                    error(self.source, attribute, "a property requires an instance")
+                    error(self.source, &attribute, "a property requires an instance")
                 })?;
                 let signature = if let Some(inference) = self.inference {
-                    inference.callable_signature(signature, 1, None, self, attribute)?
+                    inference.callable_signature(signature, 1, None, self, &attribute)?
                 } else {
                     Cow::Borrowed(signature)
                 };
@@ -2005,11 +2061,11 @@ impl Checker<'_> {
                     ir::CallArgs::positional(vec![receiver]),
                 ))
             }
-            MethodKind::Instance => self.callable_value(signature, receiver, expected, attribute),
+            MethodKind::Instance => self.callable_value(signature, receiver, expected, &attribute),
             MethodKind::PropertySetter => unreachable!("setters are resolved only on assignment"),
             kind @ (MethodKind::Class | MethodKind::Static) => {
                 let owner = (kind == MethodKind::Class).then(|| self.record_class_object(class));
-                let value = self.callable_value(signature, owner, expected, attribute)?;
+                let value = self.callable_value(signature, owner, expected, &attribute)?;
                 Ok(self.evaluated_receiver(receiver, value))
             }
         }
@@ -2019,15 +2075,15 @@ impl Checker<'_> {
     /// ordinary methods use the existing source-ordered argument binder directly.
     pub(super) fn class_method_call(
         &mut self,
-        call: &ast::ExprCall,
-        attribute: &ast::ExprAttribute,
+        call: ast::ExprCall<'_>,
+        attribute: ast::ExprAttribute<'_>,
         class: usize,
         receiver: Option<Expr>,
     ) -> Result<Expr, String> {
         if self.classes.has_concrete_subclasses(class)
             && let Some(receiver) = receiver
         {
-            self.dispatch_record(class, receiver, call, |checker, class, receiver| {
+            self.dispatch_record(class, receiver, &call, |checker, class, receiver| {
                 checker.direct_method_call(call, attribute, class, Some(receiver))
             })
         } else {
@@ -2039,43 +2095,44 @@ impl Checker<'_> {
     /// factory itself keeps its exact dictionary type for every other caller.
     pub(super) fn copied_factory_mapping(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         shape: (Type, Type),
     ) -> Result<Option<Expr>, String> {
-        let ast::Expr::Attribute(copy) = &*call.func else {
+        let ast::ExprKind::Attribute(copy) = call.func().classify() else {
             return Ok(None);
         };
-        if copy.attr.as_str() != "copy"
-            || !call.arguments.is_empty()
+        if copy.attr().as_str() != "copy"
+            || !call.arguments().is_empty()
             || shape.1 != Type::ObjectValue
         {
             return Ok(None);
         }
-        let ast::Expr::Call(factory) = &*copy.value else {
+        let ast::ExprKind::Call(factory) = copy.value().classify() else {
             return Ok(None);
         };
-        let ast::Expr::Attribute(method) = &*factory.func else {
+        let ast::ExprKind::Attribute(method) = factory.func().classify() else {
             return Ok(None);
         };
         let Some(slot) = method
-            .value
+            .value()
             .as_name_expr()
-            .and_then(|name| self.names.get(name.id.as_str()))
+            .and_then(|name| self.names.get(name.id()))
         else {
             return Ok(None);
         };
         let Type::Class(class) = self.locals[*slot] else {
             return Ok(None);
         };
-        if !factory.arguments.is_empty()
-            || !self.classes.declarations.definitions[class].has_literal_hook(method.attr.as_str())
+        if !factory.arguments().is_empty()
+            || !self.classes.declarations.definitions[class]
+                .has_literal_hook(method.attr().as_str())
         {
             return Ok(None);
         }
-        let receiver = self.expr(&method.value)?;
-        self.dispatch_record(class, receiver, call, |checker, layout, receiver| {
+        let receiver = self.expr(method.value())?;
+        self.dispatch_record(class, receiver, &call, |checker, layout, receiver| {
             let mapping = checker.direct_method_call(factory, method, layout, Some(receiver))?;
-            checker.fresh_mapping_copy(mapping, shape, call)
+            checker.fresh_mapping_copy(mapping, shape, &call)
         })
         .map(Some)
     }
@@ -2085,37 +2142,38 @@ impl Checker<'_> {
     /// reachability must retain the override and its transitive callees.
     fn visit_record(
         &mut self,
-        call: &ast::ExprCall,
-        attribute: &ast::ExprAttribute,
+        call: ast::ExprCall<'_>,
+        attribute: ast::ExprAttribute<'_>,
         class: usize,
         receiver: Expr,
     ) -> Result<Expr, String> {
         let fail = |source: &phase::Source| {
             error(
                 source,
-                call,
+                &call,
                 "ast.NodeVisitor.visit requires a concrete node and an ordinary visitor method",
             )
         };
-        let [argument] = call.arguments.args.as_ref() else {
+        let Some([argument]) = call.arguments().args().as_array() else {
             return Err(fail(self.source));
         };
-        if !call.arguments.keywords.is_empty() {
+        if !call.arguments().keywords().is_empty() {
             return Err(fail(self.source));
         }
         // Classify without lowering an argument twice or looking through
         // a property. The ordinary call binder evaluates the argument.
-        let node = match argument {
-            ast::Expr::Name(name) => self.names.get(name.id.as_str()).and_then(|&slot| match self
-                .locals[slot]
-            {
-                Type::Class(id) if !self.classes.has_concrete_subclasses(id) => Some(id),
+        let node =
+            match argument.classify() {
+                ast::ExprKind::Name(name) => self.names.get(name.id()).and_then(|&slot| match self
+                    .locals[slot]
+                {
+                    Type::Class(id) if !self.classes.has_concrete_subclasses(id) => Some(id),
+                    _ => None,
+                }),
+                ast::ExprKind::Call(constructor) => self.class_reference(constructor.func()),
                 _ => None,
-            }),
-            ast::Expr::Call(constructor) => self.class_reference(&constructor.func),
-            _ => None,
-        };
-        let generic = attribute.attr.as_str() == "generic_visit";
+            };
+        let generic = attribute.attr().as_str() == "generic_visit";
         let Some(node) = node.filter(|_| !generic) else {
             let value = self.expr(argument)?;
             return self.visit_syntax(call, class, receiver, value, generic);
@@ -2153,7 +2211,7 @@ impl Checker<'_> {
         };
         // A fallback needs a real implementation. Never silently swallow
         // an unknown node or pretend that its children have been visited.
-        self.require_protocol(class, name, attribute)?;
+        self.require_protocol(class, name, &attribute)?;
         if !self.classes.methods[class]
             .get(name)
             .is_some_and(|signature| {
@@ -2164,9 +2222,18 @@ impl Checker<'_> {
         {
             return Err(fail(self.source));
         }
-        let mut handler = attribute.clone();
-        handler.attr = ast::Identifier::new(name, attribute.attr.range());
-        let result = self.direct_method_call(call, &handler, class, Some(receiver))?;
+        let mut b = ast::Builder::for_rewrite();
+        let value = b.copy_node(attribute.value());
+        let attr = crate::syntax::ident(&mut b, attribute.attr().range(), name);
+        let root = b.add(ast::build::ExprAttribute {
+            range: attribute.range(),
+            value,
+            attr,
+            ctx: attribute.ctx(),
+        });
+        let tree = b.finish_tree(root);
+        let handler = tree.root();
+        let result = self.direct_method_call(call, handler, class, Some(receiver))?;
         // The typeshed stub accepts AST. CPython also dispatches on record
         // class names. Use the selected handler's checked parameter type for
         // this argument only, after the ordinary binder has accepted it.
@@ -2177,49 +2244,49 @@ impl Checker<'_> {
 
     fn direct_method_call(
         &mut self,
-        call: &ast::ExprCall,
-        attribute: &ast::ExprAttribute,
+        call: ast::ExprCall<'_>,
+        attribute: ast::ExprAttribute<'_>,
         class: usize,
         receiver: Option<Expr>,
     ) -> Result<Expr, String> {
-        let name = attribute.attr.as_str();
+        let name = attribute.attr().as_str();
         if receiver.is_some() && self.graph.receiver_method(name) && !name.starts_with("__") {
-            self.require_receiver_methods(class, name, attribute)?;
+            self.require_receiver_methods(class, name, &attribute)?;
         } else if matches!(
             name,
             "__call__" | "__repr__" | "__getstate__" | "__setstate__" | "__replace__"
         ) || self.graph.receiver_method(name)
         {
-            self.require_protocol(class, name, attribute)?;
+            self.require_protocol(class, name, &attribute)?;
         }
-        if self.mock_implementation_method(class, attribute.attr.as_str()) {
+        if self.mock_implementation_method(class, attribute.attr().as_str()) {
             return Err(error(
                 self.source,
-                attribute,
+                &attribute,
                 "private native mock operations cannot be accessed directly",
             ));
         }
-        if matches!(attribute.attr.as_str(), "visit" | "generic_visit")
+        if matches!(attribute.attr().as_str(), "visit" | "generic_visit")
             && let Some(value) = &receiver
             && let declarations = &self.classes.declarations.definitions
             && std::iter::once(&class)
                 .chain(&declarations[class].bases)
                 .any(|&id| {
                     let record = &declarations[id];
-                    record.node.arguments.as_ref().is_some_and(|args| {
-                        matches!(args.args.as_ref(), [base]
+                    record.node().arguments().as_ref().is_some_and(|args| {
+                        matches!(args.args().as_array(), Some([base])
                         if self.graph.resolve(record.definition.module, base)
                             == Some(Binding::Intrinsic(Intrinsic::Named("ast.NodeVisitor"))))
                     })
                 })
         {
-            let method = attribute.attr.as_str();
-            self.require_protocol(class, method, attribute)?;
+            let method = attribute.attr().as_str();
+            self.require_protocol(class, method, &attribute)?;
             if self.classes.source_method(class, method).is_none() {
                 return self.visit_record(call, attribute, class, value.clone());
             }
         }
-        if attribute.attr.as_str() == "get"
+        if attribute.attr().as_str() == "get"
             && self.classes.declarations.definitions[class].mapping
             && !self.classes.methods[class].contains_key("get")
             && let Some(value) = &receiver
@@ -2228,7 +2295,7 @@ impl Checker<'_> {
         }
         if calls::unpacked_keywords(call)
             && !self.classes.methods[class]
-                .get(attribute.attr.as_str())
+                .get(attribute.attr().as_str())
                 .is_some_and(|method| {
                     if calls::rest_keywords(call, &method.params).1.is_some() {
                         return true;
@@ -2248,127 +2315,127 @@ impl Checker<'_> {
         {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "keyword argument unpacking is unsupported",
             ));
         }
-        if attribute.attr.as_str() == "__float__" && self.decimal_class(class) {
-            return Err(self.unsupported_builtin("Decimal.__float__", call));
+        if attribute.attr().as_str() == "__float__" && self.decimal_class(class) {
+            return Err(self.unsupported_builtin("Decimal.__float__", &call));
         }
-        if !exposed_method(attribute.attr.as_str())
-            && attribute.attr.as_str() != "__contains__"
-            && !(attribute.attr.as_str() == "__hash__"
+        if !exposed_method(attribute.attr().as_str())
+            && attribute.attr().as_str() != "__contains__"
+            && !(attribute.attr().as_str() == "__hash__"
                 && self.classes.declarations.definitions[class]
                     .dataclass
                     .is_some()
                 && self.classes.methods[class].contains_key("__hash__"))
             && !(self.classes.declarations.definitions[class].mapping
-                && matches!(attribute.attr.as_str(), "__getitem__" | "__len__"))
+                && matches!(attribute.attr().as_str(), "__getitem__" | "__len__"))
         {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "special methods cannot be called directly",
             ));
         }
         if matches!(
-            attribute.attr.as_str(),
+            attribute.attr().as_str(),
             "loadTestsFromModule" | "loadTestsFromTestCase"
         ) && let Some(object) = &receiver
             && let Some(suite) =
-                self.unittest_load_suite(call, attribute.attr.as_str(), class, object)?
+                self.unittest_load_suite(call, attribute.attr().as_str(), class, object)?
         {
             return Ok(suite);
         }
-        if attribute.attr.as_str() == "__enter__"
-            && call.arguments.is_empty()
+        if attribute.attr().as_str() == "__enter__"
+            && call.arguments().is_empty()
             && let Some(value) = &receiver
             && self.inherits_context_enter(class)
         {
             return Ok(value.clone());
         }
-        if attribute.attr.as_str() == "debug"
+        if attribute.attr().as_str() == "debug"
             && !self.classes.methods[class].contains_key("debug")
             && self.unittest_subclass(class, "_SuiteMember")
         {
-            return Err(self.unsupported_builtin("unittest debug fixtures", call));
+            return Err(self.unsupported_builtin("unittest debug fixtures", &call));
         }
-        if attribute.attr.as_str() == "_declaredCaseMethods"
+        if attribute.attr().as_str() == "_declaredCaseMethods"
             && let Some(object) = &receiver
             && self.graph.modules[self.module].is_bundled("unittest")
             && self.unittest_case(class)
-            && call.arguments.is_empty()
+            && call.arguments().is_empty()
         {
             return self.unittest_declared_methods(class, object.clone(), call);
         }
-        if attribute.attr.as_str() == "_runRegistered"
+        if attribute.attr().as_str() == "_runRegistered"
             && let Some(object) = &receiver
             && let Some(value) = self.unittest_run_registered(call, class, object)?
         {
             return Ok(value);
         }
-        if attribute.attr.as_str() == "getTestCaseNames"
+        if attribute.attr().as_str() == "getTestCaseNames"
             && let Some(object) = &receiver
             && let Some(names) = self.unittest_loader_names(call, class, object)?
         {
             return Ok(names);
         }
-        if attribute.attr.as_str() == "assertIsInstance"
+        if attribute.attr().as_str() == "assertIsInstance"
             && let Some(receiver) = &receiver
             && let Some(checked) = self.unittest_text_instance(call, class, receiver)?
         {
             return Ok(checked);
         }
-        if matches!(attribute.attr.as_str(), "assertIn" | "assertNotIn")
+        if matches!(attribute.attr().as_str(), "assertIn" | "assertNotIn")
             && let Some(receiver) = &receiver
             && let Some(checked) =
-                self.unittest_membership(call, attribute.attr.as_str(), class, receiver)?
+                self.unittest_membership(call, attribute.attr().as_str(), class, receiver)?
         {
             return Ok(checked);
         }
-        if matches!(attribute.attr.as_str(), "assertIs" | "assertIsNot")
+        if matches!(attribute.attr().as_str(), "assertIs" | "assertIsNot")
             && self.unittest_case(class)
-            && !self.classes.methods[class].contains_key(attribute.attr.as_str())
+            && !self.classes.methods[class].contains_key(attribute.attr().as_str())
             && let Some(receiver) = &receiver
         {
             return self.unittest_identity(
                 call,
                 receiver,
-                attribute.attr.as_str() == "assertIsNot",
+                attribute.attr().as_str() == "assertIsNot",
             );
         }
-        if !self.classes.methods[class].contains_key(attribute.attr.as_str())
+        if !self.classes.methods[class].contains_key(attribute.attr().as_str())
             && let Some(receiver) = &receiver
             && let Some(result) =
-                self.adapter_event(class, receiver, attribute.attr.as_str(), call)?
+                self.adapter_event(class, receiver, attribute.attr().as_str(), call)?
         {
             return Ok(result);
         }
-        if matches!(attribute.attr.as_str(), "assertEqual" | "assertListEqual")
+        if matches!(attribute.attr().as_str(), "assertEqual" | "assertListEqual")
             && let Some(receiver) = &receiver
             && let Some(checked) =
-                self.unittest_equality(call, attribute.attr.as_str(), class, receiver)?
+                self.unittest_equality(call, attribute.attr().as_str(), class, receiver)?
         {
             return Ok(checked);
         }
         if matches!(
-            attribute.attr.as_str(),
+            attribute.attr().as_str(),
             "assertRaises" | "assertRaisesRegex"
-        ) && !self.classes.methods[class].contains_key(attribute.attr.as_str())
+        ) && !self.classes.methods[class].contains_key(attribute.attr().as_str())
             && let Some(receiver) = &receiver
             && let Some(context) =
-                self.unittest_assert_raises(call, class, receiver, attribute.attr.as_str())?
+                self.unittest_assert_raises(call, class, receiver, attribute.attr().as_str())?
         {
             return Ok(context);
         }
-        if matches!(attribute.attr.as_str(), "object" | "multiple")
+        if matches!(attribute.attr().as_str(), "object" | "multiple")
             && self.bundled_mock_class(class, "_PatchFactory")
         {
             for arg in call
-                .arguments
-                .args
+                .arguments()
+                .args()
                 .iter()
-                .chain(call.arguments.keywords.iter().map(|kw| &kw.value))
+                .chain(call.arguments().keywords().iter().map(|kw| kw.value()))
             {
                 if self.class_reference(arg).is_none()
                     && !matches!(
@@ -2380,11 +2447,11 @@ impl Checker<'_> {
                 }
             }
             return Err(self.unsupported_builtin(
-                &format!("unittest.mock.patch.{}", attribute.attr.as_str()),
-                call,
+                &format!("unittest.mock.patch.{}", attribute.attr().as_str()),
+                &call,
             ));
         }
-        if attribute.attr.as_str() == "dict"
+        if attribute.attr().as_str() == "dict"
             && self.bundled_mock_class(class, "_PatchFactory")
             && let Some(object) = &receiver
         {
@@ -2392,7 +2459,7 @@ impl Checker<'_> {
         }
         if self.native_mock(class)
             && let Some(object) = &receiver
-            && !self.classes.methods[class].contains_key(attribute.attr.as_str())
+            && !self.classes.methods[class].contains_key(attribute.attr().as_str())
         {
             let child = self.mock_child(class, object.clone(), attribute)?;
             return self.record_mock_call(call, class, child);
@@ -2400,7 +2467,7 @@ impl Checker<'_> {
         if let Some(crate::classes::ClassValue::Runtime { owner, ordinal }) =
             self.classes.declarations.definitions[class]
                 .static_bindings
-                .get(attribute.attr.as_str())
+                .get(attribute.attr().as_str())
             && let Some(name) = self.globals.class_constructor(*owner, *ordinal)
         {
             // Resolve on the concrete class. Evaluate and release the receiver
@@ -2410,12 +2477,12 @@ impl Checker<'_> {
             return Ok(self.evaluated_receiver(Some(callee), result));
         }
         let signature = self.classes.methods[class]
-            .get(attribute.attr.as_str())
+            .get(attribute.attr().as_str())
             .ok_or_else(|| {
                 self.missing_class_member(
                     class,
-                    attribute.attr.as_str(),
-                    call,
+                    attribute.attr().as_str(),
+                    &call,
                     "unknown class method",
                 )
             })?
@@ -2424,27 +2491,27 @@ impl Checker<'_> {
         if self.classes.keyword_copies.contains(&signature.id)
             && let Some(receiver) = receiver
         {
-            if !call.arguments.args.is_empty() {
+            if !call.arguments().args().is_empty() {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "asdict copy methods accept only keyword fields",
                 ));
             }
             let method = signature.method.unwrap();
             let owner = &self.classes.declarations.definitions[method.class];
-            let params = &owner.methods[method.index].parameters;
-            if params.posonlyargs.is_empty()
-                && let Some(first) = params.args.first()
+            let params = &owner.methods[method.index].node().parameters();
+            if !params.any_positional_only()
+                && let Some(first) = params.iter_positional_or_keyword().next()
                 && call
-                    .arguments
-                    .keywords
+                    .arguments()
+                    .keywords()
                     .iter()
-                    .any(|kw| kw.arg.as_deref() == Some(first.name().as_str()))
+                    .any(|kw| kw.arg().as_deref() == Some(first.name().as_str()))
             {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "the bound receiver is already supplied",
                 ));
             }
@@ -2454,15 +2521,15 @@ impl Checker<'_> {
                     &HashSet::new(),
                     self.binding_reads.get_mut(),
                 )
-                .visit_body(&owner.methods[method.index].body);
-            return self.copy_with_keywords(class, receiver, &call.arguments.keywords, call);
+                .visit_body(owner.methods[method.index].node().body());
+            return self.copy_with_keywords(class, receiver, call.arguments().keywords(), &call);
         }
         if self.classes.generators.contains(&signature.id)
             && self.iterator_source != Some(call.range())
         {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "a record generator requires an immediate iterable consumer",
             ));
         }
@@ -2491,13 +2558,13 @@ impl Checker<'_> {
         base: usize,
         ty: Type,
         params: Vec<Type>,
-        at: &ast::Expr,
+        at: ast::Expr<'_>,
     ) -> Result<Expr, String> {
         let declared = &self.classes.declarations.definitions[class];
         let invalid = || {
             error(
                 self.source,
-                at,
+                &at,
                 "class initializer does not implement this positional factory",
             )
         };
@@ -2523,12 +2590,12 @@ impl Checker<'_> {
             return Err(invalid());
         }
         let result = Type::Class(base);
-        let id = self.call_result_adapter(params, init.id, result, at, |args| {
+        let id = self.call_result_adapter(params, init.id, result, &at, |args| {
             let mut supplied = args.values.into_iter();
             let mut values = Vec::with_capacity(formals.len());
             for p in formals {
                 let value = if let Some(arg) = supplied.next() {
-                    self.coerce(arg, p.ty, at)?
+                    self.coerce(arg, p.ty, &at)?
                 } else if (p.kind.accepts_positional() || p.kind == ParameterKind::KeywordOnly)
                     && let Some(default) = &p.default
                     && calls::literal_default(default)
@@ -2568,30 +2635,30 @@ impl Checker<'_> {
         class: usize,
         base: usize,
         ty: Type,
-        at: &ast::Expr,
+        at: ast::Expr<'_>,
     ) -> Result<Expr, String> {
         if self.fraction_class(class) {
-            return Err(self.unsupported_builtin("Fraction constructor callback", at));
+            return Err(self.unsupported_builtin("Fraction constructor callback", &at));
         }
         let declared = &self.classes.declarations.definitions[class];
         if declared.deprecated_forwards.contains_key("__init__") {
             return Err(error(
                 self.source,
-                at,
+                &at,
                 "a deprecated forwarding constructor requires a direct call",
             ));
         }
         if (class != base && !declared.bases.contains(&base)) || !declared.can_instantiate() {
             return Err(error(
                 self.source,
-                at,
+                &at,
                 "expected a concrete subclass of the declared factory class",
             ));
         }
         let initializer = self.classes.methods[class].get("__init__").ok_or_else(|| {
             error(
                 self.source,
-                at,
+                &at,
                 "class factory requires an annotated initializer",
             )
         })?;
@@ -2643,12 +2710,12 @@ impl Checker<'_> {
         {
             return Err(error(
                 self.source,
-                at,
+                &at,
                 "subclass initializer does not match the factory signature",
             ));
         }
         let constructor = initializer.id;
-        let id = self.call_result_adapter(params, constructor, returns, at, |args| {
+        let id = self.call_result_adapter(params, constructor, returns, &at, |args| {
             Ok(self.register_logging_handler(
                 class,
                 Expr {
@@ -2700,18 +2767,35 @@ impl Checker<'_> {
     }
 
     /// Decimal accepts exact scalar values without first converting a Python int through str().
-    fn decimal_constructor(&mut self, call: &ast::ExprCall, class: usize) -> Result<Expr, String> {
-        let arg = match (
-            call.arguments.args.as_ref(),
-            call.arguments.keywords.as_ref(),
-        ) {
-            ([], []) => None,
-            ([arg], []) => Some(arg),
-            ([], [kw]) if kw.arg.as_deref() == Some("value") => Some(&kw.value),
+    fn decimal_constructor(
+        &mut self,
+        call: ast::ExprCall<'_>,
+        class: usize,
+    ) -> Result<Expr, String> {
+        let arg = match (call.arguments().args(), call.arguments().keywords()) {
+            (items0, items1)
+                if let Some([]) = items0.as_array()
+                    && let Some([]) = items1.as_array() =>
+            {
+                None
+            }
+            (items0, items1)
+                if let Some([arg]) = items0.as_array()
+                    && let Some([]) = items1.as_array() =>
+            {
+                Some(arg)
+            }
+            (items0, items1)
+                if let Some([]) = items0.as_array()
+                    && let Some([kw]) = items1.as_array()
+                    && kw.arg().as_deref() == Some("value") =>
+            {
+                Some(kw.value())
+            }
             _ => {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "Decimal requires a supported scalar value",
                 ));
             }
@@ -2738,7 +2822,7 @@ impl Checker<'_> {
                 _ => {
                     return Err(error(
                         self.source,
-                        arg,
+                        &arg,
                         "native Decimal construction requires a string, integer or Decimal",
                     ));
                 }
@@ -2764,17 +2848,17 @@ impl Checker<'_> {
     pub(super) fn failed_construction(
         &mut self,
         class: usize,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         exception: &str,
         message: String,
     ) -> Result<Expr, String> {
         calls::reject_unpacking(call, self.source)?;
         let mut inputs = Vec::new();
-        for value in &call.arguments.args {
+        for value in call.arguments().args() {
             inputs.push(self.expr(value)?);
         }
-        for keyword in &call.arguments.keywords {
-            inputs.push(self.expr(&keyword.value)?);
+        for keyword in call.arguments().keywords() {
+            inputs.push(self.expr(keyword.value())?);
         }
         Ok(calls::failed_call(
             Type::Class(class),
@@ -2788,7 +2872,7 @@ impl Checker<'_> {
     /// Keep exception, generated and provider initializers on their own paths.
     pub(super) fn mapped_class(
         &self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         binding: Option<Binding>,
     ) -> Option<usize> {
         let Binding::Definition(id) = binding? else {
@@ -2815,7 +2899,7 @@ impl Checker<'_> {
 
     fn initializer_arguments(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         signature: &Signature,
         receiver: Option<Expr>,
         scope: &mut calls::ArgumentScope,
@@ -2837,7 +2921,11 @@ impl Checker<'_> {
         }
     }
 
-    pub(super) fn construct(&mut self, call: &ast::ExprCall, class: usize) -> Result<Expr, String> {
+    pub(super) fn construct(
+        &mut self,
+        call: ast::ExprCall<'_>,
+        class: usize,
+    ) -> Result<Expr, String> {
         self.check_unittest_class_fixtures(call, class)?;
         let definitions = &self.classes.declarations.definitions;
         let declaration = &definitions[class];
@@ -2847,10 +2935,10 @@ impl Checker<'_> {
         {
             calls::reject_unpacking(call, self.source)?;
             if let Some(kw) = call
-                .arguments
-                .keywords
+                .arguments()
+                .keywords()
                 .iter()
-                .find(|kw| kw.arg.as_deref() == Some(guard.receiver.as_str()))
+                .find(|kw| kw.arg().as_deref() == Some(guard.receiver.as_str()))
             {
                 let message = format!(
                     "{}.__new__() got multiple values for argument '{}'",
@@ -2889,8 +2977,8 @@ impl Checker<'_> {
             .is_some_and(|members| members.plain || members.int_enum || members.http.is_some())
         {
             self.reject_builtin_keywords(call)?;
-            let [value] = call.arguments.args.as_ref() else {
-                return Err(error(self.source, call, "Enum lookup requires one value"));
+            let Some([value]) = call.arguments().args().as_array() else {
+                return Err(error(self.source, &call, "Enum lookup requires one value"));
             };
             let ty = self.classes.declarations.instance(class);
             let value = self.expr(value)?;
@@ -2949,7 +3037,7 @@ impl Checker<'_> {
             let text = if pass_object || pass_int {
                 value
             } else {
-                self.coerce(value, Type::Str, call)?
+                self.coerce(value, Type::Str, &call)?
             };
             return Ok(Expr {
                 ty,
@@ -2971,23 +3059,23 @@ impl Checker<'_> {
         {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "StrEnum lookup by value is unsupported; use a declared member",
             ));
         }
         // Binding erases the distinction between omitted, positional and keyword arguments.
         let positional_payload = self.classes.declarations.definitions[class].positional_payload;
-        let supplied_positionally = !call.arguments.args.is_empty();
+        let supplied_positionally = !call.arguments().args().is_empty();
         if positional_payload {
             calls::reject_unpacking(call, self.source)?;
         }
         // A generator may enter a fixed initializer whose first operation is
         // list(parameter). Only move that consumption past literal arguments.
         let materialized = self.immediate_constructor_input(call, class);
-        let call = materialized.as_ref().unwrap_or(call);
+        let call = &materialized.as_ref().map_or(call, syntax::Syntax::node);
         let signature = &self.classes.methods[class]["__init__"];
         if let Some(&parent) = self.classes.forwarded_initializers.get(&signature.id)
-            && let Some(error) = self.forwarded_init_error(class, parent, call, signature)?
+            && let Some(error) = self.forwarded_init_error(class, parent, *call, signature)?
         {
             return Ok(error);
         }
@@ -2995,12 +3083,32 @@ impl Checker<'_> {
         let args = if let Some(normalizer) = self.normalized_record_input(class) {
             let params = &signature.params[1..];
             let mut normalized = None;
-            let args = self.arguments_with(call, params, None, |checker, index, value| {
-                if params[index].name == normalizer.field && matches!(value, ast::Expr::Dict(_)) {
-                    let mut conversion = normalizer.call.clone();
-                    conversion.arguments.keywords[0].value = value.clone();
+            let args = self.arguments_with(*call, params, None, |checker, index, value| {
+                if params[index].name == normalizer.field
+                    && matches!(value.classify(), ast::ExprKind::Dict(_))
+                {
+                    let call = normalizer.call;
+                    let mut b = ast::Builder::for_rewrite();
+                    let func = b.copy_node(call.func());
+                    let original = call.arguments().keywords().at(0);
+                    let arg = original.arg().map(|name| b.copy_node(name));
+                    let replacement = b.copy_node(value);
+                    let keyword = b.add(ast::build::Keyword {
+                        range: original.range(),
+                        arg,
+                        value: replacement,
+                    });
+                    let root = syntax::call(
+                        &mut b,
+                        call.range(),
+                        func,
+                        call.arguments().range(),
+                        [],
+                        [keyword],
+                    );
+                    let conversion = b.finish_tree(root);
                     normalized = Some(value.range());
-                    checker.construct(&conversion, normalizer.wrapper)
+                    checker.construct(conversion.root(), normalizer.wrapper)
                 } else {
                     checker.direct_argument(value, params[index].ty, params[index].sign_only)
                 }
@@ -3008,7 +3116,7 @@ impl Checker<'_> {
             if let Some(range) = normalized {
                 self.graph.resolve_read(
                     normalizer.module,
-                    &normalizer.call.func,
+                    normalizer.call.func(),
                     self.binding_reads.get_mut(),
                 );
                 // A keyword diagnostic covers its original spelling, including ** unpacking.
@@ -3017,8 +3125,8 @@ impl Checker<'_> {
                 let operand = nodes
                     .ancestors()
                     .take_while(|node| call.range().contains_range(node.range()))
-                    .find_map(|node| match node {
-                        ast::AnyNodeRef::Keyword(kw) => Some(kw.range()),
+                    .find_map(|node| match node.classify() {
+                        ast::AnyNode::Keyword(kw) => Some(kw.range()),
                         _ => None,
                     })
                     .unwrap_or(range);
@@ -3026,7 +3134,7 @@ impl Checker<'_> {
             }
             args
         } else {
-            self.initializer_arguments(call, signature, None, &mut scope)?
+            self.initializer_arguments(*call, signature, None, &mut scope)?
         };
         self.calls.insert(signature.id);
         if positional_payload {
@@ -3062,7 +3170,7 @@ impl Checker<'_> {
             });
             return Ok(self.wrap_exception_record(class, record));
         }
-        let args = self.warn_forwarded_call(signature, call, args, &mut scope);
+        let args = self.warn_forwarded_call(signature, *call, args, &mut scope);
         let record = scope.finish(Expr {
             ty: Type::Class(class),
             kind: ExprKind::Construct {
@@ -3102,10 +3210,14 @@ impl Checker<'_> {
     }
 
     /// Install the native message slot used by the exception's args and formatting.
-    fn set_exception_message(&mut self, class: usize, message: &ast::Expr) -> Result<Expr, String> {
+    fn set_exception_message(
+        &mut self,
+        class: usize,
+        message: ast::Expr<'_>,
+    ) -> Result<Expr, String> {
         let ty = self.types.optional(Type::Str);
         let message_value = self.expr_expected(message, Type::Str)?;
-        let value = self.coerce(message_value, ty, message)?;
+        let value = self.coerce(message_value, ty, &message)?;
         Ok(self.store_exception_arguments(class, value))
     }
 
@@ -3113,7 +3225,7 @@ impl Checker<'_> {
     fn set_exception_arguments(
         &mut self,
         class: usize,
-        nodes: &[ast::Expr],
+        nodes: ast::NodeList<'_, ast::kind::Expr>,
     ) -> Result<Expr, String> {
         let mut values = Vec::with_capacity(nodes.len());
         for node in nodes {
@@ -3121,7 +3233,7 @@ impl Checker<'_> {
             if !self.boxable_value(value.ty) {
                 return Err(error(
                     self.source,
-                    node,
+                    &node,
                     "unsupported native exception argument type",
                 ));
             }
@@ -3149,7 +3261,7 @@ impl Checker<'_> {
 
     pub(super) fn explicit_exception_initializer(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Option<Expr>, String> {
         if self.super_initializer.is_some()
             && let Some(class) = self.class
@@ -3171,13 +3283,13 @@ impl Checker<'_> {
     /// Start lookup after the declaring class and bind that implementation to the same object.
     pub(super) fn call_super_method(
         &mut self,
-        call: &ast::ExprCall,
-        method: &ast::ExprAttribute,
+        call: ast::ExprCall<'_>,
+        method: ast::ExprAttribute<'_>,
         base: usize,
     ) -> Result<Expr, String> {
         // Explicit super calls can expose NotImplemented. They do not
         // go through the operator's exact-layout test and reflected fallback.
-        if method.attr.as_str() == "__eq__"
+        if method.attr().as_str() == "__eq__"
             && self
                 .classes
                 .source_method(base, "__eq__")
@@ -3187,22 +3299,22 @@ impl Checker<'_> {
         {
             return Err(error(
                 self.source,
-                method,
+                &method,
                 "a guarded equality slot requires an operator comparison",
             ));
         }
-        if self.graph.receiver_method(method.attr.as_str()) {
-            self.require_protocol(base, method.attr.as_str(), method)?;
+        if self.graph.receiver_method(method.attr().as_str()) {
+            self.require_protocol(base, method.attr().as_str(), &method)?;
         }
         let signature = self.classes.methods[base]
-            .get(method.attr.as_str())
+            .get(method.attr().as_str())
             .filter(|sig| {
                 sig.method.unwrap().kind(self.classes.declarations) == MethodKind::Instance
             })
             .ok_or_else(|| {
                 error(
                     self.source,
-                    method,
+                    &method,
                     "super() requires a known base instance method",
                 )
             })?
@@ -3210,18 +3322,18 @@ impl Checker<'_> {
         if !self.assigned.contains(&0) {
             return Err(error(
                 self.source,
-                method,
+                &method,
                 "super() requires a bound first argument",
             ));
         }
-        let receiver = self.coerce(self.local(0), Type::Class(base), method)?;
+        let receiver = self.coerce(self.local(0), Type::Class(base), &method)?;
         self.source_call(call, &signature, Some(receiver), 1)
     }
 
     /// Call the lexical parent on the existing receiver, consuming the explicit first argument.
     pub(super) fn call_direct_base_initializer(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Option<Expr>, String> {
         let (Some(BaseInitializer::Record(base)), Some(class)) =
             (self.super_initializer, self.class)
@@ -3235,21 +3347,27 @@ impl Checker<'_> {
             self.graph,
             self.module,
             declarations[base].definition,
-            init,
+            init.node(),
             call,
         ) {
             return Ok(None);
         }
-        let mut bound = call.clone();
-        bound.arguments.args = call.arguments.args.iter().skip(1).cloned().collect();
-        let receiver = call.arguments.args[0]
+        let rebound = crate::syntax::bind_receiver(call);
+        let bound = rebound.root();
+        let receiver = call
+            .arguments()
+            .args()
+            .at(0)
             .as_name_expr()
             .expect("checked direct base receiver");
-        self.call_record_base_initializer(base, &bound, self.names[receiver.id.as_str()])
+        self.call_record_base_initializer(base, bound, self.names[receiver.id()])
             .map(Some)
     }
 
-    pub(super) fn call_super_initializer(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn call_super_initializer(
+        &mut self,
+        call: ast::ExprCall<'_>,
+    ) -> Result<Expr, String> {
         if let Some(id) = self.class
             && matches!(self.super_initializer, Some(BaseInitializer::Object))
             && let class = &self.classes.declarations.definitions[id]
@@ -3278,20 +3396,20 @@ impl Checker<'_> {
                 .bindings
                 .contains_key("super")
         {
-            if self.exception_tuple_slot(class) && call.arguments.keywords.is_empty() {
-                return self.set_exception_arguments(class, &call.arguments.args);
+            if self.exception_tuple_slot(class) && call.arguments().keywords().is_empty() {
+                return self.set_exception_arguments(class, call.arguments().args());
             }
-            let [message] = call.arguments.args.as_ref() else {
+            let Some([message]) = call.arguments().args().as_array() else {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "fixed exception payloads require one string argument to super().__init__",
                 ));
             };
-            if !call.arguments.keywords.is_empty() {
+            if !call.arguments().keywords().is_empty() {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "exception messages do not accept keyword arguments",
                 ));
             }
@@ -3304,7 +3422,7 @@ impl Checker<'_> {
             && !self.graph.modules[self.module]
                 .bindings
                 .contains_key("super")
-            && call.arguments.is_empty()
+            && call.arguments().is_empty()
         {
             return Ok(Expr::none());
         }
@@ -3323,7 +3441,7 @@ impl Checker<'_> {
             .ok_or_else(|| {
                 error(
                     self.source,
-                    call,
+                    &call,
                     "super().__init__ requires an explicit subclass initializer",
                 )
             })?;
@@ -3332,17 +3450,17 @@ impl Checker<'_> {
             .and_then(|id| {
                 let class = &self.classes.declarations.definitions[id];
                 let init = &class.methods[class.initializer?];
-                let first = init.parameters.iter_non_variadic_params().next()?;
+                let first = init.node().parameters().iter_non_variadic().next()?;
                 self.names.get(first.name().as_str()).copied()
             })
-            .ok_or_else(|| error(self.source, call, "cannot locate the initializer receiver"))?;
+            .ok_or_else(|| error(self.source, &call, "cannot locate the initializer receiver"))?;
         self.call_record_base_initializer(base, call, receiver)
     }
 
     fn call_record_base_initializer(
         &mut self,
         base: usize,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         receiver: usize,
     ) -> Result<Expr, String> {
         let record = &self.classes.declarations.definitions[base];
@@ -3369,18 +3487,18 @@ impl Checker<'_> {
                                 .is_some()
                     }))
         {
-            return Err(error(self.source, call, calls::UNSUPPORTED_UNPACKING));
+            return Err(error(self.source, &call, calls::UNSUPPORTED_UNPACKING));
         }
         if self.classes.declarations.definitions[base]
             .allocation_guard
             .is_some()
         {
-            if call.arguments.is_empty() {
+            if call.arguments().is_empty() {
                 return Ok(Expr::none());
             }
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "object.__init__ requires an empty argument list",
             ));
         }
@@ -3390,7 +3508,7 @@ impl Checker<'_> {
         {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "a base initializer with a dynamic post-init hook is unsupported",
             ));
         }
@@ -3410,127 +3528,155 @@ impl Checker<'_> {
 
     fn immediate_constructor_input(
         &self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         class: usize,
-    ) -> Option<ast::ExprCall> {
+    ) -> Option<syntax::Syntax<ast::kind::ExprCall>> {
         let class = &self.classes.declarations.definitions[class];
         let index = class.initializer?;
         let init = &class.methods[index];
         let first = init
-            .body
+            .node().body()
             .iter()
-            .find(|stmt| !matches!(stmt, ast::Stmt::Expr(e) if e.value.is_string_literal_expr()))?;
-        let (targets, value) = crate::classes::initializer_assignment(init, first)?;
+            .find(|stmt| !matches!(stmt.classify(), ast::StmtKind::Expr(e) if e.value().is_string_literal_expr()))?;
+        let (targets, value) = crate::classes::initializer_assignment(init.node(), first)?;
         let list = value.as_call_expr()?;
         if !self
             .graph
-            .reads_builtin(class.method_origins[index].module, &list.func, "list")
-            || !list.arguments.keywords.is_empty()
+            .reads_builtin(class.method_origins[index].module, list.func(), "list")
+            || !list.arguments().keywords().is_empty()
         {
             return None;
         }
-        let [ast::Expr::Name(parameter)] = list.arguments.args.as_ref() else {
+        let Some([ast::ExprKind::Name(parameter)]) = list
+            .arguments()
+            .args()
+            .as_array()
+            .map(|nodes| nodes.map(|node| node.classify()))
+        else {
             return None;
         };
         let positional = init
-            .parameters
-            .iter_non_variadic_params()
+            .node()
+            .parameters()
+            .iter_non_variadic()
             .skip(1)
-            .position(|p| p.name() == parameter.id.as_str())?;
-        let generator = |expr: &ast::Expr| {
-            matches!(expr, ast::Expr::Generator(_))
-                || matches!(expr, ast::Expr::Call(c) if self.resolve(&c.func) == Some(Binding::Intrinsic(Intrinsic::Ndiff)))
+            .position(|p| p.name() == parameter.id())?;
+        let generator = |expr: ast::Expr<'_>| {
+            matches!(expr.classify(), ast::ExprKind::Generator(_))
+                || matches!(expr.classify(), ast::ExprKind::Call(c) if self.resolve(c.func()) == Some(Binding::Intrinsic(Intrinsic::Ndiff)))
         };
-        let inert = |expr: &ast::Expr| {
+        let inert = |expr: ast::Expr<'_>| {
             matches!(
-                expr,
-                ast::Expr::NumberLiteral(_)
-                    | ast::Expr::BooleanLiteral(_)
-                    | ast::Expr::StringLiteral(_)
-                    | ast::Expr::BytesLiteral(_)
-                    | ast::Expr::NoneLiteral(_)
+                expr.classify(),
+                ast::ExprKind::NumberLiteral(_)
+                    | ast::ExprKind::BooleanLiteral(_)
+                    | ast::ExprKind::StringLiteral(_)
+                    | ast::ExprKind::BytesLiteral(_)
+                    | ast::ExprKind::NoneLiteral(_)
             )
         };
-        let mut cloned = call.clone();
-        let argument = if let Some(value) = call.arguments.args.get(positional) {
+        let argument = if let Some(value) = call.arguments().args().get(positional) {
             if !generator(value)
-                || !call.arguments.args[positional + 1..].iter().all(inert)
-                || !call.arguments.keywords.iter().all(|k| inert(&k.value))
-            {
-                return None;
-            }
-            &mut cloned.arguments.args[positional]
-        } else {
-            let i = call.arguments.keywords.iter().position(|k| {
-                k.arg
-                    .as_ref()
-                    .is_some_and(|n| n.as_str() == parameter.id.as_str())
-            })?;
-            if !generator(&call.arguments.keywords[i].value)
-                || !call.arguments.keywords[i + 1..]
+                || !call
+                    .arguments()
+                    .args()
+                    .slice(positional + 1..)
                     .iter()
-                    .all(|k| inert(&k.value))
+                    .all(inert)
+                || !call.arguments().keywords().iter().all(|k| inert(k.value()))
             {
                 return None;
             }
-            &mut cloned.arguments.keywords[i].value
+            value
+        } else {
+            let i = call.arguments().keywords().iter().position(|k| {
+                k.arg()
+                    .as_ref()
+                    .is_some_and(|n| n.as_str() == parameter.id())
+            })?;
+            if !generator(call.arguments().keywords().at(i).value())
+                || !call
+                    .arguments()
+                    .keywords()
+                    .slice(i + 1..)
+                    .iter()
+                    .all(|k| inert(k.value()))
+            {
+                return None;
+            }
+            call.arguments().keywords().at(i).value()
         };
         // A materialized list can be traversed repeatedly. A generator
         // or ndiff iterator cannot. In x = list(x), later reads already
         // refer to the new list. Otherwise prove the read in list(x) is
         // the only one, including in targets and nested scopes.
-        let replaces_input = matches!(targets, [ast::Expr::Name(n)] if n.id == parameter.id);
-        if call.arguments.args.iter().any(ast::Expr::is_starred_expr)
-            || call.arguments.keywords.iter().any(|kw| kw.arg.is_none())
+        let replaces_input = targets
+            .single()
+            .and_then(ast::Expr::as_name_expr)
+            .is_some_and(|n| n.id() == parameter.id());
+        if call
+            .arguments()
+            .args()
+            .iter()
+            .any(ast::Expr::is_starred_expr)
+            || call
+                .arguments()
+                .keywords()
+                .iter()
+                .any(|kw| kw.arg().is_none())
             || (!replaces_input
-                && ast::helpers::any_over_body(&init.body, |expr| {
-                    matches!(expr, ast::Expr::Name(n)
-                    if (n.id == parameter.id && !std::ptr::eq(n, parameter))
-                        || matches!(n.id.as_str(), "locals" | "vars" | "eval" | "exec"))
+                && ast::helpers::any_over_body(init.node().body(), |expr| {
+                    matches!(expr.classify(), ast::ExprKind::Name(n)
+                    if (n.id() == parameter.id() && !ast::AstNode::is_same_node(n, parameter))
+                        || matches!(n.id(), "locals" | "vars" | "eval" | "exec"))
                 }))
         {
             return None;
         }
-        *argument = starred_list(Box::new(argument.clone()));
-        Some(cloned)
+        let mut b = ast::Builder::for_rewrite();
+        let root = b.rewrite_node(call, &mut Materialize(argument));
+        Some(syntax::Syntax::finish(b, root))
     }
 
     /// A generated constructor immediately consuming asdict of the same frozen scalar
     /// record can read the original fields directly. Dictionary overrides still run
     /// once, in source order, including values replaced by a later key.
-    pub(super) fn dataclass_copy(&mut self, call: &ast::ExprCall) -> Result<Option<Expr>, String> {
-        let [keyword] = call.arguments.keywords.as_ref() else {
+    pub(super) fn dataclass_copy(
+        &mut self,
+        call: ast::ExprCall<'_>,
+    ) -> Result<Option<Expr>, String> {
+        let Some([keyword]) = call.arguments().keywords().as_array() else {
             return Ok(None);
         };
-        if keyword.arg.is_some() || !call.arguments.args.is_empty() {
+        if keyword.arg().is_some() || !call.arguments().args().is_empty() {
             return Ok(None);
         }
-        let (spread, updates) = match &keyword.value {
-            ast::Expr::Dict(dict) => {
-                let Some((first, rest)) = dict.items.split_first() else {
+        let (spread, updates) = match keyword.value().classify() {
+            ast::ExprKind::Dict(dict) => {
+                let Some(first) = dict.items().first() else {
                     return Ok(None);
                 };
                 if first.key.is_some() {
                     return Ok(None);
                 }
-                (&first.value, rest)
+                (first.value, Some(dict.items().iter().skip(1)))
             }
-            value => (value, &[][..]),
+            value => (value.view(), None),
         };
-        let ast::Expr::Call(asdict) = spread else {
+        let ast::ExprKind::Call(asdict) = spread.classify() else {
             return Ok(None);
         };
-        if self.resolve(&asdict.func) != Some(Binding::Intrinsic(Intrinsic::AsDict)) {
+        if self.resolve(asdict.func()) != Some(Binding::Intrinsic(Intrinsic::AsDict)) {
             return Ok(None);
         }
-        let Some(class) = self.class_reference(&call.func) else {
+        let Some(class) = self.class_reference(call.func()) else {
             return Ok(None);
         };
-        let [input] = asdict.arguments.args.as_ref() else {
+        let Some([input]) = asdict.arguments().args().as_array() else {
             return Ok(None);
         };
         let declaration = &self.classes.declarations.definitions[class];
-        if !asdict.arguments.keywords.is_empty()
+        if !asdict.arguments().keywords().is_empty()
             || !declaration.generated_initializer
             || !declaration.dataclass.is_some_and(|options| options.frozen)
             || !self.classes.fields[class]
@@ -3539,7 +3685,7 @@ impl Checker<'_> {
         {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "asdict constructor expansion requires a frozen dataclass containing scalar fields",
             ));
         }
@@ -3555,8 +3701,8 @@ impl Checker<'_> {
                 kind: ExprKind::Field(Box::new(self.local(slot)), field),
             })
             .collect::<Vec<_>>();
-        for item in updates {
-            let Some(ast::Expr::StringLiteral(key)) = &item.key else {
+        for item in updates.into_iter().flatten() {
+            let Some(ast::ExprKind::StringLiteral(key)) = item.key.map(|k| k.classify()) else {
                 return Err(error(
                     self.source,
                     &item.value,
@@ -3566,15 +3712,15 @@ impl Checker<'_> {
             let field = declaration
                 .fields
                 .iter()
-                .position(|field| field.name == key.value.to_str())
+                .position(|field| field.name == key.value().to_str())
                 .ok_or_else(|| {
                     error(
                         self.source,
-                        key,
+                        &key,
                         "unknown field in asdict constructor expansion",
                     )
                 })?;
-            let value = self.expr_expected(&item.value, values[field].ty)?;
+            let value = self.expr_expected(item.value, values[field].ty)?;
             let temporary = self.hidden(value.ty);
             body.push(Statement::Assign(temporary, value));
             clear.push(temporary);

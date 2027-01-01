@@ -95,18 +95,18 @@ pub(super) fn unary_float_builtin(op: Builtin, value: Expr) -> Option<Expr> {
 }
 
 impl Checker<'_> {
-    pub(super) fn round_call(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn round_call(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         self.reject_builtin_keywords(call)?;
-        let [value] = call.arguments.args.as_ref() else {
+        let Some([value]) = call.arguments().args().as_array() else {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "native round requires a single float without ndigits",
             ));
         };
         let arg = self.expr(value)?;
         if arg.ty != Type::Float {
-            return Err(error(self.source, value, "native round requires a float"));
+            return Err(error(self.source, &value, "native round requires a float"));
         }
         let rounded = unary(Type::Float, Builtin::FloatUnary("llvm.roundeven.f64"), arg);
         Ok(unary(Type::Int, Builtin::Int(None), rounded))
@@ -114,12 +114,12 @@ impl Checker<'_> {
 
     pub(super) fn scalar_math(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         name: &'static str,
     ) -> Result<Expr, String> {
         calls::reject_unpacking(call, self.source)?;
-        if call.arguments.keywords.is_empty()
-            && let [arg] = call.arguments.args.as_ref()
+        if call.arguments().keywords().is_empty()
+            && let Some([arg]) = call.arguments().args().as_array()
             && let Some(op) = name.strip_prefix("math.").and_then(unary_math_operation)
         {
             let value = self.expr(arg)?;
@@ -137,24 +137,27 @@ impl Checker<'_> {
                 }));
             }
             return unary_float_builtin(op, value)
-                .ok_or_else(|| self.unsupported_builtin(name, call));
+                .ok_or_else(|| self.unsupported_builtin(name, &call));
         }
         // All Python operands run before any numeric conversion or keyword
         // reordering. In particular, float(huge_int) can raise.
         let mut scope = calls::ArgumentScope::default();
         let mut args = Vec::new();
-        for arg in &call.arguments.args {
+        for arg in call.arguments().args() {
             let value = self.expr(arg)?;
             args.push(scope.hold(self, value));
         }
         let mut keywords = Vec::new();
-        for kw in &call.arguments.keywords {
-            let value = self.expr(&kw.value)?;
-            keywords.push((kw.arg.as_deref().unwrap(), scope.hold(self, value)));
+        for kw in call.arguments().keywords() {
+            let value = self.expr(kw.value())?;
+            keywords.push((
+                kw.arg().map(|id| id.as_str()).unwrap(),
+                scope.hold(self, value),
+            ));
         }
         let value = self
             .math_operands(name, args, keywords, &mut scope)
-            .ok_or_else(|| self.unsupported_builtin(name, call))?;
+            .ok_or_else(|| self.unsupported_builtin(name, &call))?;
         Ok(scope.finish(value))
     }
 

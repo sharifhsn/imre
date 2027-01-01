@@ -3,9 +3,9 @@
 use super::*;
 use ruff_python_ast::visitor::{Visitor, walk_except_handler, walk_expr, walk_stmt};
 
-fn nullable_return(checker: &Checker<'_>, rhs: &ast::Expr) -> Option<Type> {
+fn nullable_return(checker: &Checker<'_>, rhs: ast::Expr<'_>) -> Option<Type> {
     let call = rhs.as_call_expr()?;
-    let crate::modules::Binding::Definition(id) = checker.resolve(&call.func)? else {
+    let crate::modules::Binding::Definition(id) = checker.resolve(call.func())? else {
         return None;
     };
     let ty = checker.functions.get(&id)?.returns;
@@ -14,21 +14,21 @@ fn nullable_return(checker: &Checker<'_>, rhs: &ast::Expr) -> Option<Type> {
 
 /// A plain-store cache must not remove the runtime flags required by conditional
 /// loop and protected stores. Stop at nested scopes.
-fn contains_guarded_region(statements: &[ast::Stmt]) -> bool {
+fn contains_guarded_region(statements: ast::Suite<'_>) -> bool {
     #[derive(Default)]
     struct Scan(bool);
     impl<'a> Visitor<'a> for Scan {
-        fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
-            match stmt {
-                ast::Stmt::Try(t) if !t.handlers.is_empty() => self.0 = true,
-                ast::Stmt::For(_) | ast::Stmt::While(_) => self.0 = true,
-                ast::Stmt::FunctionDef(_) | ast::Stmt::ClassDef(_) => {}
-                _ if !self.0 => walk_stmt(self, stmt),
+        fn visit_stmt(&mut self, stmt: ast::Stmt<'a>) {
+            match stmt.classify() {
+                ast::StmtKind::Try(t) if !t.handlers().is_empty() => self.0 = true,
+                ast::StmtKind::For(_) | ast::StmtKind::While(_) => self.0 = true,
+                ast::StmtKind::FunctionDef(_) | ast::StmtKind::ClassDef(_) => {}
+                _ if !self.0 => walk_stmt(self, stmt.classify()),
                 _ => {}
             }
         }
 
-        fn visit_expr(&mut self, _expr: &'a ast::Expr) {}
+        fn visit_expr(&mut self, _expr: ast::Expr<'a>) {}
     }
     let mut scan = Scan::default();
     scan.visit_body(statements);
@@ -38,8 +38,8 @@ fn contains_guarded_region(statements: &[ast::Stmt]) -> bool {
 /// Collect guarded local stores and the optional layouts needed by earlier assignments.
 pub(super) fn local_assignments(
     checker: &Checker<'_>,
-    statements: &[ast::Stmt],
-    function: Option<&ast::StmtFunctionDef>,
+    statements: ast::Suite<'_>,
+    function: Option<ast::StmtFunctionDef<'_>>,
 ) -> (HashSet<String>, HashMap<String, Type>) {
     if let Some(function) = function {
         let mut nullable = HashMap::new();
@@ -76,11 +76,18 @@ pub(super) fn local_assignments(
         nullable: HashMap<String, Type>,
     }
     impl<'a> Visitor<'a> for Scan<'_, '_> {
-        fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
-            match stmt {
-                ast::Stmt::Assign(s) if matches!(s.targets.as_slice(), [ast::Expr::Name(_)]) => {
-                    let name = &s.targets[0].as_name_expr().unwrap().id;
-                    if let Some(ty) = nullable_return(self.checker, &s.value) {
+        fn visit_stmt(&mut self, stmt: ast::Stmt<'a>) {
+            match stmt.classify() {
+                ast::StmtKind::Assign(s)
+                    if matches!(
+                        s.targets()
+                            .as_array()
+                            .map(|nodes| nodes.map(|node| node.classify())),
+                        Some([ast::ExprKind::Name(_)])
+                    ) =>
+                {
+                    let name = &s.targets().at(0).as_name_expr().unwrap().id();
+                    if let Some(ty) = nullable_return(self.checker, s.value()) {
                         self.nullable.insert(name.to_string(), ty);
                     }
                     if !self.inside_match
@@ -88,97 +95,96 @@ pub(super) fn local_assignments(
                             // A handler can run before a plain local store.
                             // Share the checked read used for annotated stores.
                             || self.inside
-                            || self.checker.mapping_class_import(name.as_str()))
+                            || self.checker.mapping_class_import(name))
                     {
                         self.guarded.insert(name.to_string());
                     }
-                    self.visit_expr(&s.value);
+                    self.visit_expr(s.value());
                 }
                 _ if self.inside_match => {
-                    if !matches!(stmt, ast::Stmt::ClassDef(_) | ast::Stmt::FunctionDef(_)) {
-                        walk_stmt(self, stmt);
+                    if !matches!(
+                        stmt.classify(),
+                        ast::StmtKind::ClassDef(_) | ast::StmtKind::FunctionDef(_)
+                    ) {
+                        walk_stmt(self, stmt.classify());
                     }
                 }
-                ast::Stmt::AnnAssign(s)
-                    if s.target.as_name_expr().is_some() && s.value.is_some() =>
+                ast::StmtKind::AnnAssign(s)
+                    if s.target().as_name_expr().is_some() && s.value().is_some() =>
                 {
-                    let name = &s.target.as_name_expr().unwrap().id;
-                    if self.inside
-                        || self.inside_loop
-                        || self.checker.mapping_class_import(name.as_str())
-                    {
+                    let name = &s.target().as_name_expr().unwrap().id();
+                    if self.inside || self.inside_loop || self.checker.mapping_class_import(name) {
                         self.guarded.insert(name.to_string());
                     }
-                    self.visit_expr(s.value.as_deref().unwrap());
+                    self.visit_expr(s.value().unwrap());
                 }
-                ast::Stmt::Try(s) => {
+                ast::StmtKind::Try(s) => {
                     let before = self.inside;
-                    self.inside |= !s.handlers.is_empty();
-                    self.visit_body(&s.body);
+                    self.inside |= !s.handlers().is_empty();
+                    self.visit_body(s.body());
                     self.inside = before;
-                    for handler in &s.handlers {
+                    for handler in s.handlers() {
                         self.visit_except_handler(handler);
                     }
-                    self.visit_body(&s.orelse);
-                    self.visit_body(&s.finalbody);
+                    self.visit_body(s.orelse());
+                    self.visit_body(s.finalbody());
                 }
-                ast::Stmt::For(s) if !s.is_async && s.target.is_name_expr() => {
+                ast::StmtKind::For(s) if !s.is_async() && s.target().is_name_expr() => {
                     // A successful pull binds the target. An empty iterable
                     // leaves a previous binding (if any) untouched.
-                    let name = &s.target.as_name_expr().unwrap().id;
+                    let name = &s.target().as_name_expr().unwrap().id();
                     self.guarded.insert(name.to_string());
-                    self.visit_expr(&s.iter);
+                    self.visit_expr(s.iter());
                     let before = self.inside_loop;
                     self.inside_loop = true;
-                    self.visit_body(&s.body);
+                    self.visit_body(s.body());
                     // A break (including from finally) bypasses else. A
                     // local first assigned there also needs a presence flag.
-                    self.visit_body(&s.orelse);
+                    self.visit_body(s.orelse());
                     self.inside_loop = before;
                 }
-                ast::Stmt::For(_) | ast::Stmt::While(_) => {
+                ast::StmtKind::For(_) | ast::StmtKind::While(_) => {
                     let before = self.inside_loop;
                     self.inside_loop = true;
-                    walk_stmt(self, stmt);
+                    walk_stmt(self, stmt.classify());
                     self.inside_loop = before;
                 }
-                ast::Stmt::FunctionDef(f) => {
-                    self.other.insert(f.name.to_string());
+                ast::StmtKind::FunctionDef(f) => {
+                    self.other.insert(f.name().to_string());
                 }
-                ast::Stmt::ClassDef(c) => {
-                    self.other.insert(c.name.to_string());
+                ast::StmtKind::ClassDef(c) => {
+                    self.other.insert(c.name().to_string());
                 }
-                ast::Stmt::Match(matched) => {
-                    self.other
-                        .extend(narrowing::assigned_names(std::slice::from_ref(stmt)));
+                ast::StmtKind::Match(matched) => {
+                    self.other.extend(narrowing::assigned_in(stmt));
                     // Matches exclude their writes from the guarded locals. Their
                     // assignments can still reserve an optional layout for an earlier store.
                     self.inside_match = true;
-                    for case in &matched.cases {
-                        self.visit_body(&case.body);
+                    for case in matched.cases() {
+                        self.visit_body(case.body());
                     }
                     self.inside_match = false;
                 }
-                _ => walk_stmt(self, stmt),
+                _ => walk_stmt(self, stmt.classify()),
             }
         }
 
-        fn visit_expr(&mut self, expr: &'a ast::Expr) {
+        fn visit_expr(&mut self, expr: ast::Expr<'a>) {
             if self.inside_match {
                 return;
             }
-            if let ast::Expr::Name(n) = expr
-                && n.ctx != ast::ExprContext::Load
+            if let ast::ExprKind::Name(n) = expr.classify()
+                && n.ctx() != ast::ExprContext::Load
             {
-                self.other.insert(n.id.to_string());
+                self.other.insert(n.id().to_string());
             }
-            walk_expr(self, expr);
+            walk_expr(self, expr.classify());
         }
 
-        fn visit_except_handler(&mut self, handler: &'a ast::ExceptHandler) {
-            let ast::ExceptHandler::ExceptHandler(h) = handler;
+        fn visit_except_handler(&mut self, handler: ast::ExceptHandler<'a>) {
+            let h = handler;
             if !self.inside_match
-                && let Some(name) = &h.name
+                && let Some(name) = &h.name()
             {
                 self.other.insert(name.to_string());
             }
@@ -231,14 +237,20 @@ pub(super) fn remove_unread_flags(body: &mut Vec<Statement>, flags: &HashMap<Str
 
 /// The flag is set after the RHS and store succeed; a failure leaves the previous
 /// binding untouched. In particular, an assigned Python None is not an unbound local.
-pub(super) fn assigned(target: &ast::Stmt) -> Option<&str> {
-    match target {
-        ast::Stmt::Assign(s) => match s.targets.as_slice() {
-            [ast::Expr::Name(n)] => Some(n.id.as_str()),
+pub(super) fn assigned(target: ast::Stmt<'_>) -> Option<&str> {
+    match target.classify() {
+        ast::StmtKind::Assign(s) => match s.targets() {
+            items0
+                if let Some([ast::ExprKind::Name(n)]) = items0
+                    .as_array()
+                    .map(|nodes| nodes.map(|node| node.classify())) =>
+            {
+                Some(n.id())
+            }
             _ => None,
         },
-        ast::Stmt::AnnAssign(s) if s.value.is_some() => {
-            s.target.as_name_expr().map(|n| n.id.as_str())
+        ast::StmtKind::AnnAssign(s) if s.value().is_some() => {
+            s.target().as_name_expr().map(|n| n.id())
         }
         _ => None,
     }
@@ -282,7 +294,7 @@ pub(super) struct Binding {
 /// Assignment expressions in omitted assertions still bind in the enclosing function.
 /// A comprehension binds a walrus target there too; a lambda body has its own scope.
 pub(super) fn omitted_assert_bindings(
-    body: &[ast::Stmt],
+    body: ast::Suite<'_>,
 ) -> (HashMap<String, Binding>, HashSet<String>) {
     #[derive(Default)]
     struct Bindings {
@@ -292,62 +304,62 @@ pub(super) fn omitted_assert_bindings(
         inside: bool,
     }
     impl<'a> Visitor<'a> for Bindings {
-        fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
-            match stmt {
-                ast::Stmt::FunctionDef(f) => {
-                    self.live.insert(f.name.to_string());
+        fn visit_stmt(&mut self, stmt: ast::Stmt<'a>) {
+            match stmt.classify() {
+                ast::StmtKind::FunctionDef(f) => {
+                    self.live.insert(f.name().to_string());
                 }
-                ast::Stmt::ClassDef(c) => {
-                    self.live.insert(c.name.to_string());
+                ast::StmtKind::ClassDef(c) => {
+                    self.live.insert(c.name().to_string());
                 }
-                ast::Stmt::Global(g) => self
+                ast::StmtKind::Global(g) => self
                     .external
-                    .extend(g.names.iter().map(ToString::to_string)),
-                ast::Stmt::Nonlocal(g) => self
+                    .extend(g.names().iter().map(|node| node.to_string())),
+                ast::StmtKind::Nonlocal(g) => self
                     .external
-                    .extend(g.names.iter().map(ToString::to_string)),
-                ast::Stmt::Assert(_) => {
+                    .extend(g.names().iter().map(|node| node.to_string())),
+                ast::StmtKind::Assert(_) => {
                     self.inside = true;
-                    walk_stmt(self, stmt);
+                    walk_stmt(self, stmt.classify());
                     self.inside = false;
                 }
-                _ => walk_stmt(self, stmt),
+                _ => walk_stmt(self, stmt.classify()),
             }
         }
-        fn visit_expr(&mut self, expr: &'a ast::Expr) {
+        fn visit_expr(&mut self, expr: ast::Expr<'a>) {
             if !self.inside {
-                if let ast::Expr::Name(name) = expr
-                    && name.ctx != ast::ExprContext::Load
+                if let ast::ExprKind::Name(name) = expr.classify()
+                    && name.ctx() != ast::ExprContext::Load
                 {
-                    self.live.insert(name.id.to_string());
+                    self.live.insert(name.id().to_string());
                 }
-                if !matches!(expr, ast::Expr::Lambda(_)) {
-                    walk_expr(self, expr);
-                }
-                return;
-            }
-            if let ast::Expr::Lambda(lambda) = expr {
-                if let Some(parameters) = &lambda.parameters {
-                    self.visit_parameters(parameters);
+                if !matches!(expr.classify(), ast::ExprKind::Lambda(_)) {
+                    walk_expr(self, expr.classify());
                 }
                 return;
             }
-            if let ast::Expr::Named(named) = expr
-                && let Some(name) = named.target.as_name_expr()
+            if let ast::ExprKind::Lambda(lambda) = expr.classify() {
+                if let Some(parameters) = &lambda.parameters() {
+                    self.visit_parameters(*parameters);
+                }
+                return;
+            }
+            if let ast::ExprKind::Named(named) = expr.classify()
+                && let Some(name) = named.target().as_name_expr()
             {
-                let hint = match &*named.value {
-                    ast::Expr::BooleanLiteral(_) => Type::Bool,
-                    ast::Expr::NumberLiteral(n) => match n.value {
+                let hint = match named.value().classify() {
+                    ast::ExprKind::BooleanLiteral(_) => Type::Bool,
+                    ast::ExprKind::NumberLiteral(n) => match n.value() {
                         ast::Number::Int(_) => Type::Int,
                         ast::Number::Float(_) => Type::Float,
                         _ => Type::None,
                     },
-                    ast::Expr::StringLiteral(_) => Type::Str,
-                    ast::Expr::BytesLiteral(_) => Type::Bytes,
+                    ast::ExprKind::StringLiteral(_) => Type::Str,
+                    ast::ExprKind::BytesLiteral(_) => Type::Bytes,
                     _ => Type::None,
                 };
                 self.names
-                    .entry(name.id.to_string())
+                    .entry(name.id().to_string())
                     .and_modify(|b| {
                         if b.hint != hint {
                             b.hint = Type::None;
@@ -358,7 +370,7 @@ pub(super) fn omitted_assert_bindings(
                         may_store: false,
                     });
             }
-            walk_expr(self, expr);
+            walk_expr(self, expr.classify());
         }
     }
     let mut scan = Bindings::default();
@@ -416,11 +428,11 @@ impl Checker<'_> {
     /// A fresh module-level loop temporary is local to the initializer.
     /// Its zero-initialized flag is set at each successful binding, even
     /// when the target occurs in more than one nested loop.
-    pub(super) fn module_loop_flag(&mut self, item: &ast::StmtFor) -> Option<usize> {
-        if !self.module_scope || item.is_async {
+    pub(super) fn module_loop_flag(&mut self, item: ast::StmtFor<'_>) -> Option<usize> {
+        if !self.module_scope || item.is_async() {
             return None;
         }
-        let name = item.target.as_name_expr()?.id.as_str();
+        let name = item.target().as_name_expr()?.id();
         let module = &self.graph.modules[self.module];
         if module.bindings.contains_key(name) || name.starts_with("__") {
             return None;
@@ -429,13 +441,17 @@ impl Checker<'_> {
         let parent = suite
             .partition_point(|s| s.start() <= item.start())
             .checked_sub(1)?;
-        let [ast::Stmt::For(root), ast::Stmt::Delete(del), ..] = &suite[parent..] else {
+        let Some(((ast::StmtKind::For(root), ast::StmtKind::Delete(del)), _)) = suite
+            .slice(parent..)
+            .split_first_chunk()
+            .map(|([node0, node1], tail)| ((node0.classify(), node1.classify()), tail))
+        else {
             return None;
         };
         if del
-            .targets
+            .targets()
             .iter()
-            .filter(|t| t.as_name_expr().is_some_and(|n| n.id == name))
+            .filter(|t| t.as_name_expr().is_some_and(|n| n.id() == name))
             .count()
             != 1
         {
@@ -447,24 +463,22 @@ impl Checker<'_> {
         if self.names.contains_key(name) {
             return None;
         }
-        fn simple_writes(loop_: &ast::StmtFor, name: &str) -> bool {
-            !loop_.is_async
-                && loop_.target.is_name_expr()
-                && !narrowing::expression_assignments(&loop_.iter).contains(name)
+        fn simple_writes(loop_: ast::StmtFor<'_>, name: &str) -> bool {
+            !loop_.is_async()
+                && loop_.target().is_name_expr()
+                && !narrowing::expression_assignments(loop_.iter()).contains(name)
                 && loop_
-                    .body
+                    .body()
                     .iter()
-                    .chain(&loop_.orelse)
-                    .all(|stmt| match stmt {
-                        ast::Stmt::For(inner) => simple_writes(inner, name),
+                    .chain(loop_.orelse())
+                    .all(|stmt| match stmt.classify() {
+                        ast::StmtKind::For(inner) => simple_writes(inner, name),
                         stmt => {
                             let mut other = false;
-                            let deletion = narrowing::visit_assignments(
-                                std::slice::from_ref(stmt),
-                                &mut |n, _| {
+                            let deletion =
+                                narrowing::visit_statement_assignments(stmt.view(), &mut |n, _| {
                                     other |= n == name;
-                                },
-                            );
+                                });
                             !other && !deletion
                         }
                     })
@@ -479,23 +493,23 @@ impl Checker<'_> {
     }
 
     /// Read the first operand of a call, subscription or attribute before any arguments.
-    pub(super) fn unbound_assert_root<'a>(&self, expr: &'a ast::Expr) -> Option<&'a str> {
+    pub(super) fn unbound_assert_root<'a>(&self, expr: ast::Expr<'a>) -> Option<&'a str> {
         if self.omitted_assert_locals.is_empty() && self.omitted_assert_free.is_empty() {
             return None;
         }
         let mut root = expr;
         loop {
-            root = match root {
-                ast::Expr::Name(name) => {
-                    let name = name.id.as_str();
+            root = match root.classify() {
+                ast::ExprKind::Name(name) => {
+                    let name = name.id();
                     return ((self.omitted_assert_locals.contains_key(name)
                         || self.omitted_assert_free.contains_key(name))
                         && !self.names.contains_key(name))
                     .then_some(name);
                 }
-                ast::Expr::Attribute(a) => &a.value,
-                ast::Expr::Call(c) => &c.func,
-                ast::Expr::Subscript(s) => &s.value,
+                ast::ExprKind::Attribute(a) => a.value(),
+                ast::ExprKind::Call(c) => c.func(),
+                ast::ExprKind::Subscript(s) => s.value(),
                 _ => return None,
             };
         }
@@ -515,7 +529,7 @@ impl Checker<'_> {
         &mut self,
         name: &str,
         expected: Option<Type>,
-        node: &ast::Expr,
+        node: ast::Expr<'_>,
     ) -> Result<Expr, String> {
         let (binding, missing) = if let Some(b) = self.omitted_assert_locals.get(name) {
             (b, Missing::Local)
@@ -524,7 +538,7 @@ impl Checker<'_> {
             if b.may_store {
                 return Err(error(
                     self.source,
-                    node,
+                    &node,
                     "captured local may be initialized after this definition",
                 ));
             }

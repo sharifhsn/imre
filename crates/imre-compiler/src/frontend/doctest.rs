@@ -8,14 +8,14 @@ use crate::modules::doctest::documents;
 impl Checker<'_> {
     pub(super) fn doctest_suite(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         binding: Option<Binding>,
     ) -> Result<Option<Expr>, String> {
         if binding == Some(Binding::Intrinsic(Intrinsic::DocExecute)) {
             let def = self.graph.doctest_runner().ok_or_else(|| {
                 error(
                     self.source,
-                    call,
+                    &call,
                     "doctest execution requires a compiled documentation suite",
                 )
             })?;
@@ -35,23 +35,23 @@ impl Checker<'_> {
         )) = binding
         {
             self.reject_builtin_keywords(call)?;
-            let (ty, kind) = match (op, call.arguments.args.as_ref()) {
-                (Intrinsic::DocCaptureStart, []) => (
+            let (ty, kind) = match (op, call.arguments().args()) {
+                (Intrinsic::DocCaptureStart, items0) if let Some([]) = items0.as_array() => (
                     Type::None,
                     ExprKind::Builtin(Builtin::DocCaptureStart, vec![]),
                 ),
-                (Intrinsic::DocCaptureTake, []) => (
+                (Intrinsic::DocCaptureTake, items0) if let Some([]) = items0.as_array() => (
                     Type::Str,
                     ExprKind::Builtin(Builtin::DocCaptureTake, vec![]),
                 ),
-                (Intrinsic::DocExceptionName, [exc]) => (
+                (Intrinsic::DocExceptionName, items0) if let Some([exc]) = items0.as_array() => (
                     Type::Str,
                     ExprKind::Builtin(
                         Builtin::ExceptionName,
                         vec![self.expr_expected(exc, Type::Exception)?],
                     ),
                 ),
-                (Intrinsic::DocDisplay, [value]) => {
+                (Intrinsic::DocDisplay, items0) if let Some([value]) = items0.as_array() => {
                     let value = self.expr(value)?;
                     if value.ty == Type::None {
                         return Ok(Some(value));
@@ -76,7 +76,7 @@ impl Checker<'_> {
                         if !dataclass_values::can_format(shown.ty, self.types, self.classes) {
                             return Err(error(
                                 self.source,
-                                call,
+                                &call,
                                 "doctest display requires a supported native repr",
                             ));
                         }
@@ -110,7 +110,7 @@ impl Checker<'_> {
                         },
                     )
                 }
-                _ => return Err(error(self.source, call, "invalid doctest runtime call")),
+                _ => return Err(error(self.source, &call, "invalid doctest runtime call")),
             };
             return Ok(Some(Expr { ty, kind }));
         }
@@ -123,27 +123,37 @@ impl Checker<'_> {
         {
             return Ok(None);
         }
-        match (
-            call.arguments.args.as_ref(),
-            call.arguments.keywords.as_ref(),
-        ) {
-            ([], []) => {}
-            ([_], []) => return Ok(None),
-            ([], [kw]) if kw.arg.as_ref().is_some_and(|arg| arg == "module") => return Ok(None),
+        match (call.arguments().args(), call.arguments().keywords()) {
+            (items0, items1)
+                if let Some([]) = items0.as_array()
+                    && let Some([]) = items1.as_array() => {}
+            (items0, items1)
+                if let Some([_]) = items0.as_array()
+                    && let Some([]) = items1.as_array() =>
+            {
+                return Ok(None);
+            }
+            (items0, items1)
+                if let Some([]) = items0.as_array()
+                    && let Some([kw]) = items1.as_array()
+                    && kw.arg().as_ref().is_some_and(|arg| arg == "module") =>
+            {
+                return Ok(None);
+            }
             _ => {
                 return Err(self.classified_error(
                     Kind::UnsupportedRepresentation,
-                    call,
+                    &call,
                     "unsupported DocTestSuite options. Pass only the module",
                 ));
             }
         }
         let module = self
-            .module_docs(Binding::Module(self.module), call)?
+            .module_docs(Binding::Module(self.module), &call)?
             .ok_or_else(|| {
                 error(
                     self.source,
-                    call,
+                    &call,
                     "DocTestSuite requires module documentation",
                 )
             })?;

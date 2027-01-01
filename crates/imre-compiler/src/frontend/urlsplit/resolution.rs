@@ -6,7 +6,10 @@ fn text_or_bytes(ty: Type) -> bool {
 }
 
 impl Checker<'_> {
-    pub(in crate::frontend) fn url_join(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(in crate::frontend) fn url_join(
+        &mut self,
+        call: ast::ExprCall<'_>,
+    ) -> Result<Expr, String> {
         let params = [
             slot("base", None),
             slot("url", None),
@@ -19,7 +22,7 @@ impl Checker<'_> {
         if !text_or_bytes(base.ty) || !text_or_bytes(target.ty) {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "urljoin requires str or bytes references",
             ));
         }
@@ -38,7 +41,7 @@ impl Checker<'_> {
 
     pub(in crate::frontend) fn parse_query(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         grouped: bool,
     ) -> Result<Expr, String> {
         let name = if grouped { "parse_qs" } else { "parse_qsl" };
@@ -58,16 +61,16 @@ impl Checker<'_> {
             match index {
                 0 if !text_or_bytes(ty) && ty != Type::None => Err(error(
                     checker.source,
-                    node,
+                    &node,
                     &format!("{name} requires a string or bytes query"),
                 )),
                 1 | 2 => Ok(checker.truth_value(value)),
                 3 | 4 if !matches!(ty, Type::Str | Type::StrLiteral(_) | Type::None) => Err(error(
                     checker.source,
-                    node,
+                    &node,
                     &format!("{name} encoding and errors require strings"),
                 )),
-                5 => checker.coerce(value, checker.types.optional(Type::Int), node),
+                5 => checker.coerce(value, checker.types.optional(Type::Int), &node),
                 _ => Ok(value),
             }
         })?;

@@ -8,35 +8,38 @@ use std::collections::BTreeSet;
 struct Changes(bool);
 
 impl<'a> Visitor<'a> for Changes {
-    fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
-        if matches!(stmt, ast::Stmt::Global(_) | ast::Stmt::Delete(_)) {
+    fn visit_stmt(&mut self, stmt: ast::Stmt<'a>) {
+        if matches!(
+            stmt.classify(),
+            ast::StmtKind::Global(_) | ast::StmtKind::Delete(_)
+        ) {
             self.0 = true;
         } else if !self.0 {
-            walk_stmt(self, stmt);
+            walk_stmt(self, stmt.classify());
         }
     }
 }
 
-fn bind(target: &ast::Expr, names: &mut BTreeSet<String>) -> Option<()> {
-    let elements = match target {
-        ast::Expr::Name(name) => {
-            names.insert(name.id.to_string());
+fn bind(target: ast::Expr<'_>, names: &mut BTreeSet<String>) -> Option<()> {
+    let elements = match target.classify() {
+        ast::ExprKind::Name(name) => {
+            names.insert(name.id().to_string());
             return Some(());
         }
-        ast::Expr::Tuple(tuple) => &tuple.elts,
-        ast::Expr::List(list) => &list.elts,
+        ast::ExprKind::Tuple(tuple) => &tuple.elts(),
+        ast::ExprKind::List(list) => &list.elts(),
         _ => return None,
     };
-    for element in elements {
+    for element in elements.iter() {
         bind(element, names)?;
     }
     Some(())
 }
 
-fn definite_iteration(graph: &SourceGraph, module: ModuleId, expr: &ast::Expr) -> bool {
-    match expr {
-        ast::Expr::Tuple(t) => t.elts.iter().any(|e| !e.is_starred_expr()),
-        ast::Expr::List(l) => l.elts.iter().any(|e| !e.is_starred_expr()),
+fn definite_iteration(graph: &SourceGraph, module: ModuleId, expr: ast::Expr<'_>) -> bool {
+    match expr.classify() {
+        ast::ExprKind::Tuple(t) => t.elts().iter().any(|e| !e.is_starred_expr()),
+        ast::ExprKind::List(l) => l.elts().iter().any(|e| !e.is_starred_expr()),
         // A module always has the implicit attributes in its namespace.
         _ => snapshot_calls(expr).is_some_and(|(list, namespace)| {
             graph.reads_builtin(module, list, "list")
@@ -72,59 +75,63 @@ fn directory(graph: &SourceGraph, module: ModuleId) -> Option<BTreeSet<String>> 
     // declaration. Do not turn a potentially different result into a constant.
     let mut changes = Changes::default();
     changes.visit_body(suite);
-    if changes.0 || ast::helpers::any_over_body(suite, |expr| matches!(expr, ast::Expr::Named(_))) {
+    if changes.0
+        || ast::helpers::any_over_body(suite, |expr| {
+            matches!(expr.classify(), ast::ExprKind::Named(_))
+        })
+    {
         return None;
     }
     let mut postponed = false;
     let mut annotated = false;
     for stmt in suite {
-        match stmt {
-            ast::Stmt::Import(import) => {
-                for alias in &import.names {
-                    let name = alias.asname.as_ref().map_or_else(
-                        || alias.name.split('.').next().unwrap(),
+        match stmt.classify() {
+            ast::StmtKind::Import(import) => {
+                for alias in import.names() {
+                    let name = alias.asname().as_ref().map_or_else(
+                        || alias.name().as_str().split('.').next().unwrap(),
                         |alias| alias.as_str(),
                     );
                     names.insert(name.into());
                 }
             }
-            ast::Stmt::ImportFrom(import) => {
-                for alias in &import.names {
-                    if alias.name.as_str() == "*" {
+            ast::StmtKind::ImportFrom(import) => {
+                for alias in import.names() {
+                    if alias.name().as_str() == "*" {
                         return None;
                     }
-                    postponed |= import.module.as_deref() == Some("__future__")
-                        && alias.name.as_str() == "annotations";
-                    names.insert(alias.asname.as_ref().unwrap_or(&alias.name).to_string());
+                    postponed |= import.module().as_deref() == Some("__future__")
+                        && alias.name().as_str() == "annotations";
+                    names.insert(alias.asname().as_ref().unwrap_or(&alias.name()).to_string());
                 }
             }
-            ast::Stmt::Assign(a) => {
-                for target in &a.targets {
+            ast::StmtKind::Assign(a) => {
+                for target in a.targets() {
                     bind(target, &mut names)?;
                 }
             }
-            ast::Stmt::AnnAssign(a) if a.simple => {
+            ast::StmtKind::AnnAssign(a) if a.simple() => {
                 annotated = true;
-                if a.value.is_some() {
-                    bind(&a.target, &mut names)?;
+                if a.value().is_some() {
+                    bind(a.target(), &mut names)?;
                 }
             }
-            ast::Stmt::FunctionDef(def) => {
-                names.insert(def.name.to_string());
+            ast::StmtKind::FunctionDef(def) => {
+                names.insert(def.name().to_string());
             }
-            ast::Stmt::ClassDef(def) => {
-                names.insert(def.name.to_string());
+            ast::StmtKind::ClassDef(def) => {
+                names.insert(def.name().to_string());
             }
-            ast::Stmt::For(loop_)
-                if !loop_.is_async
-                    && loop_.orelse.is_empty()
-                    && definite_iteration(graph, module, &loop_.iter)
-                    && crate::narrowing::assigned_names(&loop_.body).is_empty() =>
+            ast::StmtKind::For(loop_)
+                if !loop_.is_async()
+                    && loop_.orelse().is_empty()
+                    && definite_iteration(graph, module, loop_.iter())
+                    && crate::narrowing::assigned_names(loop_.body()).is_empty() =>
             {
-                bind(&loop_.target, &mut names)?;
+                bind(loop_.target(), &mut names)?;
             }
-            ast::Stmt::Expr(e) if e.value.is_string_literal_expr() => {}
-            ast::Stmt::Pass(_) => {}
+            ast::StmtKind::Expr(e) if e.value().is_string_literal_expr() => {}
+            ast::StmtKind::Pass(_) => {}
             _ => return None,
         }
     }
@@ -149,7 +156,7 @@ impl Checker<'_> {
     pub(in crate::frontend) fn module_directory(
         &self,
         module: ModuleId,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Option<Expr> {
         if self.module == module || self.graph.entry == module {
             return None;

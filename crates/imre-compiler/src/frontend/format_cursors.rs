@@ -3,7 +3,7 @@ use super::*;
 impl Checker<'_> {
     pub(super) fn format_cursor(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         split: bool,
     ) -> Result<Expr, String> {
         calls::reject_unpacking(call, self.source)?;
@@ -22,8 +22,8 @@ impl Checker<'_> {
                     .cursor(self.types.tuple(vec![Type::Str, text, text, text])),
             )
         };
-        let args = &call.arguments;
-        if let ([arg], []) = (args.args.as_ref(), args.keywords.as_ref()) {
+        let args = &call.arguments();
+        if let (Some([arg]), Some([])) = (args.args().as_array(), args.keywords().as_array()) {
             let value = Self::string_value(self.expr(arg)?);
             if matches!(value.ty, Type::Str | Type::StrLiteral(_)) {
                 return Ok(Expr {
@@ -34,7 +34,7 @@ impl Checker<'_> {
             let Some(actual) = self.exact_argument_type_name(value.ty) else {
                 return Err(error(
                     self.source,
-                    arg,
+                    &arg,
                     "formatter requires str or an exact argument type",
                 ));
             };

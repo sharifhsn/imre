@@ -6,27 +6,27 @@ use super::*;
 use imre_ast::python_ast::{AstType as Shape, Kind};
 
 impl Checker<'_> {
-    fn syntax_path(&self, last: &ast::ExprAttribute) -> Option<(usize, Vec<String>)> {
+    fn syntax_path(&self, last: ast::ExprAttribute<'_>) -> Option<(usize, Vec<String>)> {
         let mut field = last;
         let mut path = Vec::new();
         loop {
-            path.push(field.attr.to_string());
-            match &*field.value {
-                ast::Expr::Name(name) => {
-                    let slot = *self.names.get(name.id.as_str())?;
+            path.push(field.attr().to_string());
+            match field.value().classify() {
+                ast::ExprKind::Name(name) => {
+                    let slot = *self.names.get(name.id())?;
                     if !matches!(self.locals[slot], Type::PythonAst(_)) {
                         return None;
                     }
                     path.reverse();
                     return Some((slot, path));
                 }
-                ast::Expr::Attribute(parent) => field = parent,
+                ast::ExprKind::Attribute(parent) => field = parent,
                 _ => return None,
             }
         }
     }
 
-    pub(super) fn syntax_projection(&self, field: &ast::ExprAttribute, value: Expr) -> Expr {
+    pub(super) fn syntax_projection(&self, field: ast::ExprAttribute<'_>, value: Expr) -> Expr {
         if let Type::PythonAst(storage) = value.ty
             && let Some(paths) = self.narrowed.paths()
             && let Some(key) = self.syntax_path(field)
@@ -44,37 +44,33 @@ impl Checker<'_> {
 
     // A Python TypeGuard can legally return an arbitrary bool. Prove the
     // positive implication from the checked body before choosing a layout.
-    fn syntax_predicate(&self, function: &ast::Expr) -> Option<Kind> {
+    fn syntax_predicate(&self, function: ast::Expr<'_>) -> Option<Kind> {
         let name = function.as_name_expr()?;
-        if self.names.contains_key(name.id.as_str())
-            || self.local_function_binding(function).is_some()
-        {
+        if self.names.contains_key(name.id()) || self.local_function_binding(function).is_some() {
             return None;
         }
         let Binding::Definition(id) = self.resolve(function)? else {
             return None;
         };
-        let ast::Stmt::FunctionDef(f) = self.graph.modules[id.module]
+        let ast::StmtKind::FunctionDef(f) = (self.graph.modules[id.module]
             .parsed
             .suite()
-            .get(id.statement)?
-        else {
+            .get(id.statement)?)
+        .classify() else {
             return None;
         };
-        let [formal] = f.parameters.args.as_slice() else {
-            return None;
-        };
-        if f.parameters.len() != 1
-            || !f.decorator_list.is_empty()
-            || f.is_async
-            || f.type_params.is_some()
+        let [formal] = imre_ast::positional_or_keyword(f.parameters()).as_array()?;
+        if f.parameters().len() != 1
+            || !f.decorator_list().is_empty()
+            || f.is_async()
+            || f.type_params().is_some()
         {
             return None;
         }
-        let ast::Expr::Subscript(result) = f.returns.as_deref()? else {
+        let ast::ExprKind::Subscript(result) = (f.returns()?).classify() else {
             return None;
         };
-        if self.graph.resolve_type(id.module, &result.value)
+        if self.graph.resolve_type(id.module, result.value())
             != Some(Binding::Intrinsic(Intrinsic::Declaration(
                 "typing.TypeGuard",
             )))
@@ -82,36 +78,50 @@ impl Checker<'_> {
             return None;
         }
         let Binding::Intrinsic(Intrinsic::AstClass(kind)) =
-            self.graph.resolve_type(id.module, &result.slice)?
+            self.graph.resolve_type(id.module, result.slice())?
         else {
             return None;
         };
-        let ret = match f.body.as_slice() {
-            [ast::Stmt::Return(ret)] => ret,
-            [ast::Stmt::Expr(doc), ast::Stmt::Return(ret)]
-                if doc.value.is_string_literal_expr() =>
+        let ret = match f.body() {
+            items0
+                if let Some([ast::StmtKind::Return(ret)]) = items0
+                    .as_array()
+                    .map(|nodes| nodes.map(|node| node.classify())) =>
+            {
+                ret
+            }
+            items0
+                if let Some([ast::StmtKind::Expr(doc), ast::StmtKind::Return(ret)]) = items0
+                    .as_array()
+                    .map(|nodes| nodes.map(|node| node.classify()))
+                    && doc.value().is_string_literal_expr() =>
             {
                 ret
             }
             _ => return None,
         };
-        let expr = ret.value.as_deref()?;
-        let first = match expr {
-            ast::Expr::BoolOp(op) if op.op == ast::BoolOp::And => op.values.first()?,
+        let expr = ret.value()?;
+        let first = match expr.classify() {
+            ast::ExprKind::BoolOp(op) if op.op() == ast::BoolOp::And => op.values().first()?,
             _ => expr,
         };
-        let ast::Expr::Call(test) = first else {
+        let ast::ExprKind::Call(test) = first.classify() else {
             return None;
         };
-        let [ast::Expr::Name(param), class] = test.arguments.args.as_ref() else {
+        let Some((ast::ExprKind::Name(param), class)) = test
+            .arguments()
+            .args()
+            .as_array()
+            .map(|[node0, node1]| (node0.classify(), node1))
+        else {
             return None;
         };
-        if param.id.as_str() != formal.name().as_str()
-            || param.id == "isinstance"
-            || !test.arguments.keywords.is_empty()
+        if param.id() != formal.name().as_str()
+            || param.id() == "isinstance"
+            || !test.arguments().keywords().is_empty()
             || !self
                 .graph
-                .reads_builtin(id.module, &test.func, "isinstance")
+                .reads_builtin(id.module, test.func(), "isinstance")
             || !narrowing::expression_assignments(expr).is_empty()
             || self.graph.resolve(id.module, class)
                 != Some(Binding::Intrinsic(Intrinsic::AstClass(kind)))
@@ -121,27 +131,35 @@ impl Checker<'_> {
         Some(kind)
     }
 
-    pub(super) fn syntax_edge(&mut self, test: &ast::Expr, truth: bool) {
-        match test {
-            ast::Expr::UnaryOp(unary) if unary.op == UnaryOp::Not => {
-                self.syntax_edge(&unary.operand, !truth)
+    pub(super) fn syntax_edge(&mut self, test: ast::Expr<'_>, truth: bool) {
+        match test.classify() {
+            ast::ExprKind::UnaryOp(unary) if unary.op() == UnaryOp::Not => {
+                self.syntax_edge(unary.operand(), !truth)
             }
-            ast::Expr::BoolOp(op) if truth == (op.op == ast::BoolOp::And) => {
+            ast::ExprKind::BoolOp(op) if truth == (op.op() == ast::BoolOp::And) => {
                 if narrowing::expression_assignments(test).is_empty() {
-                    for item in &op.values {
+                    for item in op.values() {
                         self.syntax_edge(item, truth);
                     }
                 }
             }
-            ast::Expr::Call(call) if truth && call.arguments.keywords.is_empty() => {
-                let [ast::Expr::Attribute(field), rest @ ..] = call.arguments.args.as_ref() else {
+            ast::ExprKind::Call(call) if truth && call.arguments().keywords().is_empty() => {
+                let Some(((ast::ExprKind::Attribute(field),), rest)) = call
+                    .arguments()
+                    .args()
+                    .split_first_chunk()
+                    .map(|([node0], tail)| ((node0.classify(),), tail))
+                else {
                     return;
                 };
                 let Some(path) = self.syntax_path(field) else {
                     return;
                 };
                 let kind = match rest {
-                    [class] if self.unshadowed_builtin(&call.func, "isinstance") => {
+                    items0
+                        if let Some([class]) = items0.as_array()
+                            && self.unshadowed_builtin(call.func(), "isinstance") =>
+                    {
                         let Some(Binding::Intrinsic(Intrinsic::AstClass(kind))) =
                             self.resolve(class)
                         else {
@@ -149,8 +167,8 @@ impl Checker<'_> {
                         };
                         kind
                     }
-                    [] => {
-                        let Some(kind) = self.syntax_predicate(&call.func) else {
+                    items0 if let Some([]) = items0.as_array() => {
+                        let Some(kind) = self.syntax_predicate(call.func()) else {
                             return;
                         };
                         kind

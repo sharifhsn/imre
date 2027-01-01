@@ -74,46 +74,45 @@ fn member_writes(db: &dyn Db, file: File) -> Vec<MemberWrite<'_>> {
     }
 
     impl<'ast> Visitor<'ast> for Writes<'_> {
-        fn visit_stmt(&mut self, stmt: &'ast Stmt) {
-            if matches!(stmt, Stmt::AnnAssign(a) if a.value.is_none()) {
+        fn visit_stmt(&mut self, stmt: Stmt<'ast>) {
+            if matches!(stmt.classify(), ruff_python_ast::StmtKind::AnnAssign(a) if a.value().is_none())
+            {
                 return;
             }
             let outer = std::mem::replace(&mut self.statement_end, stmt.end());
-            visitor::walk_stmt(self, stmt);
+            visitor::walk_stmt(self, stmt.classify());
             self.statement_end = outer;
         }
 
-        fn visit_expr(&mut self, expr: &'ast Expr) {
+        fn visit_expr(&mut self, expr: Expr<'ast>) {
             use ruff_python_ast::ExprContext;
-            let key = |expr: &Expr| {
+            let key = |expr: Expr<'_>| {
                 expr.as_string_literal_expr()
-                    .map(|s| s.value.to_str().to_owned())
+                    .map(|s| s.value().to_str().to_owned())
             };
-            let write = match expr {
-                Expr::Attribute(a) if a.ctx != ExprContext::Load => Some((
-                    a.value.as_ref(),
-                    Some(a.attr.to_string()),
-                    self.statement_end,
-                )),
-                Expr::Subscript(s) if s.ctx != ExprContext::Load => s
-                    .value
+            let write = match expr.classify() {
+                ruff_python_ast::ExprKind::Attribute(a) if a.ctx() != ExprContext::Load => {
+                    Some((a.value(), Some(a.attr().to_string()), self.statement_end))
+                }
+                ruff_python_ast::ExprKind::Subscript(s) if s.ctx() != ExprContext::Load => s
+                    .value()
                     .as_attribute_expr()
-                    .filter(|a| a.attr.as_str() == "__dict__")
-                    .map(|a| (a.value.as_ref(), key(&s.slice), self.statement_end)),
-                Expr::Call(call)
-                    if call.arguments.args.len() >= 2
+                    .filter(|a| a.attr().as_str() == "__dict__")
+                    .map(|a| (a.value(), key(s.slice()), self.statement_end)),
+                ruff_python_ast::ExprKind::Call(call)
+                    if call.arguments().args().len() >= 2
                         && ["setattr", "delattr"].iter().any(|name| {
                             super::resolves_to_stdlib_function(
                                 &self.model,
-                                &call.func,
+                                call.func(),
                                 "builtins",
                                 name,
                             )
                         }) =>
                 {
                     Some((
-                        &call.arguments.args[0],
-                        key(&call.arguments.args[1]),
+                        call.arguments().args().at(0),
+                        key(call.arguments().args().at(1)),
                         call.end(),
                     ))
                 }
@@ -122,7 +121,7 @@ fn member_writes(db: &dyn Db, file: File) -> Vec<MemberWrite<'_>> {
             let db = self.model.db();
             if let Some((object, member, end)) = write
                 && let Some(scope) = ty_python_core::semantic_index(db, self.model.program_file())
-                    .try_expression_scope_id(object)
+                    .try_expression_scope_id(&object)
                 && let Some(receiver) = object.inferred_type(&self.model)
                 && !ty_python_semantic::types::ide_support::unreachable_ranges(
                     db,
@@ -138,7 +137,7 @@ fn member_writes(db: &dyn Db, file: File) -> Vec<MemberWrite<'_>> {
                     end,
                 });
             }
-            visitor::walk_expr(self, expr);
+            visitor::walk_expr(self, expr.classify());
         }
     }
 
@@ -212,24 +211,26 @@ fn may_replace<'db>(
         _ => false,
     };
     let parsed = ruff_db::parsed::parsed_module(db, source.python_file(db)).load(db);
-    ruff_python_ast::helpers::any_over_body(parsed.suite(), |expr| match expr {
-        Expr::Call(call) => {
-            imre_ast::evaluated_arguments(&call.arguments)
+    ruff_python_ast::helpers::any_over_body(parsed.suite(), |expr| match expr.classify() {
+        ruff_python_ast::ExprKind::Call(call) => {
+            imre_ast::evaluated_arguments(call.arguments())
                 .any(|arg| exposed(arg.value().inferred_type(&model)))
                 || local_namespace
-                    && call.func.inferred_type(&model).is_some_and(|ty| {
+                    && call.func().inferred_type(&model).is_some_and(|ty| {
                         super::select_stdlib_function(&model, ty, "builtins", |f| {
-                            matches!(f.name.as_str(), "globals" | "locals" | "vars" | "exec")
+                            matches!(f.name().as_str(), "globals" | "locals" | "vars" | "exec")
                                 .then_some(())
                         })
                         .is_some()
                     })
         }
-        Expr::Attribute(attr) if attr.ctx != ruff_python_ast::ExprContext::Load => {
+        ruff_python_ast::ExprKind::Attribute(attr)
+            if attr.ctx() != ruff_python_ast::ExprContext::Load =>
+        {
             // A write through a known module or function alias, or through
             // an opaque receiver such as sys.modules[__name__].
-            let key = attr.attr.as_str();
-            match attr.value.inferred_type(&model) {
+            let key = attr.attr().as_str();
+            match attr.value().inferred_type(&model) {
                 Some(Type::ModuleLiteral(m)) => {
                     m.module(db).file(db).is_some_and(|f| binds(f, key))
                 }
@@ -237,7 +238,9 @@ fn may_replace<'db>(
                 _ => local_namespace && (key == "__code__" || binds(file, key)),
             }
         }
-        Expr::Attribute(attr) => attr.attr.as_str() == "__globals__" && local_namespace,
+        ruff_python_ast::ExprKind::Attribute(attr) => {
+            attr.attr().as_str() == "__globals__" && local_namespace
+        }
         _ => false,
     })
 }
@@ -248,11 +251,11 @@ impl<'db> Calls<'db, '_> {
     fn selected(
         &self,
         model: &SemanticModel<'db>,
-        call: &ExprCall,
+        call: ExprCall<'_>,
     ) -> Option<(Definition<'db>, bool)> {
         let db = &self.session.db;
         let callee @ (Type::FunctionLiteral(_) | Type::BoundMethod(_)) =
-            call.func.inferred_type(model)?
+            call.func().inferred_type(model)?
         else {
             return None;
         };
@@ -270,16 +273,14 @@ impl<'db> Calls<'db, '_> {
         };
         let parsed = self.session.parsed(owner);
         let function = function.node(&parsed);
-        if !function.decorator_list.is_empty() {
-            let [descriptor] = function.decorator_list.as_slice() else {
-                return None;
-            };
+        if !function.decorator_list().is_empty() {
+            let [descriptor] = function.decorator_list().as_array()?;
             let module = self.session.files.iter().position(|&f| f == owner)?;
             if ![KnownClass::Classmethod, KnownClass::Staticmethod]
                 .into_iter()
                 .any(|kind| {
                     self.session
-                        .is_known_class(module, &descriptor.expression, kind)
+                        .is_known_class(module, descriptor.expression(), kind)
                 })
             {
                 return None;
@@ -293,7 +294,7 @@ impl<'db> Calls<'db, '_> {
     fn binding_changed(
         &self,
         model: &SemanticModel<'db>,
-        value: &Expr,
+        value: Expr<'_>,
         definition: Definition<'db>,
         seen: &mut Vec<Definition<'db>>,
     ) -> bool {
@@ -301,8 +302,8 @@ impl<'db> Calls<'db, '_> {
         if changed_module_binding(db, model, value, definition) {
             return true;
         }
-        if let Expr::Name(name) = value {
-            let Some(binding) = super::bindings::binding_at_use(db, model.file(), value)
+        if let ruff_python_ast::ExprKind::Name(name) = value.classify() {
+            let Some(binding) = super::bindings::binding_at_use(db, model.file(), &value)
                 .or_else(|| super::sole_global_name(model, name))
             else {
                 return false;
@@ -321,13 +322,13 @@ impl<'db> Calls<'db, '_> {
             return origin
                 .is_some_and(|origin| self.binding_changed(model, origin, definition, seen));
         }
-        let Expr::Attribute(attr) = value else {
+        let ruff_python_ast::ExprKind::Attribute(attr) = value.classify() else {
             return false;
         };
-        let scope =
-            ty_python_core::semantic_index(db, model.program_file()).try_expression_scope_id(value);
+        let scope = ty_python_core::semantic_index(db, model.program_file())
+            .try_expression_scope_id(&value);
         let receiver = attr
-            .value
+            .value()
             .inferred_type(model)
             .and_then(|ty| ty.definition(db, &model.program_environment()));
         // An inherited method also depends on the descriptor on the defining class.
@@ -346,7 +347,7 @@ impl<'db> Calls<'db, '_> {
                     && write
                         .member
                         .as_deref()
-                        .is_none_or(|name| name == attr.attr.as_str())
+                        .is_none_or(|name| name == attr.attr().as_str())
                     && write
                         .receiver
                         .definition(db, &model.program_environment())
@@ -360,20 +361,20 @@ impl<'db> Calls<'db, '_> {
     fn changed(
         &self,
         model: &SemanticModel<'db>,
-        call: &ExprCall,
+        call: ExprCall<'_>,
         definition: Definition<'db>,
     ) -> bool {
         self.program
             .iter()
             .any(|&file| function_layout_writes(&self.session.db, file).contains(&definition))
-            || self.binding_changed(model, &call.func, definition, &mut Vec::new())
+            || self.binding_changed(model, call.func(), definition, &mut Vec::new())
     }
 
     /// Body proofs require both the callable binding and its code to survive.
     fn stable(
         &self,
         model: &SemanticModel<'db>,
-        call: &ExprCall,
+        call: ExprCall<'_>,
         definition: Definition<'db>,
     ) -> bool {
         !self.changed(model, call, definition)
@@ -383,7 +384,7 @@ impl<'db> Calls<'db, '_> {
                     file,
                     definition,
                     model.file(),
-                    call.func.as_name_expr().map(|n| n.id.clone()),
+                    call.func().as_name_expr().map(|n| n.id().into()),
                 )
             })
     }
@@ -391,7 +392,7 @@ impl<'db> Calls<'db, '_> {
     /// A passive first-party function that returns a parameter forwards this
     /// call's operand. An opaque earlier initializer need not prevent checking
     /// the result when the selected definition and argument binding are stable.
-    fn forwarded_type(&self, value: &Expr) -> Option<Type<'db>> {
+    fn forwarded_type(&self, value: Expr<'_>) -> Option<Type<'db>> {
         let call = value.as_call_expr()?;
         let (definition, method) = self.selected(&self.model, call)?;
         let db = &self.session.db;
@@ -401,14 +402,14 @@ impl<'db> Calls<'db, '_> {
         let file = definition.file(db);
         let parsed = self.session.parsed(file);
         let function = function.node(&parsed);
-        if function.is_async || function.returns.is_some() {
+        if function.is_async() || function.returns().is_some() {
             return None;
         }
         let (_, returned) = super::scalar_contracts::passive_function_return(function, |value| {
-            self.session.parameter_read(file, &parsed, value)
+            self.session.parameter_read(file, &parsed, &value)
         })??;
         let (_, operand) =
-            crate::frontend::fixed_display_call_arguments(call, &function.parameters, method)?
+            crate::frontend::fixed_display_call_arguments(call, function.parameters(), method)?
                 .into_iter()
                 .find(|(p, _)| p.name().range() == returned)?;
         if self.session.indexed_generator(file, function) != Some(false)
@@ -424,7 +425,7 @@ impl<'db> Calls<'db, '_> {
         }
     }
 
-    fn excluded(&self, expr: &Expr) -> bool {
+    fn excluded(&self, expr: Expr<'_>) -> bool {
         let range = expr.range();
         self.skipped
             .iter()
@@ -432,12 +433,12 @@ impl<'db> Calls<'db, '_> {
             .any(|r| r.contains_range(range))
             || self
                 .index
-                .try_expression_scope_id(expr)
+                .try_expression_scope_id(&expr)
                 .is_some_and(|scope| self.index.is_in_type_checking_block(scope, range))
     }
 
     /// An operand must finish evaluation before its enclosing argument can be checked.
-    fn failed(&self, expr: &Expr, before: usize) -> bool {
+    fn failed(&self, expr: Expr<'_>, before: usize) -> bool {
         self.errors.len() != before
             || self
                 .ty_errors
@@ -448,34 +449,34 @@ impl<'db> Calls<'db, '_> {
     /// Follow only stable first-party calls whose body cannot supply a value. The
     /// annotation of a function which always raises can still be `int`, so ty's
     /// expression type alone does not establish that a later operand is reached.
-    fn cannot_return(&self, expr: &Expr) -> bool {
+    fn cannot_return(&self, expr: Expr<'_>) -> bool {
         self.cannot_return_in(&self.model, expr, &mut Vec::new())
     }
 
     fn cannot_return_in(
         &self,
         model: &SemanticModel<'db>,
-        expr: &Expr,
+        expr: Expr<'_>,
         active: &mut Vec<(usize, TextSize)>,
     ) -> bool {
         if expr.inferred_type(model) == Some(Type::Never) {
             return true;
         }
-        if let Expr::Attribute(attr) = expr {
-            return self.cannot_return_in(model, &attr.value, active);
+        if let ruff_python_ast::ExprKind::Attribute(attr) = expr.classify() {
+            return self.cannot_return_in(model, attr.value(), active);
         }
-        let Expr::Call(call) = expr else {
+        let ruff_python_ast::ExprKind::Call(call) = expr.classify() else {
             return false;
         };
-        if self.cannot_return_in(model, &call.func, active)
-            || imre_ast::evaluated_arguments(&call.arguments)
+        if self.cannot_return_in(model, call.func(), active)
+            || imre_ast::evaluated_arguments(call.arguments())
                 .any(|arg| self.cannot_return_in(model, arg.value(), active))
         {
             return true;
         }
         // An arbitrary argument can replace the function's code or global
         // binding before invocation. Literal arguments cannot run such a hook.
-        if !imre_ast::evaluated_arguments(&call.arguments)
+        if !imre_ast::evaluated_arguments(call.arguments())
             .all(|arg| !arg.is_variadic() && arg.value().is_literal_expr())
         {
             return false;
@@ -493,7 +494,7 @@ impl<'db> Calls<'db, '_> {
         };
         let parsed = self.session.parsed(owner);
         let function = function.node(&parsed);
-        if function.is_async || self.session.indexed_generator(owner, function) != Some(false) {
+        if function.is_async() || self.session.indexed_generator(owner, function) != Some(false) {
             return false;
         }
         // Only inspect possible replacements if this body could stop evaluation.
@@ -504,10 +505,14 @@ impl<'db> Calls<'db, '_> {
         if self.session.call_may_return_implicitly(module, function) {
             return false;
         }
-        let [Stmt::Return(returned)] = function.body.as_slice() else {
+        let Some([ruff_python_ast::StmtKind::Return(returned)]) = function
+            .body()
+            .as_array()
+            .map(|nodes| nodes.map(|node| node.classify()))
+        else {
             return false;
         };
-        let Some(value) = returned.value.as_deref() else {
+        let Some(value) = returned.value() else {
             return false;
         };
         let key = (module, function.start());
@@ -523,7 +528,7 @@ impl<'db> Calls<'db, '_> {
 
     /// Return whether the call has a uniquely selected, fully bound source convention.
     /// Supplied operands are visited and checked in the shared binder's evaluation order.
-    fn check_call(&mut self, call: &ExprCall) -> bool {
+    fn check_call(&mut self, call: ExprCall<'_>) -> bool {
         let db = &self.session.db;
         let Some((definition, method)) = self.selected(&self.model, call) else {
             return false;
@@ -535,21 +540,21 @@ impl<'db> Calls<'db, '_> {
         let parsed = self.session.parsed(owner);
         let function = function.node(&parsed);
         let Some(bound) =
-            crate::frontend::fixed_display_call_arguments(call, &function.parameters, method)
+            crate::frontend::fixed_display_call_arguments(call, function.parameters(), method)
         else {
             return false;
         };
         let owner_model = SemanticModel::new(db, db.program_file(owner));
         let before = self.errors.len();
-        self.visit_expr(&call.func);
-        if self.failed(&call.func, before) || self.cannot_return(&call.func) {
+        self.visit_expr(call.func());
+        if self.failed(call.func(), before) || self.cannot_return(call.func()) {
             return true;
         }
         for (parameter, value) in bound {
             if self.check_argument(
                 value,
                 &owner_model,
-                parameter.parameter.annotation.as_deref(),
+                parameter.annotation(),
                 Some((function, parameter.name().as_str())),
                 call,
                 definition,
@@ -564,11 +569,11 @@ impl<'db> Calls<'db, '_> {
     /// or one that never returns stops evaluation of the remaining arguments.
     fn check_argument(
         &mut self,
-        value: &Expr,
+        value: Expr<'_>,
         owner: &SemanticModel<'db>,
-        annotation: Option<&Expr>,
-        parameter: Option<(&ruff_python_ast::StmtFunctionDef, &str)>,
-        call: &ExprCall,
+        annotation: Option<Expr<'_>>,
+        parameter: Option<(ruff_python_ast::StmtFunctionDef<'_>, &str)>,
+        call: ExprCall<'_>,
         definition: Definition<'db>,
     ) -> bool {
         let db = &self.session.db;
@@ -576,13 +581,13 @@ impl<'db> Calls<'db, '_> {
             return false;
         }
         if let Some(annotation) = annotation {
-            if let Expr::StringLiteral(text) = annotation
+            if let ruff_python_ast::ExprKind::StringLiteral(text) = annotation.classify()
                 && let Some((parsed, inner)) = owner.enter_string_annotation(text)
             {
                 return self.check_argument(
                     value,
                     &inner,
-                    Some(&parsed.syntax().body),
+                    Some(parsed.syntax().body()),
                     parameter,
                     call,
                     definition,
@@ -622,19 +627,19 @@ impl<'db> Calls<'db, '_> {
                 Some(actual)
             }
             && let Some(mut error) =
-                Session::scalar_contract_error(&self.model, expected, value, actual, || true)
+                Session::scalar_contract_error(&self.model, expected, &value, actual, || true)
             && !Session::written_scalar_union_accepts(owner, annotation, actual)
             && !parameter.is_some_and(|(function, name)| {
                 Session::sign_argument(owner, function, name, expected, actual)
-                    && match call.func.as_ref() {
-                        Expr::Name(name) => {
+                    && match call.func().classify() {
+                        ruff_python_ast::ExprKind::Name(name) => {
                             super::resolved_name_definition(
                                 &self.model,
                                 name,
                                 super::ImportAliasResolution::ResolveAliases,
                             ) == Some(definition)
                         }
-                        Expr::Attribute(_) => true,
+                        ruff_python_ast::ExprKind::Attribute(_) => true,
                         _ => false,
                     }
             })
@@ -643,7 +648,7 @@ impl<'db> Calls<'db, '_> {
             let label = if owner.file() == definition.file(db)
                 && parameter.is_some_and(|(function, _)| {
                     function
-                        .parameters
+                        .parameters()
                         .range()
                         .contains_range(annotation.range())
                 }) {
@@ -659,8 +664,8 @@ impl<'db> Calls<'db, '_> {
     }
 
     /// Check the result only after evaluating its operand, including nested calls.
-    fn check_return(&mut self, ret: &StmtReturn) {
-        let Some(value) = ret.value.as_deref() else {
+    fn check_return(&mut self, ret: StmtReturn<'_>) {
+        let Some(value) = ret.value() else {
             return;
         };
         if self.excluded(value) {
@@ -693,7 +698,7 @@ impl<'db> Calls<'db, '_> {
         };
         let parsed = self.session.parsed(self.file);
         let function = node.node(&parsed);
-        let Some(annotation) = function.returns.as_deref() else {
+        let Some(annotation) = function.returns() else {
             return;
         };
         if let Some(error) = super::stores::value_error(
@@ -708,16 +713,16 @@ impl<'db> Calls<'db, '_> {
         }
     }
 
-    fn check_stores(&mut self, node: ruff_python_ast::AnyNodeRef<'_>, before: usize) {
+    fn check_stores(&mut self, node: ruff_python_ast::AnyNode<'_>, before: usize) {
         super::stores::for_each_store(self.model.db(), self.index, node, |store| {
             let Some(value) = store.value else { return };
             if self.excluded(value)
                 || self.failed(value, before)
                 || self.failed(store.target, before)
-                || matches!(node, ruff_python_ast::AnyNodeRef::StmtAnnAssign(stmt)
+                || matches!(node, ruff_python_ast::AnyNode::StmtAnnAssign(stmt)
                     if self.checked.iter().any(|note| matches!(note,
                          super::CheckedDiagnostic::NativeOperand { operand, annotation, .. }
-                         if *operand == value.range() && *annotation == stmt.annotation.range())))
+                         if *operand == value.range() && *annotation == stmt.annotation().range())))
             {
                 return;
             }
@@ -731,30 +736,30 @@ impl<'db> Calls<'db, '_> {
 }
 
 impl<'ast> Visitor<'ast> for Calls<'_, '_> {
-    fn visit_annotation(&mut self, _: &'ast Expr) {}
-    fn visit_type_params(&mut self, _: &'ast TypeParams) {}
-    fn visit_stmt(&mut self, stmt: &'ast Stmt) {
-        if let Stmt::Return(ret) = stmt {
+    fn visit_annotation(&mut self, _: Expr<'ast>) {}
+    fn visit_type_params(&mut self, _: TypeParams<'ast>) {}
+    fn visit_stmt(&mut self, stmt: Stmt<'ast>) {
+        if let ruff_python_ast::StmtKind::Return(ret) = stmt.classify() {
             self.check_return(ret);
-        } else if !matches!(stmt, Stmt::TypeAlias(_)) {
+        } else if !matches!(stmt.classify(), ruff_python_ast::StmtKind::TypeAlias(_)) {
             let before = self.errors.len();
-            visitor::walk_stmt(self, stmt);
+            visitor::walk_stmt(self, stmt.classify());
             self.check_stores(stmt.into(), before);
         }
     }
-    fn visit_expr(&mut self, expr: &'ast Expr) {
+    fn visit_expr(&mut self, expr: Expr<'ast>) {
         if self.excluded(expr) {
             return;
         }
-        if let Expr::Call(call) = expr {
+        if let ruff_python_ast::ExprKind::Call(call) = expr.classify() {
             if self.check_call(call) {
                 return;
             }
-            self.visit_expr(&call.func);
-            if self.cannot_return(&call.func) {
+            self.visit_expr(call.func());
+            if self.cannot_return(call.func()) {
                 return;
             }
-            for argument in imre_ast::evaluated_arguments(&call.arguments) {
+            for argument in imre_ast::evaluated_arguments(call.arguments()) {
                 let value = argument.value();
                 self.visit_expr(value);
                 if self.cannot_return(value) {
@@ -764,8 +769,8 @@ impl<'ast> Visitor<'ast> for Calls<'_, '_> {
             return;
         }
         let before = self.errors.len();
-        visitor::walk_expr(self, expr);
-        if matches!(expr, Expr::Named(_)) {
+        visitor::walk_expr(self, expr.classify());
+        if matches!(expr.classify(), ruff_python_ast::ExprKind::Named(_)) {
             self.check_stores(expr.into(), before);
         }
     }

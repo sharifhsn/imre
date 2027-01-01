@@ -9,12 +9,12 @@ impl Checker<'_> {
     /// Bind the public function before running the user's path protocol.
     pub(super) fn public_fspath(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         operation: Intrinsic,
     ) -> Result<Expr, String> {
         calls::reject_unpacking(call, self.source)?;
-        let args = call.arguments.args.as_ref();
-        let keywords = call.arguments.keywords.as_ref();
+        let args = call.arguments().args();
+        let keywords = call.arguments().keywords();
         let (name, parameter, result_type) = match operation {
             Intrinsic::FsPath => ("fspath", "path", Type::Str),
             Intrinsic::PosixNormcase => ("normcase", "s", Type::Str),
@@ -23,8 +23,19 @@ impl Checker<'_> {
             _ => unreachable!(),
         };
         let path = match (args, keywords) {
-            ([path], []) => path,
-            ([], [kw]) if kw.arg.as_ref().is_some_and(|n| n.as_str() == parameter) => &kw.value,
+            (items0, items1)
+                if let Some([path]) = items0.as_array()
+                    && let Some([]) = items1.as_array() =>
+            {
+                path
+            }
+            (items0, items1)
+                if let Some([]) = items0.as_array()
+                    && let Some([kw]) = items1.as_array()
+                    && kw.arg().as_ref().is_some_and(|n| n.as_str() == parameter) =>
+            {
+                kw.value()
+            }
             _ => {
                 let count = args.len() + keywords.len();
                 let message = if operation == Intrinsic::FsPath {
@@ -39,7 +50,7 @@ impl Checker<'_> {
                     }
                 } else if let Some(key) = keywords
                     .iter()
-                    .filter_map(|kw| kw.arg.as_ref())
+                    .filter_map(|kw| kw.arg())
                     .find(|n| n.as_str() != parameter || !args.is_empty())
                 {
                     if key.as_str() == parameter {
@@ -56,7 +67,10 @@ impl Checker<'_> {
                     )
                 };
                 self.graph.checked_overload(self.module, call.range());
-                if args.is_empty() && !keywords.iter().any(|k| k.arg.as_deref() == Some(parameter))
+                if args.is_empty()
+                    && !keywords
+                        .iter()
+                        .any(|k| k.arg().as_deref() == Some(parameter))
                 {
                     self.graph
                         .checked_missing_argument(self.module, call.range());
@@ -65,7 +79,7 @@ impl Checker<'_> {
                     self.graph.checked_excess_argument(self.module, arg.range());
                 }
                 for key in keywords {
-                    if key.arg.as_deref() == Some(parameter) {
+                    if key.arg().as_deref() == Some(parameter) {
                         self.graph
                             .checked_repeated_keyword(self.module, key.range());
                     } else {
@@ -93,7 +107,7 @@ impl Checker<'_> {
     pub(super) fn filesystem_codec(
         &mut self,
         mut path: Expr,
-        at: &ast::Expr,
+        at: ast::Expr<'_>,
         result: Type,
     ) -> Result<Expr, String> {
         if matches!(path.kind, ExprKind::Builtin(Builtin::RaiseException, _)) {
@@ -146,7 +160,7 @@ impl Checker<'_> {
     }
 
     /// Resolve one path-like value, preserving its return type and any user exception.
-    pub(super) fn fspath(&mut self, value: Expr, at: &ast::Expr) -> Result<Expr, String> {
+    pub(super) fn fspath(&mut self, value: Expr, at: ast::Expr<'_>) -> Result<Expr, String> {
         self.fspath_protocol(value, at, None, None)
     }
 
@@ -154,7 +168,7 @@ impl Checker<'_> {
     pub(super) fn syscall_fspath(
         &mut self,
         value: Expr,
-        at: &ast::Expr,
+        at: ast::Expr<'_>,
         operation: &str,
         parameter: &str,
     ) -> Result<Expr, String> {
@@ -166,7 +180,7 @@ impl Checker<'_> {
     pub(super) fn fspath_protocol(
         &mut self,
         value: Expr,
-        at: &ast::Expr,
+        at: ast::Expr<'_>,
         returned_by: Option<usize>,
         syscall: Option<(&str, &str)>,
     ) -> Result<Expr, String> {
@@ -197,7 +211,7 @@ impl Checker<'_> {
             && let Type::Class(id) = value.ty
         {
             if self.classes.has_concrete_subclasses(id) {
-                return self.dispatch_record(id, value, at, |checker, class, receiver| {
+                return self.dispatch_record(id, value, &at, |checker, class, receiver| {
                     checker.exact_fspath(class, receiver, at, syscall)
                 });
             }
@@ -209,20 +223,20 @@ impl Checker<'_> {
     pub(super) fn map_path_protocol_arms(
         &mut self,
         value: &Expr,
-        at: &ast::Expr,
+        at: ast::Expr<'_>,
         check: impl FnMut(&mut Self, Expr) -> Result<Expr, String>,
     ) -> Result<Option<Expr>, String> {
-        self.map_protocol_arms(value, at, "path", check)
+        self.map_protocol_arms(value, &at, "path", check)
     }
 
     pub(super) fn exact_fspath(
         &mut self,
         id: usize,
         receiver: Expr,
-        at: &ast::Expr,
+        at: ast::Expr<'_>,
         syscall: Option<(&str, &str)>,
     ) -> Result<Expr, String> {
-        self.require_protocol(id, "__fspath__", at)?;
+        self.require_protocol(id, "__fspath__", &at)?;
         let Some(method) = self.classes.methods[id].get("__fspath__").cloned() else {
             return Ok(self.fspath_type_error(receiver, None, syscall));
         };

@@ -20,40 +20,56 @@ impl Checker<'_> {
     pub(super) fn expandtabs(
         &mut self,
         receiver: Expr,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
         calls::reject_unpacking(call, self.source)?;
-        let args = &call.arguments;
-        let count = args.args.len() + args.keywords.len();
+        let args = &call.arguments();
+        let count = args.args().len() + args.keywords().len();
         if count != 0 {
             self.graph.checked_overload(self.module, call.range());
         }
-        let flag = match (args.args.as_ref(), args.keywords.as_ref()) {
-            ([], []) => Expr::integer(8),
-            ([arg], []) => {
+        let flag = match (args.args(), args.keywords()) {
+            (items0, items1)
+                if let Some([]) = items0.as_array()
+                    && let Some([]) = items1.as_array() =>
+            {
+                Expr::integer(8)
+            }
+            (items0, items1)
+                if let Some([arg]) = items0.as_array()
+                    && let Some([]) = items1.as_array() =>
+            {
                 let value = self.expr(arg)?;
                 self.index_word(value, arg, false)?
             }
-            ([], [kw]) if kw.arg.as_deref() == Some("tabsize") => {
-                let value = self.expr(&kw.value)?;
-                self.index_word(value, &kw.value, false)?
+            (items0, items1)
+                if let Some([]) = items0.as_array()
+                    && let Some([kw]) = items1.as_array()
+                    && kw.arg().as_deref() == Some("tabsize") =>
+            {
+                let value = self.expr(kw.value())?;
+                self.index_word(value, kw.value(), false)?
             }
             _ => {
                 // Signature errors precede conversion, after all source operands ran.
                 let mut values = vec![receiver];
-                for node in &args.args {
+                for node in args.args() {
                     values.push(self.expr(node)?);
                 }
-                for kw in &args.keywords {
-                    values.push(self.expr(&kw.value)?);
+                for kw in args.keywords() {
+                    values.push(self.expr(kw.value())?);
                 }
                 let message = if count > 1 {
-                    let qualifier = if args.args.is_empty() { "keyword " } else { "" };
+                    let qualifier = if args.args().is_empty() {
+                        "keyword "
+                    } else {
+                        ""
+                    };
                     format!("expandtabs() takes at most 1 {qualifier}argument ({count} given)")
                 } else {
                     format!(
                         "expandtabs() got an unexpected keyword argument '{}'",
-                        args.keywords[0].arg.as_deref().unwrap()
+                        args.keywords().at(0).arg().as_deref().unwrap()
                     )
                 };
                 return Ok(type_error_after(Type::Str, values, message));
@@ -73,7 +89,7 @@ impl Checker<'_> {
     pub(super) fn index_word(
         &mut self,
         value: Expr,
-        at: &ast::Expr,
+        at: ast::Expr<'_>,
         returned: bool,
     ) -> Result<Expr, String> {
         if value.ty == Type::Int || !returned && matches!(value.ty, Type::IntEnum(_)) {
@@ -83,7 +99,7 @@ impl Checker<'_> {
             if returned {
                 return Err(error(
                     self.source,
-                    at,
+                    &at,
                     "__index__ returning bool requires Python's deprecation warning",
                 ));
             }
@@ -92,14 +108,14 @@ impl Checker<'_> {
                 kind: ExprKind::Builtin(Builtin::Int(None), vec![value]),
             });
         }
-        if let Some(index) = self.map_protocol_arms(&value, at, "index", |checker, arm| {
+        if let Some(index) = self.map_protocol_arms(&value, &at, "index", |checker, arm| {
             checker.index_word(arm, at, returned)
         })? {
             return Ok(index);
         }
         if !returned && let Type::Class(id) = value.ty {
             if self.classes.has_concrete_subclasses(id) {
-                return self.dispatch_record(id, value, at, |checker, class, receiver| {
+                return self.dispatch_record(id, value, &at, |checker, class, receiver| {
                     checker.exact_index(class, receiver, at)
                 });
             }
@@ -112,9 +128,9 @@ impl Checker<'_> {
         &mut self,
         id: usize,
         receiver: Expr,
-        at: &ast::Expr,
+        at: ast::Expr<'_>,
     ) -> Result<Expr, String> {
-        self.require_protocol(id, "__index__", at)?;
+        self.require_protocol(id, "__index__", &at)?;
         let Some(method) = self.classes.methods[id].get("__index__") else {
             return self.index_type_error(receiver, at, false);
         };
@@ -129,7 +145,7 @@ impl Checker<'_> {
     fn index_type_error(
         &self,
         value: Expr,
-        at: &ast::Expr,
+        at: ast::Expr<'_>,
         returned: bool,
     ) -> Result<Expr, String> {
         let record = self
@@ -158,7 +174,7 @@ impl Checker<'_> {
             _ => {
                 return Err(error(
                     self.source,
-                    at,
+                    &at,
                     "integer indexing requires a concrete supported type",
                 ));
             }

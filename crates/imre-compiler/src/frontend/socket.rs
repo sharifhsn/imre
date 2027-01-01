@@ -44,14 +44,14 @@ impl Checker<'_> {
         &mut self,
         class: usize,
         receiver: Expr,
-        site: &ast::Expr,
+        site: ast::Expr<'_>,
     ) -> Result<Expr, String> {
-        self.dispatch_record(class, receiver, site, |checker, actual, receiver| {
+        self.dispatch_record(class, receiver, &site, |checker, actual, receiver| {
             let close = &checker.classes.methods[actual]["server_close"];
             if close.params.len() != 1 || close.returns != Type::None {
                 return Err(error(
                     checker.source,
-                    site,
+                    &site,
                     "TCPServer context requires a zero-argument server_close",
                 ));
             }
@@ -63,16 +63,20 @@ impl Checker<'_> {
         })
     }
 
-    pub(super) fn socket_constructor(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
-        if call.arguments.args.len() >= 4
-            || call.arguments.args.iter().any(ast::Expr::is_starred_expr)
+    pub(super) fn socket_constructor(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
+        if call.arguments().args().len() >= 4
             || call
-                .arguments
-                .keywords
+                .arguments()
+                .args()
                 .iter()
-                .any(|kw| matches!(kw.arg.as_deref(), None | Some("fileno")))
+                .any(ast::Expr::is_starred_expr)
+            || call
+                .arguments()
+                .keywords()
+                .iter()
+                .any(|kw| matches!(kw.arg().as_deref(), None | Some("fileno")))
         {
-            return Err(self.unsupported_builtin("socket.socket(fileno)", call));
+            return Err(self.unsupported_builtin("socket.socket(fileno)", &call));
         }
         let params = [
             ("family", constant("af_inet")),
@@ -90,14 +94,14 @@ impl Checker<'_> {
         Ok(self.ordered_builtin(Builtin::Socket(SocketOp::New), Type::Socket, args))
     }
 
-    pub(super) fn socket_gethostbyname(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn socket_gethostbyname(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         let params = [ParameterKind::PositionalOnly.parameter("hostname", Type::Str, None)];
         let args = self.arguments(call, &params, None)?;
         Ok(self.ordered_builtin(Builtin::Socket(SocketOp::GetHostByName), Type::Str, args))
     }
 
     /// IPv4 rows only: each address is a typed (str, int) tuple.
-    pub(super) fn socket_getaddrinfo(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn socket_getaddrinfo(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         let zero = || Some(Expr::integer(0));
         let params = [
             ("host", Type::Str, None),
@@ -120,28 +124,32 @@ impl Checker<'_> {
     /// IPv4 TCP connection; `timeout` is a number of seconds or None.
     pub(super) fn socket_create_connection(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
         let supplied = |index: usize, name: &str| {
-            call.arguments.args.get(index).or_else(|| {
-                call.arguments
-                    .keywords
+            call.arguments().args().get(index).or_else(|| {
+                call.arguments()
+                    .keywords()
                     .iter()
-                    .find(|kw| kw.arg.as_deref() == Some(name))
-                    .map(|kw| &kw.value)
+                    .find(|kw| kw.arg().as_deref() == Some(name))
+                    .map(|kw| kw.value())
             })
         };
-        if call.arguments.args.len() > 2
-            || call.arguments.args.iter().any(ast::Expr::is_starred_expr)
+        if call.arguments().args().len() > 2
             || call
-                .arguments
-                .keywords
+                .arguments()
+                .args()
                 .iter()
-                .any(|kw| !matches!(kw.arg.as_deref(), Some("address" | "timeout")))
+                .any(ast::Expr::is_starred_expr)
+            || call
+                .arguments()
+                .keywords()
+                .iter()
+                .any(|kw| !matches!(kw.arg().as_deref(), Some("address" | "timeout")))
         {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "socket.create_connection supports address and timeout only",
             ));
         }
@@ -169,7 +177,7 @@ impl Checker<'_> {
                 return math::number(checker.expr(arg)?, Type::Float).ok_or_else(|| {
                     error(
                         checker.source,
-                        arg,
+                        &arg,
                         "socket.create_connection timeout must be a number or None",
                     )
                 });
@@ -186,14 +194,14 @@ impl Checker<'_> {
     pub(super) fn socket_method(
         &mut self,
         receiver: Expr,
-        attr: &ast::ExprAttribute,
-        call: &ast::ExprCall,
+        attr: ast::ExprAttribute<'_>,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
         use SocketOp::*;
         let address = self.types.tuple(vec![Type::Str, Type::Int]);
         let int = Type::Int;
         let zero = || Some(Expr::integer(0));
-        let (op, ty, params): (_, _, Vec<(&str, Type, Option<Expr>)>) = match attr.attr.as_str() {
+        let (op, ty, params): (_, _, Vec<(&str, Type, Option<Expr>)>) = match attr.attr().as_str() {
             "bind" => (Bind, Type::None, vec![("address", address, None)]),
             "connect" => (Connect, Type::None, vec![("address", address, None)]),
             "shutdown" => (Shutdown, Type::None, vec![("how", int, None)]),
@@ -225,17 +233,17 @@ impl Checker<'_> {
             "close" => (Close, Type::None, vec![]),
             "fileno" => (Fileno, int, vec![]),
             "settimeout" => {
-                let [value] = &call.arguments.args[..] else {
+                let Some([value]) = &call.arguments().args().slice(..).as_array() else {
                     return Err(error(
                         self.source,
-                        call,
+                        &call,
                         "settimeout() takes exactly one argument",
                     ));
                 };
-                if !call.arguments.keywords.is_empty() {
+                if !call.arguments().keywords().is_empty() {
                     return Err(error(
                         self.source,
-                        call,
+                        &call,
                         "settimeout() takes no keyword arguments",
                     ));
                 }
@@ -246,7 +254,7 @@ impl Checker<'_> {
                         ir::CallArgs::positional(vec![receiver]),
                     ));
                 }
-                let seconds = math::number(self.expr(value)?, Type::Float).ok_or_else(|| {
+                let seconds = math::number(self.expr(*value)?, Type::Float).ok_or_else(|| {
                     error(
                         self.source,
                         value,
@@ -278,12 +286,12 @@ impl Checker<'_> {
                     ("value", int, None),
                 ],
             ),
-            "connect_ex" => return Err(self.unsupported_builtin("socket.connect_ex", call)),
+            "connect_ex" => return Err(self.unsupported_builtin("socket.connect_ex", &call)),
             "sendfile" => {
-                return Err(self.unsupported_builtin("socket.sendfile", call));
+                return Err(self.unsupported_builtin("socket.sendfile", &call));
             }
-            "detach" => return Err(self.unsupported_builtin("socket.detach", call)),
-            _ => return Err(error(self.source, call, "unsupported socket method")),
+            "detach" => return Err(self.unsupported_builtin("socket.detach", &call)),
+            _ => return Err(error(self.source, &call, "unsupported socket method")),
         };
         let params: Vec<_> = params
             .into_iter()
@@ -317,7 +325,7 @@ impl Checker<'_> {
                         kind: ExprKind::Builtin(Builtin::Int(None), vec![value]),
                     });
                 }
-                checker.coerce(value, Type::Int, arg)
+                checker.coerce(value, Type::Int, &arg)
             } else {
                 checker.expr_expected(arg, params[index].ty)
             }

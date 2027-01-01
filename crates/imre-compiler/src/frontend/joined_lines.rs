@@ -3,40 +3,38 @@
 use super::*;
 use ruff_python_ast::visitor::{Visitor, walk_expr, walk_stmt};
 
-fn name(expr: &ast::Expr) -> Option<&str> {
-    if let ast::Expr::Name(n) = expr {
-        Some(n.id.as_str())
+fn name(expr: ast::Expr<'_>) -> Option<&str> {
+    if let ast::ExprKind::Name(n) = expr.classify() {
+        Some(n.id())
     } else {
         None
     }
 }
 
-fn skip_header(expr: &ast::Expr) -> Option<&str> {
-    let ast::Expr::Subscript(index) = expr else {
+fn skip_header(expr: ast::Expr<'_>) -> Option<&str> {
+    let ast::ExprKind::Subscript(index) = expr.classify() else {
         return None;
     };
-    let ast::Expr::Slice(slice) = &*index.slice else {
+    let ast::ExprKind::Slice(slice) = index.slice().classify() else {
         return None;
     };
-    let ast::Expr::NumberLiteral(n) = slice.lower.as_deref()? else {
+    let ast::ExprKind::NumberLiteral(n) = (slice.lower()?).classify() else {
         return None;
     };
-    (slice.upper.is_none()
-        && slice.step.is_none()
-        && matches!(&n.value, ast::Number::Int(i) if i.as_u64() == Some(1)))
-    .then(|| name(&index.value))
+    (slice.upper().is_none()
+        && slice.step().is_none()
+        && matches!(&n.value(), ast::Number::Int(i) if i.as_u64() == Some(1)))
+    .then(|| name(index.value()))
     .flatten()
 }
 
-fn binding(stmt: &ast::Stmt) -> Option<(&str, &ast::Expr)> {
-    match stmt {
-        ast::Stmt::Assign(assign) => {
-            let [target] = assign.targets.as_slice() else {
-                return None;
-            };
-            Some((name(target)?, &assign.value))
+fn binding(stmt: ast::Stmt<'_>) -> Option<(&str, ast::Expr<'_>)> {
+    match stmt.classify() {
+        ast::StmtKind::Assign(assign) => {
+            let [target] = assign.targets().as_array()?;
+            Some((name(target)?, assign.value()))
         }
-        ast::Stmt::AnnAssign(assign) => Some((name(&assign.target)?, assign.value.as_deref()?)),
+        ast::StmtKind::AnnAssign(assign) => Some((name(assign.target())?, assign.value()?)),
         _ => None,
     }
 }
@@ -52,28 +50,29 @@ struct Uses<'a> {
 }
 
 impl<'ast> Visitor<'ast> for Uses<'_> {
-    fn visit_stmt(&mut self, stmt: &'ast ast::Stmt) {
+    fn visit_stmt(&mut self, stmt: ast::Stmt<'ast>) {
         // Nested scopes and pattern/exception target names have different binding rules.
         if matches!(
-            stmt,
-            ast::Stmt::FunctionDef(_)
-                | ast::Stmt::ClassDef(_)
-                | ast::Stmt::Try(_)
-                | ast::Stmt::Match(_)
-                | ast::Stmt::Import(_)
-                | ast::Stmt::ImportFrom(_)
-                | ast::Stmt::TypeAlias(_)
-                | ast::Stmt::Global(_)
-                | ast::Stmt::Nonlocal(_)
+            stmt.classify(),
+            ast::StmtKind::FunctionDef(_)
+                | ast::StmtKind::ClassDef(_)
+                | ast::StmtKind::Try(_)
+                | ast::StmtKind::Match(_)
+                | ast::StmtKind::Import(_)
+                | ast::StmtKind::ImportFrom(_)
+                | ast::StmtKind::TypeAlias(_)
+                | ast::StmtKind::Global(_)
+                | ast::StmtKind::Nonlocal(_)
         ) {
             self.escapes = true;
             return;
         }
-        if let Some((var, expr @ ast::Expr::Call(call))) = binding(stmt)
+        if let Some((var, expr)) = binding(stmt)
+            && let Some(call) = expr.as_call_expr()
             && self.initialized
             && var != self.out
-            && call.arguments.is_empty()
-            && matches!(&*call.func, ast::Expr::Attribute(attr) if attr.attr.as_str() == "splitlines")
+            && call.arguments().is_empty()
+            && matches!(call.func().classify(), ast::ExprKind::Attribute(attr) if attr.attr().as_str() == "splitlines")
         {
             if self.sources.insert(var.to_owned(), call.range()).is_some() {
                 self.observed.insert(var.to_owned());
@@ -81,24 +80,24 @@ impl<'ast> Visitor<'ast> for Uses<'_> {
             self.visit_expr(expr);
             return;
         }
-        walk_stmt(self, stmt);
+        walk_stmt(self, stmt.classify());
     }
 
-    fn visit_expr(&mut self, expr: &'ast ast::Expr) {
+    fn visit_expr(&mut self, expr: ast::Expr<'ast>) {
         if consuming_lists::may_observe_locals(expr) {
             self.escapes = true;
             return;
         }
         if self.initialized
-            && let ast::Expr::Call(call) = expr
-            && let ast::Expr::Attribute(method) = &*call.func
-            && name(&method.value) == Some(self.out)
-            && matches!(method.attr.as_str(), "append" | "extend")
-            && call.arguments.keywords.is_empty()
-            && let [arg] = call.arguments.args.as_ref()
+            && let ast::ExprKind::Call(call) = expr.classify()
+            && let ast::ExprKind::Attribute(method) = call.func().classify()
+            && name(method.value()) == Some(self.out)
+            && matches!(method.attr().as_str(), "append" | "extend")
+            && call.arguments().keywords().is_empty()
+            && let Some([arg]) = call.arguments().args().as_array()
         {
             self.writes.insert(call.range());
-            if method.attr.as_str() == "extend"
+            if method.attr().as_str() == "extend"
                 && let Some(var) = skip_header(arg)
             {
                 if var == self.out {
@@ -114,7 +113,7 @@ impl<'ast> Visitor<'ast> for Uses<'_> {
             self.escapes |= var == self.out;
             self.observed.insert(var.to_owned());
         }
-        walk_expr(self, expr);
+        walk_expr(self, expr.classify());
     }
 }
 
@@ -152,26 +151,29 @@ impl Plan {
 /// A split can group its tail only if every use of that local extends the same
 /// private output by exactly [1:]. The only read of the output is the final
 /// literal join. Any escape or alternative binding keeps the ordinary lists.
-pub(super) fn find(stmts: &[ast::Stmt]) -> Plan {
-    let Some((ast::Stmt::Return(ret), prefix)) = stmts.split_last() else {
+pub(super) fn find(stmts: ast::Suite<'_>) -> Plan {
+    let Some((ast::StmtKind::Return(ret), prefix)) = stmts
+        .split_last()
+        .map(|(stmt, prefix)| (stmt.classify(), prefix))
+    else {
         return Plan::default();
     };
-    let Some(ast::Expr::Call(call)) = ret.value.as_deref() else {
+    let Some(ast::ExprKind::Call(call)) = ret.value().map(|node| node.classify()) else {
         return Plan::default();
     };
-    let ast::Expr::Attribute(method) = &*call.func else {
+    let ast::ExprKind::Attribute(method) = call.func().classify() else {
         return Plan::default();
     };
-    let ast::Expr::StringLiteral(separator) = &*method.value else {
+    let ast::ExprKind::StringLiteral(separator) = method.value().classify() else {
         return Plan::default();
     };
-    let [arg] = call.arguments.args.as_ref() else {
+    let Some([arg]) = call.arguments().args().as_array() else {
         return Plan::default();
     };
     let Some(out) = name(arg) else {
         return Plan::default();
     };
-    if method.attr.as_str() != "join" || !call.arguments.keywords.is_empty() {
+    if method.attr().as_str() != "join" || !call.arguments().keywords().is_empty() {
         return Plan::default();
     }
     let Some((init, value)) =
@@ -179,8 +181,13 @@ pub(super) fn find(stmts: &[ast::Stmt]) -> Plan {
             .iter()
             .enumerate()
             .find_map(|(i, stmt)| match binding(stmt)? {
-                (var, ast::Expr::List(list)) if var == out && list.elts.is_empty() => {
-                    Some((i, list.range()))
+                (var, item)
+                    if var == out
+                        && item
+                            .as_list_expr()
+                            .is_some_and(|list| list.elts().is_empty()) =>
+                {
+                    Some((i, item.range()))
                 }
                 _ => None,
             })
@@ -196,13 +203,13 @@ pub(super) fn find(stmts: &[ast::Stmt]) -> Plan {
         consumed: HashSet::new(),
         observed: HashSet::new(),
     };
-    scan.visit_body(&prefix[..init]);
+    scan.visit_body(prefix.slice(..init));
     scan.initialized = true;
-    scan.visit_body(&prefix[init + 1..]);
+    scan.visit_body(prefix.slice(init + 1..));
     if scan.escapes {
         return Plan::default();
     }
-    let separator = separator.value.to_str();
+    let separator = separator.value().to_str();
     // The checker enables these sites only after confirming the initializer is an
     // exact list[str]. All of the collector's other uses are writes to this instance.
     let buffer = (!scan.writes.is_empty()).then(|| Buffer {
@@ -238,8 +245,8 @@ mod tests {
                 "def f():\n    rows = []\n    rows.append('x')\n    saved = {read}\n    return ''.join(rows)\n"
             );
             let parsed = ruff_python_parser::parse_module(&text).unwrap();
-            let function = parsed.suite()[0].as_function_def_stmt().unwrap();
-            assert!(super::find(&function.body).buffer.is_none(), "{read}");
+            let function = parsed.suite().at(0).as_function_def_stmt().unwrap();
+            assert!(super::find(function.body()).buffer.is_none(), "{read}");
         }
     }
 

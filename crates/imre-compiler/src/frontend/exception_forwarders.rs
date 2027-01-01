@@ -96,16 +96,16 @@ impl Checker<'_> {
         &self,
         module: crate::modules::ModuleId,
         plan: &ForwardingInitializer,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         given: usize,
     ) {
-        let keywords = &call.arguments.keywords;
+        let keywords = call.arguments().keywords();
         let mut missing = false;
         for (i, (name, default)) in plan.parameters.iter().enumerate() {
             let positional = i < plan.positional && i < given;
             let keyword = keywords
                 .iter()
-                .find(|kw| kw.arg.as_ref().is_some_and(|n| n.as_str() == name));
+                .find(|kw| kw.arg().as_ref().is_some_and(|n| n.as_str() == name));
             // ty treats a leading double underscore as a legacy positional-only name.
             if i < plan.positional
                 && is_mangled_private(name)
@@ -122,12 +122,12 @@ impl Checker<'_> {
             self.graph.checked_missing_argument(module, call.range());
         }
         if plan.variadic.is_none() && !calls::starred(call) {
-            for arg in call.arguments.args.iter().skip(plan.positional) {
+            for arg in call.arguments().args().iter().skip(plan.positional) {
                 self.graph.checked_excess_argument(module, arg.range());
             }
         }
         for kw in keywords {
-            let Some(name) = &kw.arg else { continue };
+            let Some(name) = &kw.arg() else { continue };
             if name.as_str() == plan.receiver {
                 self.graph.checked_repeated_keyword(module, kw.range());
             } else if !plan.parameters.iter().any(|(key, _)| key == name.as_str()) {
@@ -257,18 +257,24 @@ impl Checker<'_> {
         &mut self,
         class: usize,
         parent: DefinitionId,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         signature: &Signature,
     ) -> Result<Option<Expr>, String> {
-        if calls::starred(call) || call.arguments.keywords.iter().any(|kw| kw.arg.is_none()) {
+        if calls::starred(call)
+            || call
+                .arguments()
+                .keywords()
+                .iter()
+                .any(|kw| kw.arg().is_none())
+        {
             return Ok(None);
         }
         let params = &signature.params[1..];
         let keywords = call
-            .arguments
-            .keywords
+            .arguments()
+            .keywords()
             .iter()
-            .map(|kw| (kw.arg.as_ref().unwrap().to_string(), ()))
+            .map(|kw| (kw.arg().as_ref().unwrap().to_string(), ()))
             .collect();
         // Bind only argument positions here. The ordinary binder still checks valid calls.
         let slots: Vec<_> = params
@@ -277,12 +283,17 @@ impl Checker<'_> {
             .collect();
         let classes = &self.classes.declarations;
         let base = &classes.definitions[classes.ids[&parent]];
-        let receiver = base.methods[base.initializer.unwrap()].parameters.args[0]
+        let receiver = base.methods[base.initializer.unwrap()]
+            .node()
+            .parameters()
+            .iter_positional_or_keyword()
+            .nth(0)
+            .expect("checked parameter position")
             .name()
             .to_string();
         let wrapper_receiver = &signature.params[0].name;
-        let failure = if let Some(kw) = call.arguments.keywords.iter().find(|kw| {
-            kw.arg
+        let failure = if let Some(kw) = call.arguments().keywords().iter().find(|kw| {
+            kw.arg()
                 .as_ref()
                 .is_some_and(|name| name.as_str() == wrapper_receiver)
         }) {
@@ -305,7 +316,7 @@ impl Checker<'_> {
             let Err(failure) = self.bind_forwarder(
                 formals,
                 &base.name,
-                vec![(); call.arguments.args.len()],
+                vec![(); call.arguments().args().len()],
                 keywords,
             ) else {
                 return Ok(None);
@@ -314,11 +325,11 @@ impl Checker<'_> {
         };
         let message = self.binding_message(failure, &base.name, &receiver, &slots);
         let mut operands = Vec::new();
-        for arg in &call.arguments.args {
+        for arg in call.arguments().args() {
             operands.push(self.expr(arg)?);
         }
-        for kw in &call.arguments.keywords {
-            operands.push(self.expr(&kw.value)?);
+        for kw in call.arguments().keywords() {
+            operands.push(self.expr(kw.value())?);
         }
         Ok(Some(calls::type_error_message(
             Type::Class(class),
@@ -330,13 +341,13 @@ impl Checker<'_> {
     /// Each operand stays rooted and is evaluated before Python argument binding can raise.
     pub(super) fn forwarding_exception(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         class: usize,
     ) -> Result<Expr, String> {
         let mut scope = calls::ArgumentScope::default();
         let mut args = Vec::new();
-        for arg in &call.arguments.args {
-            if let ast::Expr::Starred(star) = arg {
+        for arg in call.arguments().args() {
+            if let ast::ExprKind::Starred(star) = arg.classify() {
                 args.extend(scope.spread(self, star)?);
             } else {
                 let value = Self::string_value(self.expr(arg)?);
@@ -344,15 +355,15 @@ impl Checker<'_> {
             }
         }
         let mut kwargs = Vec::new();
-        for kw in &call.arguments.keywords {
-            let Some(name) = &kw.arg else {
+        for kw in call.arguments().keywords() {
+            let Some(name) = &kw.arg() else {
                 return Err(error(
                     self.source,
-                    kw,
+                    &kw,
                     "forwarding exception keywords require a statically named key",
                 ));
             };
-            let value = Self::string_value(self.expr(&kw.value)?);
+            let value = Self::string_value(self.expr(kw.value())?);
             kwargs.push((name.to_string(), scope.hold(self, value)));
         }
         let mut current = class;
@@ -364,7 +375,7 @@ impl Checker<'_> {
             if !self.forwarding_value_supported(value.ty) {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "forwarding exception fields require native scalars, fixed tuples, or typed lists of these values",
                 ));
             }
@@ -420,9 +431,10 @@ impl Checker<'_> {
             if let Some(base) = decl.storage_base {
                 // The recognized constructor body contains exactly one call statement.
                 source_call = decl.methods[decl.initializer.expect("forwarding initializer")]
-                    .body
+                    .node()
+                    .body()
                     .iter()
-                    .find_map(|stmt| stmt.as_expr_stmt()?.value.as_call_expr())
+                    .find_map(|stmt| stmt.as_expr_stmt()?.value().as_call_expr())
                     .expect("forwarded super call");
                 source_module = plan.owner.module;
                 current = base;
@@ -448,7 +460,7 @@ impl Checker<'_> {
         if inherits("UnicodeEncodeError") || (args.len() > 1 && inherits("OSError")) {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "forwarding these arguments to a specialized builtin exception initializer is unsupported",
             ));
         }
@@ -467,7 +479,7 @@ impl Checker<'_> {
             let value = stored.remove(&field.name).ok_or_else(|| {
                 error(
                     self.source,
-                    call,
+                    &call,
                     "forwarding exception did not initialize a declared field",
                 )
             })?;

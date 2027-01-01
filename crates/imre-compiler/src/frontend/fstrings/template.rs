@@ -6,7 +6,7 @@ use imre_ast::format_grammar::{self, Key};
 fn argument(
     name: &str,
     next: &mut Option<usize>,
-    args: &ast::Arguments,
+    args: ast::Arguments<'_>,
 ) -> StdResult<usize, (&'static str, String)> {
     let index = if name.is_empty() {
         let Some(index) = next else {
@@ -30,15 +30,15 @@ fn argument(
             }
             Key::Text(_) => {
                 return args
-                    .keywords
+                    .keywords()
                     .iter()
-                    .position(|kw| kw.arg.as_deref() == Some(name))
-                    .map(|i| args.args.len() + i)
+                    .position(|kw| kw.arg().as_deref() == Some(name))
+                    .map(|i| args.args().len() + i)
                     .ok_or_else(|| ("KeyError", name.to_owned()));
             }
         }
     };
-    if index < args.args.len() {
+    if index < args.args().len() {
         Ok(index)
     } else {
         Err((
@@ -68,15 +68,15 @@ impl Checker<'_> {
     pub(in crate::frontend) fn literal_format(
         &mut self,
         template: &str,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
-        let args = &call.arguments;
+        let args = &call.arguments();
         let mut scope = calls::ArgumentScope::default();
         let mut values = Vec::with_capacity(args.len());
         for node in args
-            .args
+            .args()
             .iter()
-            .chain(args.keywords.iter().map(|kw| &kw.value))
+            .chain(args.keywords().iter().map(|kw| kw.value()))
         {
             let value = self.expr(node)?;
             values.push(scope.hold(self, value));
@@ -93,17 +93,18 @@ impl Checker<'_> {
         &mut self,
         value: Expr,
         name: &str,
-        site: &ast::Expr,
+        site: ast::Expr<'_>,
     ) -> Result<Expr, String> {
-        let attribute = records::member_site(site, name);
+        let site = records::member_site(site, name);
+        let attribute = site.root();
         if value.ty == Type::BuiltinClass
             && matches!(name, "__name__" | "__module__" | "__qualname__")
         {
-            return Ok(Self::class_name_part(value, &attribute));
+            return Ok(Self::class_name_part(value, attribute));
         }
         if let Type::Class(class) = value.ty {
             if name == "__class__" {
-                return self.instance_class(class, value, &attribute);
+                return self.instance_class(class, value, attribute);
             }
             for layout in self.classes.declarations.concrete_layouts(class) {
                 let record = &self.classes.declarations.definitions[layout];
@@ -116,7 +117,7 @@ impl Checker<'_> {
                 {
                     return Err(error(
                         self.source,
-                        site,
+                        &attribute,
                         "format fields require ordinary record lookup",
                     ));
                 }
@@ -124,16 +125,16 @@ impl Checker<'_> {
                 // reachability graph. Request any property they actually use.
                 self.require_protocol(layout, name, &attribute)?;
             }
-            let owner = match self.record_member(value, &attribute)? {
+            let owner = match self.record_member(value, attribute)? {
                 std::ops::ControlFlow::Break(value) => return Ok(value),
                 std::ops::ControlFlow::Continue(owner) => owner,
             };
-            let (owner, field, ty) = self.field_value(&attribute, owner)?;
-            return Ok(self.loaded_field(&attribute, owner, field, ty));
+            let (owner, field, ty) = self.field_value(attribute, owner)?;
+            return Ok(self.loaded_field(attribute, owner, field, ty));
         }
         Err(error(
             self.source,
-            site,
+            &attribute,
             "format attribute lookup requires a known class or record",
         ))
     }
@@ -143,7 +144,7 @@ impl Checker<'_> {
         value: Expr,
         key: Key,
         name: &str,
-        site: &ast::Expr,
+        site: ast::Expr<'_>,
     ) -> Result<Expr, String> {
         if let Some((expected, ty)) = self.types.plain_dict(value.ty) {
             let key = match key {
@@ -152,7 +153,7 @@ impl Checker<'_> {
                 _ => {
                     return Err(error(
                         self.source,
-                        site,
+                        &site,
                         "format key must match the dictionary key type",
                     ));
                 }
@@ -165,7 +166,7 @@ impl Checker<'_> {
         let Key::Integer(n) = key else {
             return Err(error(
                 self.source,
-                site,
+                &site,
                 "format sequence indices must be integers",
             ));
         };
@@ -200,7 +201,7 @@ impl Checker<'_> {
         } else {
             return Err(error(
                 self.source,
-                site,
+                &site,
                 "format item access requires a typed sequence or dictionary",
             ));
         };
@@ -215,7 +216,7 @@ impl Checker<'_> {
     fn literal_fields(
         &mut self,
         template: &str,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         values: &[Expr],
         next: &mut Option<usize>,
         nested: bool,
@@ -236,7 +237,7 @@ impl Checker<'_> {
             parts.flush();
             let name = &template[field];
             let mut cursor = name.find(['.', '[']).unwrap_or(name.len());
-            let index = match argument(&name[..cursor], next, &call.arguments) {
+            let index = match argument(&name[..cursor], next, call.arguments()) {
                 Ok(i) => i,
                 Err((kind, message)) => {
                     parts.values.push(raise(kind, message));
@@ -245,11 +246,11 @@ impl Checker<'_> {
             };
             let mut value = Self::string_value(values[index].clone());
             if cursor < name.len() {
-                let args = &call.arguments;
+                let args = &call.arguments();
                 let site = args
-                    .args
+                    .args()
                     .get(index)
-                    .unwrap_or_else(|| &args.keywords[index - args.args.len()].value);
+                    .unwrap_or_else(|| args.keywords().at(index - args.args().len()).value());
                 loop {
                     match format_grammar::field(name, &mut cursor) {
                         Ok(None) => break,
@@ -276,13 +277,13 @@ impl Checker<'_> {
                 && row.conversion.is_none()
                 && row.spec.as_ref().is_none_or(|s| s.is_empty())
             {
-                value = self.field_conversion(value, 's', call)?;
+                value = self.field_conversion(value, 's', &call)?;
             } else if !value.ty.is_format_scalar()
                 && !(self.types.format_sequence(value.ty) && row.conversion.is_some())
             {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "literal str.format fields require scalar values or supported sequence conversions",
                 ));
             }
@@ -300,14 +301,14 @@ impl Checker<'_> {
                     ));
                     break;
                 }
-                value = self.field_conversion(value, flag, call)?;
+                value = self.field_conversion(value, flag, &call)?;
             }
             let spec = row.spec.map_or("", |span| &template[span]);
             if spec.contains(['{', '}']) {
                 if nested {
                     return Err(error(
                         self.source,
-                        call,
+                        &call,
                         "str.format supports one level of nested fields",
                     ));
                 }

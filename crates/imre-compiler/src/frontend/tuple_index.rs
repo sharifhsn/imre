@@ -6,22 +6,22 @@ impl Checker<'_> {
         &mut self,
         tuple: Expr,
         fields: &[Type],
-        key: &ast::Expr,
-        at: &ast::Expr,
+        key: ast::Expr<'_>,
+        at: ast::Expr<'_>,
     ) -> Result<Expr, String> {
         // A known offset keeps its direct field access, including on heterogeneous tuples.
-        let (operand, negative) = match key {
-            ast::Expr::UnaryOp(op) if op.op == ast::UnaryOp::USub => (&*op.operand, true),
+        let (operand, negative) = match key.classify() {
+            ast::ExprKind::UnaryOp(op) if op.op() == ast::UnaryOp::USub => (op.operand(), true),
             _ => (key, false),
         };
-        let literal = if let ast::Expr::NumberLiteral(number) = operand
-            && let ast::Number::Int(n) = &number.value
+        let literal = if let ast::ExprKind::NumberLiteral(number) = operand.classify()
+            && let ast::Number::Int(n) = number.value()
         {
             Some(n)
         } else {
             None
         };
-        if let Some(index) = literal.and_then(|n| n.as_u64()) {
+        if let Some(index) = literal.as_ref().and_then(|n| n.as_u64()) {
             let offset = if negative && index != 0 {
                 fields.len() as i128 - i128::from(index)
             } else {
@@ -42,7 +42,7 @@ impl Checker<'_> {
             .ok_or_else(|| {
                 error(
                     self.source,
-                    at,
+                    &at,
                     if literal.is_some() {
                         "tuple index is out of bounds"
                     } else {
@@ -60,7 +60,7 @@ impl Checker<'_> {
             _ => {
                 return Err(error(
                     self.source,
-                    at,
+                    &at,
                     "runtime tuple indexing requires an exact int or bool index",
                 ));
             }

@@ -14,12 +14,12 @@ struct Sites<'a> {
     scope: Vec<String>,
 }
 impl<'a> Visitor<'a> for Sites<'_> {
-    fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
-        match stmt {
-            ast::Stmt::FunctionDef(node) => {
-                self.scope.push(node.name.to_string());
+    fn visit_stmt(&mut self, stmt: ast::Stmt<'a>) {
+        match stmt.classify() {
+            ast::StmtKind::FunctionDef(node) => {
+                self.scope.push(node.name().to_string());
                 let start = node
-                    .decorator_list
+                    .decorator_list()
                     .first()
                     .map_or(node.range().start(), |d| d.range().start());
                 let line = self
@@ -28,28 +28,28 @@ impl<'a> Visitor<'a> for Sites<'_> {
                     as u32;
                 self.types.add_function_site(
                     self.module,
-                    node.name.range().start().to_u32(),
+                    node.name().range().start().to_u32(),
                     FunctionSite {
                         module: self.name.into(),
                         qualname: self.scope.join("."),
                         doc: self
                             .keep_docstrings
-                            .then(|| docstring(&node.body))
+                            .then(|| docstring(node.body()))
                             .flatten(),
                         line,
                     },
                 );
                 self.scope.push("<locals>".into());
-                self.visit_body(&node.body);
+                self.visit_body(node.body());
                 self.scope.pop();
                 self.scope.pop();
             }
-            ast::Stmt::ClassDef(node) => {
-                self.scope.push(node.name.to_string());
-                self.visit_body(&node.body);
+            ast::StmtKind::ClassDef(node) => {
+                self.scope.push(node.name().to_string());
+                self.visit_body(node.body());
                 self.scope.pop();
             }
-            _ => walk_stmt(self, stmt),
+            _ => walk_stmt(self, stmt.classify()),
         }
     }
 }
@@ -74,7 +74,7 @@ pub(super) fn collect_sites(graph: &SourceGraph, types: &Types) {
                 .collect(),
             scope: vec![],
         }
-        .visit_body(&m.parsed.syntax().body);
+        .visit_body(m.parsed.syntax().body());
     }
 }
 
@@ -90,7 +90,7 @@ pub(super) fn profile_sites(
         .iter()
         .filter_map(|(module, function, signature)| {
             let id = signature.id;
-            sites.bind_function_site(*module, function.name.range().start().to_u32(), id);
+            sites.bind_function_site(*module, function.node().name().range().start().to_u32(), id);
             Some((id, sites.function_site(id)?))
         })
         .collect()
@@ -98,12 +98,16 @@ pub(super) fn profile_sites(
 
 /// An inert annotated stub evaluates to None if the original function itself
 /// is retrieved. The decorator changes the public binding to a raising dummy.
-pub(super) fn strip_overload(def: &mut ast::StmtFunctionDef) {
-    def.decorator_list.clear();
-    if annotations::inert_body(def) {
-        def.returns = None;
-        def.body.retain(|s| !matches!(s, ast::Stmt::Expr(e) if matches!(&*e.value,ast::Expr::EllipsisLiteral(_))));
+pub(super) fn strip_overload(def: &mut Declaration<'_>) {
+    let node = def.node();
+    let mut edit = FunctionEdit::new(node);
+    edit.decorators = Some(Default::default());
+    if annotations::inert_body(node) {
+        edit.returns = Some(None);
+        edit.body=Some(edit.builder.copy_nodes(node.body().iter().filter(|s|
+            !matches!(s.classify(),ast::StmtKind::Expr(e) if e.value().is_ellipsis_literal_expr()))));
     }
+    *def = edit.finish();
 }
 
 pub(super) fn is_dummy(graph: &SourceGraph, binding: Option<Binding>) -> bool {
@@ -140,25 +144,32 @@ pub(super) enum ListHints {
 pub(super) fn guarded_callable(
     info: &ClassInfo,
     module: ModuleId,
-    definition: &ast::StmtFunctionDef,
+    definition: ast::StmtFunctionDef<'_>,
     parameter: &str,
 ) -> Option<Type> {
     let mut record = None;
-    for stmt in &definition.body {
-        let ast::Stmt::If(test) = stmt else { continue };
-        let condition = match test.test.as_ref() {
-            ast::Expr::UnaryOp(op) if op.op == ast::UnaryOp::Not => op.operand.as_ref(),
-            expr => expr,
-        };
-        let ast::Expr::Call(call) = condition else {
+    for stmt in definition.body() {
+        let ast::StmtKind::If(test) = stmt.classify() else {
             continue;
         };
-        let [ast::Expr::Name(name), tested] = call.arguments.args.as_ref() else {
+        let condition = match test.test().classify() {
+            ast::ExprKind::UnaryOp(op) if op.op() == ast::UnaryOp::Not => op.operand(),
+            expr => expr.view(),
+        };
+        let ast::ExprKind::Call(call) = condition.classify() else {
             continue;
         };
-        if name.id.as_str() != parameter
-            || !call.arguments.keywords.is_empty()
-            || !info.graph.reads_builtin(module, &call.func, "isinstance")
+        let Some((ast::ExprKind::Name(name), tested)) = call
+            .arguments()
+            .args()
+            .as_array()
+            .map(|[node0, node1]| (node0.classify(), node1))
+        else {
+            continue;
+        };
+        if name.id() != parameter
+            || !call.arguments().keywords().is_empty()
+            || !info.graph.reads_builtin(module, call.func(), "isinstance")
         {
             continue;
         }
@@ -176,9 +187,9 @@ pub(super) fn guarded_callable(
             continue;
         }
         let (_, method) = info.source_method(class, "__call__")?;
-        if method.is_async
-            || !method.decorator_list.is_empty()
-            || method.type_params.is_some()
+        if method.is_async()
+            || !method.decorator_list().is_empty()
+            || method.type_params().is_some()
             || record.replace(class).is_some_and(|other| other != class)
         {
             return None;
@@ -194,7 +205,7 @@ pub(super) fn guarded_callable(
 /// Different element layouts for the same public name are ambiguous.
 pub(super) fn collect_list_hints(
     types: &Types,
-    definition: &ast::StmtFunctionDef,
+    definition: ast::StmtFunctionDef<'_>,
     signature: &Signature,
     pass: ListHints,
 ) {
@@ -208,14 +219,14 @@ pub(super) fn collect_list_hints(
     struct Appends<'a> {
         types: &'a Types,
         signature: &'a Signature,
-        annotated: Option<&'a ast::Parameters>,
+        annotated: Option<ast::Parameters<'a>>,
     }
 
     impl Appends<'_> {
-        fn parameter(&self, operand: &ast::Expr) -> Option<Type> {
-            let name = operand.as_name_expr()?.id.as_str();
+        fn parameter(&self, operand: ast::Expr<'_>) -> Option<Type> {
+            let name = operand.as_name_expr()?.id();
             if let Some(parameters) = self.annotated
-                && !parameters.iter_non_variadic_params().any(|parameter| {
+                && !parameters.iter_non_variadic().any(|parameter| {
                     parameter.name().as_str() == name && parameter.annotation().is_some()
                 })
             {
@@ -231,39 +242,39 @@ pub(super) fn collect_list_hints(
     }
 
     impl<'a> Visitor<'a> for Appends<'_> {
-        fn visit_stmt(&mut self, statement: &'a ast::Stmt) {
+        fn visit_stmt(&mut self, statement: ast::Stmt<'a>) {
             if !matches!(
-                statement,
-                ast::Stmt::ClassDef(_) | ast::Stmt::FunctionDef(_)
+                statement.classify(),
+                ast::StmtKind::ClassDef(_) | ast::StmtKind::FunctionDef(_)
             ) {
-                walk_stmt(self, statement);
+                walk_stmt(self, statement.classify());
             }
         }
 
-        fn visit_expr(&mut self, expression: &'a ast::Expr) {
-            if let ast::Expr::Call(call) = expression
-                && let ast::Expr::Attribute(method) = &*call.func
-                && method.attr.as_str() == "append"
-                && let ast::Expr::Attribute(attr) = &*method.value
-                && let Some(receiver) = self.parameter(&attr.value)
+        fn visit_expr(&mut self, expression: ast::Expr<'a>) {
+            if let ast::ExprKind::Call(call) = expression.classify()
+                && let ast::ExprKind::Attribute(method) = call.func().classify()
+                && method.attr().as_str() == "append"
+                && let ast::ExprKind::Attribute(attr) = method.value().classify()
+                && let Some(receiver) = self.parameter(attr.value())
                 && (matches!(receiver, Type::FunctionValue | Type::Callable(_))
                     || self.types.record_or_callback(receiver))
-                && call.arguments.keywords.is_empty()
-                && let [item] = call.arguments.args.as_ref()
+                && call.arguments().keywords().is_empty()
+                && let Some([item]) = call.arguments().args().as_array()
                 && let Some(element) = self.parameter(item)
-                && !reserved_function_attribute(attr.attr.as_str())
+                && !reserved_function_attribute(attr.attr().as_str())
             {
                 self.types
-                    .suggest_function_list(attr.attr.as_str(), element);
+                    .suggest_function_list(attr.attr().as_str(), element);
             }
-            if !matches!(expression, ast::Expr::Lambda(_)) {
-                walk_expr(self, expression);
+            if !matches!(expression.classify(), ast::ExprKind::Lambda(_)) {
+                walk_expr(self, expression.classify());
             }
         }
     }
 
-    let annotated: Option<&ast::Parameters> = match pass {
-        ListHints::Declared => Some(&definition.parameters),
+    let annotated: Option<ast::Parameters<'_>> = match pass {
+        ListHints::Declared => Some(definition.parameters()),
         ListHints::Settled => None,
     };
     Appends {
@@ -271,7 +282,7 @@ pub(super) fn collect_list_hints(
         signature,
         annotated,
     }
-    .visit_body(&definition.body);
+    .visit_body(definition.body());
 }
 
 /// Built-in function/type descriptors and the two separately represented
@@ -472,20 +483,39 @@ impl Checker<'_> {
 /// A literal type argument is inert even when the two named arguments
 /// are reversed. The value is returned unchanged, irrespective of what
 /// the string claims. Reject unpacking and ambiguous argument bindings.
-pub(super) fn cast_arguments(call: &ast::ExprCall) -> Option<(&ast::Expr, &ast::Expr)> {
-    let named =
-        |arg: &ast::Keyword, name: &str| arg.arg.as_ref().is_some_and(|id| id.as_str() == name);
-    let (target, value) = match (
-        call.arguments.args.as_ref(),
-        call.arguments.keywords.as_ref(),
-    ) {
-        ([target, value], []) => (target, value),
-        ([target], [value]) if named(value, "val") => (target, &value.value),
-        ([], [target, value]) if named(target, "typ") && named(value, "val") => {
-            (&target.value, &value.value)
+pub(super) fn cast_arguments(call: ast::ExprCall<'_>) -> Option<(ast::Expr<'_>, ast::Expr<'_>)> {
+    let named = |arg: ast::Keyword<'_>, name: &str| {
+        arg.arg().as_ref().is_some_and(|id| id.as_str() == name)
+    };
+    let (target, value) = match (call.arguments().args(), call.arguments().keywords()) {
+        (items0, items1)
+            if let Some([target, value]) = items0.as_array()
+                && let Some([]) = items1.as_array() =>
+        {
+            (target, value)
         }
-        ([], [value, target]) if named(target, "typ") && named(value, "val") => {
-            (&target.value, &value.value)
+        (items0, items1)
+            if let Some([target]) = items0.as_array()
+                && let Some([value]) = items1.as_array()
+                && named(value, "val") =>
+        {
+            (target, value.value())
+        }
+        (items0, items1)
+            if let Some([]) = items0.as_array()
+                && let Some([target, value]) = items1.as_array()
+                && named(target, "typ")
+                && named(value, "val") =>
+        {
+            (target.value(), value.value())
+        }
+        (items0, items1)
+            if let Some([]) = items0.as_array()
+                && let Some([value, target]) = items1.as_array()
+                && named(target, "typ")
+                && named(value, "val") =>
+        {
+            (target.value(), value.value())
         }
         _ => return None,
     };
@@ -523,11 +553,14 @@ fn cast_targets(graph: &SourceGraph) -> HashSet<(ModuleId, usize)> {
     }
 
     impl<'a> Visitor<'a> for Targets<'_> {
-        fn visit_expr(&mut self, expression: &'a ast::Expr) {
-            if let ast::Expr::Call(call) = expression
+        fn visit_expr(&mut self, expression: ast::Expr<'a>) {
+            if let ast::ExprKind::Call(call) = expression.classify()
                 && let Some((target, _)) = cast_arguments(call)
-                && matches!(target, ast::Expr::Name(_) | ast::Expr::Attribute(_))
-                && self.graph.resolve(self.module, &call.func)
+                && matches!(
+                    target.classify(),
+                    ast::ExprKind::Name(_) | ast::ExprKind::Attribute(_)
+                )
+                && self.graph.resolve(self.module, call.func())
                     == Some(Binding::Intrinsic(Intrinsic::Cast))
                 && let Some(Binding::TypeAlias(owner, index)) =
                     self.graph.resolve(self.module, target)
@@ -538,7 +571,7 @@ fn cast_targets(graph: &SourceGraph) -> HashSet<(ModuleId, usize)> {
             {
                 self.targets.insert((owner, index));
             }
-            walk_expr(self, expression);
+            walk_expr(self, expression.classify());
         }
     }
 
@@ -552,13 +585,13 @@ fn cast_targets(graph: &SourceGraph) -> HashSet<(ModuleId, usize)> {
             continue;
         }
         uses.module = module;
-        for (statement, stmt) in unit.parsed.syntax().body.iter().enumerate() {
-            match stmt {
-                ast::Stmt::FunctionDef(_)
+        for (statement, stmt) in unit.parsed.syntax().body().iter().enumerate() {
+            match stmt.classify() {
+                ast::StmtKind::FunctionDef(_)
                     if !graph.includes(DefinitionId { module, statement }) => {}
-                ast::Stmt::ClassDef(class) => {
-                    for member in &class.body {
-                        if let ast::Stmt::FunctionDef(function) = member
+                ast::StmtKind::ClassDef(class) => {
+                    for member in class.body() {
+                        if let ast::StmtKind::FunctionDef(function) = member.classify()
                             && !graph.includes_method(module, function)
                         {
                             continue;
@@ -574,24 +607,23 @@ fn cast_targets(graph: &SourceGraph) -> HashSet<(ModuleId, usize)> {
 }
 
 pub(super) fn quoted_cast_arguments(
-    call: &ast::ExprCall,
-) -> Option<(&ast::ExprStringLiteral, &ast::Expr)> {
-    let (ast::Expr::StringLiteral(literal), value) = cast_arguments(call)? else {
-        return None;
-    };
+    call: ast::ExprCall<'_>,
+) -> Option<(ast::ExprStringLiteral<'_>, ast::Expr<'_>)> {
+    let (first, value) = cast_arguments(call)?;
+    let literal = first.as_string_literal_expr()?;
     Some((literal, value))
 }
 
 impl Checker<'_> {
     pub(super) fn quoted_cast<'a>(
         &self,
-        expression: &'a ast::Expr,
-    ) -> Option<(&'a ast::ExprStringLiteral, &'a ast::Expr)> {
-        let ast::Expr::Call(call) = expression else {
+        expression: ast::Expr<'a>,
+    ) -> Option<(ast::ExprStringLiteral<'a>, ast::Expr<'a>)> {
+        let ast::ExprKind::Call(call) = expression.classify() else {
             return None;
         };
-        if !self.has_static_namespace_root(&call.func)
-            || self.resolve(&call.func) != Some(Binding::Intrinsic(Intrinsic::Cast))
+        if !self.has_static_namespace_root(call.func())
+            || self.resolve(call.func()) != Some(Binding::Intrinsic(Intrinsic::Cast))
         {
             return None;
         }
@@ -612,7 +644,7 @@ pub(super) fn attribute_index(name: &str) -> Option<u32> {
 impl Checker<'_> {
     pub(super) fn typing_overload(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         intrinsic: Intrinsic,
     ) -> phase::Result<Expr, String> {
         use ir::TypingOperation as Op;
@@ -621,22 +653,33 @@ impl Checker<'_> {
             kind: ExprKind::Builtin(Builtin::Typing(op), args),
         };
         if intrinsic == Intrinsic::ClearOverloads {
-            if !call.arguments.args.is_empty() || !call.arguments.keywords.is_empty() {
+            if !call.arguments().args().is_empty() || !call.arguments().keywords().is_empty() {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "clear_overloads() takes no arguments",
                 ));
             }
             return Ok(result(Type::None, Op::Clear, vec![]));
         }
-        let argument = match (&*call.arguments.args, &*call.arguments.keywords) {
-            ([value], []) => value,
-            ([], [kw]) if kw.arg.as_ref().is_some_and(|s| s.as_str() == "func") => &kw.value,
+        let argument = match (&call.arguments().args(), &call.arguments().keywords()) {
+            (items0, items1)
+                if let Some([value]) = items0.as_array()
+                    && let Some([]) = items1.as_array() =>
+            {
+                value
+            }
+            (items0, items1)
+                if let Some([]) = items0.as_array()
+                    && let Some([kw]) = items1.as_array()
+                    && kw.arg().as_ref().is_some_and(|s| s.as_str() == "func") =>
+            {
+                kw.value()
+            }
             _ => {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "typing overload operations require one function",
                 ));
             }
@@ -664,12 +707,12 @@ impl Checker<'_> {
         }
         let f = self.expr(argument)?;
         if f.ty == Type::Unrepresented {
-            return Err(self.unsupported_builtin("typing's overload registry", argument));
+            return Err(self.unsupported_builtin("typing's overload registry", &argument));
         }
         if !matches!(f.ty, Type::Callable(_) | Type::FunctionRef) {
             return Err(error(
                 self.source,
-                argument,
+                &argument,
                 "typing overload operations require a known plain source function",
             ));
         }

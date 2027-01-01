@@ -15,10 +15,10 @@ pub(crate) struct Profile {
     suites: Option<ExcludedSuites>,
 }
 
-fn name(expr: &ast::Expr) -> Option<String> {
-    match expr {
-        ast::Expr::Name(n) => Some(n.id.to_string()),
-        ast::Expr::Attribute(a) => Some(format!("{}.{}", name(&a.value)?, a.attr)),
+fn name(expr: ast::Expr<'_>) -> Option<String> {
+    match expr.classify() {
+        ast::ExprKind::Name(n) => Some(n.id().to_string()),
+        ast::ExprKind::Attribute(a) => Some(format!("{}.{}", name(a.value())?, a.attr())),
         _ => None,
     }
 }
@@ -36,11 +36,11 @@ impl Profile {
             serde_json::from_slice(&definition).map_err(|e| format!("{}: {e}", path.display()))?;
         let mut suites = ExcludedSuites::new();
         for (module, source) in modules.iter().enumerate() {
-            for statement in &source.parsed.syntax().body {
-                let ast::Stmt::FunctionDef(function) = statement else {
+            for statement in source.parsed.syntax().body() {
+                let ast::StmtKind::FunctionDef(function) = statement.classify() else {
                     continue;
                 };
-                let qualified = format!("{}.{}", source.name, function.name);
+                let qualified = format!("{}.{}", source.name, function.name());
                 let Some(constraints) = rules.remove(&qualified) else {
                     continue;
                 };
@@ -52,7 +52,7 @@ impl Profile {
                         expected: &expected,
                         changed: false,
                     };
-                    for stmt in &function.body {
+                    for stmt in function.body() {
                         scan.visit_stmt(stmt);
                     }
                     if !scan.changed {
@@ -96,7 +96,7 @@ struct Selector<'a> {
 }
 
 impl Selector<'_> {
-    fn exclude(&mut self, body: &[ast::Stmt]) {
+    fn exclude(&mut self, body: ast::Suite<'_>) {
         if let (Some(first), Some(last)) = (body.first(), body.last()) {
             let range = TextRange::new(first.start(), last.end());
             self.suites.insert(
@@ -115,26 +115,28 @@ impl Selector<'_> {
 }
 
 impl<'a> Visitor<'a> for Selector<'_> {
-    fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
-        match stmt {
-            ast::Stmt::FunctionDef(_) | ast::Stmt::ClassDef(_) => return,
-            ast::Stmt::If(branch)
-                if name(&branch.test).as_deref() == Some(self.subject)
+    fn visit_stmt(&mut self, stmt: ast::Stmt<'a>) {
+        match stmt.classify() {
+            ast::StmtKind::FunctionDef(_) | ast::StmtKind::ClassDef(_) => return,
+            ast::StmtKind::If(branch)
+                if name(branch.test()).as_deref() == Some(self.subject)
                     && self.expected == "False" =>
             {
-                self.exclude(&branch.body)
+                self.exclude(branch.body())
             }
-            ast::Stmt::Match(branch) if name(&branch.subject).as_deref() == Some(self.subject) => {
-                let wanted = |case: &ast::MatchCase| matches!(&case.pattern, ast::Pattern::MatchValue(value) if name(&value.value).as_deref() == Some(self.expected));
+            ast::StmtKind::Match(branch)
+                if name(branch.subject()).as_deref() == Some(self.subject) =>
+            {
+                let wanted = |case: ast::MatchCase<'_>| matches!(case.pattern().classify(), ast::PatternKind::MatchValue(value) if name(value.value()).as_deref() == Some(self.expected));
                 // Bindings, guards and user comparison protocols can change which arm wins.
                 // Only accept an explicit member and a series of simple value/default patterns.
-                if branch.cases.iter().any(wanted) && branch.cases.iter().all(|case| case.guard.is_none() && (matches!(&case.pattern, ast::Pattern::MatchValue(value) if name(&value.value).is_some()) || case.pattern.is_irrefutable())) {
-                    for case in &branch.cases { if !wanted(case) { self.exclude(&case.body); } }
+                if branch.cases().iter().any(wanted) && branch.cases().iter().all(|case| case.guard().is_none() && (matches!(case.pattern().classify(), ast::PatternKind::MatchValue(value) if name(value.value()).is_some()) || case.pattern().is_irrefutable())) {
+                    for case in branch.cases() { if !wanted(case) { self.exclude(case.body()); } }
                 }
             }
             _ => {}
         }
-        walk_stmt(self, stmt);
+        walk_stmt(self, stmt.classify());
     }
 }
 

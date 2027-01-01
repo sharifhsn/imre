@@ -105,7 +105,7 @@ impl Signature {
 
 impl Checker<'_> {
     /// An unconditional initializer call supplies concrete callback types.
-    pub(super) fn fixed_callback_call(&self, call: &ast::ExprCall) -> bool {
+    pub(super) fn fixed_callback_call(&self, call: ast::ExprCall<'_>) -> bool {
         self.in_entry_module()
             && self.reachable
             && self
@@ -116,9 +116,9 @@ impl Checker<'_> {
     }
 
     /// An inferred callable layout needs a single source target to own its contract.
-    pub(super) fn callback_signature(&self, operand: &ast::Expr) -> Option<&Signature> {
+    pub(super) fn callback_signature(&self, operand: ast::Expr<'_>) -> Option<&Signature> {
         if let Some(binding) = self.local_function_binding(operand) {
-            return Some(&binding.target(self.source, operand).ok()?.signature);
+            return Some(&binding.target(self.source, &operand).ok()?.signature);
         }
         let types = self.graph.session.operand_types(self.module);
         self.functions.get(&types.function_declaration(operand)?)
@@ -126,7 +126,7 @@ impl Checker<'_> {
 
     pub(super) fn item_declaration(
         &self,
-        operand: &ast::Expr,
+        operand: ast::Expr<'_>,
         value: &Expr,
         item: Type,
     ) -> Option<TypeDeclaration> {
@@ -138,10 +138,10 @@ impl Checker<'_> {
 
     /// An eager consumer gets the items in a nonempty literal sequence without
     /// consulting live mutable storage or running another iterable's protocol.
-    pub(super) fn literal_callback_items(&self, source: &ast::Expr) -> bool {
-        let values = match source {
-            ast::Expr::List(list) => &list.elts,
-            ast::Expr::Tuple(tuple) => &tuple.elts,
+    pub(super) fn literal_callback_items(&self, source: ast::Expr<'_>) -> bool {
+        let values = match source.classify() {
+            ast::ExprKind::List(list) => &list.elts(),
+            ast::ExprKind::Tuple(tuple) => &tuple.elts(),
             _ => return false,
         };
         !values.is_empty()
@@ -596,7 +596,7 @@ impl<'a> Checker<'a> {
     pub(super) fn readline_value(
         &self,
         stream: Expr,
-        site: &ast::ExprAttribute,
+        site: ast::ExprAttribute<'_>,
     ) -> Result<Expr, String> {
         let ty = stream.ty;
         let result = match ty {
@@ -610,7 +610,7 @@ impl<'a> Checker<'a> {
             kind: ExprKind::Field(Box::new(Expr::local(0, context)), 0),
         };
         let kind = if ty == Type::StringIO {
-            let size = self.coerce(Expr::none(), self.types.optional(Type::Int), site)?;
+            let size = self.coerce(Expr::none(), self.types.optional(Type::Int), &site)?;
             ExprKind::Builtin(
                 Builtin::StringIo(ir::StringIoOperation::Read),
                 vec![receiver, size, Expr::boolean(true)],
@@ -889,9 +889,10 @@ impl<'a> Checker<'a> {
                     .map(|p| p.ty)
                     .eq(signature.params.iter().map(|p| p.ty))
                 && class.methods[method.index]
-                    .parameters
-                    .iter_non_variadic_params()
-                    .all(|p| p.default.as_deref().is_none_or(ast::Expr::is_literal_expr))
+                    .node()
+                    .parameters()
+                    .iter_non_variadic()
+                    .all(|p| p.default().is_none_or(ast::Expr::is_literal_expr))
             {
                 original.method.unwrap()
             } else {
@@ -1031,7 +1032,7 @@ impl<'a> Checker<'a> {
     /// An escaping callable has no environment to store enclosing locals.
     pub(super) fn lambda_value(
         &mut self,
-        lambda: &ast::ExprLambda,
+        lambda: ast::ExprLambda<'_>,
         parameters: Option<Vec<Type>>,
         returns: Option<Type>,
     ) -> Result<Expr, String> {
@@ -1041,13 +1042,13 @@ impl<'a> Checker<'a> {
     /// An immediate iterator invokes its lambda in a fresh lexical frame on every
     /// pull. Its private arguments read enclosing slots at that point, so later
     /// rebinding is visible without creating an escaping closure.
-    pub(super) fn pull_lambda(&mut self, lambda: &ast::ExprLambda) -> Result<Expr, String> {
+    pub(super) fn pull_lambda(&mut self, lambda: ast::ExprLambda<'_>) -> Result<Expr, String> {
         self.immediate_lambda(lambda, Vec::new())
     }
 
     pub(super) fn immediate_lambda(
         &mut self,
-        lambda: &ast::ExprLambda,
+        lambda: ast::ExprLambda<'_>,
         args: Vec<Expr>,
     ) -> Result<Expr, String> {
         let parameters = args.iter().map(|arg| arg.ty).collect();
@@ -1056,40 +1057,40 @@ impl<'a> Checker<'a> {
 
     fn lower_lambda(
         &mut self,
-        lambda: &ast::ExprLambda,
+        lambda: ast::ExprLambda<'_>,
         parameters: Option<Vec<Type>>,
         returns: Option<Type>,
         immediate: Option<Vec<Expr>>,
     ) -> Result<Expr, String> {
         let pull = immediate.is_some();
-        if matches!(*lambda.body, ast::Expr::Yield(_)) {
-            return Err(self.unsupported_builtin("generator lambda", lambda));
+        if matches!(lambda.body().classify(), ast::ExprKind::Yield(_)) {
+            return Err(self.unsupported_builtin("generator lambda", &lambda));
         }
         let layout = Kind::UnsupportedRepresentation;
-        let declared = lambda.parameters.as_deref();
+        let declared = lambda.parameters();
         let object_signature = declared.is_some_and(|parameters| {
-            parameters.vararg.is_some()
-                || parameters.kwarg.is_some()
-                || !parameters.kwonlyargs.is_empty()
+            parameters.first_vararg().is_some()
+                || parameters.last_kwarg().is_some()
+                || !parameters.iter_keyword_only().next().is_none()
                 || parameters
-                    .iter_non_variadic_params()
-                    .any(|parameter| parameter.default.is_some())
+                    .iter_non_variadic()
+                    .any(|parameter| parameter.default().is_some())
         });
         let mut unavailable = object_signature.then(|| {
             self.classified_error(
                 layout,
-                lambda,
+                &lambda,
                 "lambda parameters must be positional and required. Use a named function for defaults",
             )
         });
         let names = declared
             .into_iter()
-            .flat_map(|parameters| parameters.iter_non_variadic_params())
+            .flat_map(|parameters| parameters.iter_non_variadic())
             .collect::<Vec<_>>();
         let parameters = if object_signature {
             for parameter in &names {
-                if let Some(default) = &parameter.default {
-                    self.expr(default)?;
+                if let Some(default) = &parameter.default() {
+                    self.expr(*default)?;
                 }
             }
             vec![Type::Unrepresented; names.len()]
@@ -1099,7 +1100,7 @@ impl<'a> Checker<'a> {
             if !names.is_empty() {
                 unavailable = Some(self.classified_error(
                     Kind::UnsupportedRepresentation,
-                    lambda,
+                    &lambda,
                     "lambda parameters need concrete types. Use an annotated function",
                 ));
             }
@@ -1108,29 +1109,27 @@ impl<'a> Checker<'a> {
         if parameters.len() != names.len() {
             return Err(error(
                 self.source,
-                lambda,
+                &lambda,
                 "lambda parameter count does not match its Callable context",
             ));
         }
-        let (reads, mut bound) = function_scope::expression_bindings(&lambda.body);
+        let (reads, mut bound) = function_scope::expression_bindings(lambda.body());
         bound.extend(names.iter().map(|parameter| parameter.name().to_string()));
         let variadics = declared
             .into_iter()
             .flat_map(|params| {
                 params
-                    .vararg
-                    .as_deref()
+                    .first_vararg()
                     .map(|param| (param, self.types.var_tuple(Type::Unrepresented)))
                     .into_iter()
                     .chain(
                         params
-                            .kwarg
-                            .as_deref()
+                            .last_kwarg()
                             .map(|param| (param, self.types.dict(Type::Str, Type::Unrepresented))),
                     )
             })
             .collect::<Vec<_>>();
-        bound.extend(variadics.iter().map(|(param, _)| param.name.to_string()));
+        bound.extend(variadics.iter().map(|(param, _)| param.name().to_string()));
         let mut captures = reads
             .into_iter()
             .filter(|name| !bound.contains(name))
@@ -1140,7 +1139,7 @@ impl<'a> Checker<'a> {
             unavailable.get_or_insert_with(|| {
                 self.classified_error(
                     layout,
-                    lambda,
+                    &lambda,
                     "this lambda captures a changing value. Pass it explicitly to a named function",
                 )
             });
@@ -1169,7 +1168,7 @@ impl<'a> Checker<'a> {
             .filter(|name| !bound.contains(name));
         let mut params = Vec::new();
         for (parameter, &ty) in names.iter().zip(&parameters) {
-            let slot = helper.bind_parameter(&parameter.parameter, ty, None, None)?;
+            let slot = helper.bind_parameter(*parameter, ty, None, None)?;
             params.push(slot);
         }
         for (parameter, ty) in variadics {
@@ -1181,13 +1180,13 @@ impl<'a> Checker<'a> {
             if !self.assigned.contains(&source) {
                 return Err(error(
                     self.source,
-                    lambda,
+                    &lambda,
                     "captured local may be uninitialized",
                 ));
             }
             // A later pull may see a different optional or union arm.
             let value = self.local(source);
-            let slot = helper.declare_binding(&name, value.ty, lambda, true, None)?;
+            let slot = helper.declare_binding(&name, value.ty, &lambda, true, None)?;
             helper.assigned.insert(slot);
             // An escaping lambda reads the later cell value. Only its lexical annotation survives.
             let origin = if pull {
@@ -1203,16 +1202,16 @@ impl<'a> Checker<'a> {
             args.push(value);
         }
         let result = if let Some(returns) = returns {
-            helper.expr_expected(&lambda.body, returns)
+            helper.expr_expected(lambda.body(), returns)
         } else {
-            helper.expr(&lambda.body)
+            helper.expr(lambda.body())
         };
         let body = helper.finish_region(result)?;
         let returns = body.ty;
         let body = vec![Statement::Return(body)];
         self.outlined.insert(lambda.range());
         if self.inference.is_none() {
-            helper.source_reads().visit_expr(&lambda.body);
+            helper.source_reads().visit_expr(lambda.body());
         }
         self.helpers.finish(
             id,
@@ -1257,7 +1256,11 @@ impl<'a> Checker<'a> {
     }
 
     /// Callable types contain positional types, not parameter names or defaults.
-    pub(super) fn invoke(&mut self, call: &ast::ExprCall, callable: Expr) -> Result<Expr, String> {
+    pub(super) fn invoke(
+        &mut self,
+        call: ast::ExprCall<'_>,
+        callable: Expr,
+    ) -> Result<Expr, String> {
         if let Some(binding) = self.fixed_len(&callable) {
             let result = self.named_builtin_call(call, "len")?;
             return Ok(match binding {
@@ -1271,7 +1274,7 @@ impl<'a> Checker<'a> {
         if callable.ty == Type::FunctionValue {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "an indirect call through Callable[..., Any] needs an exact signature",
             ));
         }
@@ -1281,11 +1284,11 @@ impl<'a> Checker<'a> {
         if let Type::Class(class) = callable.ty
             && self.classes.declares_call(class)
         {
-            self.require_call_slots(class, call)?;
-            return self.dispatch_record(class, callable, call, |checker, layout, receiver| {
+            self.require_call_slots(class, &call)?;
+            return self.dispatch_record(class, callable, &call, |checker, layout, receiver| {
                 let signature = checker.classes.methods[layout]
                     .get("__call__")
-                    .ok_or_else(|| error(checker.source, call, "record is not callable"))?
+                    .ok_or_else(|| error(checker.source, &call, "record is not callable"))?
                     .clone();
                 checker.source_call(call, &signature, Some(receiver), 1)
             });
@@ -1297,28 +1300,36 @@ impl<'a> Checker<'a> {
             return self.bind_cmp_key(call, callable, frame);
         }
         let callable = if callable.ty == Type::FunctionRef
-            && call.arguments.args.is_empty()
-            && call.arguments.keywords.is_empty()
+            && call.arguments().args().is_empty()
+            && call.arguments().keywords().is_empty()
         {
             typing::typed_function(callable, self.types.callable(vec![], Type::None))
         } else {
             callable
         };
         if callable.ty == Type::OverloadStub {
-            if call.arguments.args.iter().any(ast::Expr::is_starred_expr)
-                || call.arguments.keywords.iter().any(|kw| kw.arg.is_none())
+            if call
+                .arguments()
+                .args()
+                .iter()
+                .any(ast::Expr::is_starred_expr)
+                || call
+                    .arguments()
+                    .keywords()
+                    .iter()
+                    .any(|kw| kw.arg().is_none())
             {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "expanded arguments to an overload dummy require runtime argument validation",
                 ));
             }
             let mut args = call
-                .arguments
-                .args
+                .arguments()
+                .args()
                 .iter()
-                .chain(call.arguments.keywords.iter().map(|k| &k.value))
+                .chain(call.arguments().keywords().iter().map(|k| k.value()))
                 .collect::<Vec<_>>();
             args.sort_by_key(|e| e.range().start());
             let mut body = vec![Statement::Expr(callable)];
@@ -1331,9 +1342,9 @@ impl<'a> Checker<'a> {
                 .checked_missing_argument(self.module, call.range());
             self.graph.checked_keywords(
                 self.module,
-                call.arguments.keywords.iter().map(Ranged::range),
+                call.arguments().keywords().iter().map(|node| node.range()),
             );
-            for arg in &call.arguments.args {
+            for arg in call.arguments().args() {
                 self.graph.checked_excess_argument(self.module, arg.range());
             }
             return Ok(Expr {
@@ -1357,7 +1368,7 @@ impl<'a> Checker<'a> {
         if let Type::Class(class) = callable.ty
             && self.bundled_mock_class(class, "_PatchFactory")
         {
-            return Err(self.unsupported_builtin("unittest.mock.patch", call));
+            return Err(self.unsupported_builtin("unittest.mock.patch", &call));
         }
         if let Type::Class(class) = callable.ty
             && self.native_mock(class)
@@ -1371,7 +1382,7 @@ impl<'a> Checker<'a> {
             let signature = self.classes.methods[base].get("__init__").ok_or_else(|| {
                 error(
                     self.source,
-                    call,
+                    &call,
                     "class factory requires a known initializer",
                 )
             })?;
@@ -1414,7 +1425,7 @@ impl<'a> Checker<'a> {
         if let Some((signature, receiver)) = self.saved_method(callable.ty) {
             // A required positional instance call already has its receiver-bound ABI.
             let bind_declaration = receiver.is_none_or(|ty| ty == Type::BuiltinClass)
-                || !call.arguments.keywords.is_empty()
+                || !call.arguments().keywords().is_empty()
                 || signature.has_defaults_after_receiver();
             if !signature.asynchronous && bind_declaration {
                 let signature = signature.clone();
@@ -1444,7 +1455,7 @@ impl<'a> Checker<'a> {
             .ok_or_else(|| {
                 error(
                     self.source,
-                    call,
+                    &call,
                     "an indirect call requires an exact Callable signature",
                 )
             })?;
@@ -1458,34 +1469,38 @@ impl<'a> Checker<'a> {
 
     fn positional_invoke(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         callable: Expr,
         params: Vec<Type>,
         returns: Type,
         optional: Option<Type>,
     ) -> Result<Expr, String> {
-        let needs_cell_default = call.arguments.args.len() < params.len()
+        let needs_cell_default = call.arguments().args().len() < params.len()
             && matches!(callable.kind, ExprKind::Local(slot)
                 if self.assigned.value_source(slot) == Some(ValueSource::ReboundMethod));
-        if !call.arguments.keywords.is_empty()
-            || (call.arguments.args.len() != params.len() && !needs_cell_default)
+        if !call.arguments().keywords().is_empty()
+            || (call.arguments().args().len() != params.len() && !needs_cell_default)
         {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "indirect calls require the full positional Callable signature; keywords and omitted defaults are unsupported",
             ));
         }
         if let Some(ValueSource::CapturedArgument(error, _)) = self.value_source(&callable)
             && self.fixed_callback_call(call)
-            && call.arguments.args.iter().all(ast::Expr::is_literal_expr)
+            && call
+                .arguments()
+                .args()
+                .iter()
+                .all(ast::Expr::is_literal_expr)
         {
             return Err((*error).clone());
         }
         let local = call
-            .func
+            .func()
             .as_name_expr()
-            .and_then(|name| self.names.get(name.id.as_str()));
+            .and_then(|name| self.names.get(name.id()));
         let saved = match &callable.kind {
             ExprKind::Local(slot) => self.saved_call_target(*slot),
             _ => None,
@@ -1512,24 +1527,25 @@ impl<'a> Checker<'a> {
             && self.asynchronous
             && matches!(self.value_source(&callable), Some(ValueSource::CoroutineCallback(_, target))
                 if self.types.coroutine_target(target).is_none());
-        let mut values = Vec::with_capacity(call.arguments.args.len() + usize::from(cold_frame));
+        let mut values =
+            Vec::with_capacity(call.arguments().args().len() + usize::from(cold_frame));
         let source = self.source;
         // An omitted expression may have a source contract of its own. The ordinary
         // binder checks the call whenever its unevaluated tail contains one.
         let last_source_operand = std::cell::LazyCell::new(|| {
-            call.arguments.args.iter().rposition(|arg| {
+            call.arguments().args().iter().rposition(|arg| {
                 !arg.is_literal_expr() || calls::scalar_literal(arg, source).is_err()
             })
         });
         let origin = self.value_source(&callable);
-        for (slot, (argument, ty)) in call.arguments.args.iter().zip(params).enumerate() {
+        for (slot, (argument, ty)) in call.arguments().args().iter().zip(params).enumerate() {
             let checked_tail = || last_source_operand.is_none_or(|last| last <= slot);
             let value = if slot == 0 && index_callable {
                 let value = self.expr(argument)?;
                 if self.terminating_operand(&value) && checked_tail() {
                     value
                 } else {
-                    self.index_value(value, argument)?
+                    self.index_value(value, &argument)?
                 }
             } else {
                 let context = sequence_callee.map_or(ty, |(inference, id)| {
@@ -1564,7 +1580,7 @@ impl<'a> Checker<'a> {
                         {
                             return inference.bind_sequence(id, slot, member, checker, value, site);
                         }
-                        checker.coerce(value, expected, site).map_err(|error| {
+                        checker.coerce(value, expected, &site).map_err(|error| {
                             if !local_callable {
                                 return error;
                             }
@@ -1576,7 +1592,7 @@ impl<'a> Checker<'a> {
                                 && matches!(&error, Failure::Diagnostic(d) if d.kind == Kind::ExactType)
                                 && matches!(checker.value_source(&callable), Some(ValueSource::Function(_)))
                             {
-                                return checker.unsupported_builtin("a converted callable argument", site);
+                                return checker.unsupported_builtin("a converted callable argument", &site);
                             }
                             let Some(parameter) = checker
                                 .graph
@@ -1595,9 +1611,9 @@ impl<'a> Checker<'a> {
                             // Without a witnessed invocation the fixed ABI is speculative.
                             if !parameter && declaration.is_none() && saved.is_none()
                                 && matches!(&error, Failure::Diagnostic(d) if d.kind == Kind::ExactType)
-                                && checker.graph.session.reads_parameter(checker.module, &call.func)
+                                && checker.graph.session.reads_parameter(checker.module, call.func())
                             {
-                                return checker.unsupported_builtin("an inferred callback argument", site);
+                                return checker.unsupported_builtin("an inferred callback argument", &site);
                             }
                             error
                                 .expected_from(declaration, site.range())
@@ -1619,7 +1635,7 @@ impl<'a> Checker<'a> {
         if needs_cell_default {
             // The checked positional ABI constrains supplied arguments. The current
             // function in the shared cell owns the defaults for the remaining slots.
-            self.defer_layout_error(call);
+            self.defer_layout_error(&call);
             return Ok(Expr {
                 ty: returns,
                 ..Expr::unrepresented()
@@ -1627,7 +1643,7 @@ impl<'a> Checker<'a> {
         }
         if eager {
             let failure =
-                self.classified_error(Kind::UnsupportedRepresentation, call, EAGER_CALLBACK_ABI);
+                self.classified_error(Kind::UnsupportedRepresentation, &call, EAGER_CALLBACK_ABI);
             if self.missing_operation(&failure) {
                 return Ok(Expr {
                     ty: returns,

@@ -7,8 +7,8 @@ impl Checker<'_> {
     /// The first store of a nonempty counted loop determines the layout of
     /// a fresh local initialized to None. There must be no way to observe the
     /// placeholder, even when evaluating the replacement raises an exception.
-    pub(super) fn overwritten_placeholder(&self, name: &str, next: Option<&ast::Stmt>) -> bool {
-        let Some(ast::Stmt::For(loop_)) = next else {
+    pub(super) fn overwritten_placeholder(&self, name: &str, next: Option<ast::Stmt<'_>>) -> bool {
+        let Some(ast::StmtKind::For(loop_)) = next.map(|node| node.classify()) else {
             return false;
         };
         if name == "range"
@@ -19,33 +19,42 @@ impl Checker<'_> {
             || self.block_depth != self.loop_breaks.len() + 1
             || !self.local_functions.is_empty()
             || !self.named_generators.is_empty()
-            || loop_.is_async
-            || !loop_.orelse.is_empty()
-            || !matches!(&*loop_.target, ast::Expr::Name(n) if n.id != name)
+            || loop_.is_async()
+            || !loop_.orelse().is_empty()
+            || !matches!(loop_.target().classify(), ast::ExprKind::Name(n) if n.id() != name)
         {
             return false;
         }
-        let Some(call) = loop_.iter.as_call_expr() else {
+        let Some(call) = loop_.iter().as_call_expr() else {
             return false;
         };
-        let [ast::Expr::NumberLiteral(stop)] = call.arguments.args.as_ref() else {
+        let Some([ast::ExprKind::NumberLiteral(stop)]) = call
+            .arguments()
+            .args()
+            .as_array()
+            .map(|nodes| nodes.map(|node| node.classify()))
+        else {
             return false;
         };
-        if !self.unshadowed_builtin(&call.func, "range")
-            || !call.arguments.keywords.is_empty()
-            || !matches!(&stop.value, ast::Number::Int(n) if n.as_i64().is_some_and(|n| n > 0))
+        if !self.unshadowed_builtin(call.func(), "range")
+            || !call.arguments().keywords().is_empty()
+            || !matches!(&stop.value(), ast::Number::Int(n) if n.as_i64().is_some_and(|n| n > 0))
         {
             return false;
         }
-        let [ast::Stmt::Assign(store), tail @ ..] = loop_.body.as_slice() else {
+        let Some(((ast::StmtKind::Assign(store),), tail)) = loop_
+            .body()
+            .split_first_chunk()
+            .map(|([node0], tail)| ((node0.classify(),), tail))
+        else {
             return false;
         };
-        if !matches!(store.targets.as_slice(), [ast::Expr::Name(n)] if n.id == name)
+        if !matches!(store.targets().as_array().map(|nodes|nodes.map(|node|node.classify())), Some([ast::ExprKind::Name(n)]) if n.id() == name)
             || narrowing::assigned_names(tail).contains(name)
         {
             return false;
         }
-        let (reads, writes) = function_scope::expression_bindings(&store.value);
+        let (reads, writes) = function_scope::expression_bindings(store.value());
         !reads.contains(name) && !writes.contains(name)
     }
 }
@@ -110,7 +119,7 @@ impl BooleanExits {
     pub(super) fn operand(
         &mut self,
         checker: &mut Checker<'_>,
-        operand: &ast::Expr,
+        operand: ast::Expr<'_>,
         and: bool,
         known: Option<bool>,
     ) {
@@ -119,7 +128,7 @@ impl BooleanExits {
         // condition in the IR so its normal evaluation still occurs.
         let known = known.or_else(|| {
             let (value, present) = narrowing::none_identity(operand.as_compare_expr()?, true)?;
-            let slot = checker.stored_name(value.as_name_expr()?.id.as_str())?;
+            let slot = checker.stored_name(value.as_name_expr()?.id())?;
             if !checker.assigned.contains(&slot) {
                 return None;
             }
@@ -538,38 +547,38 @@ impl Checker<'_> {
     /// storage and must not change a concrete result into an optional result.
     pub(super) fn named_expression(
         &mut self,
-        expression: &ast::ExprNamed,
+        expression: ast::ExprNamed<'_>,
         expected: Option<Type>,
     ) -> Result<Expr, String> {
-        let ast::Expr::Name(name) = &*expression.target else {
+        let ast::ExprKind::Name(name) = expression.target().classify() else {
             return Err(error(
                 self.source,
-                expression,
+                &expression,
                 "assignment expressions require a local name",
             ));
         };
-        if self.comprehension_targets.contains(name.id.as_str()) {
+        if self.comprehension_targets.contains(name.id()) {
             return Err(error(
                 self.source,
-                expression,
+                &expression,
                 "assignment expressions cannot rebind a comprehension iteration variable",
             ));
         }
-        if expression.value.is_bool_op_expr() {
+        if expression.value().is_bool_op_expr() {
             // An unrolled loop can check the same source with different operands.
             self.stable_selections.remove(&expression.range());
         }
-        let existing = self.names.get(name.id.as_str()).copied();
+        let existing = self.names.get(name.id()).copied();
         let value = if let Some(slot) = existing {
             self.assignment_rhs(
-                &expression.target,
-                &expression.value,
+                expression.target(),
+                expression.value(),
                 (self.locals[slot], self.declared_slots.get(&slot).copied()),
             )?
         } else {
             // A new binding inherits literal context, not the consumer's type:
             // an optional guard can return a different type through `and`.
-            self.boolean_operand(&expression.value, expected)?
+            self.boolean_operand(expression.value(), expected)?
         };
         let value = unpromoted(value);
         let storage = existing.map_or(value.ty, |slot| self.locals[slot]);
@@ -577,22 +586,22 @@ impl Checker<'_> {
             self.keep_module_list_layout(&value);
             Cow::Borrowed(&value)
         } else {
-            Cow::Owned(self.coerce(value.clone(), storage, expression)?)
+            Cow::Owned(self.coerce(value.clone(), storage, &expression)?)
         };
-        let slot = self.declare(name.id.as_str(), storage, name)?;
+        let slot = self.declare(name.id(), storage, &name)?;
         if let Some(&declaration) = self.declared_slots.get(&slot) {
-            self.declare_container(&stored, declaration, expression);
+            self.declare_container(&stored, declaration, &expression);
         }
         self.assigned_value(slot, &stored);
         if let Some(exports) = &mut self.comprehension_exports {
-            exports.insert(name.id.to_string(), slot);
+            exports.insert(name.id().to_string(), slot);
         }
         if value.ty.builtin_scalar_name().is_some()
             && matches!(
                 value.kind,
                 ExprKind::BooleanValue(..) | ExprKind::Boolean(..)
             )
-            && expression.value.is_bool_op_expr()
+            && expression.value().is_bool_op_expr()
         {
             self.stable_selections.insert(expression.range());
         }
@@ -607,44 +616,44 @@ impl Checker<'_> {
     /// checked and narrows subsequent uses to the member actually stored.
     pub(super) fn widen_reassigned_text(
         &mut self,
-        name: &ast::ExprName,
-        rhs: &ast::Expr,
+        name: ast::ExprName<'_>,
+        rhs: ast::Expr<'_>,
         lowered: &mut [Statement],
-        later: &[ast::Stmt],
+        later: ast::Suite<'_>,
     ) -> Result<(), String> {
         let [Statement::Assign(slot, value)] = lowered else {
             return Ok(());
         };
         let list = self.types.list(Type::Str);
-        let other = match (value.ty, rhs) {
-            (Type::Str, ast::Expr::StringLiteral(_)) => Type::Bytes,
-            (Type::Bytes, ast::Expr::BytesLiteral(_)) => Type::Str,
+        let other = match (value.ty, rhs.classify()) {
+            (Type::Str, ast::ExprKind::StringLiteral(_)) => Type::Bytes,
+            (Type::Bytes, ast::ExprKind::BytesLiteral(_)) => Type::Str,
             (ty, _) if ty == list => Type::Str,
             _ => return Ok(()),
         };
         // An annotation starts a new storage contract. A delete ends the
         // current binding, so neither can supply a layout for its predecessor.
-        let changes_layout = later.iter().find_map(|stmt| match stmt {
-            ast::Stmt::Assign(a) if matches!(a.targets.as_slice(), [ast::Expr::Name(n)] if n.id == name.id) => {
+        let changes_layout = later.iter().find_map(|stmt| match stmt.classify() {
+            ast::StmtKind::Assign(a) if matches!(a.targets().as_array().map(|nodes|nodes.map(|node|node.classify())), Some([ast::ExprKind::Name(n)]) if n.id() == name.id()) => {
                 Some(if value.ty == list {
-                    self.graph.session.scalar_type(self.module, &a.value) == Some(other)
+                    self.graph.session.scalar_type(self.module, a.value()) == Some(other)
                 } else {
-                    matches!((other, a.value.as_ref()), (Type::Str, ast::Expr::StringLiteral(_)) | (Type::Bytes, ast::Expr::BytesLiteral(_)))
+                    matches!((other, a.value().classify()), (Type::Str, ast::ExprKind::StringLiteral(_)) | (Type::Bytes, ast::ExprKind::BytesLiteral(_)))
                 })
             }
-            ast::Stmt::AnnAssign(a) if a.target.as_name_expr().is_some_and(|n| n.id == name.id) => Some(false),
-            ast::Stmt::Delete(d) if d.targets.iter().any(|t| t.as_name_expr().is_some_and(|n| n.id == name.id)) => Some(false),
+            ast::StmtKind::AnnAssign(a) if a.target().as_name_expr().is_some_and(|n| n.id() == name.id()) => Some(false),
+            ast::StmtKind::Delete(d) if d.targets().iter().any(|t| t.as_name_expr().is_some_and(|n| n.id() == name.id())) => Some(false),
             _ => None,
         });
         // A walrus in the first RHS may already have emitted reads and writes
         // of this slot at its original type.
         if changes_layout == Some(true)
-            && !narrowing::expression_assignments(rhs).contains(name.id.as_str())
+            && !narrowing::expression_assignments(rhs).contains(name.id())
         {
             let union = self.types.union(&[value.ty, other]).unwrap();
             // Move the just-lowered RHS into the tagged value without cloning its IR.
             let original = std::mem::replace(value, self.local(*slot));
-            *value = self.coerce(original, union, name)?;
+            *value = self.coerce(original, union, &name)?;
             self.locals[*slot] = union;
             self.assigned_value(*slot, value);
         }
@@ -656,21 +665,21 @@ impl Checker<'_> {
     /// or helper functions before their actual source evaluation point.
     pub(super) fn assignment_context(
         &self,
-        target: &ast::Expr,
-        rhs: Option<&ast::Expr>,
+        target: ast::Expr<'_>,
+        rhs: Option<ast::Expr<'_>>,
     ) -> Option<(Type, Option<TypeDeclaration>)> {
-        let receiver = match target {
-            ast::Expr::Attribute(attribute) => &*attribute.value,
-            ast::Expr::Subscript(subscript) => &*subscript.value,
+        let receiver = match target.classify() {
+            ast::ExprKind::Attribute(attribute) => &attribute.value(),
+            ast::ExprKind::Subscript(subscript) => &subscript.value(),
             _ => return None,
         };
         let object = receiver;
         if let Some(name) = object.as_name_expr()
-            && let Some(&slot) = self.names.get(name.id.as_str())
+            && let Some(&slot) = self.names.get(name.id())
             && self.locals[slot] == Type::Unrepresented
             && !self.narrowed.contains_key(&slot)
-            && !self.is_class_receiver(object)
-            && self.graph.resolve(self.module, object).is_none()
+            && !self.is_class_receiver(*object)
+            && self.graph.resolve(self.module, *object).is_none()
         {
             return None;
         }
@@ -695,38 +704,38 @@ impl Checker<'_> {
         probe.assigned = self.assigned.clone();
         probe.narrowed = self.narrowed.clone();
         probe.comprehension_targets = self.comprehension_targets.clone();
-        match target {
-            ast::Expr::Attribute(attribute) => {
-                if let Some(class) = probe.class_reference(&attribute.value)
-                    && let Some(ty) = probe.class_data_type(class, attribute.attr.as_str())
+        match target.classify() {
+            ast::ExprKind::Attribute(attribute) => {
+                if let Some(class) = probe.class_reference(attribute.value())
+                    && let Some(ty) = probe.class_data_type(class, attribute.attr().as_str())
                 {
                     return Some((ty, None));
                 }
-                let receiver = Self::weak_target(probe.expr(&attribute.value).ok()?);
-                if let Some(field) = self.setup_field(receiver.ty, attribute.attr.as_str())
+                let receiver = Self::weak_target(probe.expr(attribute.value()).ok()?);
+                if let Some(field) = self.setup_field(receiver.ty, attribute.attr().as_str())
                     && field.shared.is_none()
                     && self.types.element(field.ty).is_some()
                 {
                     return Some((field.ty, None));
                 }
-                if let Some(ty) = self.function_list(receiver.ty, attribute.attr.as_str()) {
+                if let Some(ty) = self.function_list(receiver.ty, attribute.attr().as_str()) {
                     return Some((ty, None));
                 }
                 // A mock accepts arbitrary effects and return values, including empty containers.
                 if self.native_mock_instance(receiver.ty)
-                    && matches!(attribute.attr.as_str(), "side_effect" | "return_value")
+                    && matches!(attribute.attr().as_str(), "side_effect" | "return_value")
                 {
                     return rhs
                         .and_then(|value| self.empty_argument_type(value))
                         .map(|ty| (ty, None));
                 }
                 if let Type::Class(class) = receiver.ty
-                    && let Some(ty) = probe.class_data_type(class, attribute.attr.as_str())
+                    && let Some(ty) = probe.class_data_type(class, attribute.attr().as_str())
                 {
                     return Some((ty, None));
                 }
                 if let Type::ChainMap(id) = receiver.ty
-                    && attribute.attr.as_str() == "maps"
+                    && attribute.attr().as_str() == "maps"
                 {
                     return Some((self.types.list(Type::Dict(id)), None));
                 }
@@ -737,7 +746,7 @@ impl Checker<'_> {
                     };
                 }
                 if matches!(receiver.ty, Type::ModuleSpec(_))
-                    && attribute.attr.as_str() == "has_location"
+                    && attribute.attr().as_str() == "has_location"
                 {
                     return None; // its descriptor applies bool() to the original RHS.
                 }
@@ -753,7 +762,7 @@ impl Checker<'_> {
                                 && self.types.unary_object_callback(*ty)
                                 && rhs
                                     .and_then(ast::Expr::as_name_expr)
-                                    .and_then(|name| self.names.get(name.id.as_str()))
+                                    .and_then(|name| self.names.get(name.id()))
                                     .is_some_and(|&slot| self.locals[slot] == Type::BuiltinClass))
                     })
                     .map(|(owner, index, ty)| {
@@ -765,8 +774,8 @@ impl Checker<'_> {
                         (ty, site)
                     })
             }
-            ast::Expr::Subscript(subscript) => {
-                let receiver = probe.expr(&subscript.value).ok()?;
+            ast::ExprKind::Subscript(subscript) => {
+                let receiver = probe.expr(subscript.value()).ok()?;
                 self.keep_module_list_layout(&receiver);
                 let declaration = probe.value_declaration(&receiver);
                 if probe.inferred_storage(&receiver).is_some()
@@ -779,7 +788,7 @@ impl Checker<'_> {
                     return None;
                 }
                 if matches!(receiver.ty, Type::ListInt | Type::List(_))
-                    && subscript.slice.is_slice_expr()
+                    && subscript.slice().is_slice_expr()
                 {
                     // A slice consumes items, not a single element.
                     return rhs
@@ -788,7 +797,7 @@ impl Checker<'_> {
                 }
                 if matches!(receiver.ty, Type::Document(_)) {
                     return Some((
-                        if matches!(&*subscript.slice, ast::Expr::Slice(_)) {
+                        if matches!(subscript.slice().classify(), ast::ExprKind::Slice(_)) {
                             self.types.list(documents::ANY)
                         } else {
                             documents::ANY
@@ -800,7 +809,7 @@ impl Checker<'_> {
                     return Some((Type::JsonValue, declaration));
                 }
                 if let Some(fields) = self.types.dictionary_fields(receiver.ty) {
-                    return typed_dictionaries::field(&fields, &subscript.slice)
+                    return typed_dictionaries::field(&fields, subscript.slice())
                         .map(|ty| (ty, declaration));
                 }
                 self.types

@@ -28,7 +28,7 @@ impl Checker<'_> {
     /// Evaluate the RHS and target before the has_location descriptor invokes bool().
     pub(super) fn set_module_spec_location(
         &mut self,
-        attr: &ast::ExprAttribute,
+        attr: ast::ExprAttribute<'_>,
         receiver: Expr,
         value: Expr,
     ) -> Result<Statement, String> {
@@ -45,7 +45,7 @@ impl Checker<'_> {
         })
     }
 
-    pub(super) fn module_spec(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn module_spec(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         let params = ["name", "loader", "origin", "loader_state", "is_package"].map(|name| {
             let required = matches!(name, "name" | "loader");
             Parameter {
@@ -87,19 +87,19 @@ impl Checker<'_> {
             ty: optional_list,
             kind: ExprKind::Conditional(
                 Box::new(package),
-                Box::new(self.coerce(empty(), optional_list, call)?),
-                Box::new(self.coerce(Expr::none(), optional_list, call)?),
+                Box::new(self.coerce(empty(), optional_list, &call)?),
+                Box::new(self.coerce(Expr::none(), optional_list, &call)?),
             ),
         };
         let fields = vec![
             get(NAME),
             get(LOADER),
-            self.coerce(get(ORIGIN), optional_str, call)?,
+            self.coerce(get(ORIGIN), optional_str, &call)?,
             get(STATE),
             locations,
             empty(),
             Expr::boolean(false),
-            self.coerce(Expr::none(), optional_str, call)?,
+            self.coerce(Expr::none(), optional_str, &call)?,
         ];
         Ok(roots.finish(Expr {
             ty: self
@@ -112,9 +112,9 @@ impl Checker<'_> {
     pub(super) fn module_spec_field(
         &self,
         id: usize,
-        attr: &ast::ExprAttribute,
+        attr: ast::ExprAttribute<'_>,
     ) -> Result<(usize, Type), String> {
-        let index = match attr.attr.as_str() {
+        let index = match attr.attr().as_str() {
             "name" => NAME,
             "loader" => LOADER,
             "origin" => ORIGIN,
@@ -123,8 +123,14 @@ impl Checker<'_> {
             "_uninitialized_submodules" => UNINITIALIZED,
             "has_location" | "_set_fileattr" => LOCATION,
             "cached" | "_cached" => CACHED,
-            "parent" => return Err(error(self.source, attr, "ModuleSpec.parent is read-only")),
-            _ => return Err(error(self.source, attr, "unsupported ModuleSpec attribute")),
+            "parent" => return Err(error(self.source, &attr, "ModuleSpec.parent is read-only")),
+            _ => {
+                return Err(error(
+                    self.source,
+                    &attr,
+                    "unsupported ModuleSpec attribute",
+                ));
+            }
         };
         Ok((index, self.types.module_spec_fields(id)[index]))
     }
@@ -133,12 +139,12 @@ impl Checker<'_> {
         &mut self,
         receiver: Expr,
         id: usize,
-        attr: &ast::ExprAttribute,
+        attr: ast::ExprAttribute<'_>,
     ) -> Result<Expr, String> {
         let types = self.types.module_spec_fields(id);
         let mut roots = calls::ArgumentScope::default();
         let obj = roots.hold(self, receiver);
-        let value = match attr.attr.as_str() {
+        let value = match attr.attr().as_str() {
             "parent" => {
                 let name = field(&obj, NAME, &types);
                 let prefix = Expr {

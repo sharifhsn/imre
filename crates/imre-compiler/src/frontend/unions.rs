@@ -35,18 +35,19 @@ impl Checker<'_> {
     /// Only identity, negation and short-circuit combinations of *the same*
     /// assigned local can carry a proof between clauses. In particular, a
     /// walrus, attribute read, equality or arbitrary call cancels the chain.
-    fn singleton_cases(&self, test: &ast::Expr) -> Option<BoolCases> {
-        match test {
-            ast::Expr::Compare(compare) => {
+    fn singleton_cases(&self, test: ast::Expr<'_>) -> Option<BoolCases> {
+        match test.classify() {
+            ast::ExprKind::Compare(compare) => {
                 let (left, op @ (CmpOp::Is | CmpOp::IsNot), right) = compare.as_single()? else {
                     return None;
                 };
-                let ((ast::Expr::Name(name), ast::Expr::BooleanLiteral(b))
-                | (ast::Expr::BooleanLiteral(b), ast::Expr::Name(name))) = (left, right)
+                let ((ast::ExprKind::Name(name), ast::ExprKind::BooleanLiteral(b))
+                | (ast::ExprKind::BooleanLiteral(b), ast::ExprKind::Name(name))) =
+                    (left.classify(), right.classify())
                 else {
                     return None;
                 };
-                let &slot = self.names.get(name.id.as_str())?;
+                let &slot = self.names.get(name.id())?;
                 let stored = self.locals[slot];
                 if self.module_scope
                     || !self.assigned.contains(&slot)
@@ -54,34 +55,34 @@ impl Checker<'_> {
                 {
                     return None;
                 }
-                let bit = if b.value {
+                let bit = if b.value() {
                     BoolCases::TRUE
                 } else {
                     BoolCases::FALSE
                 };
                 Some(BoolCases {
                     slot,
-                    possible: if *op == CmpOp::Is {
+                    possible: if op == CmpOp::Is {
                         bit
                     } else {
                         BoolCases::ALL ^ bit
                     },
                 })
             }
-            ast::Expr::UnaryOp(u) if u.op == UnaryOp::Not => {
-                let mut cases = self.singleton_cases(&u.operand)?;
+            ast::ExprKind::UnaryOp(u) if u.op() == UnaryOp::Not => {
+                let mut cases = self.singleton_cases(u.operand())?;
                 cases.possible ^= BoolCases::ALL;
                 Some(cases)
             }
-            ast::Expr::BoolOp(b) => {
-                let mut operands = b.values.iter();
+            ast::ExprKind::BoolOp(b) => {
+                let mut operands = b.values().iter();
                 let mut cases = self.singleton_cases(operands.next()?)?;
                 for operand in operands {
                     let other = self.singleton_cases(operand)?;
                     if other.slot != cases.slot {
                         return None;
                     }
-                    if b.op == ast::BoolOp::And {
+                    if b.op() == ast::BoolOp::And {
                         cases.possible &= other.possible;
                     } else {
                         cases.possible |= other.possible;
@@ -98,7 +99,7 @@ impl Checker<'_> {
     /// condition or skip checking a suite on a contradictory path.
     pub(super) fn restrict_singletons(
         &mut self,
-        test: &ast::Expr,
+        test: ast::Expr<'_>,
         truth: bool,
         incoming: Option<BoolCases>,
     ) -> Option<BoolCases> {
@@ -218,25 +219,25 @@ impl Checker<'_> {
     pub(super) fn optional_text_membership(
         &mut self,
         key: &Expr,
-        display: &ast::ExprSet,
+        display: ast::ExprSet<'_>,
     ) -> Result<Option<Expr>, String> {
         let optional = self.types.payload(key.ty) == Some(Type::Str);
         if !optional && !matches!(key.ty, Type::Str | Type::StrLiteral(_) | Type::None) {
             return Ok(None);
         }
-        let none = display.elts.iter().any(ast::Expr::is_none_literal_expr);
+        let none = display.elts().iter().any(ast::Expr::is_none_literal_expr);
         if (!optional && !none && key.ty != Type::None)
-            || !display.elts.iter().all(|item| {
+            || !display.elts().iter().all(|item| {
                 matches!(
-                    item,
-                    ast::Expr::StringLiteral(_) | ast::Expr::NoneLiteral(_)
+                    item.classify(),
+                    ast::ExprKind::StringLiteral(_) | ast::ExprKind::NoneLiteral(_)
                 )
             })
         {
             return Ok(None);
         }
         let mut values = Vec::new();
-        for item in &display.elts {
+        for item in display.elts() {
             if !item.is_none_literal_expr() {
                 values.push(Self::string_value(self.expr(item)?));
             }
@@ -336,7 +337,7 @@ impl Checker<'_> {
         &mut self,
         value: Expr,
         target: Type,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Expr {
         let mut scope = calls::ArgumentScope::default();
         let number = scope.hold(self, value);
@@ -366,7 +367,11 @@ impl Checker<'_> {
 
     /// int() on a closed string/integer value preserves the integer or parses the
     /// string. Keep the original value alive and evaluate it only once.
-    pub(super) fn integer_from_text_or_int(&mut self, value: Expr, call: &ast::ExprCall) -> Expr {
+    pub(super) fn integer_from_text_or_int(
+        &mut self,
+        value: Expr,
+        call: ast::ExprCall<'_>,
+    ) -> Expr {
         let (slot, test, text, integer) = self.protocol_alternatives(value.ty).unwrap();
         debug_assert_eq!((text.ty, integer.ty), (Type::Str, Type::Int));
         let parsed = Expr {
@@ -596,7 +601,7 @@ impl Checker<'_> {
                 calls::type_error(
                     value.ty,
                     vec![],
-                    format!("'{}' object is not {reason}", class.node.name),
+                    format!("'{}' object is not {reason}", class.node().name()),
                 )
             };
             value = Expr {
@@ -613,7 +618,7 @@ impl Checker<'_> {
     pub(super) fn stream_getattr(
         &mut self,
         args: &[Expr],
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         field_names: Option<Type>,
     ) -> Result<Option<Expr>, String> {
         let [receiver, key, default] = args else {
@@ -623,7 +628,7 @@ impl Checker<'_> {
             && let ExprKind::Str(name) = &key.kind
             && matches!(name.as_str(), "buffer" | "encoding" | "errors")
             && default.ty == Type::None
-            && call.arguments.keywords.is_empty()
+            && call.arguments().keywords().is_empty()
             && records
                 .iter()
                 .all(|&id| self.inherited_stream_member(id, name))
@@ -670,8 +675,8 @@ impl Checker<'_> {
                     ty,
                     kind: ExprKind::Conditional(
                         Box::new(test),
-                        Box::new(self.coerce(selected, ty, call)?),
-                        Box::new(self.coerce(result, ty, call)?),
+                        Box::new(self.coerce(selected, ty, &call)?),
+                        Box::new(self.coerce(result, ty, &call)?),
                     ),
                 };
             }
@@ -684,7 +689,7 @@ impl Checker<'_> {
                 Type::BinaryIO | Type::BytesIO | Type::TextIO | Type::TextWrapper | Type::StringIO
             ))
             || default.ty != Type::None
-            || !call.arguments.keywords.is_empty()
+            || !call.arguments().keywords().is_empty()
         {
             return Ok(None);
         }
@@ -696,7 +701,7 @@ impl Checker<'_> {
                 scope.hold(self, default.clone());
                 let method = self.binary_read_once_value(stream.clone());
                 let ty = self.types.optional(method.ty);
-                let value = self.coerce(method, ty, call)?;
+                let value = self.coerce(method, ty, &call)?;
                 let lookup = if stream.ty == Type::BytesIO {
                     value
                 } else {
@@ -730,7 +735,7 @@ impl Checker<'_> {
                 scope.hold(self, default.clone());
                 let callback = self.stream_query_value(stream, query);
                 let ty = self.types.optional(callback.ty);
-                return Ok(Some(scope.finish(self.coerce(callback, ty, call)?)));
+                return Ok(Some(scope.finish(self.coerce(callback, ty, &call)?)));
             }
         }
         let names = match &key.kind {
@@ -757,7 +762,7 @@ impl Checker<'_> {
         }
         let mut scope = calls::ArgumentScope::default();
         let stream = scope.hold(self, receiver.clone());
-        let key = self.coerce(key.clone(), Type::Str, call)?;
+        let key = self.coerce(key.clone(), Type::Str, &call)?;
         let key = scope.hold(self, key);
         scope.hold(self, default.clone());
         let ty = self
@@ -897,17 +902,17 @@ impl Checker<'_> {
         &mut self,
         receiver: Expr,
         data: Expr,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
         let data = if matches!(data.ty, Type::StrLiteral(_)) {
-            self.coerce(data, Type::Str, call)?
+            self.coerce(data, Type::Str, &call)?
         } else {
             data
         };
         if !self.types.text_or_buffer(data.ty) {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "IO[Any].write requires str, bytes or bytearray",
             ));
         }
@@ -1355,7 +1360,7 @@ impl Checker<'_> {
         op: ast::Operator,
         left: Expr,
         right: Expr,
-        node: ast::AnyNodeRef<'_>,
+        node: ast::SyntaxNode<'_>,
     ) -> Result<Expr, String> {
         let mut scope = calls::ArgumentScope::default();
         let a = scope.hold(self, left);
@@ -1599,7 +1604,7 @@ impl Checker<'_> {
     /// annotations such as list[int] never become runtime class objects.
     pub(super) fn instance_types(
         &self,
-        expression: &ast::Expr,
+        expression: ast::Expr<'_>,
     ) -> Result<Vec<InstanceType>, String> {
         use InstanceType::{Deque, Exact, List, Tuple};
         if let Some(Binding::Intrinsic(Intrinsic::AstClass(kind))) = self.resolve(expression) {
@@ -1608,11 +1613,11 @@ impl Checker<'_> {
 
         let classinfo = expression
             .as_subscript_expr()
-            .map_or(expression, |item| item.value.as_ref());
+            .map_or(expression, |item| item.value());
         if self.collection_binding(classinfo)
             == Some(Binding::Intrinsic(Intrinsic::TYPING_SEQUENCE))
         {
-            return Err(self.unsupported_builtin("typing.Sequence", expression));
+            return Err(self.unsupported_builtin("typing.Sequence", &expression));
         }
         let numeric = self.collection_binding(expression);
         let protocol = match numeric {
@@ -1743,9 +1748,9 @@ impl Checker<'_> {
             }
             _ => {}
         }
-        if let ast::Expr::Tuple(tuple) = expression {
+        if let ast::ExprKind::Tuple(tuple) = expression.classify() {
             let mut result = Vec::new();
-            for value in &tuple.elts {
+            for value in tuple.elts() {
                 result.extend(self.instance_types(value)?);
             }
             return Ok(result);
@@ -1832,12 +1837,12 @@ impl Checker<'_> {
                 .map(|(id, _)| InstanceType::Exact(records.instance(id)))
                 .collect());
         }
-        if let ast::Expr::Name(name) = expression
+        if let ast::ExprKind::Name(name) = expression.classify()
             && !self.is_class_receiver(expression)
-            && !self.comprehension_targets.contains(name.id.as_str())
-            && self.unshadowed_builtin(expression, name.id.as_str())
+            && !self.comprehension_targets.contains(name.id())
+            && self.unshadowed_builtin(expression, name.id())
         {
-            let ty = match name.id.as_str() {
+            let ty = match name.id() {
                 "str" => InstanceType::Exact(Type::Str),
                 "type" => InstanceType::Exact(Type::BuiltinClass),
                 "bytes" => InstanceType::Exact(Type::Bytes),
@@ -1858,7 +1863,7 @@ impl Checker<'_> {
                 _ => {
                     return Err(error(
                         self.source,
-                        expression,
+                        &expression,
                         "isinstance requires supported static classes",
                     ));
                 }
@@ -1866,11 +1871,11 @@ impl Checker<'_> {
             return Ok(vec![ty]);
         }
         if let Some(Binding::Intrinsic(Intrinsic::Named(name))) = self.resolve(expression) {
-            return Err(self.unsupported_builtin(name, expression));
+            return Err(self.unsupported_builtin(name, &expression));
         }
         Err(error(
             self.source,
-            expression,
+            &expression,
             "isinstance requires supported static classes",
         ))
     }
@@ -1887,12 +1892,12 @@ impl Checker<'_> {
         );
     }
 
-    pub(super) fn isinstance(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn isinstance(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         self.reject_builtin_keywords(call)?;
-        let [value, classes] = call.arguments.args.as_ref() else {
+        let Some([value, classes]) = call.arguments().args().as_array() else {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "isinstance requires a value and static class or tuple of classes",
             ));
         };
@@ -1913,7 +1918,7 @@ impl Checker<'_> {
         let value = Self::weak_target(value);
         if classes
             .as_attribute_expr()
-            .is_some_and(|a| a.attr.as_str() == "failureException")
+            .is_some_and(|a| a.attr().as_str() == "failureException")
             && matches!(value.ty, Type::Exception | Type::NamedException(_))
         {
             // Evaluate the candidate before the case, which may select an
@@ -1939,7 +1944,7 @@ impl Checker<'_> {
                             let result = self.builtin_subclass_values(
                                 annotations::class_value("type"),
                                 target,
-                                call,
+                                &call,
                             )?;
                             return Ok(self.evaluated_receiver(Some(value), result));
                         }
@@ -1979,7 +1984,7 @@ impl Checker<'_> {
                 _ => {
                     return Err(error(
                         self.source,
-                        call,
+                        &call,
                         "document isinstance requires a dict, list, or str class",
                     ));
                 }
@@ -2077,22 +2082,22 @@ impl Checker<'_> {
         }
     }
 
-    pub(super) fn issubclass(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn issubclass(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         self.reject_builtin_keywords(call)?;
-        let [first, second] = call.arguments.args.as_ref() else {
+        let Some([first, second]) = call.arguments().args().as_array() else {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "issubclass requires two positional operands",
             ));
         };
         // Either operand can require a runtime class before the other has a static value.
         for operand in [first, second] {
             if let Some(Binding::Intrinsic(Intrinsic::Named(name))) = self.resolve(operand) {
-                return Err(self.unsupported_builtin(name, call));
+                return Err(self.unsupported_builtin(name, &call));
             }
         }
-        let mut class_operand = |operand: &ast::Expr| {
+        let mut class_operand = |operand: ast::Expr<'_>| {
             if self.collection_binding(operand) == Some(Binding::Intrinsic(Intrinsic::Number)) {
                 Ok(annotations::class_value("numbers.Number"))
             } else {
@@ -2101,7 +2106,7 @@ impl Checker<'_> {
         };
         let first = class_operand(first)?;
         let second = class_operand(second)?;
-        self.builtin_subclass_values(first, second, call)
+        self.builtin_subclass_values(first, second, &call)
     }
 
     /// Compare evaluated class operands or raise for an invalid Python argument.
@@ -2167,8 +2172,12 @@ impl Checker<'_> {
         }
     }
 
-    pub(super) fn erased_enum_name(&self, value: &Expr, attr: &ast::ExprAttribute) -> Option<Expr> {
-        if attr.attr.as_str() != "name" {
+    pub(super) fn erased_enum_name(
+        &self,
+        value: &Expr,
+        attr: ast::ExprAttribute<'_>,
+    ) -> Option<Expr> {
+        if attr.attr().as_str() != "name" {
             return None;
         }
         let slot = self.erased_local(value)?;
@@ -2313,7 +2322,7 @@ impl Checker<'_> {
     pub(super) fn record_read(
         &self,
         field: RecordField,
-        operand: &ast::Expr,
+        operand: ast::Expr<'_>,
     ) -> Option<records::PresentField> {
         Some(records::PresentField::Projection {
             owner: field.owner,
@@ -2331,7 +2340,7 @@ impl Checker<'_> {
         &self,
         test: &Expr,
         truth: bool,
-        arm: &ast::Expr,
+        arm: ast::Expr<'_>,
     ) -> Option<records::PresentField> {
         if let ExprKind::Unary(UnaryOp::Not, inner) = &test.kind {
             return self.projected_field(inner, !truth, arm);
@@ -2347,7 +2356,7 @@ impl Checker<'_> {
             return None;
         };
         if truth
-            && read.attr.as_str() == "name"
+            && read.attr().as_str() == "name"
             && let Builtin::IsInstance(classes) = op
             && !classes.is_empty()
             && classes.iter().all(|class| {
@@ -2440,13 +2449,16 @@ impl Checker<'_> {
         })
     }
 
-    fn presence_guard<'a>(&self, call: &'a ast::ExprCall) -> Option<(&'a ast::ExprName, &'a str)> {
-        if self.unshadowed_builtin(&call.func, "hasattr")
-            && call.arguments.keywords.is_empty()
-            && let [ast::Expr::Name(name), ast::Expr::StringLiteral(key)] =
-                call.arguments.args.as_slice()
+    fn presence_guard<'a>(&self, call: ast::ExprCall<'a>) -> Option<(ast::ExprName<'a>, &'a str)> {
+        if self.unshadowed_builtin(call.func(), "hasattr")
+            && call.arguments().keywords().is_empty()
+            && let Some([ast::ExprKind::Name(name), ast::ExprKind::StringLiteral(key)]) = call
+                .arguments()
+                .args()
+                .as_array()
+                .map(|nodes| nodes.map(|node| node.classify()))
         {
-            return Some((name, key.value.to_str()));
+            return Some((name, key.value().to_str()));
         }
         None
     }
@@ -2611,15 +2623,15 @@ impl Checker<'_> {
     /// Recognize exact builtin type comparisons on erased values and typed tuples.
     pub(super) fn exact_object_type<'n>(
         &self,
-        left: &'n ast::Expr,
-        right: &'n ast::Expr,
-    ) -> Option<(&'n ast::Expr, KnownClass)> {
+        left: ast::Expr<'n>,
+        right: ast::Expr<'n>,
+    ) -> Option<(ast::Expr<'n>, KnownClass)> {
         let (call, name) = if let Some(call) = left.as_call_expr() {
             (call, right)
         } else {
             (right.as_call_expr()?, left)
         };
-        let identifier = name.as_name_expr()?.id.as_str();
+        let identifier = name.as_name_expr()?.id();
         let class = match identifier {
             "str" => KnownClass::Str,
             "tuple" => KnownClass::Tuple,
@@ -2628,15 +2640,14 @@ impl Checker<'_> {
         if !self.unshadowed_builtin(name, identifier) {
             return None;
         }
-        let [value] = call.arguments.args.as_ref() else {
-            return None;
-        };
-        if !call.arguments.keywords.is_empty() || !self.unshadowed_builtin(&call.func, "type") {
+        let [value] = call.arguments().args().as_array()?;
+        if !call.arguments().keywords().is_empty() || !self.unshadowed_builtin(call.func(), "type")
+        {
             return None;
         }
         let local_type = value
             .as_name_expr()
-            .and_then(|name| self.names.get(name.id.as_str()))
+            .and_then(|name| self.names.get(name.id()))
             .map(|slot| {
                 self.narrowed
                     .get(slot)
@@ -2653,7 +2664,7 @@ impl Checker<'_> {
             && self
                 .graph
                 .session
-                .is_known_class(self.module, &call.func, KnownClass::Type)
+                .is_known_class(self.module, call.func(), KnownClass::Type)
             && self.graph.session.is_known_class(self.module, name, class))
         .then_some((value, class))
     }
@@ -2665,29 +2676,33 @@ impl Checker<'_> {
     /// layouts. tested_subclass will require a single valid view.
     fn class_string_test(
         &self,
-        test: &ast::ExprCompare,
+        test: ast::ExprCompare<'_>,
         truth: bool,
     ) -> Option<(String, Vec<InstanceType>)> {
         use crate::classes::ClassValue;
-        let equal = match test.ops.as_ref() {
-            [ast::CmpOp::Eq] => truth,
-            [ast::CmpOp::NotEq] => !truth,
+        let equal = match test.ops() {
+            items0 if let Some([ast::CmpOp::Eq]) = items0.as_array() => truth,
+            items0 if let Some([ast::CmpOp::NotEq]) = items0.as_array() => !truth,
             _ => return None,
         };
-        let (attr, expected) = match test.operands.as_ref() {
-            [ast::Expr::Attribute(attr), ast::Expr::StringLiteral(text)]
-            | [ast::Expr::StringLiteral(text), ast::Expr::Attribute(attr)] => {
-                (attr, text.value.to_str())
-            }
+        let (attr, expected) = match imre_ast::expr_pair(test.operands())? {
+            [
+                ast::ExprKind::Attribute(attr),
+                ast::ExprKind::StringLiteral(text),
+            ]
+            | [
+                ast::ExprKind::StringLiteral(text),
+                ast::ExprKind::Attribute(attr),
+            ] => (attr, text.value().to_str()),
             _ => return None,
         };
-        let name = attr.value.as_name_expr()?.id.as_str();
+        let name = attr.value().as_name_expr()?.id();
         let slot = *self.names.get(name)?;
         let storage = self.locals[slot];
         let Type::Class(base) = self.types.payload(storage).unwrap_or(storage) else {
             return None;
         };
-        let key = attr.attr.as_str();
+        let key = attr.attr().as_str();
         let defs = self.classes.declarations;
         if key.starts_with("__") || defs.attribute_writes.contains_key(key) {
             return None;
@@ -2716,7 +2731,7 @@ impl Checker<'_> {
     /// a receiver fact. It never grants a fact about mutable field contents.
     fn instance_facts(
         &self,
-        test: &ast::Expr,
+        test: ast::Expr<'_>,
         truth: bool,
     ) -> HashMap<String, Vec<(Vec<InstanceType>, bool)>> {
         if let Some((left, op, right)) = self.identity_test(test)
@@ -2724,80 +2739,84 @@ impl Checker<'_> {
             && let Some(name) = expr.as_name_expr()
         {
             return HashMap::from([(
-                name.id.to_string(),
+                name.id().to_string(),
                 vec![(
                     vec![InstanceType::ExactText],
                     truth == (op == ast::CmpOp::Is),
                 )],
             )]);
         }
-        match test {
-            ast::Expr::Compare(compare)
+        match test.classify() {
+            ast::ExprKind::Compare(compare)
                 if let Some((name, layouts)) = self.class_string_test(compare, truth) =>
             {
                 HashMap::from([(name, vec![(layouts, true)])])
             }
-            ast::Expr::Call(call)
+            ast::ExprKind::Call(call)
                 if let Some((name, key)) = self.presence_guard(call)
-                    && let Some(&slot) = self.names.get(name.id.as_str())
+                    && let Some(&slot) = self.names.get(name.id())
                     && let Some((classes, _)) = self.presence_tags(self.locals[slot], key) =>
             {
-                HashMap::from([(name.id.to_string(), vec![(classes, truth)])])
+                HashMap::from([(name.id().to_string(), vec![(classes, truth)])])
             }
-            ast::Expr::Call(call)
-                if self.unshadowed_builtin(&call.func, "callable")
-                    && let [ast::Expr::Name(name)] = call.arguments.args.as_slice()
-                    && call.arguments.keywords.is_empty()
-                    && let Some(&slot) = self.names.get(name.id.as_str())
+            ast::ExprKind::Call(call)
+                if self.unshadowed_builtin(call.func(), "callable")
+                    && let Some([ast::ExprKind::Name(name)]) = call
+                        .arguments()
+                        .args()
+                        .as_array()
+                        .map(|nodes| nodes.map(|node| node.classify()))
+                    && call.arguments().keywords().is_empty()
+                    && let Some(&slot) = self.names.get(name.id())
                     && let Some(callback) = self.types.callable_arm(self.locals[slot]) =>
             {
                 HashMap::from([(
-                    name.id.to_string(),
+                    name.id().to_string(),
                     vec![(vec![InstanceType::Exact(callback)], truth)],
                 )])
             }
-            ast::Expr::Call(call)
-                if self.unshadowed_builtin(&call.func, "isinstance")
-                    && call.arguments.args.len() == 2
-                    && call.arguments.keywords.is_empty() =>
+            ast::ExprKind::Call(call)
+                if self.unshadowed_builtin(call.func(), "isinstance")
+                    && call.arguments().args().len() == 2
+                    && call.arguments().keywords().is_empty() =>
             {
-                let name = match &call.arguments.args[0] {
-                    ast::Expr::Name(name) => Some(name),
-                    ast::Expr::Named(value) => match &*value.target {
-                        ast::Expr::Name(name) => Some(name),
+                let name = match call.arguments().args().at(0).classify() {
+                    ast::ExprKind::Name(name) => Some(name),
+                    ast::ExprKind::Named(value) => match value.target().classify() {
+                        ast::ExprKind::Name(name) => Some(name),
                         _ => None,
                     },
                     _ => None,
                 };
                 if let Some(name) = name
-                    && let Ok(classes) = self.instance_types(&call.arguments.args[1])
+                    && let Ok(classes) = self.instance_types(call.arguments().args().at(1))
                 {
-                    HashMap::from([(name.id.to_string(), vec![(classes, truth)])])
+                    HashMap::from([(name.id().to_string(), vec![(classes, truth)])])
                 } else {
                     HashMap::new()
                 }
             }
-            ast::Expr::Call(call)
-                if self.unshadowed_builtin(&call.func, "bool")
-                    && call.arguments.args.len() == 1
+            ast::ExprKind::Call(call)
+                if self.unshadowed_builtin(call.func(), "bool")
+                    && call.arguments().args().len() == 1
                     && self.graph.session.is_known_class(
                         self.module,
-                        &call.func,
+                        call.func(),
                         KnownClass::Bool,
                     )
-                    && call.arguments.keywords.is_empty() =>
+                    && call.arguments().keywords().is_empty() =>
             {
-                self.instance_facts(&call.arguments.args[0], truth)
+                self.instance_facts(call.arguments().args().at(0), truth)
             }
-            ast::Expr::Call(call) if let Some((name, arm)) = self.stream_guard(call, truth) => {
+            ast::ExprKind::Call(call) if let Some((name, arm)) = self.stream_guard(call, truth) => {
                 HashMap::from([(name, vec![(vec![InstanceType::Exact(arm)], true)])])
             }
-            ast::Expr::UnaryOp(value) if value.op == ast::UnaryOp::Not => {
-                self.instance_facts(&value.operand, !truth)
+            ast::ExprKind::UnaryOp(value) if value.op() == ast::UnaryOp::Not => {
+                self.instance_facts(value.operand(), !truth)
             }
-            ast::Expr::BoolOp(value) if truth == (value.op == ast::BoolOp::And) => {
+            ast::ExprKind::BoolOp(value) if truth == (value.op() == ast::BoolOp::And) => {
                 let mut facts: HashMap<String, Vec<(Vec<InstanceType>, bool)>> = HashMap::new();
-                for operand in &value.values {
+                for operand in value.values() {
                     for name in narrowing::expression_assignments(operand) {
                         facts.remove(&name);
                     }
@@ -2833,9 +2852,9 @@ impl Checker<'_> {
     /// surviving values may be either None or str. Only stable, same-slot
     /// tests participate. A binding expression, call with unknown effects
     /// or another local cannot supply a proof about the tested value.
-    fn guarded_members(&self, test: &ast::Expr, truth: bool) -> Option<(usize, Vec<Type>)> {
-        let local = |name: &ast::ExprName| {
-            let &slot = self.names.get(name.id.as_str())?;
+    fn guarded_members(&self, test: ast::Expr<'_>, truth: bool) -> Option<(usize, Vec<Type>)> {
+        let local = |name: ast::ExprName<'_>| {
+            let &slot = self.names.get(name.id())?;
             let current = self
                 .narrowed
                 .get(&slot)
@@ -2844,24 +2863,28 @@ impl Checker<'_> {
             let payload = self.types.payload(current).unwrap_or(current);
             matches!(payload, Type::Union(_)).then(|| (slot, self.instance_members(current)))
         };
-        match test {
-            ast::Expr::Compare(compare) => {
+        match test.classify() {
+            ast::ExprKind::Compare(compare) => {
                 let (value, present) = narrowing::none_identity(compare, truth)?;
                 let (slot, mut members) = local(value.as_name_expr()?)?;
                 members.retain(|&ty| (ty != Type::None) == present);
                 Some((slot, members))
             }
-            ast::Expr::Call(call) if let Some((name, key)) = self.presence_guard(call) => {
+            ast::ExprKind::Call(call) if let Some((name, key)) = self.presence_guard(call) => {
                 let (slot, mut members) = local(name)?;
                 members.retain(|&ty| {
                     builtin_attributes::present(ty, key).is_none_or(|present| present == truth)
                 });
                 Some((slot, members))
             }
-            ast::Expr::Call(call)
-                if self.unshadowed_builtin(&call.func, "isinstance")
-                    && call.arguments.keywords.is_empty()
-                    && let [ast::Expr::Name(name), target] = call.arguments.args.as_ref() =>
+            ast::ExprKind::Call(call)
+                if self.unshadowed_builtin(call.func(), "isinstance")
+                    && call.arguments().keywords().is_empty()
+                    && let Some((ast::ExprKind::Name(name), target)) = call
+                        .arguments()
+                        .args()
+                        .as_array()
+                        .map(|[node0, node1]| (node0.classify(), node1)) =>
             {
                 let (slot, mut members) = local(name)?;
                 let classes = self.instance_types(target).ok()?;
@@ -2871,18 +2894,18 @@ impl Checker<'_> {
                 });
                 Some((slot, members))
             }
-            ast::Expr::UnaryOp(unary) if unary.op == UnaryOp::Not => {
-                self.guarded_members(&unary.operand, !truth)
+            ast::ExprKind::UnaryOp(unary) if unary.op() == UnaryOp::Not => {
+                self.guarded_members(unary.operand(), !truth)
             }
-            ast::Expr::BoolOp(op) => {
-                let mut operands = op.values.iter();
+            ast::ExprKind::BoolOp(op) => {
+                let mut operands = op.values().iter();
                 let (slot, mut result) = self.guarded_members(operands.next()?, truth)?;
                 for operand in operands {
                     let (other, members) = self.guarded_members(operand, truth)?;
                     if other != slot {
                         return None;
                     }
-                    if truth == (op.op == ast::BoolOp::And) {
+                    if truth == (op.op() == ast::BoolOp::And) {
                         result.retain(|ty| members.contains(ty));
                     } else {
                         for ty in members {
@@ -2898,20 +2921,20 @@ impl Checker<'_> {
         }
     }
 
-    pub(super) fn apply_instance_facts(&mut self, test: &ast::Expr, truth: bool) {
+    pub(super) fn apply_instance_facts(&mut self, test: ast::Expr<'_>, truth: bool) {
         self.syntax_edge(test, truth);
         // The other boolean exits already accumulate all the guaranteed
         // positive facts below, including richer concrete subclass proofs.
         let mut expression = test;
         let mut branch = truth;
-        while let ast::Expr::UnaryOp(unary) = expression
-            && unary.op == UnaryOp::Not
+        while let ast::ExprKind::UnaryOp(unary) = expression.classify()
+            && unary.op() == UnaryOp::Not
         {
-            expression = &unary.operand;
+            expression = unary.operand();
             branch = !branch;
         }
-        if let ast::Expr::BoolOp(op) = expression
-            && branch != (op.op == ast::BoolOp::And)
+        if let ast::ExprKind::BoolOp(op) = expression.classify()
+            && branch != (op.op() == ast::BoolOp::And)
             && let Some((slot, members)) = self.guarded_members(expression, branch)
             && let Some(ty) = self.types.declared_union(&members)
             && self

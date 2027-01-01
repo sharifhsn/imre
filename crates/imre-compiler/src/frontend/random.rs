@@ -10,16 +10,16 @@ fn random(op: Op, ty: Type, args: Vec<Expr>) -> Expr {
 }
 
 impl Checker<'_> {
-    pub(super) fn random_call(&mut self, op: Op, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn random_call(&mut self, op: Op, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         if op == Op::Seed
-            && (call.arguments.args.len() == 2
+            && (call.arguments().args().len() == 2
                 || call
-                    .arguments
-                    .keywords
+                    .arguments()
+                    .keywords()
                     .iter()
-                    .any(|kw| kw.arg.as_deref() == Some("version")))
+                    .any(|kw| kw.arg().as_deref() == Some("version")))
         {
-            return Err(self.unsupported_builtin("random.seed", call));
+            return Err(self.unsupported_builtin("random.seed", &call));
         }
         let specs = match op {
             Op::Shuffle => vec![("x", None)],
@@ -60,18 +60,18 @@ impl Checker<'_> {
                     return if matches!(value.ty, Type::ListInt | Type::List(_)) {
                         Ok(value)
                     } else {
-                        Err(checker.unsupported_builtin("random.shuffle", node))
+                        Err(checker.unsupported_builtin("random.shuffle", &node))
                     };
                 }
                 if op == Op::Seed && value.ty == Type::Float {
-                    return Err(checker.unsupported_builtin("random.seed", node));
+                    return Err(checker.unsupported_builtin("random.seed", &node));
                 }
                 if op == Op::Seed && matches!(value.ty, Type::None | Type::Str | Type::Bytes)
                     || op == Op::Randrange && i == 1 && value.ty == Type::None
                 {
                     return Ok(value);
                 }
-                checker.coerce(value, Type::Int, node)
+                checker.coerce(value, Type::Int, &node)
             },
         )?;
         let mut values = args.into_formal_order();
@@ -96,7 +96,7 @@ impl Checker<'_> {
 
     pub(super) fn random_choice(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         secure: bool,
     ) -> Result<Expr, String> {
         let name = if secure {
@@ -105,30 +105,38 @@ impl Checker<'_> {
             "random.choice"
         };
         calls::reject_unpacking(call, self.source)?;
-        let arg = match (
-            call.arguments.args.as_ref(),
-            call.arguments.keywords.as_ref(),
-        ) {
-            ([arg], []) => arg,
-            ([], [kw]) if kw.arg.as_deref() == Some("seq") => &kw.value,
+        let arg = match (call.arguments().args(), call.arguments().keywords()) {
+            (items0, items1)
+                if let Some([arg]) = items0.as_array()
+                    && let Some([]) = items1.as_array() =>
+            {
+                arg
+            }
+            (items0, items1)
+                if let Some([]) = items0.as_array()
+                    && let Some([kw]) = items1.as_array()
+                    && kw.arg().as_deref() == Some("seq") =>
+            {
+                kw.value()
+            }
             _ => {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     &format!("{name} requires one sequence"),
                 ));
             }
         };
-        if let ast::Expr::Call(range) = arg
-            && self.unshadowed_builtin(&range.func, "range")
+        if let ast::ExprKind::Call(range) = arg.classify()
+            && self.unshadowed_builtin(range.func(), "range")
         {
             if let Some(failure) = self.range_argument_error(range, Type::Int)? {
                 return Ok(failure);
             }
             self.reject_builtin_keywords(range)?;
             let values = range
-                .arguments
-                .args
+                .arguments()
+                .args()
                 .iter()
                 .map(|v| self.expr_expected(v, Type::Int))
                 .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -139,7 +147,7 @@ impl Checker<'_> {
                 _ => {
                     return Err(error(
                         self.source,
-                        range,
+                        &range,
                         "range requires one to three integer bounds",
                     ));
                 }
@@ -160,7 +168,7 @@ impl Checker<'_> {
             _ => {
                 return Err(error(
                     self.source,
-                    arg,
+                    &arg,
                     &format!(
                         "{name} requires a native string, bytes, list, homogeneous tuple or range"
                     ),

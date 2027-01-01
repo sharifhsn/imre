@@ -13,64 +13,74 @@ impl Session {
     pub(crate) fn class_declaration(&self, id: crate::modules::DefinitionId) -> FileRange {
         let file = self.files[id.module];
         let parsed = self.parsed(file);
-        let class = parsed.suite()[id.statement]
+        let class = parsed
+            .suite()
+            .at(id.statement)
             .as_class_def_stmt()
             .expect("source class declaration");
-        FileRange::new(file, class.name.range())
+        FileRange::new(file, class.name().range())
     }
 
     pub(crate) fn positional_contract(
         &self,
         interface: &str,
-        function: &ruff_python_ast::StmtFunctionDef,
+        function: ruff_python_ast::StmtFunctionDef<'_>,
         types: &crate::types::Types,
     ) -> Option<Vec<crate::ir::Type>> {
         let db = &self.db;
-        let source = &function.parameters;
-        let positional = source.posonlyargs.iter().chain(&source.args);
+        let source = &function.parameters();
+        let positional = source.iter_positionals();
         if positional.clone().all(|p| p.annotation().is_some()) {
             return None;
         }
         let file = ruff_db::files::vendored_path_to_file(db, interface).ok()?;
-        let definition = self.final_module_binding(file, function.name.as_str())?;
+        let definition = self.final_module_binding(file, function.name().as_str())?;
         let DefinitionKind::Function(declaration) = definition.kind(db) else {
             return None;
         };
         let parsed = self.parsed(file);
-        let stub = &declaration.node(&parsed).parameters;
-        if source.posonlyargs.len() != stub.posonlyargs.len()
-            || source.args.len() != stub.args.len()
+        let stub = &declaration.node(&parsed).parameters();
+        if source
+            .iter_positionals()
+            .take_while(|p| p.is_positional_only())
+            .count()
+            != stub
+                .iter_positionals()
+                .take_while(|p| p.is_positional_only())
+                .count()
+            || source.iter_positional_or_keyword().count()
+                != stub.iter_positional_or_keyword().count()
         {
             return None;
         }
         let model = SemanticModel::new(db, db.program_file(file));
         positional
-            .zip(stub.posonlyargs.iter().chain(&stub.args))
+            .zip(stub.iter_positionals())
             .map(|(parameter, declared)| {
                 if parameter.name().as_str() != declared.name().as_str() {
                     return None;
                 }
-                Self::contract_layout(&model, declared.annotation()?, types)
+                Self::contract_layout(&model, &declared.annotation()?, types)
             })
             .collect()
     }
 
     fn contract_layout(
         model: &SemanticModel<'_>,
-        expression: &Expr,
+        expression: &Expr<'_>,
         types: &crate::types::Types,
     ) -> Option<crate::ir::Type> {
         use ty_python_semantic::types::Type;
 
         let db = model.db();
-        let ty = annotation_type(db, model, expression)?;
-        let nested = |expr: &Expr| Self::contract_layout(model, expr, types).ok_or(());
-        match (ty, expression) {
-            (Type::Callable(_), Expr::Subscript(subscript)) => {
-                crate::frontend::callable_annotation(types, &subscript.slice, nested, |_| ()).ok()
+        let ty = annotation_type(db, model, *expression)?;
+        let nested = |expr: Expr| Self::contract_layout(model, &expr, types).ok_or(());
+        match (ty, expression.classify()) {
+            (Type::Callable(_), ruff_python_ast::ExprKind::Subscript(subscript)) => {
+                crate::frontend::callable_annotation(types, subscript.slice(), nested, |_| ()).ok()
             }
-            (Type::Union(_), Expr::BinOp(union))
-                if union.op == ruff_python_ast::Operator::BitOr =>
+            (Type::Union(_), ruff_python_ast::ExprKind::BinOp(union))
+                if union.op() == ruff_python_ast::Operator::BitOr =>
             {
                 let members = crate::frontend::union_arms(union)
                     .map(nested)
@@ -126,8 +136,8 @@ impl Session {
             };
             let method = name_lookup::stores_to(db, index, scope, id).any(|kind| {
                 let DefinitionKind::Function(f) = kind else { return false };
-                f.node(&parsed).decorator_list.iter().all(|d| {
-                    matches!(&d.expression, Expr::Name(n) if matches!(n.id.as_str(), "classmethod" | "staticmethod"))
+                f.node(&parsed).decorator_list().iter().all(|d| {
+                    matches!(d.expression().classify(),ruff_python_ast::ExprKind::Name(n) if matches!(n.id(), "classmethod" | "staticmethod"))
                 })
             });
             return Some(if method {
@@ -176,11 +186,11 @@ fn bindings<'db>(
 pub(super) fn binding_at_use<'db>(
     db: &'db dyn Db,
     file: File,
-    expression: &Expr,
+    expression: &Expr<'_>,
 ) -> Option<Definition<'db>> {
     let index = ty_python_core::semantic_index(db, db.program_file(file));
     let scope = index.try_expression_scope_id(expression)?;
-    let use_id = index.try_expression_use_id(expression.into())?;
+    let use_id = index.try_expression_use_id(*expression)?;
     let mut definitions = index.use_def_map(db, scope).bindings_at_use(use_id);
     let first = definitions.next()?.binding.definition()?;
     definitions.next().is_none().then_some(first)
@@ -191,12 +201,12 @@ pub(super) fn assigned_value<'a>(
     db: &dyn Db,
     file: File,
     parsed: &'a ParsedModuleRef,
-    mut value: &'a Expr,
-    follow: impl Fn(&Expr) -> bool,
-) -> Option<&'a Expr> {
+    mut value: Expr<'a>,
+    follow: impl Fn(Expr<'a>) -> bool,
+) -> Option<Expr<'a>> {
     let mut seen = std::collections::HashSet::new();
     while follow(value)
-        && let Some(def) = binding_at_use(db, file, value)
+        && let Some(def) = binding_at_use(db, file, &value)
         && let DefinitionKind::Assignment(assignment) = def.kind(db)
     {
         if !seen.insert(def) || assignment.unpack().is_some() {
@@ -209,8 +219,12 @@ pub(super) fn assigned_value<'a>(
 
 impl Session {
     /// Return the string literal from the single assignment reaching this read.
-    pub(crate) fn bound_string_literal(&self, module: usize, name: &Expr) -> Option<Expr> {
-        let id = name.as_name_expr()?.id.as_str();
+    pub(crate) fn bound_string_literal(
+        &self,
+        module: usize,
+        name: &Expr,
+    ) -> Option<crate::syntax::Expression> {
+        let id = name.as_name_expr()?.id();
         let file = self.files[module];
         let index = ty_python_core::semantic_index(&self.db, self.db.program_file(file));
         let scope = index.try_expression_scope_id(name)?;
@@ -226,7 +240,10 @@ impl Session {
             DefinitionKind::AnnotatedAssignment(a) => a.value(&parsed)?,
             _ => return None,
         };
-        value.is_string_literal_expr().then(|| value.clone())
+        value.is_string_literal_expr().then(|| {
+            let id = ty_python_core::ast_node_ref::AstNodeRef::from_view(&parsed, value);
+            crate::syntax::Syntax::Parsed(parsed.clone(), id)
+        })
     }
 
     pub(super) fn parameter_read(
@@ -236,7 +253,7 @@ impl Session {
         value: &Expr,
     ) -> Option<TextRange> {
         value.as_name_expr()?;
-        let kind = self.file_binding(owner, value)?.kind(&self.db);
+        let kind = self.file_binding(owner, *value)?.kind(&self.db);
         matches!(
             kind,
             DefinitionKind::Parameter(_) | DefinitionKind::LambdaParameter(_)

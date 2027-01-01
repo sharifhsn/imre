@@ -8,8 +8,8 @@ use ruff_python_ast::CmpOp;
 
 /// Keep the specialized one-argument affix paths, including tuple
 /// alternatives, and the forward string cursor used by field scans.
-pub(super) fn search_operation(ty: Type, name: &str, call: &ast::ExprCall) -> Option<Search> {
-    let n = call.arguments.args.len();
+pub(super) fn search_operation(ty: Type, name: &str, call: ast::ExprCall<'_>) -> Option<Search> {
+    let n = call.arguments().args().len();
     Some(match name {
         "startswith" if n > 1 => Search::StartsWith,
         "endswith" if n > 1 => Search::EndsWith,
@@ -93,14 +93,14 @@ pub(super) fn slice_equality(
 impl Checker<'_> {
     pub(super) fn unicode_character_property(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         property: ir::UnicodeProperty,
     ) -> Result<Expr, String> {
         let name = property.name();
         calls::reject_unpacking(call, self.source)?;
-        let ([arg], []) = (
-            call.arguments.args.as_ref(),
-            call.arguments.keywords.as_ref(),
+        let (Some([arg]), Some([])) = (
+            call.arguments().args().as_array(),
+            call.arguments().keywords().as_array(),
         ) else {
             return self.one_positional_error(
                 call,
@@ -148,7 +148,7 @@ impl Checker<'_> {
             ty => self.exact_argument_type_name(ty).ok_or_else(|| {
                 error(
                     self.source,
-                    arg,
+                    &arg,
                     &format!("{name} requires str or an exact argument type"),
                 )
             })?,
@@ -160,16 +160,17 @@ impl Checker<'_> {
 
     pub(super) fn unicode_normalize(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         check: bool,
     ) -> Result<Expr, String> {
         calls::reject_unpacking(call, self.source)?;
         let name = if check { "is_normalized" } else { "normalize" };
         let returns = if check { Type::Bool } else { Type::Str };
-        let args = &call.arguments;
-        let ([form, text], []) = (args.args.as_ref(), args.keywords.as_ref()) else {
-            let message = if args.keywords.is_empty() {
-                format!("{name} expected 2 arguments, got {}", args.args.len())
+        let args = &call.arguments();
+        let (Some([form, text]), Some([])) = (args.args().as_array(), args.keywords().as_array())
+        else {
+            let message = if args.keywords().is_empty() {
+                format!("{name} expected 2 arguments, got {}", args.args().len())
             } else {
                 format!("unicodedata.{name}() takes no keyword arguments")
             };
@@ -192,7 +193,7 @@ impl Checker<'_> {
                     ty => self.exact_argument_type_name(ty).ok_or_else(|| {
                         error(
                             self.source,
-                            call,
+                            &call,
                             "normalization requires str or an exact argument type",
                         )
                     })?,
@@ -226,7 +227,7 @@ impl Checker<'_> {
     pub(super) fn optional_text(
         &mut self,
         value: Expr,
-        at: &ast::ExprCall,
+        at: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
         let payload = self.types.payload(value.ty).expect("nullable text operand");
         let mut scope = calls::ArgumentScope::default();
@@ -241,7 +242,7 @@ impl Checker<'_> {
         };
         let present = match payload {
             Type::Str => present,
-            Type::Class(_) => self.record_text(present, at)?,
+            Type::Class(_) => self.record_text(present, &at)?,
             _ => self.checked_string(present, at)?,
         };
         Ok(scope.finish(Expr {
@@ -254,7 +255,7 @@ impl Checker<'_> {
         }))
     }
 
-    pub(super) fn shlex_split(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn shlex_split(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         let flag = |name, value| parameter(name, Type::Bool, Some(Expr::boolean(value)));
         let parameters = [
             parameter("s", self.types.optional(Type::Str), None),
@@ -274,21 +275,29 @@ impl Checker<'_> {
 
     pub(super) fn shlex_call(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         operation: Intrinsic,
     ) -> Result<Expr, String> {
         let quote = matches!(operation, Intrinsic::ShlexQuote);
         let name = if quote { "s" } else { "split_command" };
-        let source = match (
-            call.arguments.args.as_ref(),
-            call.arguments.keywords.as_ref(),
-        ) {
-            ([arg], []) => arg,
-            ([], [kw]) if kw.arg.as_deref() == Some(name) => &kw.value,
+        let source = match (call.arguments().args(), call.arguments().keywords()) {
+            (items0, items1)
+                if let Some([arg]) = items0.as_array()
+                    && let Some([]) = items1.as_array() =>
+            {
+                arg
+            }
+            (items0, items1)
+                if let Some([]) = items0.as_array()
+                    && let Some([kw]) = items1.as_array()
+                    && kw.arg().as_deref() == Some(name) =>
+            {
+                kw.value()
+            }
             _ => {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     &format!("expected one argument {name:?}"),
                 ));
             }
@@ -310,7 +319,7 @@ impl Checker<'_> {
     pub(super) fn shlex_quote_value(
         &mut self,
         value: Expr,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
         let value = Self::enum_text(value);
         if matches!(value.ty, Type::Str | Type::StrLiteral(_)) {
@@ -363,7 +372,7 @@ impl Checker<'_> {
             _ => {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "shlex.quote needs a supported concrete argument type",
                 ));
             }
@@ -397,7 +406,7 @@ impl Checker<'_> {
         &mut self,
         receiver: Expr,
         name: &str,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
         calls::reject_unpacking(call, self.source)?;
         let split = name == "splitlines";
@@ -415,8 +424,8 @@ impl Checker<'_> {
         } else {
             Type::Bool
         };
-        let args = &call.arguments;
-        let count = args.args.len() + args.keywords.len();
+        let args = &call.arguments();
+        let count = args.args().len() + args.keywords().len();
         if count == 0 {
             let kind = if let Some(operation) = mapping {
                 ExprKind::Builtin(Builtin::Text(operation), vec![receiver])
@@ -468,16 +477,27 @@ impl Checker<'_> {
             self.graph.checked_overload(self.module, call.range());
         }
         if !split {
-            for arg in &args.args {
+            for arg in args.args() {
                 self.graph.checked_excess_argument(self.module, arg.range());
             }
             self.graph
-                .checked_keywords(self.module, args.keywords.iter().map(Ranged::range));
+                .checked_keywords(self.module, args.keywords().iter().map(|node| node.range()));
         }
         if split && count == 1 {
-            let flag = match (args.args.as_ref(), args.keywords.as_ref()) {
-                ([flag], []) => Some(flag),
-                ([], [kw]) if kw.arg.as_deref() == Some("keepends") => Some(&kw.value),
+            let flag = match (args.args(), args.keywords()) {
+                (items0, items1)
+                    if let Some([flag]) = items0.as_array()
+                        && let Some([]) = items1.as_array() =>
+                {
+                    Some(flag)
+                }
+                (items0, items1)
+                    if let Some([]) = items0.as_array()
+                        && let Some([kw]) = items1.as_array()
+                        && kw.arg().as_deref() == Some("keepends") =>
+                {
+                    Some(kw.value())
+                }
                 _ => None,
             };
             if let Some(flag) = flag {
@@ -495,55 +515,59 @@ impl Checker<'_> {
         // Invalid signatures are checked after evaluating all operands, but do
         // not truth-test the would-be option.
         let mut values = vec![receiver];
-        for arg in &args.args {
+        for arg in args.args() {
             values.push(self.expr(arg)?);
         }
-        for kw in &args.keywords {
-            values.push(self.expr(&kw.value)?);
+        for kw in args.keywords() {
+            values.push(self.expr(kw.value())?);
         }
-        let message = if !split && !args.keywords.is_empty() {
+        let message = if !split && !args.keywords().is_empty() {
             format!("str.{name}() takes no keyword arguments")
         } else if !split {
             format!("str.{name}() takes no arguments ({count} given)")
         } else if count > 1 {
-            let qualifier = if args.args.is_empty() { "keyword " } else { "" };
+            let qualifier = if args.args().is_empty() {
+                "keyword "
+            } else {
+                ""
+            };
             format!("splitlines() takes at most 1 {qualifier}argument ({count} given)")
         } else {
             format!(
                 "splitlines() got an unexpected keyword argument '{}'",
-                args.keywords[0].arg.as_deref().unwrap()
+                args.keywords().at(0).arg().as_deref().unwrap()
             )
         };
         Ok(calls::type_error(returns, values, message))
     }
 
-    fn translation_argument(&mut self, argument: &ast::Expr) -> Result<Expr, String> {
-        if let ast::Expr::Dict(dict) = argument {
-            if dict.items.is_empty() {
+    fn translation_argument(&mut self, argument: ast::Expr<'_>) -> Result<Expr, String> {
+        if let ast::ExprKind::Dict(dict) = argument.classify() {
+            if dict.items().is_empty() {
                 // The empty literal has no observable key/value layout.
                 return self.dictionary(dict, Some((Type::Int, Type::Int)), None);
             }
             // Choose the storage before lowering any operands. The ordinary dictionary
             // constructor then still evaluates every key and value once, in source order.
-            let scalar = |e: &ast::Expr| {
-                if matches!(e, ast::Expr::NoneLiteral(_)) {
+            let scalar = |e: ast::Expr<'_>| {
+                if matches!(e.classify(), ast::ExprKind::NoneLiteral(_)) {
                     Some(Type::None)
                 } else {
                     self.graph.session.scalar_type(self.module, e)
                 }
             };
             let shape = (|| {
-                let key = scalar(dict.items[0].key.as_ref()?)?;
+                let key = scalar(dict.items().first()?.key?)?;
                 if !self.types.hashable_key(key) {
                     return None;
                 }
                 let mut members = Vec::new();
                 let mut nullable = false;
-                for item in &dict.items {
-                    if scalar(item.key.as_ref()?)? != key {
+                for item in dict.items() {
+                    if scalar(*item.key.as_ref()?)? != key {
                         return None;
                     }
-                    let value = scalar(&item.value)?;
+                    let value = scalar(item.value)?;
                     if value == Type::None {
                         nullable = true;
                     } else if !members.contains(&value) {
@@ -576,13 +600,13 @@ impl Checker<'_> {
     pub(super) fn zfill(
         &mut self,
         receiver: Expr,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         copy: bool,
     ) -> Result<Expr, String> {
         calls::reject_unpacking(call, self.source)?;
-        let ([width], []) = (
-            call.arguments.args.as_ref(),
-            call.arguments.keywords.as_ref(),
+        let (Some([width]), Some([])) = (
+            call.arguments().args().as_array(),
+            call.arguments().keywords().as_array(),
         ) else {
             let error = self.one_positional_error(call, "str.zfill", "width", Type::Str)?;
             self.graph.checked_overload(self.module, call.range());
@@ -604,16 +628,16 @@ impl Checker<'_> {
     pub(super) fn translate_method(
         &mut self,
         source: Expr,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
         calls::reject_unpacking(call, self.source)?;
-        let args = &call.arguments;
-        if let ([table], []) = (args.args.as_ref(), args.keywords.as_ref()) {
+        let args = &call.arguments();
+        if let (Some([table]), Some([])) = (args.args().as_array(), args.keywords().as_array()) {
             let value = self.translation_argument(table)?;
             let Some((key, member)) = self.types.mapping(value.ty) else {
                 return Err(error(
                     self.source,
-                    table,
+                    &table,
                     "str.translate requires an exact plain dictionary",
                 ));
             };
@@ -625,7 +649,7 @@ impl Checker<'_> {
             {
                 return Err(error(
                     self.source,
-                    table,
+                    &table,
                     "unsupported str.translate dictionary layout or missing-key protocol",
                 ));
             }
@@ -640,29 +664,29 @@ impl Checker<'_> {
         }
         self.graph
             .checked_missing_argument(self.module, call.range());
-        for kw in &args.keywords {
-            if kw.arg.as_deref() == Some("table") {
+        for kw in args.keywords() {
+            if kw.arg().as_deref() == Some("table") {
                 self.graph
                     .checked_positional_keyword(self.module, kw.range());
             }
         }
         self.graph
-            .checked_keywords(self.module, args.keywords.iter().map(Ranged::range));
-        for extra in args.args.iter().skip(1) {
+            .checked_keywords(self.module, args.keywords().iter().map(|node| node.range()));
+        for extra in args.args().iter().skip(1) {
             self.graph
                 .checked_excess_argument(self.module, extra.range());
         }
         let mut values = vec![source];
-        for argument in &args.args {
+        for argument in args.args() {
             values.push(self.translation_argument(argument)?);
         }
-        for kw in &args.keywords {
-            values.push(self.translation_argument(&kw.value)?);
+        for kw in args.keywords() {
+            values.push(self.translation_argument(kw.value())?);
         }
-        let message = if args.keywords.is_empty() {
+        let message = if args.keywords().is_empty() {
             format!(
                 "str.translate() takes exactly one argument ({} given)",
-                args.args.len()
+                args.args().len()
             )
         } else {
             "str.translate() takes no keyword arguments".into()
@@ -684,16 +708,16 @@ impl Checker<'_> {
         &mut self,
         receiver: Expr,
         op: Search,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
         self.reject_builtin_keywords(call)?;
-        let [sub, bounds @ ..] = call.arguments.args.as_ref() else {
-            return Err(error(self.source, call, "search requires a substring"));
+        let Some(([sub], bounds)) = call.arguments().args().split_first_chunk() else {
+            return Err(error(self.source, &call, "search requires a substring"));
         };
         if bounds.len() > 2 {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "search accepts at most two bounds",
             ));
         }
@@ -714,7 +738,7 @@ impl Checker<'_> {
                 _ => {
                     return Err(error(
                         self.source,
-                        sub,
+                        &sub,
                         "bytes search expects bytes or an integer",
                     ));
                 }
@@ -738,11 +762,11 @@ impl Checker<'_> {
         &mut self,
         receiver: Expr,
         name: &str,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
         if matches!(name, "startswith" | "endswith")
-            && call.arguments.keywords.is_empty()
-            && let [argument] = call.arguments.args.as_ref()
+            && call.arguments().keywords().is_empty()
+            && let Some([argument]) = call.arguments().args().as_array()
         {
             let affix = self.expr(argument)?;
             let op = if name == "startswith" {
@@ -755,7 +779,7 @@ impl Checker<'_> {
                 kind: ExprKind::Builtin(Builtin::Text(op), vec![text, affix]),
             };
             let Some(types) = self.types.fields(affix.ty) else {
-                return Ok(check(receiver, self.coerce(affix, Type::Str, argument)?));
+                return Ok(check(receiver, self.coerce(affix, Type::Str, &argument)?));
             };
             if !types
                 .iter()
@@ -763,7 +787,7 @@ impl Checker<'_> {
             {
                 return Err(error(
                     self.source,
-                    argument,
+                    &argument,
                     "prefix or suffix tuple elements must be str",
                 ));
             }
@@ -812,8 +836,8 @@ impl Checker<'_> {
         }
         // Existing infallible entry points avoid a pending-error check for these
         // common signatures, whose arguments cannot request an invalid split.
-        if call.arguments.args.is_empty()
-            && call.arguments.keywords.is_empty()
+        if call.arguments().args().is_empty()
+            && call.arguments().keywords().is_empty()
             && matches!(name, "split" | "rstrip")
         {
             return Ok(Expr {
@@ -855,7 +879,7 @@ impl Checker<'_> {
     pub(super) fn text_signature(
         &self,
         name: &str,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Option<(TextOperation, Type, Vec<calls::Parameter>)> {
         use ParameterKind::PositionalOnly;
         let optional_string = self.types.optional(Type::Str);
@@ -873,7 +897,7 @@ impl Checker<'_> {
             _ if let Some(mode) = strip_mode(name) => (
                 TextOperation::Strip(mode),
                 Type::Str,
-                if call.arguments.is_empty() {
+                if call.arguments().is_empty() {
                     vec![]
                 } else {
                     vec![PositionalOnly.parameter("chars", optional_string, None)]
@@ -898,8 +922,8 @@ impl Checker<'_> {
             ),
             "find" | "index" => {
                 let mut parameters = vec![PositionalOnly.parameter("sub", Type::Str, None)];
-                if !matches!(call.arguments.args.as_ref(), [sub] if !sub.is_starred_expr())
-                    || !call.arguments.keywords.is_empty()
+                if !matches!(call.arguments().args().as_array(), Some([sub]) if !sub.is_starred_expr())
+                    || !call.arguments().keywords().is_empty()
                 {
                     let start = self.types.optional(Type::Int);
                     parameters.push(PositionalOnly.parameter(
@@ -929,26 +953,26 @@ impl Checker<'_> {
     /// Check each conditional arm in context and convert it to the requested scalar.
     fn optional_scalar_argument(
         &mut self,
-        node: &ast::Expr,
+        node: ast::Expr<'_>,
         optional: Type,
     ) -> Result<Expr, String> {
-        if let ast::Expr::If(branch) = node {
+        if let ast::ExprKind::If(branch) = node.classify() {
             let value = self.conditional_with(branch, false, |checker, arm| {
                 checker.optional_scalar_argument(arm, optional)
             })?;
-            return self.coerce(value, optional, node);
+            return self.coerce(value, optional, &node);
         }
         let scalar = self.types.payload(optional).unwrap();
         let value = self.expr_expected_if(node, optional, |checker, ty| {
             Self::scalar_conversion(checker.types.payload(ty).unwrap_or(ty), scalar).is_some()
         })?;
         let value = self.optional_scalar_value(value, scalar, node)?;
-        self.coerce(value, optional, node)
+        self.coerce(value, optional, &node)
     }
 
     /// A fixed string can enter the source body. Exact non-string layouts fail
     /// before the first split, after evaluating the supplied value.
-    pub(super) fn dedent_text(&mut self, value: Expr, site: &ast::Expr) -> Result<Expr, String> {
+    pub(super) fn dedent_text(&mut self, value: Expr, site: ast::Expr<'_>) -> Result<Expr, String> {
         let name = match value.ty {
             Type::None => "NoneType",
             Type::Int => "int",
@@ -959,7 +983,7 @@ impl Checker<'_> {
             Type::Dict(_) => "dict",
             Type::Set(_) => "set",
             Type::Tuple(_) => "tuple",
-            _ => return self.coerce(value, Type::Str, site),
+            _ => return self.coerce(value, Type::Str, &site),
         };
         let exception = Expr {
             ty: Type::Exception,

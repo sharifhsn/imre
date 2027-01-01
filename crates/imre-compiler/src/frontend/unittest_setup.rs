@@ -88,44 +88,48 @@ pub(super) type Slots = Vec<HashMap<String, Field>>;
 
 struct Writes<'a> {
     receiver: &'a str,
-    assignments: Vec<(&'a str, &'a ast::Expr)>,
-    appends: Vec<(&'a str, &'a ast::Expr)>,
+    assignments: Vec<(&'a str, ast::Expr<'a>)>,
+    appends: Vec<(&'a str, ast::Expr<'a>)>,
     indexed: Vec<&'a str>,
 }
 
 impl<'a> Visitor<'a> for Writes<'a> {
-    fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
-        if matches!(stmt, ast::Stmt::ClassDef(_) | ast::Stmt::FunctionDef(_)) {
+    fn visit_stmt(&mut self, stmt: ast::Stmt<'a>) {
+        if matches!(
+            stmt.classify(),
+            ast::StmtKind::ClassDef(_) | ast::StmtKind::FunctionDef(_)
+        ) {
             return;
         }
-        if let ast::Stmt::Assign(assign) = stmt {
-            for target in &assign.targets {
-                if let ast::Expr::Subscript(sub) = target
-                    && let Some(name) = crate::classes::receiver_field(&sub.value, self.receiver)
+        if let ast::StmtKind::Assign(assign) = stmt.classify() {
+            for target in assign.targets() {
+                if let ast::ExprKind::Subscript(sub) = target.classify()
+                    && let Some(name) = crate::classes::receiver_field(sub.value(), self.receiver)
                 {
                     self.indexed.push(name);
                 }
-                if let ast::Expr::Attribute(attr) = target
+                if let ast::ExprKind::Attribute(attr) = target.classify()
                     && attr
-                        .value
+                        .value()
                         .as_name_expr()
-                        .is_some_and(|n| n.id == self.receiver)
+                        .is_some_and(|n| n.id() == self.receiver)
                 {
-                    self.assignments.push((attr.attr.as_str(), &assign.value));
+                    self.assignments
+                        .push((attr.attr().as_str(), assign.value()));
                 }
             }
         }
-        if let ast::Stmt::Expr(statement) = stmt
-            && let Some(call) = statement.value.as_call_expr()
-            && let Some(method) = call.func.as_attribute_expr()
-            && method.attr.as_str() == "append"
-            && call.arguments.keywords.is_empty()
-            && let [item] = call.arguments.args.as_ref()
-            && let Some(field) = crate::classes::receiver_field(&method.value, self.receiver)
+        if let ast::StmtKind::Expr(statement) = stmt.classify()
+            && let Some(call) = statement.value().as_call_expr()
+            && let Some(method) = call.func().as_attribute_expr()
+            && method.attr().as_str() == "append"
+            && call.arguments().keywords().is_empty()
+            && let Some([item]) = call.arguments().args().as_array()
+            && let Some(field) = crate::classes::receiver_field(method.value(), self.receiver)
         {
             self.appends.push((field, item));
         }
-        walk_stmt(self, stmt);
+        walk_stmt(self, stmt.classify());
     }
 }
 
@@ -136,55 +140,57 @@ fn value_type(
     module: usize,
     classes: &Classes,
     types: &Types,
-    value: &ast::Expr,
+    value: ast::Expr<'_>,
 ) -> Option<Type> {
-    Some(match value {
-        ast::Expr::StringLiteral(_) => Type::Str,
-        ast::Expr::BytesLiteral(_) => Type::Bytes,
-        ast::Expr::BooleanLiteral(_) => Type::Bool,
-        ast::Expr::NoneLiteral(_) => Type::None,
-        ast::Expr::NumberLiteral(n) => match n.value {
+    Some(match value.classify() {
+        ast::ExprKind::StringLiteral(_) => Type::Str,
+        ast::ExprKind::BytesLiteral(_) => Type::Bytes,
+        ast::ExprKind::BooleanLiteral(_) => Type::Bool,
+        ast::ExprKind::NoneLiteral(_) => Type::None,
+        ast::ExprKind::NumberLiteral(n) => match n.value() {
             ast::Number::Int(_) => Type::Int,
             ast::Number::Float(_) => Type::Float,
             _ => return None,
         },
-        ast::Expr::Call(c)
-            if graph.reads_builtin(module, &c.func, "dict")
-                && c.arguments.keywords.is_empty()
-                && let [env @ ast::Expr::Attribute(mapping)] = c.arguments.args.as_slice()
-                && graph.session.is_stdlib_module(module, &mapping.value, "os") =>
+        ast::ExprKind::Call(c)
+            if graph.reads_builtin(module, c.func(), "dict")
+                && c.arguments().keywords().is_empty()
+                && let Some([env @ ast::ExprKind::Attribute(mapping)]) = c
+                    .arguments()
+                    .args()
+                    .as_array()
+                    .map(|nodes| nodes.map(|node| node.classify()))
+                && graph
+                    .session
+                    .is_stdlib_module(module, mapping.value(), "os") =>
         {
-            let item = match graph.resolve(module, env) {
+            let item = match graph.resolve(module, env.view()) {
                 Some(Binding::Intrinsic(Intrinsic::Environ)) => Type::Str,
                 Some(Binding::Intrinsic(Intrinsic::EnvironBytes)) => Type::Bytes,
                 _ => return None,
             };
             types.dict(item, item)
         }
-        ast::Expr::Call(c) => {
-            let Binding::Definition(def) = graph.resolve(module, &c.func)? else {
+        ast::ExprKind::Call(c) => {
+            let Binding::Definition(def) = graph.resolve(module, c.func())? else {
                 return None;
             };
             if let Some(&id) = classes.ids.get(&def) {
                 Type::Class(id)
             } else {
-                let ast::Stmt::FunctionDef(f) =
-                    &graph.modules[def.module].parsed.syntax().body[def.statement]
+                let ast::StmtKind::FunctionDef(f) = graph.modules[def.module]
+                    .parsed
+                    .syntax()
+                    .body()
+                    .at(def.statement)
+                    .classify()
                 else {
                     return None;
                 };
-                if !f.decorator_list.is_empty() || f.is_async {
+                if !f.decorator_list().is_empty() || f.is_async() {
                     return None;
                 }
-                annotation_in_class(
-                    f.returns.as_deref()?,
-                    graph,
-                    def.module,
-                    classes,
-                    types,
-                    None,
-                )
-                .ok()?
+                annotation_in_class(f.returns()?, graph, def.module, classes, types, None).ok()?
             }
         }
         _ => return None,
@@ -285,9 +291,11 @@ pub(super) fn slots(
         let mut names: BTreeMap<String, Option<Type>> = BTreeMap::new();
         for &id in group {
             let c = &classes.definitions[id];
-            let Some(setup) = c.node.body.iter().find_map(|s| match s {
-                ast::Stmt::FunctionDef(f)
-                    if f.name.as_str() == "setUp" && f.decorator_list.is_empty() && !f.is_async =>
+            let Some(setup) = c.node().body().iter().find_map(|s| match s.classify() {
+                ast::StmtKind::FunctionDef(f)
+                    if f.name().as_str() == "setUp"
+                        && f.decorator_list().is_empty()
+                        && !f.is_async() =>
                 {
                     Some(f)
                 }
@@ -296,21 +304,21 @@ pub(super) fn slots(
                 continue;
             };
             let Some(arg) = setup
-                .parameters
-                .posonlyargs
-                .iter()
-                .chain(&setup.parameters.args)
+                .parameters()
+                .iter_positionals()
+                .take_while(|p| p.is_positional_only())
+                .chain(setup.parameters().iter_positional_or_keyword())
                 .next()
             else {
                 continue;
             };
             let mut writes = Writes {
-                receiver: arg.parameter.name.as_str(),
+                receiver: arg.name().as_str(),
                 assignments: vec![],
                 appends: Vec::new(),
                 indexed: Vec::new(),
             };
-            for stmt in &setup.body {
+            for stmt in setup.body() {
                 writes.visit_stmt(stmt);
             }
             for (name, value) in writes.assignments {
@@ -335,7 +343,7 @@ pub(super) fn slots(
                         declared(&key) || (!initialized && declared(name))
                     }) {
                         return Err(graph.modules[c.definition.module].error(
-                            value,
+                            &value,
                             "private fixture field overlaps a declared class member",
                         ));
                     }
@@ -397,13 +405,16 @@ pub(super) fn slots(
                     continue;
                 };
                 overlaps = true;
-                let ast::Stmt::Assign(assign) =
-                    &classes.definitions[classes.ids[owner]].node.body[*ordinal]
+                let ast::StmtKind::Assign(assign) = classes.definitions[classes.ids[owner]]
+                    .node()
+                    .body()
+                    .at(*ordinal)
+                    .classify()
                 else {
                     unreachable!()
                 };
                 if let Some(default) =
-                    value_type(graph, owner.module, classes, types, &assign.value)
+                    value_type(graph, owner.module, classes, types, assign.value())
                 {
                     if ty == Type::None || types.payload(default) == Some(ty) {
                         ty = types.optional(default);
@@ -434,7 +445,7 @@ pub(super) fn slots(
                 for (method, origin) in c.methods.iter_mut().zip(&c.method_origins) {
                     crate::classes::mangle_fields(
                         &owners[classes.ids[origin]],
-                        method.function.make_mut(),
+                        &mut method.function,
                         |key| private.contains(key),
                     );
                 }
@@ -540,7 +551,7 @@ impl Checker<'_> {
         ready: Expr,
         value: Expr,
         fallback: Expr,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Option<Expr>, String> {
         let ty = if value.ty == fallback.ty
             || matches!(
@@ -557,8 +568,8 @@ impl Checker<'_> {
         } else {
             return Ok(None);
         };
-        let yes = self.coerce(value, ty, call)?;
-        let no = self.coerce(fallback, ty, call)?;
+        let yes = self.coerce(value, ty, &call)?;
+        let no = self.coerce(fallback, ty, &call)?;
         Ok(Some(Expr {
             ty,
             kind: ExprKind::Conditional(Box::new(ready), Box::new(yes), Box::new(no)),
@@ -571,7 +582,7 @@ impl Checker<'_> {
         &mut self,
         op: &str,
         args: &[Expr],
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Option<Expr>, String> {
         let [receiver, key, rest @ ..] = args else {
             return Ok(None);
@@ -587,7 +598,7 @@ impl Checker<'_> {
         let object = scope.hold(self, receiver.clone());
         let result = match (op, rest) {
             ("setattr", [value]) => {
-                let value = self.coerce(value.clone(), field.ty, call)?;
+                let value = self.coerce(value.clone(), field.ty, &call)?;
                 let value = scope.hold(self, value);
                 let stored = if let Some(ready) = field.ready {
                     scope
@@ -595,7 +606,7 @@ impl Checker<'_> {
                         .push(Statement::set_field(object.clone(), field.value, value));
                     Statement::set_field(object, ready, Expr::boolean(true))
                 } else {
-                    let stored = self.coerce(value, self.types.optional(field.ty), call)?;
+                    let stored = self.coerce(value, self.types.optional(field.ty), &call)?;
                     Statement::set_field(object, field.value, stored)
                 };
                 scope.body.push(stored);
@@ -634,13 +645,13 @@ impl Checker<'_> {
     pub(super) fn read_setup_field(
         &mut self,
         receiver: Expr,
-        attribute: &ast::ExprAttribute,
+        attribute: ast::ExprAttribute<'_>,
         field: Field,
     ) -> Result<Expr, String> {
         let Type::Class(class) = receiver.ty else {
             unreachable!()
         };
-        let name = attribute.attr.as_str();
+        let name = attribute.attr().as_str();
         // The test and successful projection contain no calls, writes or
         // suspension points. Reading a local twice cannot change its owner.
         // Keep dispatch, class defaults and shared nullable storage on the
@@ -677,7 +688,7 @@ impl Checker<'_> {
                 let default = checker.class_attribute(attribute, id, None, None)?;
                 return Ok(Statement::Assign(
                     result,
-                    checker.coerce(default, field.ty, attribute)?,
+                    checker.coerce(default, field.ty, &attribute)?,
                 ));
             }
             Ok(checker.missing_setup_field(id, name))
@@ -716,12 +727,12 @@ impl Checker<'_> {
         &mut self,
         receiver: Expr,
         value: Expr,
-        at: &ast::ExprAttribute,
+        at: ast::ExprAttribute<'_>,
         field: Field,
     ) -> Result<Statement, String> {
-        let value = self.coerce(value, field.ty, at)?;
+        let value = self.coerce(value, field.ty, &at)?;
         let Some(ready) = field.ready else {
-            let value = self.coerce(value, self.types.optional(field.ty), at)?;
+            let value = self.coerce(value, self.types.optional(field.ty), &at)?;
             return Ok(Statement::set_field(receiver, field.value, value));
         };
         let stored = if field.shared.is_some() {
@@ -729,7 +740,7 @@ impl Checker<'_> {
         } else {
             field.ty
         };
-        let value = self.coerce(value, stored, at)?;
+        let value = self.coerce(value, stored, &at)?;
         if matches!(receiver.kind, ExprKind::Local(_)) {
             // SetField evaluates its RHS first and acquires the new owner
             // before dropping the old one. Publish readiness only after a

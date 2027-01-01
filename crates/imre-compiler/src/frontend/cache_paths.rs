@@ -20,11 +20,11 @@ fn choose(test: Expr, yes: Expr, no: Expr) -> Expr {
 }
 
 pub(super) fn config(
-    field: &ast::ExprAttribute,
+    field: ast::ExprAttribute<'_>,
     binding: Option<Binding>,
     base: impl FnOnce() -> Option<Binding>,
 ) -> Option<bool> {
-    if field.attr.as_str() == "cache_tag"
+    if field.attr().as_str() == "cache_tag"
         && base() == Some(Binding::Intrinsic(Intrinsic::SysImplementation))
     {
         Some(false)
@@ -52,7 +52,7 @@ impl Checker<'_> {
         }
     }
 
-    fn optimization_text(&mut self, value: Expr, at: &ast::Expr) -> Result<Expr, String> {
+    fn optimization_text(&mut self, value: Expr, at: ast::Expr<'_>) -> Result<Expr, String> {
         if let Some(ty) = self.types.payload(value.ty) {
             let test = self.cache_is_none(value.clone());
             let unwrapped = Expr {
@@ -68,7 +68,7 @@ impl Checker<'_> {
         Ok(match value.ty {
             Type::None => self.default_cache_optimization(),
             Type::Str | Type::StrLiteral(_) | Type::StrEnum(_) => Self::string_value(value),
-            Type::Class(_) => self.record_text(value, at)?,
+            Type::Class(_) => self.record_text(value, &at)?,
             Type::Int
             | Type::Bool
             | Type::Float
@@ -85,7 +85,7 @@ impl Checker<'_> {
             _ => {
                 return Err(error(
                     self.source,
-                    at,
+                    &at,
                     "optimization must support a native string conversion",
                 ));
             }
@@ -93,7 +93,7 @@ impl Checker<'_> {
     }
 
     /// _path_split uses a text separator: bytes fail after __fspath__, even with no tag.
-    fn cache_path_text(&mut self, value: Expr, at: &ast::Expr) -> Result<Expr, String> {
+    fn cache_path_text(&mut self, value: Expr, at: ast::Expr<'_>) -> Result<Expr, String> {
         if matches!(value.ty, Type::Str | Type::StrLiteral(_) | Type::StrEnum(_)) {
             return Ok(Self::string_value(value));
         }
@@ -131,14 +131,14 @@ impl Checker<'_> {
         }
         Err(error(
             self.source,
-            at,
+            &at,
             "cache path requires a native str or bytes spelling",
         ))
     }
 
     pub(super) fn cache_path_call(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         reverse: bool,
     ) -> Result<Expr, String> {
         calls::reject_unpacking(call, self.source)?;
@@ -172,10 +172,10 @@ impl Checker<'_> {
             .collect();
         let field = |i: usize| values[args.order[i]].clone();
         let path = field(0);
-        let at = &*call.func;
+        let at = &call.func();
         let tag = op(Op::Tag, Type::Str, vec![]);
-        let path = self.fspath_protocol(path, at, None, None)?;
-        let path = self.cache_path_text(path, at)?;
+        let path = self.fspath_protocol(path, *at, None, None)?;
+        let path = self.cache_path_text(path, *at)?;
         if reverse {
             return Ok(roots.finish(op(Op::Reverse, Type::Str, vec![tag, path])));
         }
@@ -200,7 +200,7 @@ impl Checker<'_> {
             let active = roots.hold(self, chosen);
             Some((debug_absent, choose(active, text(""), text("1"))))
         };
-        let normal = self.optimization_text(optimization, at)?;
+        let normal = self.optimization_text(optimization, *at)?;
         let opt = match override_text {
             Some((absent, override_)) => choose(absent, normal, override_),
             None => normal,

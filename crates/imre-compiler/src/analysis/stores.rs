@@ -1,5 +1,6 @@
 //! Select native storage for source bindings and recover their written type contracts.
 
+use ruff_python_ast::AstNode;
 use std::collections::{HashMap, HashSet};
 
 use super::{
@@ -8,13 +9,11 @@ use super::{
 };
 use ruff_db::diagnostic::Diagnostic;
 use ruff_db::{files::File, parsed::ParsedModuleRef};
-use ruff_python_ast::{
-    AnyNodeRef, Expr, ExprSubscript, Stmt, find_node::covering_node, name::Name,
-};
+use ruff_python_ast::{AnyNode, Expr, ExprSubscript, find_node::covering_node, name::Name};
 use ruff_text_size::{Ranged, TextRange, TextSize};
 use ty_python_core::{
     SemanticIndex,
-    definition::{Definition, DefinitionKind, ParameterDefinitionNodeKind},
+    definition::{Definition, DefinitionKind},
     scope::{FileScopeId, NodeWithScopeKind, ScopeKind},
     symbol::ScopedSymbolId,
 };
@@ -26,38 +25,38 @@ use ty_python_semantic::{
 #[derive(Clone, Copy)]
 pub(super) struct Store<'db, 'a> {
     binding: Option<Definition<'db>>,
-    pub(super) target: &'a Expr,
+    pub(super) target: Expr<'a>,
     /// An augmented store writes the operator's result. Only ty knows its type.
-    pub(super) value: Option<&'a Expr>,
+    pub(super) value: Option<Expr<'a>>,
 }
 
 pub(super) fn for_each_store<'db, 'a>(
     db: &'db dyn ty_python_core::Db,
     index: &SemanticIndex<'db>,
-    node: AnyNodeRef<'a>,
+    node: AnyNode<'a>,
     mut visit: impl FnMut(Store<'db, 'a>),
 ) {
     match node {
-        AnyNodeRef::StmtAnnAssign(a) if a.value.is_some() => visit(Store {
+        AnyNode::StmtAnnAssign(a) if a.value().is_some() => visit(Store {
             binding: index.try_definition(db, a),
-            target: &a.target,
-            value: a.value.as_deref(),
+            target: a.target(),
+            value: a.value(),
         }),
-        AnyNodeRef::StmtAssign(a) => {
-            for target in &a.targets {
-                assigned(db, index, target, &a.value, &mut visit);
+        AnyNode::StmtAssign(a) => {
+            for target in a.targets() {
+                assigned(db, index, target, a.value(), &mut visit);
             }
         }
-        AnyNodeRef::StmtFor(a) => assigned(db, index, &a.target, &a.target, &mut visit),
-        AnyNodeRef::StmtAugAssign(a) => visit(Store {
+        AnyNode::StmtFor(a) => assigned(db, index, a.target(), a.target(), &mut visit),
+        AnyNode::StmtAugAssign(a) => visit(Store {
             binding: index.try_definition(db, a),
-            target: &a.target,
+            target: a.target(),
             value: None,
         }),
-        AnyNodeRef::ExprNamed(a) => visit(Store {
+        AnyNode::ExprNamed(a) => visit(Store {
             binding: index.try_definition(db, a),
-            target: &a.target,
-            value: Some(&a.value),
+            target: a.target(),
+            value: Some(a.value()),
         }),
         _ => {}
     }
@@ -68,21 +67,23 @@ pub(super) fn for_each_store<'db, 'a>(
 fn assigned<'db, 'a>(
     db: &'db dyn ty_python_core::Db,
     index: &SemanticIndex<'db>,
-    target: &'a Expr,
-    value: &'a Expr,
+    target: Expr<'a>,
+    value: Expr<'a>,
     visit: &mut impl FnMut(Store<'db, 'a>),
 ) {
-    match target {
-        Expr::List(ruff_python_ast::ExprList { elts, .. })
-        | Expr::Tuple(ruff_python_ast::ExprTuple { elts, .. }) => {
-            for leaf in elts {
-                assigned(db, index, leaf, leaf, visit);
-            }
+    if let Some(elts) = target.as_list_or_tuple_elements() {
+        for leaf in elts {
+            assigned(db, index, leaf, leaf, visit);
         }
-        Expr::Starred(star) => assigned(db, index, &star.value, &star.value, visit),
+        return;
+    }
+    match target.classify() {
+        ruff_python_ast::ExprKind::Starred(star) => {
+            assigned(db, index, star.value(), star.value(), visit)
+        }
         _ => visit(Store {
             binding: index
-                .try_definitions(db, AnyNodeRef::from(target))
+                .try_definitions(db, target.syntax_node())
                 .and_then(|defs| unique(defs.iter().copied())),
             target,
             value: Some(value),
@@ -162,12 +163,12 @@ pub(super) fn reaching_declaration<'db>(
 
 fn declaration<'db>(
     model: &SemanticModel<'db>,
-    target: &Expr,
+    target: Expr<'_>,
     binding: Option<Definition<'db>>,
 ) -> Option<Definition<'db>> {
     let db = model.db();
     let index = ty_python_core::semantic_index(db, model.program_file());
-    let scope = index.try_expression_scope_id(target)?;
+    let scope = index.try_expression_scope_id(&target)?;
     if index.is_in_type_checking_block(scope, target.range()) {
         return None;
     }
@@ -177,9 +178,9 @@ fn declaration<'db>(
         let parsed =
             ruff_db::parsed::parsed_module(db, model.program_file().python_file(db)).load(db);
         let class = class.node(&parsed);
-        if class.arguments.is_some()
-            || !class.decorator_list.is_empty()
-            || class.type_params.is_some()
+        if class.arguments().is_some()
+            || !class.decorator_list().is_empty()
+            || class.type_params().is_some()
         {
             return None;
         }
@@ -189,8 +190,8 @@ fn declaration<'db>(
     {
         return Some(binding);
     }
-    match target {
-        Expr::Name(name) => {
+    match target.classify() {
+        ruff_python_ast::ExprKind::Name(name) => {
             let binding = binding.or_else(|| {
                 resolved_name_definition(model, name, ImportAliasResolution::ResolveAliases)
             })?;
@@ -202,10 +203,10 @@ fn declaration<'db>(
             }
             reaching_declaration(db, binding)
         }
-        Expr::Attribute(attr) => {
+        ruff_python_ast::ExprKind::Attribute(attr) => {
             // An annotated member of one arm cannot speak for a different
             // receiver whose field is unannotated.
-            if matches!(attr.value.inferred_type(model)?, Type::Union(_)) {
+            if matches!(attr.value().inferred_type(model)?, Type::Union(_)) {
                 return None;
             }
             let defs = ty_python_semantic::definitions_for_attribute(model, attr);
@@ -218,7 +219,7 @@ fn declaration<'db>(
                 _ => None,
             }))
         }
-        Expr::Subscript(sub) => declaration(model, &sub.value, None),
+        ruff_python_ast::ExprKind::Subscript(sub) => declaration(model, sub.value(), None),
         _ => None,
     }
 }
@@ -237,7 +238,7 @@ impl<'db> Store<'db, '_> {
         self,
         model: &SemanticModel<'db>,
         files: &[File],
-        check: impl FnOnce(&SemanticModel<'db>, &Expr, Contract) -> Option<T>,
+        check: impl FnOnce(&SemanticModel<'db>, Expr<'_>, Contract) -> Option<T>,
     ) -> Option<T> {
         let db = model.db();
         let def = declaration(model, self.target, self.binding)?;
@@ -248,14 +249,15 @@ impl<'db> Store<'db, '_> {
         let (annotation, contract) = match def.kind(db) {
             DefinitionKind::AnnotatedAssignment(a) => (a.annotation(&parsed), Contract::Whole),
             DefinitionKind::Parameter(p) => {
-                let contract = match p {
-                    ParameterDefinitionNodeKind::VariadicKeywordParameter(_) => Contract::Keyword,
-                    ParameterDefinitionNodeKind::VariadicPositionalParameter(_) => {
-                        Contract::Positional
-                    }
-                    ParameterDefinitionNodeKind::Parameter(_) => Contract::Whole,
+                let parameter = p.node(&parsed);
+                let contract = if parameter.is_kwarg() {
+                    Contract::Keyword
+                } else if parameter.is_vararg() {
+                    Contract::Positional
+                } else {
+                    Contract::Whole
                 };
-                (p.annotation(&parsed)?, contract)
+                (parameter.annotation()?, contract)
             }
             _ => return None,
         };
@@ -277,9 +279,9 @@ impl<'db> Store<'db, '_> {
                 )
             }) {
                 let mut target = self.target;
-                while let Expr::Subscript(sub) = target {
+                while let ruff_python_ast::ExprKind::Subscript(sub) = target.classify() {
                     items.push(sub);
-                    target = &sub.value;
+                    target = sub.value();
                 }
             }
             contract_error(
@@ -313,7 +315,7 @@ pub(super) fn assignment_declaration(
     let nodes = covering_node(parsed.syntax().into(), range);
     nodes.ancestors().find_map(|node| {
         let mut result = None;
-        for_each_store(db, index, node, |store| {
+        for_each_store(db, index, node.classify(), |store| {
             if range == node.range()
                 || range == store.target.range()
                 || store.value.is_some_and(|value| range == value.range())
@@ -348,15 +350,15 @@ pub(super) fn assignment_declaration(
 /// type resolution and scalar comparisons still use the same semantic models.
 pub(super) fn display_operands<'a>(
     model: &SemanticModel<'_>,
-    annotation: &'a Expr,
-    value: &'a Expr,
-) -> Option<Vec<(&'a Expr, &'a Expr)>> {
+    annotation: Expr<'a>,
+    value: Expr<'a>,
+) -> Option<Vec<(Expr<'a>, Expr<'a>)>> {
     let generic = annotation.as_subscript_expr()?;
-    let class = match value {
-        Expr::List(_) => KnownClass::List,
-        Expr::Set(_) => KnownClass::Set,
-        Expr::Tuple(_) => KnownClass::Tuple,
-        Expr::Dict(_) => KnownClass::Dict,
+    let class = match value.classify() {
+        ruff_python_ast::ExprKind::List(_) => KnownClass::List,
+        ruff_python_ast::ExprKind::Set(_) => KnownClass::Set,
+        ruff_python_ast::ExprKind::Tuple(_) => KnownClass::Tuple,
+        ruff_python_ast::ExprKind::Dict(_) => KnownClass::Dict,
         _ => return None,
     };
     let db = model.db();
@@ -365,23 +367,27 @@ pub(super) fn display_operands<'a>(
     if class.to_subclass_of(db, &env).definition(db, &env)? != origin {
         return None;
     }
-    let slots = match generic.slice.as_ref() {
-        Expr::Tuple(t) => t.elts.as_slice(),
-        one => std::slice::from_ref(one),
-    };
-    let (items, element) = match (value, slots) {
-        (Expr::List(list), [slot]) => (&list.elts, slot),
-        (Expr::Set(set), [slot]) => (&set.elts, slot),
-        (Expr::Tuple(tuple), [slot, Expr::EllipsisLiteral(_)]) => (&tuple.elts, slot),
-        (Expr::Tuple(tuple), slots)
-            if slots.len() == tuple.elts.len() && !tuple.elts.iter().any(Expr::is_starred_expr) =>
+    let slots = imre_ast::ExpressionSequence::subscript(generic.slice());
+    let (items, element) = match value.classify() {
+        ruff_python_ast::ExprKind::List(list) => (list.elts(), slots.single()?),
+        ruff_python_ast::ExprKind::Set(set) => (set.elts(), slots.single()?),
+        ruff_python_ast::ExprKind::Tuple(tuple)
+            if let Some([slot, ellipsis]) = slots.pair()
+                && ellipsis.is_ellipsis_literal_expr() =>
         {
-            return Some(tuple.elts.iter().zip(slots).collect());
+            (tuple.elts(), slot)
         }
-        (Expr::Dict(dict), [key, item]) => {
+        ruff_python_ast::ExprKind::Tuple(tuple)
+            if slots.iter().len() == tuple.elts().len()
+                && !tuple.elts().iter().any(|e| e.is_starred_expr()) =>
+        {
+            return Some(tuple.elts().iter().zip(slots.iter()).collect());
+        }
+        ruff_python_ast::ExprKind::Dict(dict) => {
+            let [key, item] = slots.pair()?;
             let mut pairs = Vec::new();
-            for entry in &dict.items {
-                pairs.extend([(entry.key.as_ref()?, key), (&entry.value, item)]);
+            for entry in dict.items() {
+                pairs.extend([(entry.key?, key), (entry.value, item)]);
             }
             return Some(pairs);
         }
@@ -397,9 +403,9 @@ pub(super) fn display_operands<'a>(
 pub(super) fn value_error<'db>(
     model: &SemanticModel<'db>,
     owner: &SemanticModel<'db>,
-    annotation: &Expr,
-    value: &Expr,
-    items: &[&ExprSubscript],
+    annotation: Expr<'_>,
+    value: Expr<'_>,
+    items: &[ExprSubscript<'_>],
     label: &'static str,
 ) -> Option<Diagnostic> {
     contract_error(
@@ -416,9 +422,9 @@ pub(super) fn value_error<'db>(
 fn contract_error<'db>(
     model: &SemanticModel<'db>,
     owner: &SemanticModel<'db>,
-    annotation: &Expr,
-    value: &Expr,
-    items: &[&ExprSubscript],
+    annotation: Expr<'_>,
+    value: Expr<'_>,
+    items: &[ExprSubscript<'_>],
     label: &'static str,
     contract: Contract,
 ) -> Option<Diagnostic> {
@@ -426,17 +432,19 @@ fn contract_error<'db>(
     let env = owner.program_environment();
     // Joining the alternatives can erase a scalar distinction before it
     // reaches a declared destination (for example, True and 1 join to int).
-    if let Expr::If(branch) = value {
+    if let ruff_python_ast::ExprKind::If(branch) = value.classify() {
         let unreachable =
             ty_python_semantic::types::ide_support::unreachable_ranges(db, model.program_file());
-        return [&*branch.body, &*branch.orelse]
+        return [&branch.body(), &branch.orelse()]
             .into_iter()
             .filter(|arm| {
                 !unreachable
                     .iter()
                     .any(|r| r.range.contains_range(arm.range()))
             })
-            .find_map(|arm| contract_error(model, owner, annotation, arm, items, label, contract));
+            .find_map(|arm| {
+                contract_error(model, owner, annotation, *arm, items, label, contract)
+            });
     }
     if contract != Contract::Whole {
         // ty checks the whole container, key types and mutability. Project
@@ -445,16 +453,16 @@ fn contract_error<'db>(
         if let Some((_, tail)) = items.split_last() {
             return value_error(model, owner, annotation, value, tail, label);
         }
-        let check = |item: &Expr| value_error(model, owner, annotation, item, &[], label);
-        return match (contract, value) {
-            (Contract::Keyword, Expr::Dict(d)) => d
-                .items
+        let check = |item: Expr<'_>| value_error(model, owner, annotation, item, &[], label);
+        return match (contract, value.classify()) {
+            (Contract::Keyword, ruff_python_ast::ExprKind::Dict(d)) => d
+                .items()
                 .iter()
                 .filter(|item| item.key.is_some())
-                .find_map(|item| check(&item.value)),
-            (Contract::Keyword, Expr::DictComp(c)) => check(&c.value),
-            (Contract::Positional, Expr::Tuple(t)) => t
-                .elts
+                .find_map(|item| check(item.value)),
+            (Contract::Keyword, ruff_python_ast::ExprKind::DictComp(c)) => check(c.value()),
+            (Contract::Positional, ruff_python_ast::ExprKind::Tuple(t)) => t
+                .elts()
                 .iter()
                 .filter(|item| !item.is_starred_expr())
                 .find_map(check),
@@ -467,10 +475,10 @@ fn contract_error<'db>(
             value_error(model, owner, rhs, value, items, "type declared here")
         })?;
     }
-    if let Expr::StringLiteral(text) = annotation
+    if let ruff_python_ast::ExprKind::StringLiteral(text) = annotation.classify()
         && let Some((parsed, inner)) = owner.enter_string_annotation(text)
     {
-        return value_error(model, &inner, &parsed.syntax().body, value, items, label);
+        return value_error(model, &inner, parsed.syntax().body(), value, items, label);
     }
     // Check a nullable scalar only when the operand is known to be in
     // its non-null arm. Keep explicit scalar unions that ty simplified.
@@ -488,36 +496,35 @@ fn contract_error<'db>(
         {
             return None;
         }
-        if let Expr::Subscript(sub) = annotation
-            && sub.value.inferred_type(owner) == Some(Type::SpecialForm(SpecialFormType::Optional))
+        if let ruff_python_ast::ExprKind::Subscript(sub) = annotation.classify()
+            && sub.value().inferred_type(owner)
+                == Some(Type::SpecialForm(SpecialFormType::Optional))
         {
-            written = &sub.slice;
+            written = sub.slice();
         }
     }
     if items.is_empty() && concrete_scalar(db, &env, scalar) {
         let actual = value.inferred_type(model)?;
-        let mut error = Session::scalar_contract_error(model, scalar, value, actual, || true)?;
+        let mut error = Session::scalar_contract_error(model, scalar, &value, actual, || true)?;
         if Session::written_scalar_union_accepts(owner, written, actual) {
             return None;
         }
         error.annotate(type_declaration(owner.file(), written, label));
         return Some(error);
     }
-    let Expr::Subscript(sub) = annotation else {
+    let ruff_python_ast::ExprKind::Subscript(sub) = annotation.classify() else {
         return None;
     };
     let class = expected.definition(db, &env)?;
     let builtin = |kind: KnownClass| {
         kind.to_subclass_of(db, &env).definition(db, &env).as_ref() == Some(&class)
     };
-    let args = match sub.slice.as_ref() {
-        Expr::Tuple(tuple) => tuple.elts.as_slice(),
-        arg => std::slice::from_ref(arg),
+    let args = imre_ast::ExpressionSequence::subscript(sub.slice());
+    let check = |annotation: Expr<'_>, value: Expr<'_>| {
+        value_error(model, owner, annotation, value, &[], label)
     };
-    let check =
-        |annotation: &Expr, value: &Expr| value_error(model, owner, annotation, value, &[], label);
     if let Some((item, tail)) = items.split_last() {
-        if item.slice.is_slice_expr() {
+        if item.slice().is_slice_expr() {
             // A slice assignment replaces a run of elements. A further
             // subscript projects a copy, so it cannot constrain this list.
             return if tail.is_empty() && builtin(KnownClass::List) {
@@ -527,15 +534,16 @@ fn contract_error<'db>(
             };
         }
         return match args {
-            [element] if builtin(KnownClass::List) => {
+            args if builtin(KnownClass::List) => {
+                let element = args.single()?;
                 let index_error = || {
-                    let actual = item.slice.inferred_type(model)?;
+                    let actual = item.slice().inferred_type(model)?;
                     let int = KnownClass::Int.to_instance(db, &env);
                     // Other index protocols are ty's responsibility.
                     if !tail.is_empty() || !actual.is_assignable_to(db, &env, int) {
                         return None;
                     }
-                    Session::scalar_contract_error(model, int, &*item.slice, actual, || true)
+                    Session::scalar_contract_error(model, int, &item.slice(), actual, || true)
                 };
                 let element_error = || value_error(model, owner, element, value, tail, label);
                 // An unpacked target carries its projected type. Its index is
@@ -546,9 +554,10 @@ fn contract_error<'db>(
                     element_error().or_else(index_error)
                 }
             }
-            [key, element] if builtin(KnownClass::Dict) => {
+            args if builtin(KnownClass::Dict) => {
+                let [key, element] = args.pair()?;
                 if tail.is_empty()
-                    && let Some(error) = check(key, &item.slice)
+                    && let Some(error) = check(key, item.slice())
                 {
                     return Some(error);
                 }
@@ -557,11 +566,16 @@ fn contract_error<'db>(
             _ => None,
         };
     }
-    match (args, value) {
-        ([element], Expr::ListComp(comp)) if builtin(KnownClass::List) => check(element, &comp.elt),
-        ([element], Expr::SetComp(comp)) if builtin(KnownClass::Set) => check(element, &comp.elt),
-        ([key, element], Expr::DictComp(comp)) if builtin(KnownClass::Dict) => {
-            check(key, comp.key.as_deref()?).or_else(|| check(element, &comp.value))
+    match value.classify() {
+        ruff_python_ast::ExprKind::ListComp(comp) if builtin(KnownClass::List) => {
+            check(args.single()?, comp.elt())
+        }
+        ruff_python_ast::ExprKind::SetComp(comp) if builtin(KnownClass::Set) => {
+            check(args.single()?, comp.elt())
+        }
+        ruff_python_ast::ExprKind::DictComp(comp) if builtin(KnownClass::Dict) => {
+            let [key, element] = args.pair()?;
+            check(key, comp.key()?).or_else(|| check(element, comp.value()))
         }
         _ => display_operands(owner, annotation, value)?
             .into_iter()
@@ -689,21 +703,21 @@ fn function_local_targets(db: &dyn Db, file: File) -> Box<[(TextSize, TextSize)]
 fn local_only_stores(db: &dyn Db, file: File, start: usize) -> HashMap<Name, TextRange> {
     let file = db.program_file(file);
     let parsed = ruff_db::parsed::parsed_module(db, file.python_file(db)).load(db);
-    let tail = &parsed.suite()[start..];
+    let tail = &parsed.suite().slice(start..);
     let mut locals = HashMap::new();
     let Some(first) = tail.first() else {
         return locals;
     };
     let mut shared = HashSet::new();
-    for write in crate::modules::value_writes(tail) {
+    for write in crate::modules::value_writes(*tail) {
         // Deletions don't define a value, so ty doesn't list them below.
-        if let Stmt::Delete(delete) = write {
-            for target in &delete.targets {
+        if let ruff_python_ast::StmtKind::Delete(delete) = write.classify() {
+            for target in delete.targets() {
                 ruff_python_ast::helpers::any_over_expr(target, |e| {
-                    if let Expr::Name(n) = e
-                        && n.ctx.is_del()
+                    if let ruff_python_ast::ExprKind::Name(n) = e.classify()
+                        && n.ctx().is_del()
                     {
-                        locals.entry(n.id.clone()).or_insert(n.range());
+                        locals.entry(n.id().into()).or_insert(n.range());
                     }
                     false
                 });
@@ -749,16 +763,16 @@ impl Session {
 
     /// A member slot is immutable. Verify the leaf target itself against
     /// the full semantic store list, including imports and nested globals.
-    pub(crate) fn fixed_module_member(&self, module: usize, target: &Expr) -> bool {
+    pub(crate) fn fixed_module_member(&self, module: usize, target: Expr<'_>) -> bool {
         self.fixed_module_binding(module, target) && self.unannotated_module_store(module, target)
     }
 
     /// Declarations without a value do not replace a runtime binding.
-    pub(crate) fn fixed_module_binding(&self, module: usize, target: &Expr) -> bool {
+    pub(crate) fn fixed_module_binding(&self, module: usize, target: Expr<'_>) -> bool {
         let Some(name) = target.as_name_expr() else {
             return false;
         };
-        let name = name.id.as_str();
+        let name = name.id();
         if is_builtin_name(name) || self.needs_mutable_slot(module, name) {
             return false;
         }

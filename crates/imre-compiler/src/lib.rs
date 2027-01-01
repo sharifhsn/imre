@@ -1,5 +1,6 @@
 mod analysis;
 mod blockers;
+mod syntax;
 pub use blockers::{Blocker, BlockerReport, CheckedModule, all_blockers};
 mod borrows;
 mod callables;
@@ -757,7 +758,11 @@ fn checked_lower_observing(
         } = reason.kind
         {
             use ruff_text_size::Ranged;
-            let operand = graph.modules[owner.module].parsed.suite()[owner.statement].range();
+            let operand = graph.modules[owner.module]
+                .parsed
+                .suite()
+                .at(owner.statement)
+                .range();
             if let Some(error) = contract
                 .owner(graph)
                 .guarded_signature_error(owner.module, operand)
@@ -1165,7 +1170,7 @@ def advance(a: float, b: float, limit: int) -> float:
         std::fs::write(&path, raw).unwrap();
         let graph = crate::modules::SourceGraph::load(&path, None, &[]).unwrap();
         let module = &graph.modules[graph.entry];
-        let second = module.parsed.syntax().body[1].range();
+        let second = module.parsed.syntax().body().at(1).range();
         assert_eq!(&module.source[second], "other = 1");
         assert!(module.source.ends_with("value = 'é'; other = 1"));
         assert_eq!(

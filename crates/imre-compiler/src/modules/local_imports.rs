@@ -27,11 +27,13 @@ impl Loader<'_> {
             }
             let parsed = source.parsed.clone();
             for stmt in parsed.suite() {
-                match stmt {
-                    ast::Stmt::FunctionDef(f) => self.local_definitions(id, f, &f.body, eager)?,
-                    ast::Stmt::ClassDef(c) => {
-                        for f in c.body.iter().filter_map(ast::Stmt::as_function_def_stmt) {
-                            self.local_definitions(id, f, &f.body, eager)?;
+                match stmt.classify() {
+                    ast::StmtKind::FunctionDef(f) => {
+                        self.local_definitions(id, f, f.body(), eager)?
+                    }
+                    ast::StmtKind::ClassDef(c) => {
+                        for f in c.body().iter().filter_map(ast::Stmt::as_function_def_stmt) {
+                            self.local_definitions(id, f, f.body(), eager)?;
                         }
                     }
                     _ => {}
@@ -44,47 +46,47 @@ impl Loader<'_> {
     fn local_definitions(
         &mut self,
         id: ModuleId,
-        f: &ast::StmtFunctionDef,
-        suite: &[ast::Stmt],
+        f: ast::StmtFunctionDef<'_>,
+        suite: ast::Suite<'_>,
         eager: usize,
     ) -> Result<(), String> {
         let Some(last) = suite.last() else {
             return Ok(());
         };
         for stmt in suite {
-            if let ast::Stmt::If(branch) = stmt {
-                self.local_definitions(id, f, &branch.body, eager)?;
-                for clause in &branch.elif_else_clauses {
-                    self.local_definitions(id, f, &clause.body, eager)?;
+            if let ast::StmtKind::If(branch) = stmt.classify() {
+                self.local_definitions(id, f, branch.body(), eager)?;
+                for clause in branch.elif_else_clauses() {
+                    self.local_definitions(id, f, clause.body(), eager)?;
                 }
                 continue;
             }
-            if let ast::Stmt::Try(block) = stmt {
+            if let ast::StmtKind::Try(block) = stmt.classify() {
                 self.protected_import(id, block);
                 // A local name from an exception handler only dominates
                 // subsequent uses in the same handler. Keep the protected
                 // suite opaque since import failure there can be caught.
-                for ast::ExceptHandler::ExceptHandler(handler) in &block.handlers {
-                    self.local_definitions(id, f, &handler.body, eager)?;
+                for handler in block.handlers() {
+                    self.local_definitions(id, f, handler.body(), eager)?;
                 }
                 continue;
             }
-            let ast::Stmt::ImportFrom(import) = stmt else {
+            let ast::StmtKind::ImportFrom(import) = stmt.classify() else {
                 continue;
             };
-            let [alias] = import.names.as_slice() else {
+            let Some([alias]) = import.names().as_array() else {
                 continue;
             };
-            if import.is_lazy || import.level == 0 || alias.name.as_str() == "*" {
+            if import.is_lazy() || import.level() == 0 || alias.name().as_str() == "*" {
                 continue;
             }
             let Ok(name) = self.import_name(id, import) else {
                 continue;
             };
-            let symbol = alias.name.as_str();
+            let symbol = alias.name().as_str();
             let binding = if let Some(binding) = self.published_child(&name, symbol, eager) {
                 binding
-            } else if import.module.is_none() {
+            } else if import.module().is_none() {
                 // A bare relative import can run a child initializer or
                 // return an arbitrary attribute already present on its parent.
                 continue;
@@ -102,7 +104,7 @@ impl Loader<'_> {
                 }
                 LocalProvider::Definition(def)
             };
-            let local = alias.asname.as_ref().unwrap_or(&alias.name);
+            let local = alias.asname().unwrap_or_else(|| alias.name());
             self.modules[id]
                 .local_static_imports
                 .push(LocalStaticImport {
@@ -110,7 +112,7 @@ impl Loader<'_> {
                     provider: binding,
                     symbol: None,
                     alias: alias.range(),
-                    body: TextRange::new(f.body[0].start(), f.end()),
+                    body: TextRange::new(f.body().at(0).start(), f.end()),
                     initialized: stmt.end(),
                     dominated_end: last.end(),
                 });
@@ -182,14 +184,15 @@ impl Loader<'_> {
                 && !self.session.needs_mutable_slot(id, symbol))
             .then_some(LocalProvider::PublishedValue(def));
         }
-        let direct = match statement {
-            ast::Stmt::FunctionDef(f) => f.name.as_str() == symbol && plain_function(f, None),
-            ast::Stmt::ClassDef(c) => {
-                c.name.as_str() == symbol
-                    && c.decorator_list.is_empty()
-                    && c.type_params.is_none()
-                    && c.arguments.as_ref().is_none_or(|args| {
-                        args.keywords.is_empty() && args.args.iter().all(ast::Expr::is_name_expr)
+        let direct = match statement.classify() {
+            ast::StmtKind::FunctionDef(f) => f.name().as_str() == symbol && plain_function(f, None),
+            ast::StmtKind::ClassDef(c) => {
+                c.name().as_str() == symbol
+                    && c.decorator_list().is_empty()
+                    && c.type_params().is_none()
+                    && c.arguments().as_ref().is_none_or(|args| {
+                        args.keywords().is_empty()
+                            && args.args().iter().all(ast::Expr::is_name_expr)
                     })
             }
             _ => false,
@@ -267,31 +270,31 @@ impl Loader<'_> {
     /// Check dependencies before adding a provider to the graph. In particular
     /// an ordinary from-import can run a module __getattr__ or snapshot a
     /// mutable global. Neither may be moved across the call boundary.
-    fn definitions_only(&self, package: &str, suite: &[ast::Stmt], symbol: &str) -> bool {
+    fn definitions_only(&self, package: &str, suite: ast::Suite<'_>, symbol: &str) -> bool {
         let mut context = None;
         let mut wrappers = None;
         let mut found = false;
         for stmt in suite {
-            match stmt {
-                ast::Stmt::Expr(e) if e.value.is_string_literal_expr() => {}
-                ast::Stmt::Import(import) if !import.is_lazy => {
-                    for alias in &import.names {
-                        match alias.name.as_str() {
+            match stmt.classify() {
+                ast::StmtKind::Expr(e) if e.value().is_string_literal_expr() => {}
+                ast::StmtKind::Import(import) if !import.is_lazy() => {
+                    for alias in import.names() {
+                        match alias.name().as_str() {
                             "collections.abc" | "typing" | "re" | "contextlib" => {}
                             "textwrap" => {
                                 wrappers =
-                                    Some(alias.asname.as_ref().unwrap_or(&alias.name).as_str())
+                                    Some(alias.asname().as_ref().unwrap_or(&alias.name()).as_str())
                             }
                             _ => return false,
                         }
                     }
                 }
-                ast::Stmt::ImportFrom(import) if !import.is_lazy => {
-                    let Some(module) = import.module.as_deref() else {
+                ast::StmtKind::ImportFrom(import) if !import.is_lazy() => {
+                    let Some(module) = import.module().map(|id| id.as_str()) else {
                         return false;
                     };
-                    if import.level > 0 {
-                        let Some(name) = resolve_import(package, import.level, module) else {
+                    if import.level() > 0 {
+                        let Some(name) = resolve_import(package, import.level(), module) else {
                             return false;
                         };
                         let Some(&target) = self.by_name.get(&name) else {
@@ -300,8 +303,8 @@ impl Loader<'_> {
                         let source = &self.modules[target];
                         if source.initializer_only
                             || self.may_have_getattr(target)
-                            || !import.names.iter().all(|alias| {
-                                match source.export(alias.name.as_str()) {
+                            || !import.names().iter().all(|alias| {
+                                match source.export(alias.name().as_str()) {
                                     Some(Binding::Definition(_)) => true,
                                     Some(Binding::Value(def)) => !self.modules[def.module]
                                         .rebound_values
@@ -313,58 +316,63 @@ impl Loader<'_> {
                             return false;
                         }
                     } else {
-                        for alias in &import.names {
-                            match (module, alias.name.as_str()) {
+                        for alias in import.names() {
+                            match (module, alias.name().as_str()) {
                                 ("__future__", "annotations") => {}
                                 ("contextlib", "contextmanager") => {
-                                    context =
-                                        Some(alias.asname.as_ref().unwrap_or(&alias.name).as_str())
+                                    context = Some(
+                                        alias.asname().as_ref().unwrap_or(&alias.name()).as_str(),
+                                    )
                                 }
                                 _ => return false,
                             }
                         }
                     }
                 }
-                ast::Stmt::FunctionDef(f)
-                    if plain_function(f, None) && f.name.as_str() != "__getattr__" =>
+                ast::StmtKind::FunctionDef(f)
+                    if plain_function(f, None) && f.name().as_str() != "__getattr__" =>
                 {
-                    found |= f.name.as_str() == symbol;
+                    found |= f.name().as_str() == symbol;
                 }
-                ast::Stmt::ClassDef(c)
-                    if c.decorator_list.is_empty() && c.type_params.is_none() =>
+                ast::StmtKind::ClassDef(c)
+                    if c.decorator_list().is_empty() && c.type_params().is_none() =>
                 {
-                    if let Some(args) = &c.arguments
-                        && (!args.keywords.is_empty()
-                            || !matches!(args.args.as_ref(), [] | [ast::Expr::Attribute(_)]))
+                    if let Some(args) = &c.arguments()
+                        && (!args.keywords().is_empty()
+                            || !(args.args().is_empty()
+                                || matches!(args.args().as_array(),Some([arg]) if arg.is_attribute_expr())))
                     {
                         return false;
                     }
-                    if let Some(args) = &c.arguments
-                        && let [ast::Expr::Attribute(base)] = args.args.as_ref()
-                        && (base.attr.as_str() != "TextWrapper"
+                    if let Some(args) = &c.arguments()
+                        && let Some([ast::ExprKind::Attribute(base)]) = args
+                            .args()
+                            .as_array()
+                            .map(|nodes| nodes.map(|node| node.classify()))
+                        && (base.attr().as_str() != "TextWrapper"
                             || wrappers.is_none()
-                            || base.value.as_name_expr().map(|name| name.id.as_str()) != wrappers)
+                            || base.value().as_name_expr().map(|name| name.id()) != wrappers)
                     {
                         return false;
                     }
-                    if !c.body.iter().all(|item| match item {
-                        ast::Stmt::Pass(_) => true,
-                        ast::Stmt::Expr(e) => e.value.is_string_literal_expr(),
+                    if !c.body().iter().all(|item| match item.classify() {
+                        ast::StmtKind::Pass(_) => true,
+                        ast::StmtKind::Expr(e) => e.value().is_string_literal_expr(),
                         // A simple annotation has no eager evaluation on
                         // Python 3.14 and does not assign a class value.
-                        ast::Stmt::AnnAssign(field) => {
-                            field.value.is_none()
+                        ast::StmtKind::AnnAssign(field) => {
+                            field.value().is_none()
                                 && field
-                                    .target
+                                    .target()
                                     .as_name_expr()
-                                    .is_some_and(|n| !n.id.starts_with("__"))
+                                    .is_some_and(|n| !n.id().starts_with("__"))
                         }
-                        ast::Stmt::FunctionDef(f) => plain_function(f, context),
+                        ast::StmtKind::FunctionDef(f) => plain_function(f, context),
                         _ => false,
                     }) {
                         return false;
                     }
-                    found |= c.name.as_str() == symbol;
+                    found |= c.name().as_str() == symbol;
                 }
                 _ => return false,
             }
@@ -373,18 +381,14 @@ impl Loader<'_> {
     }
 }
 
-fn plain_function(f: &ast::StmtFunctionDef, context: Option<&str>) -> bool {
-    f.type_params.is_none()
-        && inert_defaults(&f.parameters)
-        && match f.decorator_list.as_slice() {
-            [] => true,
-            [decorator] => {
+fn plain_function(f: ast::StmtFunctionDef<'_>, context: Option<&str>) -> bool {
+    f.type_params().is_none()
+        && inert_defaults(f.parameters())
+        && match f.decorator_list() {
+            items0 if let Some([]) = items0.as_array() => true,
+            items0 if let Some([decorator]) = items0.as_array() => {
                 context.is_some()
-                    && decorator
-                        .expression
-                        .as_name_expr()
-                        .map(|name| name.id.as_str())
-                        == context
+                    && decorator.expression().as_name_expr().map(|name| name.id()) == context
             }
             _ => false,
         }
@@ -394,22 +398,24 @@ fn plain_function(f: &ast::StmtFunctionDef, context: Option<&str>) -> bool {
 /// tracks every failed path for incremental builds. An existing package
 /// whose child or attribute is unavailable is not proof of absence.
 impl Loader<'_> {
-    fn protected_import(&mut self, id: ModuleId, block: &ast::StmtTry) {
-        if block.is_star || block.handlers.is_empty() {
+    fn protected_import(&mut self, id: ModuleId, block: ast::StmtTry<'_>) {
+        if block.handlers().iter().any(|handler| handler.is_star()) || block.handlers().is_empty() {
             return;
         }
-        let Some(statement) = block.body.first() else {
+        let Some(statement) = block.body().first() else {
             return;
         };
-        let (path, site) = match statement {
-            ast::Stmt::Import(s) if !s.is_lazy => {
-                let Some(first) = s.names.first() else { return };
+        let (path, site) = match statement.classify() {
+            ast::StmtKind::Import(s) if !s.is_lazy() => {
+                let Some(first) = s.names().first() else {
+                    return;
+                };
                 // Match the exact alias checked by the diagnostic engine,
                 // including any local spelling, not the entire statement.
-                (first.name.as_str(), first.range())
+                (first.name().as_str(), first.range())
             }
-            ast::Stmt::ImportFrom(s) if s.level == 0 && !s.is_lazy => {
-                let Some(parent) = &s.module else { return };
+            ast::StmtKind::ImportFrom(s) if s.level() == 0 && !s.is_lazy() => {
+                let Some(parent) = &s.module() else { return };
                 (parent.as_str(), parent.range())
             }
             _ => return,
@@ -449,7 +455,7 @@ impl SourceGraph {
     pub(crate) fn missing_import<'a>(
         &'a self,
         module: ModuleId,
-        statement: &ast::Stmt,
+        statement: ast::Stmt<'_>,
     ) -> Option<&'a str> {
         let (root, site) = self.modules[module]
             .absent_imports
@@ -465,16 +471,16 @@ impl SourceGraph {
     pub(crate) fn unavailable_return_arm(
         &self,
         module: ModuleId,
-        function: &ast::StmtFunctionDef,
-        arm: &ast::Expr,
+        function: ast::StmtFunctionDef<'_>,
+        arm: ast::Expr<'_>,
     ) -> bool {
         let source = &self.modules[module];
         if source.absent_types.is_empty() {
             return false;
         }
         let parsed;
-        let arm = if let ast::Expr::StringLiteral(s) = arm {
-            let Ok(tree) = ruff_python_parser::parse_expression(s.value.to_str()) else {
+        let arm = if let ast::ExprKind::StringLiteral(s) = arm.classify() {
+            let Ok(tree) = ruff_python_parser::parse_expression(s.value().to_str()) else {
                 return false;
             };
             parsed = tree;
@@ -485,10 +491,10 @@ impl SourceGraph {
         let Some(name) = namespace_root(arm).as_name_expr() else {
             return false;
         };
-        let Some((root, site)) = source.absent_types.get(name.id.as_str()) else {
+        let Some((root, site)) = source.absent_types.get(name.id()) else {
             return false;
         };
-        if source.type_bindings.contains_key(name.id.as_str())
+        if source.type_bindings.contains_key(name.id())
             || !source.absent_imports.iter().any(|(range, (missing, _))| {
                 missing == root && function.range().contains_range(*range)
             })

@@ -6,30 +6,30 @@ impl Checker<'_> {
     /// Resolve the builtin class method and bound mappings whose shape is already known.
     pub(super) fn fromkeys_call(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         shape: Option<(Type, Type)>,
     ) -> Result<Option<Expr>, String> {
-        let ast::Expr::Attribute(method) = &*call.func else {
+        let ast::ExprKind::Attribute(method) = call.func().classify() else {
             return Ok(None);
         };
-        if method.attr.as_str() != "fromkeys" {
+        if method.attr().as_str() != "fromkeys" {
             return Ok(None);
         }
-        if self.unshadowed_builtin(&method.value, "dict") {
+        if self.unshadowed_builtin(method.value(), "dict") {
             return self.dict_fromkeys(call, shape, None).map(Some);
         }
-        let receiver = match &*method.value {
-            ast::Expr::Dict(literal) if literal.items.is_empty() => {
-                self.expr_expected(&method.value, self.types.dict(Type::Int, Type::None))?
+        let receiver = match method.value().classify() {
+            ast::ExprKind::Dict(literal) if literal.items().is_empty() => {
+                self.expr_expected(method.value(), self.types.dict(Type::Int, Type::None))?
             }
-            ast::Expr::Dict(_) => self.expr(&method.value)?,
-            ast::Expr::Name(name)
+            ast::ExprKind::Dict(_) => self.expr(method.value())?,
+            ast::ExprKind::Name(name)
                 if self
                     .names
-                    .get(name.id.as_str())
+                    .get(name.id())
                     .is_some_and(|slot| self.types.mapping(self.locals[*slot]).is_some()) =>
             {
-                self.expr(&method.value)?
+                self.expr(method.value())?
             }
             _ => return Ok(None),
         };
@@ -38,7 +38,7 @@ impl Checker<'_> {
 
     pub(super) fn dict_fromkeys(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         shape: Option<(Type, Type)>,
         receiver: Option<Expr>,
     ) -> Result<Expr, String> {
@@ -46,8 +46,8 @@ impl Checker<'_> {
         // A call the OrderedDict iteration lowering cannot represent may still
         // be an admitted plain-dict call that raises during argument binding.
         if let Some(owner) = receiver.as_ref()
-            && (!call.arguments.keywords.is_empty()
-                || !(1..=2).contains(&call.arguments.args.len()))
+            && (!call.arguments().keywords().is_empty()
+                || !(1..=2).contains(&call.arguments().args().len()))
             && !matches!(owner.kind, ExprKind::Dict(_))
             && self
                 .types
@@ -62,14 +62,14 @@ impl Checker<'_> {
 
     fn bound_fromkeys(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         shape: Option<(Type, Type)>,
         receiver: Option<Expr>,
         check_ordered: bool,
     ) -> Result<Expr, String> {
         let mut outer = calls::ArgumentScope::default();
         let receiver = receiver.map(|owner| outer.hold(self, owner));
-        let args = call.arguments.args.as_slice();
+        let args = call.arguments().args();
         let error_type = shape.map_or(Type::None, |(key, value)| self.types.dict(key, value));
         let ordered = check_ordered
             || receiver
@@ -84,15 +84,15 @@ impl Checker<'_> {
             for arg in args {
                 outer.discard(self, arg)?;
             }
-            for kw in &call.arguments.keywords {
-                if kw.arg.is_none() {
+            for kw in call.arguments().keywords() {
+                if kw.arg().is_none() {
                     return Err(error(
                         self.source,
-                        kw,
+                        &kw,
                         "dict.fromkeys keyword unpacking is unsupported",
                     ));
                 }
-                outer.discard(self, &kw.value)?;
+                outer.discard(self, kw.value())?;
             }
             let failure = if ordered {
                 fromkeys_error(reason, error_type)
@@ -111,7 +111,7 @@ impl Checker<'_> {
         let guard = check_ordered.then(|| {
             self.ordered_fromkeys_or_error(call, shape, receiver.as_ref().unwrap(), Expr::none())
         });
-        let named = |name| call.arguments.find_keyword(name).map(|kw| &kw.value);
+        let named = |name| call.arguments().find_keyword(name).map(|kw| kw.value());
         let source = args
             .first()
             .or_else(|| named("iterable"))
@@ -119,7 +119,8 @@ impl Checker<'_> {
         let value_arg = args.get(1).or_else(|| named("value"));
         let hint = shape.map(|(key, _)| key);
         // A statically empty source may adopt any immutable key representation.
-        let mut input = if matches!(source, ast::Expr::List(list) if list.elts.is_empty()) {
+        let mut input = if matches!(source.classify(), ast::ExprKind::List(list) if list.elts().is_empty())
+        {
             let key = hint.unwrap_or(Type::Int);
             Iteration::Container {
                 iterable: self.expr_expected(source, self.types.list(key))?,
@@ -164,7 +165,7 @@ impl Checker<'_> {
             }
             return Ok(outer.finish(fromkeys_error(reason, error_type)));
         }
-        let mut input = self.prepare_iteration(input, source, false)?;
+        let mut input = self.prepare_iteration(input, &source, false)?;
         self.hint_empty_iteration(&input, Some(hint.unwrap_or(Type::Int)));
         let key_type = self.locals[input.value];
         // A list key raises only if iteration produces an item. An empty
@@ -176,12 +177,12 @@ impl Checker<'_> {
             if !self.types.table_key(key_type) {
                 return Err(error(
                     self.source,
-                    source,
+                    &source,
                     "dict.fromkeys requires supported immutable keys",
                 ));
             }
             if let Some(key) = hint {
-                self.expect(key, key_type, source)?;
+                self.expect(key, key_type, &source)?;
             }
             key_type
         };
@@ -196,7 +197,7 @@ impl Checker<'_> {
             input.evaluate.push(Statement::Expr(guard));
         }
         input.evaluate.push(Statement::Assign(target, result));
-        let body = self.expand_items(Iteration::Prepared(input), source, |checker, key| {
+        let body = self.expand_items(Iteration::Prepared(input), &source, |checker, key| {
             let insert = if list_key {
                 Statement::Expr(fromkeys_error("unhashable type: 'list'".into(), Type::None))
             } else {
@@ -216,7 +217,7 @@ impl Checker<'_> {
 
     fn ordered_fromkeys_or_error(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         shape: Option<(Type, Type)>,
         owner: &Expr,
         ordered: Expr,
@@ -240,7 +241,7 @@ impl Checker<'_> {
 
     fn plain_fromkeys_error(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         shape: Option<(Type, Type)>,
         receiver: Option<&Expr>,
         reason: String,
@@ -249,8 +250,11 @@ impl Checker<'_> {
         let mut scope = calls::ArgumentScope::default();
         // Counter.fromkeys(iterable, v=None) accepts names and raises its
         // own exception after the caller has evaluated all arguments.
-        let named = |name| call.arguments.find_keyword(name).is_some();
-        let binds_counter = match (call.arguments.args.len(), call.arguments.keywords.len()) {
+        let named = |name| call.arguments().find_keyword(name).is_some();
+        let binds_counter = match (
+            call.arguments().args().len(),
+            call.arguments().keywords().len(),
+        ) {
             (0, 1) => named("iterable"),
             (0, 2) => named("iterable") && named("v"),
             (1, 1) => named("v"),
@@ -284,11 +288,11 @@ impl Checker<'_> {
     }
 }
 
-fn plain_fromkeys_binding_error(call: &ast::ExprCall) -> Option<String> {
-    if !call.arguments.keywords.is_empty() {
+fn plain_fromkeys_binding_error(call: ast::ExprCall<'_>) -> Option<String> {
+    if !call.arguments().keywords().is_empty() {
         Some("dict.fromkeys() takes no keyword arguments".into())
     } else {
-        match call.arguments.args.len() {
+        match call.arguments().args().len() {
             0 => Some("fromkeys expected at least 1 argument, got 0".into()),
             1 | 2 => None,
             n => Some(format!("fromkeys expected at most 2 arguments, got {n}")),
@@ -296,9 +300,9 @@ fn plain_fromkeys_binding_error(call: &ast::ExprCall) -> Option<String> {
     }
 }
 
-fn ordered_fromkeys_binding_error(call: &ast::ExprCall) -> Option<String> {
-    let positional = call.arguments.args.len();
-    let count = positional + call.arguments.keywords.len();
+fn ordered_fromkeys_binding_error(call: ast::ExprCall<'_>) -> Option<String> {
+    let positional = call.arguments().args().len();
+    let count = positional + call.arguments().keywords().len();
     if count > 2 {
         let kind = if positional == 0 {
             "keyword arguments"
@@ -307,11 +311,11 @@ fn ordered_fromkeys_binding_error(call: &ast::ExprCall) -> Option<String> {
         };
         return Some(format!("fromkeys() takes at most 2 {kind} ({count} given)"));
     }
-    if positional == 0 && call.arguments.find_keyword("iterable").is_none() {
+    if positional == 0 && call.arguments().find_keyword("iterable").is_none() {
         return Some("fromkeys() missing required argument 'iterable' (pos 1)".to_string());
     }
-    for kw in &call.arguments.keywords {
-        match kw.arg.as_deref() {
+    for kw in call.arguments().keywords() {
+        match kw.arg().as_deref() {
             Some("iterable") if positional > 0 => {
                 return Some(
                     "argument for fromkeys() given by name ('iterable') and position (1)"

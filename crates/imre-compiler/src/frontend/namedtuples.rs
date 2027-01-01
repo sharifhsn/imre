@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 pub(super) fn collect(graph: &SourceGraph, types: &Types) -> std::result::Result<(), Report> {
     for (module_id, module) in graph.modules.iter().enumerate() {
-        for (index, statement) in module.parsed.syntax().body.iter().enumerate() {
+        for (index, statement) in module.parsed.syntax().body().iter().enumerate() {
             let definition = DefinitionId {
                 module: module_id,
                 statement: index,
@@ -14,33 +14,39 @@ pub(super) fn collect(graph: &SourceGraph, types: &Types) -> std::result::Result
             if !graph.includes(definition) {
                 continue;
             }
-            let ast::Stmt::Assign(assign) = statement else {
+            let ast::StmtKind::Assign(assign) = statement.classify() else {
                 continue;
             };
-            let ast::Expr::Call(call) = &*assign.value else {
+            let ast::ExprKind::Call(call) = assign.value().classify() else {
                 continue;
             };
-            if graph.resolve(module_id, &call.func)
+            if graph.resolve(module_id, call.func())
                 != Some(Binding::Intrinsic(Intrinsic::NamedTuple))
             {
                 continue;
             }
-            let fail = |message| module.diagnostic(call, message);
-            let [ast::Expr::StringLiteral(name), names] = call.arguments.args.as_ref() else {
+            let fail = |message| module.diagnostic(&call, message);
+            let Some((ast::ExprKind::StringLiteral(name), names)) = call
+                .arguments()
+                .args()
+                .as_array()
+                .map(|[node0, node1]| (node0.classify(), node1))
+            else {
                 return Err(fail(
                     "namedtuple requires a literal type name and field names",
                 ));
             };
-            if !call.arguments.keywords.is_empty() {
+            if !call.arguments().keywords().is_empty() {
                 let error = fail(
                     "these namedtuple options are unsupported. Use a positional name and field list",
                 );
                 return Err(error.classified(Kind::UnsupportedRepresentation));
             }
-            let name = name.value.to_string();
-            let fields: Vec<String> = if let ast::Expr::StringLiteral(value) = names {
+            let name = name.value().to_string();
+            let fields: Vec<String> = if let ast::ExprKind::StringLiteral(value) = names.classify()
+            {
                 value
-                    .value
+                    .value()
                     .to_str()
                     .split(|c: char| c == ',' || c.is_whitespace())
                     .filter(|field| !field.is_empty())
@@ -49,8 +55,8 @@ pub(super) fn collect(graph: &SourceGraph, types: &Types) -> std::result::Result
             } else if let Some(elements) = pattern_elements(names) {
                 elements
                     .iter()
-                    .map(|item| match item {
-                        ast::Expr::StringLiteral(field) => Ok(field.value.to_string()),
+                    .map(|item| match item.classify() {
+                        ast::ExprKind::StringLiteral(field) => Ok(field.value().to_string()),
                         _ => Err(fail("namedtuple field names must be literal strings")),
                     })
                     .collect::<std::result::Result<_, _>>()?
@@ -88,79 +94,102 @@ pub(super) fn tokenizer_fields(types: &Types) -> Vec<Type> {
 pub(super) fn tokenizer_row_owner(
     graph: &SourceGraph,
     module: ModuleId,
-    function: &ast::StmtFunctionDef,
+    function: ast::StmtFunctionDef<'_>,
 ) -> Option<DefinitionId> {
-    if function.is_async || !function.decorator_list.is_empty() {
+    if function.is_async() || !function.decorator_list().is_empty() {
         return None;
     }
-    let body = match function.body.as_slice() {
-        [ast::Stmt::Expr(doc), tail @ ..] if doc.value.is_string_literal_expr() => tail,
+    let body = match function.body() {
+        items0
+            if let Some(((ast::StmtKind::Expr(doc),), tail)) = items0
+                .split_first_chunk()
+                .map(|([node0], tail)| ((node0.classify(),), tail))
+                && doc.value().is_string_literal_expr() =>
+        {
+            tail
+        }
         stmts => stmts,
     };
     let (last, prefix) = body.split_last()?;
-    let loop_ = match last {
-        ast::Stmt::For(f) => f,
-        ast::Stmt::Try(t) if !t.is_star && t.orelse.is_empty() && t.finalbody.is_empty() => {
-            let [ast::Stmt::For(f)] = t.body.as_slice() else {
+    let loop_ = match last.classify() {
+        ast::StmtKind::For(f) => f,
+        ast::StmtKind::Try(t)
+            if !t.handlers().iter().any(|handler| handler.is_star())
+                && t.orelse().is_empty()
+                && t.finalbody().is_empty() =>
+        {
+            let Some([ast::StmtKind::For(f)]) = t
+                .body()
+                .as_array()
+                .map(|nodes| nodes.map(|node| node.classify()))
+            else {
                 return None;
             };
             f
         }
         _ => return None,
     };
-    if loop_.is_async || !loop_.orelse.is_empty() {
+    if loop_.is_async() || !loop_.orelse().is_empty() {
         return None;
     }
-    let [ast::Stmt::Expr(stmt)] = loop_.body.as_slice() else {
+    let Some([ast::StmtKind::Expr(stmt)]) = loop_
+        .body()
+        .as_array()
+        .map(|nodes| nodes.map(|node| node.classify()))
+    else {
         return None;
     };
-    let call = stmt
-        .value
-        .as_yield_expr()?
-        .value
-        .as_deref()?
-        .as_call_expr()?;
-    let attr = call.func.as_attribute_expr()?;
-    let [ast::Expr::Name(item)] = call.arguments.args.as_slice() else {
+    let call = stmt.value().as_yield_expr()?.value()?.as_call_expr()?;
+    let attr = call.func().as_attribute_expr()?;
+    let Some([ast::ExprKind::Name(item)]) = call
+        .arguments()
+        .args()
+        .as_array()
+        .map(|nodes| nodes.map(|node| node.classify()))
+    else {
         return None;
     };
-    if !call.arguments.keywords.is_empty()
-        || attr.attr.as_str() != "_make"
-        || item.id != loop_.target.as_name_expr()?.id
+    if !call.arguments().keywords().is_empty()
+        || attr.attr().as_str() != "_make"
+        || item.id() != loop_.target().as_name_expr()?.id()
     {
         return None;
     }
-    let Binding::Definition(owner) = graph.resolve(module, &attr.value)? else {
+    let Binding::Definition(owner) = graph.resolve(module, attr.value())? else {
         return None;
     };
-    let source = |expr: &ast::Expr| {
+    let source = |expr: ast::Expr<'_>| {
         let Some(c) = expr.as_call_expr() else {
             return false;
         };
-        graph.resolve(module, &c.func)
+        graph.resolve(module, c.func())
             == Some(Binding::Intrinsic(Intrinsic::Declaration(
                 "_tokenize.TokenizerIter",
             )))
-            && matches!(c.arguments.args.as_ref(), [arg] if !arg.is_starred_expr())
-            && c.arguments
-                .keywords
+            && matches!(c.arguments().args().as_array(), Some([arg]) if !arg.is_starred_expr())
+            && c.arguments()
+                .keywords()
                 .iter()
-                .all(|kw| matches!(kw.arg.as_deref(), Some("encoding" | "extra_tokens")))
+                .all(|kw| matches!(kw.arg().as_deref(), Some("encoding" | "extra_tokens")))
     };
-    let binds = |stmt: &ast::Stmt| {
-        matches!(stmt, ast::Stmt::Assign(a)
-            if matches!(a.targets.as_slice(), [ast::Expr::Name(n)]
-                if loop_.iter.as_name_expr().is_some_and(|i| i.id == n.id))
-                && source(&a.value))
+    let binds = |stmt: ast::Stmt<'_>| {
+        matches!(stmt.classify(), ast::StmtKind::Assign(a)
+            if matches!(a.targets().as_array().map(|nodes|nodes.map(|node|node.classify())), Some([ast::ExprKind::Name(n)])
+                if loop_.iter().as_name_expr().is_some_and(|i| i.id() == n.id()))
+                && source(a.value()))
     };
     let fixed = match prefix {
-        [] => source(&loop_.iter),
-        [ast::Stmt::If(test)] => {
-            matches!(test.body.as_slice(), [yes] if binds(yes))
-                && matches!(test.elif_else_clauses.as_slice(), [other]
-                    if other.test.is_none() && matches!(other.body.as_slice(), [no] if binds(no)))
+        items0 if let Some([]) = items0.as_array() => source(loop_.iter()),
+        items0
+            if let Some([ast::StmtKind::If(test)]) = items0
+                .as_array()
+                .map(|nodes| nodes.map(|node| node.classify())) =>
+        {
+            matches!(test.body().as_array(), Some([yes]) if binds(yes))
+                && matches!(test.elif_else_clauses().as_array(), Some([other])
+                    if other.test().is_none() && matches!(other.body().as_array(), Some([no]) if binds(no)))
         }
-        [stmt] => binds(stmt),
+        items0 if let Some([stmt]) = items0.as_array() => binds(stmt),
         _ => false,
     };
     fixed.then_some(owner)
@@ -174,16 +203,16 @@ fn inline_layout(
     width: usize,
     types: &Types,
 ) -> StdResult<Vec<Type>, Report> {
-    fn field(types: &Types, expr: &ast::Expr) -> Option<Type> {
-        match expr {
-            ast::Expr::StringLiteral(_) => Some(Type::Str),
-            ast::Expr::NumberLiteral(n) if matches!(n.value, ast::Number::Int(_)) => {
+    fn field(types: &Types, expr: ast::Expr<'_>) -> Option<Type> {
+        match expr.classify() {
+            ast::ExprKind::StringLiteral(_) => Some(Type::Str),
+            ast::ExprKind::NumberLiteral(n) if matches!(n.value(), ast::Number::Int(_)) => {
                 Some(Type::Int)
             }
-            ast::Expr::BooleanLiteral(_) => Some(Type::Bool),
-            ast::Expr::Tuple(t) => Some(
+            ast::ExprKind::BooleanLiteral(_) => Some(Type::Bool),
+            ast::ExprKind::Tuple(t) => Some(
                 types.tuple(
-                    t.elts
+                    t.elts()
                         .iter()
                         .map(|v| field(types, v))
                         .collect::<Option<Vec<_>>>()?,
@@ -196,13 +225,14 @@ fn inline_layout(
     let mut layout = None;
     let mut first = None;
     for (caller, module) in graph.modules.iter().enumerate() {
-        for (statement, node) in module.parsed.syntax().body.iter().enumerate() {
-            let Some(([ast::Expr::Name(_)], ast::Expr::Call(call))) =
-                imre_ast::assignment_parts(node)
+        for (statement, node) in module.parsed.syntax().body().iter().enumerate() {
+            let Some((ast::ExprKind::Name(_), ast::ExprKind::Call(call))) =
+                imre_ast::single_assignment(node)
+                    .map(|(target, value)| (target.classify(), value.classify()))
             else {
                 continue;
             };
-            if !call.arguments.keywords.is_empty()
+            if !call.arguments().keywords().is_empty()
                 || (caller == def.module && statement <= def.statement)
                 || module.type_guards.binary_search(&statement).is_ok()
                 || graph.unused_global(DefinitionId {
@@ -212,26 +242,32 @@ fn inline_layout(
             {
                 continue;
             }
-            let args = call.arguments.args.as_slice();
-            let spread = match (&*call.func, args) {
-                (ast::Expr::Attribute(attr), [raw])
-                    if attr.attr.as_str() == "_make"
-                        && graph.resolve(caller, &attr.value) == owner =>
+            let args = call.arguments().args();
+            let spread = match (call.func().classify(), args) {
+                (ast::ExprKind::Attribute(attr), items0)
+                    if let Some([raw]) = items0.as_array()
+                        && attr.attr().as_str() == "_make"
+                        && graph.resolve(caller, attr.value()) == owner =>
                 {
                     Some(raw)
                 }
-                (func, [ast::Expr::Starred(star)]) if graph.resolve(caller, func) == owner => {
-                    Some(&*star.value)
+                (func, items0)
+                    if let Some([ast::ExprKind::Starred(star)]) = items0
+                        .as_array()
+                        .map(|nodes| nodes.map(|node| node.classify()))
+                        && graph.resolve(caller, func.view()) == owner =>
+                {
+                    Some(star.value())
                 }
-                (func, _) if graph.resolve(caller, func) == owner => None,
+                (func, _) if graph.resolve(caller, func.view()) == owner => None,
                 _ => continue,
             };
             let items = if let Some(raw) = spread {
                 let value = graph.earlier_initializer(caller, raw).unwrap_or(raw);
-                let ast::Expr::Tuple(tuple) = value else {
+                let ast::ExprKind::Tuple(tuple) = value.classify() else {
                     continue;
                 };
-                tuple.elts.as_slice()
+                tuple.elts()
             } else {
                 args
             };
@@ -248,11 +284,11 @@ fn inline_layout(
             if layout.as_ref().is_some_and(|old| *old != fields) {
                 let first: DefinitionId = first.unwrap();
                 let previous = &graph.modules[first.module];
-                let other = &previous.parsed.syntax().body[first.statement];
+                let other = &previous.parsed.syntax().body().at(first.statement);
                 let (primary, site, secondary) = if previous.path > module.path {
                     (previous, other, module)
                 } else {
-                    (module, node, previous)
+                    (module, &node, previous)
                 };
                 return Err(primary.diagnostic(
                     site,
@@ -278,7 +314,7 @@ fn inline_layout(
             .enumerate()
             .skip(def.statement + 1)
         {
-            if let ast::Stmt::FunctionDef(function) = node
+            if let ast::StmtKind::FunctionDef(function) = node.classify()
                 && graph.includes(DefinitionId {
                     module: def.module,
                     statement,
@@ -289,7 +325,7 @@ fn inline_layout(
                 let fields = tokenizer_fields(types);
                 if layout.as_ref().is_some_and(|other| *other != fields) {
                     return Err(module.diagnostic(
-                        node,
+                        &node,
                         "conflicting inline namedtuple layouts for tokenizer rows",
                     ));
                 }
@@ -300,7 +336,7 @@ fn inline_layout(
     layout.ok_or_else(|| {
         let module = &graph.modules[def.module];
         module.diagnostic(
-            &module.parsed.syntax().body[def.statement],
+            &module.parsed.syntax().body().at(def.statement),
             "inline namedtuple requires a fixed module-level constructor layout",
         )
     })
@@ -318,17 +354,19 @@ pub(super) fn typed_layouts(
             .iter()
             .any(|base| classes.tuples.contains_key(base))
         {
-            return Err(graph.modules[record.definition.module].diagnostic(
-                record.node.as_ref(),
-                "NamedTuple subclasses are unsupported",
-            ));
+            return Err(graph.modules[record.definition.module]
+                .diagnostic(&record.node(), "NamedTuple subclasses are unsupported"));
         }
         if !classes.tuples.contains_key(&id) {
             continue;
         }
         let def = record.definition;
         let module = &graph.modules[def.module];
-        let class = module.parsed.syntax().body[def.statement]
+        let class = module
+            .parsed
+            .syntax()
+            .body()
+            .at(def.statement)
             .as_class_def_stmt()
             .unwrap();
         if let Some(fields) = crate::classes::inline_namedtuple(graph, def.module, class) {
@@ -350,54 +388,60 @@ pub(super) fn typed_layouts(
             );
             continue;
         }
-        if !class.decorator_list.is_empty() {
-            return Err(module.diagnostic(class, "decorated NamedTuple layouts are unsupported"));
+        if !class.decorator_list().is_empty() {
+            return Err(module.diagnostic(&class, "decorated NamedTuple layouts are unsupported"));
         }
         let mut fields = Vec::new();
         let mut layout = Vec::new();
         let mut seen = HashSet::new();
         let mut defaults = Vec::new();
         let mut checked = HashSet::new();
-        for stmt in &class.body {
-            let field = match stmt {
-                ast::Stmt::AnnAssign(field) => field,
-                ast::Stmt::FunctionDef(method)
-                    if (!method.name.starts_with('_') || method.name.as_str() == "__str__")
-                        && seen.insert(method.name.as_str()) =>
+        for stmt in class.body() {
+            let field = match stmt.classify() {
+                ast::StmtKind::AnnAssign(field) => field,
+                ast::StmtKind::FunctionDef(method)
+                    if (!method.name().starts_with('_') || method.name().as_str() == "__str__")
+                        && seen.insert(method.name().as_str()) =>
                 {
                     continue;
                 }
-                ast::Stmt::Expr(e) if matches!(&*e.value, ast::Expr::StringLiteral(_)) => continue,
-                ast::Stmt::Pass(_) => continue,
-                _ => return Err(module.diagnostic(stmt, "unsupported NamedTuple member")),
+                ast::StmtKind::Expr(e)
+                    if matches!(e.value().classify(), ast::ExprKind::StringLiteral(_)) =>
+                {
+                    continue;
+                }
+                ast::StmtKind::Pass(_) => continue,
+                _ => return Err(module.diagnostic(&stmt, "unsupported NamedTuple member")),
             };
-            let Some(name) = field.target.as_name_expr().filter(|_| field.simple) else {
-                return Err(module.diagnostic(stmt, "NamedTuple fields require a bare name"));
+            let Some(name) = field.target().as_name_expr().filter(|_| field.simple()) else {
+                return Err(module.diagnostic(&stmt, "NamedTuple fields require a bare name"));
             };
-            if name.id.starts_with('_') || !seen.insert(name.id.as_str()) {
-                return Err(module.diagnostic(stmt, "invalid or repeated NamedTuple field"));
+            if name.id().starts_with('_') || !seen.insert(name.id()) {
+                return Err(module.diagnostic(&stmt, "invalid or repeated NamedTuple field"));
             }
             let ty =
-                annotation_in_class(&field.annotation, graph, def.module, classes, types, None)?;
+                annotation_in_class(field.annotation(), graph, def.module, classes, types, None)?;
             let mut pending = vec![ty];
             while let Some(nested) = pending.pop() {
                 if matches!(nested, Type::Class(c) if classes.tuples.contains_key(&c)) {
-                    return Err(module
-                        .diagnostic(stmt, "NamedTuple fields require an already resolved layout"));
+                    return Err(module.diagnostic(
+                        &stmt,
+                        "NamedTuple fields require an already resolved layout",
+                    ));
                 }
                 if checked.insert(nested) {
                     pending.extend(types.children(nested));
                 }
             }
             let default = field
-                .value
+                .value()
                 .as_ref()
-                .map(|expr| calls::scalar_default(expr, ty, types, &module.source))
+                .map(|expr| calls::scalar_default(*expr, ty, types, &module.source))
                 .transpose()?;
             if default.is_none() && defaults.last().is_some_and(Option::is_some) {
-                return Err(module.diagnostic(stmt, "required NamedTuple field follows a default"));
+                return Err(module.diagnostic(&stmt, "required NamedTuple field follows a default"));
             }
-            fields.push(name.id.to_string());
+            fields.push(name.id().to_string());
             layout.push(ty);
             defaults.push(default);
         }
@@ -422,14 +466,19 @@ pub(super) fn typed_layouts(
 pub(super) fn annotation(
     graph: &SourceGraph,
     module: ModuleId,
-    expression: &ast::Expr,
+    expression: ast::Expr<'_>,
     types: &Types,
 ) -> Option<DefinitionId> {
     let Binding::Definition(definition) = graph.resolve_type(module, expression)? else {
         return None;
     };
     // Only untyped collections.namedtuple declarations need call-site inference.
-    graph.modules[definition.module].parsed.syntax().body[definition.statement].as_assign_stmt()?;
+    graph.modules[definition.module]
+        .parsed
+        .syntax()
+        .body()
+        .at(definition.statement)
+        .as_assign_stmt()?;
     types.namedtuple(definition).map(|_| definition)
 }
 
@@ -463,19 +512,19 @@ impl Checker<'_> {
     /// Use the generated Python method for both saved attributes and direct calls.
     pub(super) fn check_namedtuple_asdict(
         &self,
-        attribute: &ast::ExprAttribute,
+        attribute: ast::ExprAttribute<'_>,
         receiver: Option<Type>,
     ) -> Result<(), String> {
-        if attribute.attr.as_str() == "_asdict" {
+        if attribute.attr().as_str() == "_asdict" {
             let declared = match receiver {
                 Some(ty) => self.types.namedtuple_definition(ty).is_some(),
                 None => matches!(
-                    self.namedtuple_factory(self.resolve(&attribute.value)),
+                    self.namedtuple_factory(self.resolve(attribute.value())),
                     Some((TupleOrigin::Declaration(_), _))
                 ),
             };
             if declared {
-                return Err(self.unsupported_builtin("namedtuple._asdict", attribute));
+                return Err(self.unsupported_builtin("namedtuple._asdict", &attribute));
             }
         }
         Ok(())
@@ -484,11 +533,11 @@ impl Checker<'_> {
     /// Read immutable attributes from a static namedtuple factory.
     pub(super) fn namedtuple_class_attribute(
         &self,
-        attribute: &ast::ExprAttribute,
+        attribute: ast::ExprAttribute<'_>,
         declaration: &NamedTuple,
     ) -> Result<Expr, String> {
         self.check_namedtuple_asdict(attribute, None)?;
-        match attribute.attr.as_str() {
+        match attribute.attr().as_str() {
             "_fields" | "__match_args__" => Ok(self.namedtuple_fields(declaration)),
             "__name__" => Ok(Expr {
                 ty: Type::Str,
@@ -496,7 +545,7 @@ impl Checker<'_> {
             }),
             _ => Err(error(
                 self.source,
-                attribute,
+                &attribute,
                 "unsupported namedtuple class attribute",
             )),
         }
@@ -505,13 +554,13 @@ impl Checker<'_> {
     /// Evaluate an instance once before projecting a field or reading its metadata.
     pub(super) fn namedtuple_instance_attribute(
         &self,
-        attribute: &ast::ExprAttribute,
+        attribute: ast::ExprAttribute<'_>,
         receiver: Expr,
         declaration: &NamedTuple,
     ) -> Result<Expr, String> {
         self.check_namedtuple_asdict(attribute, Some(receiver.ty))?;
-        if attribute.attr.as_str() == "__match_args__"
-            || (attribute.attr.as_str() == "_fields"
+        if attribute.attr().as_str() == "__match_args__"
+            || (attribute.attr().as_str() == "_fields"
                 && !matches!(
                     self.types.tuple_origin(receiver.ty),
                     Some(TupleOrigin::StructSequence(..) | TupleOrigin::StructTime(..))
@@ -530,8 +579,8 @@ impl Checker<'_> {
         let index = declaration
             .fields
             .iter()
-            .position(|name| name == attribute.attr.as_str())
-            .ok_or_else(|| error(self.source, attribute, "unknown namedtuple field"))?;
+            .position(|name| name == attribute.attr().as_str())
+            .ok_or_else(|| error(self.source, &attribute, "unknown namedtuple field"))?;
         Ok(Expr {
             ty: self.types.fields(receiver.ty).unwrap()[index],
             kind: ExprKind::Field(Box::new(receiver), index),
@@ -560,19 +609,19 @@ impl Checker<'_> {
         scope: &mut calls::ArgumentScope,
         source: Expr,
         count: usize,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Vec<Option<Expr>>, String> {
         let Some(fields) = self.types.fields(source.ty) else {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "namedtuple input requires a fixed tuple",
             ));
         };
         if fields.len() != count {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "namedtuple input requires the exact field count",
             ));
         }
@@ -593,19 +642,19 @@ impl Checker<'_> {
         &mut self,
         origin: TupleOrigin,
         declaration: &NamedTuple,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
-        let [source] = call.arguments.args.as_ref() else {
+        let Some([source]) = call.arguments().args().as_array() else {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "namedtuple._make requires one tuple",
             ));
         };
-        if !call.arguments.keywords.is_empty() || source.is_starred_expr() {
+        if !call.arguments().keywords().is_empty() || source.is_starred_expr() {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "namedtuple._make requires one positional tuple",
             ));
         }
@@ -614,7 +663,7 @@ impl Checker<'_> {
         if !self.types.is_plain_tuple(source.ty) {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "namedtuple._make requires a fixed plain tuple",
             ));
         }
@@ -628,7 +677,7 @@ impl Checker<'_> {
         origin: TupleOrigin,
         declaration: &NamedTuple,
         receiver: Expr,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
         let (scope, fields) = self.replacements(declaration, receiver, call)?;
         self.finish_namedtuple(origin, call, scope, fields)
@@ -636,9 +685,20 @@ impl Checker<'_> {
 
     pub(super) fn is_inline_tuple(&self, class: usize) -> bool {
         let def = self.classes.declarations.definitions[class].definition;
-        self.graph.modules[def.module].parsed.syntax().body[def.statement]
+        self.graph.modules[def.module]
+            .parsed
+            .syntax()
+            .body()
+            .at(def.statement)
             .as_class_def_stmt()
-            .is_some_and(|node| matches!(node.bases(), [ast::Expr::Call(_)]))
+            .is_some_and(|node| {
+                matches!(
+                    node.bases()
+                        .as_array()
+                        .map(|nodes| nodes.map(|node| node.classify())),
+                    Some([ast::ExprKind::Call(_)])
+                )
+            })
     }
 
     /// Percent formatting consumes the positional fields directly. A changed
@@ -647,17 +707,17 @@ impl Checker<'_> {
     pub(super) fn replacement_arguments(
         &mut self,
         receiver: Expr,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
         let declaration = self
             .types
             .tuple_metadata(receiver.ty)
-            .ok_or_else(|| error(self.source, call, "expected a namedtuple receiver"))?;
+            .ok_or_else(|| error(self.source, &call, "expected a namedtuple receiver"))?;
         let (scope, fields) = self.replacements(&declaration, receiver, call)?;
         let values = fields
             .into_iter()
             .collect::<Option<Vec<_>>>()
-            .ok_or_else(|| error(self.source, call, "expected complete namedtuple fields"))?;
+            .ok_or_else(|| error(self.source, &call, "expected complete namedtuple fields"))?;
         Ok(scope.finish(Expr {
             ty: self.types.tuple(values.iter().map(|v| v.ty).collect()),
             kind: ExprKind::Tuple(values),
@@ -668,12 +728,12 @@ impl Checker<'_> {
         &mut self,
         declaration: &NamedTuple,
         receiver: Expr,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<(calls::ArgumentScope, Vec<Option<Expr>>), String> {
-        if !call.arguments.args.is_empty() {
+        if !call.arguments().args().is_empty() {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "namedtuple._replace requires keyword arguments",
             ));
         }
@@ -681,9 +741,9 @@ impl Checker<'_> {
         let mut fields =
             self.namedtuple_fields_from(&mut scope, receiver, declaration.fields.len(), call)?;
         let mut seen = HashSet::new();
-        for keyword in &call.arguments.keywords {
+        for keyword in call.arguments().keywords() {
             let index = keyword
-                .arg
+                .arg()
                 .as_ref()
                 .and_then(|name| {
                     declaration
@@ -692,16 +752,20 @@ impl Checker<'_> {
                         .position(|field| field == name.as_str())
                 })
                 .ok_or_else(|| {
-                    error(self.source, keyword, "unknown namedtuple replacement field")
+                    error(
+                        self.source,
+                        &keyword,
+                        "unknown namedtuple replacement field",
+                    )
                 })?;
             if !seen.insert(index) {
                 return Err(error(
                     self.source,
-                    keyword,
+                    &keyword,
                     "duplicate namedtuple replacement field",
                 ));
             }
-            let value = self.expr(&keyword.value)?;
+            let value = self.expr(keyword.value())?;
             fields[index] = Some(scope.hold(self, value));
         }
         Ok((scope, fields))
@@ -711,12 +775,12 @@ impl Checker<'_> {
         &mut self,
         origin: TupleOrigin,
         declaration: &NamedTuple,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
         let mut fields = Vec::with_capacity(declaration.fields.len());
         let mut scope = calls::ArgumentScope::default();
-        for arg in &call.arguments.args {
-            if let ast::Expr::Starred(star) = arg {
+        for arg in call.arguments().args() {
+            if let ast::ExprKind::Starred(star) = arg.classify() {
                 fields.extend(scope.spread(self, star)?.into_iter().map(Some));
             } else {
                 let value = self.expr(arg)?;
@@ -724,12 +788,12 @@ impl Checker<'_> {
             }
         }
         if fields.len() > declaration.fields.len() {
-            return Err(error(self.source, call, "too many namedtuple arguments"));
+            return Err(error(self.source, &call, "too many namedtuple arguments"));
         }
         fields.resize(declaration.fields.len(), None);
-        for keyword in &call.arguments.keywords {
+        for keyword in call.arguments().keywords() {
             let index = keyword
-                .arg
+                .arg()
                 .as_ref()
                 .and_then(|name| {
                     declaration
@@ -738,16 +802,16 @@ impl Checker<'_> {
                         .position(|field| field == name.as_str())
                 })
                 .ok_or_else(|| {
-                    error(self.source, keyword, "unknown namedtuple keyword argument")
+                    error(self.source, &keyword, "unknown namedtuple keyword argument")
                 })?;
             if fields[index].is_some() {
                 return Err(error(
                     self.source,
-                    keyword,
+                    &keyword,
                     "multiple values for namedtuple field",
                 ));
             }
-            let value = self.expr(&keyword.value)?;
+            let value = self.expr(keyword.value())?;
             fields[index] = Some(scope.hold(self, value));
         }
         self.finish_namedtuple(origin, call, scope, fields)
@@ -756,7 +820,7 @@ impl Checker<'_> {
     fn finish_namedtuple(
         &mut self,
         origin: TupleOrigin,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         scope: calls::ArgumentScope,
         mut fields: Vec<Option<Expr>>,
     ) -> Result<Expr, String> {
@@ -767,7 +831,7 @@ impl Checker<'_> {
             let layout = self.types.fields(tuple.ty).unwrap();
             for ((field, ty), default) in fields.iter_mut().zip(layout).zip(&tuple.defaults) {
                 *field = match field.take() {
-                    Some(value) => Some(self.coerce(value, ty, call)?),
+                    Some(value) => Some(self.coerce(value, ty, &call)?),
                     None => default.clone(),
                 };
             }
@@ -775,7 +839,7 @@ impl Checker<'_> {
         let fields = fields
             .into_iter()
             .collect::<Option<Vec<_>>>()
-            .ok_or_else(|| error(self.source, call, "missing namedtuple field argument"))?;
+            .ok_or_else(|| error(self.source, &call, "missing namedtuple field argument"))?;
         if matches!(
             origin,
             crate::types::SPLIT_RESULT | crate::types::SPLIT_RESULT_BYTES
@@ -785,7 +849,7 @@ impl Checker<'_> {
         }) {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "URL result fields must match their string or bytes layout",
             ));
         }

@@ -43,7 +43,7 @@ impl Checker<'_> {
     pub(super) fn dict_or_record_item(
         &mut self,
         receiver: Expr,
-        key: &ast::Expr,
+        key: ast::Expr<'_>,
         at: &impl Ranged,
     ) -> Result<Expr, String> {
         self.mapping_choice(receiver, at, |me, dict, record| {
@@ -64,19 +64,19 @@ impl Checker<'_> {
     pub(super) fn dict_or_record_get(
         &mut self,
         receiver: Expr,
-        attr: &ast::ExprAttribute,
-        call: &ast::ExprCall,
+        attr: ast::ExprAttribute<'_>,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
         self.reject_builtin_keywords(call)?;
-        self.mapping_choice(receiver, call, |me, dict, record| {
+        self.mapping_choice(receiver, &call, |me, dict, record| {
             let (k, v) = me.types.mapping(dict.ty).unwrap();
-            let (builtin, ty, args) = match call.arguments.args.as_slice() {
-                [key] => (
+            let (builtin, ty, args) = match call.arguments().args() {
+                items0 if let Some([key]) = items0.as_array() => (
                     Builtin::DictTryGet(v),
                     me.types.optional(v),
                     vec![dict, me.expr_expected(key, k)?],
                 ),
-                [key, default] => {
+                items0 if let Some([key, default]) = items0.as_array() => {
                     let key = me.expr_expected(key, k)?;
                     let default = me.expr(default)?;
                     if default.ty == Type::None {
@@ -89,14 +89,14 @@ impl Checker<'_> {
                         (
                             Builtin::DictGetDefault,
                             v,
-                            vec![dict, key, me.coerce(default, v, call)?],
+                            vec![dict, key, me.coerce(default, v, &call)?],
                         )
                     }
                 }
                 _ => {
                     return Err(error(
                         me.source,
-                        call,
+                        &call,
                         "a mapping get requires a key and an optional default",
                     ));
                 }

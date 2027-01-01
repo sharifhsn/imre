@@ -9,7 +9,7 @@ impl Checker<'_> {
     /// The loader instance applies its current prefix and name patterns at runtime.
     pub(super) fn unittest_loader_names(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         loader: usize,
         receiver: &Expr,
     ) -> Result<Option<Expr>, String> {
@@ -25,16 +25,24 @@ impl Checker<'_> {
         {
             return Ok(None);
         }
-        let target = match (
-            call.arguments.args.as_ref(),
-            call.arguments.keywords.as_ref(),
-        ) {
-            ([arg], []) => arg,
-            ([], [kw]) if kw.arg.as_deref() == Some("testCaseClass") => &kw.value,
+        let target = match (call.arguments().args(), call.arguments().keywords()) {
+            (items0, items1)
+                if let Some([arg]) = items0.as_array()
+                    && let Some([]) = items1.as_array() =>
+            {
+                arg
+            }
+            (items0, items1)
+                if let Some([]) = items0.as_array()
+                    && let Some([kw]) = items1.as_array()
+                    && kw.arg().as_deref() == Some("testCaseClass") =>
+            {
+                kw.value()
+            }
             _ => {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "getTestCaseNames requires one testCaseClass",
                 ));
             }
@@ -52,7 +60,7 @@ impl Checker<'_> {
             let id = self.class_reference(target).ok_or_else(|| {
                 error(
                     self.source,
-                    target,
+                    &target,
                     "native getTestCaseNames requires a resolved class",
                 )
             })?;
@@ -80,7 +88,7 @@ impl Checker<'_> {
     /// Filter a discovered module class with the actual loader before constructing cases.
     pub(super) fn unittest_fixed_names(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         loader: &Expr,
         class: usize,
     ) -> Result<Expr, String> {
@@ -105,7 +113,7 @@ impl Checker<'_> {
 
     fn unittest_select_names(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         loader: usize,
         receiver: &Expr,
         owner: String,
@@ -118,7 +126,7 @@ impl Checker<'_> {
             .ok_or_else(|| {
                 error(
                     self.source,
-                    call,
+                    &call,
                     "native TestLoader name filtering is unavailable",
                 )
             })?;
@@ -150,7 +158,7 @@ impl Checker<'_> {
     /// loader settings, and optional load_tests hook as ordinary runtime values.
     pub(super) fn unittest_load_suite(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         method: &str,
         class: usize,
         receiver: &Expr,
@@ -163,16 +171,24 @@ impl Checker<'_> {
         if method == "loadTestsFromTestCase" {
             let suite_class = self.unittest_suite_class(call, decl.definition.module)?;
             let suite_ty = Type::Class(suite_class);
-            let target = match (
-                call.arguments.args.as_ref(),
-                call.arguments.keywords.as_ref(),
-            ) {
-                ([target], []) => target,
-                ([], [kw]) if kw.arg.as_deref() == Some("testCaseClass") => &kw.value,
+            let target = match (call.arguments().args(), call.arguments().keywords()) {
+                (items0, items1)
+                    if let Some([target]) = items0.as_array()
+                        && let Some([]) = items1.as_array() =>
+                {
+                    target
+                }
+                (items0, items1)
+                    if let Some([]) = items0.as_array()
+                        && let Some([kw]) = items1.as_array()
+                        && kw.arg().as_deref() == Some("testCaseClass") =>
+                {
+                    kw.value()
+                }
                 _ => {
                     return Err(error(
                         self.source,
-                        call,
+                        &call,
                         "loadTestsFromTestCase requires one testCaseClass",
                     ));
                 }
@@ -184,7 +200,7 @@ impl Checker<'_> {
                 .ok_or_else(|| {
                     error(
                         self.source,
-                        target,
+                        &target,
                         "native loadTestsFromTestCase requires a resolved class",
                     )
                 })?;
@@ -195,7 +211,7 @@ impl Checker<'_> {
             if local.is_some() || !self.unittest_case(base) {
                 return Err(error(
                     self.source,
-                    target,
+                    &target,
                     "native loadTestsFromTestCase requires a fixed TestCase layout",
                 ));
             }
@@ -216,41 +232,41 @@ impl Checker<'_> {
             }));
         }
 
-        let mut target = match call.arguments.args.as_ref() {
-            [] => None,
-            [target] => Some(target),
+        let mut target = match call.arguments().args() {
+            items0 if let Some([]) = items0.as_array() => None,
+            items0 if let Some([target]) = items0.as_array() => Some(target),
             _ => {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "loadTestsFromModule requires a module and optional keyword-only pattern",
                 ));
             }
         };
         let mut pattern = None;
-        for kw in &call.arguments.keywords {
-            match kw.arg.as_deref() {
-                Some("module") if target.is_none() => target = Some(&kw.value),
-                Some("pattern") if pattern.is_none() => pattern = Some(&kw.value),
+        for kw in call.arguments().keywords() {
+            match kw.arg().as_deref() {
+                Some("module") if target.is_none() => target = Some(kw.value()),
+                Some("pattern") if pattern.is_none() => pattern = Some(kw.value()),
                 _ => {
                     return Err(error(
                         self.source,
-                        kw,
+                        &kw,
                         "loadTestsFromModule requires a module and optional keyword-only pattern",
                     ));
                 }
             }
         }
         let target = target
-            .ok_or_else(|| error(self.source, call, "loadTestsFromModule requires a module"))?;
+            .ok_or_else(|| error(self.source, &call, "loadTestsFromModule requires a module"))?;
         // A parameter or local can shadow an imported module of the same name.
         let mut root = target;
-        while let ast::Expr::Attribute(attr) = root {
-            root = &attr.value;
+        while let ast::ExprKind::Attribute(attr) = root.classify() {
+            root = attr.value();
         }
         let binding = if root
             .as_name_expr()
-            .is_some_and(|n| self.names.contains_key(n.id.as_str()))
+            .is_some_and(|n| self.names.contains_key(n.id()))
         {
             None
         } else {
@@ -259,7 +275,7 @@ impl Checker<'_> {
         let Some(Binding::Module(module)) = binding else {
             return Err(error(
                 self.source,
-                target,
+                &target,
                 "native loadTestsFromModule requires a resolved source module",
             ));
         };
@@ -269,28 +285,28 @@ impl Checker<'_> {
 
     fn unittest_suite_class(
         &self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         unittest_module: ModuleId,
     ) -> Result<usize, String> {
         let unittest = &self.graph.modules[unittest_module];
         let Some(Binding::Definition(suite_def)) = unittest.bindings.get("TestSuite") else {
-            return Err(error(self.source, call, "native TestSuite is unavailable"));
+            return Err(error(self.source, &call, "native TestSuite is unavailable"));
         };
         let suite_class = *self
             .classes
             .declarations
             .ids
             .get(suite_def)
-            .ok_or_else(|| error(self.source, call, "native TestSuite is unavailable"))?;
+            .ok_or_else(|| error(self.source, &call, "native TestSuite is unavailable"))?;
         Ok(suite_class)
     }
 
     pub(super) fn unittest_suite_from_module(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         module: ModuleId,
         receiver: Expr,
-        pattern: Option<&ast::Expr>,
+        pattern: Option<ast::Expr<'_>>,
     ) -> Result<Expr, String> {
         let Type::Class(class) = receiver.ty else {
             unreachable!()
@@ -308,13 +324,13 @@ impl Checker<'_> {
         {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "native loadTestsFromModule requires a fixed module namespace",
             ));
         }
         if unit.bindings.contains_key("setUpModule") || unit.bindings.contains_key("tearDownModule")
         {
-            return Err(self.unsupported_builtin("unittest module fixtures", call));
+            return Err(self.unsupported_builtin("unittest module fixtures", &call));
         }
         let hook = match unit.bindings.get("load_tests") {
             Some(Binding::Definition(def)) => Some((
@@ -322,7 +338,7 @@ impl Checker<'_> {
                 self.functions.get(def).cloned().ok_or_else(|| {
                     error(
                         self.source,
-                        call,
+                        &call,
                         "native load_tests must be a source function",
                     )
                 })?,
@@ -330,7 +346,7 @@ impl Checker<'_> {
             Some(_) => {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "native load_tests requires a resolved function",
                 ));
             }
@@ -364,15 +380,15 @@ impl Checker<'_> {
             )?;
             let statement = if loaded.ty == suite_ty {
                 Statement::Assign(suite, loaded)
-            } else if matches!(&self.graph.modules[def.module].parsed.syntax().body[def.statement],
-                               ast::Stmt::FunctionDef(f) if matches!(f.body.as_slice(), [ast::Stmt::Raise(_)]))
+            } else if matches!(self.graph.modules[def.module].parsed.syntax().body().at(def.statement).classify(),
+                               ast::StmtKind::FunctionDef(f) if matches!(f.body().as_array().map(|nodes|nodes.map(|node|node.classify())), Some([ast::StmtKind::Raise(_)])))
             {
                 // An always-raising function with no return annotation infers None.
                 Statement::Expr(loaded)
             } else {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "native load_tests hook must return a TestSuite",
                 ));
             };
@@ -381,12 +397,16 @@ impl Checker<'_> {
             else {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "missing native load_tests failure suite",
                 ));
             };
             let failed = self.functions.get(failed).cloned().ok_or_else(|| {
-                error(self.source, call, "missing native load_tests failure suite")
+                error(
+                    self.source,
+                    &call,
+                    "missing native load_tests failure suite",
+                )
             })?;
             self.calls.insert(failed.id);
             let fallback = self.call_value(
@@ -426,12 +446,13 @@ impl Checker<'_> {
     /// packing, using the same objects on which discovery took place.
     fn unittest_load_hook(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         signature: &Signature,
         values: [Expr; 3],
         body: &mut Vec<Statement>,
         clear: &mut Vec<usize>,
     ) -> Result<Expr, String> {
+        let mut builder = ast::Builder::for_rewrite();
         let mut args = Vec::new();
         let mut locals = Vec::new();
         for value in values {
@@ -440,18 +461,19 @@ impl Checker<'_> {
             let name = format!("@load_tests_arg{slot}");
             self.names.insert(name.clone(), slot);
             self.assigned.insert(slot);
-            args.push(ast::Expr::Name(ast::ExprName {
-                node_index: ast::AtomicNodeIndex::NONE,
-                range: call.range(),
-                id: name.clone().into(),
-                ctx: ast::ExprContext::Load,
-            }));
+            args.push(syntax::load(&mut builder, call.range(), &name));
             locals.push((name, slot));
         }
-        let mut invocation = call.clone();
-        invocation.arguments.args = args.into();
-        invocation.arguments.keywords = Default::default();
-        let result = self.source_call(&invocation, signature, None, 0);
+        let func = builder.copy_node(call.func());
+        let invocation = syntax::call(
+            &mut builder,
+            call.range(),
+            func,
+            call.arguments().range(),
+            args,
+            [],
+        );
+        let result = self.source_call(builder.finish_tree(invocation).root(), signature, None, 0);
         for (name, slot) in locals {
             self.names.remove(&name);
             self.assigned.remove(&slot);
@@ -471,9 +493,9 @@ impl Checker<'_> {
         for &index in target.bases.iter().rev().chain(std::iter::once(&id)) {
             let class = &classes[index];
             let mut names = HashSet::new();
-            for stmt in &class.node.body {
-                let (name, callable) = match stmt {
-                    ast::Stmt::FunctionDef(method) => {
+            for stmt in class.node().body() {
+                let (name, callable) = match stmt.classify() {
+                    ast::StmtKind::FunctionDef(method) => {
                         let kind = crate::classes::method_kind(
                             self.graph,
                             class.definition.module,
@@ -481,7 +503,7 @@ impl Checker<'_> {
                             &names,
                         );
                         (
-                            method.name.as_str(),
+                            method.name().as_str(),
                             kind.ok().map(|k| {
                                 matches!(
                                     k,
@@ -490,18 +512,18 @@ impl Checker<'_> {
                             }),
                         )
                     }
-                    ast::Stmt::Assign(a) if a.targets.len() == 1 => {
-                        let Some(n) = a.targets[0].as_name_expr() else {
+                    ast::StmtKind::Assign(a) if a.targets().len() == 1 => {
+                        let Some(n) = a.targets().at(0).as_name_expr() else {
                             continue;
                         };
-                        let name = n.id.as_str();
+                        let name = n.id();
                         let callable = if class.exception_aliases.contains_key(name) {
                             Some(true)
                         } else if class.static_bindings.contains_key(name)
                             || crate::classes::property_accessors(
                                 self.graph,
                                 class.definition.module,
-                                &a.value,
+                                a.value(),
                             )
                             .is_some()
                         {
@@ -511,11 +533,11 @@ impl Checker<'_> {
                         };
                         (name, callable)
                     }
-                    ast::Stmt::AnnAssign(a) if a.value.is_some() => {
-                        let Some(n) = a.target.as_name_expr() else {
+                    ast::StmtKind::AnnAssign(a) if a.value().is_some() => {
+                        let Some(n) = a.target().as_name_expr() else {
                             continue;
                         };
-                        (n.id.as_str(), Some(false))
+                        (n.id(), Some(false))
                     }
                     _ => continue,
                 };

@@ -19,25 +19,27 @@ fn text(value: &str) -> Expr {
 
 /// Recognize a full version-1 configuration whose object definitions the native
 /// logger registry cannot construct. Later duplicate keys replace earlier ones.
-fn defines_logging_objects(config: &ast::ExprDict) -> bool {
+fn defines_logging_objects(config: ast::ExprDict<'_>) -> bool {
     let Some(fields) = config
-        .items
+        .items()
         .iter()
         .map(|item| {
             let key = item.key.as_ref()?.as_string_literal_expr()?;
-            Some((key.value.to_str(), &item.value))
+            Some((key.value().to_str(), item.value))
         })
         .collect::<Option<HashMap<_, _>>>()
     else {
         return false;
     };
-    let Some(ast::Expr::NumberLiteral(version)) = fields.get("version") else {
+    let Some(ast::ExprKind::NumberLiteral(version)) =
+        fields.get("version").map(|node| node.classify())
+    else {
         return false;
     };
-    if !matches!(&version.value, ast::Number::Int(n) if n.as_i64() == Some(1))
+    if !matches!(&version.value(), ast::Number::Int(n) if n.as_i64() == Some(1))
         || fields
             .get("incremental")
-            .is_some_and(|flag| !ast::helpers::is_const_false(flag))
+            .is_some_and(|flag| !ast::helpers::is_const_false(*flag))
     {
         return false;
     }
@@ -45,7 +47,7 @@ fn defines_logging_objects(config: &ast::ExprDict) -> bool {
         fields
             .get(name)
             .and_then(|section| section.as_dict_expr())
-            .is_some_and(|dict| dict.items.iter().any(|item| item.key.is_some()))
+            .is_some_and(|dict| dict.items().iter().any(|item| item.key.is_some()))
     })
 }
 
@@ -76,20 +78,20 @@ impl Checker<'_> {
     pub(super) fn text_output_method(
         &mut self,
         stream: Expr,
-        attribute: &ast::ExprAttribute,
-        call: &ast::ExprCall,
+        attribute: ast::ExprAttribute<'_>,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
-        if matches!(attribute.attr.as_str(), "close" | "fileno") {
+        if matches!(attribute.attr().as_str(), "close" | "fileno") {
             let file = operation(Log::StreamFile, Type::TextIO, vec![stream]);
             let args = self.arguments(call, &[], Some(file))?;
-            let (builtin, ty) = if attribute.attr.as_str() == "close" {
+            let (builtin, ty) = if attribute.attr().as_str() == "close" {
                 (Builtin::TextClose, Type::None)
             } else {
                 (Builtin::FileFileno, Type::Int)
             };
             return Ok(self.ordered_builtin(builtin, ty, args));
         }
-        let (op, ty, params) = match attribute.attr.as_str() {
+        let (op, ty, params) = match attribute.attr().as_str() {
             "write" => (
                 Log::WriteStream,
                 self.types.optional(Type::Int),
@@ -99,7 +101,7 @@ impl Checker<'_> {
             _ => {
                 return Err(error(
                     self.source,
-                    attribute,
+                    &attribute,
                     "writable text stream supports write, flush, close and fileno",
                 ));
             }
@@ -112,13 +114,13 @@ impl Checker<'_> {
     pub(super) fn handler_operation(
         &mut self,
         symbol: Intrinsic,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
         let source = &self.graph.modules[self.module];
         let Some(Binding::Definition(def)) = source.bindings.get("Handler") else {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "missing logging.Handler definition",
             ));
         };
@@ -162,13 +164,13 @@ impl Checker<'_> {
     /// nested map and list its ordered, mutable document layout at construction.
     pub(super) fn logging_dictionary_config(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
         let parameters = [parameter("config", documents::MAP, None)];
         let mut scalar = None;
         let mut needs_objects = false;
         let mut args = self.arguments_with(call, &parameters, None, |checker, _, argument| {
-            if let ast::Expr::Dict(config) = argument {
+            if let ast::ExprKind::Dict(config) = argument.classify() {
                 needs_objects = defines_logging_objects(config);
                 return checker.expr_expected(argument, documents::MAP);
             }
@@ -186,10 +188,10 @@ impl Checker<'_> {
                     return Ok(value);
                 }
             }
-            checker.document_coerce(value, documents::MAP, argument)
+            checker.document_coerce(value, documents::MAP, &argument)
         })?;
         if needs_objects {
-            return Err(self.unsupported_builtin("logging.config.dictConfig", call));
+            return Err(self.unsupported_builtin("logging.config.dictConfig", &call));
         }
         let op = if let Some(kind) = scalar {
             args.order.push(args.values.len());
@@ -201,19 +203,19 @@ impl Checker<'_> {
         Ok(self.ordered_builtin(Builtin::Logging(op), Type::None, args))
     }
 
-    pub(super) fn logging_shutdown(&self, call: &ast::ExprCall) -> Result<Expr, String> {
-        if !call.arguments.is_empty() {
+    pub(super) fn logging_shutdown(&self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
+        if !call.arguments().is_empty() {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "native lowering of logging.shutdown supports only the no-argument form",
             ));
         }
-        Err(self.unsupported_builtin("logging.shutdown", call))
+        Err(self.unsupported_builtin("logging.shutdown", &call))
     }
 
     /// Read the configuration path only after evaluating all call arguments.
-    pub(super) fn logging_file_config(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn logging_file_config(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         let parameters = [
             parameter("fname", Type::Str, None),
             parameter("defaults", Type::None, Some(Expr::none())),
@@ -233,12 +235,12 @@ impl Checker<'_> {
             let args = self.arguments_with(call, &parameters, None, |checker, index, node| {
                 let expected = parameters[index].ty;
                 // A defaults literal can mix value types. Check its entries as a document.
-                if index == 1 && matches!(node, ast::Expr::Dict(_)) {
+                if index == 1 && matches!(node.classify(), ast::ExprKind::Dict(_)) {
                     needs_objects = true;
                     return checker.expr_expected(node, documents::MAP);
                 }
                 let value = checker.expr_expected_if(node, expected, |_, _| true)?;
-                Ok(checker.coerce(value, expected, node).unwrap_or_else(|_| {
+                Ok(checker.coerce(value, expected, &node).unwrap_or_else(|_| {
                     needs_objects = true;
                     // This argument list will be discarded after checking the remaining inputs.
                     Expr::none()
@@ -252,7 +254,7 @@ impl Checker<'_> {
                 ));
             }
         }
-        Err(self.unsupported_builtin("logging.config.fileConfig", call))
+        Err(self.unsupported_builtin("logging.config.fileConfig", &call))
     }
 
     pub(super) fn logging_level_map(&self, names: bool) -> Expr {
@@ -267,7 +269,7 @@ impl Checker<'_> {
     pub(super) fn logging_levels(
         &mut self,
         symbol: Intrinsic,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
         let (op, ty, args) = match symbol {
             Intrinsic::AddLevelName => (
@@ -310,7 +312,7 @@ impl Checker<'_> {
                     _ => {
                         return Err(error(
                             self.source,
-                            call,
+                            &call,
                             "expected a string or integer logging level",
                         ));
                     }
@@ -330,7 +332,7 @@ impl Checker<'_> {
         )
     }
 
-    pub(super) fn get_logger(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn get_logger(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         let name = self.types.optional(Type::Str);
         let params = [parameter("name", name, Some(Expr::absent(name)))];
         let args = self.arguments(call, &params, None)?;
@@ -338,7 +340,7 @@ impl Checker<'_> {
     }
 
     /// Validate the level inside the constructor, after all caller expressions ran.
-    pub(super) fn new_logger(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn new_logger(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         let params = [
             parameter("name", Type::Str, None),
             parameter("level", Type::Int, Some(Expr::integer(0))),
@@ -358,7 +360,7 @@ impl Checker<'_> {
             },
         )?;
         let name = args.values[args.order[0]].clone();
-        let level = self.checked_level_value(args.values[args.order[1]].clone(), call)?;
+        let level = self.checked_level_value(args.values[args.order[1]].clone(), &call)?;
         Ok(scope.finish(operation(Log::New, Type::Logger, vec![name, level])))
     }
 
@@ -384,20 +386,20 @@ impl Checker<'_> {
         Ok(self.call_value(sig, sig.returns, args))
     }
 
-    pub(super) fn configure_logging(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn configure_logging(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         let level = self.types.optional(Type::Int);
         let string = self.types.optional(Type::Str);
         let output = self.types.optional(Type::TextOutput);
         let handler = self
             .handler_type()
-            .ok_or_else(|| error(self.source, call, "missing logging.Handler"))?;
+            .ok_or_else(|| error(self.source, &call, "missing logging.Handler"))?;
         let list = self.types.list(handler);
         let handlers = self.types.optional(list);
         let filename = self
             .types
             .union(&[Type::Str, Type::Path, Type::None])
             .expect("optional filename");
-        let default_errors = self.coerce(text("backslashreplace"), string, call)?;
+        let default_errors = self.coerce(text("backslashreplace"), string, &call)?;
         let kw = ParameterKind::KeywordOnly;
         let mut params = vec![
             kw.parameter("level", level, Some(Expr::absent(level))),
@@ -415,8 +417,8 @@ impl Checker<'_> {
         let known = params.len();
         let mut unused = Vec::new();
         let mut unused_with_handlers = Vec::new();
-        for keyword in &call.arguments.keywords {
-            let Some(name) = keyword.arg.as_ref().map(|name| name.as_str()) else {
+        for keyword in call.arguments().keywords() {
+            let Some(name) = keyword.arg().as_ref().map(|name| name.as_str()) else {
                 continue;
             };
             if !params[..known].iter().any(|p| p.name == name) {
@@ -435,14 +437,19 @@ impl Checker<'_> {
                 let value = Self::string_value(checker.expr(arg)?);
                 if value.ty == Type::Str {
                     name = true;
-                    return checker.coerce(value, string, arg);
+                    return checker.coerce(value, string, &arg);
                 }
-                return checker.coerce(value, level, arg);
+                return checker.coerce(value, level, &arg);
             }
             if index >= known {
                 return checker.expr(arg);
             }
-            if index == 6 && !matches!(arg, ast::Expr::List(_) | ast::Expr::ListComp(_)) {
+            if index == 6
+                && !matches!(
+                    arg.classify(),
+                    ast::ExprKind::List(_) | ast::ExprKind::ListComp(_)
+                )
+            {
                 let value = checker.expr(arg)?;
                 // The private helper only reads this list. Preserve the original list and
                 // its evaluation order without widening the caller's mutable list contract.
@@ -456,9 +463,9 @@ impl Checker<'_> {
                         ty: list,
                         kind: ExprKind::Builtin(Builtin::RecordView, vec![value]),
                     };
-                    return checker.coerce(view, handlers, arg);
+                    return checker.coerce(view, handlers, &arg);
                 }
-                return checker.coerce(value, handlers, arg);
+                return checker.coerce(value, handlers, &arg);
             }
             checker.expr_expected(arg, params[index].ty)
         })?;
@@ -487,10 +494,10 @@ impl Checker<'_> {
             args.values.push(Expr::absent(string));
         }
         let supplied = |s| {
-            call.arguments
-                .keywords
+            call.arguments()
+                .keywords()
                 .iter()
-                .any(|k| k.arg.as_ref().is_some_and(|n| n.as_str() == s))
+                .any(|k| k.arg().as_ref().is_some_and(|n| n.as_str() == s))
         };
         for flag in [
             !supplied("format"),
@@ -512,7 +519,7 @@ impl Checker<'_> {
             args.order.push(args.values.len());
             args.values.push(text(&names.join(", ")));
         }
-        let result = self.logging_source_call("_basic_config", args, call)?;
+        let result = self.logging_source_call("_basic_config", args, &call)?;
         if runtime_options {
             self.graph.checked_overload(self.module, call.range());
         }
@@ -520,9 +527,9 @@ impl Checker<'_> {
     }
 
     /// Share _checkLevel between global suppression and logger thresholds.
-    fn checked_logging_level(&mut self, arg: &ast::Expr) -> Result<Expr, String> {
+    fn checked_logging_level(&mut self, arg: ast::Expr<'_>) -> Result<Expr, String> {
         let value = Self::string_value(self.expr(arg)?);
-        self.checked_level_value(value, arg)
+        self.checked_level_value(value, &arg)
     }
 
     fn checked_level_value(&mut self, value: Expr, arg: &impl Ranged) -> Result<Expr, String> {
@@ -553,7 +560,7 @@ impl Checker<'_> {
         }
     }
 
-    pub(super) fn new_log_manager(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn new_log_manager(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         let root = self.types.optional(Type::Logger);
         let args = self.arguments(call, &[parameter("rootnode", root, None)], None)?;
         Ok(self.ordered_builtin(Builtin::Logging(Log::NewManager), Type::LogManager, args))
@@ -562,15 +569,15 @@ impl Checker<'_> {
     pub(super) fn log_manager_attribute(
         &self,
         manager: Expr,
-        attr: &ast::ExprAttribute,
+        attr: ast::ExprAttribute<'_>,
     ) -> Result<Expr, String> {
-        let (op, ty) = match attr.attr.as_str() {
+        let (op, ty) = match attr.attr().as_str() {
             "root" => (Log::ManagerRoot, self.types.optional(Type::Logger)),
             "disable" => (Log::ManagerDisable, Type::Int),
             _ => {
                 return Err(error(
                     self.source,
-                    attr,
+                    &attr,
                     "unsupported logging.Manager attribute",
                 ));
             }
@@ -583,12 +590,12 @@ impl Checker<'_> {
         &mut self,
         manager: Expr,
         value: Expr,
-        target: &ast::Expr,
+        target: ast::Expr<'_>,
     ) -> Result<Statement, String> {
         let mut scope = calls::ArgumentScope::default();
         let value = scope.hold(self, Self::string_value(value));
         let manager = scope.hold(self, manager);
-        let level = self.checked_level_value(value, target)?;
+        let level = self.checked_level_value(value, &target)?;
         Ok(Statement::Expr(scope.finish(operation(
             Log::SetManagerDisable,
             Type::None,
@@ -599,9 +606,9 @@ impl Checker<'_> {
     pub(super) fn logger_attribute(
         &self,
         logger: Expr,
-        attribute: &ast::ExprAttribute,
+        attribute: ast::ExprAttribute<'_>,
     ) -> Result<Expr, String> {
-        match attribute.attr.as_str() {
+        match attribute.attr().as_str() {
             "_cache" => Ok(operation(
                 Log::EnabledCache,
                 self.types.dict(Type::Int, Type::Bool),
@@ -609,7 +616,11 @@ impl Checker<'_> {
             )),
             "handlers" => {
                 let handler = self.handler_type().ok_or_else(|| {
-                    error(self.source, attribute, "missing logging.Handler definition")
+                    error(
+                        self.source,
+                        &attribute,
+                        "missing logging.Handler definition",
+                    )
                 })?;
                 Ok(operation(
                     Log::Handlers,
@@ -630,7 +641,7 @@ impl Checker<'_> {
             "level" => Ok(operation(Log::Level, Type::Int, vec![logger])),
             _ => Err(error(
                 self.source,
-                attribute,
+                &attribute,
                 "supported logger attributes are name, level, parent and root",
             )),
         }
@@ -639,16 +650,20 @@ impl Checker<'_> {
     pub(super) fn logger_method(
         &mut self,
         logger: Expr,
-        attribute: &ast::ExprAttribute,
-        call: &ast::ExprCall,
+        attribute: ast::ExprAttribute<'_>,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
-        let name = attribute.attr.as_str();
+        let name = attribute.attr().as_str();
         if name == "makeRecord" {
             return self.logger_make_record(logger, call);
         }
         if matches!(name, "addHandler" | "removeHandler") {
             let handler = self.handler_type().ok_or_else(|| {
-                error(self.source, attribute, "missing logging.Handler definition")
+                error(
+                    self.source,
+                    &attribute,
+                    "missing logging.Handler definition",
+                )
             })?;
             let args = self.arguments(call, &[parameter("hdlr", handler, None)], Some(logger))?;
             let op = if name == "addHandler" {
@@ -690,7 +705,7 @@ impl Checker<'_> {
                     _ => {
                         return Err(error(
                             self.source,
-                            call,
+                            &call,
                             "unsupported logger method or argument count",
                         ));
                     }
@@ -705,7 +720,7 @@ impl Checker<'_> {
     pub(super) fn root_log(
         &mut self,
         level: Option<u8>,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
         self.log_message(self.root_logger(), level, true, call)
     }
@@ -716,7 +731,7 @@ impl Checker<'_> {
         class: usize,
         receiver: &Expr,
         name: &str,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Option<Expr>, String> {
         let method_level = match name {
             "log" => None,
@@ -745,11 +760,11 @@ impl Checker<'_> {
         if name != "log" && self.classes.methods[class].contains_key("log") {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "forwarding adapter methods to an overridden log signature is unsupported",
             ));
         }
-        let receiver = self.coerce(receiver.clone(), Type::Class(base), call)?;
+        let receiver = self.coerce(receiver.clone(), Type::Class(base), &call)?;
         self.log_message(receiver, method_level, false, call)
             .map(Some)
     }
@@ -759,7 +774,7 @@ impl Checker<'_> {
         logger: Expr,
         implicit_level: Option<u8>,
         root: bool,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
         let adapter = logger.ty != Type::Logger;
         let params = [
@@ -789,18 +804,18 @@ impl Checker<'_> {
                     };
                     // Diagnose the argument expressions before rejecting a record layout.
                     if record_types.is_ok() {
-                        record_types = checker.check_record_value_type(value.ty, node);
+                        record_types = checker.check_record_value_type(value.ty, &node);
                     }
                     value
                 }
                 _ if adapter => {
                     let fields = checker.types.dict(Type::Str, Type::Str);
-                    let value = if matches!(node, ast::Expr::Dict(_)) {
+                    let value = if matches!(node.classify(), ast::ExprKind::Dict(_)) {
                         checker.expr_expected(node, fields)?
                     } else {
                         checker.expr(node)?
                     };
-                    checker.coerce(value, checker.types.optional(fields), node)?
+                    checker.coerce(value, checker.types.optional(fields), &node)?
                 }
                 _ => checker.logging_extra(node)?,
             };
@@ -821,14 +836,14 @@ impl Checker<'_> {
             scope.body.push(Statement::Expr(self.logging_source_call(
                 "_auto_config",
                 ir::CallArgs::positional(Vec::new()),
-                call,
+                &call,
             )?));
         }
         let event = if adapter {
             let enabled = self.logging_source_call(
                 "_adapter_enabled",
                 ir::CallArgs::positional(vec![logger.clone(), level.clone()]),
-                call,
+                &call,
             )?;
             let has_extra = Expr::boolean(extra.is_some());
             let context = self.types.optional(self.types.dict(Type::Str, Type::Str));
@@ -840,7 +855,7 @@ impl Checker<'_> {
                     extra.unwrap_or_else(|| Expr::absent(context)),
                     has_extra,
                 ]),
-                call,
+                &call,
             )?;
             let mut prepared = calls::ArgumentScope::default();
             let held = prepared.hold(self, processed);
@@ -870,7 +885,7 @@ impl Checker<'_> {
         original: Expr,
         arguments: Expr,
         extra: Option<Expr>,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
         let enabled = operation(
             Log::Enabled,
@@ -890,7 +905,7 @@ impl Checker<'_> {
             + 1;
         let lineno = Expr::integer(line);
         let caller = caller_name(
-            &self.graph.modules[self.module].parsed.syntax().body,
+            self.graph.modules[self.module].parsed.syntax().body(),
             call.range(),
         );
         let record = logging_records::op(
@@ -916,13 +931,13 @@ impl Checker<'_> {
         let emit = self.logging_source_call(
             "_deliver",
             ir::CallArgs::positional(vec![logger, level, record]),
-            call,
+            &call,
         )?;
         Ok(when_enabled(enabled, emit))
     }
 }
 
-fn caller_name(body: &[ast::Stmt], call: TextRange) -> &str {
+fn caller_name(body: ast::Suite<'_>, call: TextRange) -> &str {
     use ruff_python_ast::visitor::{Visitor, walk_expr, walk_stmt};
 
     struct Caller<'a> {
@@ -930,41 +945,46 @@ fn caller_name(body: &[ast::Stmt], call: TextRange) -> &str {
         name: &'a str,
     }
     impl<'a> Visitor<'a> for Caller<'a> {
-        fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
+        fn visit_stmt(&mut self, stmt: ast::Stmt<'a>) {
             if !stmt.range().contains_range(self.call) {
                 return;
             }
-            let scope = match stmt {
-                ast::Stmt::FunctionDef(f) => Some((f.name.as_str(), &*f.body)),
-                ast::Stmt::ClassDef(c) => Some((c.name.as_str(), &*c.body)),
+            let scope = match stmt.classify() {
+                ast::StmtKind::FunctionDef(f) => Some((f.name().as_str(), &f.body())),
+                ast::StmtKind::ClassDef(c) => Some((c.name().as_str(), &c.body())),
                 _ => None,
             };
             if let Some((name, body)) = scope
                 && body.iter().any(|s| s.range().contains_range(self.call))
             {
                 self.name = name;
-                self.visit_body(body);
+                self.visit_body(*body);
             } else {
-                walk_stmt(self, stmt);
+                walk_stmt(self, stmt.classify());
             }
         }
 
-        fn visit_expr(&mut self, expr: &'a ast::Expr) {
+        fn visit_expr(&mut self, expr: ast::Expr<'a>) {
             if !expr.range().contains_range(self.call) {
                 return;
             }
-            match expr {
-                ast::Expr::Lambda(f) if f.body.range().contains_range(self.call) => {
+            match expr.classify() {
+                ast::ExprKind::Lambda(f) if f.body().range().contains_range(self.call) => {
                     self.name = "<lambda>"
                 }
-                ast::Expr::Generator(g)
-                    if !g.generators[0].iter.range().contains_range(self.call) =>
+                ast::ExprKind::Generator(g)
+                    if !g
+                        .generators()
+                        .at(0)
+                        .iter()
+                        .range()
+                        .contains_range(self.call) =>
                 {
                     self.name = "<genexpr>"
                 }
                 _ => {}
             }
-            walk_expr(self, expr);
+            walk_expr(self, expr.classify());
         }
     }
     let mut caller = Caller {

@@ -11,10 +11,10 @@ impl ExpansionSource {
     pub(super) fn into_iteration(
         self,
         checker: &mut Checker<'_>,
-        source: &ast::Expr,
+        source: ast::Expr<'_>,
     ) -> Result<Iteration, String> {
         match self {
-            Self::Value(value) => checker.iteration_value(value, false, source),
+            Self::Value(value) => checker.iteration_value(value, false, &source),
             Self::Iteration(input) => Ok(input),
         }
     }
@@ -25,30 +25,30 @@ impl Checker<'_> {
     /// argument may mutate a previously captured value or raise an exception.
     fn keyword_dictionary(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         shape: Option<(Type, Type)>,
     ) -> Result<Expr, String> {
         if shape.is_some_and(|(key, _)| key != Type::Str) {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "dictionary keyword entries require string keys",
             ));
         }
         let expected = shape.map(|(_, value)| value);
         let mut scope = calls::ArgumentScope::default();
-        let mut entries = Vec::with_capacity(call.arguments.keywords.len());
-        for kw in &call.arguments.keywords {
-            let name = kw.arg.as_ref().ok_or_else(|| {
+        let mut entries = Vec::with_capacity(call.arguments().keywords().len());
+        for kw in call.arguments().keywords() {
+            let name = kw.arg().ok_or_else(|| {
                 error(
                     self.source,
-                    kw,
+                    &kw,
                     "dictionary keyword unpacking is unsupported",
                 )
             })?;
             let item = match expected {
-                Some(ty) => self.expr_expected(&kw.value, ty)?,
-                None => self.expr(&kw.value)?,
+                Some(ty) => self.expr_expected(kw.value(), ty)?,
+                None => self.expr(kw.value())?,
             };
             entries.push((unpacking::string(name.as_str()), scope.hold(self, item)));
         }
@@ -62,8 +62,8 @@ impl Checker<'_> {
         });
         let entries = entries
             .into_iter()
-            .zip(&*call.arguments.keywords)
-            .map(|((key, item), kw)| Ok((key, self.coerce(item, value, &kw.value)?)))
+            .zip(call.arguments().keywords())
+            .map(|((key, item), kw)| Ok((key, self.coerce(item, value, &kw.value())?)))
             .collect::<Result<Vec<_>, String>>()?;
         Ok(scope.finish(Expr {
             ty: self.types.dict(Type::Str, value),
@@ -74,7 +74,7 @@ impl Checker<'_> {
     /// Only the freshly constructed mapping receives OrderedDict identity.
     pub(super) fn ordered_dict_constructor(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         shape: Option<(Type, Type)>,
     ) -> Result<Expr, String> {
         let mapping = self.dict_constructor(call, shape)?;
@@ -89,44 +89,48 @@ impl Checker<'_> {
     /// and a defaultdict's factory belong to the source rather than its copy.
     pub(super) fn dict_constructor(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         mut shape: Option<(Type, Type)>,
     ) -> Result<Expr, String> {
-        if call.arguments.keywords.is_empty()
-            && let [source] = call.arguments.args.as_ref()
+        if call.arguments().keywords().is_empty()
+            && let Some([source]) = call.arguments().args().as_array()
             && let Some(Binding::Intrinsic(kind @ (Intrinsic::Environ | Intrinsic::EnvironBytes))) =
                 self.resolve(source)
         {
             let bytes = kind == Intrinsic::EnvironBytes;
             let field = if bytes { Type::Bytes } else { Type::Str };
             if let Some((key, value)) = shape {
-                self.expect(key, field, source)?;
-                self.expect(value, field, source)?;
+                self.expect(key, field, &source)?;
+                self.expect(value, field, &source)?;
             }
             return Ok(self.environ_copy(bytes));
         }
         // A two-column zip supplies its own key and value types before the
         // constructor's result is checked against any enclosing annotation.
-        if call.arguments.keywords.is_empty()
-            && let [source @ ast::Expr::Call(zip)] = call.arguments.args.as_ref()
-            && zip.arguments.args.len() == 2
-            && self.unshadowed_builtin(&zip.func, "zip")
+        if call.arguments().keywords().is_empty()
+            && let Some([source @ ast::ExprKind::Call(zip)]) = call
+                .arguments()
+                .args()
+                .as_array()
+                .map(|nodes| nodes.map(|node| node.classify()))
+            && zip.arguments().args().len() == 2
+            && self.unshadowed_builtin(zip.func(), "zip")
         {
-            let input = self.iteration_input(source, None, false)?;
-            let input = self.prepare_iteration(input, source, false)?;
-            let pair = self.dictionary_pair_types(&input, source)?;
-            self.check_dictionary_key(pair.0, call)?;
+            let input = self.iteration_input(source.view(), None, false)?;
+            let input = self.prepare_iteration(input, &source, false)?;
+            let pair = self.dictionary_pair_types(&input, &source)?;
+            self.check_dictionary_key(pair.0, &call)?;
             return self.collect_dictionary_pairs(call, call.range(), input, pair, pair);
         }
         let mut scope = calls::ArgumentScope::default();
         let mut sources = Vec::new();
-        match call.arguments.args.as_ref() {
-            [] => {}
-            [source] => {
-                let input = if matches!(source, ast::Expr::Dict(_)) {
+        match call.arguments().args() {
+            items0 if let Some([]) = items0.as_array() => {}
+            items0 if let Some([source]) = items0.as_array() => {
+                let input = if matches!(source.classify(), ast::ExprKind::Dict(_)) {
                     if shape.is_none()
-                        && !call.arguments.keywords.is_empty()
-                        && matches!(source, ast::Expr::Dict(dict) if dict.items.is_empty())
+                        && !call.arguments().keywords().is_empty()
+                        && matches!(source.classify(), ast::ExprKind::Dict(dict) if dict.items().is_empty())
                     {
                         let keywords = self.keyword_dictionary(call, None)?;
                         let empty = self.expr_expected(source, keywords.ty)?;
@@ -146,7 +150,7 @@ impl Checker<'_> {
                             iterable: value,
                             items: false,
                         }) if value.ty == Type::Unrepresented
-                            && self.unshadowed_builtin(&call.func, "dict") =>
+                            && self.unshadowed_builtin(call.func(), "dict") =>
                         {
                             return Err(self.unsupported_call(call));
                         }
@@ -160,8 +164,8 @@ impl Checker<'_> {
                     return self.dictionary_from_pairs(call, source, input, shape);
                 };
                 if let Some((key, value)) = shape {
-                    self.expect(key, fields.0, source)?;
-                    self.expect(value, fields.1, source)?;
+                    self.expect(key, fields.0, &source)?;
+                    self.expect(value, fields.1, &source)?;
                 }
                 shape = Some(fields);
                 sources.push(scope.hold(self, iterable.clone()));
@@ -169,12 +173,12 @@ impl Checker<'_> {
             _ => {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "dict expects at most one positional source",
                 ));
             }
         }
-        if !call.arguments.keywords.is_empty() {
+        if !call.arguments().keywords().is_empty() {
             let kw = self.keyword_dictionary(call, shape)?;
             if sources.is_empty() {
                 return Ok(kw);
@@ -184,7 +188,7 @@ impl Checker<'_> {
         let (key, value) = shape.ok_or_else(|| {
             error(
                 self.source,
-                call,
+                &call,
                 "an empty dictionary requires a concrete dict[K, V] context",
             )
         })?;
@@ -236,19 +240,19 @@ impl Checker<'_> {
     /// like the first item of an ordinary iterable, is pulled after keywords.
     fn dictionary_from_pairs(
         &mut self,
-        call: &ast::ExprCall,
-        source: &ast::Expr,
+        call: ast::ExprCall<'_>,
+        source: ast::Expr<'_>,
         input: Iteration,
         shape: Option<(Type, Type)>,
     ) -> Result<Expr, String> {
-        let input = self.prepare_iteration(input, source, false)?;
+        let input = self.prepare_iteration(input, &source, false)?;
         self.hint_empty_iteration(&input, shape.map(|(k, v)| self.types.tuple(vec![k, v])));
-        let pair = self.dictionary_pair_types(&input, source)?;
+        let pair = self.dictionary_pair_types(&input, &source)?;
         let result = shape.unwrap_or(pair);
         if !self.types.table_key(result.0) {
             return Err(error(
                 self.source,
-                source,
+                &source,
                 "dict requires supported immutable keys",
             ));
         }
@@ -257,7 +261,7 @@ impl Checker<'_> {
 
     fn collect_dictionary_pairs(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         site: TextRange,
         mut input: pipelines::Prepared,
         (key, value): (Type, Type),
@@ -266,7 +270,7 @@ impl Checker<'_> {
         let ty = self.types.dict(key_type, value_type);
         let target = self.hidden(ty);
         let mut clear = vec![target];
-        let keywords = if call.arguments.keywords.is_empty() {
+        let keywords = if call.arguments().keywords().is_empty() {
             None
         } else {
             let owner = self.hidden(ty);
@@ -326,7 +330,7 @@ impl Checker<'_> {
     /// Evaluate the receiver, source, and keyword arguments before updating any entry.
     pub(super) fn dict_update(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         receiver: Expr,
         key: Type,
         value: Type,
@@ -334,7 +338,7 @@ impl Checker<'_> {
         if self.types.dictionary_fields(receiver.ty).is_some() {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "TypedDict.update requires checked field names and values",
             ));
         }
@@ -348,24 +352,26 @@ impl Checker<'_> {
 
     pub(super) fn mapping_update_sources(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         key: Type,
         value: Type,
         args: &mut Vec<Expr>,
     ) -> Result<(), String> {
         let mapping = self.types.dict(key, value);
-        match call.arguments.args.as_ref() {
-            [] => {}
-            [source] => args.push(self.expr_expected(source, mapping)?),
+        match call.arguments().args() {
+            items0 if let Some([]) = items0.as_array() => {}
+            items0 if let Some([source]) = items0.as_array() => {
+                args.push(self.expr_expected(source, mapping)?)
+            }
             _ => {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "update expects at most one positional mapping",
                 ));
             }
         }
-        if !call.arguments.keywords.is_empty() {
+        if !call.arguments().keywords().is_empty() {
             args.push(self.keyword_dictionary(call, Some((key, value)))?);
         }
         Ok(())
@@ -375,11 +381,11 @@ impl Checker<'_> {
     /// each reference also preserves identity if a later field mutates it.
     pub(super) fn expanded_tuple(
         &mut self,
-        tuple: &ast::ExprTuple,
+        tuple: ast::ExprTuple<'_>,
         expected: Option<&[Type]>,
     ) -> Result<Expr, String> {
-        let runtime_width = tuple.elts.iter().any(|entry| {
-            let ast::Expr::Starred(star) = entry else {
+        let runtime_width = tuple.elts().iter().any(|entry| {
+            let ast::ExprKind::Starred(star) = entry.classify() else {
                 return false;
             };
             self.graph
@@ -391,32 +397,32 @@ impl Checker<'_> {
             if expected.is_some() {
                 return Err(error(
                     self.source,
-                    tuple,
+                    &tuple,
                     "a tuple display with runtime width cannot guarantee a fixed layout",
                 ));
             }
-            return self.collect_tuple(tuple.elts.iter().map(|entry| {
-                let spread = entry.as_starred_expr().map(|star| star.value.as_ref());
+            return self.collect_tuple(tuple.elts().iter().map(|entry| {
+                let spread = entry.as_starred_expr().map(|star| star.value());
                 (entry, spread)
             }));
         }
         let mut scope = calls::ArgumentScope::default();
         let mut values = Vec::new();
-        for entry in &tuple.elts {
-            if let ast::Expr::Starred(star) = entry {
+        for entry in tuple.elts() {
+            if let ast::ExprKind::Starred(star) = entry.classify() {
                 let width = self
                     .graph
                     .session
                     .tuple_spread_width(self.module, star.start())
-                    .ok_or_else(|| error(self.source, star, "tuple spread has no fixed width"))?;
+                    .ok_or_else(|| error(self.source, &star, "tuple spread has no fixed width"))?;
                 // A literal is private until the display finishes. Its fields
                 // can be captured directly, even when their native types differ.
-                if let Some(items) = match &*star.value {
-                    ast::Expr::Tuple(t) => Some(&t.elts),
-                    ast::Expr::List(l) => Some(&l.elts),
+                if let Some(items) = match star.value().classify() {
+                    ast::ExprKind::Tuple(t) => Some(t.elts()),
+                    ast::ExprKind::List(l) => Some(l.elts()),
                     _ => None,
                 } {
-                    for item in items {
+                    for item in items.iter() {
                         let field = match expected.and_then(|fields| fields.get(values.len())) {
                             Some(&ty) => self.expr_expected(item, ty)?,
                             None => self.expr(item)?,
@@ -425,7 +431,7 @@ impl Checker<'_> {
                     }
                     continue;
                 }
-                let source = self.expr(&star.value)?;
+                let source = self.expr(star.value())?;
                 let source = scope.hold(self, source);
                 let fields = self.types.fields(source.ty);
                 let element = self.types.element(source.ty);
@@ -434,7 +440,7 @@ impl Checker<'_> {
                 {
                     return Err(error(
                         self.source,
-                        star,
+                        &star,
                         "tuple spread requires a fixed tuple or list",
                     ));
                 }
@@ -454,7 +460,7 @@ impl Checker<'_> {
                         }
                     };
                     let field = match expected.and_then(|fields| fields.get(values.len())) {
-                        Some(&ty) => self.coerce(field, ty, star)?,
+                        Some(&ty) => self.coerce(field, ty, &star)?,
                         None => field,
                     };
                     values.push(scope.hold(self, field));
@@ -470,7 +476,7 @@ impl Checker<'_> {
         if expected.is_some_and(|fields| fields.len() != values.len()) {
             return Err(error(
                 self.source,
-                tuple,
+                &tuple,
                 "tuple literal has the wrong number of fields",
             ));
         }
@@ -484,7 +490,7 @@ impl Checker<'_> {
     /// retains its own diagnostic span when the iterable is inside a starred display.
     pub(super) fn collect_tuple<'a>(
         &mut self,
-        entries: impl IntoIterator<Item = (&'a ast::Expr, Option<&'a ast::Expr>)>,
+        entries: impl IntoIterator<Item = (ast::Expr<'a>, Option<ast::Expr<'a>>)>,
     ) -> Result<Expr, String> {
         let buffer = self.hidden(Type::TupleBuffer);
         let mut body = vec![Statement::Assign(
@@ -506,7 +512,7 @@ impl Checker<'_> {
         };
         for (entry, spread) in entries {
             if let Some(source) = spread {
-                let input = if let ast::Expr::Generator(generator) = source {
+                let input = if let ast::ExprKind::Generator(generator) = source.classify() {
                     self.tuple_generator_input(generator)?
                 } else {
                     self.expansion_input(source, None)?
@@ -542,7 +548,7 @@ impl Checker<'_> {
                     }
                 }
                 let fixed = matches!(&input, Iteration::Container { iterable, items: false } if self.types.fields(iterable.ty).is_some());
-                body.extend(self.expand_items(input, entry, |checker, value| {
+                body.extend(self.expand_items(input, &entry, |checker, value| {
                     parts.push((value.ty, !fixed));
                     Ok(vec![push(checker, value)])
                 })?);
@@ -641,8 +647,8 @@ impl Checker<'_> {
     pub(super) fn extend_list(
         &mut self,
         receiver: Expr,
-        source: &ast::Expr,
-        method: Option<(&ast::ExprAttribute, &ast::ExprCall)>,
+        source: ast::Expr<'_>,
+        method: Option<(ast::ExprAttribute<'_>, ast::ExprCall<'_>)>,
         append: Builtin,
     ) -> Result<Expr, String> {
         self.keep_module_list_layout(&receiver);
@@ -655,18 +661,18 @@ impl Checker<'_> {
         let declaration = self.value_declaration(&receiver);
         let input = if let Some(declaration) = declaration
             && matches!(
-                source,
-                ast::Expr::List(_) | ast::Expr::Tuple(_) | ast::Expr::Set(_)
+                source.classify(),
+                ast::ExprKind::List(_) | ast::ExprKind::Tuple(_) | ast::ExprKind::Set(_)
             )
             && let Some(ty) = self.expansion_hint(source, element)
         {
             ExpansionSource::Value(self.expr_expected_from(source, ty, Some(declaration))?)
         } else {
             self.expansion_source(source, hint, None)
-                .map_err(|e| match source {
-                    ast::Expr::Generator(it) => e.expected_from(declaration, it.elt.range()),
-                    ast::Expr::ListComp(it) => e.expected_from(declaration, it.elt.range()),
-                    ast::Expr::SetComp(it) => e.expected_from(declaration, it.elt.range()),
+                .map_err(|e| match source.classify() {
+                    ast::ExprKind::Generator(it) => e.expected_from(declaration, it.elt().range()),
+                    ast::ExprKind::ListComp(it) => e.expected_from(declaration, it.elt().range()),
+                    ast::ExprKind::SetComp(it) => e.expected_from(declaration, it.elt().range()),
                     _ => e,
                 })?
         };
@@ -699,7 +705,7 @@ impl Checker<'_> {
         });
         let before = match &mut input {
             _ if !matches!(append, Builtin::Append) => Vec::new(),
-            Iteration::Prepared(prepared) if let Some(list) = prepared.eager_list_at(source) => {
+            Iteration::Prepared(prepared) if let Some(list) = prepared.eager_list_at(&source) => {
                 let mut eager = Vec::new();
                 if matches!(self.locals[list.value], Type::ListInt | Type::List(_)) {
                     eager.push(Statement::Expr(self.extend_exact_list(
@@ -722,8 +728,8 @@ impl Checker<'_> {
                 )]
             }
             Iteration::Prepared(_)
-                if !matches!(source, ast::Expr::Call(call)
-                if self.unshadowed_builtin(&call.func, "reversed")) =>
+                if !matches!(source.classify(), ast::ExprKind::Call(call)
+                if self.unshadowed_builtin(call.func(), "reversed")) =>
             {
                 vec![reserve]
             }
@@ -767,41 +773,43 @@ impl Checker<'_> {
 
     /// Uses destination context for newly constructed sources, without coercing
     /// an existing mutable container to a different element layout.
-    pub(super) fn expansion_hint(&self, expression: &ast::Expr, element: Type) -> Option<Type> {
-        match expression {
-            ast::Expr::List(_) | ast::Expr::ListComp(_) => Some(self.types.list(element)),
-            ast::Expr::Tuple(tuple)
+    pub(super) fn expansion_hint(&self, expression: ast::Expr<'_>, element: Type) -> Option<Type> {
+        match expression.classify() {
+            ast::ExprKind::List(_) | ast::ExprKind::ListComp(_) => Some(self.types.list(element)),
+            ast::ExprKind::Tuple(tuple)
                 if !tuple
-                    .elts
+                    .elts()
                     .iter()
-                    .any(|value| matches!(value, ast::Expr::Starred(_))) =>
+                    .any(|value| matches!(value.classify(), ast::ExprKind::Starred(_))) =>
             {
-                Some(self.types.tuple(vec![element; tuple.elts.len()]))
+                Some(self.types.tuple(vec![element; tuple.elts().len()]))
             }
-            ast::Expr::Set(_) | ast::Expr::SetComp(_) => {
+            ast::ExprKind::Set(_) | ast::ExprKind::SetComp(_) => {
                 let element = self.types.payload(element).unwrap_or(element);
                 self.types
                     .table_key(element)
                     .then(|| self.types.set(element))
             }
-            ast::Expr::Dict(dict) if dict.items.is_empty() => {
+            ast::ExprKind::Dict(dict) if dict.items().is_empty() => {
                 let element = self.types.payload(element).unwrap_or(element);
                 self.types
                     .table_key(element)
                     .then(|| self.types.dict(element, Type::None))
             }
-            ast::Expr::Call(call)
-                if call.arguments.args.is_empty() && call.arguments.keywords.is_empty() =>
+            ast::ExprKind::Call(call)
+                if call.arguments().args().is_empty() && call.arguments().keywords().is_empty() =>
             {
-                match &*call.func {
-                    ast::Expr::Name(name) if name.id == "list" => Some(self.types.list(element)),
-                    ast::Expr::Name(name) if name.id == "set" => {
+                match call.func().classify() {
+                    ast::ExprKind::Name(name) if name.id() == "list" => {
+                        Some(self.types.list(element))
+                    }
+                    ast::ExprKind::Name(name) if name.id() == "set" => {
                         let element = self.types.payload(element).unwrap_or(element);
                         self.types
                             .table_key(element)
                             .then(|| self.types.set(element))
                     }
-                    ast::Expr::Name(name) if name.id == "dict" => {
+                    ast::ExprKind::Name(name) if name.id() == "dict" => {
                         let element = self.types.payload(element).unwrap_or(element);
                         self.types
                             .table_key(element)
@@ -810,12 +818,12 @@ impl Checker<'_> {
                     _ => None,
                 }
             }
-            ast::Expr::Named(value) => self.expansion_hint(&value.value, element),
-            ast::Expr::If(value) => self
-                .expansion_hint(&value.body, element)
-                .or_else(|| self.expansion_hint(&value.orelse, element)),
-            ast::Expr::BoolOp(value) => value
-                .values
+            ast::ExprKind::Named(value) => self.expansion_hint(value.value(), element),
+            ast::ExprKind::If(value) => self
+                .expansion_hint(value.body(), element)
+                .or_else(|| self.expansion_hint(value.orelse(), element)),
+            ast::ExprKind::BoolOp(value) => value
+                .values()
                 .iter()
                 .find_map(|value| self.expansion_hint(value, element)),
             _ => None,
@@ -826,7 +834,7 @@ impl Checker<'_> {
     /// consumer; no public iterator layout is introduced by display expansion.
     pub(super) fn expansion_input(
         &mut self,
-        expression: &ast::Expr,
+        expression: ast::Expr<'_>,
         element: Option<Type>,
     ) -> Result<Iteration, String> {
         self.expansion_source(expression, element, None)?
@@ -835,7 +843,7 @@ impl Checker<'_> {
 
     pub(super) fn expansion_source(
         &mut self,
-        expression: &ast::Expr,
+        expression: ast::Expr<'_>,
         element: Option<Type>,
         join: Option<&mut row_joins::RowJoin<'_>>,
     ) -> Result<ExpansionSource, String> {
@@ -855,14 +863,14 @@ impl Checker<'_> {
             }
             return Ok(ExpansionSource::Iteration(input));
         }
-        if let ast::Expr::Call(call) = expression {
-            if self.resolve(&call.func).is_some() {
+        if let ast::ExprKind::Call(call) = expression.classify() {
+            if self.resolve(call.func()).is_some() {
                 // A constructor or factory can return an iterable record.
                 // Feed it through the same acquisition path as a local.
                 let iterable = self.expr(expression)?;
                 if matches!(iterable.ty, Type::Class(id) if self.classes.has_record_iterator(id)) {
                     return self
-                        .iteration_value(iterable, false, expression)
+                        .iteration_value(iterable, false, &expression)
                         .map(ExpansionSource::Iteration);
                 }
                 return Ok(ExpansionSource::Iteration(Iteration::Container {
@@ -870,7 +878,7 @@ impl Checker<'_> {
                     items: false,
                 }));
             }
-            if self.unshadowed_builtin(&call.func, "range") {
+            if self.unshadowed_builtin(call.func(), "range") {
                 return self
                     .iteration_input(expression, None, false)
                     .map(ExpansionSource::Iteration);
@@ -884,9 +892,9 @@ impl Checker<'_> {
                     }
                     _ => None,
                 });
-                let receiver = self.boolean_operand(&method.value, hint)?;
+                let receiver = self.boolean_operand(method.value(), hint)?;
                 return self.items_source(call, method, receiver)?.ok_or_else(|| {
-                    error(self.source, call, "items() requires a concrete dictionary")
+                    error(self.source, &call, "items() requires a concrete dictionary")
                 });
             }
         }
@@ -895,9 +903,9 @@ impl Checker<'_> {
             .map(ExpansionSource::Value)
     }
 
-    fn items_method<'a>(&self, call: &'a ast::ExprCall) -> Option<&'a ast::ExprAttribute> {
-        let method = call.func.as_attribute_expr()?;
-        (method.attr.as_str() == "items" && self.class_reference(&method.value).is_none())
+    fn items_method<'a>(&self, call: ast::ExprCall<'a>) -> Option<ast::ExprAttribute<'a>> {
+        let method = call.func().as_attribute_expr()?;
+        (method.attr().as_str() == "items" && self.class_reference(method.value()).is_none())
             .then_some(method)
     }
 
@@ -905,12 +913,12 @@ impl Checker<'_> {
     /// value, which belongs to its consumer (including the mapping form of dict(value)).
     fn items_source(
         &mut self,
-        call: &ast::ExprCall,
-        method: &ast::ExprAttribute,
+        call: ast::ExprCall<'_>,
+        method: ast::ExprAttribute<'_>,
         receiver: Expr,
     ) -> Result<Option<ExpansionSource>, String> {
         let source = if receiver.ty == Type::Unrepresented
-            || (receiver.ty == Type::JsonObject && call.arguments.is_empty())
+            || (receiver.ty == Type::JsonObject && call.arguments().is_empty())
         {
             return Err(self.unsupported_call(call));
         } else if let Type::Class(class) = receiver.ty {
@@ -932,8 +940,8 @@ impl Checker<'_> {
             if self.types.mapping(iterable.ty).is_none() {
                 return Ok(None);
             }
-            if !call.arguments.is_empty() {
-                return Err(error(self.source, call, "dict.items() takes no arguments"));
+            if !call.arguments().is_empty() {
+                return Err(error(self.source, &call, "dict.items() takes no arguments"));
             }
             ExpansionSource::Iteration(Iteration::Container {
                 iterable,
@@ -943,17 +951,20 @@ impl Checker<'_> {
         Ok(Some(source))
     }
 
-    pub(super) fn iteration_source(&mut self, expression: &ast::Expr) -> Result<Iteration, String> {
-        if let ast::Expr::Call(call) = expression
+    pub(super) fn iteration_source(
+        &mut self,
+        expression: ast::Expr<'_>,
+    ) -> Result<Iteration, String> {
+        if let ast::ExprKind::Call(call) = expression.classify()
             && let Some(method) = self.items_method(call)
         {
-            let receiver = self.expr(&method.value)?;
+            let receiver = self.expr(method.value())?;
             if let Some(source) = self.items_source(call, method, receiver)? {
                 return source.into_iteration(self, expression);
             }
         }
         let value = self.iteration_expression(expression, None)?;
-        self.iteration_value(self.json_iteration(value), false, expression)
+        self.iteration_value(self.json_iteration(value), false, &expression)
     }
 
     /// Fixed tuples copy directly from rooted fields. Other sources share the
@@ -1002,16 +1013,13 @@ impl Checker<'_> {
         // The spelling is not a Python identifier, so no source binding can
         // collide with this target even when expansion is nested.
         let name = format!("@expansion{}", self.locals.len());
-        let target = ast::Expr::Name(ast::ExprName {
-            node_index: ast::AtomicNodeIndex::NONE,
-            range: node.range(),
-            id: name.clone().into(),
-            ctx: ast::ExprContext::Store,
-        });
+        let mut builder = ast::Builder::for_rewrite();
+        let id = syntax::name(&mut builder, node.range(), &name, ast::ExprContext::Store);
+        let target = builder.finish_tree(id);
         let (body, _) = self.lower_iteration_after(
-            (&target, None),
+            (target.root(), None),
             input,
-            &[],
+            Default::default(),
             before_iteration,
             None,
             |checker, body| {
@@ -1078,14 +1086,16 @@ impl Checker<'_> {
     /// failures, while source-level walrus bindings retain their usual lifetime.
     pub(super) fn expanded_sequence(
         &mut self,
-        values: &[ast::Expr],
+        values: ast::NodeList<'_, ast::kind::Expr>,
         mut element: Option<Type>,
         is_set: bool,
         node: &impl Ranged,
     ) -> Result<Expr, String> {
         if !is_set
-            && let [ast::Expr::Starred(starred)] = values
-            && let Some(list) = self.collect_lazy_list(&starred.value, element)?
+            && let Some([ast::ExprKind::Starred(starred)]) = values
+                .as_array()
+                .map(|nodes| nodes.map(|node| node.classify()))
+            && let Some(list) = self.collect_lazy_list(starred.value(), element)?
         {
             return Ok(list);
         }
@@ -1093,9 +1103,9 @@ impl Checker<'_> {
         let mut prefix = Vec::new();
         let mut body = Vec::new();
         for expression in values {
-            if let ast::Expr::Starred(starred) = expression {
+            if let ast::ExprKind::Starred(starred) = expression.classify() {
                 let Some(input) = {
-                    let input = self.expansion_input(&starred.value, element)?;
+                    let input = self.expansion_input(starred.value(), element)?;
                     match input {
                         Iteration::Container {
                             iterable,
@@ -1123,8 +1133,8 @@ impl Checker<'_> {
                     continue;
                 };
                 let result = *result.get_or_insert_with(|| self.hidden(Type::None));
-                body.extend(self.expand_items(input, expression, |checker, value| {
-                    checker.expansion_insert(result, &mut element, value, is_set, expression)
+                body.extend(self.expand_items(input, &expression, |checker, value| {
+                    checker.expansion_insert(result, &mut element, value, is_set, &expression)
                 })?);
             } else {
                 let value = if let Some(element) = element {
@@ -1134,7 +1144,7 @@ impl Checker<'_> {
                 };
                 let Some(result) = result else {
                     let expected = *element.get_or_insert(value.ty);
-                    prefix.push(self.coerce(value, expected, expression)?);
+                    prefix.push(self.coerce(value, expected, &expression)?);
                     continue;
                 };
                 body.extend(self.expansion_insert(
@@ -1142,7 +1152,7 @@ impl Checker<'_> {
                     &mut element,
                     value,
                     is_set,
-                    expression,
+                    &expression,
                 )?);
             }
         }
@@ -1279,29 +1289,29 @@ impl Checker<'_> {
     /// exhausted before the next entry. Existing keys keep their first position.
     pub(super) fn expanded_dictionary(
         &mut self,
-        dict: &ast::ExprDict,
+        dict: ast::ExprDict<'_>,
         mut types: Option<(Type, Type)>,
     ) -> Result<Expr, String> {
         let result = self.hidden(Type::None);
         let mut body = Vec::new();
-        for item in &dict.items {
+        for item in dict.items() {
             if let Some(key) = &item.key {
                 let key_expr = if let Some((key_type, _)) = types {
-                    self.expr_expected(key, key_type)?
+                    self.expr_expected(*key, key_type)?
                 } else {
-                    self.expr(key)?
+                    self.expr(*key)?
                 };
                 if !self.types.table_key(key_expr.ty) {
                     return Err(error(
                         self.source,
-                        key,
+                        &key,
                         "dictionary keys must be int, str, bytes, Path, or immutable scalar tuples",
                     ));
                 }
                 let value = if let Some((_, value_type)) = types {
-                    self.expr_expected(&item.value, value_type)?
+                    self.expr_expected(item.value, value_type)?
                 } else {
-                    self.expr(&item.value)?
+                    self.expr(item.value)?
                 };
                 let (key_type, value_type) = *types.get_or_insert((key_expr.ty, value.ty));
                 self.locals[result] = self.types.dict(key_type, value_type);
@@ -1313,7 +1323,7 @@ impl Checker<'_> {
                 ));
             } else {
                 let hint = types.map(|(key, value)| self.types.dict(key, value));
-                let value = self.boolean_operand(&item.value, hint)?;
+                let value = self.boolean_operand(item.value, hint)?;
                 let mapping = self.types.mapping(value.ty).ok_or_else(|| {
                     error(
                         self.source,

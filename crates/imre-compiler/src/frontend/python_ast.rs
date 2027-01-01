@@ -124,15 +124,15 @@ pub(super) fn project(view: Expr, ty: Type, types: &Types) -> Expr {
 }
 
 impl Checker<'_> {
-    pub(super) fn python_ast_parse(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn python_ast_parse(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         let mut scope = calls::ArgumentScope::default();
         let mut values: [Option<Expr>; 5] = std::array::from_fn(|_| None);
         let mut root = Kind::Module;
-        for (i, input) in call.arguments.args.iter().enumerate() {
-            if i >= 3 || matches!(input, ast::Expr::Starred(_)) {
+        for (i, input) in call.arguments().args().iter().enumerate() {
+            if i >= 3 || matches!(input.classify(), ast::ExprKind::Starred(_)) {
                 return Err(error(
                     self.source,
-                    input,
+                    &input,
                     "ast.parse accepts at most three positional arguments",
                 ));
             }
@@ -142,9 +142,9 @@ impl Checker<'_> {
             }
             values[i] = Some(scope.hold(self, value));
         }
-        for keyword in &call.arguments.keywords {
-            let input = &keyword.value;
-            let Some(key) = keyword.arg.as_ref() else {
+        for keyword in call.arguments().keywords() {
+            let input = &keyword.value();
+            let Some(key) = keyword.arg() else {
                 return Err(error(
                     self.source,
                     input,
@@ -157,15 +157,21 @@ impl Checker<'_> {
                 "mode" => 2,
                 "feature_version" => 3,
                 "type_comments" => 4,
-                _ => return Err(error(self.source, keyword, "unsupported ast.parse keyword")),
+                _ => {
+                    return Err(error(
+                        self.source,
+                        &keyword,
+                        "unsupported ast.parse keyword",
+                    ));
+                }
             };
             if values[i].is_some() {
-                return Err(error(self.source, keyword, "duplicate ast.parse argument"));
+                return Err(error(self.source, &keyword, "duplicate ast.parse argument"));
             }
             let value = match i {
-                0..=2 => self.expr_expected(input, Type::Str)?,
+                0..=2 => self.expr_expected(*input, Type::Str)?,
                 3 => {
-                    let version = self.expr(input)?;
+                    let version = self.expr(*input)?;
                     match version.ty {
                         Type::None => {
                             scope.hold(self, version);
@@ -189,7 +195,7 @@ impl Checker<'_> {
                         }
                     }
                 }
-                _ => self.expr_expected(input, Type::Bool)?,
+                _ => self.expr_expected(*input, Type::Bool)?,
             };
             if i == 2 {
                 root = parse_kind(&value);
@@ -198,7 +204,7 @@ impl Checker<'_> {
         }
         let [source, filename, mode, version, comments] = values;
         let Some(source) = source else {
-            return Err(error(self.source, call, "ast.parse requires source"));
+            return Err(error(self.source, &call, "ast.parse requires source"));
         };
         let operands = vec![
             source,
@@ -215,9 +221,9 @@ impl Checker<'_> {
         &self,
         shape: Shape,
         value: Expr,
-        attribute: &ast::ExprAttribute,
+        attribute: ast::ExprAttribute<'_>,
     ) -> Result<Expr, String> {
-        let field = attribute.attr.as_str();
+        let field = attribute.attr().as_str();
         if let Some(key) = Metadata::named(field) {
             return Ok(operation(
                 match key {
@@ -287,10 +293,10 @@ impl Checker<'_> {
                 vec![value, unpacking::string(field)],
             ));
         }
-        Err(error(self.source, attribute, "unknown AST attribute"))
+        Err(error(self.source, &attribute, "unknown AST attribute"))
     }
 
-    pub(super) fn python_ast_instance(&self, value: Expr, classes: &ast::Expr) -> Option<Expr> {
+    pub(super) fn python_ast_instance(&self, value: Expr, classes: ast::Expr<'_>) -> Option<Expr> {
         if let Some(Binding::Intrinsic(Intrinsic::AstClass(kind))) = self.resolve(classes) {
             return Some(operation(
                 Op::IsNode,

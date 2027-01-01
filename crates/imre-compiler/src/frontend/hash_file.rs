@@ -2,11 +2,11 @@
 use super::*;
 
 impl Checker<'_> {
-    pub(super) fn hash_file_digest(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
-        let [stream, digest] = call.arguments.args.as_ref() else {
+    pub(super) fn hash_file_digest(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
+        let Some([stream, digest]) = call.arguments().args().as_array() else {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "file_digest requires a file and digest as positional arguments",
             ));
         };
@@ -15,7 +15,7 @@ impl Checker<'_> {
         if !matches!(stream_ty, Type::BytesIO | Type::BinaryIO | Type::None) {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "file_digest requires an io.BytesIO or native binary file",
             ));
         }
@@ -27,10 +27,10 @@ impl Checker<'_> {
         // Only a direct, unshadowed import can supply a constructor without evaluating a receiver.
         let base = digest
             .as_attribute_expr()
-            .map_or(digest, |attr| &attr.value);
+            .map_or(digest, |attr| attr.value());
         let binding = base
             .as_name_expr()
-            .filter(|n| !self.names.contains_key(n.id.as_str()))
+            .filter(|n| !self.names.contains_key(n.id()))
             .and_then(|_| self.resolve(digest));
         let empty = Expr {
             ty: Type::Bytes,
@@ -52,7 +52,7 @@ impl Checker<'_> {
                 if !matches!(name.ty, Type::Str | Type::StrLiteral(_)) {
                     return Err(error(
                         self.source,
-                        digest,
+                        &digest,
                         "file_digest requires a str algorithm name or a supported hashlib constructor",
                     ));
                 }
@@ -65,14 +65,17 @@ impl Checker<'_> {
                 )
             }
         };
-        let size = match call.arguments.keywords.as_ref() {
-            [] => Expr::integer(1 << 18),
-            [size] if size.arg.as_deref() == Some("_bufsize") => {
-                let value = self.evaluated_argument(&size.value)?;
+        let size = match call.arguments().keywords() {
+            items0 if let Some([]) = items0.as_array() => Expr::integer(1 << 18),
+            items0
+                if let Some([size]) = items0.as_array()
+                    && size.arg().as_deref() == Some("_bufsize") =>
+            {
+                let value = self.evaluated_argument(size.value())?;
                 if stream_ty == Type::BinaryIO && !matches!(value.ty, Type::Int | Type::Bool) {
                     return Err(error(
                         self.source,
-                        &size.value,
+                        &size.value(),
                         "native binary file_digest requires an integer _bufsize",
                     ));
                 }
@@ -84,7 +87,7 @@ impl Checker<'_> {
             _ => {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "file_digest accepts only the _bufsize keyword",
                 ));
             }

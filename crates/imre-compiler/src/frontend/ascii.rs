@@ -2,30 +2,30 @@
 use super::*;
 
 impl Checker<'_> {
-    pub(super) fn ascii_call(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn ascii_call(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         calls::reject_unpacking(call, self.source)?;
-        if let ([value], []) = (
-            call.arguments.args.as_ref(),
-            call.arguments.keywords.as_ref(),
+        if let (Some([value]), Some([])) = (
+            call.arguments().args().as_array(),
+            call.arguments().keywords().as_array(),
         ) {
             return self.ascii_expr(value);
         }
         self.one_positional_error(call, "ascii", "obj", Type::Str)
     }
 
-    pub(super) fn ascii_expr(&mut self, argument: &ast::Expr) -> Result<Expr, String> {
+    pub(super) fn ascii_expr(&mut self, argument: ast::Expr<'_>) -> Result<Expr, String> {
         // Empty literal containers have no element operations to constrain their layout.
-        let value = match argument {
-            ast::Expr::List(list) if list.elts.is_empty() => {
+        let value = match argument.classify() {
+            ast::ExprKind::List(list) if list.elts().is_empty() => {
                 self.expr_expected(argument, Type::ListInt)?
             }
-            ast::Expr::Dict(dict) if dict.items.is_empty() => {
+            ast::ExprKind::Dict(dict) if dict.items().is_empty() => {
                 self.expr_expected(argument, self.types.dict(Type::Int, Type::Int))?
             }
             _ => self.expr(argument)?,
         };
         let shown = match value.ty {
-            Type::Unrepresented => return Err(self.unsupported_builtin("ascii", argument)),
+            Type::Unrepresented => return Err(self.unsupported_builtin("ascii", &argument)),
             Type::Exception | Type::NamedException(_) | Type::ImportException => Expr {
                 ty: Type::Str,
                 kind: ExprKind::Builtin(Builtin::ExceptionRepr, vec![value]),
@@ -43,21 +43,21 @@ impl Checker<'_> {
                     }
                 }) =>
             {
-                self.record_repr(value, argument)?
+                self.record_repr(value, &argument)?
             }
             ty if self.has_builtin_repr(ty) => Expr {
                 ty: Type::Str,
                 kind: ExprKind::Builtin(Builtin::Repr, vec![value]),
             },
             Type::List(_)
-                if let Some(text) = self.structured_display("repr", &value, argument)? =>
+                if let Some(text) = self.structured_display("repr", &value, &argument)? =>
             {
                 text
             }
             _ => {
                 return Err(error(
                     self.source,
-                    argument,
+                    &argument,
                     "ascii requires a supported representation with known nested value layouts",
                 ));
             }

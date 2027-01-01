@@ -8,45 +8,58 @@ use super::*;
 pub(super) fn detach_finalizer(
     graph: &SourceGraph,
     module: usize,
-    method: &ast::StmtFunctionDef,
+    method: ast::StmtFunctionDef<'_>,
 ) -> bool {
-    let params = &method.parameters;
-    let [receiver] = params.args.as_slice() else {
+    let params = method.parameters();
+    let Some([receiver]) = imre_ast::positional_or_keyword(params).as_array() else {
         return false;
     };
-    let [ast::Stmt::Try(guard)] = method.body.as_slice() else {
+    let Some([ast::StmtKind::Try(guard)]) = method
+        .body()
+        .as_array()
+        .map(|nodes| nodes.map(|node| node.classify()))
+    else {
         return false;
     };
-    let [ast::Stmt::Expr(statement)] = guard.body.as_slice() else {
+    let Some([ast::StmtKind::Expr(statement)]) = guard
+        .body()
+        .as_array()
+        .map(|nodes| nodes.map(|node| node.classify()))
+    else {
         return false;
     };
-    let [ast::ExceptHandler::ExceptHandler(handler)] = guard.handlers.as_slice() else {
+    let Some([handler]) = guard.handlers().as_array() else {
         return false;
     };
-    let Some(call) = statement.value.as_call_expr() else {
+    let Some(call) = statement.value().as_call_expr() else {
         return false;
     };
-    !method.is_async
-        && method.decorator_list.is_empty()
-        && method.type_params.is_none()
+    !method.is_async()
+        && method.decorator_list().is_empty()
+        && method.type_params().is_none()
         && params.len() == 1
-        && receiver.default.is_none()
-        && !guard.is_star
-        && guard.orelse.is_empty()
-        && guard.finalbody.is_empty()
-        && call.arguments.is_empty()
-        && receiver_field(&call.func, receiver.name().as_str()) == Some("detach")
-        && handler.name.is_none()
+        && receiver.default().is_none()
+        && !guard.handlers().iter().any(|handler| handler.is_star())
+        && guard.orelse().is_empty()
+        && guard.finalbody().is_empty()
+        && call.arguments().is_empty()
+        && receiver_field(call.func(), receiver.name().as_str()) == Some("detach")
+        && handler.name().is_none()
         && handler
-            .type_
-            .as_deref()
+            .type_()
             .is_some_and(|expr| graph.reads_builtin(module, expr, "Exception"))
-        && matches!(handler.body.as_slice(), [ast::Stmt::Pass(_)])
+        && matches!(
+            handler
+                .body()
+                .as_array()
+                .map(|nodes| nodes.map(|node| node.classify())),
+            Some([ast::StmtKind::Pass(_)])
+        )
 }
 
 pub(super) fn validate_members(
     module: &SourceModule,
-    node: &ast::StmtClassDef,
+    node: ast::StmtClassDef<'_>,
     fields: &[Field],
     members: &HashSet<String>,
     methods: &HashSet<String>,
@@ -71,7 +84,7 @@ pub(super) fn validate_members(
             || fields.iter().any(|field| field.name == name)
         {
             return Err(module.diagnostic(
-                node,
+                &node,
                 &format!("a native text stream cannot override {name}"),
             ));
         }

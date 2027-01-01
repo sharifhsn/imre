@@ -58,34 +58,33 @@ impl Checker<'_> {
     /// a synthetic loop that could intercept a user's break or continue.
     pub(super) fn match_statement(
         &mut self,
-        branch: &ast::StmtMatch,
+        branch: ast::StmtMatch<'_>,
     ) -> Result<(Vec<Statement>, bool), String> {
         // A saved command name only identifies this receiver while patterns and
         // guards leave the local bound to the same immutable namespace.
-        let mut dispatch = match &*branch.subject {
-            ast::Expr::Attribute(attr) => attr.value.as_name_expr().map(|name| (attr, name)),
+        let mut dispatch = match branch.subject().classify() {
+            ast::ExprKind::Attribute(attr) => attr.value().as_name_expr().map(|name| (attr, name)),
             _ => None,
         };
-        for (index, case) in branch.cases.iter().enumerate() {
+        for (index, case) in branch.cases().iter().enumerate() {
             let mut captures = imre_ast::executable::case_bindings(
                 case,
                 self.source,
-                index + 1 < branch.cases.len(),
+                index + 1 < branch.cases().len(),
             )
             .map_err(|(range, message)| error(self.source, &range, &message.checked()))?;
             if let Some((_, name)) = dispatch
-                && (captures.any(|bound| bound == name.id.as_str())
+                && (captures.any(|bound| bound == name.id())
                     || case
-                        .guard
-                        .as_deref()
-                        .is_some_and(|guard| expression_rebinds(guard, name.id.as_str())))
+                        .guard()
+                        .is_some_and(|guard| expression_rebinds(guard, name.id())))
             {
                 dispatch = None;
             }
         }
         let dispatch = dispatch.map(|(attr, _)| attr);
-        let mut value = self.typed_expr(&branch.subject)?;
-        let exhaustive = self.enum_exhaustive(value.ty, &branch.cases);
+        let mut value = self.typed_expr(branch.subject())?;
+        let exhaustive = self.enum_exhaustive(value.ty, branch.cases());
         if exhaustive && let ExprKind::Call(_, args) = &mut value.kind {
             args.exhaustive_enum_match = true;
         }
@@ -95,22 +94,22 @@ impl Checker<'_> {
         )
         .then_some(0b1111u8);
         let mut pair_locals = remaining_pairs
-            .and_then(|_| bool_pair_names(&branch.subject))
+            .and_then(|_| bool_pair_names(branch.subject()))
             .filter(|names| names.iter().all(|name| self.names.contains_key(*name)));
         // A named subject stores its target before yielding the same value.
         // Track that outer target with the same narrowing rules as a bare name.
-        let visible = match &*branch.subject {
-            ast::Expr::Named(named) => &*named.target,
-            subject => subject,
+        let visible = match branch.subject().classify() {
+            ast::ExprKind::Named(named) => &named.target(),
+            subject => &subject.view(),
         };
-        let mut original = match visible {
-            ast::Expr::Name(name) => self.names.get(name.id.as_str()).copied(),
+        let mut original = match visible.classify() {
+            ast::ExprKind::Name(name) => self.names.get(name.id()).copied(),
             _ => None,
         };
         // Preserve an annotated optional shape even when its current value is
         // known: all pattern syntax and case bodies must still be checked.
         if let Some(slot) = original {
-            value = self.coerce(value, self.locals[slot], &*branch.subject)?;
+            value = self.coerce(value, self.locals[slot], &branch.subject())?;
         }
         if matches!(
             self.types.payload(value.ty).unwrap_or(value.ty),
@@ -118,7 +117,7 @@ impl Checker<'_> {
         ) {
             return Err(error(
                 self.source,
-                &*branch.subject,
+                &branch.subject(),
                 "match requires an exact type selected from a parsed document",
             ));
         }
@@ -131,18 +130,17 @@ impl Checker<'_> {
         let before = Flow::read(self);
         let mut pending = Some(before.clone());
         let mut exits = Vec::new();
-        for case in &branch.cases {
+        for case in branch.cases() {
             let entering = pending.take().expect("irrefutable cases are last");
             entering.restore(self);
             let success = self.hidden(Type::Bool);
             let value = self.match_subject(subject);
-            let mut pattern = self.pattern(&case.pattern, value, success)?;
+            let mut pattern = self.pattern(case.pattern(), value, success)?;
             if let Some(names) = pair_locals
                 && names.iter().any(|name| {
                     pattern.captures.iter().any(|capture| capture.name == *name)
                         || case
-                            .guard
-                            .as_deref()
+                            .guard()
                             .is_some_and(|guard| expression_rebinds(guard, name))
                 })
             {
@@ -170,12 +168,12 @@ impl Checker<'_> {
             }
 
             if let Some(attribute) = dispatch
-                && let ast::Pattern::MatchValue(pattern) = &case.pattern
-                && let ast::Expr::StringLiteral(text) = &*pattern.value
+                && let ast::PatternKind::MatchValue(pattern) = case.pattern().classify()
+                && let ast::ExprKind::StringLiteral(text) = pattern.value().classify()
             {
-                self.narrow_command(attribute, text.value.to_str());
+                self.narrow_command(attribute, text.value().to_str());
             }
-            let guard = if let Some(guard) = case.guard.as_deref() {
+            let guard = if let Some(guard) = case.guard() {
                 let test = self.condition(guard)?;
                 if let Some(slot) = original {
                     let name = self
@@ -198,15 +196,15 @@ impl Checker<'_> {
             {
                 (vec![self.assert_never(call, true)?], false)
             } else {
-                self.block(&case.body)?
+                self.block(case.body())?
             };
             if falls && remaining_pairs != Some(0) {
                 exits.push(Flow::read(self));
             }
-            if case.guard.is_none()
+            if case.guard().is_none()
                 && let Some(remaining) = &mut remaining_pairs
             {
-                *remaining &= !bool_pair_coverage(&case.pattern);
+                *remaining &= !bool_pair_coverage(case.pattern());
             }
             let mut chosen = vec![Statement::Assign(selected, Expr::boolean(true))];
             chosen.extend(case_body);
@@ -215,13 +213,13 @@ impl Checker<'_> {
                 after_guard.restore(self);
                 self.apply_facts(guard, false);
                 let mut next = Flow::read(self);
-                if !case.pattern.is_irrefutable() {
+                if !case.pattern().is_irrefutable() {
                     next.intersect(&failure, self);
                 }
                 pending = Some(next);
             } else {
                 matched.extend(chosen);
-                if !case.pattern.is_irrefutable() {
+                if !case.pattern().is_irrefutable() {
                     pending = Some(failure);
                 }
             }
@@ -263,15 +261,18 @@ impl Checker<'_> {
     /// The wildcard may restate the same unchanged locals after all four cases.
     fn bool_pair_assertion<'a>(
         &self,
-        case: &'a ast::MatchCase,
+        case: ast::MatchCase<'a>,
         names: [&str; 2],
-    ) -> Option<&'a ast::ExprCall> {
-        if case.guard.is_none()
-            && matches!(&case.pattern, ast::Pattern::MatchAs(pattern) if pattern.name.is_none() && pattern.pattern.is_none())
-            && let [ast::Stmt::Expr(statement)] = case.body.as_slice()
-            && let ast::Expr::Call(call) = &*statement.value
-            && self.resolve(&call.func) == Some(Binding::Intrinsic(Intrinsic::AssertNever))
-            && let [arg] = call.arguments.args.as_ref()
+    ) -> Option<ast::ExprCall<'a>> {
+        if case.guard().is_none()
+            && matches!(case.pattern().classify(), ast::PatternKind::MatchAs(pattern) if pattern.name().is_none() && pattern.pattern().is_none())
+            && let Some([ast::StmtKind::Expr(statement)]) = case
+                .body()
+                .as_array()
+                .map(|nodes| nodes.map(|node| node.classify()))
+            && let ast::ExprKind::Call(call) = statement.value().classify()
+            && self.resolve(call.func()) == Some(Binding::Intrinsic(Intrinsic::AssertNever))
+            && let Some([arg]) = call.arguments().args().as_array()
             && bool_pair_names(arg) == Some(names)
         {
             Some(call)
@@ -303,7 +304,7 @@ impl Checker<'_> {
     /// Capture temporaries are committed only after the entire pattern succeeds.
     /// Python leaves failed-pattern partial bindings unspecified; guard failure,
     /// in contrast, must preserve all successfully committed bindings.
-    fn capture(&mut self, pattern: &mut Pattern, name: &ast::Identifier, value: Expr) {
+    fn capture(&mut self, pattern: &mut Pattern, name: ast::Identifier<'_>, value: Expr) {
         let slot = self.hidden(value.ty);
         pattern.body.push(Statement::Assign(slot, value));
         pattern.clear.push(slot);
@@ -316,19 +317,19 @@ impl Checker<'_> {
 
     fn pattern(
         &mut self,
-        node: &ast::Pattern,
+        node: ast::Pattern<'_>,
         value: Expr,
         success: usize,
     ) -> Result<Pattern, String> {
-        if let ast::Pattern::MatchAs(as_) = node {
-            let mut pattern = if let Some(inner) = &as_.pattern {
-                self.pattern(inner, value, success)?
+        if let ast::PatternKind::MatchAs(as_) = node.classify() {
+            let mut pattern = if let Some(inner) = &as_.pattern() {
+                self.pattern(*inner, value, success)?
             } else {
                 Pattern::new(value)
             };
-            if let Some(name) = &as_.name {
+            if let Some(name) = &as_.name() {
                 let mut capture = Pattern::new(pattern.value.clone());
-                self.capture(&mut capture, name, pattern.value.clone());
+                self.capture(&mut capture, *name, pattern.value.clone());
                 pattern.child(self.local(success), capture);
             }
             return Ok(pattern);
@@ -339,11 +340,11 @@ impl Checker<'_> {
             if self.types.payload(value.ty).is_none() {
                 return Ok(self.builtin_class_pattern(classes, value, success));
             }
-        } else if let ast::Pattern::MatchOr(or) = node {
+        } else if let ast::PatternKind::MatchOr(or) = node.classify() {
             return self.or_pattern(or, value, success);
         }
-        if let ast::Pattern::MatchSingleton(singleton) = node
-            && singleton.value == ast::Singleton::None
+        if let ast::PatternKind::MatchSingleton(singleton) = node.classify()
+            && singleton.value() == ast::Singleton::None
         {
             let mut pattern = Pattern::new(Expr::none());
             pattern.failure = self.types.payload(value.ty);
@@ -376,43 +377,43 @@ impl Checker<'_> {
             return Ok(pattern);
         }
         let mut pattern = Pattern::new(value.clone());
-        match node {
-            ast::Pattern::MatchValue(literal) => {
-                let literal = self.pattern_literal(&literal.value)?;
+        match node.classify() {
+            ast::PatternKind::MatchValue(literal) => {
+                let literal = self.pattern_literal(literal.value())?;
                 pattern.body.push(Statement::Assign(
                     success,
                     self.pattern_equal(value, literal),
                 ));
             }
-            ast::Pattern::MatchSingleton(singleton) => {
+            ast::PatternKind::MatchSingleton(singleton) => {
                 let test = if value.ty == Type::Bool {
                     pipelines::compare(
                         Compare::Equal,
                         value,
-                        Expr::boolean(singleton.value == ast::Singleton::True),
+                        Expr::boolean(singleton.value() == ast::Singleton::True),
                     )
                 } else {
                     Expr::boolean(false)
                 };
                 pattern.body.push(Statement::Assign(success, test));
             }
-            ast::Pattern::MatchSequence(sequence) => {
+            ast::PatternKind::MatchSequence(sequence) => {
                 return self.sequence_pattern(sequence, value, success);
             }
-            ast::Pattern::MatchMapping(mapping) => {
+            ast::PatternKind::MatchMapping(mapping) => {
                 return self.mapping_pattern(mapping, value, success);
             }
-            ast::Pattern::MatchClass(class) => {
+            ast::PatternKind::MatchClass(class) => {
                 return self.class_pattern(class, value, success);
             }
-            ast::Pattern::MatchStar(_) => {
+            ast::PatternKind::MatchStar(_) => {
                 return Err(error(
                     self.source,
-                    node,
+                    &node,
                     "a starred pattern requires a sequence",
                 ));
             }
-            ast::Pattern::MatchAs(_) | ast::Pattern::MatchOr(_) => unreachable!(),
+            ast::PatternKind::MatchAs(_) | ast::PatternKind::MatchOr(_) => unreachable!(),
         }
         Ok(pattern)
     }
@@ -438,26 +439,26 @@ impl Checker<'_> {
         }
     }
 
-    fn pattern_literal(&mut self, literal: &ast::Expr) -> Result<Expr, String> {
+    fn pattern_literal(&mut self, literal: ast::Expr<'_>) -> Result<Expr, String> {
         if let Some(member) = self.qualified_member(literal) {
             return Ok(member);
         }
-        let allowed = match literal {
-            ast::Expr::NumberLiteral(_)
-            | ast::Expr::StringLiteral(_)
-            | ast::Expr::BytesLiteral(_)
-            | ast::Expr::BooleanLiteral(_)
-            | ast::Expr::NoneLiteral(_) => true,
-            ast::Expr::UnaryOp(unary) => {
-                matches!(unary.op, ast::UnaryOp::UAdd | ast::UnaryOp::USub)
-                    && matches!(&*unary.operand, ast::Expr::NumberLiteral(_))
+        let allowed = match literal.classify() {
+            ast::ExprKind::NumberLiteral(_)
+            | ast::ExprKind::StringLiteral(_)
+            | ast::ExprKind::BytesLiteral(_)
+            | ast::ExprKind::BooleanLiteral(_)
+            | ast::ExprKind::NoneLiteral(_) => true,
+            ast::ExprKind::UnaryOp(unary) => {
+                matches!(unary.op(), ast::UnaryOp::UAdd | ast::UnaryOp::USub)
+                    && matches!(unary.operand().classify(), ast::ExprKind::NumberLiteral(_))
             }
             _ => false,
         };
         if !allowed {
             return Err(error(
                 self.source,
-                literal,
+                &literal,
                 "patterns require scalar literals; dynamic value-pattern lookups are unsupported",
             ));
         }
@@ -484,7 +485,7 @@ impl Checker<'_> {
 
     fn or_pattern(
         &mut self,
-        or: &ast::PatternMatchOr,
+        or: ast::PatternMatchOr<'_>,
         value: Expr,
         success: usize,
     ) -> Result<Pattern, String> {
@@ -495,7 +496,7 @@ impl Checker<'_> {
         let mut alternatives = Vec::new();
         let mut captures: Vec<(String, Type, TextRange)> = Vec::new();
         let mut matched_type = None;
-        for alternative in &or.patterns {
+        for alternative in or.patterns() {
             let ready = self.hidden(Type::Bool);
             let alternative = self.pattern(alternative, value.clone(), ready)?;
             // A projected record is local to one alternative. An outer
@@ -507,7 +508,7 @@ impl Checker<'_> {
                 alternative.value.ty
             };
             matched_type = Some(match matched_type {
-                Some(ty) => self.pattern_join(ty, matched, or)?,
+                Some(ty) => self.pattern_join(ty, matched, &or)?,
                 None => matched,
             });
             pattern.failure = pattern.failure.or(alternative.failure);
@@ -565,14 +566,14 @@ impl Checker<'_> {
                 kind: ExprKind::Unwrap(Box::new(value)),
             }
         } else {
-            self.coerce(value, ty, or)?
+            self.coerce(value, ty, &or)?
         };
         Ok(pattern)
     }
 
     fn sequence_pattern(
         &mut self,
-        sequence: &ast::PatternMatchSequence,
+        sequence: ast::PatternMatchSequence<'_>,
         value: Expr,
         success: usize,
     ) -> Result<Pattern, String> {
@@ -581,21 +582,21 @@ impl Checker<'_> {
         if element.is_none() && fields.is_none() {
             return Err(error(
                 self.source,
-                sequence,
+                &sequence,
                 "sequence patterns require a concrete list or fixed tuple",
             ));
         }
         let star = sequence
-            .patterns
+            .patterns()
             .iter()
-            .position(|pattern| matches!(pattern, ast::Pattern::MatchStar(_)));
+            .position(|pattern| matches!(pattern.classify(), ast::PatternKind::MatchStar(_)));
         let mut pattern = Pattern::new(value.clone());
-        if let Some(length) = ir::pattern_length(sequence.patterns.len(), star) {
+        if let Some(length) = ir::pattern_length(sequence.patterns().len(), star) {
             let matches = if let Some(fields) = &fields {
                 if fields.len() < length.required {
                     return Err(error(
                         self.source,
-                        sequence,
+                        &sequence,
                         "sequence pattern exceeds the fixed tuple's declared shape",
                     ));
                 }
@@ -609,10 +610,10 @@ impl Checker<'_> {
             };
             pattern.body.push(Statement::Assign(success, matches));
         }
-        for (index, child) in sequence.patterns.iter().enumerate() {
-            if let ast::Pattern::MatchStar(starred) = child {
-                if let Some(name) = &starred.name {
-                    let suffix = sequence.patterns.len() - index - 1;
+        for (index, child) in sequence.patterns().iter().enumerate() {
+            if let ast::PatternKind::MatchStar(starred) = child.classify() {
+                if let Some(name) = &starred.name() {
+                    let suffix = sequence.patterns().len() - index - 1;
                     let rest = if let Some(element) = element {
                         let bound = |value: Option<i64>| Expr {
                             ty: self.types.optional(Type::Int),
@@ -642,7 +643,7 @@ impl Checker<'_> {
                             context.or(remaining.first().copied()).unwrap_or(Type::Int);
                         if context.is_none() {
                             for &ty in remaining {
-                                element = self.pattern_join(element, ty, starred)?;
+                                element = self.pattern_join(element, ty, &starred)?;
                             }
                         }
                         let elements = remaining
@@ -658,7 +659,7 @@ impl Checker<'_> {
                                         ),
                                     },
                                     element,
-                                    starred,
+                                    &starred,
                                 )
                             })
                             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -668,13 +669,13 @@ impl Checker<'_> {
                         }
                     };
                     let mut capture = Pattern::new(rest.clone());
-                    self.capture(&mut capture, name, rest);
+                    self.capture(&mut capture, *name, rest);
                     pattern.child(self.local(success), capture);
                 }
                 continue;
             }
             let position = if star.is_some_and(|star| index > star) {
-                -(sequence.patterns.len() as i64 - index as i64)
+                -(sequence.patterns().len() as i64 - index as i64)
             } else {
                 index as i64
             };
@@ -707,20 +708,20 @@ impl Checker<'_> {
 
     fn mapping_pattern(
         &mut self,
-        mapping: &ast::PatternMatchMapping,
+        mapping: ast::PatternMatchMapping<'_>,
         value: Expr,
         success: usize,
     ) -> Result<Pattern, String> {
         let (key_type, value_type) = self.types.mapping(value.ty).ok_or_else(|| {
             error(
                 self.source,
-                mapping,
+                &mapping,
                 "mapping patterns require a concrete dictionary",
             )
         })?;
         let mut pattern = Pattern::new(value.clone());
         let mut keys = Vec::new();
-        for (key, child) in mapping.keys.iter().zip(&mapping.patterns) {
+        for (key, child) in mapping.key_pattern_pairs() {
             let key = mapping_key(self.pattern_literal(key)?);
             let slot = self.hidden(value_type);
             let mut child = self.pattern(child, self.local(slot), success)?;
@@ -761,10 +762,10 @@ impl Checker<'_> {
                 pattern.child(self.local(success), child);
             }
         }
-        if let Some(name) = &mapping.rest {
+        if let Some(name) = &mapping.rest() {
             let mut rest = self.mapping_rest(value, keys, key_type, value_type);
             let value = rest.value.clone();
-            self.capture(&mut rest, name, value);
+            self.capture(&mut rest, *name, value);
             pattern.child(self.local(success), rest);
         }
         Ok(pattern)
@@ -831,18 +832,17 @@ impl Checker<'_> {
     /// Only direct unshadowed builtin lookups without arguments are pure
     /// instance tests. A capture, attribute lookup or field pattern must take
     /// the ordinary ordered path, including the guard and capture lifetimes.
-    fn builtin_pattern_classes(&self, node: &ast::Pattern) -> Option<Vec<ir::InstanceType>> {
-        match node {
-            ast::Pattern::MatchClass(class)
-                if class.arguments.patterns.is_empty()
-                    && class.arguments.keywords.is_empty()
-                    && self.builtin_name(&class.cls).is_some() =>
+    fn builtin_pattern_classes(&self, node: ast::Pattern<'_>) -> Option<Vec<ir::InstanceType>> {
+        match node.classify() {
+            ast::PatternKind::MatchClass(class)
+                if class.arguments().items().is_empty()
+                    && self.builtin_name(class.cls()).is_some() =>
             {
-                self.instance_types(&class.cls).ok()
+                self.instance_types(class.cls()).ok()
             }
-            ast::Pattern::MatchOr(or) => {
+            ast::PatternKind::MatchOr(or) => {
                 let mut classes = Vec::new();
-                for alternative in &or.patterns {
+                for alternative in or.patterns() {
                     classes.extend(self.builtin_pattern_classes(alternative)?);
                 }
                 Some(classes)
@@ -895,7 +895,7 @@ impl Checker<'_> {
     /// read a field or commit an "as" capture.
     fn record_pattern_subject(
         &mut self,
-        class: &ast::PatternMatchClass,
+        class: ast::PatternMatchClass<'_>,
         id: usize,
         subject: Expr,
         success: usize,
@@ -909,7 +909,7 @@ impl Checker<'_> {
         {
             return Err(error(
                 self.source,
-                class,
+                &class,
                 "class pattern requires an ordinary record layout",
             ));
         }
@@ -917,14 +917,13 @@ impl Checker<'_> {
         if subject.ty == target {
             return Ok((plan, subject));
         }
-        let classes = self.instance_types(&class.cls)?;
+        let classes = self.instance_types(class.cls())?;
         let test = builtin(
             Type::Bool,
             Builtin::IsInstance(classes),
             vec![subject.clone()],
         );
-        if class.arguments.keywords.is_empty()
-            && class.arguments.patterns.is_empty()
+        if class.arguments().items().is_empty()
             && !matches!(subject.ty, Type::Class(_) | Type::ObjectValue)
             && self
                 .types
@@ -948,7 +947,7 @@ impl Checker<'_> {
                 {
                     return Err(error(
                         self.source,
-                        class,
+                        &class,
                         "a class pattern cannot project an erased union member",
                     ));
                 }
@@ -1005,11 +1004,11 @@ impl Checker<'_> {
 
     fn class_pattern(
         &mut self,
-        class: &ast::PatternMatchClass,
+        class: ast::PatternMatchClass<'_>,
         value: Expr,
         success: usize,
     ) -> Result<Pattern, String> {
-        let id = match self.resolve(&class.cls) {
+        let id = match self.resolve(class.cls()) {
             Some(Binding::Definition(definition)) => {
                 self.classes.declarations.ids.get(&definition).copied()
             }
@@ -1018,7 +1017,7 @@ impl Checker<'_> {
         .ok_or_else(|| {
             error(
                 self.source,
-                class,
+                &class,
                 "class patterns require a statically resolved declared class",
             )
         })?;
@@ -1028,14 +1027,14 @@ impl Checker<'_> {
         {
             return Err(error(
                 self.source,
-                class,
+                &class,
                 "StrEnum patterns require qualified member names",
             ));
         }
         // Python looks up the tuple on the pattern class. A subclass of
         // the subject may have a different tuple for its own patterns.
-        let positional = &class.arguments.patterns;
-        let names = if positional.is_empty() {
+        let positional = class.arguments().iter_positionals().count();
+        let names = if positional == 0 {
             None
         } else {
             let binding = self.classes.declarations.definitions[id]
@@ -1044,27 +1043,29 @@ impl Checker<'_> {
             let Some(crate::classes::ClassValue::Strings { values, .. }) = binding else {
                 return Err(error(
                     self.source,
-                    class,
+                    &class,
                     "positional class patterns require an explicit fixed __match_args__ tuple",
                 ));
             };
-            if positional.len() > values.len() {
+            if positional > values.len() {
                 return Err(error(
                     self.source,
-                    class,
+                    &class,
                     "too many positional class patterns",
                 ));
             }
             Some(values.clone())
         };
-        let mut attributes: Vec<(&str, &ast::Pattern)> = Vec::new();
+        let mut attributes: Vec<(&str, ast::Pattern<'_>)> = Vec::new();
         if let Some(names) = &names {
-            for (name, child) in names.iter().zip(positional.iter()) {
+            for (name, child) in names.iter().zip(class.arguments().iter_positionals()) {
                 attributes.push((name.as_str(), child));
             }
         }
-        for keyword in &class.arguments.keywords {
-            attributes.push((keyword.attr.as_str(), &keyword.pattern));
+        for item in class.arguments().items() {
+            if let ast::PatternOrKeyword::Keyword(keyword) = item {
+                attributes.push((keyword.attr().as_str(), keyword.pattern()));
+            }
         }
         let mut seen = HashSet::new();
         let (mut pattern, value) = self.record_pattern_subject(class, id, value, success)?;
@@ -1072,7 +1073,7 @@ impl Checker<'_> {
             if !seen.insert(name) {
                 return Err(error(
                     self.source,
-                    subpattern,
+                    &subpattern,
                     "class pattern repeats an attribute",
                 ));
             }
@@ -1083,14 +1084,14 @@ impl Checker<'_> {
                 .ok_or_else(|| {
                     error(
                         self.source,
-                        subpattern,
+                        &subpattern,
                         "class patterns require a declared field",
                     )
                 })?;
             if self.classes.children_slot(id, field) {
                 return Err(error(
                     self.source,
-                    subpattern,
+                    &subpattern,
                     "a recursive child sequence cannot escape its owner",
                 ));
             }
@@ -1151,20 +1152,20 @@ fn mapping_key(value: Expr) -> Expr {
 /// original hidden owner. Never transfer its optional facts onto that new value.
 /// Comprehension iteration targets belong to a private scope; only assignment
 /// expressions can write the enclosing function's locals from an expression.
-fn expression_rebinds(expression: &ast::Expr, name: &str) -> bool {
+fn expression_rebinds(expression: ast::Expr<'_>, name: &str) -> bool {
     struct Stores<'a> {
         name: &'a str,
         found: bool,
     }
     impl<'a> Visitor<'a> for Stores<'_> {
-        fn visit_expr(&mut self, expression: &'a ast::Expr) {
-            if let ast::Expr::Named(named) = expression
-                && let ast::Expr::Name(name) = &*named.target
-                && name.id.as_str() == self.name
+        fn visit_expr(&mut self, expression: ast::Expr<'a>) {
+            if let ast::ExprKind::Named(named) = expression.classify()
+                && let ast::ExprKind::Name(name) = named.target().classify()
+                && name.id() == self.name
             {
                 self.found = true;
             }
-            walk_expr(self, expression);
+            walk_expr(self, expression.classify());
         }
     }
     let mut stores = Stores { name, found: false };
@@ -1172,33 +1173,41 @@ fn expression_rebinds(expression: &ast::Expr, name: &str) -> bool {
     stores.found
 }
 
-fn bool_pair_names(expression: &ast::Expr) -> Option<[&str; 2]> {
-    if let ast::Expr::Tuple(pair) = expression
-        && let [ast::Expr::Name(left), ast::Expr::Name(right)] = pair.elts.as_slice()
+fn bool_pair_names(expression: ast::Expr<'_>) -> Option<[&str; 2]> {
+    if let ast::ExprKind::Tuple(pair) = expression.classify()
+        && let Some([ast::ExprKind::Name(left), ast::ExprKind::Name(right)]) = pair
+            .elts()
+            .as_array()
+            .map(|nodes| nodes.map(|node| node.classify()))
     {
-        Some([left.id.as_str(), right.id.as_str()])
+        Some([left.id(), right.id()])
     } else {
         None
     }
 }
 
 /// Bits 0 through 3 represent FF, FT, TF and TT for an exact tuple[bool, bool].
-fn bool_pair_coverage(pattern: &ast::Pattern) -> u8 {
-    match pattern {
-        ast::Pattern::MatchOr(or) => or
-            .patterns
+fn bool_pair_coverage(pattern: ast::Pattern<'_>) -> u8 {
+    match pattern.classify() {
+        ast::PatternKind::MatchOr(or) => or
+            .patterns()
             .iter()
             .fold(0, |bits, pattern| bits | bool_pair_coverage(pattern)),
-        ast::Pattern::MatchSequence(pair) => {
-            let [
-                ast::Pattern::MatchSingleton(left),
-                ast::Pattern::MatchSingleton(right),
-            ] = pair.patterns.as_slice()
+        ast::PatternKind::MatchSequence(pair) => {
+            let Some(
+                [
+                    ast::PatternKind::MatchSingleton(left),
+                    ast::PatternKind::MatchSingleton(right),
+                ],
+            ) = pair
+                .patterns()
+                .as_array()
+                .map(|nodes| nodes.map(|node| node.classify()))
             else {
                 return 0;
             };
             use ast::Singleton::{False, True};
-            match (left.value, right.value) {
+            match (left.value(), right.value()) {
                 (False, False) => 0b0001,
                 (False, True) => 0b0010,
                 (True, False) => 0b0100,

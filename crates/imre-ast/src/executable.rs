@@ -38,11 +38,11 @@ pub struct HandlerError {
 }
 
 /// The identifier stored by this pattern after its children have matched.
-pub fn capture_name(pattern: &ast::Pattern) -> Option<&ast::Identifier> {
-    match pattern {
-        ast::Pattern::MatchAs(p) => p.name.as_ref(),
-        ast::Pattern::MatchStar(p) => p.name.as_ref(),
-        ast::Pattern::MatchMapping(p) => p.rest.as_ref(),
+pub fn capture_name(pattern: ast::Pattern<'_>) -> Option<ast::Identifier<'_>> {
+    match pattern.classify() {
+        ast::PatternKind::MatchAs(p) => p.name(),
+        ast::PatternKind::MatchStar(p) => p.name(),
+        ast::PatternKind::MatchMapping(p) => p.rest(),
         _ => None,
     }
 }
@@ -57,25 +57,25 @@ pub enum PatternMessage {
 
 /// Ruff retains interpolated strings as value-pattern expressions. Python only
 /// accepts literal constants (including foldable complex numbers) and dotted names.
-pub fn value_pattern_error(value: &ast::Expr, source: &str) -> Option<&'static str> {
-    let valid = match value {
-        ast::Expr::Attribute(_)
-        | ast::Expr::NumberLiteral(_)
-        | ast::Expr::StringLiteral(_)
-        | ast::Expr::BytesLiteral(_) => true,
-        ast::Expr::UnaryOp(op) => {
-            matches!(op.op, ast::UnaryOp::UAdd | ast::UnaryOp::USub)
-                && op.operand.is_number_literal_expr()
+pub fn value_pattern_error(value: ast::Expr<'_>, source: &str) -> Option<&'static str> {
+    let valid = match value.classify() {
+        ast::ExprKind::Attribute(_)
+        | ast::ExprKind::NumberLiteral(_)
+        | ast::ExprKind::StringLiteral(_)
+        | ast::ExprKind::BytesLiteral(_) => true,
+        ast::ExprKind::UnaryOp(op) => {
+            matches!(op.op(), ast::UnaryOp::UAdd | ast::UnaryOp::USub)
+                && op.operand().is_number_literal_expr()
         }
-        ast::Expr::BinOp(bin) => {
-            let real = match bin.left.as_ref() {
-                ast::Expr::UnaryOp(op) if op.op == ast::UnaryOp::UAdd => op.operand.as_ref(),
-                other => other,
+        ast::ExprKind::BinOp(bin) => {
+            let real = match bin.left().classify() {
+                ast::ExprKind::UnaryOp(op) if op.op() == ast::UnaryOp::UAdd => op.operand(),
+                _ => bin.left(),
             };
-            matches!(bin.op, ast::Operator::Add | ast::Operator::Sub)
+            matches!(bin.op(), ast::Operator::Add | ast::Operator::Sub)
                 && mapping_keys::real_part(real, source).is_some()
                 && matches!(
-                    bin.right.as_number_literal_expr().map(|n| &n.value),
+                    bin.right().as_number_literal_expr().map(|n| n.value()),
                     Some(ast::Number::Complex { .. })
                 )
         }
@@ -129,7 +129,7 @@ struct CapturePlan<'a> {
 }
 
 pub fn case_bindings<'a>(
-    case: &'a ast::MatchCase,
+    case: ast::MatchCase<'a>,
     source: &'a str,
     has_next: bool,
 ) -> Result<impl Iterator<Item = &'a str>, BindingError> {
@@ -138,15 +138,19 @@ pub fn case_bindings<'a>(
 }
 
 impl<'a> CapturePlan<'a> {
-    fn case(&self, case: &'a ast::MatchCase, has_next: bool) -> Result<Names<'a>, BindingError> {
+    fn case(&self, case: ast::MatchCase<'a>, has_next: bool) -> Result<Names<'a>, BindingError> {
         let mut names = Names::new();
-        self.collect(&case.pattern, case.guard.is_some() || !has_next, &mut names)?;
+        self.collect(
+            case.pattern(),
+            case.guard().is_some() || !has_next,
+            &mut names,
+        )?;
         Ok(names)
     }
 
     fn collect(
         &self,
-        pattern: &'a ast::Pattern,
+        pattern: ast::Pattern<'a>,
         allow_irrefutable: bool,
         names: &mut Names<'a>,
     ) -> Result<(), BindingError> {
@@ -160,12 +164,12 @@ impl<'a> CapturePlan<'a> {
                 ))
             }
         };
-        match pattern {
-            ast::Pattern::MatchAs(p) => {
-                if let Some(inner) = &p.pattern {
+        match pattern.classify() {
+            ast::PatternKind::MatchAs(p) => {
+                if let Some(inner) = p.pattern() {
                     self.collect(inner, allow_irrefutable, names)?;
                 } else if !allow_irrefutable {
-                    let kind = match &p.name {
+                    let kind = match &p.name() {
                         Some(name) => format!("name capture '{name}'"),
                         None => "wildcard".to_owned(),
                     };
@@ -175,13 +179,13 @@ impl<'a> CapturePlan<'a> {
                     ));
                 }
             }
-            ast::Pattern::MatchOr(or) => {
+            ast::PatternKind::MatchOr(or) => {
                 let mut first: Option<Names<'a>> = None;
-                for (i, arm) in or.patterns.iter().enumerate() {
+                for (i, arm) in or.patterns().iter().enumerate() {
                     let mut next = Names::new();
                     self.collect(
                         arm,
-                        allow_irrefutable && i + 1 == or.patterns.len(),
+                        allow_irrefutable && i + 1 == or.patterns().len(),
                         &mut next,
                     )?;
                     if let Some(expected) = &first {
@@ -203,8 +207,8 @@ impl<'a> CapturePlan<'a> {
                     store(names, name)?;
                 }
             }
-            ast::Pattern::MatchSequence(p) => {
-                if p.patterns
+            ast::PatternKind::MatchSequence(p) => {
+                if p.patterns()
                     .iter()
                     .filter(|child| child.is_match_star())
                     .nth(1)
@@ -217,46 +221,45 @@ impl<'a> CapturePlan<'a> {
                             .into(),
                     ));
                 }
-                for child in &p.patterns {
+                for child in p.patterns() {
                     self.collect(child, true, names)?;
                 }
             }
-            ast::Pattern::MatchMapping(p) => {
+            ast::PatternKind::MatchMapping(p) => {
                 mapping_keys::check(p, self.source)?;
-                for child in &p.patterns {
+                for (_, child) in p.key_pattern_pairs() {
                     self.collect(child, true, names)?;
                 }
             }
-            ast::Pattern::MatchClass(p) => {
+            ast::PatternKind::MatchClass(p) => {
                 // CPython chooses the first repeated name, then its next occurrence.
                 let mut later = HashMap::new();
                 let mut duplicate = None;
-                for field in p.arguments.keywords.iter().rev() {
-                    if let Some(next) = later.insert(field.attr.as_str(), field) {
+                for argument in p.arguments().items().iter().rev() {
+                    let ast::PatternOrKeyword::Keyword(field) = argument else {
+                        continue;
+                    };
+                    if let Some(next) = later.insert(field.attr().as_str(), field) {
                         duplicate = Some(next);
                     }
                 }
                 if let Some(field) = duplicate {
                     return Err((
-                        field.pattern.range(),
-                        format!("attribute name repeated in class pattern: {}", field.attr).into(),
+                        field.pattern().range(),
+                        format!("attribute name repeated in class pattern: {}", field.attr())
+                            .into(),
                     ));
                 }
-                for child in p
-                    .arguments
-                    .patterns
-                    .iter()
-                    .chain(p.arguments.keywords.iter().map(|k| &k.pattern))
-                {
+                for child in p.arguments().items().iter().map(|item| item.pattern()) {
                     self.collect(child, true, names)?;
                 }
             }
-            ast::Pattern::MatchValue(value) => {
-                if let Some(reason) = value_pattern_error(&value.value, self.source) {
-                    return Err((value.value.range(), reason.to_owned().into()));
+            ast::PatternKind::MatchValue(value) => {
+                if let Some(reason) = value_pattern_error(value.value(), self.source) {
+                    return Err((value.value().range(), reason.to_owned().into()));
                 }
             }
-            ast::Pattern::MatchSingleton(_) | ast::Pattern::MatchStar(_) => {}
+            ast::PatternKind::MatchSingleton(_) | ast::PatternKind::MatchStar(_) => {}
         }
         if let Some(id) = capture_name(pattern) {
             store(names, id.as_str())?;
@@ -265,10 +268,10 @@ impl<'a> CapturePlan<'a> {
     }
 }
 
-pub fn debug_binding_error(expr: &ast::Expr) -> Option<&'static str> {
-    let context = match expr {
-        ast::Expr::Name(name) if name.id == "__debug__" => name.ctx,
-        ast::Expr::Attribute(attr) if attr.attr.as_str() == "__debug__" => attr.ctx,
+pub fn debug_binding_error(expr: ast::Expr<'_>) -> Option<&'static str> {
+    let context = match expr.classify() {
+        ast::ExprKind::Name(name) if name.id() == "__debug__" => name.ctx(),
+        ast::ExprKind::Attribute(attr) if attr.attr().as_str() == "__debug__" => attr.ctx(),
         _ => return None,
     };
     match context {
@@ -279,24 +282,26 @@ pub fn debug_binding_error(expr: &ast::Expr) -> Option<&'static str> {
 }
 
 /// The symbol table still checks an assertion's bindings when Python omits its code.
-pub fn assertion_binding_error(assertion: &ast::StmtAssert) -> Option<(TextRange, &'static str)> {
+pub fn assertion_binding_error(
+    assertion: ast::StmtAssert<'_>,
+) -> Option<(TextRange, &'static str)> {
     #[derive(Default)]
     struct Scan(Option<(TextRange, &'static str)>);
 
     impl<'ast> Visitor<'ast> for Scan {
-        fn visit_expr(&mut self, expr: &'ast ast::Expr) {
+        fn visit_expr(&mut self, expr: ast::Expr<'ast>) {
             if self.0.is_none() {
                 if let Some(message) = debug_binding_error(expr) {
                     self.0 = Some((expr.range(), message));
                 } else {
-                    visitor::walk_expr(self, expr);
+                    visitor::walk_expr(self, expr.classify());
                 }
             }
         }
 
-        fn visit_parameter(&mut self, parameter: &'ast ast::Parameter) {
+        fn visit_parameter(&mut self, parameter: ast::Parameter<'ast>) {
             if self.0.is_none() {
-                if parameter.name.as_str() == "__debug__" {
+                if parameter.name().as_str() == "__debug__" {
                     self.0 = Some((parameter.range(), "cannot assign to __debug__"));
                 } else {
                     visitor::walk_parameter(self, parameter);
@@ -306,15 +311,15 @@ pub fn assertion_binding_error(assertion: &ast::StmtAssert) -> Option<(TextRange
     }
 
     let mut scan = Scan::default();
-    scan.visit_expr(&assertion.test);
-    if let Some(message) = &assertion.msg {
+    scan.visit_expr(assertion.test());
+    if let Some(message) = assertion.msg() {
         scan.visit_expr(message);
     }
     scan.0
 }
 
 impl BindingErrors {
-    pub fn check(body: &[ast::Stmt], source: &str) -> Self {
+    pub fn check(body: ast::Suite<'_>, source: &str) -> Self {
         let mut check = Check {
             errors: Self::default(),
             source,
@@ -390,13 +395,13 @@ impl Check<'_> {
         });
     }
 
-    fn body_in(&mut self, body: &[ast::Stmt], group: Option<GroupHandler>) {
+    fn body_in(&mut self, body: ast::Suite<'_>, group: Option<GroupHandler>) {
         let previous = std::mem::replace(&mut self.group, group);
         self.visit_body(body);
         self.group = previous;
     }
 
-    fn loop_body(&mut self, body: &[ast::Stmt], otherwise: &[ast::Stmt]) {
+    fn loop_body(&mut self, body: ast::Suite<'_>, otherwise: ast::Suite<'_>) {
         self.body_in(
             body,
             self.group.map(|g| GroupHandler {
@@ -410,32 +415,32 @@ impl Check<'_> {
 }
 
 impl<'a> Visitor<'a> for Check<'_> {
-    fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
+    fn visit_stmt(&mut self, stmt: ast::Stmt<'a>) {
         if self.past_future_prefix && crate::future_statement(stmt).is_some() {
             self.misplaced_future.get_or_insert(stmt.range());
         }
-        match stmt {
-            ast::Stmt::Assert(assertion) if self.errors.target.is_none() => {
+        match stmt.classify() {
+            ast::StmtKind::Assert(assertion) if self.errors.target.is_none() => {
                 self.errors.target = assertion_binding_error(assertion);
             }
-            ast::Stmt::FunctionDef(_) | ast::Stmt::ClassDef(_) => {
+            ast::StmtKind::FunctionDef(_) | ast::StmtKind::ClassDef(_) => {
                 let function =
                     std::mem::replace(&mut self.in_function, stmt.is_function_def_stmt());
                 let group = self.group.take();
-                visitor::walk_stmt(self, stmt);
+                visitor::walk_stmt(self, stmt.classify());
                 self.group = group;
                 self.in_function = function;
             }
-            ast::Stmt::Try(t) => {
+            ast::StmtKind::Try(t) => {
                 let enclosing = self.group;
-                if !t.finalbody.is_empty()
+                if !t.finalbody().is_empty()
                     && let Some(group) = &mut self.group
                 {
                     group.cleanup = true;
                 }
-                self.visit_body(&t.body);
-                for (i, ast::ExceptHandler::ExceptHandler(h)) in t.handlers.iter().enumerate() {
-                    if h.type_.is_none() && i + 1 < t.handlers.len() {
+                self.visit_body(t.body());
+                for (i, h) in t.handlers().iter().enumerate() {
+                    if h.type_().is_none() && i + 1 < t.handlers().len() {
                         self.handler_issue(
                             h.range(),
                             "default 'except:' must be last",
@@ -444,35 +449,35 @@ impl<'a> Visitor<'a> for Check<'_> {
                         );
                     }
                     self.body_in(
-                        &h.body,
-                        if t.is_star {
+                        h.body(),
+                        if h.is_star() {
                             Some(GroupHandler::default())
                         } else {
                             self.group
                         },
                     );
                 }
-                self.visit_body(&t.orelse);
+                self.visit_body(t.orelse());
                 self.group = enclosing;
-                self.visit_body(&t.finalbody);
+                self.visit_body(t.finalbody());
             }
-            ast::Stmt::With(w) if self.group.is_some() => {
-                for item in &w.items {
-                    if let Some(target) = &item.optional_vars {
+            ast::StmtKind::With(w) if self.group.is_some() => {
+                for item in w.items() {
+                    if let Some(target) = item.optional_vars() {
                         self.visit_expr(target);
                     }
                 }
                 self.body_in(
-                    &w.body,
+                    w.body(),
                     self.group.map(|g| GroupHandler { cleanup: true, ..g }),
                 );
             }
-            ast::Stmt::For(f) => {
-                self.visit_expr(&f.target);
-                self.loop_body(&f.body, &f.orelse);
+            ast::StmtKind::For(f) => {
+                self.visit_expr(f.target());
+                self.loop_body(f.body(), f.orelse());
             }
-            ast::Stmt::While(w) => self.loop_body(&w.body, &w.orelse),
-            ast::Stmt::Return(_) | ast::Stmt::Break(_) | ast::Stmt::Continue(_) => {
+            ast::StmtKind::While(w) => self.loop_body(w.body(), w.orelse()),
+            ast::StmtKind::Return(_) | ast::StmtKind::Break(_) | ast::StmtKind::Continue(_) => {
                 let Some(group) = self.group else {
                     return;
                 };
@@ -481,12 +486,12 @@ impl<'a> Visitor<'a> for Check<'_> {
                     self.handler_issue(stmt.range(), "'return' outside function", None, false);
                 } else if ret.is_some() || !group.local_loop {
                     let value = ret
-                        .and_then(|r| r.value.as_deref())
+                        .and_then(|r| r.value())
                         .filter(|v| {
                             v.is_literal_expr()
-                                || matches!(v, ast::Expr::Name(n) if n.id == "__debug__")
+                                || matches!(v.classify(), ast::ExprKind::Name(n) if n.id() == "__debug__")
                         })
-                        .map(Ranged::range);
+                        .map(|v|v.range());
                     self.handler_issue(
                         stmt.range(),
                         "'break', 'continue' and 'return' cannot appear in an except* block",
@@ -495,23 +500,23 @@ impl<'a> Visitor<'a> for Check<'_> {
                     );
                 }
             }
-            ast::Stmt::Match(statement) => {
-                for (index, case) in statement.cases.iter().enumerate() {
-                    self.visit_pattern(&case.pattern);
+            ast::StmtKind::Match(statement) => {
+                for (index, case) in statement.cases().iter().enumerate() {
+                    self.visit_pattern(case.pattern());
                     if self.errors.pattern.is_none() {
                         self.errors.pattern =
-                            case_bindings(case, self.source, index + 1 < statement.cases.len())
+                            case_bindings(case, self.source, index + 1 < statement.cases().len())
                                 .err();
                     }
-                    self.visit_body(&case.body);
+                    self.visit_body(case.body());
                 }
             }
-            _ => visitor::walk_stmt(self, stmt),
+            _ => visitor::walk_stmt(self, stmt.classify()),
         }
     }
 
-    fn visit_pattern(&mut self, pattern: &'a ast::Pattern) {
-        visitor::walk_pattern(self, pattern);
+    fn visit_pattern(&mut self, pattern: ast::Pattern<'a>) {
+        visitor::walk_pattern(self, pattern.classify());
         if self.errors.symbol.is_none()
             && capture_name(pattern).is_some_and(|name| name == "__debug__")
         {
@@ -519,7 +524,7 @@ impl<'a> Visitor<'a> for Check<'_> {
         }
     }
 
-    fn visit_type_param(&mut self, param: &'a ast::TypeParam) {
+    fn visit_type_param(&mut self, param: ast::TypeParam<'a>) {
         if self.errors.symbol.is_none() {
             let message = match param.name().as_str() {
                 "__classdict__" => {
@@ -532,19 +537,20 @@ impl<'a> Visitor<'a> for Check<'_> {
         }
     }
 
-    fn visit_expr(&mut self, expr: &'a ast::Expr) {
+    fn visit_expr(&mut self, expr: ast::Expr<'a>) {
         if self.errors.target.is_some() {
             return;
         }
         if let Some(message) = debug_binding_error(expr) {
             self.errors.target = Some((expr.range(), message));
-        } else if matches!(expr,
-            ast::Expr::Tuple(ast::ExprTuple { ctx, .. })
-            | ast::Expr::List(ast::ExprList { ctx, .. })
-            | ast::Expr::Starred(ast::ExprStarred { ctx, .. })
-            if *ctx != ast::ExprContext::Load
-        ) {
-            visitor::walk_expr(self, expr);
+        } else if (match expr.classify() {
+            ast::ExprKind::Tuple(t) => t.ctx(),
+            ast::ExprKind::List(l) => l.ctx(),
+            ast::ExprKind::Starred(s) => s.ctx(),
+            _ => ast::ExprContext::Load,
+        } != ast::ExprContext::Load)
+        {
+            visitor::walk_expr(self, expr.classify());
         }
     }
 }
@@ -557,7 +563,7 @@ mod tests {
     fn handler_transfers_follow_the_owning_loop_or_function_even_in_dead_code() {
         let text = "def f():\n return\n try: pass\n except* E:\n  for i in xs: break\n  else:\n   def g(): return\n   continue\n";
         let parsed = ruff_python_parser::parse_module(text).unwrap();
-        let issue = BindingErrors::check(&parsed.syntax().body, text)
+        let issue = BindingErrors::check(parsed.syntax().body(), text)
             .handler
             .unwrap();
         assert_eq!(&text[issue.location.unwrap()], "continue");
@@ -574,7 +580,7 @@ mod tests {
                 "def f():\n match 1:\n  case _ | 2: pass\n try: pass\n except* E: {action}\n"
             );
             let parsed = ruff_python_parser::parse_module(&src).unwrap();
-            let errors = BindingErrors::check(&parsed.syntax().body, &src);
+            let errors = BindingErrors::check(parsed.syntax().body(), &src);
             assert!(errors.pattern.is_some());
             assert!(errors.handler.is_none());
         }
@@ -584,7 +590,7 @@ mod tests {
     fn unreachable_case_precedes_errors_inside_its_suite() {
         let text = "match 0:\n case _:\n  match 1:\n   case x | 2: pass\n case 3: pass\n";
         let parsed = ruff_python_parser::parse_module(text).unwrap();
-        let (range, reason) = BindingErrors::check(&parsed.syntax().body, text)
+        let (range, reason) = BindingErrors::check(parsed.syntax().body(), text)
             .pattern
             .unwrap();
         assert_eq!(&text[range], "_");
@@ -605,7 +611,7 @@ mod tests {
         ] {
             let text = format!("match subject:\n case {pattern}: pass\n");
             let parsed = ruff_python_parser::parse_module(&text).unwrap();
-            let error = BindingErrors::check(&parsed.syntax().body, &text).pattern;
+            let error = BindingErrors::check(parsed.syntax().body(), &text).pattern;
             if let Some(invalid) = invalid {
                 let (range, reason) = error.expect("expected an invalid value pattern");
                 assert_eq!(&text[range], invalid);
@@ -634,7 +640,7 @@ mod tests {
             let text = format!("match obj:\n case {pattern}: pass\n");
             let parsed = ruff_python_parser::parse_module(&text).unwrap();
             assert_eq!(
-                BindingErrors::check(&parsed.syntax().body, &text)
+                BindingErrors::check(parsed.syntax().body(), &text)
                     .pattern
                     .unwrap()
                     .1
@@ -665,7 +671,7 @@ mod tests {
             );
             let parsed = ruff_python_parser::parse_module(&text).unwrap();
             assert_eq!(
-                BindingErrors::check(&parsed.syntax().body, &text)
+                BindingErrors::check(parsed.syntax().body(), &text)
                     .pattern
                     .unwrap()
                     .1
@@ -701,7 +707,7 @@ mod tests {
         ] {
             let text = format!("match []:\n case {pattern}: pass\nclass C[__classdict__]: pass\n");
             let parsed = ruff_python_parser::parse_module(&text).unwrap();
-            let bindings = BindingErrors::check(&parsed.syntax().body, &text);
+            let bindings = BindingErrors::check(parsed.syntax().body(), &text);
             let (range, message) = bindings.pattern.unwrap();
             assert_eq!((&text[range], message.checked().as_ref()), (span, reason));
             assert!(bindings.symbol.is_some());
@@ -709,12 +715,12 @@ mod tests {
 
         let parsed =
             ruff_python_parser::parse_module("match []:\n case [a, b] | [b, a]: pass\n").unwrap();
-        let ast::Stmt::Match(stmt) = &parsed.syntax().body[0] else {
+        let ast::StmtKind::Match(stmt) = parsed.syntax().body().at(0).classify() else {
             unreachable!()
         };
         assert_eq!(
             case_bindings(
-                &stmt.cases[0],
+                stmt.cases().at(0),
                 "match []:\n case [a, b] | [b, a]: pass\n",
                 false
             )

@@ -36,29 +36,30 @@ impl Revision {
         for (module_id, module) in graph.modules.iter().enumerate() {
             let mut hash = blake3::Hasher::new();
             let mut previous = 0;
-            for node in &module.parsed.syntax().body {
-                let ast::Stmt::FunctionDef(function) = node else {
+            for node in module.parsed.syntax().body() {
+                let ast::StmtKind::FunctionDef(function) = node.classify() else {
                     continue;
                 };
-                if function.returns.is_none()
-                    || !function.decorator_list.is_empty()
+                if function.returns().is_none()
+                    || !function.decorator_list().is_empty()
                     || !function
-                        .parameters
-                        .iter_non_variadic_params()
+                        .parameters()
+                        .iter_non_variadic()
                         .all(|p| p.annotation().is_some())
                 {
                     continue;
                 }
-                for parameter in function.parameters.iter_non_variadic_params() {
-                    let (Some(ast::Expr::Name(ty)), Some(default)) =
-                        (parameter.annotation(), parameter.default.as_deref())
-                    else {
+                for parameter in function.parameters().iter_non_variadic() {
+                    let (Some(ast::ExprKind::Name(ty)), Some(default)) = (
+                        parameter.annotation().map(|e| e.classify()),
+                        parameter.default(),
+                    ) else {
                         continue;
                     };
-                    let tag = match (ty.id.as_str(), default) {
-                        ("bool", ast::Expr::BooleanLiteral(_)) => 0,
-                        ("int", ast::Expr::NumberLiteral(n))
-                            if matches!(n.value, ast::Number::Int(_)) =>
+                    let tag = match (ty.id(), default.classify()) {
+                        ("bool", ast::ExprKind::BooleanLiteral(_)) => 0,
+                        ("int", ast::ExprKind::NumberLiteral(n))
+                            if matches!(n.value(), ast::Number::Int(_)) =>
                         {
                             1
                         }
@@ -71,7 +72,7 @@ impl Revision {
                     hash.update(&module.source.as_bytes()[previous..start]);
                     hash.update(&[tag]);
                     // A wider default shifts traceback columns in a one-line suite.
-                    if function.body.first().is_some_and(|first| {
+                    if function.body().first().is_some_and(|first| {
                         !module.source[end..first.start().to_usize()].contains('\n')
                     }) {
                         hash.update(&(end - start).to_le_bytes());
@@ -261,7 +262,7 @@ impl CallerCache {
     pub(super) fn body(
         &mut self,
         mut checker: Checker<'_>,
-        definition: &ast::StmtFunctionDef,
+        definition: ast::StmtFunctionDef<'_>,
         signature: &Signature,
     ) -> BodyResult {
         let before = Context::new(&checker);

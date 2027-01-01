@@ -1,7 +1,7 @@
 //! Python's syntax tree interface. Each parsed file owns a single arena.
 //! Edges are 1-based row IDs. Zero denotes an absent child or empty list.
 //! Traversal needs neither the parser's recursive tree nor a Python heap.
-use flat_text_size::TextRange;
+use ruff_text_size::TextRange;
 use std::num::NonZeroU32;
 
 mod attributes;

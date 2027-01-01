@@ -3,33 +3,35 @@ use ast::visitor::{self, Visitor};
 use ruff_python_ast as ast;
 use std::collections::BTreeSet;
 
-pub(super) fn expression_reads(expression: &ast::Expr) -> BTreeSet<String> {
+pub(super) fn expression_reads(expression: ast::Expr<'_>) -> BTreeSet<String> {
     expression_bindings(expression).0
 }
 
-pub(super) fn expression_bindings(expression: &ast::Expr) -> (BTreeSet<String>, BTreeSet<String>) {
+pub(super) fn expression_bindings(
+    expression: ast::Expr<'_>,
+) -> (BTreeSet<String>, BTreeSet<String>) {
     #[derive(Default)]
     struct Names {
         reads: BTreeSet<String>,
         stores: BTreeSet<String>,
     }
     impl<'a> Visitor<'a> for Names {
-        fn visit_expr(&mut self, expr: &'a ast::Expr) {
-            match expr {
-                ast::Expr::Name(n) if n.ctx == ast::ExprContext::Load => {
-                    self.reads.insert(n.id.to_string());
+        fn visit_expr(&mut self, expr: ast::Expr<'a>) {
+            match expr.classify() {
+                ast::ExprKind::Name(n) if n.ctx() == ast::ExprContext::Load => {
+                    self.reads.insert(n.id().to_string());
                 }
-                ast::Expr::Named(n) => {
-                    if let ast::Expr::Name(target) = &*n.target {
-                        self.stores.insert(target.id.to_string());
+                ast::ExprKind::Named(n) => {
+                    if let ast::ExprKind::Name(target) = n.target().classify() {
+                        self.stores.insert(target.id().to_string());
                     }
-                    self.visit_expr(&n.value);
+                    self.visit_expr(n.value());
                 }
-                ast::Expr::Lambda(f) => {
+                ast::ExprKind::Lambda(f) => {
                     imre_ast::visit_lambda_defaults(self, f);
                     let mut child = Self::default();
-                    child.visit_expr(&f.body);
-                    if let Some(params) = &f.parameters {
+                    child.visit_expr(f.body());
+                    if let Some(params) = &f.parameters() {
                         child
                             .stores
                             .extend(params.iter().map(|arg| arg.name().to_string()));
@@ -37,7 +39,7 @@ pub(super) fn expression_bindings(expression: &ast::Expr) -> (BTreeSet<String>, 
                     self.reads
                         .extend(child.reads.difference(&child.stores).cloned());
                 }
-                expr if let Some(plan) = imre_ast::comprehension::Plan::from_expr(expr) => {
+                expr if let Some(plan) = imre_ast::comprehension::Plan::from_expr(expr.view()) => {
                     self.visit_expr(plan.outer);
                     let mut child = Self::default();
                     let targets: BTreeSet<String> =
@@ -45,7 +47,7 @@ pub(super) fn expression_bindings(expression: &ast::Expr) -> (BTreeSet<String>, 
                     self.stores.append(&mut child.stores);
                     self.reads.extend(child.reads.difference(&targets).cloned());
                 }
-                _ => visitor::walk_expr(self, expr),
+                _ => visitor::walk_expr(self, expr.classify()),
             }
         }
     }
@@ -59,41 +61,44 @@ pub(super) fn expression_bindings(expression: &ast::Expr) -> (BTreeSet<String>, 
 /// Check the whole script before allowing the first unconditional binding.
 /// A function body may run before or after that binding regardless of its
 /// textual position, so it cannot use this local-slot shortcut.
-pub(super) fn script_value_only(body: &[ast::Stmt], name: &str) -> bool {
+pub(super) fn script_value_only(body: ast::Suite<'_>, name: &str) -> bool {
     struct Uses<'a> {
         name: &'a str,
         nested: bool,
         valid: bool,
     }
     impl<'a> Visitor<'a> for Uses<'_> {
-        fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
+        fn visit_stmt(&mut self, stmt: ast::Stmt<'a>) {
             if self.valid {
                 let nested = self.nested;
-                self.nested |= matches!(stmt, ast::Stmt::FunctionDef(_) | ast::Stmt::ClassDef(_));
-                visitor::walk_stmt(self, stmt);
+                self.nested |= matches!(
+                    stmt.classify(),
+                    ast::StmtKind::FunctionDef(_) | ast::StmtKind::ClassDef(_)
+                );
+                visitor::walk_stmt(self, stmt.classify());
                 self.nested = nested;
             }
         }
 
-        fn visit_expr(&mut self, expr: &'a ast::Expr) {
+        fn visit_expr(&mut self, expr: ast::Expr<'a>) {
             if !self.valid {
                 return;
             }
-            if let ast::Expr::Name(n) = expr {
-                self.valid = !self.nested || n.id.as_str() != self.name;
+            if let ast::ExprKind::Name(n) = expr.classify() {
+                self.valid = !self.nested || n.id() != self.name;
                 return;
             }
-            if let ast::Expr::Call(call) = expr
-                && let ast::Expr::Name(n) = &*call.func
-                && n.id.as_str() == self.name
+            if let ast::ExprKind::Call(call) = expr.classify()
+                && let ast::ExprKind::Name(n) = call.func().classify()
+                && n.id() == self.name
             {
                 self.valid = false;
                 return;
             }
             let nested = self.nested;
-            self.nested |= matches!(expr, ast::Expr::Lambda(_))
+            self.nested |= matches!(expr.classify(), ast::ExprKind::Lambda(_))
                 || imre_ast::comprehension::Plan::from_expr(expr).is_some();
-            visitor::walk_expr(self, expr);
+            visitor::walk_expr(self, expr.classify());
             self.nested = nested;
         }
     }

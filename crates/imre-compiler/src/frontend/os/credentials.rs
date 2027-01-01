@@ -5,7 +5,7 @@ use super::*;
 impl Checker<'_> {
     pub(in crate::frontend) fn credential_call(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         name: &'static str,
     ) -> Result<Expr, String> {
         let size = crate::modules::credential_arity(name);
@@ -20,7 +20,7 @@ impl Checker<'_> {
             let mut args = Vec::new();
             for value in supplied {
                 let index =
-                    checker.credential_index(value, name.ends_with("gid"), &call.func, None)?;
+                    checker.credential_index(value, name.ends_with("gid"), call.func(), None)?;
                 args.push(scope.hold(checker, index));
             }
             Ok(Expr {
@@ -34,7 +34,7 @@ impl Checker<'_> {
         &mut self,
         value: Expr,
         group: bool,
-        at: &ast::Expr,
+        at: ast::Expr<'_>,
         index_owner: Option<&str>,
     ) -> Result<Expr, String> {
         if let Some((slot, test, first, second)) = self.protocol_alternatives(value.ty) {
@@ -84,7 +84,7 @@ impl Checker<'_> {
         if let Type::Class(id) = value.ty
             && self.classes.has_concrete_subclasses(id)
         {
-            return self.dispatch_record(id, value, at, |checker, _, receiver| {
+            return self.dispatch_record(id, value, &at, |checker, _, receiver| {
                 checker.credential_exact(receiver, group, at)
             });
         }
@@ -95,7 +95,7 @@ impl Checker<'_> {
         &mut self,
         value: Expr,
         group: bool,
-        at: &ast::Expr,
+        at: ast::Expr<'_>,
     ) -> Result<Expr, String> {
         let actual = match value.ty {
             Type::None => "NoneType".to_owned(),
@@ -107,7 +107,7 @@ impl Checker<'_> {
             other => self.type_name(other),
         };
         if let Type::Class(id) = value.ty {
-            self.require_protocol(id, "__index__", at)?;
+            self.require_protocol(id, "__index__", &at)?;
             let Some(method) = self.classes.methods[id].get("__index__") else {
                 return Ok(invalid_id(group, &actual));
             };

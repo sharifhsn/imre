@@ -4,13 +4,13 @@
 
 use super::*;
 
-fn erased_annotation(graph: &SourceGraph, module: ModuleId, annotation: &ast::Expr) -> bool {
+fn erased_annotation(graph: &SourceGraph, module: ModuleId, annotation: ast::Expr<'_>) -> bool {
     let any = |expr| graph.resolve_type(module, expr) == Some(Binding::Intrinsic(Intrinsic::Any));
     any(annotation)
-        || matches!(annotation, ast::Expr::BinOp(union)
-        if union.op == ast::Operator::BitOr
-            && ((union.left.is_none_literal_expr() && any(&union.right))
-                || (union.right.is_none_literal_expr() && any(&union.left))))
+        || matches!(annotation.classify(), ast::ExprKind::BinOp(union)
+        if union.op() == ast::Operator::BitOr
+            && ((union.left().is_none_literal_expr() && any(union.right()))
+                || (union.right().is_none_literal_expr() && any(union.left()))))
 }
 
 // A redundant nominal arm is common on an otherwise erased input.
@@ -19,7 +19,7 @@ fn erased_annotation(graph: &SourceGraph, module: ModuleId, annotation: &ast::Ex
 fn selector_annotation(
     graph: &SourceGraph,
     module: ModuleId,
-    annotation: &ast::Expr,
+    annotation: ast::Expr<'_>,
     classes: &Classes,
     types: &Types,
     selector: Type,
@@ -27,14 +27,14 @@ fn selector_annotation(
     if erased_annotation(graph, module, annotation) {
         return true;
     }
-    let ast::Expr::BinOp(union) = annotation else {
+    let ast::ExprKind::BinOp(union) = annotation.classify() else {
         return false;
     };
     let Some(members) = types.members(selector) else {
         return false;
     };
     let mut erased = false;
-    union.op == ast::Operator::BitOr
+    union.op() == ast::Operator::BitOr
         && union_arms(union).all(|arm| {
             if graph.resolve_type(module, arm) == Some(Binding::Intrinsic(Intrinsic::Any)) {
                 erased = true;
@@ -47,17 +47,17 @@ fn selector_annotation(
         && erased
 }
 
-fn first_call(function: &ast::StmtFunctionDef) -> Option<&ast::ExprCall> {
-    let start = usize::from(docstring_literal(&function.body).is_some());
-    direct_call(function.body.get(start)?).filter(|call| !calls::has_unpacking(call))
+fn first_call(function: ast::StmtFunctionDef<'_>) -> Option<ast::ExprCall<'_>> {
+    let start = usize::from(docstring_literal(function.body()).is_some());
+    direct_call(function.body().get(start)?).filter(|call| !calls::has_unpacking(*call))
 }
 
-fn direct_call(statement: &ast::Stmt) -> Option<&ast::ExprCall> {
-    let value = match statement {
-        ast::Stmt::Return(ret) => ret.value.as_deref()?,
-        ast::Stmt::Assign(assign) => &assign.value,
-        ast::Stmt::AnnAssign(assign) => assign.value.as_deref()?,
-        ast::Stmt::Expr(expr) => &expr.value,
+fn direct_call(statement: ast::Stmt<'_>) -> Option<ast::ExprCall<'_>> {
+    let value = match statement.classify() {
+        ast::StmtKind::Return(ret) => ret.value()?,
+        ast::StmtKind::Assign(assign) => assign.value(),
+        ast::StmtKind::AnnAssign(assign) => assign.value()?,
+        ast::StmtKind::Expr(expr) => expr.value(),
         _ => return None,
     };
     value.as_call_expr()
@@ -79,6 +79,7 @@ impl Inference {
     ) -> bool {
         let mut progress = false;
         for (module, function, signature) in definitions {
+            let function = function.node();
             if signature.method.is_some_and(|method| {
                 let records = classes.declarations;
                 records.definitions[method.class].initializer != Some(method.index)
@@ -90,7 +91,7 @@ impl Inference {
                         .map(|init| init.id)
                         != Some(signature.id)
             }) || signature.asynchronous
-                || !function.decorator_list.is_empty()
+                || !function.decorator_list().is_empty()
                 || self.generics.borrow().contains_key(&signature.id)
                 || !signature.params.iter().any(|p| p.ty == Type::ObjectValue)
             {
@@ -100,15 +101,15 @@ impl Inference {
             // constraint must still refer to the original parameter on
             // every path. Do not reorder or discard the prefix.
             let mut changed = false;
-            let start = usize::from(docstring_literal(&function.body).is_some());
+            let start = usize::from(docstring_literal(function.body()).is_some());
             let limit = if signature.method.is_some() {
-                function.body.len()
+                function.body().len()
             } else {
                 1
             };
             let operands = graph.session.operand_types(*module);
             for call in function
-                .body
+                .body()
                 .iter()
                 .skip(start)
                 .take(limit)
@@ -141,7 +142,7 @@ impl Inference {
                     }
                     (init, 1)
                 } else {
-                    let Some(Binding::Definition(target)) = graph.resolve(*module, &call.func)
+                    let Some(Binding::Definition(target)) = graph.resolve(*module, call.func())
                     else {
                         continue;
                     };
@@ -150,7 +151,7 @@ impl Inference {
                     };
                     if calls::has_unpacking(call)
                         || receiver.method.is_some()
-                        || operands.function_declaration(&call.func) != Some(target)
+                        || operands.function_declaration(call.func()) != Some(target)
                     {
                         continue;
                     }
@@ -173,7 +174,7 @@ impl Inference {
                     let Some(argument) =
                         formal
                             .kind
-                            .known_argument(&call.arguments, position, &formal.name)
+                            .known_argument(call.arguments(), position, &formal.name)
                     else {
                         continue;
                     };
@@ -186,7 +187,7 @@ impl Inference {
                         .flatten()
                         .and_then(|range| {
                             let name = argument.as_name_expr()?;
-                            if name.id.as_str() != formal.name
+                            if name.id() != formal.name
                                 || !matches!(formal.default.as_ref().map(|d| &d.kind),
                                     Some(ExprKind::Absent(v)) if matches!(v.kind, ExprKind::None))
                             {
@@ -204,8 +205,8 @@ impl Inference {
                             continue;
                         };
                         let Some((index, param)) = function
-                            .parameters
-                            .iter_non_variadic_params()
+                            .parameters()
+                            .iter_non_variadic()
                             .enumerate()
                             .find(|(_, p)| p.name().range() == read)
                         else {
@@ -220,10 +221,7 @@ impl Inference {
                                 types,
                                 payload,
                             )
-                        }) || param
-                            .default
-                            .as_deref()
-                            .is_some_and(|d| !d.is_none_literal_expr())
+                        }) || param.default().is_some_and(|d| !d.is_none_literal_expr())
                         {
                             continue;
                         }
@@ -281,11 +279,12 @@ impl Inference {
     ) -> bool {
         let mut progress = false;
         for (module, function, signature) in definitions {
+            let function = function.node();
             let nullable = types.payload(signature.returns);
             if nullable.unwrap_or(signature.returns) != Type::TextIO
                 || signature.method.is_some()
                 || signature.asynchronous
-                || !function.decorator_list.is_empty()
+                || !function.decorator_list().is_empty()
                 || self.generics.borrow().contains_key(&signature.id)
             {
                 continue;
@@ -294,25 +293,25 @@ impl Inference {
             let mut wrapper = None;
             let operands = graph.session.operand_types(*module);
             for ret in crate::analysis::explicit_returns(function) {
-                let Some(value) = ret.value.as_deref() else {
+                let Some(value) = ret.value() else {
                     continue;
                 };
                 if let Some(name) = value.as_name_expr() {
                     original |= signature
                         .params
                         .iter()
-                        .any(|param| param.name == name.id.as_str() && types.is_io_union(param.ty));
+                        .any(|param| param.name == name.id() && types.is_io_union(param.ty));
                 }
                 let Some(call) = value.as_call_expr() else {
                     continue;
                 };
-                let Some(Binding::Definition(target)) = graph.resolve(*module, &call.func) else {
+                let Some(Binding::Definition(target)) = graph.resolve(*module, call.func()) else {
                     continue;
                 };
                 let Some(factory) = signatures.get(&target) else {
                     continue;
                 };
-                if operands.function_declaration(&call.func) != Some(target) {
+                if operands.function_declaration(call.func()) != Some(target) {
                     continue;
                 }
                 let ty = types.payload(factory.returns).unwrap_or(factory.returns);
@@ -376,29 +375,29 @@ fn callback_uses(graph: &SourceGraph, targets: CallbackUses) -> CallbackUses {
 }
 
 impl<'ast> Visitor<'ast> for CallbackCalls<'_> {
-    fn visit_expr(&mut self, expr: &'ast ast::Expr) {
+    fn visit_expr(&mut self, expr: ast::Expr<'ast>) {
         if let Some(call) = expr.as_call_expr()
-            && (call.func.is_name_expr() || call.func.is_attribute_expr())
-            && let Some(Binding::Definition(id)) = self.graph.resolve(self.module, &call.func)
+            && (call.func().is_name_expr() || call.func().is_attribute_expr())
+            && let Some(Binding::Definition(id)) = self.graph.resolve(self.module, call.func())
             && let Some((index, uses)) = self.targets.get_mut(&id)
             && let Some(function) = self.graph.modules[id.module]
                 .parsed
                 .suite()
                 .get(id.statement)
                 .and_then(ast::Stmt::as_function_def_stmt)
-            && let Some(param) = function.parameters.iter_non_variadic_params().nth(*index)
+            && let Some(param) = function.parameters().iter_non_variadic().nth(*index)
         {
             let operands = self.graph.session.operand_types(self.module);
             let target = calls::known_declared_argument(
-                &call.arguments,
-                &function.parameters,
+                call.arguments(),
+                function.parameters(),
                 *index,
                 param.name().as_str(),
             )
             .and_then(|value| operands.function_declaration(value));
             uses.push(target);
         }
-        walk_expr(self, expr);
+        walk_expr(self, expr.classify());
     }
 }
 
@@ -417,9 +416,10 @@ impl Inference {
         let mut targets = HashMap::new();
         let input = types.callable(vec![], Type::TextIO);
         for (_, function, sig) in &*definitions {
+            let function = function.node();
             if sig.method.is_some()
                 || sig.asynchronous
-                || !function.decorator_list.is_empty()
+                || !function.decorator_list().is_empty()
                 || self.generics.borrow().contains_key(&sig.id)
                 || !types.signature(sig.returns).is_some_and(|(args, ty)| {
                     args.is_empty() && types.payload(ty).unwrap_or(ty) == Type::TextIO
@@ -489,35 +489,38 @@ impl Inference {
     ) {
         let mut targets = HashMap::new();
         for (module, function, signature) in &*definitions {
+            let function = function.node();
             if signature.method.is_some()
                 || signature.asynchronous
-                || !function.decorator_list.is_empty()
+                || !function.decorator_list().is_empty()
                 || self.generics.borrow().contains_key(&signature.id)
                 || !signature.params.iter().any(|p| types.is_io_union(p.ty))
             {
                 continue;
             }
-            let start = usize::from(docstring_literal(&function.body).is_some());
-            let Some(ast::Stmt::If(branch)) = function.body.get(start) else {
+            let start = usize::from(docstring_literal(function.body()).is_some());
+            let Some(ast::StmtKind::If(branch)) =
+                function.body().get(start).map(|stmt| stmt.classify())
+            else {
                 continue;
             };
-            let Some(call) = branch.test.as_call_expr() else {
+            let Some(call) = branch.test().as_call_expr() else {
                 continue;
             };
-            if !matches!(call.arguments.args.as_ref(), [ast::Expr::Name(_), ast::Expr::BooleanLiteral(flag)] if !flag.value)
-                || !call.arguments.keywords.is_empty()
+            if !matches!(call.arguments().args().as_array().map(|nodes|nodes.map(|node|node.classify())), Some([ast::ExprKind::Name(_), ast::ExprKind::BooleanLiteral(flag)]) if !flag.value())
+                || !call.arguments().keywords().is_empty()
             {
                 continue;
             }
             let operands = graph.session.operand_types(*module);
-            if let Some(read) = operands.unconditional_parameter(&call.func)
+            if let Some(read) = operands.unconditional_parameter(call.func())
                 && let Some(index) = function
-                    .parameters
-                    .iter_non_variadic_params()
-                    .position(|p| p.name().range() == read && p.default.is_none())
+                    .parameters()
+                    .iter_non_variadic()
+                    .position(|p| p.name().range() == read && p.default().is_none())
                 && let Some(param) = signature.params.get(index)
                 && param.ty == types.callable(vec![types.io_union(), Type::Bool], Type::Bool)
-                && !narrowing::assigned_names(&function.body).contains(&param.name)
+                && !narrowing::assigned_names(function.body()).contains(&param.name)
             {
                 targets.insert(owners[signature.id], (index, Vec::new()));
             }
@@ -559,34 +562,35 @@ struct AttributeCalls<'a> {
 }
 
 impl<'ast> Visitor<'ast> for AttributeCalls<'_> {
-    fn visit_expr(&mut self, expr: &'ast ast::Expr) {
+    fn visit_expr(&mut self, expr: ast::Expr<'ast>) {
         if let Some(call) = expr.as_call_expr()
             && !calls::has_unpacking(call)
-            && (call.func.is_name_expr() || call.func.is_attribute_expr())
-            && let Some(Binding::Definition(id)) = self.graph.resolve(self.module, &call.func)
+            && (call.func().is_name_expr() || call.func().is_attribute_expr())
+            && let Some(Binding::Definition(id)) = self.graph.resolve(self.module, call.func())
             && let Some((index, keys)) = self.targets.get_mut(&id)
             && let Some(function) = self.graph.modules[id.module]
                 .parsed
                 .suite()
                 .get(id.statement)
                 .and_then(ast::Stmt::as_function_def_stmt)
-            && let Some(param) = function.parameters.iter_non_variadic_params().nth(*index)
-            && let Some(ast::Expr::StringLiteral(key)) = calls::known_declared_argument(
-                &call.arguments,
-                &function.parameters,
+            && let Some(param) = function.parameters().iter_non_variadic().nth(*index)
+            && let Some(ast::ExprKind::StringLiteral(key)) = calls::known_declared_argument(
+                call.arguments(),
+                function.parameters(),
                 *index,
                 param.name().as_str(),
             )
+            .map(|node| node.classify())
             && self
                 .graph
                 .session
                 .operand_types(self.module)
-                .function_declaration(&call.func)
+                .function_declaration(call.func())
                 == Some(id)
         {
-            keys.push(key.value.to_str().to_owned());
+            keys.push(key.value().to_str().to_owned());
         }
-        walk_expr(self, expr);
+        walk_expr(self, expr.classify());
     }
 }
 
@@ -601,9 +605,10 @@ impl Inference {
     ) {
         let mut targets = HashMap::new();
         for (module, function, signature) in &*definitions {
+            let function = function.node();
             if signature.method.is_some()
                 || signature.asynchronous
-                || !function.decorator_list.is_empty()
+                || !function.decorator_list().is_empty()
                 || self.generics.borrow().contains_key(&signature.id)
             {
                 continue;
@@ -611,12 +616,13 @@ impl Inference {
             let Some(call) = first_call(function) else {
                 continue;
             };
-            let ([receiver, key] | [receiver, key, _]) = call.arguments.args.as_ref() else {
+            let Some(([receiver, key], _)) = imre_ast::optional_tail(call.arguments().args())
+            else {
                 continue;
             };
             let operands = graph.session.operand_types(*module);
-            if !graph.reads_builtin(*module, &call.func, "getattr")
-                || !call.arguments.keywords.is_empty()
+            if !graph.reads_builtin(*module, call.func(), "getattr")
+                || !call.arguments().keywords().is_empty()
             {
                 continue;
             }
@@ -624,8 +630,8 @@ impl Inference {
                 continue;
             };
             let Some(index) = function
-                .parameters
-                .iter_non_variadic_params()
+                .parameters()
+                .iter_non_variadic()
                 .position(|p| p.name().range() == stream)
             else {
                 continue;
@@ -646,15 +652,15 @@ impl Inference {
                 continue;
             };
             if let Some((index, _)) = function
-                .parameters
-                .iter_non_variadic_params()
+                .parameters()
+                .iter_non_variadic()
                 .enumerate()
-                .find(|(_, p)| p.name().range() == read && p.default.is_none())
+                .find(|(_, p)| p.name().range() == read && p.default().is_none())
                 && signature
                     .params
                     .get(index)
                     .is_some_and(|param| param.ty == Type::Str)
-                && !narrowing::assigned_names(&function.body)
+                && !narrowing::assigned_names(function.body())
                     .contains(&signature.params[index].name)
             {
                 targets.insert(owners[signature.id], (index, Vec::new()));

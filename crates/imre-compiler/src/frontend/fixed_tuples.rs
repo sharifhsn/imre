@@ -19,42 +19,48 @@ pub(super) struct Call {
 }
 
 impl Checker<'_> {
-    pub(super) fn list_length_guard(&self, statement: &ast::Stmt) -> Option<Guard> {
-        let ast::Stmt::If(branch) = statement else {
+    pub(super) fn list_length_guard(&self, statement: ast::Stmt<'_>) -> Option<Guard> {
+        let ast::StmtKind::If(branch) = statement.classify() else {
             return None;
         };
-        if !branch.elif_else_clauses.is_empty()
+        if !branch.elif_else_clauses().is_empty()
             || !matches!(
-                branch.body.last(),
+                branch.body().last().map(|node| node.classify()),
                 Some(
-                    ast::Stmt::Raise(_)
-                        | ast::Stmt::Return(_)
-                        | ast::Stmt::Continue(_)
-                        | ast::Stmt::Break(_)
+                    ast::StmtKind::Raise(_)
+                        | ast::StmtKind::Return(_)
+                        | ast::StmtKind::Continue(_)
+                        | ast::StmtKind::Break(_)
                 )
             )
         {
             return None;
         }
-        let ast::Expr::Compare(test) = &*branch.test else {
+        let ast::ExprKind::Compare(test) = branch.test().classify() else {
             return None;
         };
-        let ([ast::CmpOp::NotEq], [left, right]) = (test.ops.as_ref(), test.operands.as_ref())
+        let (Some([ast::CmpOp::NotEq]), Some([left, right])) =
+            (test.ops().as_array(), test.operands().as_array())
         else {
             return None;
         };
-        let (call, number) = match (left, right) {
-            (ast::Expr::Call(call), ast::Expr::NumberLiteral(n))
-            | (ast::Expr::NumberLiteral(n), ast::Expr::Call(call)) => (call, n),
+        let (call, number) = match (left.classify(), right.classify()) {
+            (ast::ExprKind::Call(call), ast::ExprKind::NumberLiteral(n))
+            | (ast::ExprKind::NumberLiteral(n), ast::ExprKind::Call(call)) => (call, n),
             _ => return None,
         };
-        if !self.unshadowed_builtin(&call.func, "len") || !call.arguments.keywords.is_empty() {
+        if !self.unshadowed_builtin(call.func(), "len") || !call.arguments().keywords().is_empty() {
             return None;
         }
-        let [ast::Expr::Name(name)] = call.arguments.args.as_ref() else {
+        let Some([ast::ExprKind::Name(name)]) = call
+            .arguments()
+            .args()
+            .as_array()
+            .map(|nodes| nodes.map(|node| node.classify()))
+        else {
             return None;
         };
-        let ast::Number::Int(width) = &number.value else {
+        let ast::Number::Int(width) = &number.value() else {
             return None;
         };
         let width = width
@@ -62,7 +68,7 @@ impl Checker<'_> {
             .parse::<usize>()
             .ok()
             .filter(|&n| n <= 64)?;
-        let slot = *self.names.get(name.id.as_str())?;
+        let slot = *self.names.get(name.id())?;
         let element = self.types.element(self.locals[slot])?;
         if !matches!(
             element,
@@ -77,33 +83,44 @@ impl Checker<'_> {
         })
     }
 
-    pub(super) fn guarded_tuple(&self, statement: &ast::Stmt, guard: Guard) -> Option<Call> {
-        let value = match statement {
-            ast::Stmt::Assign(a) => &*a.value,
-            ast::Stmt::AnnAssign(a) => a.value.as_deref()?,
-            ast::Stmt::Return(r) => r.value.as_deref()?,
-            ast::Stmt::Expr(stmt) => match &*stmt.value {
-                ast::Expr::Yield(y) => y.value.as_deref()?,
+    pub(super) fn guarded_tuple(&self, statement: ast::Stmt<'_>, guard: Guard) -> Option<Call> {
+        let value = match statement.classify() {
+            ast::StmtKind::Assign(a) => &a.value(),
+            ast::StmtKind::AnnAssign(a) => &a.value()?,
+            ast::StmtKind::Return(r) => &r.value()?,
+            ast::StmtKind::Expr(stmt) => &match stmt.value().classify() {
+                ast::ExprKind::Yield(y) => y.value()?,
                 _ => return None,
             },
             _ => return None,
         };
         let mut call = value.as_call_expr()?;
-        if self.resolve(&call.func) == Some(Binding::Intrinsic(Intrinsic::Cast))
-            && call.arguments.keywords.is_empty()
+        if self.resolve(call.func()) == Some(Binding::Intrinsic(Intrinsic::Cast))
+            && call.arguments().keywords().is_empty()
         {
-            let [ast::Expr::StringLiteral(_), val] = call.arguments.args.as_ref() else {
+            let Some((ast::ExprKind::StringLiteral(_), val)) = call
+                .arguments()
+                .args()
+                .as_array()
+                .map(|[node0, node1]| (node0.classify(), node1))
+            else {
                 return None;
             };
             call = val.as_call_expr()?;
         }
-        if !self.unshadowed_builtin(&call.func, "tuple") || !call.arguments.keywords.is_empty() {
+        if !self.unshadowed_builtin(call.func(), "tuple") || !call.arguments().keywords().is_empty()
+        {
             return None;
         }
-        let [ast::Expr::Name(name)] = call.arguments.args.as_ref() else {
+        let Some([ast::ExprKind::Name(name)]) = call
+            .arguments()
+            .args()
+            .as_array()
+            .map(|nodes| nodes.map(|node| node.classify()))
+        else {
             return None;
         };
-        (self.names.get(name.id.as_str()) == Some(&guard.slot)).then_some(Call {
+        (self.names.get(name.id()) == Some(&guard.slot)).then_some(Call {
             at: call.range(),
             guard,
         })

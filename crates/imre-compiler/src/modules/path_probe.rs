@@ -5,7 +5,7 @@ impl Loader<'_> {
     pub(super) fn path_probe(
         &mut self,
         target: ModuleId,
-        import: &ast::StmtImportFrom,
+        import: ast::StmtImportFrom<'_>,
     ) -> Result<Option<DefinitionId>, String> {
         let source = &self.modules[target];
         let refuse = || {
@@ -31,19 +31,21 @@ impl Loader<'_> {
             || !self
                 .session
                 .module_function_declarations(target, "__getattr__")
-            || import.names.iter().any(|alias| {
+            || import.names().iter().any(|alias| {
                 !matches!(
-                    source.export(alias.name.as_str()),
+                    source.export(alias.name().as_str()),
                     Some(Binding::Definition(_))
                 )
             })
         {
             return Err(refuse());
         }
-        let ast::Stmt::FunctionDef(f) = &source.parsed.syntax().body[def.statement] else {
+        let ast::StmtKind::FunctionDef(f) =
+            source.parsed.syntax().body().at(def.statement).classify()
+        else {
             return Err(refuse());
         };
-        if f.name.as_str() != "__getattr__"
+        if f.name().as_str() != "__getattr__"
             || !self.session.import_precedes_stores(
                 target,
                 "__getattr__",
@@ -52,13 +54,13 @@ impl Loader<'_> {
             )
             || self.session.is_generator_definition(target, f)
             || !crate::frontend::fixed_frame_entry(f)
-            || !f.parameters.kwonlyargs.is_empty()
-            || f.parameters.iter_non_variadic_params().count() != 1
+            || !f.parameters().iter_keyword_only().next().is_none()
+            || f.parameters().iter_non_variadic().count() != 1
         {
             return Err(refuse());
         }
-        let param = f.parameters.iter_non_variadic_params().next().unwrap();
-        if param.default.is_some() {
+        let param = f.parameters().iter_non_variadic().next().unwrap();
+        if param.default().is_some() {
             return Err(refuse());
         }
 
@@ -92,37 +94,44 @@ impl Loader<'_> {
     fn delegated_path_miss(
         &self,
         target: ModuleId,
-        f: &ast::StmtFunctionDef,
+        f: ast::StmtFunctionDef<'_>,
         arg: &str,
     ) -> Option<()> {
         let source = &self.modules[target];
-        let lookup = |expr: &ast::Expr| {
+        let lookup = |expr: ast::Expr<'_>| {
             self.session
-                .name_lookup(target, expr, &source.type_guards, false)
+                .name_lookup(target, &expr, &source.type_guards, false)
         };
-        let implicit = |expr: &ast::Expr, name: &str| {
-            expr.as_name_expr().is_some_and(|n| n.id == name)
+        let implicit = |expr: ast::Expr<'_>, name: &str| {
+            expr.as_name_expr().is_some_and(|n| n.id() == name)
                 && lookup(expr) == Some(NameLookup::Implicit)
         };
-        let [ast::Stmt::Return(ret)] = f.body.as_slice() else {
+        let Some([ast::StmtKind::Return(ret)]) = f
+            .body()
+            .as_array()
+            .map(|nodes| nodes.map(|node| node.classify()))
+        else {
             return None;
         };
-        let call = ret.value.as_deref()?.as_call_expr()?;
-        let helper = call.func.as_name_expr()?.id.as_str();
+        let call = ret.value()?.as_call_expr()?;
+        let helper = call.func().as_name_expr()?.id();
         let Binding::Definition(def) = *source.bindings.get(helper)? else {
             return None;
         };
         if def.module != target
-            || lookup(&call.func) != Some(NameLookup::Global)
+            || lookup(call.func()) != Some(NameLookup::Global)
             || !self.session.module_function_declarations(target, helper)
         {
             return None;
         }
-        let function = source.parsed.suite()[def.statement].as_function_def_stmt()?;
-        let [name, namespace] = function.parameters.args.as_slice() else {
-            return None;
-        };
-        if function.name.as_str() != helper
+        let function = source
+            .parsed
+            .suite()
+            .at(def.statement)
+            .as_function_def_stmt()?;
+        let [name, namespace] =
+            imre_ast::positional_or_keyword(function.parameters()).as_array()?;
+        if function.name().as_str() != helper
             || !self.session.import_precedes_stores(
                 target,
                 helper,
@@ -131,49 +140,59 @@ impl Loader<'_> {
             )
             || self.session.is_generator_definition(target, function)
             || !crate::frontend::fixed_frame_entry(function)
-            || function.parameters.len() != 2
-            || name.default.is_some()
-            || namespace.default.is_some()
+            || function.parameters().len() != 2
+            || name.default().is_some()
+            || namespace.default().is_some()
         {
             return None;
         }
         let name = name.name().as_str();
         let namespace = namespace.name().as_str();
-        let (key, globals) = match (
-            call.arguments.args.as_ref(),
-            call.arguments.keywords.as_ref(),
-        ) {
-            ([key, dict], []) => (key, dict),
-            ([key], [kw]) if kw.arg.as_deref() == Some(namespace) => (key, &kw.value),
+        let (key, globals) = match (call.arguments().args(), call.arguments().keywords()) {
+            (items0, items1)
+                if let Some([key, dict]) = items0.as_array()
+                    && let Some([]) = items1.as_array() =>
+            {
+                (key, dict)
+            }
+            (items0, items1)
+                if let Some([key]) = items0.as_array()
+                    && let Some([kw]) = items1.as_array()
+                    && kw.arg().as_deref() == Some(namespace) =>
+            {
+                (key, kw.value())
+            }
             _ => return None,
         };
         let globals = globals.as_call_expr()?;
-        if key.as_name_expr()?.id != arg
-            || !implicit(&globals.func, "globals")
-            || !globals.arguments.is_empty()
+        if key.as_name_expr()?.id() != arg
+            || !implicit(globals.func(), "globals")
+            || !globals.arguments().is_empty()
         {
             return None;
         }
-        let ast::Stmt::If(branch) = function.body.first()? else {
+        let ast::StmtKind::If(branch) = (function.body().first()?).classify() else {
             return None;
         };
-        let test = branch.test.as_compare_expr()?;
-        let [ast::Expr::Named(store), ast::Expr::NoneLiteral(_)] = test.operands.as_ref() else {
+        let test = branch.test().as_compare_expr()?;
+        let Some([ast::ExprKind::Named(store), ast::ExprKind::NoneLiteral(_)]) = test
+            .operands()
+            .as_array()
+            .map(|nodes| nodes.map(|node| node.classify()))
+        else {
             return None;
         };
-        let get = store.value.as_call_expr()?;
-        let method = get.func.as_attribute_expr()?;
-        let [requested] = get.arguments.args.as_ref() else {
-            return None;
-        };
-        if !matches!(test.ops.as_ref(), [ast::CmpOp::Is])
+        let get = store.value().as_call_expr()?;
+        let method = get.func().as_attribute_expr()?;
+        let [requested] = get.arguments().args().as_array()?;
+        if !matches!(test.ops().as_array(), Some([ast::CmpOp::Is]))
             || !self
                 .session
-                .function_local_target(target, store.target.range())
-            || store.target.as_name_expr()?.id == name
-            || method.attr.as_str() != "get"
-            || method.value.as_name_expr()?.id != namespace
-            || !get.arguments.keywords.is_empty()
+                .function_local_target(target, store.target().range())
+            || store.target().as_name_expr()?.id() == name
+            || method.attr().as_str() != "get"
+            || method.value().as_name_expr()?.id() != namespace
+            || !get.arguments().keywords().is_empty()
         {
             return None;
         }
@@ -190,70 +209,88 @@ impl Loader<'_> {
         if key.starts_with("__") || !absent(&key) || !absent("__name__") {
             return None;
         }
-        let [ast::Stmt::Assign(msg), ast::Stmt::Raise(raise)] = branch.body.as_slice() else {
+        let Some([ast::StmtKind::Assign(msg), ast::StmtKind::Raise(raise)]) = branch
+            .body()
+            .as_array()
+            .map(|nodes| nodes.map(|node| node.classify()))
+        else {
             return None;
         };
-        let [ast::Expr::Name(local)] = msg.targets.as_slice() else {
+        let Some([ast::ExprKind::Name(local)]) = msg
+            .targets()
+            .as_array()
+            .map(|nodes| nodes.map(|node| node.classify()))
+        else {
             return None;
         };
-        if !self.session.function_local_target(target, local.range()) || raise.cause.is_some() {
+        if !self.session.function_local_target(target, local.range()) || raise.cause().is_some() {
             return None;
         }
-        probe_text(&msg.value, name, |expr| {
+        probe_text(msg.value(), name, |expr| {
             lookup(expr) == Some(NameLookup::Global)
         })?;
-        let exc = raise.exc.as_deref()?.as_call_expr()?;
-        (implicit(&exc.func, "AttributeError")
-            && exc.arguments.keywords.is_empty()
-            && matches!(exc.arguments.args.as_ref(),[ast::Expr::Name(n)] if n.id==local.id))
+        let exc = raise.exc()?.as_call_expr()?;
+        (implicit(exc.func(), "AttributeError")
+            && exc.arguments().keywords().is_empty()
+            && matches!(exc.arguments().args().as_array().map(|nodes|nodes.map(|node|node.classify())),Some([ast::ExprKind::Name(n)]) if n.id()==local.id()))
         .then_some(())
     }
 
-    fn path_miss(&self, target: ModuleId, f: &ast::StmtFunctionDef, arg: &str) -> Option<bool> {
-        let (warnings, body) = match f.body.as_slice() {
-            [ast::Stmt::Import(i), rest @ ..]
-                if !i.is_lazy
+    fn path_miss(&self, target: ModuleId, f: ast::StmtFunctionDef<'_>, arg: &str) -> Option<bool> {
+        let (warnings, body) = match f.body() {
+            items0
+                if let Some(((ast::StmtKind::Import(i),), rest)) = items0
+                    .split_first_chunk()
+                    .map(|([node0], tail)| ((node0.classify(),), tail))
+                    && !i.is_lazy()
                     && arg != "warnings"
-                    && matches!(i.names.as_slice(), [a] if a.name.as_str() == "warnings" && a.asname.is_none()) =>
+                    && matches!(i.names().as_array(), Some([a]) if a.name().as_str() == "warnings" && a.asname().is_none()) =>
             {
                 (true, rest)
             }
             other => (false, other),
         };
-        let [guards @ .., ast::Stmt::Raise(raise)] = body else {
+        let Some((guards, (ast::StmtKind::Raise(raise),))) = body
+            .split_last_chunk()
+            .map(|(tail, [node0])| (tail, (node0.classify(),)))
+        else {
             return None;
         };
         // The probe passes the exact string "__path__". Each comparison
         // must miss without running user code, leaving the original name
         // untouched for the next test and the final AttributeError.
         for guard in guards {
-            let ast::Stmt::If(branch) = guard else {
+            let ast::StmtKind::If(branch) = guard.classify() else {
                 return None;
             };
-            let test = branch.test.as_compare_expr()?;
-            let [left, right] = test.operands.as_ref() else {
-                return None;
-            };
-            if !branch.elif_else_clauses.is_empty() || left.as_name_expr()?.id.as_str() != arg {
+            let test = branch.test().as_compare_expr()?;
+            let [left, right] = test.operands().as_array()?;
+            if !branch.elif_else_clauses().is_empty() || left.as_name_expr()?.id() != arg {
                 return None;
             }
-            let misses = |key: &ast::Expr| matches!(key, ast::Expr::StringLiteral(s) if s.value.to_str() != "__path__");
-            match (test.ops.as_ref(), right) {
-                ([ast::CmpOp::Eq], key) if misses(key) => {}
-                ([ast::CmpOp::In], ast::Expr::Set(keys)) if keys.elts.iter().all(misses) => {}
+            let misses = |key: ast::Expr<'_>| matches!(key.classify(), ast::ExprKind::StringLiteral(s) if s.value().to_str() != "__path__");
+            match (test.ops(), right.classify()) {
+                (items0, key)
+                    if let Some([ast::CmpOp::Eq]) = items0.as_array()
+                        && misses(key.view()) => {}
+                (items0, ast::ExprKind::Set(keys))
+                    if let Some([ast::CmpOp::In]) = items0.as_array()
+                        && keys.elts().iter().all(misses) => {}
                 _ => return None,
             }
         }
-        let exc = raise.exc.as_deref()?.as_call_expr()?;
+        let exc = raise.exc()?.as_call_expr()?;
         if guards.is_empty()
-            || raise.cause.is_some()
-            || !exc.arguments.keywords.is_empty()
-            || !matches!(exc.arguments.args.as_ref(), [ast::Expr::Name(n)] if n.id.as_str() == arg)
-            || exc.func.as_name_expr()?.id.as_str() != "AttributeError"
-            || self
-                .session
-                .name_lookup(target, &exc.func, &self.modules[target].type_guards, false)
-                != Some(NameLookup::Implicit)
+            || raise.cause().is_some()
+            || !exc.arguments().keywords().is_empty()
+            || !matches!(exc.arguments().args().as_array().map(|nodes|nodes.map(|node|node.classify())), Some([ast::ExprKind::Name(n)]) if n.id() == arg)
+            || exc.func().as_name_expr()?.id() != "AttributeError"
+            || self.session.name_lookup(
+                target,
+                &exc.func(),
+                &self.modules[target].type_guards,
+                false,
+            ) != Some(NameLookup::Implicit)
         {
             return None;
         }
@@ -265,33 +302,33 @@ impl Loader<'_> {
 /// The module name is not needed to form a dictionary key. A discarded
 /// exception message may also read the checked loader name.
 fn probe_text(
-    expr: &ast::Expr,
+    expr: ast::Expr<'_>,
     arg: &str,
-    allow_module: impl Fn(&ast::Expr) -> bool,
+    allow_module: impl Fn(ast::Expr<'_>) -> bool,
 ) -> Option<String> {
     if let Some(s) = expr.as_string_literal_expr() {
-        return Some(s.value.to_str().to_owned());
+        return Some(s.value().to_str().to_owned());
     }
-    let ast::Expr::FString(value) = expr else {
+    let ast::ExprKind::FString(value) = expr.classify() else {
         return None;
     };
     let mut text = String::new();
-    for part in value.value.iter() {
+    for part in value.value().iter() {
         match part {
-            ast::FStringPartRef::Literal(s) => text.push_str(s),
-            ast::FStringPartRef::FString(f) => {
-                for item in &f.elements {
-                    match item {
-                        ast::InterpolatedStringElement::Literal(s) => text.push_str(&s.value),
-                        ast::InterpolatedStringElement::Interpolation(field)
-                            if field.debug_text.is_none()
-                                && field.format_spec.is_none()
-                                && field.conversion == ast::ConversionFlag::None =>
+            ast::FStringPartView::Literal(s) => text.push_str(&s),
+            ast::FStringPartView::FString(f) => {
+                for item in f.elements() {
+                    match item.classify() {
+                        ast::InterpolatedStringElementKind::Literal(s) => text.push_str(s.value()),
+                        ast::InterpolatedStringElementKind::Interpolation(field)
+                            if field.debug_text().is_none()
+                                && field.format_spec().is_none()
+                                && field.conversion() == ast::ConversionFlag::None =>
                         {
-                            let id = field.expression.as_name_expr()?.id.as_str();
+                            let id = field.expression().as_name_expr()?.id();
                             if id == arg {
                                 text.push_str("__path__");
-                            } else if id != "__name__" || !allow_module(&field.expression) {
+                            } else if id != "__name__" || !allow_module(field.expression()) {
                                 return None;
                             }
                         }

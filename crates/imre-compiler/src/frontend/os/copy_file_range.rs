@@ -1,7 +1,7 @@
 use super::*;
 
 impl Checker<'_> {
-    pub(super) fn copy_file_range(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn copy_file_range(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         use FdOperation::*;
         let optional = self.types.optional(Type::Int);
         let params = [
@@ -27,21 +27,21 @@ impl Checker<'_> {
             kind: ExprKind::Builtin(Builtin::process(ProcessOperation::Fd(op)), args),
         };
         let mut descriptor = |value| {
-            let value = self.index_word(value, &call.func, false)?;
+            let value = self.index_word(value, call.func(), false)?;
             Ok::<_, Failure>(scope.hold(self, fd_op(TransferFd, Type::Int, vec![value])))
         };
         let src = descriptor(arg(0))?;
         let dst = descriptor(arg(1))?;
-        let count = self.index_word(arg(2), &call.func, false)?;
+        let count = self.index_word(arg(2), call.func(), false)?;
         let count = scope.hold(self, count);
         scope.hold(self, fd_op(CheckCopyCount, Type::None, vec![count.clone()]));
-        let source = self.copy_range_offset(arg(3), &call.func)?;
+        let source = self.copy_range_offset(arg(3), call.func())?;
         let source = scope.hold(self, source);
         scope.hold(
             self,
             fd_op(CheckCopyOffset, Type::None, vec![source.clone()]),
         );
-        let target = self.copy_range_offset(arg(4), &call.func)?;
+        let target = self.copy_range_offset(arg(4), call.func())?;
         Ok(scope.finish(fd_op(
             CopyFileRange,
             Type::Int,
@@ -49,16 +49,16 @@ impl Checker<'_> {
         )))
     }
 
-    fn copy_range_offset(&mut self, value: Expr, at: &ast::Expr) -> Result<Expr, String> {
+    fn copy_range_offset(&mut self, value: Expr, at: ast::Expr<'_>) -> Result<Expr, String> {
         let optional = self.types.optional(Type::Int);
         if value.ty == Type::None || value.ty == optional {
-            return self.coerce(value, optional, at);
+            return self.coerce(value, optional, &at);
         }
         if self.types.payload(value.ty).is_some() {
             let (slot, test, absent, present) = self.protocol_alternatives(value.ty).unwrap();
-            let absent = self.coerce(absent, optional, at)?;
+            let absent = self.coerce(absent, optional, &at)?;
             let index = self.index_word(present, at, false)?;
-            let present = self.coerce(index, optional, at)?;
+            let present = self.coerce(index, optional, &at)?;
             return Ok(Expr {
                 ty: optional,
                 kind: ExprKind::Scope {
@@ -76,6 +76,6 @@ impl Checker<'_> {
             });
         }
         let index = self.index_word(value, at, false)?;
-        self.coerce(index, optional, at)
+        self.coerce(index, optional, &at)
     }
 }

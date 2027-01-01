@@ -9,76 +9,78 @@ use super::*;
 pub(super) fn stores_backrefs(
     graph: &SourceGraph,
     owner: DefinitionId,
-    initializer: &ast::StmtFunctionDef,
+    initializer: ast::StmtFunctionDef<'_>,
     receiver: &str,
-    value: &ast::Expr,
+    value: ast::Expr<'_>,
 ) -> bool {
-    let ast::Expr::ListComp(comp) = value else {
+    let ast::ExprKind::ListComp(comp) = value.classify() else {
         return false;
     };
-    let [clause] = comp.generators.as_slice() else {
+    let Some([clause]) = comp.generators().as_array() else {
         return false;
     };
     let (Some(index), Some(range), Some(call)) = (
-        clause.target.as_name_expr(),
-        clause.iter.as_call_expr(),
-        comp.elt.as_call_expr(),
+        clause.target().as_name_expr(),
+        clause.iter().as_call_expr(),
+        comp.elt().as_call_expr(),
     ) else {
         return false;
     };
-    let Some(class) = call.func.as_name_expr() else {
+    let Some(class) = call.func().as_name_expr() else {
         return false;
     };
-    let name = class.id.as_str();
+    let name = class.id();
     let shadows = |n: &str| n == name || n == "range";
-    if clause.is_async
-        || !clause.ifs.is_empty()
-        || index.id == receiver
-        || index.id == name
-        || !graph.reads_builtin(owner.module, &range.func, "range")
-        || !range.arguments.keywords.is_empty()
-        || ast::helpers::any_over_expr(&clause.iter, |e| {
-            matches!(e, ast::Expr::Name(n) if n.id == receiver) || e.is_named_expr()
+    if clause.is_async()
+        || !clause.ifs().is_empty()
+        || index.id() == receiver
+        || index.id() == name
+        || !graph.reads_builtin(owner.module, range.func(), "range")
+        || !range.arguments().keywords().is_empty()
+        || ast::helpers::any_over_expr(clause.iter(), |e| {
+            matches!(e.classify(), ast::ExprKind::Name(n) if n.id() == receiver)
+                || e.is_named_expr()
         })
-        || !call.arguments.keywords.is_empty()
-        || !matches!(call.arguments.args.as_ref(), [ast::Expr::Name(parent), ast::Expr::Name(i)]
-            if parent.id == receiver && i.id == index.id)
+        || !call.arguments().keywords().is_empty()
+        || !matches!(call.arguments().args().as_array().map(|nodes|nodes.map(|node|node.classify())), Some([ast::ExprKind::Name(parent), ast::ExprKind::Name(i)])
+            if parent.id() == receiver && i.id() == index.id())
         || initializer
-            .parameters
+            .parameters()
             .iter()
             .any(|p| shadows(p.name().as_str()))
-        || crate::narrowing::assigned_names(&initializer.body)
+        || crate::narrowing::assigned_names(initializer.body())
             .iter()
             .any(|s| shadows(s))
     {
         return false;
     }
-    let Some(Binding::Definition(child)) = graph.resolve(owner.module, &call.func) else {
+    let Some(Binding::Definition(child)) = graph.resolve(owner.module, call.func()) else {
         return false;
     };
     if child.module != owner.module || child.statement >= owner.statement {
         return false;
     }
-    let Some(ast::Stmt::ClassDef(node)) = graph.modules[child.module]
+    let Some(ast::StmtKind::ClassDef(node)) = graph.modules[child.module]
         .parsed
         .suite()
         .get(child.statement)
+        .map(|node| node.classify())
     else {
         return false;
     };
-    if node.name.as_str() != name
-        || !node.decorator_list.is_empty()
-        || node.arguments.as_ref().is_some_and(|a| !a.is_empty())
+    if node.name().as_str() != name
+        || !node.decorator_list().is_empty()
+        || node.arguments().as_ref().is_some_and(|a| !a.is_empty())
     {
         return false;
     }
     // No descriptors, custom allocation, or finalizers, including those
     // invoked while unwinding after a failed element construction.
     let mut constructor = None;
-    for stmt in &node.body {
-        match stmt {
-            ast::Stmt::FunctionDef(method) if method.decorator_list.is_empty() => {
-                match method.name.as_str() {
+    for stmt in node.body() {
+        match stmt.classify() {
+            ast::StmtKind::FunctionDef(method) if method.decorator_list().is_empty() => {
+                match method.name().as_str() {
                     "__init__" if constructor.is_none() => constructor = Some(method),
                     "__init__" | "__new__" | "__del__" | "__setattr__" | "__getattribute__" => {
                         return false;
@@ -86,48 +88,50 @@ pub(super) fn stores_backrefs(
                     _ => (),
                 }
             }
-            ast::Stmt::Pass(_) => (),
-            ast::Stmt::Expr(s) if s.value.is_string_literal_expr() => (),
+            ast::StmtKind::Pass(_) => (),
+            ast::StmtKind::Expr(s) if s.value().is_string_literal_expr() => (),
             _ => return false,
         }
     }
     constructor.is_some_and(stores_only)
 }
 
-fn stores_only(init: &ast::StmtFunctionDef) -> bool {
-    if init.is_async
-        || init.parameters.len() != 3
-        || !init.parameters.kwonlyargs.is_empty()
-        || imre_ast::code_flags::is_generator(&init.body)
+fn stores_only(init: ast::StmtFunctionDef<'_>) -> bool {
+    if init.is_async()
+        || init.parameters().len() != 3
+        || !init.parameters().iter_keyword_only().next().is_none()
+        || imre_ast::code_flags::is_generator(init.body())
     {
         return false;
     }
-    let mut params = init.parameters.iter_non_variadic_params();
+    let mut params = init.parameters().iter_non_variadic();
     let (Some(child), Some(parent), Some(_)) = (params.next(), params.next(), params.next()) else {
         return false;
     };
     let this = child.name().as_str();
     let owner = parent.name().as_str();
     let mut stored = false;
-    for stmt in &init.body {
-        if matches!(stmt, ast::Stmt::Pass(_))
-            || matches!(stmt, ast::Stmt::Expr(s) if s.value.is_string_literal_expr())
+    for stmt in init.body() {
+        if matches!(stmt.classify(), ast::StmtKind::Pass(_))
+            || matches!(stmt.classify(), ast::StmtKind::Expr(s) if s.value().is_string_literal_expr())
         {
             continue;
         }
-        let Some(([target], value)) = initializer_assignment(init, stmt) else {
+        let Some((target, value)) = initializer_slot(init, stmt) else {
             return false;
         };
         if receiver_field(target, this).is_none_or(|field| field.starts_with("__")) {
             return false;
         }
-        if !stored && matches!(value, ast::Expr::Name(n) if n.id == owner) {
+        if !stored && matches!(value.classify(), ast::ExprKind::Name(n) if n.id() == owner) {
             stored = true;
         } else if ast::helpers::any_over_expr(value, |expr| {
-            matches!(expr, ast::Expr::Name(n) if n.id == this || n.id == owner || matches!(n.id.as_str(), "locals" | "vars" | "super"))
+            matches!(expr.classify(), ast::ExprKind::Name(n) if n.id() == this || n.id() == owner || matches!(n.id(), "locals" | "vars" | "super"))
                 || matches!(
-                    expr,
-                    ast::Expr::Named(_) | ast::Expr::Lambda(_) | ast::Expr::Generator(_)
+                    expr.classify(),
+                    ast::ExprKind::Named(_)
+                        | ast::ExprKind::Lambda(_)
+                        | ast::ExprKind::Generator(_)
                 )
         }) {
             return false;

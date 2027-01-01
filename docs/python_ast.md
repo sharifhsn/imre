@@ -16,8 +16,8 @@ variable-length lists share a pool of 32-bit words. Identifiers share a
 UTF-8 buffer. Only literal fields require a tagged scalar. No per-node
 attribute dictionary or per-edge reference count is needed.
 
-The runtime parser, its syntax views and its offset type come from
-[the fork at 1720ef0](https://github.com/sharifhsn/ruff/tree/1720ef03997ae951aa668afcbf83a409741a62f5).
+The runtime parser, syntax views and source offsets come from
+[the same fork revision as ty](https://github.com/sharifhsn/ruff/tree/591ce9d856ba5c02ddc33de5245d77cdc51380cf).
 The lowerer walks borrowed handles and list iterators. It never constructs
 a recursive boxed Ruff tree. The Python-facing arena is a separate schema.
 For example, Python represents parameter defaults separately, splits keys
@@ -26,28 +26,65 @@ The builder publishes a parent after its children and drops the whole
 destination on error. The compact input and destination coexist while this
 conversion runs. Peak memory still includes both.
 
-The standalone runtime now uses the flat parser throughout, including
-tokenization, the indentation lexer and Python literal rendering. Check
-with `cargo tree -p imre-runtime --edges normal`. The default `compiler`
-feature of `imre-ast` still enables the earlier syntax visitors on the
-compiler side. The runtime opts out of it. A combined workspace build can
-unify features, so inspect the actual deployment package separately.
+## Compiler syntax and incremental analysis
 
-The [first stage and baselines](../benchmarks/codon_native/results/2027-01-01/frontend/README.md)
-track linked size, live checks, native edits and peak memory. The next
-stage moves indexed nodes, their consumers and ty. Preserve the benefit of
-[stub replay](https://github.com/sharifhsn/ruff/commit/51d6e409) and
-[star import handling](https://github.com/sharifhsn/ruff/commit/c91f079d).
-Regenerate the index against the new arena. IDs are meaningful only inside
-the matching parsed module. Retain the source-indexing path on a cache miss.
+The parser, code generator, semantic index, ty and runtime all use one
+Ruff dependency graph. The compiler keeps a borrowed view of each parsed
+module while visiting it. The views carry an arena and a typed row ID,
+with source offsets in a separate table. For nodes that outlive a visitor,
+[`Syntax<T>`](../crates/imre-compiler/src/syntax.rs) retains the parsed
+revision alongside ty's typed node reference. A copied method can share
+the original class arena. Rewritten classes have their own tree, shared
+by their method handles. Replacing the body or parameters constructs the
+changed subtree with a builder. A child from a different arena is rejected
+even when both the kind and byte range match.
+
+This matters for incremental checking. A caller can rebuild a call with
+a different keyword of the same length. Reusing the original expression's
+inferred type by offset would apply a fact about another call. Resolve
+source identity through the current parsed revision before asking ty for
+a semantic fact. Source ranges still locate diagnostics. For expression
+and statement sequences, keep the original lists and iterate their views.
+A single target or a subscript with one argument can be handled directly
+without inventing a tuple or copying a list.
+
+Reparsing the same file can change the address of its arena. A verbatim
+copy can also move a node to a different row. The [rewrite builder](https://github.com/sharifhsn/ruff/blob/591ce9d856ba5c02ddc33de5245d77cdc51380cf/crates/ruff_python_ast/src/arena/rewrite.rs)
+keeps source keys in an opt-in side table. Ordinary parsing allocates no
+table. Use a destination ID to traverse and a source key to locate a
+candidate operand in the semantic index. Check the candidate against the
+current syntax, including its range, kind and fields. Replacements and
+their changed ancestors lose the original keys. Unchanged siblings keep
+theirs. This preserves builtin lookup in generator bodies when a pass
+rewrites the return annotation. A newly synthesized load at the same
+offset has no key.
 
 [Per-definition inference](https://github.com/astral-sh/ruff/pull/12269)
-explains why storing the same expression map at every granularity is costly.
-Use incremental semantic queries for facts about names, uses and definitions.
-Represent layout, lifetime and dispatch decisions separately where they
-depend on the set of reachable callers. [Child-reference validation](https://github.com/astral-sh/ruff/pull/30624)
-explains how checking IDs on insertion can avoid repeating the same checks
-on each edge. Keep external ID validation, rollback and diagnostic ranges.
+explains the cost of duplicating expression maps. Imre uses ty to resolve
+bindings, definitions, reachability and expression types. Layout, escape
+and dispatch proofs also depend on the set of actual callers, optimization
+policy and storage choices. Imre owns those decisions. A more precise
+incremental interface should depend on a callee's observed effects and
+result domain so unrelated edits need not invalidate the proofs.
+[Child-reference validation](https://github.com/astral-sh/ruff/pull/30624)
+motivates validating IDs when they enter an arena and retaining checks at
+external and cross-arena boundaries.
+
+The fork ports [stub replay](https://github.com/sharifhsn/ruff/commit/51d6e409)
+and [star import handling](https://github.com/sharifhsn/ruff/commit/c91f079d).
+The regenerated stub index is versioned for this layout. A cache miss
+indexes from the source. Rebuild it with
+[`tools/preindex-blob.sh`](../tools/preindex-blob.sh) when changing the fork.
+Use `TY_PREINDEX_VERIFY=1` to cross-check the replay.
+
+Inspect `cargo tree --locked -p imre-compiler --edges normal` and
+`cargo tree --locked -p imre-runtime --edges normal` separately.
+The runtime opts out of the compiler-only code generator and standard
+library tables. Cargo can unify features in a workspace build.
+The [first migration stage](../benchmarks/codon_native/results/2027-01-01/frontend/README.md)
+records the earlier runtime-only baseline.
+
+## Python-facing handles
 
 A borrowed view combines a file reference and an ID. Check numeric IDs at
 the file boundary. A child handle is meaningful only in its original file.

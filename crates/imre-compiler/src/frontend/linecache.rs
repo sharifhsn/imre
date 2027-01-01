@@ -16,7 +16,11 @@ impl Checker<'_> {
         }
     }
 
-    pub(super) fn linecache_call(&mut self, op: Op, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn linecache_call(
+        &mut self,
+        op: Op,
+        call: ast::ExprCall<'_>,
+    ) -> Result<Expr, String> {
         let none = Expr::none();
         let names: &[(&str, bool)] = match op {
             Op::Getline => &[
@@ -44,12 +48,12 @@ impl Checker<'_> {
             let v=Self::string_value(c.expr(node)?);
             match names[i].0 {
                 "filename" if v.ty == Type::Str || (op == Op::Check && v.ty == Type::None) => Ok(v),
-                "filename" => Err(error(c.source,node,"linecache filename requires a string")),
+                "filename" => Err(error(c.source,&node,"linecache filename requires a string")),
                 "lineno" if matches!(v.ty,Type::Int|Type::Float)=>Ok(v),
                 "lineno" if v.ty == Type::Bool=> Ok(Expr{ty:Type::Int,kind:ExprKind::Builtin(Builtin::Int(None),vec![v])}),
-                "lineno" => Err(error(c.source,node,"linecache line number requires int, bool or float")),
+                "lineno" => Err(error(c.source,&node,"linecache line number requires int, bool or float")),
                 _ if v.ty==Type::None || c.types.mapping(v.ty)==Some((Type::Str,Type::Str)) => Ok(v),
-                _ => Err(error(c.source,node,"linecache source loaders need a supported callable; only None or dict[str, str] globals are supported")),
+                _ => Err(error(c.source,&node,"linecache source loaders need a supported callable; only None or dict[str, str] globals are supported")),
             }
         })?;
         let returns = match op {

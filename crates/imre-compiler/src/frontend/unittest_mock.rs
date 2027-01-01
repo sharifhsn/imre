@@ -59,14 +59,14 @@ impl Checker<'_> {
         &mut self,
         class: usize,
         receiver: Expr,
-        attr: &ast::ExprAttribute,
+        attr: ast::ExprAttribute<'_>,
     ) -> Result<Expr, String> {
-        let name = attr.attr.as_str();
+        let name = attr.attr().as_str();
         if matches!(
             name,
             "attach_mock" | "configure_mock" | "mock_calls" | "method_calls" | "assert_has_calls"
         ) {
-            return Err(self.unsupported_builtin(&format!("unittest.mock.Mock.{name}"), attr));
+            return Err(self.unsupported_builtin(&format!("unittest.mock.Mock.{name}"), &attr));
         }
         // An unimplemented real member must never become a successful child mock.
         if name.starts_with('_')
@@ -86,7 +86,7 @@ impl Checker<'_> {
         {
             return Err(error(
                 self.source,
-                attr,
+                &attr,
                 "unsupported native unittest.mock member",
             ));
         }
@@ -101,26 +101,26 @@ impl Checker<'_> {
         })
     }
 
-    fn mock_argument(&mut self, node: &ast::Expr) -> Result<Expr, String> {
+    fn mock_argument(&mut self, node: ast::Expr<'_>) -> Result<Expr, String> {
         let value = self.evaluated_argument(node)?;
         if !matches!(
             value.ty,
             Type::Int | Type::Bool | Type::Str | Type::StrLiteral(_) | Type::Bytes | Type::None
         ) {
-            return Err(self.unsupported_builtin("unittest.mock object arguments", node));
+            return Err(self.unsupported_builtin("unittest.mock object arguments", &node));
         }
-        self.coerce(value, Type::ObjectValue, node)
+        self.coerce(value, Type::ObjectValue, &node)
     }
 
     pub(super) fn record_mock_call(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         class: usize,
         receiver: Expr,
     ) -> Result<Expr, String> {
         let target = self.classes.methods[class]
             .get("_record")
-            .ok_or_else(|| error(self.source, call, "missing native mock call recorder"))?;
+            .ok_or_else(|| error(self.source, &call, "missing native mock call recorder"))?;
         let (function, returns, positional, keywords) = (
             target.id,
             target.returns,
@@ -128,8 +128,8 @@ impl Checker<'_> {
             target.params[2].ty,
         );
         let args = call
-            .arguments
-            .args
+            .arguments()
+            .args()
             .iter()
             .map(|expr| self.mock_argument(expr))
             .collect::<Result<Vec<_>, _>>()?;
@@ -137,22 +137,22 @@ impl Checker<'_> {
             ty: self.types.tuple(vec![Type::ObjectValue; args.len()]),
             kind: ExprKind::Tuple(args),
         };
-        let args = self.coerce(tuple, positional, call)?;
+        let args = self.coerce(tuple, positional, &call)?;
         let kwargs = call
-            .arguments
-            .keywords
+            .arguments()
+            .keywords()
             .iter()
             .map(|kw| {
-                let name = kw.arg.as_ref().ok_or_else(|| {
+                let name = kw.arg().ok_or_else(|| {
                     error(
                         self.source,
-                        kw,
+                        &kw,
                         "native mock keyword unpacking requires fixed names",
                     )
                 })?;
                 Ok((
                     unpacking::string(name.as_str()),
-                    self.mock_argument(&kw.value)?,
+                    self.mock_argument(kw.value())?,
                 ))
             })
             .collect::<Result<_, String>>()?;

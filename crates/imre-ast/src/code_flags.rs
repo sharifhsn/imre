@@ -34,12 +34,12 @@ pub const INSPECT_FLAGS: &[(&str, u32)] = &[
 ];
 
 /// Flags determined by a function's signature and lexical scope.
-pub fn function_flags(params: Option<&ast::Parameters>, nested: bool, method: bool) -> u32 {
+pub fn function_flags(params: Option<ast::Parameters<'_>>, nested: bool, method: bool) -> u32 {
     let mut flags = OPTIMIZED | NEWLOCALS;
-    if params.is_some_and(|p| p.vararg.is_some()) {
+    if params.is_some_and(|p| p.first_vararg().is_some()) {
         flags |= VARARGS;
     }
-    if params.is_some_and(|p| p.kwarg.is_some()) {
+    if params.is_some_and(|p| p.last_kwarg().is_some()) {
         flags |= VARKEYWORDS;
     }
     if nested {
@@ -54,36 +54,36 @@ pub fn function_flags(params: Option<&ast::Parameters>, nested: bool, method: bo
 #[derive(Default)]
 struct Yields(bool);
 impl<'a> Visitor<'a> for Yields {
-    fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
+    fn visit_stmt(&mut self, stmt: ast::Stmt<'a>) {
         if !self.0 {
-            stacker::maybe_grow(128 * 1024, 2 * 1024 * 1024, || match stmt {
-                ast::Stmt::FunctionDef(function) => {
+            stacker::maybe_grow(128 * 1024, 2 * 1024 * 1024, || match stmt.classify() {
+                ast::StmtKind::FunctionDef(function) => {
                     for expr in crate::function_definition_expressions(function) {
                         self.visit_expr(expr);
                     }
                 }
-                ast::Stmt::ClassDef(class) => {
+                ast::StmtKind::ClassDef(class) => {
                     for expr in crate::class_definition_expressions(class) {
                         self.visit_expr(expr);
                     }
                 }
-                _ => visitor::walk_stmt(self, stmt),
+                _ => visitor::walk_stmt(self, stmt.classify()),
             });
         }
     }
-    fn visit_expr(&mut self, expr: &'a ast::Expr) {
-        match expr {
-            ast::Expr::Yield(_) | ast::Expr::YieldFrom(_) => self.0 = true,
-            ast::Expr::Lambda(lambda) if !self.0 => {
+    fn visit_expr(&mut self, expr: ast::Expr<'a>) {
+        match expr.classify() {
+            ast::ExprKind::Yield(_) | ast::ExprKind::YieldFrom(_) => self.0 = true,
+            ast::ExprKind::Lambda(lambda) if !self.0 => {
                 // Defaults run in the enclosing activation. Only the nested body is deferred.
-                if let Some(parameters) = &lambda.parameters {
+                if let Some(parameters) = lambda.parameters() {
                     for default in crate::parameter_defaults(parameters) {
                         self.visit_expr(default);
                     }
                 }
             }
             _ if !self.0 => stacker::maybe_grow(128 * 1024, 2 * 1024 * 1024, || {
-                visitor::walk_expr(self, expr)
+                visitor::walk_expr(self, expr.classify())
             }),
             _ => {}
         }
@@ -91,14 +91,14 @@ impl<'a> Visitor<'a> for Yields {
 }
 
 /// Whether a function body yields in its own scope.
-pub fn is_generator(body: &[ast::Stmt]) -> bool {
+pub fn is_generator(body: ast::Suite<'_>) -> bool {
     let mut yields = Yields::default();
     yields.visit_body(body);
     yields.0
 }
 
 /// Whether an expression-bodied function yields in its own scope.
-pub fn yields_in_expression(expr: &ast::Expr) -> bool {
+pub fn yields_in_expression(expr: ast::Expr<'_>) -> bool {
     let mut yields = Yields::default();
     yields.visit_expr(expr);
     yields.0
@@ -124,7 +124,12 @@ mod tests {
         let expected = [true, true, true, false, true, true, true, false];
         for (stmt, expected) in module.suite().iter().zip(expected) {
             let function = stmt.as_function_def_stmt().unwrap();
-            assert_eq!(is_generator(&function.body), expected, "{}", function.name);
+            assert_eq!(
+                is_generator(function.body()),
+                expected,
+                "{}",
+                function.name()
+            );
         }
     }
 }

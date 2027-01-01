@@ -27,13 +27,13 @@ impl Checker<'_> {
     pub(super) fn installation_call(
         &self,
         symbol: Intrinsic,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr> {
         calls::reject_unpacking(call, self.source)?;
         let layout = self.graph.python_layout.as_ref().unwrap();
-        let arguments = &call.arguments;
+        let arguments = &call.arguments();
         let literal =
-            |arg: &ast::Expr| error(self.source, arg, "sysconfig requires literal arguments");
+            |arg: ast::Expr<'_>| error(self.source, &arg, "sysconfig requires literal arguments");
         if symbol == Intrinsic::GetSitePackages {
             if !arguments.is_empty() {
                 return Err(self.unsupported_call(call));
@@ -41,7 +41,7 @@ impl Checker<'_> {
             let (flags, _) = self.graph.command_startup.as_ref().unwrap();
             let sites = layout
                 .site_packages(!flags.no_site)
-                .map(|path| path_string(&path, self.source, call))
+                .map(|path| path_string(&path, self.source, &call))
                 .collect::<Result<_>>()?;
             return Ok(Expr {
                 ty: self.types.list(Type::Str),
@@ -51,24 +51,26 @@ impl Checker<'_> {
         let name = if symbol == Intrinsic::GetSysconfigPaths {
             None
         } else {
-            let Some(ast::Expr::StringLiteral(name)) = arguments.find_argument_value("name", 0)
+            let Some(ast::ExprKind::StringLiteral(name)) = arguments
+                .find_argument_value("name", 0)
+                .map(|node| node.classify())
             else {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "sysconfig requires a literal name",
                 ));
             };
-            Some(name.value.to_str())
+            Some(name.value().to_str())
         };
         if symbol == Intrinsic::GetSysconfigVar {
             if arguments.len() != 1 {
                 return Err(self.unsupported_call(call));
             }
             return match name.unwrap() {
-                "base" | "platbase" => path_string(&layout.prefix, self.source, call),
+                "base" | "platbase" => path_string(&layout.prefix, self.source, &call),
                 "prefix" | "exec_prefix" | "installed_base" | "installed_platbase" => {
-                    path_string(&layout.base_prefix, self.source, call)
+                    path_string(&layout.base_prefix, self.source, &call)
                 }
                 "py_version_short" => Ok(unpacking::string(layout.version.clone())),
                 "EXT_SUFFIX" => Ok(unpacking::string(format!(
@@ -91,35 +93,45 @@ impl Checker<'_> {
         let scheme = match scheme {
             None if layout.venv_system_site.is_some() => "venv",
             None => "posix_prefix",
-            Some(ast::Expr::StringLiteral(s))
-                if matches!(s.value.to_str(), "posix_prefix" | "venv") =>
+            items0
+                if let Some(ast::ExprKind::StringLiteral(s)) =
+                    items0.map(|node| node.classify())
+                    && matches!(s.value().to_str(), "posix_prefix" | "venv") =>
             {
-                s.value.to_str()
+                s.value().to_str()
             }
             Some(arg) => {
                 return Err(error(
                     self.source,
-                    arg,
+                    &arg,
                     "expected a literal 'posix_prefix' or 'venv' scheme",
                 ));
             }
         };
         let expand = match expand {
             None => true,
-            Some(ast::Expr::BooleanLiteral(b)) => b.value,
+            items0
+                if let Some(ast::ExprKind::BooleanLiteral(b)) =
+                    items0.map(|node| node.classify()) =>
+            {
+                b.value()
+            }
             Some(arg) => return Err(literal(arg)),
         };
         let mut roots = Vec::new();
         match vars {
-            None | Some(ast::Expr::NoneLiteral(_)) => {}
-            Some(ast::Expr::Dict(dict)) => {
-                for item in &dict.items {
-                    let (Some(ast::Expr::StringLiteral(key)), ast::Expr::StringLiteral(value)) =
-                        (&item.key, &item.value)
+            None => {}
+            Some(v) if v.is_none_literal_expr() => {}
+            items0 if let Some(ast::ExprKind::Dict(dict)) = items0.map(|node| node.classify()) => {
+                for item in dict.items() {
+                    let (
+                        Some(ast::ExprKind::StringLiteral(key)),
+                        ast::ExprKind::StringLiteral(value),
+                    ) = (item.key.map(|e| e.classify()), item.value.classify())
                     else {
-                        return Err(literal(&item.value));
+                        return Err(literal(item.value));
                     };
-                    let key = key.value.to_str();
+                    let key = key.value().to_str();
                     if !matches!(key, "base" | "platbase" | "installed_base") {
                         return Err(error(
                             self.source,
@@ -127,7 +139,7 @@ impl Checker<'_> {
                             "unsupported sysconfig path variable",
                         ));
                     }
-                    roots.push((key, value.value.to_str()));
+                    roots.push((key, value.value().to_str()));
                 }
             }
             Some(arg) => return Err(literal(arg)),
@@ -136,7 +148,7 @@ impl Checker<'_> {
             layout
                 .path_with_vars(scheme, name, expand, &roots)
                 .map(unpacking::string)
-                .ok_or_else(|| error(self.source, call, "unknown sysconfig installation path"))
+                .ok_or_else(|| error(self.source, &call, "unknown sysconfig installation path"))
         };
         if let Some(name) = name {
             return path(name);

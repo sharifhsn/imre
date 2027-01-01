@@ -39,38 +39,42 @@ pub(crate) fn result(op: Statistic, types: &Types, args: &[Expr]) -> Option<Type
 impl Checker<'_> {
     pub(super) fn statistic(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         mut op: Statistic,
     ) -> Result<Expr, String> {
         use Statistic::*;
         let mut args = call
-            .arguments
-            .args
+            .arguments()
+            .args()
             .iter()
             .map(|operand| self.reduction_operand(operand))
             .collect::<Result<Vec<_>, _>>()?;
         if op == Quantiles && args.len() != 1 {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "statistics.quantiles expects one positional sequence",
             ));
         }
-        for kw in &call.arguments.keywords {
-            match (op, kw.arg.as_ref().map(|a| a.as_str())) {
+        for kw in call.arguments().keywords() {
+            match (op, kw.arg().as_ref().map(|a| a.as_str())) {
                 (MedianGrouped, Some("interval")) | (Quantiles | QuantilesInclusive, Some("n"))
                     if args.len() == 1 =>
                 {
-                    args.push(self.expr(&kw.value)?);
+                    args.push(self.expr(kw.value())?);
                 }
                 (Quantiles, Some("method")) => {
-                    op = match kw.value.as_string_literal_expr().map(|s| s.value.to_str()) {
+                    op = match kw
+                        .value()
+                        .as_string_literal_expr()
+                        .map(|s| s.value().to_str())
+                    {
                         Some("inclusive") => QuantilesInclusive,
                         Some("exclusive") => Quantiles,
                         _ => {
                             return Err(error(
                                 self.source,
-                                kw,
+                                &kw,
                                 "quantiles method must be a literal 'inclusive' or 'exclusive'",
                             ));
                         }
@@ -79,7 +83,7 @@ impl Checker<'_> {
                 _ => {
                     return Err(error(
                         self.source,
-                        kw,
+                        &kw,
                         "unsupported keyword for native statistics call",
                     ));
                 }
@@ -98,7 +102,7 @@ impl Checker<'_> {
                 _ => (),
             }
         }
-        let ty = result(op, self.types, &args).ok_or_else(|| error(self.source, call, match op {
+        let ty = result(op, self.types, &args).ok_or_else(|| error(self.source, &call, match op {
             Quantiles | QuantilesInclusive => "statistics.quantiles requires float data or at least two literal integer elements, and an integer n",
             Correlation | Covariance => "paired statistics require two matching native integer or float sequences",
             Mode | Multimode => "statistics modes require a list or tuple literal of integers, floats or strings",

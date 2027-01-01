@@ -62,7 +62,10 @@ impl ClassInfo<'_> {
         self.repr_override(id).is_some()
     }
 
-    pub(super) fn repr_override(&self, id: usize) -> Option<(DefinitionId, &ast::StmtFunctionDef)> {
+    pub(super) fn repr_override(
+        &self,
+        id: usize,
+    ) -> Option<(DefinitionId, ast::StmtFunctionDef<'_>)> {
         self.source_method(id, "__repr__")
     }
 
@@ -70,14 +73,14 @@ impl ClassInfo<'_> {
         &self,
         id: usize,
         name: &str,
-    ) -> Option<(DefinitionId, &ast::StmtFunctionDef)> {
+    ) -> Option<(DefinitionId, ast::StmtFunctionDef<'_>)> {
         for &owner in std::iter::once(&id).chain(&self.declarations.definitions[id].bases) {
             let class = &self.declarations.definitions[owner];
-            if let Some(method) = class.node.body.iter().rev().find_map(|stmt| {
+            if let Some(method) = class.node().body().iter().rev().find_map(|stmt| {
                 self.graph
                     .runtime_class_item(class.definition.module, stmt)
                     .as_function_def_stmt()
-                    .filter(|f| f.name.as_str() == name)
+                    .filter(|f| f.name().as_str() == name)
             }) {
                 return Some((class.definition, method));
             }
@@ -129,12 +132,12 @@ impl ClassInfo<'_> {
         for &id in std::iter::once(&class).chain(&classes[class].bases) {
             let record = &classes[id];
             if record.generated_initializer
-                || !record.node.decorator_list.is_empty()
+                || !record.node().decorator_list().is_empty()
                 || record
-                    .node
-                    .arguments
+                    .node()
+                    .arguments()
                     .as_ref()
-                    .is_some_and(|a| a.args.len() > 1 || !a.keywords.is_empty())
+                    .is_some_and(|a| a.args().len() > 1 || !a.keywords().is_empty())
             {
                 return false;
             }
@@ -145,28 +148,32 @@ impl ClassInfo<'_> {
             if owner != record.definition {
                 continue;
             }
-            if !init.decorator_list.is_empty() || init.is_async {
+            if !init.decorator_list().is_empty() || init.is_async() {
                 return false;
             }
-            let mut statements = init.body.iter();
+            let mut statements = init.body().iter();
             let Some(first) = statements.find(
-                |stmt| !matches!(stmt, ast::Stmt::Expr(e) if e.value.is_string_literal_expr()),
+                |stmt| !matches!(stmt.classify(), ast::StmtKind::Expr(e) if e.value().is_string_literal_expr()),
             ) else {
                 return false;
             };
-            if let ast::Stmt::If(guard) = first {
-                let [checks @ .., ast::Stmt::Raise(raise)] = guard.body.as_slice() else {
+            if let ast::StmtKind::If(guard) = first.classify() {
+                let Some((checks, (ast::StmtKind::Raise(raise),))) = guard
+                    .body()
+                    .split_last_chunk()
+                    .map(|(tail, [node0])| (tail, (node0.classify(),)))
+                else {
                     return false;
                 };
-                return self.graph.absent_condition(module, &guard.test) == Some(true)
+                return self.graph.absent_condition(module, guard.test()) == Some(true)
                     && checks.iter().all(|stmt| {
-                        matches!(stmt, ast::Stmt::Assert(a)
-                        if self.graph.absent_condition(module, &a.test) == Some(true))
+                        matches!(stmt.classify(), ast::StmtKind::Assert(a)
+                        if self.graph.absent_condition(module, a.test()) == Some(true))
                     })
-                    && raise.cause.is_none()
-                    && raise.exc.as_ref().is_some_and(|e| {
+                    && raise.cause().is_none()
+                    && raise.exc().as_ref().is_some_and(|e| {
                         matches!(
-                            self.graph.absent_value(module, e),
+                            self.graph.absent_value(module, *e),
                             Some(crate::modules::AbsentValue::Error(_))
                         )
                     });
@@ -174,27 +181,27 @@ impl ClassInfo<'_> {
             // Follow only a straight, resolved super().__init__(...) prefix.
             // Do not assume a child that bypasses or catches it is unavailable.
             let Some(receiver) = init
-                .parameters
-                .posonlyargs
-                .iter()
-                .chain(&init.parameters.args)
+                .parameters()
+                .iter_positionals()
+                .take_while(|p| p.is_positional_only())
+                .chain(init.parameters().iter_positional_or_keyword())
                 .next()
             else {
                 return false;
             };
-            let safe = |arg: &ast::Expr| {
+            let safe = |arg: ast::Expr<'_>| {
                 arg.as_name_expr()
-                    .is_some_and(|name| name.id.as_str() != receiver.name().as_str())
+                    .is_some_and(|name| name.id() != receiver.name().as_str())
             };
-            if let ast::Stmt::Expr(expr) = first
-                && let Some(call) = expr.value.as_call_expr()
+            if let ast::StmtKind::Expr(expr) = first.classify()
+                && let Some(call) = expr.value().as_call_expr()
                 && crate::classes::resolved_super_init(self.graph, module, call)
-                && call.arguments.args.iter().all(safe)
+                && call.arguments().args().iter().all(safe)
                 && call
-                    .arguments
-                    .keywords
+                    .arguments()
+                    .keywords()
                     .iter()
-                    .all(|kw| kw.arg.is_some() && safe(&kw.value))
+                    .all(|kw| kw.arg().is_some() && safe(kw.value()))
             {
                 continue;
             }
@@ -214,7 +221,7 @@ impl ClassInfo<'_> {
                 for layout in self.declarations.concrete_layouts(id) {
                     let class = &self.declarations.definitions[layout];
                     if let Some((owner, method)) = self.repr_override(layout) {
-                        if !method.is_async && !self.graph.includes_method(owner.module, method) {
+                        if !method.is_async() && !self.graph.includes_method(owner.module, method) {
                             methods.insert((owner.module, method.start()));
                         }
                     } else if class.dataclass.is_some_and(|d| d.repr) {
@@ -294,7 +301,7 @@ impl Checker<'_> {
         let receiver = self.classes.declarations.definitions[class].definition;
         if self.graph.reachable_only()
             && let Some((owner, method)) = self.classes.source_method(class, name)
-            && !(name == "__repr__" && method.is_async)
+            && !(name == "__repr__" && method.is_async())
             && (!self.graph.includes_method(owner.module, method)
                 // A reachable classmethod may still lack a binding on a subclass.
                 || (owner != receiver
@@ -810,26 +817,26 @@ impl Checker<'_> {
     /// `type(record)()` uses the default constructor of the actual fixed layout.
     pub(super) fn construct_receiver_type(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Option<Expr>, String> {
-        let ast::Expr::Call(ty) = &*call.func else {
+        let ast::ExprKind::Call(ty) = call.func().classify() else {
             return Ok(None);
         };
-        if !self.unshadowed_builtin(&ty.func, "type") || !ty.arguments.keywords.is_empty() {
+        if !self.unshadowed_builtin(ty.func(), "type") || !ty.arguments().keywords().is_empty() {
             return Ok(None);
         }
-        let [arg] = ty.arguments.args.as_ref() else {
+        let Some([arg]) = ty.arguments().args().as_array() else {
             return Ok(None);
         };
         let receiver = self.expr(arg)?;
         let Type::Class(base) = receiver.ty else {
             return Err(error(
                 self.source,
-                arg,
+                &arg,
                 "type(value) construction requires a fixed record",
             ));
         };
-        let value = self.dispatch_record(base, receiver, call, |checker, class, _| {
+        let value = self.dispatch_record(base, receiver, &call, |checker, class, _| {
             checker.construct(call, class)
         })?;
         Ok(Some(value))

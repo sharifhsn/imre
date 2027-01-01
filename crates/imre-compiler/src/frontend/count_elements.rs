@@ -20,57 +20,57 @@ fn raise(kind: &str, message: String, mut arguments: Vec<Expr>) -> Expr {
 impl Checker<'_> {
     /// A rejected argument still evaluates as a value. Empty container layouts
     /// cannot escape from a call which always raises.
-    fn count_argument(&mut self, arg: &ast::Expr) -> Result<Expr, String> {
-        match arg {
-            ast::Expr::Dict(d) if d.items.is_empty() => {
+    fn count_argument(&mut self, arg: ast::Expr<'_>) -> Result<Expr, String> {
+        match arg.classify() {
+            ast::ExprKind::Dict(d) if d.items().is_empty() => {
                 self.expr_expected(arg, self.types.dict(Type::Int, Type::Int))
             }
-            ast::Expr::List(l) if l.elts.is_empty() => self.expr_expected(arg, Type::ListInt),
+            ast::ExprKind::List(l) if l.elts().is_empty() => self.expr_expected(arg, Type::ListInt),
             _ => self.expr(arg),
         }
     }
 
-    pub(super) fn count_elements(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn count_elements(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         calls::reject_unpacking(call, self.source)?;
-        if let ast::Expr::Attribute(attr) = call.func.as_ref()
-            && self.graph.resolve(self.module, &attr.value)
+        if let ast::ExprKind::Attribute(attr) = call.func().classify()
+            && self.graph.resolve(self.module, attr.value())
                 == Some(Binding::IntrinsicModule(IntrinsicModule::Collections))
         {
             self.graph
                 .checked_builtin_attribute(self.module, attr.range());
         }
-        if call.arguments.args.len() != 2 || !call.arguments.keywords.is_empty() {
-            let message = if call.arguments.keywords.is_empty() {
+        if call.arguments().args().len() != 2 || !call.arguments().keywords().is_empty() {
+            let message = if call.arguments().keywords().is_empty() {
                 format!(
                     "_count_elements expected 2 arguments, got {}",
-                    call.arguments.args.len()
+                    call.arguments().args().len()
                 )
             } else {
                 "_collections._count_elements() takes no keyword arguments".to_owned()
             };
             let arguments = call
-                .arguments
-                .args
+                .arguments()
+                .args()
                 .iter()
-                .chain(call.arguments.keywords.iter().map(|k| &k.value))
+                .chain(call.arguments().keywords().iter().map(|k| k.value()))
                 .map(|arg| self.count_argument(arg))
                 .collect::<std::result::Result<Vec<_>, _>>()?;
             return Ok(raise("TypeError", message, arguments));
         }
-        let target = &call.arguments.args[0];
-        let source = &call.arguments.args[1];
+        let target = &call.arguments().args().at(0);
+        let source = &call.arguments().args().at(1);
         let mut scope = calls::ArgumentScope::default();
-        let owner = if matches!(target, ast::Expr::Dict(d) if d.items.is_empty()) {
+        let owner = if matches!(target.classify(), ast::ExprKind::Dict(d) if d.items().is_empty()) {
             None
         } else {
-            Some(self.expr(target)?)
+            Some(self.expr(*target)?)
         };
         let hint = owner
             .as_ref()
             .and_then(|v| self.types.mapping(v.ty))
             .map(|(key, _)| key);
         // Counter.update consumes a mapping's counts; this helper consumes its keys.
-        let mut input = self.counter_input(source, hint)?;
+        let mut input = self.counter_input(*source, hint)?;
         if let Iteration::Container { iterable, .. } = &mut input {
             if matches!(
                 iterable.ty,
@@ -83,7 +83,7 @@ impl Checker<'_> {
                 };
                 let mapping = match owner {
                     Some(v) => v,
-                    None => self.count_argument(target)?,
+                    None => self.count_argument(*target)?,
                 };
                 return Ok(raise(
                     "TypeError",
@@ -101,7 +101,7 @@ impl Checker<'_> {
         let mapping = match owner {
             Some(value) => value,
             None if self.types.hashable_key(key_ty) => {
-                self.expr_expected(target, self.types.dict(key_ty, Type::Int))?
+                self.expr_expected(*target, self.types.dict(key_ty, Type::Int))?
             }
             None => {
                 return Err(error(

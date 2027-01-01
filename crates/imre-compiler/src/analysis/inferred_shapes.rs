@@ -3,15 +3,18 @@ use std::rc::Rc;
 
 use ruff_python_ast::token::{TokenKind, Tokens};
 use ruff_python_ast::visitor::{Visitor, walk_body, walk_expr, walk_stmt};
-use ruff_python_ast::{Comprehension, Expr, Number, Stmt, UnaryOp};
-use ruff_text_size::TextSize;
+use ruff_python_ast::{Expr, Number, Stmt, UnaryOp};
+use ruff_text_size::{Ranged, TextSize};
 
 const MAX_DEPTH: usize = 256;
 const MAX_TUPLE_SLOTS: usize = 16_384;
 
 /// A flat series of assignments can construct a type much deeper than any one
 /// expression. ty recursively maps inferred container types at generic calls.
-pub(super) fn check<'a>(body: &'a [Stmt], tokens: &Tokens) -> Result<(), (&'a Expr, &'static str)> {
+pub(super) fn check<'a>(
+    body: ruff_python_ast::Suite<'a>,
+    tokens: &Tokens,
+) -> Result<(), (Expr<'a>, &'static str)> {
     if tokens.len() <= MAX_DEPTH && !tokens.iter().any(|token| token.kind() == TokenKind::Class) {
         return Ok(());
     }
@@ -21,12 +24,12 @@ pub(super) fn check<'a>(body: &'a [Stmt], tokens: &Tokens) -> Result<(), (&'a Ex
         read_shapes: HashMap::new(),
         fixed: body
             .iter()
-            .filter_map(|stmt| match stmt {
-                Stmt::ClassDef(class) => Some(class.name.as_str()),
-                Stmt::FunctionDef(function)
-                    if function.returns.as_deref().is_some_and(scalar_annotation) =>
+            .filter_map(|stmt| match stmt.classify() {
+                ruff_python_ast::StmtKind::ClassDef(class) => Some(class.name().as_str()),
+                ruff_python_ast::StmtKind::FunctionDef(function)
+                    if function.returns().is_some_and(scalar_annotation) =>
                 {
-                    Some(function.name.as_str())
+                    Some(function.name().as_str())
                 }
                 _ => None,
             })
@@ -40,9 +43,9 @@ pub(super) fn check<'a>(body: &'a [Stmt], tokens: &Tokens) -> Result<(), (&'a Ex
     shapes.error.map_or(Ok(()), Err)
 }
 
-fn scalar_annotation(expr: &Expr) -> bool {
-    matches!(expr, Expr::NoneLiteral(_))
-        || matches!(expr, Expr::Name(name) if matches!(name.id.as_str(), "str" | "bytes" | "int" | "bool" | "float"))
+fn scalar_annotation(expr: Expr<'_>) -> bool {
+    matches!(expr.classify(), ruff_python_ast::ExprKind::NoneLiteral(_))
+        || matches!(expr.classify(), ruff_python_ast::ExprKind::Name(name) if matches!(name.id(), "str" | "bytes" | "int" | "bool" | "float"))
 }
 
 #[derive(Clone, Default)]
@@ -143,15 +146,17 @@ impl Shape {
     }
 }
 
-fn literal_index(expr: &Expr) -> Option<isize> {
-    let (expr, negative) = match expr {
-        Expr::UnaryOp(node) if node.op == UnaryOp::USub => (&*node.operand, true),
-        expr => (expr, false),
+fn literal_index(expr: Expr<'_>) -> Option<isize> {
+    let (expr, negative) = match expr.classify() {
+        ruff_python_ast::ExprKind::UnaryOp(node) if node.op() == UnaryOp::USub => {
+            (node.operand(), true)
+        }
+        expr => (expr.view(), false),
     };
-    let Expr::NumberLiteral(node) = expr else {
+    let ruff_python_ast::ExprKind::NumberLiteral(node) = expr.classify() else {
         return None;
     };
-    let Number::Int(value) = &node.value else {
+    let Number::Int(value) = &node.value() else {
         return None;
     };
     let index = isize::try_from(value.as_i64()?).ok()?;
@@ -162,20 +167,20 @@ fn literal_index(expr: &Expr) -> Option<isize> {
     }
 }
 
-fn bind_target<'a>(target: &'a Expr, shape: Shape, bind: &mut impl FnMut(&'a str, Shape)) {
-    let elements = match target {
-        Expr::Name(node) => return bind(node.id.as_str(), shape),
+fn bind_target<'a>(target: Expr<'a>, shape: Shape, bind: &mut impl FnMut(&'a str, Shape)) {
+    let elements = match target.classify() {
+        ruff_python_ast::ExprKind::Name(node) => return bind(node.id(), shape),
         // A starred target receives a list of the remaining elements.
-        Expr::Starred(node) => {
-            return bind_target(&node.value, Shape::list(shape.depth + 1, 1), bind);
+        ruff_python_ast::ExprKind::Starred(node) => {
+            return bind_target(node.value(), Shape::list(shape.depth + 1, 1), bind);
         }
-        Expr::Tuple(node) => &node.elts,
-        Expr::List(node) => &node.elts,
+        ruff_python_ast::ExprKind::Tuple(node) => &node.elts(),
+        ruff_python_ast::ExprKind::List(node) => &node.elts(),
         _ => return,
     };
     let star = elements
         .iter()
-        .position(|elt| matches!(elt, Expr::Starred(_)));
+        .position(|elt| matches!(elt.classify(), ruff_python_ast::ExprKind::Starred(_)));
     for (index, element) in elements.iter().enumerate() {
         let field = match star {
             Some(star) if index == star => {
@@ -198,7 +203,7 @@ struct Shapes<'a> {
     conditional: bool,
     receiver: Option<&'a str>,
     fields: HashMap<&'a str, Shape>,
-    error: Option<(&'a Expr, &'static str)>,
+    error: Option<(Expr<'a>, &'static str)>,
 }
 
 impl<'a> Shapes<'a> {
@@ -214,30 +219,35 @@ impl<'a> Shapes<'a> {
             .unwrap_or_default()
     }
 
-    fn field<'v>(&self, expr: &'v Expr) -> Option<&'v str> {
+    fn field<'v>(&self, expr: Expr<'v>) -> Option<&'v str> {
         let attr = expr.as_attribute_expr()?;
-        let receiver = attr.value.as_name_expr()?.id.as_str();
-        (Some(receiver) == self.receiver).then_some(attr.attr.as_str())
+        let receiver = attr.value().as_name_expr()?.id();
+        (Some(receiver) == self.receiver).then_some(attr.attr().as_str())
     }
 
-    fn shape(&self, value: &Expr, locals: &[(&str, Shape)]) -> Shape {
-        match value {
-            Expr::Attribute(_) => self
+    fn shape(&self, value: Expr<'_>, locals: &[(&str, Shape)]) -> Shape {
+        match value.classify() {
+            ruff_python_ast::ExprKind::Attribute(_) => self
                 .field(value)
                 .and_then(|name| self.fields.get(name))
                 .cloned()
                 .unwrap_or_default(),
-            Expr::Name(node) => locals
+            ruff_python_ast::ExprKind::Name(node) => locals
                 .iter()
                 .rev()
-                .find(|(name, _)| *name == node.id.as_str())
+                .find(|(name, _)| *name == node.id())
                 .map(|(_, shape)| shape)
-                .or_else(|| self.read_shapes.get(&node.range.start()))
+                .or_else(|| self.read_shapes.get(&node.range().start()))
                 .cloned()
-                .unwrap_or_else(|| self.lookup(node.id.as_str())),
-            Expr::Tuple(node) if !node.elts.iter().any(|elt| matches!(elt, Expr::Starred(_))) => {
+                .unwrap_or_else(|| self.lookup(node.id())),
+            ruff_python_ast::ExprKind::Tuple(node)
+                if !node
+                    .elts()
+                    .iter()
+                    .any(|elt| matches!(elt.classify(), ruff_python_ast::ExprKind::Starred(_))) =>
+            {
                 let fields: Vec<_> = node
-                    .elts
+                    .elts()
                     .iter()
                     .map(|elt| self.shape(elt, locals))
                     .collect();
@@ -258,16 +268,16 @@ impl<'a> Shapes<'a> {
                     },
                 }
             }
-            Expr::Dict(node) => {
+            ruff_python_ast::ExprKind::Dict(node) => {
                 let mut depth = 1;
                 let mut key_depth = 0;
-                for item in &node.items {
+                for item in node.items() {
                     if let Some(key) = &item.key {
-                        let key = self.depth_in(key, locals);
+                        let key = self.depth_in(*key, locals);
                         key_depth = key_depth.max(key);
-                        depth = depth.max(1 + key.max(self.depth_in(&item.value, locals)));
+                        depth = depth.max(1 + key.max(self.depth_in(item.value, locals)));
                     } else {
-                        let mapping = self.shape(&item.value, locals);
+                        let mapping = self.shape(item.value, locals);
                         depth = depth.max(mapping.depth);
                         key_depth = key_depth.max(mapping.iteration_depth());
                     }
@@ -277,20 +287,19 @@ impl<'a> Shapes<'a> {
                     contents: Contents::Dict { key_depth },
                 }
             }
-            Expr::DictComp(node) => {
-                let bindings = self.comprehension_bindings(&node.generators, locals);
-                let key_depth =
-                    self.depth_in(node.key.as_deref().unwrap_or(&node.value), &bindings);
-                let depth = 1 + key_depth.max(self.depth_in(&node.value, &bindings));
+            ruff_python_ast::ExprKind::DictComp(node) => {
+                let bindings = self.comprehension_bindings(node.generators(), locals);
+                let key_depth = self.depth_in(node.key().unwrap_or(node.value()), &bindings);
+                let depth = 1 + key_depth.max(self.depth_in(node.value(), &bindings));
                 Shape {
                     depth,
                     contents: Contents::Dict { key_depth },
                 }
             }
-            Expr::List(node) => {
+            ruff_python_ast::ExprKind::List(node) => {
                 let mut depth = 0;
                 let mut common = None::<usize>;
-                for item in &node.elts {
+                for item in node.elts() {
                     let item = self.shape(item, locals);
                     depth = depth.max(item.depth);
                     let layers = item.list_layers();
@@ -298,30 +307,33 @@ impl<'a> Shapes<'a> {
                 }
                 Shape::list(depth + 1, common.unwrap_or(0) + 1)
             }
-            Expr::ListComp(_) => Shape::list(self.depth_in(value, locals), 1),
-            Expr::Call(node) => {
-                let rank = |arg: &Expr| self.depth_in(arg, locals);
-                let max_depth = |args: &[Expr]| args.iter().map(rank).max().unwrap_or(0);
-                let name = node.func.as_name_expr().map(|name| name.id.as_str());
-                let args = &node.arguments.args;
+            ruff_python_ast::ExprKind::ListComp(_) => Shape::list(self.depth_in(value, locals), 1),
+            ruff_python_ast::ExprKind::Call(node) => {
+                let rank = |arg: Expr<'_>| self.depth_in(arg, locals);
+                let max_depth = |args: ruff_python_ast::NodeList<
+                    '_,
+                    ruff_python_ast::kind::Expr,
+                >| args.iter().map(rank).max().unwrap_or(0);
+                let name = node.func().as_name_expr().map(|name| name.id());
+                let args = &node.arguments().args();
                 let unknown_call_depth = |receiver| {
-                    max_depth(args).max(receiver).max(
-                        node.arguments
-                            .keywords
+                    max_depth(*args).max(receiver).max(
+                        node.arguments()
+                            .keywords()
                             .iter()
-                            .map(|kw| rank(&kw.value))
+                            .map(|kw| rank(kw.value()))
                             .max()
                             .unwrap_or(0),
                     )
                 };
-                if let Some(attr) = node.func.as_attribute_expr()
-                    && (attr.attr.as_str() == "pop"
-                        || (attr.attr.as_str() == "copy" && node.arguments.is_empty()))
+                if let Some(attr) = node.func().as_attribute_expr()
+                    && (attr.attr().as_str() == "pop"
+                        || (attr.attr().as_str() == "copy" && node.arguments().is_empty()))
                 {
-                    let receiver = self.shape(&attr.value, locals);
+                    let receiver = self.shape(attr.value(), locals);
                     return if receiver.list_layers() == 0 {
                         Shape::plain(unknown_call_depth(receiver.depth))
-                    } else if attr.attr.as_str() == "copy" {
+                    } else if attr.attr().as_str() == "copy" {
                         receiver
                     } else {
                         receiver.element(None)
@@ -334,7 +346,7 @@ impl<'a> Shapes<'a> {
                         .unwrap_or_default();
                     return Shape::list(1 + input.iteration_depth(), input.item_list_layers() + 1);
                 }
-                let item_depth = |arg: &Expr| self.shape(arg, locals).iteration_depth();
+                let item_depth = |arg: Expr<'_>| self.shape(arg, locals).iteration_depth();
                 Shape::plain(match name {
                     // Both the iterator and the tuple around its items add a level.
                     Some("zip") => 2 + args.iter().map(item_depth).max().unwrap_or(0),
@@ -350,24 +362,27 @@ impl<'a> Shapes<'a> {
                     ) => 0,
                     Some(name) if self.fixed.contains(name) => 0,
                     _ => unknown_call_depth(
-                        node.func
+                        node.func()
                             .as_attribute_expr()
-                            .map_or(0, |attr| rank(&attr.value)),
+                            .map_or(0, |attr| rank(attr.value())),
                     ),
                 })
             }
-            Expr::Subscript(node) if !matches!(&*node.slice, Expr::Slice(_)) => self
-                .shape(&node.value, locals)
-                .element(literal_index(&node.slice)),
-            Expr::Named(node) => self.shape(&node.value, locals),
+            ruff_python_ast::ExprKind::Subscript(node)
+                if !matches!(node.slice().classify(), ruff_python_ast::ExprKind::Slice(_)) =>
+            {
+                self.shape(node.value(), locals)
+                    .element(literal_index(node.slice()))
+            }
+            ruff_python_ast::ExprKind::Named(node) => self.shape(node.value(), locals),
             _ => Shape::plain(self.depth_in(value, locals)),
         }
     }
 
     fn iteration_bindings<'v>(
         &self,
-        target: &'v Expr,
-        iter: &'v Expr,
+        target: Expr<'v>,
+        iter: Expr<'v>,
         locals: &[(&'v str, Shape)],
     ) -> (usize, HashMap<&'v str, Shape>) {
         let bindings = |item: Shape| {
@@ -380,10 +395,16 @@ impl<'a> Shapes<'a> {
         };
         // For a literal iterable, bind each possible row before joining its
         // names. A repeated name within a row takes its last assignment.
-        if let Expr::List(list) = iter
-            && matches!(target, Expr::Tuple(_) | Expr::List(_))
-            && let Some((first, rest)) = list.elts.split_first()
-            && !list.elts.iter().any(|elt| matches!(elt, Expr::Starred(_)))
+        if let ruff_python_ast::ExprKind::List(list) = iter.classify()
+            && matches!(
+                target.classify(),
+                ruff_python_ast::ExprKind::Tuple(_) | ruff_python_ast::ExprKind::List(_)
+            )
+            && let Some((first, rest)) = list.elts().split_first()
+            && !list
+                .elts()
+                .iter()
+                .any(|elt| matches!(elt.classify(), ruff_python_ast::ExprKind::Starred(_)))
         {
             let (mut deepest, mut names) = bindings(self.shape(first, locals));
             for row in rest {
@@ -412,12 +433,12 @@ impl<'a> Shapes<'a> {
 
     fn comprehension_bindings<'v>(
         &self,
-        generators: &'v [Comprehension],
+        generators: ruff_python_ast::NodeList<'v, ruff_python_ast::kind::Comprehension>,
         locals: &[(&'v str, Shape)],
     ) -> Vec<(&'v str, Shape)> {
         let mut bindings = locals.to_vec();
         for gen_ in generators {
-            let (_, names) = self.iteration_bindings(&gen_.target, &gen_.iter, &bindings);
+            let (_, names) = self.iteration_bindings(gen_.target(), gen_.iter(), &bindings);
             bindings.extend(names);
         }
         bindings
@@ -425,50 +446,66 @@ impl<'a> Shapes<'a> {
 
     fn comprehension<'v>(
         &self,
-        generators: &'v [Comprehension],
-        values: &[&'v Expr],
+        generators: ruff_python_ast::NodeList<'v, ruff_python_ast::kind::Comprehension>,
+        values: &[Expr<'v>],
         locals: &[(&'v str, Shape)],
     ) -> usize {
         let bindings = self.comprehension_bindings(generators, locals);
         1 + values
             .iter()
-            .map(|e| self.depth_in(e, &bindings))
+            .map(|e| self.depth_in(*e, &bindings))
             .max()
             .unwrap_or(0)
     }
 
-    fn depth_in<'v>(&self, value: &'v Expr, locals: &[(&'v str, Shape)]) -> usize {
-        let rank = |e: &'v Expr| self.depth_in(e, locals);
-        let max_depth = |items: &'v [Expr]| items.iter().map(rank).max().unwrap_or(0);
-        match value {
-            Expr::Name(_) | Expr::Attribute(_) => self.shape(value, locals).depth,
-            Expr::Tuple(node) => 1 + max_depth(&node.elts),
-            Expr::List(node) => 1 + max_depth(&node.elts),
-            Expr::Set(node) => 1 + max_depth(&node.elts),
-            Expr::Dict(_) | Expr::DictComp(_) => self.shape(value, locals).depth,
-            Expr::BoolOp(node) => max_depth(&node.values),
-            Expr::If(node) => rank(&node.body).max(rank(&node.orelse)),
-            Expr::Named(node) => rank(&node.value),
-            Expr::Starred(node) => rank(&node.value).saturating_sub(1),
-            Expr::Subscript(node) if matches!(&*node.slice, Expr::Slice(_)) => rank(&node.value),
-            Expr::Subscript(_) => self.shape(value, locals).depth,
-            Expr::ListComp(node) => self.comprehension(&node.generators, &[&node.elt], locals),
-            Expr::SetComp(node) => self.comprehension(&node.generators, &[&node.elt], locals),
-            Expr::Generator(node) => self.comprehension(&node.generators, &[&node.elt], locals),
-            Expr::Call(_) => self.shape(value, locals).depth,
-            Expr::BinOp(node) => rank(&node.left).max(rank(&node.right)),
+    fn depth_in<'v>(&self, value: Expr<'v>, locals: &[(&'v str, Shape)]) -> usize {
+        let rank = |e: Expr<'v>| self.depth_in(e, locals);
+        let max_depth = |items: ruff_python_ast::NodeList<'v, ruff_python_ast::kind::Expr>| {
+            items.iter().map(rank).max().unwrap_or(0)
+        };
+        match value.classify() {
+            ruff_python_ast::ExprKind::Name(_) | ruff_python_ast::ExprKind::Attribute(_) => {
+                self.shape(value, locals).depth
+            }
+            ruff_python_ast::ExprKind::Tuple(node) => 1 + max_depth(node.elts()),
+            ruff_python_ast::ExprKind::List(node) => 1 + max_depth(node.elts()),
+            ruff_python_ast::ExprKind::Set(node) => 1 + max_depth(node.elts()),
+            ruff_python_ast::ExprKind::Dict(_) | ruff_python_ast::ExprKind::DictComp(_) => {
+                self.shape(value, locals).depth
+            }
+            ruff_python_ast::ExprKind::BoolOp(node) => max_depth(node.values()),
+            ruff_python_ast::ExprKind::If(node) => rank(node.body()).max(rank(node.orelse())),
+            ruff_python_ast::ExprKind::Named(node) => rank(node.value()),
+            ruff_python_ast::ExprKind::Starred(node) => rank(node.value()).saturating_sub(1),
+            ruff_python_ast::ExprKind::Subscript(node)
+                if matches!(node.slice().classify(), ruff_python_ast::ExprKind::Slice(_)) =>
+            {
+                rank(node.value())
+            }
+            ruff_python_ast::ExprKind::Subscript(_) => self.shape(value, locals).depth,
+            ruff_python_ast::ExprKind::ListComp(node) => {
+                self.comprehension(node.generators(), &[node.elt()], locals)
+            }
+            ruff_python_ast::ExprKind::SetComp(node) => {
+                self.comprehension(node.generators(), &[node.elt()], locals)
+            }
+            ruff_python_ast::ExprKind::Generator(node) => {
+                self.comprehension(node.generators(), &[node.elt()], locals)
+            }
+            ruff_python_ast::ExprKind::Call(_) => self.shape(value, locals).depth,
+            ruff_python_ast::ExprKind::BinOp(node) => rank(node.left()).max(rank(node.right())),
             _ => 0,
         }
     }
 
-    fn check_depth(&mut self, target: &'a Expr, depth: usize) {
+    fn check_depth(&mut self, target: Expr<'a>, depth: usize) {
         if depth > MAX_DEPTH {
             self.error
                 .get_or_insert((target, "inferred container nesting exceeds 256 levels"));
         }
     }
 
-    fn bind(&mut self, target: &'a Expr, shape: Shape, definite: bool) {
+    fn bind(&mut self, target: Expr<'a>, shape: Shape, definite: bool) {
         self.check_depth(target, shape.depth);
         if let Some(name) = self.field(target) {
             if shape.tuple_slots() > MAX_TUPLE_SLOTS {
@@ -523,7 +560,7 @@ impl<'a> Shapes<'a> {
 }
 
 impl<'a> Visitor<'a> for Shapes<'a> {
-    fn visit_body(&mut self, body: &'a [Stmt]) {
+    fn visit_body(&mut self, body: ruff_python_ast::Suite<'a>) {
         // Within an arm, a completed assignment is definite for the next
         // statement. Across arms use the conservative facts in the scope.
         self.straight_line.clear();
@@ -531,36 +568,39 @@ impl<'a> Visitor<'a> for Shapes<'a> {
         self.straight_line.clear();
     }
 
-    fn visit_stmt(&mut self, stmt: &'a Stmt) {
+    fn visit_stmt(&mut self, stmt: Stmt<'a>) {
         if self.error.is_some() {
             return;
         }
-        match stmt {
-            Stmt::Assign(node) => {
-                self.visit_expr(&node.value);
-                let shape = self.shape(&node.value, &[]);
-                for target in &node.targets {
+        match stmt.classify() {
+            ruff_python_ast::StmtKind::Assign(node) => {
+                self.visit_expr(node.value());
+                let shape = self.shape(node.value(), &[]);
+                for target in node.targets() {
                     self.bind(target, shape.clone(), true);
                 }
             }
-            Stmt::AnnAssign(node) => {
-                if let Some(value) = &node.value {
-                    self.visit_expr(value);
-                    self.bind(&node.target, self.shape(value, &[]), true);
+            ruff_python_ast::StmtKind::AnnAssign(node) => {
+                if let Some(value) = &node.value() {
+                    self.visit_expr(*value);
+                    self.bind(node.target(), self.shape(*value, &[]), true);
                 }
             }
-            Stmt::FunctionDef(_) | Stmt::ClassDef(_) => {
+            ruff_python_ast::StmtKind::FunctionDef(_) | ruff_python_ast::StmtKind::ClassDef(_) => {
                 self.straight_line.clear();
                 self.scopes.push(HashMap::new());
                 let outer = std::mem::take(&mut self.conditional);
                 let receiver = self.receiver.take();
                 let fields = std::mem::take(&mut self.fields);
-                if let Stmt::FunctionDef(function) = stmt {
-                    if function.name.as_str() == "__init__" {
-                        self.receiver =
-                            function.parameters.iter().next().map(|p| p.name().as_str());
+                if let ruff_python_ast::StmtKind::FunctionDef(function) = stmt.classify() {
+                    if function.name().as_str() == "__init__" {
+                        self.receiver = function
+                            .parameters()
+                            .iter()
+                            .next()
+                            .map(|p| p.name().as_str());
                     }
-                    for parameter in function.parameters.iter() {
+                    for parameter in function.parameters().iter() {
                         let name = parameter.name().as_str();
                         if self.lookup(name).depth != 0 {
                             self.scopes
@@ -570,7 +610,7 @@ impl<'a> Visitor<'a> for Shapes<'a> {
                         }
                     }
                 }
-                walk_stmt(self, stmt);
+                walk_stmt(self, stmt.classify());
                 self.conditional = outer;
                 self.fields = fields;
                 self.receiver = receiver;
@@ -579,24 +619,28 @@ impl<'a> Visitor<'a> for Shapes<'a> {
             _ => {
                 let outer = self.conditional;
                 self.conditional |= matches!(
-                    stmt,
-                    Stmt::If(_) | Stmt::For(_) | Stmt::While(_) | Stmt::Match(_) | Stmt::Try(_)
+                    stmt.classify(),
+                    ruff_python_ast::StmtKind::If(_)
+                        | ruff_python_ast::StmtKind::For(_)
+                        | ruff_python_ast::StmtKind::While(_)
+                        | ruff_python_ast::StmtKind::Match(_)
+                        | ruff_python_ast::StmtKind::Try(_)
                 );
-                if let Stmt::For(node) = stmt {
-                    let (depth, names) = self.iteration_bindings(&node.target, &node.iter, &[]);
-                    self.check_depth(&node.target, depth);
+                if let ruff_python_ast::StmtKind::For(node) = stmt.classify() {
+                    let (depth, names) = self.iteration_bindings(node.target(), node.iter(), &[]);
+                    self.check_depth(node.target(), depth);
                     for (name, shape) in names {
-                        self.check_depth(&node.target, shape.depth);
+                        self.check_depth(node.target(), shape.depth);
                         self.bind_name(name, shape, false);
                     }
                 }
-                walk_stmt(self, stmt);
+                walk_stmt(self, stmt.classify());
                 self.conditional = outer;
             }
         }
     }
 
-    fn visit_expr(&mut self, expr: &'a Expr) {
+    fn visit_expr(&mut self, expr: Expr<'a>) {
         self.read_shapes.clear();
         let writes = crate::narrowing::expression_assignments(expr);
         if writes.is_empty() {
@@ -628,57 +672,59 @@ impl<'a> Visitor<'a> for Shapes<'a> {
             }
         }
         impl<'a> Visitor<'a> for Evaluation<'_, 'a> {
-            fn visit_expr(&mut self, expr: &'a Expr) {
-                match expr {
-                    Expr::Name(node) if self.writes.contains(node.id.as_str()) => {
-                        let value = self.shapes.lookup(node.id.as_str());
-                        self.shapes.read_shapes.insert(node.range.start(), value);
+            fn visit_expr(&mut self, expr: Expr<'a>) {
+                match expr.classify() {
+                    ruff_python_ast::ExprKind::Name(node) if self.writes.contains(node.id()) => {
+                        let value = self.shapes.lookup(node.id());
+                        self.shapes.read_shapes.insert(node.range().start(), value);
                     }
-                    Expr::Named(node) => {
-                        self.visit_expr(&node.value);
-                        let value = self.shapes.shape(&node.value, &[]);
+                    ruff_python_ast::ExprKind::Named(node) => {
+                        self.visit_expr(node.value());
+                        let value = self.shapes.shape(node.value(), &[]);
                         let outer = self.shapes.conditional;
                         self.shapes.conditional |= self.may_skip;
                         if self.may_skip
-                            && let Expr::Name(name) = &*node.target
+                            && let ruff_python_ast::ExprKind::Name(name) = node.target().classify()
                         {
-                            let name = name.id.as_str();
+                            let name = name.id();
                             self.optional_writes.push((name, self.shapes.lookup(name)));
                         }
-                        self.shapes.bind(&node.target, value, true);
+                        self.shapes.bind(node.target(), value, true);
                         self.shapes.conditional = outer;
                     }
-                    Expr::BoolOp(node) => {
-                        if let Some((first, rest)) = node.values.split_first() {
+                    ruff_python_ast::ExprKind::BoolOp(node) => {
+                        if let Some((first, rest)) = node.values().split_first() {
                             self.visit_expr(first);
                             self.optional(|v| rest.iter().for_each(|item| v.visit_expr(item)));
                         }
                     }
-                    Expr::If(node) => {
-                        self.visit_expr(&node.test);
+                    ruff_python_ast::ExprKind::If(node) => {
+                        self.visit_expr(node.test());
                         self.optional(|v| {
                             let start = v.optional_writes.len();
-                            v.visit_expr(&node.body);
+                            v.visit_expr(node.body());
                             // Both arms start with the bindings after the test.
                             for (name, shape) in v.optional_writes[start..].iter().rev() {
                                 v.shapes.straight_line.insert(name, shape.clone());
                             }
-                            v.visit_expr(&node.orelse);
+                            v.visit_expr(node.orelse());
                         });
                     }
-                    Expr::Compare(node) if node.operands.len() > 2 => {
-                        let (first, rest) = node.operands.split_at(2);
+                    ruff_python_ast::ExprKind::Compare(node) if node.operands().len() > 2 => {
+                        let (first, rest) = node.operands().split_at(2);
                         first.iter().for_each(|item| self.visit_expr(item));
                         self.optional(|v| rest.iter().for_each(|item| v.visit_expr(item)));
                     }
-                    Expr::ListComp(_)
-                    | Expr::SetComp(_)
-                    | Expr::DictComp(_)
-                    | Expr::Generator(_) => {
-                        self.optional(|v| walk_expr(v, expr));
+                    ruff_python_ast::ExprKind::ListComp(_)
+                    | ruff_python_ast::ExprKind::SetComp(_)
+                    | ruff_python_ast::ExprKind::DictComp(_)
+                    | ruff_python_ast::ExprKind::Generator(_) => {
+                        self.optional(|v| walk_expr(v, expr.classify()));
                     }
-                    Expr::Lambda(lambda) => imre_ast::visit_lambda_defaults(self, lambda),
-                    _ => walk_expr(self, expr),
+                    ruff_python_ast::ExprKind::Lambda(lambda) => {
+                        imre_ast::visit_lambda_defaults(self, lambda)
+                    }
+                    _ => walk_expr(self, expr.classify()),
                 }
             }
         }
@@ -699,7 +745,7 @@ mod tests {
 
     fn limited(body: &str) -> bool {
         let parsed = parse_module(body).unwrap();
-        check(&parsed.syntax().body, parsed.tokens()).is_err()
+        check(parsed.syntax().body(), parsed.tokens()).is_err()
     }
 
     #[test]
@@ -717,8 +763,8 @@ mod tests {
         assert!(!limited(&chain(128, false)));
         let source = format!("if True:\n    {}", chain(14, true).replace('\n', "\n    "));
         let parsed = parse_module(&source).unwrap();
-        let (target, reason) = check(&parsed.syntax().body, parsed.tokens()).unwrap_err();
-        assert_eq!(target.as_attribute_expr().unwrap().attr.as_str(), "f14");
+        let (target, reason) = check(parsed.syntax().body(), parsed.tokens()).unwrap_err();
+        assert_eq!(target.as_attribute_expr().unwrap().attr().as_str(), "f14");
         assert!(reason.contains("expanded tuple elements"));
     }
 

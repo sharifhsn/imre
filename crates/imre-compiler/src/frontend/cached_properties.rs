@@ -21,7 +21,7 @@ pub(super) fn slots(
             .zip(&declaration.method_origins)
             .enumerate()
         {
-            if !matches!(node.decorator_list.as_slice(), [d] if graph.resolve(origin.module, &d.expression) == Some(Binding::Intrinsic(Intrinsic::CachedProperty)))
+            if !matches!(node.node().decorator_list().as_array(), Some([d]) if graph.resolve(origin.module, d.expression()) == Some(Binding::Intrinsic(Intrinsic::CachedProperty)))
             {
                 continue;
             }
@@ -30,14 +30,14 @@ pub(super) fn slots(
                 return Err(module.error(node, "cached_property requires an ordinary fixed class"));
             }
             let result = node
-                .returns
-                .as_deref()
+                .node()
+                .returns()
                 .ok_or_else(|| module.error(node, "a cached_property needs an annotated result"))?;
             let ty =
                 annotation_in_class(result, graph, origin.module, classes, types, Some(class))?;
             if callables::contains_callable(ty, types) {
                 return Err(
-                    module.error(result, "cached properties cannot contain callable values")
+                    module.error(&result, "cached properties cannot contain callable values")
                 );
             }
             let ready = fields[class].len();

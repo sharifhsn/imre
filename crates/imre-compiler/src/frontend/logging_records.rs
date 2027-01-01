@@ -64,7 +64,7 @@ impl Checker<'_> {
         )
     }
 
-    pub(super) fn log_record(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn log_record(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         let params: Vec<_> = [
             "name", "level", "pathname", "lineno", "msg", "args", "exc_info", "func", "sinfo",
         ]
@@ -80,35 +80,43 @@ impl Checker<'_> {
         .collect();
         let args = self.arguments_with(call, &params, None, |checker, _, arg| {
             let value = checker.expr(arg)?;
-            checker.check_record_value(value, arg)
+            checker.check_record_value(value, &arg)
         })?;
         Ok(self.ordered_builtin(Builtin::LogRecord(Op::New), Type::LogRecord, args))
     }
 
-    pub(super) fn make_log_record(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
-        let mapping = match (
-            call.arguments.args.as_ref(),
-            call.arguments.keywords.as_ref(),
-        ) {
-            ([arg], []) => arg,
-            ([], [arg]) if arg.arg.as_ref().is_some_and(|k| k.as_str() == "dict") => &arg.value,
-            _ => return Err(error(self.source, call, "makeLogRecord takes one mapping")),
+    pub(super) fn make_log_record(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
+        let mapping = match (call.arguments().args(), call.arguments().keywords()) {
+            (items0, items1)
+                if let Some([arg]) = items0.as_array()
+                    && let Some([]) = items1.as_array() =>
+            {
+                arg
+            }
+            (items0, items1)
+                if let Some([]) = items0.as_array()
+                    && let Some([arg]) = items1.as_array()
+                    && arg.arg().as_ref().is_some_and(|k| k.as_str() == "dict") =>
+            {
+                arg.value()
+            }
+            _ => return Err(error(self.source, &call, "makeLogRecord takes one mapping")),
         };
         let mut body = Vec::new();
         let mut clear = Vec::new();
         let mut pairs = Vec::new();
         let mut dynamic = None;
-        if let ast::Expr::Dict(dict) = mapping {
-            for item in &dict.items {
+        if let ast::ExprKind::Dict(dict) = mapping.classify() {
+            for item in dict.items() {
                 let key = item.key.as_ref().ok_or_else(|| {
                     error(
                         self.source,
-                        dict,
+                        &dict,
                         "record field expansion requires a string-key mapping",
                     )
                 })?;
-                let key = self.expr_expected(key, Type::Str)?;
-                let value = self.expr(&item.value)?;
+                let key = self.expr_expected(*key, Type::Str)?;
+                let value = self.expr(item.value)?;
                 let value = self.check_record_value(value, &item.value)?;
                 let k = self.hidden(key.ty);
                 let v = self.hidden(value.ty);
@@ -122,12 +130,12 @@ impl Checker<'_> {
                 self.types.mapping(value.ty),
                 Some((Type::Str, Type::ObjectValue))
             ) {
-                self.check_record_value_type(value.ty, mapping)?;
+                self.check_record_value_type(value.ty, &mapping)?;
             }
             if !matches!(self.types.mapping(value.ty), Some((Type::Str, _))) {
                 return Err(error(
                     self.source,
-                    mapping,
+                    &mapping,
                     "makeLogRecord needs string field names",
                 ));
             }
@@ -165,8 +173,8 @@ impl Checker<'_> {
     }
 
     /// Retain heterogeneous literal fields, or borrow an existing mapping through the log call.
-    pub(super) fn logging_extra(&mut self, arg: &ast::Expr) -> Result<Expr, String> {
-        let value = if matches!(arg, ast::Expr::Dict(_)) {
+    pub(super) fn logging_extra(&mut self, arg: ast::Expr<'_>) -> Result<Expr, String> {
+        let value = if matches!(arg.classify(), ast::ExprKind::Dict(_)) {
             self.expr_expected(arg, self.types.dict(Type::Str, Type::ObjectValue))?
         } else {
             self.expr(arg)?
@@ -176,11 +184,11 @@ impl Checker<'_> {
             let Some((Type::Str, field)) = self.types.mapping(concrete) else {
                 return Err(error(
                     self.source,
-                    arg,
+                    &arg,
                     "logging extra needs a string-key mapping",
                 ));
             };
-            self.check_record_value_type(field, arg)?;
+            self.check_record_value_type(field, &arg)?;
         }
         Ok(value)
     }
@@ -203,7 +211,7 @@ impl Checker<'_> {
     pub(super) fn logger_make_record(
         &mut self,
         logger: Expr,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
         let params: Vec<_> = [
             "name", "level", "fn", "lno", "msg", "args", "exc_info", "func", "extra", "sinfo",
@@ -223,7 +231,7 @@ impl Checker<'_> {
                 return checker.logging_extra(arg);
             }
             let value = checker.expr(arg)?;
-            checker.check_record_value(value, arg)
+            checker.check_record_value(value, &arg)
         })?;
         let mut scope = calls::ArgumentScope::default();
         let held: Vec<_> = args
@@ -246,9 +254,9 @@ impl Checker<'_> {
     pub(super) fn log_record_field(
         &self,
         record: Expr,
-        attr: &ast::ExprAttribute,
+        attr: ast::ExprAttribute<'_>,
     ) -> Result<Expr, String> {
-        let name = attr.attr.as_str();
+        let name = attr.attr().as_str();
         if name == "__dict__" {
             return Ok(op(
                 Op::Dictionary,
@@ -268,14 +276,14 @@ impl Checker<'_> {
             "getMessage" => {
                 return Err(error(
                     self.source,
-                    attr,
+                    &attr,
                     "a bound LogRecord method is not a data field",
                 ));
             }
             name if name.starts_with("__") && name.ends_with("__") => {
                 return Err(error(
                     self.source,
-                    attr,
+                    &attr,
                     "LogRecord class descriptor as a value",
                 ));
             }
@@ -295,7 +303,7 @@ impl Checker<'_> {
         &mut self,
         name: &str,
         args: &[Expr],
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Option<Expr>, String> {
         let Some(record) = args.first().filter(|arg| arg.ty == Type::LogRecord) else {
             return Ok(None);
@@ -329,7 +337,7 @@ impl Checker<'_> {
                 _ => {
                     return Err(error(
                         self.source,
-                        call,
+                        &call,
                         "LogRecord reflection needs a representable attribute name type",
                     ));
                 }
@@ -357,7 +365,7 @@ impl Checker<'_> {
         let ExprKind::Str(field) = &key.kind else {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "dynamic getattr on a LogRecord may return a class descriptor",
             ));
         };
@@ -376,13 +384,13 @@ impl Checker<'_> {
         if field == "getMessage" || (field.starts_with("__") && field.ends_with("__")) {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "LogRecord class descriptor as a value",
             ));
         }
         let mut operands = vec![record.clone(), key.clone()];
         if let Some(default) = args.get(2) {
-            operands.push(self.coerce(default.clone(), Type::ObjectValue, call)?);
+            operands.push(self.coerce(default.clone(), Type::ObjectValue, &call)?);
         }
         Ok(Some(op(Op::FieldView, Type::ObjectValue, operands)))
     }
@@ -390,17 +398,21 @@ impl Checker<'_> {
     pub(super) fn log_record_method(
         &mut self,
         record: Expr,
-        attr: &ast::ExprAttribute,
-        call: &ast::ExprCall,
+        attr: ast::ExprAttribute<'_>,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
-        if call.arguments.args.is_empty() && call.arguments.keywords.is_empty() {
-            let kind = match attr.attr.as_str() {
+        if call.arguments().args().is_empty() && call.arguments().keywords().is_empty() {
+            let kind = match attr.attr().as_str() {
                 "getMessage" => Op::Message,
                 "__str__" | "__repr__" => Op::Repr,
-                _ => return Err(error(self.source, attr, "unsupported LogRecord method")),
+                _ => return Err(error(self.source, &attr, "unsupported LogRecord method")),
             };
             return Ok(op(kind, Type::Str, vec![record]));
         }
-        Err(error(self.source, call, "record method takes no arguments"))
+        Err(error(
+            self.source,
+            &call,
+            "record method takes no arguments",
+        ))
     }
 }

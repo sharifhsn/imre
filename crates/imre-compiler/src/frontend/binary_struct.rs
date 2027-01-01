@@ -97,12 +97,12 @@ impl Checker<'_> {
 
     pub(super) fn binary_struct_member(
         &mut self,
-        attr: &ast::ExprAttribute,
+        attr: ast::ExprAttribute<'_>,
         receiver: Expr,
         id: usize,
     ) -> Result<Expr, String> {
         let text = self.struct_format(id);
-        let value = match attr.attr.as_str() {
+        let value = match attr.attr().as_str() {
             "format" => Expr {
                 ty: Type::Str,
                 kind: ExprKind::Str(text),
@@ -111,7 +111,7 @@ impl Checker<'_> {
             _ => {
                 return Err(error(
                     self.source,
-                    attr,
+                    &attr,
                     "unsupported native struct.Struct attribute",
                 ));
             }
@@ -123,23 +123,23 @@ impl Checker<'_> {
 
     pub(super) fn binary_struct_call(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         operation: &str,
         receiver: Option<(Expr, usize)>,
     ) -> Result<Expr, String> {
         calls::reject_unpacking(call, self.source)?;
-        if !call.arguments.keywords.is_empty() {
+        if !call.arguments().keywords().is_empty() {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "native struct requires positional arguments",
             ));
         }
-        let mut args = call.arguments.args.as_ref();
+        let mut args = call.arguments().args();
         let mut scope = calls::ArgumentScope::default();
         let text = if let Some((obj, id)) = receiver {
             if !matches!(operation, "pack" | "unpack") {
-                return Err(self.unsupported_builtin("struct.Struct method", call));
+                return Err(self.unsupported_builtin("struct.Struct method", &call));
             }
             scope.hold(self, obj);
             self.struct_format(id)
@@ -147,14 +147,14 @@ impl Checker<'_> {
             let Some((first, rest)) = args.split_first() else {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "native struct requires a literal format string",
                 ));
             };
             let ExprKind::Str(text) = self.expr(first)?.kind else {
                 return Err(error(
                     self.source,
-                    first,
+                    &first,
                     "native struct requires a literal format string",
                 ));
             };
@@ -162,7 +162,7 @@ impl Checker<'_> {
             text
         };
         let fmt = Format::parse(&text, operation == "calcsize")
-            .map_err(|message| error(self.source, call, &message))?;
+            .map_err(|message| error(self.source, &call, &message))?;
         let pack = operation == "pack";
         let (ty, fields) = match operation {
             "calcsize" if args.is_empty() => return Ok(Expr::integer(fmt.size)),
@@ -177,12 +177,12 @@ impl Checker<'_> {
             }
             "pack" => (Type::Bytes, fmt.fields),
             "unpack" => (self.types.tuple(fmt.fields), vec![Type::Bytes]),
-            _ => return Err(self.unsupported_builtin("struct", call)),
+            _ => return Err(self.unsupported_builtin("struct", &call)),
         };
         if args.len() != fields.len() {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 &format!(
                     "struct.{operation} expected {} values after the format",
                     fields.len()
@@ -198,7 +198,7 @@ impl Checker<'_> {
             if value.ty != expected {
                 return Err(error(
                     self.source,
-                    arg,
+                    &arg,
                     &format!("native struct.{operation} requires {expected} here"),
                 ));
             }

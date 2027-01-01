@@ -39,8 +39,8 @@ impl Checker<'_> {
                     let overrides_repr = || {
                         std::iter::once(id)
                         .chain(classes[id].bases.iter().copied())
-                        .any(|owner| classes[owner].node.body.iter().any(|statement| {
-                            matches!(statement, ast::Stmt::FunctionDef(method) if method.name.as_str() == "__repr__")
+                        .any(|owner| classes[owner].node().body().iter().any(|statement| {
+                            matches!(statement.classify(), ast::StmtKind::FunctionDef(method) if method.name().as_str() == "__repr__")
                         }))
                     };
                     // A reachable-only build may have omitted the method from
@@ -68,29 +68,31 @@ impl Checker<'_> {
 
     pub(super) fn context_constructor(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         expected: Option<Type>,
     ) -> Result<Expr, String> {
-        let [name] = call.arguments.args.as_ref() else {
+        let Some([name]) = call.arguments().args().as_array() else {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "ContextVar requires one positional name and an optional keyword default",
             ));
         };
-        let default = match call.arguments.keywords.as_ref() {
-            [] => None,
-            [kw] if kw
-                .arg
-                .as_ref()
-                .is_some_and(|name| name.as_str() == "default") =>
+        let default = match call.arguments().keywords() {
+            items0 if let Some([]) = items0.as_array() => None,
+            items0
+                if let Some([kw]) = items0.as_array()
+                    && kw
+                        .arg()
+                        .as_ref()
+                        .is_some_and(|name| name.as_str() == "default") =>
             {
-                Some(&kw.value)
+                Some(&kw.value())
             }
             _ => {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "ContextVar accepts only the default keyword",
                 ));
             }
@@ -99,15 +101,15 @@ impl Checker<'_> {
         let mut args = vec![name];
         let ty = if let Some(node) = default {
             let v = match expected {
-                Some(ty) => self.expr_expected(node, ty)?,
-                None => Self::string_value(self.expr(node)?),
+                Some(ty) => self.expr_expected(*node, ty)?,
+                None => Self::string_value(self.expr(*node)?),
             };
             let ty = expected.unwrap_or(if v.ty == Type::None {
                 Type::ObjectValue
             } else {
                 v.ty
             });
-            args.push(self.coerce(v, ty, node)?);
+            args.push(self.coerce(v, ty, &node)?);
             ty
         } else {
             expected.unwrap_or(Type::ObjectValue)
@@ -115,7 +117,7 @@ impl Checker<'_> {
         if !self.supported_context_payload(ty, default.is_some()) {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "ContextVar bindings require an acyclic data layout and a default with native repr",
             ));
         }
@@ -160,24 +162,26 @@ impl Checker<'_> {
     /// formatting that record. Check the class binding, not the attribute's spelling.
     pub(super) fn context_missing_test(
         &mut self,
-        left: &ast::Expr,
-        right: &ast::Expr,
+        left: ast::Expr<'_>,
+        right: ast::Expr<'_>,
         negate: bool,
     ) -> Result<Option<Expr>, String> {
         for (old, sentinel, first) in [(left, right, true), (right, left, false)] {
-            let (ast::Expr::Attribute(old), ast::Expr::Attribute(other)) = (old, sentinel) else {
+            let (ast::ExprKind::Attribute(old), ast::ExprKind::Attribute(other)) =
+                (old.classify(), sentinel.classify())
+            else {
                 continue;
             };
-            if old.attr.as_str() != "old_value" || other.attr.as_str() != "MISSING" {
+            if old.attr().as_str() != "old_value" || other.attr().as_str() != "MISSING" {
                 continue;
             }
-            let known = self.resolve(&other.value)
+            let known = self.resolve(other.value())
                 == Some(Binding::Intrinsic(Intrinsic::ContextToken))
-                || (matches!(&*other.value,ast::Expr::Name(n) if self.names.get(n.id.as_str()).is_some_and(|slot| matches!(self.locals[*slot],Type::ContextToken(_)))));
+                || (matches!(other.value().classify(),ast::ExprKind::Name(n) if self.names.get(n.id()).is_some_and(|slot| matches!(self.locals[*slot],Type::ContextToken(_)))));
             if !known {
                 continue;
             }
-            let receiver = self.expr(&old.value)?;
+            let receiver = self.expr(old.value())?;
             if !matches!(receiver.ty, Type::ContextToken(_)) {
                 continue;
             }
@@ -366,49 +370,60 @@ impl Checker<'_> {
             },
         })
     }
-    pub(super) fn context_subscript(&mut self, ctx: Expr, key: &ast::Expr) -> Result<Expr, String> {
+    pub(super) fn context_subscript(
+        &mut self,
+        ctx: Expr,
+        key: ast::Expr<'_>,
+    ) -> Result<Expr, String> {
         let var = self.expr(key)?;
-        self.context_get(Some(ctx), var, None, key)
+        self.context_get(Some(ctx), var, None, &key)
     }
     pub(super) fn context_method(
         &mut self,
         receiver: Expr,
         name: &str,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
-        let args = call.arguments.args.as_ref();
+        let args = call.arguments().args();
         if name == "run" && receiver.ty == Type::Context {
             return self.context_run(receiver, call);
         }
         self.reject_builtin_keywords(call)?;
         match (receiver.ty, name, args) {
-            (Type::ContextVar(_), "get", []) => self.context_get(None, receiver, None, call),
-            (Type::ContextVar(_), "get", [default]) => {
-                let fallback = Self::string_value(self.expr(default)?);
-                self.context_get(None, receiver, Some(fallback), call)
+            (Type::ContextVar(_), "get", items0) if let Some([]) = items0.as_array() => {
+                self.context_get(None, receiver, None, &call)
             }
-            (Type::ContextVar(id), "set", [value]) => {
+            (Type::ContextVar(_), "get", items0) if let Some([default]) = items0.as_array() => {
+                let fallback = Self::string_value(self.expr(default)?);
+                self.context_get(None, receiver, Some(fallback), &call)
+            }
+            (Type::ContextVar(id), "set", items0) if let Some([value]) = items0.as_array() => {
                 let ty = self.types.context_value(receiver.ty).unwrap();
                 let value = self.expr_expected(value, ty)?;
                 Ok(op(Op::Set, Type::ContextToken(id), vec![receiver, value]))
             }
-            (Type::ContextVar(_), "reset", [t]) => {
+            (Type::ContextVar(_), "reset", items0) if let Some([t]) = items0.as_array() => {
                 let token = self.expr(t)?;
                 if !matches!(token.ty, Type::ContextToken(_)) {
-                    return Err(error(self.source, t, "ContextVar.reset requires a Token"));
+                    return Err(error(self.source, &t, "ContextVar.reset requires a Token"));
                 }
                 Ok(op(Op::Reset, Type::None, vec![receiver, token]))
             }
-            (Type::Context, "copy", []) => Ok(op(Op::Copy, Type::Context, vec![receiver])),
-            (Type::Context, "get", [key, rest @ ..]) if rest.len() <= 1 => {
+            (Type::Context, "copy", items0) if let Some([]) = items0.as_array() => {
+                Ok(op(Op::Copy, Type::Context, vec![receiver]))
+            }
+            (Type::Context, "get", items0)
+                if let Some(([key], rest)) = items0.split_first_chunk()
+                    && rest.len() <= 1 =>
+            {
                 let key = self.expr(key)?;
                 let invalid_key = !matches!(key.ty, Type::ContextVar(_));
-                let fallback = if let [d] = rest {
+                let fallback = if let Some([d]) = rest.as_array() {
                     Self::string_value(self.expr(d)?)
                 } else {
                     Expr::none()
                 };
-                let checked = self.context_get(Some(receiver), key, Some(fallback), call)?;
+                let checked = self.context_get(Some(receiver), key, Some(fallback), &call)?;
                 if invalid_key {
                     self.graph.checked_overload(self.module, call.range());
                 }
@@ -416,15 +431,15 @@ impl Checker<'_> {
             }
             _ => Err(error(
                 self.source,
-                call,
+                &call,
                 "unsupported contextvars method or signature",
             )),
         }
     }
-    fn context_run(&mut self, ctx: Expr, call: &ast::ExprCall) -> Result<Expr, String> {
+    fn context_run(&mut self, ctx: Expr, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         let mut scope = calls::ArgumentScope::default();
         let ctx = scope.hold(self, ctx);
-        let (fn_node, args) = match imre_ast::context_run_arguments(&call.arguments.args) {
+        let (fn_node, args) = match imre_ast::context_run_arguments(call.arguments().args()) {
             Ok(args) => args,
             Err(message) => {
                 let failure = self.sys_type_error(call, Type::None, message.to_owned())?;
@@ -433,44 +448,48 @@ impl Checker<'_> {
                 return Ok(scope.finish(failure));
             }
         };
-        if !call.arguments.keywords.is_empty() {
+        if !call.arguments().keywords().is_empty() {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "Context.run currently requires the complete positional callback signature",
             ));
         }
-        let bound = if let ast::Expr::Attribute(attr) = fn_node
-            && matches!(attr.attr.as_str(), "get" | "set" | "reset")
-            && let Ok(var) = self.expr(&attr.value)
+        let bound = if let ast::ExprKind::Attribute(attr) = fn_node.classify()
+            && matches!(attr.attr().as_str(), "get" | "set" | "reset")
+            && let Ok(var) = self.expr(attr.value())
             && let Type::ContextVar(id) = var.ty
         {
             let ty = self.types.context_value(var.ty).unwrap();
             let var = scope.hold(self, var);
-            Some(match (attr.attr.as_str(), args) {
-                ("set", [arg]) => {
+            Some(match (attr.attr().as_str(), args) {
+                ("set", tail) if let Some([arg]) = tail.as_array() => {
                     let v = self.expr_expected(arg, ty)?;
                     let v = scope.hold(self, v);
                     op(Op::Set, Type::ContextToken(id), vec![var, v])
                 }
-                ("reset", [arg]) => {
+                ("reset", tail) if let Some([arg]) = tail.as_array() => {
                     let t = self.expr(arg)?;
                     if !matches!(t.ty, Type::ContextToken(_)) {
-                        return Err(error(self.source, arg, "ContextVar.reset requires a Token"));
+                        return Err(error(
+                            self.source,
+                            &arg,
+                            "ContextVar.reset requires a Token",
+                        ));
                     }
                     let t = scope.hold(self, t);
                     op(Op::Reset, Type::None, vec![var, t])
                 }
-                ("get", []) => self.context_get(None, var, None, call)?,
-                ("get", [arg]) => {
+                ("get", tail) if tail.is_empty() => self.context_get(None, var, None, &call)?,
+                ("get", tail) if let Some([arg]) = tail.as_array() => {
                     let fallback = Self::string_value(self.expr(arg)?);
                     let fallback = scope.hold(self, fallback);
-                    self.context_get(None, var, Some(fallback), call)?
+                    self.context_get(None, var, Some(fallback), &call)?
                 }
                 _ => {
                     return Err(error(
                         self.source,
-                        call,
+                        &call,
                         "unsupported ContextVar callback signature",
                     ));
                 }
@@ -485,14 +504,14 @@ impl Checker<'_> {
             let (params, returns) = self.types.signature(callback.ty).ok_or_else(|| {
                 error(
                     self.source,
-                    fn_node,
+                    &fn_node,
                     "Context.run requires a callable with an exact signature",
                 )
             })?;
             if args.len() != params.len() {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "Context.run currently requires the complete positional callback signature",
                 ));
             }

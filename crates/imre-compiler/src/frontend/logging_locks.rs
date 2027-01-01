@@ -8,21 +8,21 @@ impl Checker<'_> {
         &mut self,
         receiver: Expr,
         name: &str,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
         if name == "__exit__" {
-            if !call.arguments.keywords.is_empty() {
+            if !call.arguments().keywords().is_empty() {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "the reentrant lock exit takes positional arguments",
                 ));
             }
             let mut values = vec![receiver];
-            for arg in &call.arguments.args {
+            for arg in call.arguments().args() {
                 values.push(self.expr(arg)?);
             }
-            if call.arguments.args.len() < 3 {
+            if call.arguments().args().len() < 3 {
                 self.graph
                     .checked_missing_argument(self.module, call.range());
             }
@@ -68,7 +68,7 @@ impl Checker<'_> {
             _ => {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "unsupported reentrant lock operation",
                 ));
             }
@@ -88,7 +88,7 @@ impl Checker<'_> {
                 }
                 return Ok(value);
             }
-            checker.coerce(value, params[index].ty, arg)
+            checker.coerce(value, params[index].ty, &arg)
         })?;
         Ok(self.ordered_builtin(Builtin::Logging(op), ty, args))
     }
@@ -98,15 +98,15 @@ impl Checker<'_> {
     pub(super) fn handler_lock_context<'s>(
         &mut self,
         out: &'s mut Vec<Statement>,
-        item: &ast::WithItem,
+        item: ast::WithItem<'_>,
         manager: Expr,
     ) -> Result<&'s mut Vec<Statement>, String> {
         let ty = self.types.optional(Type::HandlerLock);
         if manager.ty == ty {
             self.graph
-                .checked_optional_lock_context(self.module, item.context_expr.range());
+                .checked_optional_lock_context(self.module, item.context_expr().range());
         }
-        let manager = self.coerce(manager, ty, &item.context_expr)?;
+        let manager = self.coerce(manager, ty, &item.context_expr())?;
         let captured = self.hidden(ty);
         let enter = Expr {
             ty: Type::Bool,
@@ -115,18 +115,18 @@ impl Checker<'_> {
         let mut statements = vec![Statement::Assign(captured, manager)];
         let mut clear = vec![captured];
         let mut protected = Vec::new();
-        if let Some(target) = &item.optional_vars {
-            if !matches!(&**target, ast::Expr::Name(_)) {
+        if let Some(target) = &item.optional_vars() {
+            if !matches!(target.classify(), ast::ExprKind::Name(_)) {
                 return Err(error(
                     self.source,
-                    target.as_ref(),
+                    target,
                     "with targets must be local names",
                 ));
             }
             let result = self.hidden(Type::Bool);
             statements.push(Statement::Assign(result, enter));
             clear.push(result);
-            self.assign(target, self.local(result), Some(&mut protected))?;
+            self.assign(*target, self.local(result), Some(&mut protected))?;
         } else {
             statements.push(Statement::Expr(enter));
         }

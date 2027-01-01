@@ -2,19 +2,22 @@
 use std::collections::HashSet;
 use std::fmt::Write;
 
-use flat_python_ast::str::TripleQuotes;
 use num_bigint::BigInt;
 use num_traits::ToPrimitive;
 use ruff_python_ast as ast;
+use ruff_python_ast::str::TripleQuotes;
 use ruff_python_literal::escape::{AsciiEscape, UnicodeEscape};
 use ruff_text_size::Ranged;
 
 use super::{BindingError, PatternMessage};
 use crate::numbers::{complex_repr, float_repr, parse_integer_literal};
 
-pub(super) fn check(mapping: &ast::PatternMatchMapping, source: &str) -> Result<(), BindingError> {
+pub(super) fn check(
+    mapping: ast::PatternMatchMapping<'_>,
+    source: &str,
+) -> Result<(), BindingError> {
     let mut seen = HashSet::new();
-    for expr in &mapping.keys {
+    for (expr, _) in mapping.key_pattern_pairs() {
         // Dotted keys are compared by the mapping operation when the case runs.
         if expr.is_attribute_expr() {
             continue;
@@ -35,7 +38,7 @@ pub(super) fn check(mapping: &ast::PatternMatchMapping, source: &str) -> Result<
 }
 
 /// The real component must be convertible when Python folds a complex pattern.
-pub(super) fn real_part(expr: &ast::Expr, source: &str) -> Option<f64> {
+pub(super) fn real_part(expr: ast::Expr<'_>, source: &str) -> Option<f64> {
     match Literal::from_expr(expr, source)? {
         Literal::Int(i) => i.to_f64().filter(|f| f.is_finite()),
         Literal::Float(f) => Some(f),
@@ -65,19 +68,19 @@ enum Key<'a> {
 }
 
 impl<'a> Literal<'a> {
-    fn from_expr(expr: &'a ast::Expr, source: &str) -> Option<Self> {
-        match expr {
-            ast::Expr::NoneLiteral(_) => Some(Self::None),
-            ast::Expr::BooleanLiteral(b) => Some(Self::Bool(b.value)),
-            ast::Expr::StringLiteral(s) => {
-                let text = s.value.to_str();
+    fn from_expr(expr: ast::Expr<'a>, source: &str) -> Option<Self> {
+        match expr.classify() {
+            ast::ExprKind::NoneLiteral(_) => Some(Self::None),
+            ast::ExprKind::BooleanLiteral(b) => Some(Self::Bool(b.value())),
+            ast::ExprKind::StringLiteral(s) => {
+                let text = s.value().to_str();
                 let mut points = Vec::new();
                 if text.contains('\u{fffd}') {
-                    for part in &s.value {
+                    for part in s.value() {
                         let mut replacements =
                             crate::strings::replacements(&source[part.content_range()]);
-                        for _ in part.value.matches('\u{fffd}') {
-                            points.push(if part.flags.prefix().is_raw() {
+                        for _ in part.value().matches('\u{fffd}') {
+                            points.push(if part.flags().prefix().is_raw() {
                                 0xfffd
                             } else {
                                 replacements.next().unwrap_or(0xfffd)
@@ -87,8 +90,8 @@ impl<'a> Literal<'a> {
                 }
                 Some(Self::Str(text, points))
             }
-            ast::Expr::BytesLiteral(b) => Some(Self::Bytes(b.value.bytes().collect())),
-            ast::Expr::NumberLiteral(n) => Some(match &n.value {
+            ast::ExprKind::BytesLiteral(b) => Some(Self::Bytes(b.value().bytes().collect())),
+            ast::ExprKind::NumberLiteral(n) => Some(match &n.value() {
                 ast::Number::Int(i) => Self::Int(if let Some(i) = i.as_u64() {
                     BigInt::from(i)
                 } else {
@@ -97,21 +100,21 @@ impl<'a> Literal<'a> {
                 ast::Number::Float(f) => Self::Float(*f),
                 ast::Number::Complex { real, imag } => Self::Complex(*real, *imag),
             }),
-            ast::Expr::UnaryOp(u) if u.op == ast::UnaryOp::USub => {
-                Some(match Self::from_expr(&u.operand, source)? {
+            ast::ExprKind::UnaryOp(u) if u.op() == ast::UnaryOp::USub => {
+                Some(match Self::from_expr(u.operand(), source)? {
                     Self::Int(i) => Self::Int(-i),
                     Self::Float(f) => Self::Float(-f),
                     Self::Complex(r, i) => Self::Complex(-r, -i),
                     _ => return None,
                 })
             }
-            ast::Expr::BinOp(b) => {
+            ast::ExprKind::BinOp(b) => {
                 // The only binary form in the grammar is a signed real +/- an imaginary literal.
-                let real = real_part(&b.left, source)?;
-                let Self::Complex(r, i) = Self::from_expr(&b.right, source)? else {
+                let real = real_part(b.left(), source)?;
+                let Self::Complex(r, i) = Self::from_expr(b.right(), source)? else {
                     return None;
                 };
-                match b.op {
+                match b.op() {
                     ast::Operator::Add => Some(Self::Complex(real + r, i)),
                     ast::Operator::Sub => Some(Self::Complex(real - r, -i)),
                     _ => None,

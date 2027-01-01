@@ -9,7 +9,7 @@ use crate::ir::TensorOp;
 impl Checker<'_> {
     pub(super) fn tensor_call(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         binding: Option<Binding>,
     ) -> Result<Option<Expr>, String> {
         let Some(Binding::Intrinsic(Intrinsic::Tensor(op))) = binding else {
@@ -39,11 +39,11 @@ impl Checker<'_> {
             TensorOp::Sum => (&[Type::Tensor], Type::Float),
             TensorOp::SliceCols => (&[Type::Tensor, Type::Int, Type::Int], Type::Tensor),
         };
-        let args = call.arguments.args.as_ref();
+        let args = call.arguments().args();
         if args.len() != params.len() {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 &format!(
                     "_imre_tensor call takes {} positional arguments, got {}",
                     params.len(),

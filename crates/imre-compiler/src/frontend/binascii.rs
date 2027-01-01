@@ -14,7 +14,7 @@ impl Checker<'_> {
     /// Bind operands in source order.
     fn exact_base_codec_args(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         name: &'static str,
         params: &[calls::Parameter],
         accepts_text: bool,
@@ -23,15 +23,15 @@ impl Checker<'_> {
         if !self
             .graph
             .session
-            .is_stdlib_function(self.module, &call.func, "base64", short)
+            .is_stdlib_function(self.module, call.func(), "base64", short)
         {
-            return Err(self.unsupported_builtin(name, call));
+            return Err(self.unsupported_builtin(name, &call));
         }
         let args = self
             .arguments_with(call, params, None, |checker, _, node| {
                 checker.evaluated_argument(node)
             })
-            .map_err(|_| self.unsupported_builtin(name, call))?;
+            .map_err(|_| self.unsupported_builtin(name, &call))?;
         let input = args.values[args.order[0]].ty;
         let text = accepts_text && matches!(input, Type::Str | Type::StrLiteral(_));
         if (input != Type::Bytes && !text)
@@ -40,7 +40,7 @@ impl Checker<'_> {
                 .zip(&args.order[1..])
                 .any(|(param, &i)| args.values[i].ty != param.ty)
         {
-            return Err(self.unsupported_builtin(name, call));
+            return Err(self.unsupported_builtin(name, &call));
         }
         let mut scope = calls::ArgumentScope::default();
         let values: Vec<_> = args
@@ -57,7 +57,7 @@ impl Checker<'_> {
 
     pub(super) fn base32_codec(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         name: &'static str,
     ) -> Result<Expr, String> {
         let decode = matches!(name, "base64.b32decode" | "base64.b32hexdecode");
@@ -84,7 +84,7 @@ impl Checker<'_> {
     /// Lower exact bytes and boolean options. Formatting and custom protocols use the bundled wrapper.
     pub(super) fn base85_encode(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         name: &'static str,
     ) -> Result<Expr, String> {
         let short = name.strip_prefix("base64.").unwrap();
@@ -128,7 +128,7 @@ impl Checker<'_> {
     }
 
     /// Resolve the bytes buffer before invoking the seed's integer index protocol.
-    pub(super) fn adler32(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn adler32(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         let one = Expr::integer(1);
         let params = [
             ParameterKind::PositionalOnly.parameter("data", Type::Bytes, None),
@@ -148,7 +148,7 @@ impl Checker<'_> {
             let name = self.known_nonbuffer_type(data.ty).ok_or_else(|| {
                 error(
                     self.source,
-                    call,
+                    &call,
                     "adler32 requires a known native bytes-like input",
                 )
             })?;
@@ -159,7 +159,7 @@ impl Checker<'_> {
             )));
         }
         let mut seed = values[args.order[1]].clone();
-        if let Some(node) = call.arguments.args.get(1) {
+        if let Some(node) = call.arguments().args().get(1) {
             seed = self.index_word(seed, node, false)?;
         }
         Ok(scope.finish(Expr {
@@ -182,7 +182,7 @@ impl Checker<'_> {
         input: Expr,
         decode: bool,
         wrapper: bool,
-        at: &ast::ExprCall,
+        at: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
         let ty = input.ty;
         if ty == Type::Bytes {
@@ -194,7 +194,7 @@ impl Checker<'_> {
         let Some(name) = self.known_nonbuffer_type(ty) else {
             return Err(error(
                 self.source,
-                at,
+                &at,
                 if wrapper {
                     "base64 requires a concrete bytes-like input or ASCII text for decoding"
                 } else {
@@ -214,13 +214,13 @@ impl Checker<'_> {
 
     pub(super) fn binascii_unhexlify(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         name: &str,
     ) -> Result<Expr, String> {
         calls::reject_unpacking(call, self.source)?;
-        if let ([value], []) = (
-            call.arguments.args.as_ref(),
-            call.arguments.keywords.as_ref(),
+        if let (Some([value]), Some([])) = (
+            call.arguments().args().as_array(),
+            call.arguments().keywords().as_array(),
         ) {
             let input = self.evaluated_argument(value)?;
             let data = self.codec_buffer(input, true, false, call)?;
@@ -231,7 +231,7 @@ impl Checker<'_> {
 
     pub(super) fn binascii_base64(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         decode: bool,
     ) -> Result<Expr, String> {
         let params = [
@@ -251,7 +251,7 @@ impl Checker<'_> {
             .map(|v| scope.hold(self, v))
             .collect();
         let input = self.codec_buffer(values[args.order[0]].clone(), decode, false, call)?;
-        let flag = self.test_truth(values[args.order[1]].clone(), call)?;
+        let flag = self.test_truth(values[args.order[1]].clone(), &call)?;
         let op = if decode {
             Builtin::BinasciiDecode
         } else {
@@ -262,7 +262,7 @@ impl Checker<'_> {
 
     pub(super) fn base64_codec(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         decode: bool,
     ) -> Result<Expr, String> {
         let kind = ParameterKind::PositionalOrKeyword;
@@ -317,7 +317,7 @@ impl Checker<'_> {
             }
         };
         let result = if decode {
-            let flag = self.test_truth(values[args.order[2]].clone(), call)?;
+            let flag = self.test_truth(values[args.order[2]].clone(), &call)?;
             bytes_op(Builtin::BinasciiDecode, vec![data, flag])
         } else {
             data
@@ -369,7 +369,7 @@ impl Checker<'_> {
         data: Expr,
         alphabet: Expr,
         decode: bool,
-        at: &ast::ExprCall,
+        at: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
         let alphabet = if decode {
             self.codec_buffer(alphabet, true, true, at)?
@@ -394,7 +394,7 @@ impl Checker<'_> {
                     }
                     return Err(error(
                         self.source,
-                        at,
+                        &at,
                         "base64 encode altchars requires a known buffer or exact builtin container",
                     ));
                 }
@@ -409,7 +409,7 @@ impl Checker<'_> {
                 _ => {
                     return Err(error(
                         self.source,
-                        at,
+                        &at,
                         "base64 encode altchars requires concrete bytes or None",
                     ));
                 }

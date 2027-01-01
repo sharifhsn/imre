@@ -13,7 +13,10 @@ fn exception(kind: &str, message: Expr) -> Expr {
 
 impl Checker<'_> {
     /// Module globbing returns spellings without pathlib's lexical normalization.
-    pub(in crate::frontend) fn glob_names(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(in crate::frontend) fn glob_names(
+        &mut self,
+        call: ast::ExprCall<'_>,
+    ) -> Result<Expr, String> {
         let flag = |name| {
             ParameterKind::KeywordOnly.parameter(name, Type::Bool, Some(Expr::boolean(false)))
         };
@@ -41,7 +44,7 @@ impl Checker<'_> {
         if !matches!(path, Type::Str | Type::Bytes) || (root != Type::None && path != root) {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "glob.glob requires a str or bytes pattern with a matching root directory",
             ));
         }
@@ -57,7 +60,7 @@ impl Checker<'_> {
         args: &[Expr],
         pattern: Expr,
         recursive: bool,
-        at: &ast::Expr,
+        at: ast::Expr<'_>,
     ) -> Result<Expr, String> {
         if let Some(selected) = self.map_path_protocol_arms(&pattern, at, |checker, arm| {
             checker.glob_pattern(args, arm, recursive, at)
@@ -67,7 +70,7 @@ impl Checker<'_> {
         if let Type::Class(class) = pattern.ty
             && self.classes.has_concrete_subclasses(class)
         {
-            return self.dispatch_record(class, pattern, at, |checker, _, receiver| {
+            return self.dispatch_record(class, pattern, &at, |checker, _, receiver| {
                 checker.glob_exact_pattern(args, receiver, recursive, at)
             });
         }
@@ -79,7 +82,7 @@ impl Checker<'_> {
         args: &[Expr],
         pattern: Expr,
         recursive: bool,
-        at: &ast::Expr,
+        at: ast::Expr<'_>,
     ) -> Result<Expr, String> {
         let cursor = self.types.cursor(Type::Path);
         let glob = |text: Expr| {
@@ -93,7 +96,7 @@ impl Checker<'_> {
             Type::Bytes | Type::None | Type::Int | Type::Bool | Type::Float => {
                 self.fspath_protocol(pattern.clone(), at, None, syscall)?
             }
-            _ => return Ok(glob(self.path_text(pattern, at)?)),
+            _ => return Ok(glob(self.path_text(pattern, &at)?)),
         };
         let text = self.glob_spelling(converted, recursive, at)?;
         if recursive {
@@ -143,7 +146,7 @@ impl Checker<'_> {
         let text = scope.hold(self, text);
         let result = self.hidden(cursor);
         let invalid = self.hidden(Type::Bool);
-        let display = self.record_text(pattern, at)?;
+        let display = self.record_text(pattern, &at)?;
         let repr = Expr {
             ty: Type::Str,
             kind: ExprKind::Builtin(Builtin::Repr, vec![display]),
@@ -182,7 +185,7 @@ impl Checker<'_> {
         &mut self,
         value: Expr,
         recursive: bool,
-        at: &ast::Expr,
+        at: ast::Expr<'_>,
     ) -> Result<Expr, String> {
         if let Some(selected) = self.map_path_protocol_arms(&value, at, |checker, arm| {
             checker.glob_spelling(arm, recursive, at)

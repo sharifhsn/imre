@@ -3,13 +3,13 @@
 use super::*;
 
 impl Checker<'_> {
-    pub(super) fn ordinal_call(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn ordinal_call(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         calls::reject_unpacking(call, self.source)?;
-        let args = &call.arguments;
-        if let ([argument], []) = (args.args.as_ref(), args.keywords.as_ref()) {
+        let args = &call.arguments();
+        if let (Some([argument]), Some([])) = (args.args().as_array(), args.keywords().as_array()) {
             let value = self.expr(argument)?;
             self.graph.checked_overload(self.module, call.range());
-            return self.ordinal(value, argument);
+            return self.ordinal(value, &argument);
         }
         self.one_positional_error(call, "ord", "c", Type::Int)
     }

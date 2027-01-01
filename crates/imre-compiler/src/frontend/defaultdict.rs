@@ -6,22 +6,22 @@ impl Checker<'_> {
     /// The class descriptor also accepts a defaultdict viewed through its base dict type.
     pub(super) fn defaultdict_missing(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         receiver: Expr,
-        args: &[ast::Expr],
+        args: ast::NodeList<'_, ast::kind::Expr>,
     ) -> Result<Expr, String> {
         self.reject_builtin_keywords(call)?;
-        let [key] = args else {
+        let Some([key]) = args.as_array() else {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "defaultdict.__missing__ requires one key",
             ));
         };
         let (key_type, value) = self.types.mapping(receiver.ty).ok_or_else(|| {
             error(
                 self.source,
-                call,
+                &call,
                 "defaultdict.__missing__ requires a dictionary receiver",
             )
         })?;
@@ -36,7 +36,7 @@ impl Checker<'_> {
     pub(super) fn default_factory(
         &mut self,
         receiver: Expr,
-        attr: &ast::ExprAttribute,
+        attr: ast::ExprAttribute<'_>,
     ) -> Result<Expr, String> {
         let (_, value) = self.types.mapping(receiver.ty).unwrap();
         let factory = if self.types.var_tuple_element(value).is_some() {
@@ -49,8 +49,8 @@ impl Checker<'_> {
             ty: Type::Bool,
             kind: ExprKind::Builtin(Builtin::DefaultFactoryEnabled, vec![receiver]),
         };
-        let active = self.coerce(annotations::builtin_type(factory).unwrap(), ty, attr)?;
-        let absent = self.coerce(Expr::none(), ty, attr)?;
+        let active = self.coerce(annotations::builtin_type(factory).unwrap(), ty, &attr)?;
+        let absent = self.coerce(Expr::none(), ty, &attr)?;
         Ok(Expr {
             ty,
             kind: ExprKind::Conditional(Box::new(enabled), Box::new(active), Box::new(absent)),

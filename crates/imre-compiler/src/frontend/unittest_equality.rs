@@ -18,7 +18,7 @@ impl Checker<'_> {
     /// the builtin repr and class identity used by this assertion helper.
     pub(super) fn unittest_text_instance(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         class: usize,
         receiver: &Expr,
     ) -> Result<Option<Expr>, String> {
@@ -36,7 +36,7 @@ impl Checker<'_> {
         };
         let signature = self.classes.methods[owner][method].clone();
         let params = &signature.params[1..];
-        let receiver = self.coerce(receiver.clone(), Type::Class(owner), call)?;
+        let receiver = self.coerce(receiver.clone(), Type::Class(owner), &call)?;
         let args = self
             .arguments_with(call, params, Some(receiver), |checker, index, arg| {
                 let value = checker.expr(arg)?;
@@ -49,11 +49,11 @@ impl Checker<'_> {
                     _ => true,
                 };
                 if !supported {
-                    return Err(checker.unsupported_builtin("assertIsInstance", call));
+                    return Err(checker.unsupported_builtin("assertIsInstance", &call));
                 }
-                checker.coerce(value, params[index].ty, arg)
+                checker.coerce(value, params[index].ty, &arg)
             })
-            .map_err(|_| self.unsupported_builtin("assertIsInstance", call))?;
+            .map_err(|_| self.unsupported_builtin("assertIsInstance", &call))?;
         self.calls.insert(signature.id);
         Ok(Some(Expr {
             ty: Type::None,
@@ -66,7 +66,7 @@ impl Checker<'_> {
     /// source order, including when they are supplied by keyword.
     pub(super) fn unittest_membership(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         name: &str,
         class: usize,
         receiver: &Expr,
@@ -80,17 +80,20 @@ impl Checker<'_> {
             return Ok(None);
         }
         let operand = |i: usize, key: &str| {
-            call.arguments.args.get(i).or_else(|| {
-                call.arguments
-                    .keywords
+            call.arguments().args().get(i).or_else(|| {
+                call.arguments()
+                    .keywords()
                     .iter()
-                    .find(|kw| kw.arg.as_deref() == Some(key))
-                    .map(|kw| &kw.value)
+                    .find(|kw| kw.arg().as_deref() == Some(key))
+                    .map(|kw| kw.value())
             })
         };
         let container = operand(1, "container");
         let method = match container {
-            Some(ast::Expr::List(list)) if list.elts.is_empty() => {
+            items0
+                if let Some(ast::ExprKind::List(list)) = items0.map(|node| node.classify())
+                    && list.elts().is_empty() =>
+            {
                 let Some(member) = operand(0, "member") else {
                     return Ok(None);
                 };
@@ -100,13 +103,16 @@ impl Checker<'_> {
                     _ => {
                         return Err(error(
                             self.source,
-                            member,
+                            &member,
                             "unsupported native unittest list member type",
                         ));
                     }
                 }
             }
-            Some(ast::Expr::Dict(dict)) if dict.items.is_empty() => {
+            items0
+                if let Some(ast::ExprKind::Dict(dict)) = items0.map(|node| node.classify())
+                    && dict.items().is_empty() =>
+            {
                 let text = match operand(0, "member") {
                     Some(member) => {
                         matches!(self.expr(member)?.ty, Type::Str | Type::StrLiteral(_))
@@ -134,7 +140,7 @@ impl Checker<'_> {
                     _ => {
                         return Err(error(
                             self.source,
-                            node,
+                            &node,
                             "unsupported native unittest membership container",
                         ));
                     }
@@ -159,7 +165,7 @@ impl Checker<'_> {
 
     pub(super) fn unittest_equality(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         name: &str,
         class: usize,
         receiver: &Expr,
@@ -180,7 +186,7 @@ impl Checker<'_> {
                 .iter()
                 .any(|member| shadowed(member) || self.classes.methods[class].contains_key(*member))
         {
-            return Err(self.unsupported_builtin("custom unittest equality dispatch", call));
+            return Err(self.unsupported_builtin("custom unittest equality dispatch", &call));
         }
         let (a, b) = if name == "assertListEqual" {
             ("list1", "list2")
@@ -188,27 +194,32 @@ impl Checker<'_> {
             ("first", "second")
         };
         let operand = |i: usize, key: &str| {
-            call.arguments.args.get(i).or_else(|| {
-                call.arguments
-                    .keywords
+            call.arguments().args().get(i).or_else(|| {
+                call.arguments()
+                    .keywords()
                     .iter()
-                    .find(|kw| kw.arg.as_deref() == Some(key))
-                    .map(|kw| &kw.value)
+                    .find(|kw| kw.arg().as_deref() == Some(key))
+                    .map(|kw| kw.value())
             })
         };
         let left = operand(0, a);
         let right = operand(1, b);
         // Empty container literals take their element types from the other operand.
-        let empty = |arg: &ast::Expr| {
-            matches!(arg, ast::Expr::List(list) if list.elts.is_empty())
-                || matches!(arg, ast::Expr::Dict(dict) if dict.items.is_empty())
+        let empty = |arg: ast::Expr<'_>| {
+            matches!(arg.classify(), ast::ExprKind::List(list) if list.elts().is_empty())
+                || matches!(arg.classify(), ast::ExprKind::Dict(dict) if dict.items().is_empty())
         };
         let ty = if let Some(expr) = left
-            .filter(|e| !empty(e))
-            .or_else(|| right.filter(|e| !empty(e)))
+            .filter(|e| !empty(*e))
+            .or_else(|| right.filter(|e| !empty(*e)))
         {
             self.expr(expr)?.ty
-        } else if name != "assertListEqual" && matches!(left, Some(ast::Expr::Dict(_))) {
+        } else if name != "assertListEqual"
+            && matches!(
+                left.map(|node| node.classify()),
+                Some(ast::ExprKind::Dict(_))
+            )
+        {
             self.types.dict(Type::Str, Type::Str)
         } else if name == "assertListEqual" || left.is_some_and(empty) {
             Type::ListInt
@@ -239,14 +250,14 @@ impl Checker<'_> {
                 .and_then(|def| self.functions.get(&def))
                 .cloned()
         {
-            let receiver = self.coerce(receiver.clone(), Type::Class(owner), call)?;
+            let receiver = self.coerce(receiver.clone(), Type::Class(owner), &call)?;
             return self
                 .source_call(call, &signature, Some(receiver), 1)
                 .map(Some);
         }
         if name == "assertEqual" && text && !bytes_pair {
             if shadowed("assertMultiLineEqual") {
-                return Err(self.unsupported_builtin("custom unittest text comparator", call));
+                return Err(self.unsupported_builtin("custom unittest text comparator", &call));
             }
             if self
                 .bundled_case_method_owner(class, "assertMultiLineEqual")
@@ -255,15 +266,15 @@ impl Checker<'_> {
                 // Bind assertEqual's arguments before looking up the user's comparator.
                 // A mixed-type pair can select a different equality function altogether.
                 if !matches!(right_type, Some(Type::Str | Type::StrLiteral(_))) {
-                    return Err(self.unsupported_builtin("custom unittest text comparator", call));
+                    return Err(self.unsupported_builtin("custom unittest text comparator", &call));
                 }
                 let base = self
                     .bundled_case_method_owner(class, "_assertOptionalTextEqual")
                     .ok_or_else(|| {
-                        self.unsupported_builtin("custom unittest text comparator", call)
+                        self.unsupported_builtin("custom unittest text comparator", &call)
                     })?;
                 let method = self.classes.methods[base]["_assertOptionalTextEqual"].clone();
-                let receiver = self.coerce(receiver.clone(), Type::Class(base), call)?;
+                let receiver = self.coerce(receiver.clone(), Type::Class(base), &call)?;
                 return self.source_call(call, &method, Some(receiver), 1).map(Some);
             }
         }
@@ -280,7 +291,7 @@ impl Checker<'_> {
                         _ => {
                             return Err(error(
                                 self.source,
-                                call,
+                                &call,
                                 "unsupported list element type for unittest equality",
                             ));
                         }
@@ -289,7 +300,7 @@ impl Checker<'_> {
             } else if name == "assertListEqual" {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "native assertListEqual expects list operands",
                 ));
             } else if self.types.members(ty).is_some_and(|members| {
@@ -326,13 +337,13 @@ impl Checker<'_> {
             .ok_or_else(|| {
                 error(
                     self.source,
-                    call,
+                    &call,
                     &format!("native TestCase equality method {method} is unavailable"),
                 )
             })?;
         signature.params[1].name = a.into();
         signature.params[2].name = b.into();
-        let receiver = self.coerce(receiver.clone(), Type::Class(owner), call)?;
+        let receiver = self.coerce(receiver.clone(), Type::Class(owner), &call)?;
         self.source_call(call, &signature, Some(receiver), 1)
             .map(Some)
     }

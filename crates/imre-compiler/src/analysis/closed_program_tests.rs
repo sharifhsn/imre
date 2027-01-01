@@ -949,11 +949,15 @@ print(Factory().get() is None)
 "#;
     fs::write(&main, source).unwrap();
     let mut graph = crate::modules::SourceGraph::load(&main, Some(project.path()), &[]).unwrap();
-    let class = graph.modules[graph.entry].parsed.syntax().body[2]
+    let class = graph.modules[graph.entry]
+        .parsed
+        .syntax()
+        .body()
+        .at(2)
         .as_class_def_stmt()
         .unwrap();
-    let get = class.body[1].as_function_def_stmt().unwrap();
-    let result = get.returns.as_deref().unwrap();
+    let get = class.body().at(1).as_function_def_stmt().unwrap();
+    let result = get.returns().unwrap();
     assert!(
         graph
             .session
@@ -965,7 +969,7 @@ print(Factory().get() is None)
     let padding = " ".repeat(usize::from(result.start()) - "list[".len());
     let decoded = format!("list[{padding}\"Alias\"]");
     let parsed = ruff_python_parser::parse_expression(&decoded).unwrap();
-    let detached = &parsed.expr().as_subscript_expr().unwrap().slice;
+    let detached = parsed.expr().as_subscript_expr().unwrap().slice();
     assert_eq!(detached.range(), result.range());
     assert!(
         graph

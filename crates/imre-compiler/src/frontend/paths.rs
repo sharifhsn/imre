@@ -46,7 +46,7 @@ pub(super) fn is_update_mode(mode: &str) -> bool {
         && mode.iter().any(|c| matches!(c, b'r' | b'w' | b'x' | b'a'))
 }
 
-pub(super) fn has_open_arguments(args: &ast::Arguments) -> bool {
+pub(super) fn has_open_arguments(args: ast::Arguments<'_>) -> bool {
     let parameters = [
         "file",
         "mode",
@@ -56,14 +56,16 @@ pub(super) fn has_open_arguments(args: &ast::Arguments) -> bool {
         "newline",
         "closefd",
     ];
-    !args.args.iter().any(ast::Expr::is_starred_expr)
-        && parameters.get(args.args.len()..).is_some_and(|available| {
-            args.keywords.iter().all(|kw| {
-                kw.arg
-                    .as_deref()
-                    .is_some_and(|name| available.contains(&name))
+    !args.args().iter().any(ast::Expr::is_starred_expr)
+        && parameters
+            .get(args.args().len()..)
+            .is_some_and(|available| {
+                args.keywords().iter().all(|kw| {
+                    kw.arg()
+                        .as_deref()
+                        .is_some_and(|name| available.contains(&name))
+                })
             })
-        })
 }
 
 pub(super) fn file_open_mode(mode: &str) -> Option<(Type, Builtin)> {
@@ -83,13 +85,18 @@ impl Checker<'_> {
     /// Bind the source and options in Python evaluation order. Only a known
     /// mode proves a single result type. The other calls retain their tag so
     /// ordinary IO[Any] operations can select the actual read and write ABI.
-    pub(super) fn buffered_open(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
-        let supplied = &call.arguments;
-        if !has_open_arguments(supplied) {
-            return Err(self.unsupported_builtin("open with unsupported arguments", call));
+    pub(super) fn buffered_open(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
+        let supplied = &call.arguments();
+        if !has_open_arguments(*supplied) {
+            return Err(self.unsupported_builtin("open with unsupported arguments", &call));
         }
         let mode = match supplied.find_argument_value("mode", 1) {
-            Some(ast::Expr::StringLiteral(s)) => Some(s.value.to_str()),
+            items0
+                if let Some(ast::ExprKind::StringLiteral(s)) =
+                    items0.map(|node| node.classify()) =>
+            {
+                Some(s.value().to_str())
+            }
             None => Some("r"),
             _ => None,
         };
@@ -115,7 +122,7 @@ impl Checker<'_> {
                 return checker.expr_expected(node, params[index].ty);
             }
             let value = checker.expr(node)?;
-            let value = if mode.is_some() && supplied.keywords.is_empty() {
+            let value = if mode.is_some() && supplied.keywords().is_empty() {
                 checker.require_text_path(value)
             } else {
                 value
@@ -130,7 +137,7 @@ impl Checker<'_> {
             {
                 return Ok(value);
             }
-            checker.path_text(value, node)
+            checker.path_text(value, &node)
         })?;
         // Retain the direct path for simple literal opens. The only removed
         // operands are a mode literal and inert default values.
@@ -141,16 +148,16 @@ impl Checker<'_> {
                 args.values[0].ty,
                 Type::Str | Type::Path | Type::PurePath(_)
             )
-            && (supplied.keywords.is_empty()
+            && (supplied.keywords().is_empty()
                 || (ty == Type::TextIO
-                    && supplied.keywords.len() == 1
-                    && supplied.keywords[0].arg.as_deref() == Some("encoding")
-                    && matches!(&supplied.keywords[0].value, ast::Expr::StringLiteral(s)
-                        if is_utf8_codec(s.value.to_str()))))
+                    && supplied.keywords().len() == 1
+                    && supplied.keywords().at(0).arg().as_deref() == Some("encoding")
+                    && matches!(supplied.keywords().at(0).value().classify(), ast::ExprKind::StringLiteral(s)
+                        if is_utf8_codec(s.value().to_str()))))
         {
-            let value = self.path_text(args.values.remove(0), path)?;
+            let value = self.path_text(args.values.remove(0), &path)?;
             let mut values = vec![value];
-            if !supplied.keywords.is_empty() {
+            if !supplied.keywords().is_empty() {
                 values.push(args.values.remove(1));
             }
             return Ok(Expr {
@@ -168,7 +175,7 @@ impl Checker<'_> {
 
     pub(super) fn make_directory(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         parents: bool,
     ) -> Result<Expr, String> {
         let params = [
@@ -188,18 +195,22 @@ impl Checker<'_> {
     }
 
     /// Path-like values are exactly strings or native paths; no user protocol runs.
-    pub(super) fn path_argument(&mut self, expression: &ast::Expr) -> Result<Expr, String> {
+    pub(super) fn path_argument(&mut self, expression: ast::Expr<'_>) -> Result<Expr, String> {
         let value = self.expr(expression)?;
-        self.path_text(value, expression)
+        self.path_text(value, &expression)
     }
 
     /// Preserve exact str/bytes values and unwrap the spelling of a native Path.
-    pub(super) fn fspath_argument(&mut self, expression: &ast::Expr) -> Result<Expr, String> {
+    pub(super) fn fspath_argument(&mut self, expression: ast::Expr<'_>) -> Result<Expr, String> {
         let value = self.expr(expression)?;
         self.fspath_value(value, expression)
     }
 
-    pub(super) fn fspath_value(&self, value: Expr, expression: &ast::Expr) -> Result<Expr, String> {
+    pub(super) fn fspath_value(
+        &self,
+        value: Expr,
+        expression: ast::Expr<'_>,
+    ) -> Result<Expr, String> {
         match value.ty {
             Type::Str | Type::Bytes => Ok(value),
             Type::Path | Type::PurePath(_) => {
@@ -207,7 +218,7 @@ impl Checker<'_> {
             }
             _ => Err(error(
                 self.source,
-                expression,
+                &expression,
                 "expected str, bytes or pathlib.Path",
             )),
         }
@@ -277,11 +288,11 @@ impl Checker<'_> {
         }
     }
 
-    pub(super) fn directory_manager(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn directory_manager(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         let value = self.temporary_directory(call)?;
         let source = value.ty;
         let domain = self.types.union(&[Type::Str, Type::Path]).unwrap();
-        let value = self.coerce(value, self.types.optional(domain), call)?;
+        let value = self.coerce(value, self.types.optional(domain), &call)?;
         Ok(operation(
             PathOperation::ContextNew,
             self.types.directory_context(source),
@@ -291,7 +302,7 @@ impl Checker<'_> {
 
     pub(super) fn path_class_directory(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         name: &str,
     ) -> Result<Expr, String> {
         self.arguments(call, &[], None)?;
@@ -337,7 +348,7 @@ impl Checker<'_> {
 
     pub(super) fn path_constructor(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         ty: Type,
     ) -> Result<Expr, String> {
         self.path_segments(call, ty, None)
@@ -346,18 +357,21 @@ impl Checker<'_> {
     pub(super) fn system_path_call(
         &mut self,
         intrinsic: Intrinsic,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
         calls::reject_unpacking(call, self.source)?;
         self.reject_builtin_keywords(call)?;
-        let args = call.arguments.args.as_ref();
+        let args = call.arguments().args();
         match (intrinsic, args) {
-            (Intrinsic::GetSysconfigPath, [ast::Expr::StringLiteral(name)])
-                if name.value.to_str() == "scripts" =>
+            (Intrinsic::GetSysconfigPath, items0)
+                if let Some([ast::ExprKind::StringLiteral(name)]) = items0
+                    .as_array()
+                    .map(|nodes| nodes.map(|node| node.classify()))
+                    && name.value().to_str() == "scripts" =>
             {
                 Ok(operation(PathOperation::Scripts, Type::Str, Vec::new()))
             }
-            (Intrinsic::OsPathExists, [arg]) => {
+            (Intrinsic::OsPathExists, items0) if let Some([arg]) = items0.as_array() => {
                 let value = self.expr(arg)?;
                 if value.ty == Type::Unrepresented {
                     return Err(self.unsupported_call(call));
@@ -371,12 +385,12 @@ impl Checker<'_> {
                 Ok(operation(
                     PathOperation::OsExists,
                     Type::Bool,
-                    vec![self.path_text(value, arg)?],
+                    vec![self.path_text(value, &arg)?],
                 ))
             }
             _ => Err(error(
                 self.source,
-                call,
+                &call,
                 "supported path calls are sysconfig.get_path('scripts') and os.path.exists(path)",
             )),
         }
@@ -413,9 +427,9 @@ impl Checker<'_> {
     pub(super) fn path_attribute(
         &mut self,
         receiver: Expr,
-        attribute: &ast::ExprAttribute,
+        attribute: ast::ExprAttribute<'_>,
     ) -> Result<Expr, String> {
-        let (kind, ty) = match attribute.attr.as_str() {
+        let (kind, ty) = match attribute.attr().as_str() {
             "info" if receiver.ty == Type::Path => (PathOperation::Info, Type::PathInfo),
             "name" => (PathOperation::Name, Type::Str),
             "stem" => (PathOperation::Stem, Type::Str),
@@ -434,7 +448,7 @@ impl Checker<'_> {
             _ => {
                 return Err(error(
                     self.source,
-                    attribute,
+                    &attribute,
                     "unsupported native path attribute",
                 ));
             }
@@ -448,10 +462,10 @@ impl Checker<'_> {
     pub(super) fn stat_result_attribute(
         &self,
         receiver: Expr,
-        attribute: &ast::ExprAttribute,
+        attribute: ast::ExprAttribute<'_>,
         declaration: &crate::types::NamedTuple,
     ) -> Result<Expr, String> {
-        let name = attribute.attr.as_str();
+        let name = attribute.attr().as_str();
         if name == "__match_args__" {
             // The three indexed timestamps are unnamed in CPython's struct sequence.
             let positional = crate::types::NamedTuple {
@@ -495,10 +509,10 @@ impl Checker<'_> {
     pub(super) fn path_method(
         &mut self,
         receiver: Expr,
-        attribute: &ast::ExprAttribute,
-        call: &ast::ExprCall,
+        attribute: ast::ExprAttribute<'_>,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
-        let name = attribute.attr.as_str();
+        let name = attribute.attr().as_str();
         if receiver.ty == Type::Path && name == "touch" {
             return Err(self.unsupported_call(call));
         }
@@ -524,7 +538,7 @@ impl Checker<'_> {
             };
             if let Some(query) = query {
                 let kind = PathOperation::Query(query);
-                if !call.arguments.is_empty()
+                if !call.arguments().is_empty()
                     && matches!(
                         query,
                         PathQuery::Exists | PathQuery::Directory | PathQuery::File
@@ -546,10 +560,10 @@ impl Checker<'_> {
                     )?;
                     return Ok(self.ordered_path_operation(kind, Type::Bool, args));
                 }
-                if !call.arguments.args.is_empty() {
+                if !call.arguments().args().is_empty() {
                     return Err(error(
                         self.source,
-                        call,
+                        &call,
                         &format!("{name} requires no positional arguments"),
                     ));
                 }
@@ -559,7 +573,7 @@ impl Checker<'_> {
                 return Ok(value);
             }
             if info {
-                return Err(error(self.source, call, "unsupported Path.info method"));
+                return Err(error(self.source, &call, "unsupported Path.info method"));
             }
         }
         if matches!(name, "relative_to" | "is_relative_to") {
@@ -569,15 +583,15 @@ impl Checker<'_> {
             } else {
                 (PathOperation::IsRelativeTo, Type::Bool)
             };
-            if call.arguments.args.is_empty()
-                && call.arguments.keywords.iter().all(|kw| {
+            if call.arguments().args().is_empty()
+                && call.arguments().keywords().iter().all(|kw| {
                     name == "relative_to"
-                        && kw.arg.as_ref().is_some_and(|a| a.as_str() == "walk_up")
+                        && kw.arg().as_ref().is_some_and(|a| a.as_str() == "walk_up")
                 })
             {
                 let mut values = vec![receiver];
-                for kw in &call.arguments.keywords {
-                    values.push(self.expr(&kw.value)?);
+                for kw in call.arguments().keywords() {
+                    values.push(self.expr(kw.value())?);
                 }
                 self.graph
                     .checked_missing_argument(self.module, call.range());
@@ -600,7 +614,7 @@ impl Checker<'_> {
         if matches!(name, "match" | "full_match") {
             let full = name == "full_match";
             let optional_bool = self.types.optional(Type::Bool);
-            let default = self.coerce(Expr::none(), optional_bool, call)?;
+            let default = self.coerce(Expr::none(), optional_bool, &call)?;
             let params = [
                 parameter(
                     if full { "pattern" } else { "path_pattern" },
@@ -632,7 +646,7 @@ impl Checker<'_> {
         {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "unsupported native PurePath method",
             ));
         }
@@ -640,9 +654,11 @@ impl Checker<'_> {
             return self.path_io(receiver, attribute, call);
         }
         if name == "open" {
-            if let Some(ast::Expr::StringLiteral(mode)) =
-                call.arguments.find_argument_value("mode", 0)
-                && is_update_mode(mode.value.to_str())
+            if let Some(ast::ExprKind::StringLiteral(mode)) = call
+                .arguments()
+                .find_argument_value("mode", 0)
+                .map(|node| node.classify())
+                && is_update_mode(mode.value().to_str())
             {
                 // The Python stream owns the shared read/write cursor and its context manager.
                 return Err(self.unsupported_call(call));
@@ -674,12 +690,12 @@ impl Checker<'_> {
             "read_bytes" => (PathOperation::ReadBytes, Type::Bytes, 0),
             "readlink" => (PathOperation::Readlink, Type::Path, 0),
             "rmdir" => (PathOperation::Rmdir, Type::None, 0),
-            _ => return Err(error(self.source, call, "unsupported native Path method")),
+            _ => return Err(error(self.source, &call, "unsupported native Path method")),
         };
-        if call.arguments.args.len() != arity {
+        if call.arguments().args().len() != arity {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 &format!("Path.{name} requires {arity} positional arguments"),
             ));
         }
@@ -692,11 +708,11 @@ impl Checker<'_> {
     fn path_io(
         &mut self,
         receiver: Expr,
-        attribute: &ast::ExprAttribute,
-        call: &ast::ExprCall,
+        attribute: ast::ExprAttribute<'_>,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
         calls::reject_unpacking(call, self.source)?;
-        let name = attribute.attr.as_str();
+        let name = attribute.attr().as_str();
         let write = name != "read_text";
         let binary = name == "write_bytes";
         let expected = if binary { Type::Bytes } else { Type::Str };
@@ -704,7 +720,7 @@ impl Checker<'_> {
         if write {
             params.push(parameter("data", expected, None));
         }
-        if !binary && !call.arguments.is_empty() {
+        if !binary && !call.arguments().is_empty() {
             let optional = self.types.optional(Type::Str);
             let absent = Expr::absent(optional);
             for key in ["encoding", "errors", "newline"] {
@@ -717,7 +733,7 @@ impl Checker<'_> {
                     let data = checker.expr(value)?;
                     let ty = data.ty;
                     if matches!(ty, Type::StrLiteral(_)) {
-                        return checker.coerce(data, Type::Str, value);
+                        return checker.coerce(data, Type::Str, &value);
                     }
                     if matches!(ty, Type::Optional(_) | Type::Union(_) | Type::None) {
                         let union = checker.types.union(&[Type::Str, Type::Bytes]).unwrap();
@@ -729,11 +745,11 @@ impl Checker<'_> {
                         {
                             return Err(error(
                                 checker.source,
-                                value,
+                                &value,
                                 "narrow the Path write data to a concrete type",
                             ));
                         }
-                        return checker.coerce(data, checker.types.optional(union), value);
+                        return checker.coerce(data, checker.types.optional(union), &value);
                     }
                     Ok(data)
                 } else {
@@ -753,7 +769,7 @@ impl Checker<'_> {
                 Type::StrEnum(_) => {
                     return Err(error(
                         self.source,
-                        call,
+                        &call,
                         "use str(member) or member.value for Path text I/O",
                     ));
                 }
@@ -776,7 +792,7 @@ impl Checker<'_> {
         };
         if !write && arguments.order.is_sorted() {
             // The native reader fills its trailing options. An override sees the written call.
-            arguments.values.truncate(1 + call.arguments.len());
+            arguments.values.truncate(1 + call.arguments().len());
             let value = operation(kind, Type::Str, arguments.values);
 
             return Ok(value);
@@ -789,10 +805,10 @@ impl Checker<'_> {
     fn path_call(
         &mut self,
         receiver: Expr,
-        attribute: &ast::ExprAttribute,
-        call: &ast::ExprCall,
+        attribute: ast::ExprAttribute<'_>,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
-        let name = attribute.attr.as_str();
+        let name = attribute.attr().as_str();
         let (kind, returns, params) = match name {
             "mkdir" => (
                 PathOperation::Mkdir,
@@ -834,7 +850,7 @@ impl Checker<'_> {
                 Type::None,
                 vec![parameter("target", Type::Str, None)],
             ),
-            "resolve" if call.arguments.is_empty() => {
+            "resolve" if call.arguments().is_empty() => {
                 let value = operation(PathOperation::Resolve, Type::Path, vec![receiver]);
 
                 return Ok(value);
@@ -877,7 +893,8 @@ impl Checker<'_> {
             let (mut scope, mut args) = self.held_path_arguments(arguments);
             let symlink = matches!(link, ir::PathLink::Symlink);
             let operation_name = if symlink { "symlink" } else { "link" };
-            let source = self.syscall_fspath(args[1].clone(), &call.func, operation_name, "src")?;
+            let source =
+                self.syscall_fspath(args[1].clone(), call.func(), operation_name, "src")?;
             args[1] = scope.hold(self, source);
             if symlink {
                 let flag = args.pop().unwrap();
@@ -901,29 +918,29 @@ impl Checker<'_> {
 
     /// Select the existing stream ABI statically so file operations and context
     /// manager cleanup use exactly the same typed handle as builtin `open`.
-    fn path_open(&mut self, receiver: Expr, call: &ast::ExprCall) -> Result<Expr, String> {
+    fn path_open(&mut self, receiver: Expr, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         calls::reject_unpacking(call, self.source)?;
-        if call.arguments.args.len() > 1 {
+        if call.arguments().args().len() > 1 {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "Path.open accepts one positional mode",
             ));
         }
-        let mut mode = call.arguments.args.first();
+        let mut mode = call.arguments().args().first();
         let mut encoding = None;
         let mut errors = None;
         let mut newline = None;
-        for keyword in &call.arguments.keywords {
-            match keyword.arg.as_ref().map(|arg| arg.as_str()) {
-                Some("mode") if mode.is_none() => mode = Some(&keyword.value),
+        for keyword in call.arguments().keywords() {
+            match keyword.arg().as_ref().map(|arg| arg.as_str()) {
+                Some("mode") if mode.is_none() => mode = Some(keyword.value()),
                 Some("encoding") if encoding.is_none() => encoding = Some(keyword),
                 Some("errors") if errors.is_none() => errors = Some(keyword),
-                Some("newline") if newline.is_none() => newline = Some(&keyword.value),
+                Some("newline") if newline.is_none() => newline = Some(keyword.value()),
                 _ => {
                     return Err(error(
                         self.source,
-                        keyword,
+                        &keyword,
                         "unexpected or repeated Path.open argument",
                     ));
                 }
@@ -931,14 +948,17 @@ impl Checker<'_> {
         }
         let mode = match mode {
             None => "r",
-            Some(ast::Expr::StringLiteral(mode)) => {
+            items0
+                if let Some(ast::ExprKind::StringLiteral(mode)) =
+                    items0.map(|node| node.classify()) =>
+            {
                 check_string(mode, self.source)?;
-                mode.value.to_str()
+                mode.value().to_str()
             }
             Some(mode) => {
                 return Err(error(
                     self.source,
-                    mode,
+                    &mode,
                     "Path.open requires a literal mode",
                 ));
             }
@@ -952,7 +972,7 @@ impl Checker<'_> {
             "x" | "xt" | "tx" => Some((Type::TextIO, Builtin::TextOpen(3))),
             _ => file_open_mode(mode),
         }
-        .ok_or_else(|| error(self.source, call, "unsupported native Path.open mode"))?;
+        .ok_or_else(|| error(self.source, &call, "unsupported native Path.open mode"))?;
         if matches!(builtin, Builtin::TextOpen(1..=3)) {
             let optional = self.types.optional(Type::Str);
             let absent = Expr::absent(optional);
@@ -970,7 +990,7 @@ impl Checker<'_> {
         if let Some(errors) = errors {
             return Err(error(
                 self.source,
-                errors,
+                &errors,
                 "Path.open error handlers require a text output mode",
             ));
         }
@@ -978,7 +998,7 @@ impl Checker<'_> {
             if ty == Type::BinaryIO {
                 return Err(error(
                     self.source,
-                    encoding,
+                    &encoding,
                     "binary Path.open does not accept an encoding",
                 ));
             }
@@ -987,7 +1007,7 @@ impl Checker<'_> {
         let path = operation(PathOperation::Text, Type::Str, vec![receiver]);
         let mut args = vec![path];
         if let Some(encoding) = encoding {
-            args.push(self.expr(&encoding.value)?);
+            args.push(self.expr(encoding.value())?);
         }
         if let Some(newline) = newline {
             builtin = self.text_newline(newline, builtin)?;
@@ -998,7 +1018,7 @@ impl Checker<'_> {
             let optional = self.types.optional(Type::Str);
             let absent = Expr::absent(optional);
             let encoding = if args.len() > 1 {
-                self.coerce(args.pop().unwrap(), optional, call)?
+                self.coerce(args.pop().unwrap(), optional, &call)?
             } else {
                 absent.clone()
             };
@@ -1024,19 +1044,23 @@ impl Checker<'_> {
 
     /// Lower literal binary update modes with an optional directory. The bundled
     /// function opens the stream for other modes and constructor options.
-    pub(super) fn temporary_file(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
-        if call.arguments.args.len() > 1
-            || call.arguments.args.iter().any(ast::Expr::is_starred_expr)
-            || call.arguments.keywords.iter().any(|keyword| {
+    pub(super) fn temporary_file(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
+        if call.arguments().args().len() > 1
+            || call
+                .arguments()
+                .args()
+                .iter()
+                .any(ast::Expr::is_starred_expr)
+            || call.arguments().keywords().iter().any(|keyword| {
                 matches!(
-                    keyword.arg.as_deref(),
+                    keyword.arg().as_deref(),
                     None | Some(
                         "buffering" | "encoding" | "newline" | "suffix" | "prefix" | "errors"
                     )
                 )
             })
         {
-            return Err(self.unsupported_builtin("tempfile.TemporaryFile", call));
+            return Err(self.unsupported_builtin("tempfile.TemporaryFile", &call));
         }
         let directory = self.types.optional(Type::Str);
         let mut params = [
@@ -1048,8 +1072,8 @@ impl Checker<'_> {
             if index == 1 {
                 return checker.optional_path_argument(value);
             }
-            if !matches!(value, ast::Expr::StringLiteral(lit) if matches!(lit.value.to_str(), "w+b" | "wb+")) {
-                return Err(checker.unsupported_builtin("tempfile.TemporaryFile", call));
+            if !matches!(value.classify(), ast::ExprKind::StringLiteral(lit) if matches!(lit.value().to_str(), "w+b" | "wb+")) {
+                return Err(checker.unsupported_builtin("tempfile.TemporaryFile", &call));
             }
             checker.expr_expected(value, Type::Str)
         })?;
@@ -1058,16 +1082,16 @@ impl Checker<'_> {
 
     /// Lower the keyword-only path fast path. The bundled class owns argument
     /// binding and cleanup policy for the full constructor.
-    pub(super) fn temporary_directory(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
-        if !call.arguments.args.is_empty()
-            || call.arguments.keywords.iter().any(|keyword| {
+    pub(super) fn temporary_directory(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
+        if !call.arguments().args().is_empty()
+            || call.arguments().keywords().iter().any(|keyword| {
                 matches!(
-                    keyword.arg.as_deref(),
+                    keyword.arg().as_deref(),
                     None | Some("ignore_cleanup_errors" | "delete")
                 )
             })
         {
-            return Err(self.unsupported_builtin("tempfile.TemporaryDirectory", call));
+            return Err(self.unsupported_builtin("tempfile.TemporaryDirectory", &call));
         }
         let directory = self.types.optional(Type::Str);
         let mut params = vec![
@@ -1104,7 +1128,7 @@ impl Checker<'_> {
 
     fn path_method_with_operand(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         receiver: Expr,
         params: &[calls::Parameter],
         op: PathOperation,
@@ -1121,7 +1145,7 @@ impl Checker<'_> {
         // pathlib evaluates every argument before inspecting the operand's path protocol.
         let (scope, args) = self.held_path_arguments(arguments);
         let at = call
-            .arguments
+            .arguments()
             .find_argument_value(&params[0].name, 0)
             .unwrap();
         Ok(scope.finish(self.path_operand_operation(op, result, &args, args[1].clone(), at)?))
@@ -1133,7 +1157,7 @@ impl Checker<'_> {
         result: Type,
         args: &[Expr],
         other: Expr,
-        at: &ast::Expr,
+        at: ast::Expr<'_>,
     ) -> Result<Expr, String> {
         if let Some(selected) = self.map_path_protocol_arms(&other, at, |checker, arm| {
             checker.path_operand_operation(op, result, args, arm, at)
@@ -1166,7 +1190,7 @@ impl Checker<'_> {
                 // pathlib keeps objects with with_segments as-is, even if they also define __fspath__.
                 return Err(error(
                     self.source,
-                    at,
+                    &at,
                     "custom with_segments is unsupported. Use pathlib.Path without overriding with_segments",
                 ));
             }
@@ -1180,7 +1204,7 @@ impl Checker<'_> {
                 | Type::Int
                 | Type::Float
                 | Type::Bool => self.constructor_part(other, at, ty)?,
-                _ => self.path_text(other, at)?,
+                _ => self.path_text(other, &at)?,
             };
             if matches!(op, PathOperation::Match { .. }) {
                 // The text matcher parses a spelling in the receiver's flavour.
@@ -1228,19 +1252,32 @@ impl Checker<'_> {
         self.ordered_builtin(Builtin::Path(kind), returns, arguments)
     }
 
-    pub(super) fn os_listdir(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn os_listdir(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         calls::reject_unpacking(call, self.source)?;
-        let arg = match (
-            call.arguments.args.as_slice(),
-            call.arguments.keywords.as_slice(),
-        ) {
-            ([], []) => None,
-            ([path], []) => Some(path),
-            ([], [kw]) if kw.arg.as_deref() == Some("path") => Some(&kw.value),
+        let arg = match (call.arguments().args(), call.arguments().keywords()) {
+            (items0, items1)
+                if let Some([]) = items0.as_array()
+                    && let Some([]) = items1.as_array() =>
+            {
+                None
+            }
+            (items0, items1)
+                if let Some([path]) = items0.as_array()
+                    && let Some([]) = items1.as_array() =>
+            {
+                Some(path)
+            }
+            (items0, items1)
+                if let Some([]) = items0.as_array()
+                    && let Some([kw]) = items1.as_array()
+                    && kw.arg().as_deref() == Some("path") =>
+            {
+                Some(kw.value())
+            }
             _ => {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "os.listdir accepts one optional path",
                 ));
             }
@@ -1272,7 +1309,7 @@ impl Checker<'_> {
             if !supported {
                 return Err(error(
                     self.source,
-                    arg,
+                    &arg,
                     "os.listdir requires a fixed text or bytes path, or None. File descriptors are unsupported",
                 ));
             }
@@ -1291,7 +1328,7 @@ impl Checker<'_> {
             _ => {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "os.listdir requires a fixed str or bytes path result",
                 ));
             }
@@ -1303,7 +1340,7 @@ impl Checker<'_> {
         ))
     }
 
-    pub(super) fn os_walk(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn os_walk(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         let params = [
             parameter("top", Type::Str, None),
             parameter("topdown", Type::Bool, Some(Expr::boolean(true))),
@@ -1313,8 +1350,8 @@ impl Checker<'_> {
         let args = self.arguments_with(call, &params, None, |checker, index, arg| {
             if index == 0 {
                 checker.path_argument(arg)
-            } else if index == 2 && !matches!(arg, ast::Expr::NoneLiteral(_)) {
-                Err(error(checker.source, arg, "os.walk requires onerror=None"))
+            } else if index == 2 && !matches!(arg.classify(), ast::ExprKind::NoneLiteral(_)) {
+                Err(error(checker.source, &arg, "os.walk requires onerror=None"))
             } else {
                 checker.expr_expected(arg, params[index].ty)
             }
@@ -1329,14 +1366,14 @@ impl Checker<'_> {
     fn path_iterator(
         &mut self,
         receiver: Expr,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         name: &str,
     ) -> Result<Expr, String> {
         calls::reject_unpacking(call, self.source)?;
         if name == "iterdir" {
             self.reject_builtin_keywords(call)?;
-            if !call.arguments.args.is_empty() {
-                return Err(error(self.source, call, "Path.iterdir takes no arguments"));
+            if !call.arguments().args().is_empty() {
+                return Err(error(self.source, &call, "Path.iterdir takes no arguments"));
             }
             return Ok(operation(
                 PathOperation::Iterdir,
@@ -1361,7 +1398,7 @@ impl Checker<'_> {
             ));
         }
         let optional = self.types.optional(Type::Bool);
-        let default = self.coerce(Expr::none(), optional, call)?;
+        let default = self.coerce(Expr::none(), optional, &call)?;
         let params = [
             parameter("pattern", Type::Str, None),
             ParameterKind::KeywordOnly.parameter("case_sensitive", optional, Some(default)),
@@ -1379,7 +1416,7 @@ impl Checker<'_> {
             }
         })?;
         let (scope, args) = self.held_path_arguments(args);
-        let pattern = call.arguments.find_argument_value("pattern", 0).unwrap();
+        let pattern = call.arguments().find_argument_value("pattern", 0).unwrap();
         Ok(scope.finish(self.glob_pattern(&args, args[1].clone(), name == "rglob", pattern)?))
     }
 }

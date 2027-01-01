@@ -69,7 +69,7 @@ const NORMALIZING_MODULES: &[&str] = &[
 pub(crate) fn needed(source: &str) -> BTreeSet<&'static str> {
     let mut finder = Finder::default();
     if let Ok(parsed) = ruff_python_parser::parse_module(source) {
-        finder.visit_body(&parsed.syntax().body);
+        finder.visit_body(parsed.suite());
     }
     finder.parts
 }
@@ -119,31 +119,31 @@ impl Finder {
 }
 
 impl<'a> Visitor<'a> for Finder {
-    fn visit_stmt(&mut self, stmt: &'a Stmt) {
-        match stmt {
-            Stmt::Import(import) => {
-                for alias in &import.names {
-                    self.module(alias.name.as_str());
+    fn visit_stmt(&mut self, stmt: Stmt<'a>) {
+        match stmt.classify() {
+            ruff_python_ast::StmtKind::Import(import) => {
+                for alias in import.names() {
+                    self.module(alias.name().as_str());
                 }
             }
-            Stmt::ImportFrom(import) if import.level == 0 => {
-                if let Some(module) = &import.module {
+            ruff_python_ast::StmtKind::ImportFrom(import) if import.level() == 0 => {
+                if let Some(module) = &import.module() {
                     self.module(module.as_str());
-                    for alias in &import.names {
-                        self.module(&format!("{}.{}", module.as_str(), alias.name.as_str()));
+                    for alias in import.names() {
+                        self.module(&format!("{}.{}", module.as_str(), alias.name().as_str()));
                     }
                 }
             }
             _ => {}
         }
-        walk_stmt(self, stmt);
+        walk_stmt(self, stmt.classify());
     }
 
-    fn visit_expr(&mut self, expr: &'a Expr) {
-        if let Expr::StringLiteral(literal) = expr {
-            self.literal(literal.value.to_str());
+    fn visit_expr(&mut self, expr: Expr<'a>) {
+        if let ruff_python_ast::ExprKind::StringLiteral(literal) = expr.classify() {
+            self.literal(literal.value().to_str());
         }
-        walk_expr(self, expr);
+        walk_expr(self, expr.classify());
     }
 }
 

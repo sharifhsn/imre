@@ -7,7 +7,7 @@ use std::result::Result;
 pub(super) fn policy(
     graph: &SourceGraph,
     module: ModuleId,
-    def: &ast::StmtFunctionDef,
+    def: ast::StmtFunctionDef<'_>,
 ) -> Result<Option<Policy>, String> {
     decorator_policy(graph, module, def, |expr| graph.resolve(module, expr))
 }
@@ -15,14 +15,14 @@ pub(super) fn policy(
 fn decorator_policy(
     graph: &SourceGraph,
     module: ModuleId,
-    def: &ast::StmtFunctionDef,
-    resolve: impl Fn(&ast::Expr) -> Option<Binding>,
+    def: ast::StmtFunctionDef<'_>,
+    resolve: impl Fn(ast::Expr<'_>) -> Option<Binding>,
 ) -> Result<Option<Policy>, String> {
-    let [decorator] = def.decorator_list.as_slice() else {
+    let Some([decorator]) = def.decorator_list().as_array() else {
         return Ok(None);
     };
-    let expression = &decorator.expression;
-    match resolve(expression) {
+    let expression = &decorator.expression();
+    match resolve(*expression) {
         Some(Binding::Intrinsic(Intrinsic::FunctionCache)) => {
             return Ok(Some(Policy {
                 capacity: -1,
@@ -37,10 +37,10 @@ fn decorator_policy(
         }
         _ => {}
     }
-    let ast::Expr::Call(call) = expression else {
+    let ast::ExprKind::Call(call) = expression.classify() else {
         return Ok(None);
     };
-    if resolve(&call.func) != Some(Binding::Intrinsic(Intrinsic::LruCache)) {
+    if resolve(call.func()) != Some(Binding::Intrinsic(Intrinsic::LruCache)) {
         return Ok(None);
     }
     configuration(graph, module, call).map(Some)
@@ -49,39 +49,48 @@ fn decorator_policy(
 pub(crate) fn configuration(
     graph: &SourceGraph,
     module: ModuleId,
-    call: &ast::ExprCall,
+    call: ast::ExprCall<'_>,
 ) -> Result<Policy, String> {
     let invalid = || {
-        graph.modules[module].error(call, "lru_cache requires a constant maxsize and typed flag")
+        graph.modules[module].error(
+            &call,
+            "lru_cache requires a constant maxsize and typed flag",
+        )
     };
-    let args = &call.arguments;
-    if args.args.len() > 2 {
+    let args = &call.arguments();
+    if args.args().len() > 2 {
         return Err(invalid());
     }
-    let mut size = args.args.first();
-    let mut typed = args.args.get(1);
-    for kw in &args.keywords {
-        let slot = match kw.arg.as_deref() {
+    let mut size = args.args().first();
+    let mut typed = args.args().get(1);
+    for kw in args.keywords() {
+        let slot = match kw.arg().as_deref() {
             Some("maxsize") => &mut size,
             Some("typed") => &mut typed,
             _ => return Err(invalid()),
         };
-        if slot.replace(&kw.value).is_some() {
+        if slot.replace(kw.value()).is_some() {
             return Err(invalid());
         }
     }
-    if typed.is_some_and(|e| !matches!(e, ast::Expr::BooleanLiteral(_))) {
+    if typed.is_some_and(|e| !matches!(e.classify(), ast::ExprKind::BooleanLiteral(_))) {
         return Err(invalid());
     }
     let size = match size {
         None => 128,
-        Some(ast::Expr::NoneLiteral(_)) => -1,
-        Some(ast::Expr::NumberLiteral(n)) if let ast::Number::Int(i) = &n.value => {
+        items0 if let Some(ast::ExprKind::NoneLiteral(_)) = items0.map(|node| node.classify()) => {
+            -1
+        }
+        items0
+            if let Some(ast::ExprKind::NumberLiteral(n)) = items0.map(|node| node.classify())
+                && let ast::Number::Int(i) = &n.value() =>
+        {
             i.as_i64().ok_or_else(invalid)?
         }
-        Some(ast::Expr::UnaryOp(op))
-            if op.op == ast::UnaryOp::USub
-                && matches!(&*op.operand, ast::Expr::NumberLiteral(n) if matches!(n.value, ast::Number::Int(_))) =>
+        items0
+            if let Some(ast::ExprKind::UnaryOp(op)) = items0.map(|node| node.classify())
+                && op.op() == ast::UnaryOp::USub
+                && matches!(op.operand().classify(), ast::ExprKind::NumberLiteral(n) if matches!(n.value(), ast::Number::Int(_))) =>
         {
             0
         }
@@ -89,7 +98,7 @@ pub(crate) fn configuration(
     };
     Ok(Policy {
         capacity: size,
-        typed: matches!(typed, Some(ast::Expr::BooleanLiteral(b)) if b.value),
+        typed: matches!(typed.map(|node|node.classify()), Some(ast::ExprKind::BooleanLiteral(b)) if b.value()),
     })
 }
 
@@ -450,7 +459,7 @@ fn context_field(
 impl Checker<'_> {
     pub(super) fn local_cache_policy(
         &self,
-        def: &ast::StmtFunctionDef,
+        def: ast::StmtFunctionDef<'_>,
     ) -> Result<Option<Policy>, String> {
         decorator_policy(self.graph, self.module, def, |expr| self.resolve(expr))
     }
@@ -470,7 +479,7 @@ impl Checker<'_> {
     /// A direct decorator or an applied constant configuration captures its actual target once.
     pub(super) fn cache_constructor(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         binding: Option<Binding>,
     ) -> phase::Result<Option<Expr>, String> {
         let policy = match binding {
@@ -483,26 +492,26 @@ impl Checker<'_> {
                 typed: false,
             },
             _ => {
-                let ast::Expr::Call(config) = &*call.func else {
+                let ast::ExprKind::Call(config) = call.func().classify() else {
                     return Ok(None);
                 };
-                if self.resolve(&config.func) != Some(Binding::Intrinsic(Intrinsic::LruCache)) {
+                if self.resolve(config.func()) != Some(Binding::Intrinsic(Intrinsic::LruCache)) {
                     return Ok(None);
                 }
                 configuration(self.graph, self.module, config)?
             }
         };
-        let [source] = call.arguments.args.as_ref() else {
+        let Some([source]) = call.arguments().args().as_array() else {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "a cache decorator needs a callable with a known signature",
             ));
         };
         self.reject_builtin_keywords(call)?;
         let callable = self.expr(source)?;
         let annotations = if let Some(binding) = self.local_function_binding(source) {
-            Some(self.local_annotation_origin(binding.target(self.source, source)?))
+            Some(self.local_annotation_origin(binding.target(self.source, &source)?))
         } else if let Some(Binding::Definition(d)) = self.resolve(source) {
             self.functions
                 .contains_key(&d)
@@ -512,7 +521,7 @@ impl Checker<'_> {
                 .cached_function(callable.ty)
                 .and_then(|layout| layout.annotations)
         };
-        self.owned_cache(callable, policy, annotations, call)
+        self.owned_cache(callable, policy, annotations, &call)
             .map(Some)
     }
 
@@ -588,11 +597,11 @@ impl Checker<'_> {
     pub(super) fn callable_attribute(
         &mut self,
         receiver: &Expr,
-        attribute: &ast::ExprAttribute,
+        attribute: ast::ExprAttribute<'_>,
     ) -> phase::Result<Option<Expr>, String> {
         // Use the same receiver-first adapter for direct calls, saved
         // predicates and annotated returns. Membership IR takes the key first.
-        if attribute.attr.as_str() == "__contains__"
+        if attribute.attr().as_str() == "__contains__"
             && matches!(receiver.ty, Type::FrozenStrings | Type::FrozenInts)
         {
             let element = self.types.readable_set_element(receiver.ty).unwrap();
@@ -603,7 +612,7 @@ impl Checker<'_> {
                 Type::Bool,
             )));
         }
-        if attribute.attr.as_str() == "__next__"
+        if attribute.attr().as_str() == "__next__"
             && let Some(element) = self.types.cursor_element(receiver.ty)
         {
             return Ok(Some(self.bound_cursor_next(receiver.clone(), element)));
@@ -614,9 +623,9 @@ impl Checker<'_> {
                 Some(ValueSource::CapturedArgument(..))
             )
         {
-            return Err(self.unsupported_builtin("a deferred partial attribute", attribute));
+            return Err(self.unsupported_builtin("a deferred partial attribute", &attribute));
         }
-        let name = attribute.attr.as_str();
+        let name = attribute.attr().as_str();
         if let Some(base) = self.types.constructor_base(receiver.ty)
             && self.classes.methods[base].get(name).is_some_and(|sig| {
                 sig.method.is_some_and(|m| {
@@ -624,7 +633,9 @@ impl Checker<'_> {
                 })
             })
         {
-            return Err(self.unsupported_builtin("descriptor lookup on a class factory", attribute));
+            return Err(
+                self.unsupported_builtin("descriptor lookup on a class factory", &attribute)
+            );
         }
         if let Some(original) = self.types.prefix_target(receiver.ty) {
             if name == "__wrapped__" {
@@ -635,7 +646,7 @@ impl Checker<'_> {
                 )));
             }
             if typing::attribute_index(name).is_some() || name == "__doc__" {
-                return Err(self.unsupported_builtin("copied wrapper metadata", attribute));
+                return Err(self.unsupported_builtin("copied wrapper metadata", &attribute));
             }
             return Ok(None);
         }
@@ -643,7 +654,7 @@ impl Checker<'_> {
         if site.is_some_and(|(_, _, ty)| matches!(ty, None | Some(Type::BuiltinClass)))
             && (typing::attribute_index(name).is_some() || name == "__doc__")
         {
-            return Err(self.unsupported_builtin("source method metadata", attribute));
+            return Err(self.unsupported_builtin("source method metadata", &attribute));
         }
         if !matches!(name, "__func__" | "__self__" | "__wrapped__")
             || !matches!(receiver.ty, Type::Callable(_))
@@ -664,21 +675,22 @@ impl Checker<'_> {
                 let declaration = &method.function;
                 let origin = record.method_origins[index];
                 let receiver_name = declaration
-                    .parameters
-                    .iter_non_variadic_params()
+                    .node()
+                    .parameters()
+                    .iter_non_variadic()
                     .next()
                     .unwrap()
                     .name();
                 if !self.graph.session.function_reads_only(
                     origin.module,
-                    declaration,
+                    declaration.node(),
                     crate::analysis::EagerDisplays::Excluded,
                     |name| name != receiver_name.as_str(),
                     |_| false,
                     |_| false,
                 ) {
                     return Err(
-                        self.unsupported_builtin("the declaring classmethod function", attribute)
+                        self.unsupported_builtin("the declaring classmethod function", &attribute)
                     );
                 }
                 self.classes.declarations.ids[&origin]
@@ -689,10 +701,10 @@ impl Checker<'_> {
                 .get(method.name.as_str())
                 .cloned()
             else {
-                return Err(self.unsupported_builtin("the declaring method function", attribute));
+                return Err(self.unsupported_builtin("the declaring method function", &attribute));
             };
             scope.hold(self, receiver.clone());
-            self.callable_value(&signature, None, None, attribute)?
+            self.callable_value(&signature, None, None, &attribute)?
         } else if name != "__wrapped__" {
             return Ok(None);
         } else {
@@ -704,10 +716,10 @@ impl Checker<'_> {
         self.wrapper_link.set(true);
         // A load spanning lines is positioned at the attribute name.
         let range =
-            if self.source_line(attribute.start()) == self.source_line(attribute.attr.start()) {
+            if self.source_line(attribute.start()) == self.source_line(attribute.attr().start()) {
                 attribute.range()
             } else {
-                attribute.attr.range()
+                attribute.attr().range()
             };
         let target = self.types.wrapped_link_type(owner.ty);
         Ok(Some(scope.finish(builtin(
@@ -719,20 +731,20 @@ impl Checker<'_> {
 
     pub(super) fn cache_control(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         receiver: Option<&Expr>,
     ) -> phase::Result<Option<Expr>, String> {
-        let ast::Expr::Attribute(attr) = &*call.func else {
+        let ast::ExprKind::Attribute(attr) = call.func().classify() else {
             return Ok(None);
         };
         if !matches!(
-            attr.attr.as_str(),
+            attr.attr().as_str(),
             "cache_info" | "cache_clear" | "cache_parameters"
         ) {
             return Ok(None);
         }
-        let name = attr.attr.as_str();
-        let direct = match self.resolve(&attr.value) {
+        let name = attr.attr().as_str();
+        let direct = match self.resolve(attr.value()) {
             Some(Binding::Definition(def)) => self
                 .functions
                 .get(&def)
@@ -745,7 +757,7 @@ impl Checker<'_> {
         } else {
             let wrapper = match receiver {
                 Some(v) => v.clone(),
-                None => self.expr(&attr.value)?,
+                None => self.expr(attr.value())?,
             };
             let declaration =
                 self.types
@@ -777,10 +789,10 @@ impl Checker<'_> {
                 layout.capacity,
             )
         };
-        if !call.arguments.is_empty() {
+        if !call.arguments().is_empty() {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "cache_info and cache_clear take no arguments",
             ));
         }
@@ -810,12 +822,12 @@ impl Checker<'_> {
         &mut self,
         declaration: Option<Policy>,
         receiver: Option<Expr>,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> phase::Result<Expr, String> {
-        if !call.arguments.is_empty() {
+        if !call.arguments().is_empty() {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "cache_parameters takes no arguments",
             ));
         }
@@ -825,8 +837,8 @@ impl Checker<'_> {
             body.extend(receiver.map(Statement::Expr));
             let typed = Expr::boolean(policy.typed);
             (
-                self.document_coerce(cache_size(policy.capacity), documents::ANY, call)?,
-                self.document_coerce(typed, documents::ANY, call)?,
+                self.document_coerce(cache_size(policy.capacity), documents::ANY, &call)?,
+                self.document_coerce(typed, documents::ANY, &call)?,
             )
         } else {
             let wrapper = receiver.expect("an applied cache has a native wrapper");

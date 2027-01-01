@@ -35,7 +35,7 @@ fn fresh_view(value: &Expr) -> bool {
 fn list_depth(
     graph: &SourceGraph,
     module: ModuleId,
-    expr: &ast::Expr,
+    expr: ast::Expr<'_>,
     depth: usize,
 ) -> Option<usize> {
     if depth >= 32 {
@@ -54,26 +54,30 @@ fn list_depth(
         }
         _ => {}
     }
-    match expr {
-        ast::Expr::StringLiteral(text) => {
-            let parsed = ruff_python_parser::parse_expression(text.value.to_str()).ok()?;
+    match expr.classify() {
+        ast::ExprKind::StringLiteral(text) => {
+            let parsed = ruff_python_parser::parse_expression(text.value().to_str()).ok()?;
             list_depth(graph, module, parsed.expr(), depth + 1)
         }
-        ast::Expr::Subscript(sub)
+        ast::ExprKind::Subscript(sub)
             if sub
-                .value
+                .value()
                 .as_name_expr()
-                .is_some_and(|name| name.id == "list")
-                && graph.resolve_type(module, &sub.value).is_none() =>
+                .is_some_and(|name| name.id() == "list")
+                && graph.resolve_type(module, sub.value()).is_none() =>
         {
-            Some(list_depth(graph, module, &sub.slice, depth + 1)? + 1)
+            Some(list_depth(graph, module, sub.slice(), depth + 1)? + 1)
         }
         _ => None,
     }
 }
 
 /// The annotation permits this layout when an actual mutable document reaches it.
-pub(super) fn annotation(graph: &SourceGraph, module: ModuleId, expr: &ast::Expr) -> Option<Type> {
+pub(super) fn annotation(
+    graph: &SourceGraph,
+    module: ModuleId,
+    expr: ast::Expr<'_>,
+) -> Option<Type> {
     match list_depth(graph, module, expr, 0)? {
         0 => Some(ANY),
         1 => Some(LIST),
@@ -81,41 +85,52 @@ pub(super) fn annotation(graph: &SourceGraph, module: ModuleId, expr: &ast::Expr
     }
 }
 
-pub(super) fn collects_lists(graph: &SourceGraph, module: ModuleId, expr: &ast::Expr) -> bool {
+pub(super) fn collects_lists(graph: &SourceGraph, module: ModuleId, expr: ast::Expr<'_>) -> bool {
     list_depth(graph, module, expr, 0) == Some(2)
 }
 
 /// A string-keyed display with different scalar value types needs a tag on each
 /// value. Homogeneous displays keep their ordinary unboxed storage.
-pub(super) fn mixed_scalar_fields(checker: &Checker<'_>, dict: &ast::ExprDict) -> bool {
+pub(super) fn mixed_scalar_fields(checker: &Checker<'_>, dict: ast::ExprDict<'_>) -> bool {
     let mut first = None;
     let mut mixed = false;
-    for item in &dict.items {
-        if !matches!(item.key, Some(ast::Expr::StringLiteral(_))) {
+    for item in dict.items() {
+        if !matches!(
+            item.key.map(|node| node.classify()),
+            Some(ast::ExprKind::StringLiteral(_))
+        ) {
             return false;
         }
-        let kind = match &item.value {
-            ast::Expr::BooleanLiteral(_) => Type::Bool,
-            ast::Expr::NoneLiteral(_) => Type::None,
-            ast::Expr::StringLiteral(_) => Type::Str,
-            ast::Expr::NumberLiteral(n) if matches!(n.value, ast::Number::Int(_)) => Type::Int,
-            ast::Expr::UnaryOp(n)
-                if matches!(n.op, ast::UnaryOp::UAdd | ast::UnaryOp::USub)
-                    && matches!(&*n.operand, ast::Expr::NumberLiteral(n) if matches!(n.value, ast::Number::Int(_))) =>
+        let kind = match item.value.classify() {
+            ast::ExprKind::BooleanLiteral(_) => Type::Bool,
+            ast::ExprKind::NoneLiteral(_) => Type::None,
+            ast::ExprKind::StringLiteral(_) => Type::Str,
+            ast::ExprKind::NumberLiteral(n) if matches!(n.value(), ast::Number::Int(_)) => {
+                Type::Int
+            }
+            ast::ExprKind::UnaryOp(n)
+                if matches!(n.op(), ast::UnaryOp::UAdd | ast::UnaryOp::USub)
+                    && matches!(n.operand().classify(), ast::ExprKind::NumberLiteral(n) if matches!(n.value(), ast::Number::Int(_))) =>
             {
                 Type::Int
             }
-            ast::Expr::Name(name) => match checker
+            ast::ExprKind::Name(name) => match checker
                 .names
-                .get(name.id.as_str())
+                .get(name.id())
                 .map(|&slot| checker.locals[slot])
             {
                 Some(ty @ (Type::None | Type::Bool | Type::Int | Type::Str)) => ty,
                 _ => return false,
             },
-            ast::Expr::Call(call) if checker.unshadowed_builtin(&call.func, "int") => Type::Int,
-            ast::Expr::Call(call) if checker.unshadowed_builtin(&call.func, "str") => Type::Str,
-            ast::Expr::Call(call) if checker.unshadowed_builtin(&call.func, "bool") => Type::Bool,
+            ast::ExprKind::Call(call) if checker.unshadowed_builtin(call.func(), "int") => {
+                Type::Int
+            }
+            ast::ExprKind::Call(call) if checker.unshadowed_builtin(call.func(), "str") => {
+                Type::Str
+            }
+            ast::ExprKind::Call(call) if checker.unshadowed_builtin(call.func(), "bool") => {
+                Type::Bool
+            }
             _ => return false,
         };
         mixed |= *first.get_or_insert(kind) != kind;
@@ -124,19 +139,22 @@ pub(super) fn mixed_scalar_fields(checker: &Checker<'_>, dict: &ast::ExprDict) -
 }
 
 /// A read-only object can own these fresh literals without severing an external alias.
-pub(super) fn constant(expr: &ast::Expr) -> bool {
-    match expr {
-        ast::Expr::StringLiteral(_)
-        | ast::Expr::BooleanLiteral(_)
-        | ast::Expr::NumberLiteral(_)
-        | ast::Expr::NoneLiteral(_) => true,
-        ast::Expr::List(list) => list.elts.iter().all(constant),
-        ast::Expr::Dict(dict) => dict.items.iter().all(|entry| {
-            matches!(entry.key, Some(ast::Expr::StringLiteral(_))) && constant(&entry.value)
+pub(super) fn constant(expr: ast::Expr<'_>) -> bool {
+    match expr.classify() {
+        ast::ExprKind::StringLiteral(_)
+        | ast::ExprKind::BooleanLiteral(_)
+        | ast::ExprKind::NumberLiteral(_)
+        | ast::ExprKind::NoneLiteral(_) => true,
+        ast::ExprKind::List(list) => list.elts().iter().all(constant),
+        ast::ExprKind::Dict(dict) => dict.items().iter().all(|entry| {
+            matches!(
+                entry.key.map(|node| node.classify()),
+                Some(ast::ExprKind::StringLiteral(_))
+            ) && constant(entry.value)
         }),
-        ast::Expr::UnaryOp(u) => {
-            matches!(u.op, ast::UnaryOp::USub | ast::UnaryOp::UAdd)
-                && matches!(&*u.operand, ast::Expr::NumberLiteral(_))
+        ast::ExprKind::UnaryOp(u) => {
+            matches!(u.op(), ast::UnaryOp::USub | ast::UnaryOp::UAdd)
+                && matches!(u.operand().classify(), ast::ExprKind::NumberLiteral(_))
         }
         _ => false,
     }
@@ -149,15 +167,15 @@ pub(super) fn object_dict(types: &Types, ty: Type) -> bool {
     matches!(ty, Type::Dict(_)) && ty == types.dict(Type::Str, Type::ObjectValue)
 }
 
-pub(super) fn plain_display(rhs: &ast::Expr) -> bool {
-    matches!(rhs, ast::Expr::Dict(display) if display.items.iter().all(|entry| entry.key.is_some()))
+pub(super) fn plain_display(rhs: ast::Expr<'_>) -> bool {
+    matches!(rhs.classify(), ast::ExprKind::Dict(display) if display.items().iter().all(|entry| entry.key.is_some()))
 }
 
 /// A fresh literal has no container owner before its destination chooses storage.
-pub(super) fn fresh_display(expr: &ast::Expr, document: Type) -> bool {
+pub(super) fn fresh_display(expr: ast::Expr<'_>, document: Type) -> bool {
     matches!(
-        (expr, document),
-        (ast::Expr::Dict(_), MAP | ANY) | (ast::Expr::List(_), LIST | ANY)
+        (expr.classify(), document),
+        (ast::ExprKind::Dict(_), MAP | ANY) | (ast::ExprKind::List(_), LIST | ANY)
     ) && constant(expr)
 }
 
@@ -180,12 +198,12 @@ pub(super) fn map_receiver(method: Op, value: Expr) -> Expr {
 impl Checker<'_> {
     /// A bare inner dict specifies no key or value layout. Retain the
     /// document and check its nested shapes at their points of use.
-    pub(super) fn document_table_hint(&self, annotation: &ast::Expr) -> bool {
-        if let ast::Expr::Subscript(sub) = annotation
-            && let ast::Expr::Tuple(args) = &*sub.slice
-            && let [key, value] = args.elts.as_slice()
+    pub(super) fn document_table_hint(&self, annotation: ast::Expr<'_>) -> bool {
+        if let ast::ExprKind::Subscript(sub) = annotation.classify()
+            && let ast::ExprKind::Tuple(args) = sub.slice().classify()
+            && let Some([key, value]) = args.elts().as_array()
         {
-            self.unshadowed_builtin(&sub.value, "dict")
+            self.unshadowed_builtin(sub.value(), "dict")
                 && self.unshadowed_builtin(key, "str")
                 && self.unshadowed_builtin(value, "dict")
         } else {
@@ -270,16 +288,16 @@ impl Checker<'_> {
     /// the ordinary annotation context, including JSON projections and fresh displays.
     pub(super) fn document_annotation_value(
         &mut self,
-        rhs: &ast::Expr,
+        rhs: ast::Expr<'_>,
         ordinary: Type,
         document: Type,
     ) -> Result<Expr, String> {
-        if let ast::Expr::If(branch) = rhs {
+        if let ast::ExprKind::If(branch) = rhs.classify() {
             // Check the bound arm first so its owner supplies the context for a fresh display.
             let mut sibling = ordinary;
             return self.conditional_with(
                 branch,
-                fresh_display(&branch.body, document),
+                fresh_display(branch.body(), document),
                 |checker, arm| {
                     let value = if sibling == document && fresh_display(arm, document) {
                         checker.expr_expected(arm, document)?
@@ -308,7 +326,7 @@ impl Checker<'_> {
                 || ordinary == Type::ObjectValue && matches!(ty, Type::PythonAst(_))
         })?;
         if retained(value.ty) {
-            self.document_coerce(value, document, rhs)
+            self.document_coerce(value, document, &rhs)
         } else {
             Ok(value)
         }
@@ -316,17 +334,17 @@ impl Checker<'_> {
 
     /// A spread's declared type decides the representation of its fresh outer table.
     /// Inspect only field/local bindings here; evaluation happens once inside the display.
-    pub(super) fn probe_document(&self, expr: &ast::Expr) -> bool {
-        match expr {
-            ast::Expr::Name(n) => self
+    pub(super) fn probe_document(&self, expr: ast::Expr<'_>) -> bool {
+        match expr.classify() {
+            ast::ExprKind::Name(n) => self
                 .names
-                .get(n.id.as_str())
+                .get(n.id())
                 .is_some_and(|&slot| matches!(self.locals[slot], Type::Document(_))),
-            ast::Expr::Attribute(a) => {
-                let ast::Expr::Name(n) = &*a.value else {
+            ast::ExprKind::Attribute(a) => {
+                let ast::ExprKind::Name(n) = a.value().classify() else {
                     return false;
                 };
-                let Some(&slot) = self.names.get(n.id.as_str()) else {
+                let Some(&slot) = self.names.get(n.id()) else {
                     return false;
                 };
                 let Type::Class(class) = self.locals[slot] else {
@@ -335,13 +353,13 @@ impl Checker<'_> {
                 self.classes.declarations.definitions[class]
                     .fields
                     .iter()
-                    .position(|field| field.name == a.attr.as_str())
+                    .position(|field| field.name == a.attr().as_str())
                     .is_some_and(|index| {
                         matches!(self.classes.fields[class][index], Type::Document(_))
                     })
             }
-            ast::Expr::If(branch) => {
-                self.probe_document(&branch.body) || self.probe_document(&branch.orelse)
+            ast::ExprKind::If(branch) => {
+                self.probe_document(branch.body()) || self.probe_document(branch.orelse())
             }
             _ => false,
         }
@@ -429,24 +447,24 @@ impl Checker<'_> {
 
     pub(super) fn document_literal(
         &mut self,
-        expr: &ast::Expr,
+        expr: ast::Expr<'_>,
         expected: Type,
     ) -> Result<Option<Expr>, String> {
-        let value = match expr {
-            ast::Expr::Dict(dict) => {
+        let value = match expr.classify() {
+            ast::ExprKind::Dict(dict) => {
                 let slot = self.hidden(MAP);
                 let mut body = vec![Statement::Assign(slot, op(Op::EmptyMap, MAP, vec![]))];
-                for item in &dict.items {
+                for item in dict.items() {
                     if let Some(key) = &item.key {
-                        let key = self.expr_expected(key, Type::Str)?;
-                        let value = self.expr_expected(&item.value, ANY)?;
+                        let key = self.expr_expected(*key, Type::Str)?;
+                        let value = self.expr_expected(item.value, ANY)?;
                         body.push(Statement::assign_item(
                             self.document_map(self.local(slot)),
                             key,
                             value,
                         ));
                     } else {
-                        let value = self.expr_expected(&item.value, MAP)?;
+                        let value = self.expr_expected(item.value, MAP)?;
                         body.push(Statement::Expr(op(
                             Op::UpdateMap,
                             MAP,
@@ -463,10 +481,10 @@ impl Checker<'_> {
                     },
                 }
             }
-            ast::Expr::List(list) if list.elts.is_empty() => op(Op::EmptyList, LIST, vec![]),
-            ast::Expr::List(list) => {
+            ast::ExprKind::List(list) if list.elts().is_empty() => op(Op::EmptyList, LIST, vec![]),
+            ast::ExprKind::List(list) => {
                 let values = list
-                    .elts
+                    .elts()
                     .iter()
                     .map(|v| self.expr_expected(v, ANY))
                     .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -481,7 +499,7 @@ impl Checker<'_> {
             }
             _ => return Ok(None),
         };
-        self.document_coerce(value, expected, expr).map(Some)
+        self.document_coerce(value, expected, &expr).map(Some)
     }
 
     pub(super) fn document_map(&self, value: Expr) -> Expr {
@@ -501,21 +519,24 @@ impl Checker<'_> {
 
     pub(super) fn document_method(
         &mut self,
-        call: &ast::ExprCall,
-        attribute: &ast::ExprAttribute,
+        call: ast::ExprCall<'_>,
+        attribute: ast::ExprAttribute<'_>,
         receiver: Expr,
     ) -> Result<Expr, String> {
         self.reject_builtin_keywords(call)?;
-        match (attribute.attr.as_str(), call.arguments.args.as_ref()) {
-            (method @ ("get" | "setdefault" | "pop"), [key] | [key, _]) => {
+        match (
+            attribute.attr().as_str(),
+            imre_ast::optional_tail(call.arguments().args()),
+        ) {
+            (method @ ("get" | "setdefault" | "pop"), Some(([key], default))) => {
                 let key = self.expr_expected(key, Type::Str)?;
-                let default = match call.arguments.args.get(1) {
+                let default = match default {
                     Some(value) => self.expr_expected(value, ANY)?,
                     None if method != "pop" => op(Op::Null, ANY, vec![]),
                     None => {
                         return Err(error(
                             self.source,
-                            call,
+                            &call,
                             "document pop requires an explicit default",
                         ));
                     }
@@ -541,34 +562,34 @@ impl Checker<'_> {
                     ),
                 })
             }
-            _ => Err(error(self.source, call, "unsupported document method")),
+            _ => Err(error(self.source, &call, "unsupported document method")),
         }
     }
 
     /// The writer never publishes a mutable reference to its input.
-    fn toml_writer_input(&mut self, source: &ast::Expr) -> Result<Expr, String> {
+    fn toml_writer_input(&mut self, source: ast::Expr<'_>) -> Result<Expr, String> {
         let value = self.expr_expected_if(source, MAP, |_, ty| {
             matches!(ty, Type::JsonRoot | Type::JsonObject | Type::JsonValue)
         })?;
         if value.ty == MAP {
             return Ok(value);
         }
-        self.document_coerce(op(Op::FromJson, ANY, vec![value]), MAP, source)
+        self.document_coerce(op(Op::FromJson, ANY, vec![value]), MAP, &source)
     }
 
     pub(super) fn document_call(
         &mut self,
         kind: Intrinsic,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
         self.reject_builtin_keywords(call)?;
-        match (kind, call.arguments.args.as_slice()) {
-            (Intrinsic::TomliLoads, [text]) => Ok(op(
+        match (kind, call.arguments().args()) {
+            (Intrinsic::TomliLoads, items0) if let Some([text]) = items0.as_array() => Ok(op(
                 Op::ParseToml,
                 MAP,
                 vec![self.expr_expected(text, Type::Str)?],
             )),
-            (Intrinsic::TomliLoad, [file]) => {
+            (Intrinsic::TomliLoad, items0) if let Some([file]) = items0.as_array() => {
                 let file = self.expr_expected(file, Type::BinaryIO)?;
                 let bytes = Expr {
                     ty: Type::Bytes,
@@ -580,22 +601,24 @@ impl Checker<'_> {
                 };
                 Ok(op(Op::ParseToml, MAP, vec![text]))
             }
-            (Intrinsic::TomlDumps, [source]) => Ok(op(
+            (Intrinsic::TomlDumps, items0) if let Some([source]) = items0.as_array() => Ok(op(
                 Op::DumpToml,
                 Type::Str,
                 vec![self.toml_writer_input(source)?],
             )),
-            (Intrinsic::TomliDump, [source, file]) => Ok(op(
-                Op::WriteToml,
-                Type::None,
-                vec![
-                    self.toml_writer_input(source)?,
-                    self.expr_expected(file, Type::BinaryIO)?,
-                ],
-            )),
+            (Intrinsic::TomliDump, items0) if let Some([source, file]) = items0.as_array() => {
+                Ok(op(
+                    Op::WriteToml,
+                    Type::None,
+                    vec![
+                        self.toml_writer_input(source)?,
+                        self.expr_expected(file, Type::BinaryIO)?,
+                    ],
+                ))
+            }
             _ => Err(error(
                 self.source,
-                call,
+                &call,
                 "TOML I/O requires a document and a binary file or string",
             )),
         }

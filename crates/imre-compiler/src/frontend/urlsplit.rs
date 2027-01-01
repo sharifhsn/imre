@@ -13,14 +13,17 @@ fn slot(name: &str, default: Option<Expr>) -> Parameter {
 
 impl Checker<'_> {
     /// Bind the bytes-only public signature to the existing octet quoting operation.
-    pub(super) fn url_quote_from_bytes(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn url_quote_from_bytes(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         let params = [slot("bs", None), slot("safe", Some(unpacking::string("/")))];
         calls::reject_unpacking(call, self.source)?;
-        let count = call.arguments.args.len();
+        let count = call.arguments().args().len();
         let mut bound = [count >= 1, count >= 2];
         let mut problem = None;
-        for kw in &call.arguments.keywords {
-            let key = kw.arg.as_deref().expect("expanded keywords were rejected");
+        for kw in call.arguments().keywords() {
+            let key = kw
+                .arg()
+                .map(|id| id.as_str())
+                .expect("expanded keywords were rejected");
             match params.iter().position(|p| p.name == key) {
                 None => {
                     problem.get_or_insert_with(|| {
@@ -67,7 +70,7 @@ impl Checker<'_> {
             ) {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "quote_from_bytes requires a concrete bytes operand",
                 ));
             }
@@ -85,7 +88,7 @@ impl Checker<'_> {
         ) {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "unsupported quote_from_bytes safe operand",
             ));
         }
@@ -100,7 +103,7 @@ impl Checker<'_> {
     /// Bind concrete strings and bytes while preserving keyword evaluation order.
     pub(super) fn url_quoting(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         op: Intrinsic,
     ) -> Result<Expr, String> {
         let quote = op != Intrinsic::Unquote;
@@ -136,7 +139,7 @@ impl Checker<'_> {
             if !valid {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     &format!("unsupported URL quoting type for {}", params[i].name),
                 ));
             }
@@ -149,10 +152,10 @@ impl Checker<'_> {
                 _ => policy.ty == Type::None,
             };
             if !scalar_result {
-                return Err(self.unsupported_builtin("urllib.parse.unquote", call));
+                return Err(self.unsupported_builtin("urllib.parse.unquote", &call));
             }
         }
-        if !quote && call.arguments.len() == 1 && source.ty != Type::Bytes {
+        if !quote && call.arguments().len() == 1 && source.ty != Type::Bytes {
             return Ok(Expr {
                 ty: Type::Str,
                 kind: ExprKind::Builtin(
@@ -169,7 +172,7 @@ impl Checker<'_> {
         Ok(self.ordered_builtin(Builtin::Text(operation), Type::Str, args))
     }
 
-    pub(super) fn url_split(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn url_split(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         let params = [
             slot("url", None),
             slot("scheme", Some(unpacking::string(""))),
@@ -182,7 +185,7 @@ impl Checker<'_> {
             if !matches!(ty, Type::Str | Type::StrLiteral(_) | Type::Bytes) {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "urlsplit requires str or bytes URL and scheme",
                 ));
             }
@@ -198,7 +201,7 @@ impl Checker<'_> {
     }
 
     /// A SplitResult and a five-field tuple share the same native record layout.
-    pub(super) fn url_unsplit(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn url_unsplit(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         let mut args = self.arguments_with(
             call,
             &[slot("components", None)],
@@ -209,7 +212,7 @@ impl Checker<'_> {
         let fields = self.types.fields(ty).ok_or_else(|| {
             error(
                 self.source,
-                call,
+                &call,
                 "urlunsplit requires five str or bytes fields",
             )
         })?;
@@ -242,7 +245,7 @@ impl Checker<'_> {
         } else {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "urlunsplit requires five str fields or five bytes fields",
             ));
         };
@@ -285,7 +288,7 @@ impl Checker<'_> {
         &mut self,
         receiver: &Expr,
         name: &str,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Option<Expr>, String> {
         let ty = match self.types.tuple_origin(receiver.ty) {
             Some(SPLIT_RESULT) => Type::Str,
@@ -313,8 +316,8 @@ impl Checker<'_> {
         if name != "geturl" {
             return Ok(None);
         }
-        if !call.arguments.is_empty() {
-            return Err(error(self.source, call, "geturl takes no arguments"));
+        if !call.arguments().is_empty() {
+            return Err(error(self.source, &call, "geturl takes no arguments"));
         }
         Ok(Some(Expr {
             ty,

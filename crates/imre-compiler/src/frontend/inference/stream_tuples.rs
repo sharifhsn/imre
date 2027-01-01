@@ -7,12 +7,12 @@ use super::*;
 fn asserted_value<'a>(
     graph: &SourceGraph,
     module: ModuleId,
-    value: &'a ast::Expr,
-) -> &'a ast::Expr {
+    value: ast::Expr<'a>,
+) -> ast::Expr<'a> {
     if let Some(call) = value.as_call_expr()
-        && call.arguments.keywords.is_empty()
-        && let [_, operand] = call.arguments.args.as_ref()
-        && graph.resolve(module, &call.func) == Some(Binding::Intrinsic(Intrinsic::Cast))
+        && call.arguments().keywords().is_empty()
+        && let Some([_, operand]) = call.arguments().args().as_array()
+        && graph.resolve(module, call.func()) == Some(Binding::Intrinsic(Intrinsic::Cast))
     {
         return operand;
     }
@@ -24,42 +24,48 @@ fn asserted_value<'a>(
 fn producer<'a>(
     graph: &SourceGraph,
     module: ModuleId,
-    function: &'a ast::StmtFunctionDef,
-    value: &'a ast::Expr,
-) -> Option<&'a ast::ExprCall> {
+    function: ast::StmtFunctionDef<'a>,
+    value: ast::Expr<'a>,
+) -> Option<ast::ExprCall<'a>> {
     let value = asserted_value(graph, module, value);
     if let Some(name) = value.as_name_expr() {
         struct Assignments<'a> {
-            name: &'a ast::ExprName,
-            sources: Vec<&'a ast::Expr>,
+            name: ast::ExprName<'a>,
+            sources: Vec<ast::Expr<'a>>,
         }
         impl<'a> Visitor<'a> for Assignments<'a> {
-            fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
+            fn visit_stmt(&mut self, stmt: ast::Stmt<'a>) {
                 if stmt.start() >= self.name.start()
-                    || matches!(stmt, ast::Stmt::ClassDef(_) | ast::Stmt::FunctionDef(_))
+                    || matches!(
+                        stmt.classify(),
+                        ast::StmtKind::ClassDef(_) | ast::StmtKind::FunctionDef(_)
+                    )
                 {
                     return;
                 }
-                if let ast::Stmt::Assign(assign) = stmt
-                    && let [ast::Expr::Name(target)] = assign.targets.as_slice()
-                    && target.id == self.name.id
+                if let ast::StmtKind::Assign(assign) = stmt.classify()
+                    && let Some([ast::ExprKind::Name(target)]) = assign
+                        .targets()
+                        .as_array()
+                        .map(|nodes| nodes.map(|node| node.classify()))
+                    && target.id() == self.name.id()
                     && assign.end() <= self.name.start()
                 {
-                    self.sources.push(&assign.value);
+                    self.sources.push(assign.value());
                 }
-                ast::visitor::walk_stmt(self, stmt);
+                ast::visitor::walk_stmt(self, stmt.classify());
             }
-            fn visit_expr(&mut self, _: &'a ast::Expr) {}
+            fn visit_expr(&mut self, _: ast::Expr<'a>) {}
         }
         let mut assignments = Assignments {
             name,
             sources: Vec::new(),
         };
-        assignments.visit_body(&function.body);
+        assignments.visit_body(function.body());
         let [source] = assignments.sources.as_slice() else {
             return None;
         };
-        return asserted_value(graph, module, source).as_call_expr();
+        return asserted_value(graph, module, *source).as_call_expr();
     }
     value.as_call_expr()
 }
@@ -76,9 +82,10 @@ impl Inference {
     ) {
         use crate::classes::AttributeDelegate;
         for (module, function, sig) in definitions {
+            let function = function.node();
             if sig.method.is_some()
                 || sig.asynchronous
-                || !function.decorator_list.is_empty()
+                || !function.decorator_list().is_empty()
                 || !types.is_plain_tuple(sig.returns)
                 || self.generics.borrow().contains_key(&sig.id)
             {
@@ -93,27 +100,28 @@ impl Inference {
             let mut candidates = vec![Vec::new(); fields.len()];
             let operands = graph.session.operand_types(*module);
             for ret in crate::analysis::explicit_returns(function) {
-                let Some(ast::Expr::Tuple(tuple)) = ret.value.as_deref() else {
+                let Some(ast::ExprKind::Tuple(tuple)) = ret.value().map(|node| node.classify())
+                else {
                     continue;
                 };
-                if tuple.elts.len() != fields.len()
-                    || tuple.elts.iter().any(ast::Expr::is_starred_expr)
+                if tuple.elts().len() != fields.len()
+                    || tuple.elts().iter().any(ast::Expr::is_starred_expr)
                 {
                     continue;
                 }
-                for (i, value) in tuple.elts.iter().enumerate() {
+                for (i, value) in tuple.elts().iter().enumerate() {
                     if !types.is_io_union(fields[i]) {
                         continue;
                     }
                     let Some(call) = producer(graph, *module, function, value) else {
                         continue;
                     };
-                    let Some(Binding::Definition(target)) = graph.resolve(*module, &call.func)
+                    let Some(Binding::Definition(target)) = graph.resolve(*module, call.func())
                     else {
                         continue;
                     };
                     if let Some(&id) = classes.declarations.ids.get(&target)
-                        && operands.class_literal_declaration(&call.func) == Some(target)
+                        && operands.class_literal_declaration(call.func()) == Some(target)
                     {
                         let class = &classes.declarations.definitions[id];
                         if class.text_wrapper()
@@ -122,7 +130,7 @@ impl Inference {
                             candidates[i].push(id);
                         }
                     } else if let Some(factory) = signatures.get(&target)
-                        && operands.function_declaration(&call.func) == Some(target)
+                        && operands.function_declaration(call.func()) == Some(target)
                     {
                         match factory.returns {
                             Type::Class(id)

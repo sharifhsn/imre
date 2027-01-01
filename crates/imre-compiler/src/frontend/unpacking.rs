@@ -109,16 +109,16 @@ pub(super) trait PatternBinder {
     }
     fn pattern_store(
         &mut self,
-        target: &ast::Expr,
+        target: ast::Expr<'_>,
         value: Expr,
         output: &mut Vec<Statement>,
     ) -> StdResult<(), Self::Error>;
-    fn multiple_stars(&self, target: &ast::Expr) -> Self::Error;
+    fn multiple_stars(&self, target: ast::Expr<'_>) -> Self::Error;
 
     fn pattern_snapshot(
         &mut self,
-        target: &ast::Expr,
-        elements: &[ast::Expr],
+        target: ast::Expr<'_>,
+        elements: ast::NodeList<'_, ast::kind::Expr>,
         star: Option<usize>,
         value: Expr,
         row: Option<Row>,
@@ -205,11 +205,11 @@ pub(super) fn take_pattern_temporary(value: Expr, slot: usize) -> Expr {
 /// The last target takes the temporary before its receiver or index runs.
 pub(super) fn bind_assignment<B: PatternBinder>(
     binder: &mut B,
-    targets: &[ast::Expr],
+    targets: imre_ast::ExpressionSequence<'_>,
     value: Expr,
     output: &mut Vec<Statement>,
 ) -> StdResult<(), B::Error> {
-    if let [target] = targets {
+    if let Some([target]) = targets.as_array() {
         bind_input(binder, target, value, None, output)?;
         return Ok(());
     }
@@ -252,7 +252,7 @@ fn consume_row(value: Expr, row: Option<Row>) -> Expr {
 /// Append one target's store or its scoped unpack to the receiving suite.
 pub(super) fn bind_input<B: PatternBinder>(
     binder: &mut B,
-    target: &ast::Expr,
+    target: ast::Expr<'_>,
     value: Expr,
     row: Option<Row>,
     output: &mut Vec<Statement>,
@@ -264,7 +264,7 @@ pub(super) fn bind_input<B: PatternBinder>(
     let mut stars = targets
         .iter()
         .enumerate()
-        .filter(|(_, target)| matches!(target, ast::Expr::Starred(_)));
+        .filter(|(_, target)| matches!(target.classify(), ast::ExprKind::Starred(_)));
     let star = stars.next().map(|(index, _)| index);
     if stars.next().is_some() {
         return Err(binder.multiple_stars(target));
@@ -276,13 +276,13 @@ pub(super) fn bind_input<B: PatternBinder>(
         body.push(Statement::Clear(root));
     }
     for (target, &item) in targets.iter().zip(items) {
-        let target = if let ast::Expr::Starred(starred) = target {
-            &starred.value
+        let target = if let ast::ExprKind::Starred(starred) = target.classify() {
+            &starred.value()
         } else {
-            target
+            &target
         };
         let value = take_pattern_temporary(binder.pattern_local(item), item);
-        bind_input(binder, target, value, None, &mut body)?;
+        bind_input(binder, *target, value, None, &mut body)?;
     }
     output.push(Statement::Scope { body, clear });
     Ok(())
@@ -292,19 +292,19 @@ impl Checker<'_> {
     /// Finds a target's storage without executing its receiver or index.
     pub(super) fn target_context(
         &self,
-        target: &ast::Expr,
-        rhs: Option<&ast::Expr>,
+        target: ast::Expr<'_>,
+        rhs: Option<ast::Expr<'_>>,
     ) -> Option<Type> {
         self.target_expectation(target, rhs).map(|(ty, _)| ty)
     }
 
     fn target_expectation(
         &self,
-        target: &ast::Expr,
-        rhs: Option<&ast::Expr>,
+        target: ast::Expr<'_>,
+        rhs: Option<ast::Expr<'_>>,
     ) -> Option<(Type, Option<TypeDeclaration>)> {
-        if let ast::Expr::Name(name) = target {
-            self.stored_name(name.id.as_str())
+        if let ast::ExprKind::Name(name) = target.classify() {
+            self.stored_name(name.id())
                 .map(|slot| (self.locals[slot], self.declared_slots.get(&slot).copied()))
         } else if target.is_attribute_expr() && (self.initializing) {
             // A generated field's parameter already has a type. Its store checks the destination.
@@ -318,7 +318,7 @@ impl Checker<'_> {
     /// Distinguish conflicting inferred types from a failed operand or declared contract.
     pub(super) fn inferred_store_conflict(
         &self,
-        target: &ast::Expr,
+        target: ast::Expr<'_>,
         site: &impl Ranged,
         failure: &Failure,
     ) -> bool {
@@ -327,7 +327,7 @@ impl Checker<'_> {
             && self.graph.session.inferred_name_store(self.module, target)
             && target
                 .as_name_expr()
-                .and_then(|name| self.stored_name(&name.id))
+                .and_then(|name| self.stored_name(name.id()))
                 .is_none_or(|slot| {
                     !self.declared_slots.contains_key(&slot) && !self.fixed_formals.contains(&slot)
                 })
@@ -336,7 +336,7 @@ impl Checker<'_> {
     /// Mark a conflicted slot so we can validate later reads before rejecting the body.
     pub(super) fn widen_inferred_store(
         &mut self,
-        target: &ast::Expr,
+        target: ast::Expr<'_>,
         site: &impl Ranged,
         expected: Type,
         actual: Type,
@@ -349,7 +349,7 @@ impl Checker<'_> {
         if expected == Type::None
             && let Some(inference) = self.inference
             && let Some(name) = target.as_name_expr()
-            && let Some(slot) = self.stored_name(name.id.as_str())
+            && let Some(slot) = self.stored_name(name.id())
             && let Some(ValueSource::NoneDefault {
                 function,
                 index,
@@ -379,7 +379,7 @@ impl Checker<'_> {
             inference.layout_changed();
             return Err(failure);
         }
-        let name = name.id.as_str();
+        let name = name.id();
         self.unrepresented.borrow_mut().get_or_insert_with(|| {
             let help = match (expected, actual) {
                 (Type::None, ty) | (ty, Type::None)
@@ -405,12 +405,12 @@ impl Checker<'_> {
 
     pub(super) fn assignment_rhs(
         &mut self,
-        target: &ast::Expr,
-        value: &ast::Expr,
+        target: ast::Expr<'_>,
+        value: ast::Expr<'_>,
         (expected, declaration): (Type, Option<TypeDeclaration>),
     ) -> Result<Expr, String> {
         if self.types.deque_element(expected).is_some()
-            && matches!(value, ast::Expr::List(list) if list.elts.is_empty())
+            && matches!(value.classify(), ast::ExprKind::List(list) if list.elts().is_empty())
             && self.empty_sequence_copy(target, value)
         {
             return Ok(builtin(expected, Builtin::DequeNew, vec![Expr::none()]));
@@ -418,7 +418,7 @@ impl Checker<'_> {
         if self.inference.is_some() && expected == Type::JsonObject && target.is_attribute_expr() {
             let writable = self.writable_map_site(declaration);
             if !writable
-                && matches!(value, ast::Expr::Dict(d) if !d.items.is_empty())
+                && matches!(value.classify(), ast::ExprKind::Dict(d) if !d.items().is_empty())
                 && documents::constant(value)
             {
                 return self.expr_expected(value, expected);
@@ -451,17 +451,17 @@ impl Checker<'_> {
                         return Ok(operand);
                     }
                     if expected == Type::BinaryIO
-                        && let ast::Expr::Name(name) = target
-                        && let Some(slot) = checker.stored_name(&name.id)
+                        && let ast::ExprKind::Name(name) = target.classify()
+                        && let Some(slot) = checker.stored_name(name.id())
                         && checker.can_bind_stream_delegate(name, slot, operand.ty)
                     {
                         return Ok(operand);
                     }
                     if expected == Type::None
                         && declaration.is_none()
-                        && let ast::Expr::Name(name) = target
-                        && let Some(slot) = checker.stored_name(&name.id)
-                        && checker.can_replace_none(slot, name.id.as_str(), &operand)
+                        && let ast::ExprKind::Name(name) = target.classify()
+                        && let Some(slot) = checker.stored_name(name.id())
+                        && checker.can_replace_none(slot, name.id(), &operand)
                     {
                         return Ok(operand);
                     }
@@ -472,7 +472,7 @@ impl Checker<'_> {
                         && checker.graph.modules[checker.module].is_program_source()
                         && let Some(slot) = target
                             .as_name_expr()
-                            .and_then(|name| checker.stored_name(&name.id))
+                            .and_then(|name| checker.stored_name(name.id()))
                         && checker.locals[slot] == expected
                         && checker
                             .graph
@@ -480,12 +480,12 @@ impl Checker<'_> {
                             .inferred_local_definitions(checker.module, target)
                             .is_some()
                     {
-                        checker.defer_layout_error(site);
+                        checker.defer_layout_error(&site);
                         checker.locals[slot] = Type::Unrepresented;
                         return Ok(operand);
                     }
                     let actual = operand.ty;
-                    match checker.coerce_supplied_result(operand, expected, site) {
+                    match checker.coerce_supplied_result(operand, expected, &site) {
                         Ok(value) if checker.native_type_proof(&value, expected) => {
                             if let Some(owner) = declaration {
                                 checker.checked_native_operand(site.range(), owner);
@@ -493,7 +493,7 @@ impl Checker<'_> {
                             Ok(value)
                         }
                         Err(failure) if declaration.is_none() => {
-                            checker.widen_inferred_store(target, site, expected, actual, failure)
+                            checker.widen_inferred_store(target, &site, expected, actual, failure)
                         }
                         result => result,
                     }
@@ -507,7 +507,7 @@ impl Checker<'_> {
     pub(super) fn ends_before_assignment(
         &mut self,
         value: &Expr,
-        targets: &[ast::Expr],
+        targets: imre_ast::ExpressionSequence<'_>,
     ) -> Result<bool, String> {
         if !self.terminating_call(value)
             || targets
@@ -516,11 +516,11 @@ impl Checker<'_> {
         {
             return Ok(false);
         }
-        for target in targets {
+        for target in targets.iter() {
             if let Some(name) = target.as_name_expr()
-                && !self.names.contains_key(name.id.as_str())
+                && !self.names.contains_key(name.id())
             {
-                let slot = self.declare(name.id.as_str(), value.ty, target)?;
+                let slot = self.declare(name.id(), value.ty, &target)?;
                 // A flag reserves no value storage. The first actual store
                 // can still choose the layout until a checked read sees it.
                 self.unstored_targets.insert(slot);
@@ -534,25 +534,25 @@ impl Checker<'_> {
     fn direct_parameter_store(
         &self,
         name: &str,
-        target: &ast::Expr,
-        rhs: &ast::Expr,
-        accepts: impl Fn(Option<&ast::Expr>) -> bool,
+        target: ast::Expr<'_>,
+        rhs: ast::Expr<'_>,
+        accepts: impl Fn(Option<ast::Expr<'_>>) -> bool,
     ) -> bool {
         self.graph.modules[self.module]
             .parsed
             .syntax()
-            .body
+            .body()
             .iter()
             .any(|statement| {
-                let ast::Stmt::FunctionDef(function) = statement else {
+                let ast::StmtKind::FunctionDef(function) = statement.classify() else {
                     return false;
                 };
-                function.parameters.iter_non_variadic_params().any(|parameter| {
+                function.parameters().iter_non_variadic().any(|parameter| {
                     parameter.name().as_str() == name && accepts(parameter.annotation())
-                }) && function.body.iter().any(|statement| {
-                    matches!(statement, ast::Stmt::Assign(assign)
-                        if matches!(assign.targets.as_slice(), [stored] if stored.range() == target.range())
-                            && assign.value.range() == rhs.range())
+                }) && function.body().iter().any(|statement| {
+                    matches!(statement.classify(), ast::StmtKind::Assign(assign)
+                        if matches!(assign.targets().as_array(), Some([stored]) if stored.range() == target.range())
+                            && assign.value().range() == rhs.range())
                 })
             })
     }
@@ -561,24 +561,28 @@ impl Checker<'_> {
     /// fresh binding in this suite or a direct, unannotated parameter store.
     pub(super) fn convert_fresh_integer_input(
         &mut self,
-        statement: &ast::Stmt,
+        statement: ast::Stmt<'_>,
         first_store: usize,
     ) -> Result<Option<Vec<Statement>>, String> {
-        let ast::Stmt::Assign(assign) = statement else {
+        let ast::StmtKind::Assign(assign) = statement.classify() else {
             return Ok(None);
         };
-        let ([target @ ast::Expr::Name(dest)], ast::Expr::Call(call)) =
-            (assign.targets.as_slice(), assign.value.as_ref())
-        else {
+        let (Some([target @ ast::ExprKind::Name(dest)]), ast::ExprKind::Call(call)) = (
+            assign
+                .targets()
+                .as_array()
+                .map(|nodes| nodes.map(|node| node.classify())),
+            assign.value().classify(),
+        ) else {
             return Ok(None);
         };
-        if !matches!(call.arguments.args.as_ref(), [ast::Expr::Name(src)] if src.id == dest.id)
-            || !call.arguments.keywords.is_empty()
-            || !self.unshadowed_builtin(&call.func, "int")
+        if !matches!(call.arguments().args().as_array().map(|nodes|nodes.map(|node|node.classify())), Some([ast::ExprKind::Name(src)]) if src.id() == dest.id())
+            || !call.arguments().keywords().is_empty()
+            || !self.unshadowed_builtin(call.func(), "int")
         {
             return Ok(None);
         }
-        let name = dest.id.as_str();
+        let name = dest.id();
         let Some(old) = self.stored_name(name) else {
             return Ok(None);
         };
@@ -595,44 +599,52 @@ impl Checker<'_> {
         if old < first_store
             && (self.module_scope
                 || self.block_depth != 1
-                || !self.direct_parameter_store(name, target, &assign.value, |ty| ty.is_none()))
+                || !self
+                    .direct_parameter_store(name, target.view(), assign.value(), |ty| ty.is_none()))
         {
             return Ok(None);
         }
-        let mut value = self.with_call_highlighting(statement, |cx| cx.expr(&assign.value))?;
-        if self.graph.session.assigned_none(self.module, target) {
-            value = self.coerce(value, self.types.optional(Type::Int), target)?;
+        let mut value = self.with_call_highlighting(statement, |cx| cx.expr(assign.value()))?;
+        if self.graph.session.assigned_none(self.module, target.view()) {
+            value = self.coerce(value, self.types.optional(Type::Int), &target)?;
         }
         Ok(Some(self.replace_local(name, old, value.ty, value)))
     }
 
     /// Keep this initial fresh-storage subset to two fixed, alias-safe shapes:
     /// a builtin string conversion comprehension and a literal string join.
-    fn simple_parameter_conversion(&self, name: &str, slot: usize, rhs: &ast::Expr) -> bool {
-        match rhs {
-            ast::Expr::ListComp(comp) => {
-                let [clause] = comp.generators.as_slice() else {
+    fn simple_parameter_conversion(&self, name: &str, slot: usize, rhs: ast::Expr<'_>) -> bool {
+        match rhs.classify() {
+            ast::ExprKind::ListComp(comp) => {
+                let Some([clause]) = comp.generators().as_array() else {
                     return false;
                 };
-                let (ast::Expr::Name(input), ast::Expr::Name(item), ast::Expr::Call(call)) =
-                    (&clause.iter, &clause.target, comp.elt.as_ref())
+                let (
+                    ast::ExprKind::Name(input),
+                    ast::ExprKind::Name(item),
+                    ast::ExprKind::Call(call),
+                ) = (
+                    clause.iter().classify(),
+                    clause.target().classify(),
+                    comp.elt().classify(),
+                )
                 else {
                     return false;
                 };
-                input.id == name
-                    && item.id != name
-                    && !clause.is_async
-                    && clause.ifs.is_empty()
-                    && self.unshadowed_builtin(&call.func, "str")
-                    && call.arguments.keywords.is_empty()
-                    && matches!(call.arguments.args.as_ref(), [ast::Expr::Name(value)] if value.id == item.id)
+                input.id() == name
+                    && item.id() != name
+                    && !clause.is_async()
+                    && clause.ifs().is_empty()
+                    && self.unshadowed_builtin(call.func(), "str")
+                    && call.arguments().keywords().is_empty()
+                    && matches!(call.arguments().args().as_array().map(|nodes|nodes.map(|node|node.classify())), Some([ast::ExprKind::Name(value)]) if value.id() == item.id())
             }
-            ast::Expr::Call(call) => {
+            ast::ExprKind::Call(call) => {
                 self.types.element(self.locals[slot]) == Some(Type::Str)
-                    && matches!(&*call.func, ast::Expr::Attribute(attribute)
-                        if attribute.attr.as_str() == "join" && attribute.value.is_string_literal_expr())
-                    && call.arguments.keywords.is_empty()
-                    && matches!(call.arguments.args.as_ref(), [ast::Expr::Name(value)] if value.id == name)
+                    && matches!(call.func().classify(), ast::ExprKind::Attribute(attribute)
+                        if attribute.attr().as_str() == "join" && attribute.value().is_string_literal_expr())
+                    && call.arguments().keywords().is_empty()
+                    && matches!(call.arguments().args().as_array().map(|nodes|nodes.map(|node|node.classify())), Some([ast::ExprKind::Name(value)]) if value.id() == name)
             }
             _ => false,
         }
@@ -646,15 +658,15 @@ impl Checker<'_> {
         value: Expr,
         reverse: bool,
         receiver: Expr,
-        slice: &ast::ExprSlice,
-        site: &ast::Expr,
+        slice: ast::ExprSlice<'_>,
+        site: ast::Expr<'_>,
     ) -> Result<Statement, String> {
         if self.types.element(receiver.ty).is_none() {
-            return Err(self.unsupported_builtin("slice assignment to a non-list", site));
+            return Err(self.unsupported_builtin("slice assignment to a non-list", &site));
         }
         self.keep_module_list_layout(&receiver);
         self.keep_module_list_layout(&value);
-        self.expect(receiver.ty, value.ty, site)?;
+        self.expect(receiver.ty, value.ty, &site)?;
         if let Some(owner) = self.inferred_storage(&receiver) {
             owner.empty.set(false);
         }
@@ -678,50 +690,62 @@ impl Checker<'_> {
     /// annotated target can supply the type of an otherwise empty literal.
     pub(super) fn assignment_statement(
         &mut self,
-        targets: &[ast::Expr],
-        rhs: &ast::Expr,
+        targets: imre_ast::ExpressionSequence<'_>,
+        rhs: ast::Expr<'_>,
         output: &mut Vec<Statement>,
     ) -> Result<bool, String> {
-        if let [ast::Expr::Name(name)] = targets
+        if let Some([ast::ExprKind::Name(name)]) = targets
+            .as_array()
+            .map(|nodes| nodes.map(|node| node.classify()))
             && self.complex_source(rhs)
         {
             self.assign_complex(name, rhs, output)?;
             return Ok(true);
         }
-        for target in targets {
-            if let ast::Expr::Attribute(attribute) = target
-                && matches!(attribute.attr.as_str(), "compile" | "MULTILINE" | "M")
+        for target in targets.iter() {
+            if let ast::ExprKind::Attribute(attribute) = target.classify()
+                && matches!(attribute.attr().as_str(), "compile" | "MULTILINE" | "M")
                 && self
                     .graph
                     .session
-                    .is_stdlib_module(self.module, &attribute.value, "re")
-                && match self.resolve(&attribute.value) {
+                    .is_stdlib_module(self.module, attribute.value(), "re")
+                && match self.resolve(attribute.value()) {
                     Some(Binding::IntrinsicModule(crate::modules::IntrinsicModule::Re)) => true,
                     Some(Binding::Module(module)) => self.graph.modules[module].is_bundled("re"),
                     _ => false,
                 }
             {
-                return Err(self.unsupported_builtin("the mutable re module binding", attribute));
+                return Err(self.unsupported_builtin("the mutable re module binding", &attribute));
             }
         }
         let fixed_field = match targets {
-            [ast::Expr::Attribute(field)] => Some(field),
+            items0
+                if let Some([ast::ExprKind::Attribute(field)]) = items0
+                    .as_array()
+                    .map(|nodes| nodes.map(|node| node.classify())) =>
+            {
+                Some(field)
+            }
             _ => None,
         };
         if let Some(attribute) = fixed_field
-            && let Some(field) = self.mime_attribute(attribute, self.resolve(&attribute.value))
+            && let Some(field) = self.mime_attribute(attribute, self.resolve(attribute.value()))
         {
-            return self.assignment_statement(&[ast::Expr::Attribute(field)], rhs, output);
+            return self.assignment_statement(
+                imre_ast::ExpressionSequence::Single(field.node()),
+                rhs,
+                output,
+            );
         }
         if let Some(attribute) = fixed_field
-            && attribute.attr.as_str() == "default_factory"
-            && (matches!(rhs, ast::Expr::NoneLiteral(_))
+            && attribute.attr().as_str() == "default_factory"
+            && (matches!(rhs.classify(), ast::ExprKind::NoneLiteral(_))
                 || self.unshadowed_builtin(rhs, "list")
                 || self.unshadowed_builtin(rhs, "tuple"))
         {
-            let receiver = self.expr(&attribute.value)?;
+            let receiver = self.expr(attribute.value())?;
             if self.types.is_default_sequence_dict(receiver.ty) {
-                let enabled = !matches!(rhs, ast::Expr::NoneLiteral(_));
+                let enabled = !matches!(rhs.classify(), ast::ExprKind::NoneLiteral(_));
                 let (_, value) = self.types.mapping(receiver.ty).unwrap();
                 if enabled
                     && (self.types.var_tuple_element(value).is_some()
@@ -729,7 +753,7 @@ impl Checker<'_> {
                 {
                     return Err(error(
                         self.source,
-                        rhs,
+                        &rhs,
                         "factory must match the defaultdict value type",
                     ));
                 }
@@ -741,33 +765,33 @@ impl Checker<'_> {
             }
         }
         if let Some(attribute) = fixed_field
-            && attribute.attr.as_str() == "converter"
+            && attribute.attr().as_str() == "converter"
             && let Some(Binding::Intrinsic(Intrinsic::ClockConverter(utc))) = self.resolve(rhs)
         {
-            let receiver = self.expr(&attribute.value)?;
+            let receiver = self.expr(attribute.value())?;
             if receiver.ty == Type::LogFormatter {
                 output.push(self.formatter_set(receiver, attribute, Expr::boolean(utc))?);
                 return Ok(true);
             }
         }
-        if let [target] = targets {
-            if let ast::Expr::Subscript(subscript) = target
-                && let ast::Expr::Slice(slice) = &*subscript.slice
-                && let ast::Expr::Call(call) = rhs
-                && self.unshadowed_builtin(&call.func, "reversed")
-                && call.arguments.keywords.is_empty()
-                && let [input] = call.arguments.args.as_ref()
+        if let Some([target]) = targets.as_array() {
+            if let ast::ExprKind::Subscript(subscript) = target.classify()
+                && let ast::ExprKind::Slice(slice) = subscript.slice().classify()
+                && let ast::ExprKind::Call(call) = rhs.classify()
+                && self.unshadowed_builtin(call.func(), "reversed")
+                && call.arguments().keywords().is_empty()
+                && let Some([input]) = call.arguments().args().as_array()
             {
                 let value = self.typed_expr(input)?;
-                let receiver = self.expr(&subscript.value)?;
-                let receiver = self.mutation_receiver(receiver, subscript)?;
+                let receiver = self.expr(subscript.value())?;
+                let receiver = self.mutation_receiver(receiver, &subscript)?;
                 output.push(self.list_slice_store(value, true, receiver, slice, input)?);
                 return Ok(true);
             }
             if let Some(elements) = pattern_elements(target) {
                 let limit = (!elements
                     .iter()
-                    .any(|element| matches!(element, ast::Expr::Starred(_))))
+                    .any(|element| matches!(element.classify(), ast::ExprKind::Starred(_))))
                 .then_some(elements.len());
                 let (value, row) = match self.mapped_unpack(rhs, limit, target)? {
                     Some((value, row)) => (value, Some(row)),
@@ -779,7 +803,7 @@ impl Checker<'_> {
             let local = target
                 .as_name_expr()
                 .filter(|_| !self.module_scope && self.block_depth == 1)
-                .and_then(|name| Some((name.id.as_str(), *self.names.get(name.id.as_str())?)));
+                .and_then(|name| Some((name.id(), *self.names.get(name.id())?)));
             // An incoming parameter may acquire a new local layout after
             // a checked conversion in the top-level function suite.
             let fresh_list = local.and_then(|(name, slot)| {
@@ -818,7 +842,7 @@ impl Checker<'_> {
                             ty.and_then(ast::Expr::as_subscript_expr)
                                 .is_some_and(|sub| {
                                     annotations::sequence_annotation(
-                                        self.graph.resolve_type(self.module, &sub.value),
+                                        self.graph.resolve_type(self.module, sub.value()),
                                     )
                                 })
                         });
@@ -870,10 +894,10 @@ impl Checker<'_> {
             };
             let value = if context.is_none()
                 && let Some(&item) = self.iteration_lists.get(&target.range())
-                && let ast::Expr::Name(name) = target
-                && !self.names.contains_key(name.id.as_str())
-                && let ast::Expr::Call(list) = rhs
-                && self.unshadowed_builtin(&list.func, "list")
+                && let ast::ExprKind::Name(name) = target.classify()
+                && !self.names.contains_key(name.id())
+                && let ast::ExprKind::Call(list) = rhs.classify()
+                && self.unshadowed_builtin(list.func(), "list")
                 && self.types.element(value.ty) == Some(item)
             {
                 // An unbounded slice owns the evaluated list and never pulls
@@ -899,15 +923,15 @@ impl Checker<'_> {
                 return Ok(true);
             }
             let value = if context.is_none()
-                && let ast::Expr::Name(name) = target
-                && !self.names.contains_key(name.id.as_str())
+                && let ast::ExprKind::Name(name) = target.classify()
+                && !self.names.contains_key(name.id())
             {
                 // A guard can refine an int read to Literal[n]. A fresh mutable
                 // local copied from that read can receive any int on a different
                 // edge. Preserve literal declarations and contextual targets.
                 let value = if matches!(value.ty, Type::IntLiteral(_))
-                    && let ast::Expr::Name(source) = rhs
-                    && let Some(slot) = self.stored_name(source.id.as_str())
+                    && let ast::ExprKind::Name(source) = rhs.classify()
+                    && let Some(slot) = self.stored_name(source.id())
                     && self.locals[slot] == Type::Int
                 {
                     literals::view(value, Type::Int)
@@ -944,8 +968,8 @@ impl Checker<'_> {
         } else {
             let target = targets
                 .iter()
-                .find(|target| pattern_elements(target).is_some())
-                .unwrap_or(&targets[0]);
+                .find(|target| pattern_elements(*target).is_some())
+                .unwrap_or(targets.at(0));
             self.unpacking_value(target, rhs)?
         };
         if self.ends_before_assignment(&value, targets)? {
@@ -958,9 +982,9 @@ impl Checker<'_> {
 
     pub(super) fn store_value(
         &mut self,
-        target: &ast::Expr,
+        target: ast::Expr<'_>,
         value: Expr,
-        value_site: Option<&ast::Expr>,
+        value_site: Option<ast::Expr<'_>>,
         output: Option<&mut Vec<Statement>>,
     ) -> Result<(), String> {
         if target.is_name_expr() {
@@ -973,41 +997,41 @@ impl Checker<'_> {
     /// Receivers and indices are checked after the RHS and preceding targets.
     fn store_place(
         &mut self,
-        target: &ast::Expr,
+        target: ast::Expr<'_>,
         value: Expr,
-        value_site: Option<&ast::Expr>,
+        value_site: Option<ast::Expr<'_>>,
         output: Option<&mut Vec<Statement>>,
     ) -> Result<(), String> {
         let statement = 'place: {
-            if let ast::Expr::Subscript(subscript) = target {
-                if let Some(ty) = self.environ_item_type(&subscript.value) {
+            if let ast::ExprKind::Subscript(subscript) = target.classify() {
+                if let Some(ty) = self.environ_item_type(subscript.value()) {
                     let bytes = ty == Type::Bytes;
-                    let value = self.coerce(value, ty, target)?;
-                    let key = self.expr_expected(&subscript.slice, ty)?;
+                    let value = self.coerce(value, ty, &target)?;
+                    let key = self.expr_expected(subscript.slice(), ty)?;
                     break 'place Statement::Expr(builtin(
                         Type::None,
                         Builtin::process(ir::ProcessOperation::EnvironSet { bytes }),
                         vec![value, key],
                     ));
                 }
-                let receiver = self.expr(&subscript.value)?;
+                let receiver = self.expr(subscript.value())?;
                 self.keep_module_list_layout(&receiver);
                 if receiver.ty == Type::CsvRow {
                     return Err(error(
                         self.source,
-                        subscript,
+                        &subscript,
                         "csv.DictReader rows are read-only",
                     ));
                 }
                 if receiver.ty == Type::Unrepresented {
                     return Err(self.classified_error(
                         Kind::UnsupportedRepresentation,
-                        subscript,
+                        &subscript,
                         "item assignment requires a concrete mutable container",
                     ));
                 }
                 if let Type::WeakKeyDict(id) = receiver.ty {
-                    let key = self.weak_dictionary_key(&subscript.slice)?;
+                    let key = self.weak_dictionary_key(subscript.slice())?;
                     if key.ty == Type::Int {
                         break 'place Statement::Expr(Self::weak_int_error(vec![
                             value, receiver, key,
@@ -1018,7 +1042,7 @@ impl Checker<'_> {
                             if self.types.is_stream_handle(ty)
                                 && self.types.is_stream_handle(value.ty) =>
                         {
-                            self.coerce(value, ty, target)?
+                            self.coerce(value, ty, &target)?
                         }
                         _ => value,
                     };
@@ -1030,7 +1054,7 @@ impl Checker<'_> {
                     {
                         return Err(error(
                             self.source,
-                            target,
+                            &target,
                             "expected one fixed record, stream or integer value type per weak dictionary",
                         ));
                     }
@@ -1039,12 +1063,12 @@ impl Checker<'_> {
                         key,
                         Some(value),
                         Type::None,
-                        target,
+                        &target,
                     )?);
                 }
                 if let Some((key, element)) = self.types.chainmap_entries(receiver.ty) {
-                    let value = self.coerce(value, element, target)?;
-                    let key = self.expr_expected(&subscript.slice, key)?;
+                    let value = self.coerce(value, element, &target)?;
+                    let key = self.expr_expected(subscript.slice(), key)?;
                     break 'place Statement::Expr(Expr {
                         ty: Type::None,
                         kind: ExprKind::Builtin(
@@ -1060,18 +1084,21 @@ impl Checker<'_> {
                     let mut scope = calls::ArgumentScope::default();
                     let value = scope.hold(self, value);
                     let receiver = scope.hold(self, receiver);
-                    let key = self.expr(&subscript.slice)?;
+                    let key = self.expr(subscript.slice())?;
                     let key = scope.hold(self, key);
                     let assigned =
-                        self.record_primitive(receiver, "__setitem__", &[key, value], target)?;
+                        self.record_primitive(receiver, "__setitem__", &[key, value], &target)?;
                     break 'place Statement::Expr(scope.finish(assigned));
                 }
                 if matches!(receiver.ty, Type::Document(_)) {
-                    if let ast::Expr::Slice(slice) = &*subscript.slice {
-                        if slice.lower.is_some() || slice.upper.is_some() || slice.step.is_some() {
+                    if let ast::ExprKind::Slice(slice) = subscript.slice().classify() {
+                        if slice.lower().is_some()
+                            || slice.upper().is_some()
+                            || slice.step().is_some()
+                        {
                             return Err(error(
                                 self.source,
-                                target,
+                                &target,
                                 "document list assignment requires a full slice",
                             ));
                         }
@@ -1080,15 +1107,15 @@ impl Checker<'_> {
                         } else {
                             value
                         };
-                        let value = self.coerce(value, self.types.list(documents::ANY), target)?;
+                        let value = self.coerce(value, self.types.list(documents::ANY), &target)?;
                         break 'place Statement::Expr(documents::op(
                             ir::DocumentOp::ReplaceItems,
                             Type::None,
                             vec![value, receiver],
                         ));
                     }
-                    let value = self.coerce(value, documents::ANY, target)?;
-                    let key = self.expr_expected(&subscript.slice, Type::Str)?;
+                    let value = self.coerce(value, documents::ANY, &target)?;
+                    let key = self.expr_expected(subscript.slice(), Type::Str)?;
                     break 'place Statement::Expr(documents::op(
                         ir::DocumentOp::SetItem,
                         Type::None,
@@ -1099,20 +1126,20 @@ impl Checker<'_> {
                     self.require_writable_map(&receiver);
                     return Err(error(
                         self.source,
-                        subscript,
+                        &subscript,
                         "cannot assign a field or item of a read-only document view. Construct a typed dict or list",
                     ));
                 }
                 let json_index =
-                    if receiver.ty == Type::JsonRoot && !subscript.slice.is_slice_expr() {
-                        let index = self.expr(&subscript.slice)?;
+                    if receiver.ty == Type::JsonRoot && !subscript.slice().is_slice_expr() {
+                        let index = self.expr(subscript.slice())?;
                         if matches!(index.ty, Type::Str | Type::StrLiteral(_)) {
                             if !matches!(receiver.kind, ExprKind::Local(_)) {
-                                return Err(error(self.source, subscript, json::UPDATE_TARGET));
+                                return Err(error(self.source, &subscript, json::UPDATE_TARGET));
                             }
-                            let key = self.coerce(index, Type::Str, &*subscript.slice)?;
+                            let key = self.coerce(index, Type::Str, &subscript.slice())?;
                             let value =
-                                self.coerce(value, Type::JsonValue, value_site.unwrap_or(target))?;
+                                self.coerce(value, Type::JsonValue, &value_site.unwrap_or(target))?;
                             break 'place Statement::Expr(Expr {
                                 ty: Type::None,
                                 kind: ExprKind::Builtin(
@@ -1125,9 +1152,9 @@ impl Checker<'_> {
                     } else {
                         None
                     };
-                let receiver = self.mutation_receiver(receiver, subscript)?;
+                let receiver = self.mutation_receiver(receiver, &subscript)?;
                 if matches!(receiver.ty, Type::ListInt | Type::List(_))
-                    && let ast::Expr::Slice(slice) = &*subscript.slice
+                    && let ast::ExprKind::Slice(slice) = subscript.slice().classify()
                 {
                     break 'place self.list_slice_store(
                         value,
@@ -1149,20 +1176,20 @@ impl Checker<'_> {
                     .ok_or_else(|| {
                         error(
                             self.source,
-                            target,
+                            &target,
                             "indexed assignment requires a mutable typed list or dictionary",
                         )
                     })?;
                 let site = value_site.unwrap_or(target);
                 let owner = self.inferred_storage(&receiver);
                 let value = if let Some(fields) = self.types.dictionary_fields(receiver.ty) {
-                    let member = self.checked_dictionary_field(&fields, &subscript.slice)?;
-                    self.coerce(value, member, site)?
+                    let member = self.checked_dictionary_field(&fields, subscript.slice())?;
+                    self.coerce(value, member, &site)?
                 } else {
                     value
                 };
                 let value = self
-                    .container_store(owner.as_deref(), false, value, element, site)
+                    .container_store(owner.as_deref(), false, value, element, &site)
                     .map_err(|error| error.expected_from(declaration, site.range()));
                 // A direct RHS owns its error before the key. An unpacked value is placed after its key.
                 if value_site.is_some()
@@ -1171,15 +1198,15 @@ impl Checker<'_> {
                     return Err(error);
                 }
                 let index = if let Some(index) = json_index {
-                    self.coerce(index, Type::Int, &*subscript.slice)?
+                    self.coerce(index, Type::Int, &subscript.slice())?
                 } else if matches!(receiver.ty, Type::Deque(_)) {
-                    self.integer_index(&subscript.slice)?
+                    self.integer_index(subscript.slice())?
                 } else if let Some(owner) = owner
                     && self.types.mapping(receiver.ty).is_some()
                 {
-                    self.inserted_operand(&owner, true, &subscript.slice, key)?
+                    self.inserted_operand(&owner, true, subscript.slice(), key)?
                 } else {
-                    self.expr_expected_from(&subscript.slice, key, declaration)?
+                    self.expr_expected_from(subscript.slice(), key, declaration)?
                 };
                 if self.fill_target == Some(target.range()) {
                     // The checked index is the range induction variable. The
@@ -1191,10 +1218,10 @@ impl Checker<'_> {
                 } else {
                     Statement::assign_item(receiver, index, value?)
                 }
-            } else if let ast::Expr::Attribute(attribute) = target {
+            } else if let ast::ExprKind::Attribute(attribute) = target.classify() {
                 let binding = self.resolve(target);
                 if binding == Some(Binding::Intrinsic(Intrinsic::PopenSelector)) {
-                    let value = self.coerce(value, Type::ProcessSelectorClass, target)?;
+                    let value = self.coerce(value, Type::ProcessSelectorClass, &target)?;
                     break 'place Statement::Expr(Expr {
                         ty: Type::None,
                         kind: ExprKind::Builtin(
@@ -1203,10 +1230,10 @@ impl Checker<'_> {
                         ),
                     });
                 }
-                if cache_paths::config(attribute, binding, || self.resolve(&attribute.value))
+                if cache_paths::config(attribute, binding, || self.resolve(attribute.value()))
                     == Some(true)
                 {
-                    let value = self.coerce(value, self.types.optional(Type::Str), target)?;
+                    let value = self.coerce(value, self.types.optional(Type::Str), &target)?;
                     break 'place Statement::Expr(cache_paths::op(
                         ir::CachePathOperation::Set(true),
                         Type::None,
@@ -1214,7 +1241,7 @@ impl Checker<'_> {
                     ));
                 }
                 if let Some(Binding::Intrinsic(Intrinsic::LogRecordFlag(mask))) = binding {
-                    let value = self.coerce(value, Type::Bool, target)?;
+                    let value = self.coerce(value, Type::Bool, &target)?;
                     break 'place Statement::Expr(logging_records::op(
                         ir::LogRecordOperation::SetFlag,
                         Type::None,
@@ -1222,7 +1249,7 @@ impl Checker<'_> {
                     ));
                 }
                 if binding == Some(Binding::Intrinsic(Intrinsic::BuiltinsLen)) {
-                    let value = self.coerce(value, self.builtin_len().ty, target)?;
+                    let value = self.coerce(value, self.builtin_len().ty, &target)?;
                     break 'place Statement::Expr(Expr {
                         ty: Type::None,
                         kind: ExprKind::Builtin(Builtin::BuiltinsSetLen, vec![value]),
@@ -1235,7 +1262,7 @@ impl Checker<'_> {
                     ) {
                         return Err(error(
                             self.source,
-                            target,
+                            &target,
                             "sys.stdout requires None or a native text stream",
                         ));
                     }
@@ -1248,7 +1275,7 @@ impl Checker<'_> {
                     if !sys::displayable(value.ty) {
                         return Err(error(
                             self.source,
-                            target,
+                            &target,
                             "builtins._ requires a supported display value",
                         ));
                     }
@@ -1257,22 +1284,22 @@ impl Checker<'_> {
                         kind: ExprKind::Builtin(Builtin::BuiltinsSetLast, vec![value]),
                     });
                 }
-                if let Some(class) = self.class_reference(&attribute.value)
-                    && (self.implicit_documentation(class, attribute.attr.as_str())
+                if let Some(class) = self.class_reference(attribute.value())
+                    && (self.implicit_documentation(class, attribute.attr().as_str())
                         || matches!(
                             self.classes.declarations.definitions[class]
                                 .static_bindings
-                                .get(attribute.attr.as_str()),
+                                .get(attribute.attr().as_str()),
                             Some(crate::classes::ClassValue::Runtime { .. })
                         ))
                 {
                     break 'place self.store_class_data(class, attribute, value)?;
                 }
-                let receiver = Self::weak_target(self.expr(&attribute.value)?);
+                let receiver = Self::weak_target(self.expr(attribute.value())?);
                 if self.types.payload(receiver.ty).unwrap_or(receiver.ty) == Type::Unrepresented {
-                    return Err(self.unsupported_builtin("attribute writes", attribute));
+                    return Err(self.unsupported_builtin("attribute writes", &attribute));
                 }
-                if attribute.attr.as_str() == "__wrapped__"
+                if attribute.attr().as_str() == "__wrapped__"
                     && matches!(receiver.ty, Type::Callable(_))
                     && self.types.wrapped_link_type(value.ty)
                         == self.types.wrapped_link_type(receiver.ty)
@@ -1281,17 +1308,18 @@ impl Checker<'_> {
                     // owns this reference independently of the invocation target or captures.
                     let mut scope = calls::ArgumentScope::default();
                     let value = scope.hold(self, value);
-                    let store = self.attach_wrapped(receiver, value, [false, false], attribute)?;
+                    let store = self.attach_wrapped(receiver, value, [false, false], &attribute)?;
                     break 'place Statement::Expr(scope.finish(store));
                 }
                 if matches!(receiver.ty, Type::Callable(_))
-                    && attribute.attr.as_str() == "__defaults__"
+                    && attribute.attr().as_str() == "__defaults__"
                 {
-                    return Err(self.unsupported_builtin("changing __defaults__", attribute));
+                    return Err(self.unsupported_builtin("changing __defaults__", &attribute));
                 }
-                if receiver.ty == Type::SysImplementation && attribute.attr.as_str() == "cache_tag"
+                if receiver.ty == Type::SysImplementation
+                    && attribute.attr().as_str() == "cache_tag"
                 {
-                    let value = self.coerce(value, self.types.optional(Type::Str), target)?;
+                    let value = self.coerce(value, self.types.optional(Type::Str), &target)?;
                     break 'place Statement::Expr(cache_paths::op(
                         ir::CachePathOperation::Set(false),
                         Type::None,
@@ -1299,20 +1327,20 @@ impl Checker<'_> {
                     ));
                 }
                 if matches!(receiver.ty, Type::Popen(..) | Type::ActivePopen)
-                    && attribute.attr.as_str() == "returncode"
+                    && attribute.attr().as_str() == "returncode"
                 {
-                    let value = self.coerce(value, self.types.optional(Type::Int), target)?;
+                    let value = self.coerce(value, self.types.optional(Type::Int), &target)?;
                     break 'place Statement::Expr(builtin(
                         Type::None,
                         Builtin::process(ir::ProcessOperation::PopenSetStatus),
                         vec![value, receiver],
                     ));
                 }
-                if matches!(receiver.ty, Type::Popen(..)) && attribute.attr.as_str() == "poll" {
+                if matches!(receiver.ty, Type::Popen(..)) && attribute.attr().as_str() == "poll" {
                     let Some((params, returns)) = self.types.signature(value.ty) else {
                         return Err(error(
                             self.source,
-                            target,
+                            &target,
                             "Popen.poll needs a zero-argument callable",
                         ));
                     };
@@ -1322,7 +1350,7 @@ impl Checker<'_> {
                     {
                         return Err(error(
                             self.source,
-                            target,
+                            &target,
                             "Popen.poll needs a zero-argument callable returning int or None",
                         ));
                     }
@@ -1334,7 +1362,8 @@ impl Checker<'_> {
                         vec![value, receiver],
                     ));
                 }
-                if let Some(class) = self.instance_data_target(receiver.ty, attribute.attr.as_str())
+                if let Some(class) =
+                    self.instance_data_target(receiver.ty, attribute.attr().as_str())
                 {
                     break 'place self.store_instance_data(class, attribute, receiver, value)?;
                 }
@@ -1343,19 +1372,19 @@ impl Checker<'_> {
                 // ownership and conflicting-layout checks for every store.
                 if self.types.has_reflected_functions()
                     && matches!(receiver.ty, Type::FunctionValue | Type::Callable(_))
-                    && !typing::reserved_function_attribute(attribute.attr.as_str())
+                    && !typing::reserved_function_attribute(attribute.attr().as_str())
                     && let Type::List(_) = value.ty
                     && let Some(element) = self.types.element(value.ty)
                 {
                     self.types
-                        .suggest_function_list(attribute.attr.as_str(), element);
+                        .suggest_function_list(attribute.attr().as_str(), element);
                 }
-                if let Some(ty) = self.function_list(receiver.ty, attribute.attr.as_str()) {
-                    let value = self.coerce(value, ty, target)?;
+                if let Some(ty) = self.function_list(receiver.ty, attribute.attr().as_str()) {
+                    let value = self.coerce(value, ty, &target)?;
                     break 'place Statement::Expr(builtin(
                         Type::None,
                         Builtin::Typing(ir::TypingOperation::SetList),
-                        vec![value, receiver, string(attribute.attr.as_str())],
+                        vec![value, receiver, string(attribute.attr().as_str())],
                     ));
                 }
                 if self.types.has_reflected_functions()
@@ -1363,9 +1392,9 @@ impl Checker<'_> {
                         receiver.ty,
                         Type::FunctionRef | Type::FunctionValue | Type::Callable(_)
                     )
-                    && let Some(index) = typing::attribute_index(attribute.attr.as_str())
+                    && let Some(index) = typing::attribute_index(attribute.attr().as_str())
                 {
-                    let value = self.coerce(value, Type::Str, target)?;
+                    let value = self.coerce(value, Type::Str, &target)?;
                     break 'place Statement::Expr(Expr {
                         ty: Type::None,
                         kind: ExprKind::Builtin(
@@ -1375,35 +1404,35 @@ impl Checker<'_> {
                     });
                 }
                 if matches!(receiver.ty, Type::CodecWriterClass | Type::CodecWriter) {
-                    let op = match (receiver.ty, attribute.attr.as_str()) {
+                    let op = match (receiver.ty, attribute.attr().as_str()) {
                         (_, "encoding") => ir::WriterOperation::SetEncoding,
                         (Type::CodecWriter, "errors") => ir::WriterOperation::SetErrors,
                         _ => {
                             return Err(error(
                                 self.source,
-                                target,
+                                &target,
                                 "unsupported stream writer assignment",
                             ));
                         }
                     };
-                    let value = self.coerce(value, Type::Str, target)?;
+                    let value = self.coerce(value, Type::Str, &target)?;
                     break 'place Statement::Expr(codecs::writer(
                         op,
                         Type::None,
                         vec![value, receiver],
                     ));
                 }
-                if receiver.ty == Type::LogManager && attribute.attr.as_str() == "disable" {
+                if receiver.ty == Type::LogManager && attribute.attr().as_str() == "disable" {
                     break 'place self.set_manager_disable(receiver, value, target)?;
                 }
                 if receiver.ty == Type::Logger
-                    && let Some(op) = match attribute.attr.as_str() {
+                    && let Some(op) = match attribute.attr().as_str() {
                         "disabled" => Some(ir::LogOperation::SetDisabled),
                         "propagate" => Some(ir::LogOperation::SetPropagate),
                         _ => None,
                     }
                 {
-                    let value = self.coerce(value, Type::Bool, target)?;
+                    let value = self.coerce(value, Type::Bool, &target)?;
                     // The RHS precedes evaluation of the assignment target.
                     break 'place Statement::Expr(Expr {
                         ty: Type::None,
@@ -1414,16 +1443,17 @@ impl Checker<'_> {
                     break 'place self.formatter_set(receiver, attribute, value)?;
                 }
                 if let Type::CmpKey(frame, true) = receiver.ty
-                    && attribute.attr.as_str() == "obj"
+                    && attribute.attr().as_str() == "obj"
                 {
                     let cell = self.cmp_field(receiver, frame, 1);
-                    let value = self.coerce(value, self.types.element(cell.ty).unwrap(), target)?;
+                    let value =
+                        self.coerce(value, self.types.element(cell.ty).unwrap(), &target)?;
                     break 'place Statement::assign_item(cell, Expr::integer(0), value);
                 }
                 if let Type::SimpleNamespace(id) = receiver.ty {
                     let name = self.namespace_attr_name(attribute)?;
                     let item = self.types.mapping(Type::Dict(id)).unwrap().1;
-                    let value = self.coerce(value, item, target)?;
+                    let value = self.coerce(value, item, &target)?;
                     break 'place Statement::assign_item(
                         super::namespaces::backing(receiver, id),
                         name,
@@ -1431,7 +1461,7 @@ impl Checker<'_> {
                     );
                 }
                 if matches!(receiver.ty, Type::ModuleSpec(_))
-                    && attribute.attr.as_str() == "has_location"
+                    && attribute.attr().as_str() == "has_location"
                 {
                     break 'place self.set_module_spec_location(attribute, receiver, value)?;
                 }
@@ -1443,20 +1473,20 @@ impl Checker<'_> {
                     break 'place Statement::Expr(scope.finish(super::python_ast::operation(
                         op,
                         Type::None,
-                        vec![receiver, string(attribute.attr.as_str()), rhs],
+                        vec![receiver, string(attribute.attr().as_str()), rhs],
                     )));
                 }
                 if receiver.ty == Type::LogRecord {
-                    let value = self.check_record_value(value, target)?;
+                    let value = self.check_record_value(value, &target)?;
                     break 'place Statement::Expr(logging_records::op(
                         ir::LogRecordOperation::Put,
                         Type::None,
-                        vec![receiver, string(attribute.attr.as_str()), value],
+                        vec![receiver, string(attribute.attr().as_str()), value],
                     ));
                 }
 
-                if attribute.attr.as_str() == "MIN_READ_SIZE" && receiver.ty == Type::BinaryIO {
-                    let value = self.coerce(value, Type::Int, target)?;
+                if attribute.attr().as_str() == "MIN_READ_SIZE" && receiver.ty == Type::BinaryIO {
+                    let value = self.coerce(value, Type::Int, &target)?;
                     // Assignment evaluates the RHS before the receiver.
                     break 'place Statement::Expr(Expr {
                         ty: Type::None,
@@ -1464,9 +1494,9 @@ impl Checker<'_> {
                     });
                 }
                 if let Type::ChainMap(id) = receiver.ty
-                    && attribute.attr.as_str() == "maps"
+                    && attribute.attr().as_str() == "maps"
                 {
-                    let maps = self.coerce(value, self.types.list(Type::Dict(id)), target)?;
+                    let maps = self.coerce(value, self.types.list(Type::Dict(id)), &target)?;
                     break 'place Statement::Expr(Expr {
                         ty: Type::None,
                         kind: ExprKind::Builtin(Builtin::ChainMapSetMaps, vec![maps, receiver]),
@@ -1490,7 +1520,7 @@ impl Checker<'_> {
                 } else {
                     receiver
                 };
-                if let Some(field) = self.setup_field(receiver.ty, attribute.attr.as_str()) {
+                if let Some(field) = self.setup_field(receiver.ty, attribute.attr().as_str()) {
                     break 'place self.store_setup_field(receiver, value, attribute, field)?;
                 }
                 self.infer_late_attribute(receiver.ty, attribute, value.ty)?;
@@ -1501,13 +1531,16 @@ impl Checker<'_> {
                     && !class
                         .fields
                         .iter()
-                        .any(|f| f.name == attribute.attr.as_str())
-                    && !class.static_bindings.contains_key(attribute.attr.as_str())
-                    && !self.classes.methods[id].contains_key(attribute.attr.as_str())
+                        .any(|f| f.name == attribute.attr().as_str())
+                    && !class
+                        .static_bindings
+                        .contains_key(attribute.attr().as_str())
+                    && !self.classes.methods[id].contains_key(attribute.attr().as_str())
                 {
                     let message = format!(
                         "'{}' object has no attribute '{}' and no __dict__ for setting new attributes",
-                        class.name, attribute.attr
+                        class.name,
+                        attribute.attr()
                     );
                     break 'place Statement::Scope {
                         body: vec![
@@ -1525,14 +1558,14 @@ impl Checker<'_> {
                     };
                 }
                 let mock_effect = self.native_mock_instance(receiver.ty)
-                    && attribute.attr.as_str() == "side_effect";
+                    && attribute.attr().as_str() == "side_effect";
                 let (receiver, field, mut ty) = self.writable_field_value(attribute, receiver)?;
                 if let Type::Class(class) = receiver.ty {
                     ty = self.field_store_type(class, field, attribute, value.ty)?;
                 }
-                let value = self.coerce(value, ty, target).map_err(|error| {
+                let value = self.coerce(value, ty, &target).map_err(|error| {
                     if mock_effect {
-                        self.unsupported_builtin("unittest.mock side effect assignment", attribute)
+                        self.unsupported_builtin("unittest.mock side effect assignment", &attribute)
                     } else {
                         error
                     }
@@ -1555,7 +1588,7 @@ impl Checker<'_> {
                 }
                 Statement::set_field(receiver, field, value)
             } else {
-                return Err(error(self.source, target, "unsupported assignment target"));
+                return Err(error(self.source, &target, "unsupported assignment target"));
             }
         };
         if let Some(output) = output {
@@ -1569,9 +1602,9 @@ impl Checker<'_> {
     /// Project a two-field positional exception argument, optionally
     /// through a constant two-element window. Keep both values boxed.
     /// The length and both fields must be checked before either store.
-    fn exception_pair(&mut self, value: &ast::Expr) -> Result<Option<Expr>, String> {
-        fn natural(node: &ast::Expr) -> Option<i64> {
-            let ast::Number::Int(n) = &node.as_number_literal_expr()?.value else {
+    fn exception_pair(&mut self, value: ast::Expr<'_>) -> Result<Option<Expr>, String> {
+        fn natural(node: ast::Expr<'_>) -> Option<i64> {
+            let ast::Number::Int(n) = &node.as_number_literal_expr()?.value() else {
                 return None;
             };
             n.as_i64().filter(|&v| v >= 0)
@@ -1579,38 +1612,38 @@ impl Checker<'_> {
         let Some(outer) = value.as_subscript_expr() else {
             return Ok(None);
         };
-        let (source, offset) = if let Some(slice) = outer.slice.as_slice_expr() {
+        let (source, offset) = if let Some(slice) = outer.slice().as_slice_expr() {
             let (Some(start), Some(stop)) = (
-                slice.lower.as_deref().and_then(natural),
-                slice.upper.as_deref().and_then(natural),
+                slice.lower().and_then(natural),
+                slice.upper().and_then(natural),
             ) else {
                 return Ok(None);
             };
-            if slice.step.is_some() || start.checked_add(2) != Some(stop) {
+            if slice.step().is_some() || start.checked_add(2) != Some(stop) {
                 return Ok(None);
             }
-            (&*outer.value, Some(start))
+            (outer.value(), Some(start))
         } else {
             (value, None)
         };
         let Some(index) = source.as_subscript_expr() else {
             return Ok(None);
         };
-        let Some(attr) = index.value.as_attribute_expr() else {
+        let Some(attr) = index.value().as_attribute_expr() else {
             return Ok(None);
         };
-        if attr.attr.as_str() != "args"
-            || natural(&index.slice).is_none()
+        if attr.attr().as_str() != "args"
+            || natural(index.slice()).is_none()
             || !attr
-                .value
+                .value()
                 .as_name_expr()
-                .and_then(|n| self.stored_name(n.id.as_str()))
+                .and_then(|n| self.stored_name(n.id()))
                 .is_some_and(|slot| self.locals[slot] == Type::Exception)
         {
             return Ok(None);
         }
         let field = self.expr(source)?;
-        self.expect(Type::ObjectValue, field.ty, source)?;
+        self.expect(Type::ObjectValue, field.ty, &source)?;
         let saved = self.hidden(Type::ObjectValue);
         let start = offset.unwrap_or(0);
         let checked = builtin(
@@ -1648,7 +1681,7 @@ impl Checker<'_> {
     /// each selected source once, before any destination is evaluated.
     fn optional_tuple_arm(
         &mut self,
-        source: &ast::Expr,
+        source: ast::Expr<'_>,
         targets: &[Type],
         layout: Type,
     ) -> Result<Expr, String> {
@@ -1676,7 +1709,7 @@ impl Checker<'_> {
                 ty,
                 kind: ExprKind::Field(Box::new(owner.clone()), index),
             };
-            items.push(self.coerce(item, targets[index], source)?);
+            items.push(self.coerce(item, targets[index], &source)?);
         }
         Ok(scope.finish(Expr {
             ty: layout,
@@ -1684,18 +1717,26 @@ impl Checker<'_> {
         }))
     }
 
-    fn unpacking_value(&mut self, target: &ast::Expr, value: &ast::Expr) -> Result<Expr, String> {
+    fn unpacking_value(
+        &mut self,
+        target: ast::Expr<'_>,
+        value: ast::Expr<'_>,
+    ) -> Result<Expr, String> {
         if let Some(targets) = pattern_elements(target) {
             let star = targets
                 .iter()
-                .position(|target| matches!(target, ast::Expr::Starred(_)));
-            if matches!(targets, [ast::Expr::Name(_), ast::Expr::Name(_)])
-                && let Some(pair) = self.exception_pair(value)?
+                .position(|target| matches!(target.classify(), ast::ExprKind::Starred(_)));
+            if matches!(
+                targets
+                    .as_array()
+                    .map(|nodes| nodes.map(|node| node.classify())),
+                Some([ast::ExprKind::Name(_), ast::ExprKind::Name(_)])
+            ) && let Some(pair) = self.exception_pair(value)?
             {
                 return Ok(pair);
             }
             if star.is_none()
-                && let ast::Expr::If(choice) = value
+                && let ast::ExprKind::If(choice) = value.classify()
                 && let Some(fields) = targets
                     .iter()
                     .map(|dest| self.target_context(dest, None))
@@ -1708,21 +1749,21 @@ impl Checker<'_> {
                 });
             }
             let fixed = targets.len() - usize::from(star.is_some());
-            let literal = match value {
-                ast::Expr::Tuple(tuple) => Some((&tuple.elts, false)),
-                ast::Expr::List(list)
+            let literal = match value.classify() {
+                ast::ExprKind::Tuple(tuple) => Some((&tuple.elts(), false)),
+                ast::ExprKind::List(list)
                     if targets
                         .iter()
                         .any(|target| pattern_elements(target).is_some()) =>
                 {
-                    Some((&list.elts, true))
+                    Some((&list.elts(), true))
                 }
                 _ => None,
             };
             if let Some((elements, is_list)) = literal
                 && !elements
                     .iter()
-                    .any(|value| matches!(value, ast::Expr::Starred(_)))
+                    .any(|value| matches!(value.classify(), ast::ExprKind::Starred(_)))
                 && (elements.len() == fixed || star.is_some() && elements.len() >= fixed)
             {
                 let mut values = Vec::with_capacity(elements.len());
@@ -1738,9 +1779,10 @@ impl Checker<'_> {
                         }
                     });
                     values.push(if let Some(index) = target_index {
-                        self.unpacking_value(&targets[index], value)?
-                    } else if let ast::Expr::Starred(starred) = &targets[star.unwrap()]
-                        && let Some(context) = self.target_context(&starred.value, None)
+                        self.unpacking_value(targets.at(index), value)?
+                    } else if let ast::ExprKind::Starred(starred) =
+                        targets.at(star.unwrap()).classify()
+                        && let Some(context) = self.target_context(starred.value(), None)
                         && let Some(element) = self
                             .types
                             .element(self.types.payload(context).unwrap_or(context))
@@ -1756,14 +1798,14 @@ impl Checker<'_> {
                         element = self.types.join(element, item.ty).ok_or_else(|| {
                             error(
                                 self.source,
-                                value,
+                                &value,
                                 "list unpacking requires one concrete element type",
                             )
                         })?;
                     }
                     let values = values
                         .into_iter()
-                        .map(|item| self.coerce(item, element, value))
+                        .map(|item| self.coerce(item, element, &value))
                         .collect::<std::result::Result<Vec<_>, _>>()?;
                     return Ok(Expr {
                         ty: self.types.list(element),
@@ -1777,12 +1819,12 @@ impl Checker<'_> {
                     kind: ExprKind::Tuple(values),
                 });
             }
-            if let ast::Expr::List(list) = value {
+            if let ast::ExprKind::List(list) = value.classify() {
                 let context = targets
                     .iter()
-                    .filter_map(|target| match target {
-                        ast::Expr::Starred(starred) => {
-                            let context = self.target_context(&starred.value, None)?;
+                    .filter_map(|target| match target.classify() {
+                        ast::ExprKind::Starred(starred) => {
+                            let context = self.target_context(starred.value(), None)?;
                             self.types
                                 .element(self.types.payload(context).unwrap_or(context))
                         }
@@ -1799,12 +1841,12 @@ impl Checker<'_> {
                     });
                 if let Some(element) = context {
                     if !list
-                        .elts
+                        .elts()
                         .iter()
-                        .any(|value| matches!(value, ast::Expr::Starred(_)))
+                        .any(|value| matches!(value.classify(), ast::ExprKind::Starred(_)))
                     {
                         let values = list
-                            .elts
+                            .elts()
                             .iter()
                             .map(|value| {
                                 self.expr_expected(value, element)
@@ -1816,14 +1858,14 @@ impl Checker<'_> {
                             actual = self.types.join(actual, value.ty).ok_or_else(|| {
                                 error(
                                     self.source,
-                                    list,
+                                    &list,
                                     "list unpacking requires one concrete element type",
                                 )
                             })?;
                         }
                         let values = values
                             .into_iter()
-                            .map(|value| self.coerce(value, actual, list))
+                            .map(|value| self.coerce(value, actual, &list))
                             .collect::<std::result::Result<Vec<_>, _>>()?;
                         return Ok(Expr {
                             ty: self.types.list(actual),
@@ -1864,24 +1906,24 @@ impl PatternBinder for Checker<'_> {
     }
     fn pattern_store(
         &mut self,
-        target: &ast::Expr,
+        target: ast::Expr<'_>,
         value: Expr,
         output: &mut Vec<Statement>,
     ) -> StdResult<(), Self::Error> {
         self.store_value(target, value, None, Some(output))
     }
-    fn multiple_stars(&self, target: &ast::Expr) -> Self::Error {
+    fn multiple_stars(&self, target: ast::Expr<'_>) -> Self::Error {
         error(
             self.source,
-            target,
+            &target,
             "an unpacking target may contain only one starred target",
         )
     }
 
     fn pattern_snapshot(
         &mut self,
-        target: &ast::Expr,
-        targets: &[ast::Expr],
+        target: ast::Expr<'_>,
+        targets: ast::NodeList<'_, ast::kind::Expr>,
         star: Option<usize>,
         mut value: Expr,
         row: Option<Row>,
@@ -1899,7 +1941,7 @@ impl PatternBinder for Checker<'_> {
         if fields.is_none() && element.is_none() {
             return Err(error(
                 self.source,
-                target,
+                &target,
                 "unpacking requires a fixed or homogeneous tuple, list, string, or bytes value",
             ));
         }
@@ -1908,7 +1950,7 @@ impl PatternBinder for Checker<'_> {
         {
             return Err(error(
                 self.source,
-                target,
+                &target,
                 "unpacking target has the wrong number of fields",
             ));
         }
@@ -2053,17 +2095,17 @@ impl PatternBinder for Checker<'_> {
         }
         let mut snapshot = PatternSnapshot { body, clear };
         for (index, target) in targets.iter().enumerate() {
-            let item = if let ast::Expr::Starred(starred) = target {
+            let item = if let ast::ExprKind::Starred(starred) = target.classify() {
                 let suffix = targets.len() - index - 1;
                 if let Some(fields) = &fields {
-                    self.tuple_rest(self.local(captured), fields, index, suffix, &starred.value)?
+                    self.tuple_rest(self.local(captured), fields, index, suffix, starred.value())?
                 } else {
                     self.sequence_rest(
                         self.local(captured),
                         element.unwrap(),
                         index,
                         suffix,
-                        &starred.value,
+                        starred.value(),
                     )?
                 }
             } else if let Some(fields) = &fields {
@@ -2114,7 +2156,7 @@ impl Checker<'_> {
         fields: &[Type],
         start: usize,
         suffix: usize,
-        target: &ast::Expr,
+        target: ast::Expr<'_>,
     ) -> Result<Expr, String> {
         let remaining = &fields[start..fields.len() - suffix];
         let context = self
@@ -2126,7 +2168,7 @@ impl Checker<'_> {
                 element = self.types.join(element, ty).ok_or_else(|| {
                     error(
                         self.source,
-                        target,
+                        &target,
                         "starred unpacking requires one concrete remainder element type",
                     )
                 })?;
@@ -2142,7 +2184,7 @@ impl Checker<'_> {
                         kind: ExprKind::Field(Box::new(value.clone()), start + offset),
                     },
                     element,
-                    target,
+                    &target,
                 )
             })
             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -2160,7 +2202,7 @@ impl Checker<'_> {
         element: Type,
         start: usize,
         suffix: usize,
-        target: &ast::Expr,
+        target: ast::Expr<'_>,
     ) -> Result<Expr, String> {
         let expected = self
             .target_context(target, None)
@@ -2180,7 +2222,7 @@ impl Checker<'_> {
                 Expr::integer(suffix as i64),
             );
             let item = pipelines::indexed_item(value, self.local(index), element, false);
-            let item = self.coerce(item, expected, target)?;
+            let item = self.coerce(item, expected, &target)?;
             let body = vec![
                 Statement::Assign(
                     result,
@@ -2239,25 +2281,22 @@ impl Checker<'_> {
         let list = self.types.list(expected);
         let result = self.hidden(list);
         let name = format!("@unpacking{}", self.locals.len());
-        let item_target = ast::Expr::Name(ast::ExprName {
-            node_index: ast::AtomicNodeIndex::NONE,
-            range: target.range(),
-            id: name.clone().into(),
-            ctx: ast::ExprContext::Store,
-        });
+        let mut builder = ast::Builder::for_rewrite();
+        let id = syntax::name(&mut builder, target.range(), &name, ast::ExprContext::Store);
+        let item_target = builder.finish_tree(id);
         let input = Iteration::Container {
             iterable: slice,
             items: false,
         };
         let (iteration, _) = self.lower_iteration_after(
-            (&item_target, None),
+            (item_target.root(), None),
             input,
-            &[],
+            Default::default(),
             Vec::new(),
             None,
             |checker, body| {
                 let item = checker.local(checker.names[&name]);
-                let item = checker.coerce(item, expected, target)?;
+                let item = checker.coerce(item, expected, &target)?;
                 body.push(Statement::Expr(builtin(
                     Type::None,
                     Builtin::Append,
@@ -2293,26 +2332,26 @@ impl Checker<'_> {
         &mut self,
         receiver: Expr,
         fields: &[Type],
-        slice: &ast::ExprSlice,
+        slice: ast::ExprSlice<'_>,
     ) -> Result<Expr, String> {
-        let bound = |expr: &ast::Expr| -> Result<i64, String> {
-            let (value, negative) = match expr {
-                ast::Expr::UnaryOp(op) if op.op == ast::UnaryOp::USub => (&*op.operand, true),
-                value => (value, false),
+        let bound = |expr: ast::Expr<'_>| -> Result<i64, String> {
+            let (value, negative) = match expr.classify() {
+                ast::ExprKind::UnaryOp(op) if op.op() == ast::UnaryOp::USub => (op.operand(), true),
+                value => (value.view(), false),
             };
-            if let ast::Expr::NumberLiteral(n) = value
-                && let ast::Number::Int(i) = &n.value
+            if let ast::ExprKind::NumberLiteral(n) = value.classify()
+                && let ast::Number::Int(i) = &n.value()
             {
                 let i = i.as_i64().unwrap_or(i64::MAX);
                 return Ok(if negative { -i } else { i });
             }
             Err(error(
                 self.source,
-                expr,
+                &expr,
                 "fixed tuple slice bounds must be integer literals",
             ))
         };
-        let step = slice.step.as_deref().map(bound).transpose()?.unwrap_or(1);
+        let step = slice.step().map(bound).transpose()?.unwrap_or(1);
         if step == 0 {
             let ty = self.types.tuple(vec![]);
             return Ok(Expr {
@@ -2340,15 +2379,13 @@ impl Checker<'_> {
         let (lo, hi) = if step > 0 { (0, len) } else { (-1, len - 1) };
         let normalized = |value: i64| (if value < 0 { value + len } else { value }).clamp(lo, hi);
         let mut i = slice
-            .lower
-            .as_deref()
+            .lower()
             .map(bound)
             .transpose()?
             .map(normalized)
             .unwrap_or(if step > 0 { lo } else { hi });
         let stop = slice
-            .upper
-            .as_deref()
+            .upper()
             .map(bound)
             .transpose()?
             .map(normalized)

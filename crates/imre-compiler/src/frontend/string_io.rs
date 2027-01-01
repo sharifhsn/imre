@@ -105,10 +105,10 @@ impl Checker<'_> {
     pub(super) fn text_readlines(
         &mut self,
         file: Expr,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
         let integer = self.types.optional(Type::Int);
-        let none = self.coerce(Expr::none(), integer, call)?;
+        let none = self.coerce(Expr::none(), integer, &call)?;
         let hint = ParameterKind::PositionalOnly.parameter("hint", integer, Some(none));
         let args = self.arguments(call, &[hint], Some(file))?;
         Ok(self.ordered_builtin(Builtin::TextReadlines, self.types.list(Type::Str), args))
@@ -119,7 +119,7 @@ impl Checker<'_> {
     pub(super) fn text_writelines(
         &mut self,
         file: Expr,
-        lines: &ast::Expr,
+        lines: ast::Expr<'_>,
     ) -> Result<Expr, String> {
         let slot = self.hidden(file.ty);
         let mut body = vec![Statement::Assign(slot, file)];
@@ -130,8 +130,8 @@ impl Checker<'_> {
         });
         // A fresh empty list needs a layout. Otherwise infer the iterable's
         // actual element type: writelines checks each item only after pulling.
-        let hint =
-            matches!(lines, ast::Expr::List(list) if list.elts.is_empty()).then_some(Type::Str);
+        let hint = matches!(lines.classify(), ast::ExprKind::List(list) if list.elts().is_empty())
+            .then_some(Type::Str);
         let input = self.expansion_input(lines, hint)?;
         let input = match input {
             Iteration::Container {
@@ -148,16 +148,16 @@ impl Checker<'_> {
                 }
             }
             input => {
-                let mut input = self.prepare_iteration(input, lines, false)?;
+                let mut input = self.prepare_iteration(input, &lines, false)?;
                 input.evaluate.push(open);
                 Iteration::Prepared(input)
             }
         };
-        body.extend(self.expand_items(input, lines, |checker, item| {
+        body.extend(self.expand_items(input, &lines, |checker, item| {
             Ok(vec![Statement::Expr(checker.text_stream_write(
                 checker.local(slot),
                 item,
-                lines,
+                &lines,
             )?)])
         })?);
         Ok(Expr {
@@ -171,16 +171,16 @@ impl Checker<'_> {
     }
 
     /// Distinguish the omitted newline (LF) from a supplied None (universal newlines).
-    pub(super) fn string_io(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn string_io(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         let string = self.types.optional(Type::Str);
-        let none = self.coerce(Expr::none(), string, call)?;
+        let none = self.coerce(Expr::none(), string, &call)?;
         let lf = self.coerce(
             Expr {
                 ty: Type::Str,
                 kind: ExprKind::Str("\n".into()),
             },
             string,
-            call,
+            &call,
         )?;
         let params = [
             parameter("initial_value", string, Some(none)),
@@ -195,17 +195,23 @@ impl Checker<'_> {
         &mut self,
         receiver: &Expr,
         name: &str,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Option<Expr>, String> {
-        let value = match (name, call.arguments.args.as_ref()) {
-            ("write", [value]) => {
+        let value = match (name, call.arguments().args()) {
+            ("write", items0) if let Some([value]) = items0.as_array() => {
                 let text = self.expr(value)?;
-                self.text_stream_write(receiver.clone(), text, value)?
+                self.text_stream_write(receiver.clone(), text, &value)?
             }
-            ("__iter__", []) => self.iter_stream(receiver.clone()),
-            ("__next__", []) => self.next_value(receiver.clone(), &[], call)?,
-            ("writable" | "readable" | "seekable", []) => string_io_flag(receiver, true),
-            ("isatty", []) => Expr {
+            ("__iter__", items0) if let Some([]) = items0.as_array() => {
+                self.iter_stream(receiver.clone())
+            }
+            ("__next__", items0) if let Some([]) = items0.as_array() => {
+                self.next_value(receiver.clone(), Default::default(), call)?
+            }
+            ("writable" | "readable" | "seekable", items0) if let Some([]) = items0.as_array() => {
+                string_io_flag(receiver, true)
+            }
+            ("isatty", items0) if let Some([]) = items0.as_array() => Expr {
                 ty: Type::Bool,
                 // The inherited _IOBase method uses its own closed-file error.
                 kind: ExprKind::Scope {
@@ -227,10 +233,10 @@ impl Checker<'_> {
         &mut self,
         file: Expr,
         name: &str,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
         let integer = self.types.optional(Type::Int);
-        let none = self.coerce(Expr::none(), integer, call)?;
+        let none = self.coerce(Expr::none(), integer, &call)?;
         let pos = ParameterKind::PositionalOnly;
         let size = || pos.parameter("size", integer, Some(none.clone()));
         let (op, returns, params) = match name {

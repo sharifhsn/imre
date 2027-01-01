@@ -154,7 +154,7 @@ impl Checker<'_> {
         })
     }
 
-    pub(super) fn pow_call(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn pow_call(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         let params = ["base", "exp", "mod"].map(|name| Parameter {
             name: name.into(),
             ty: Type::Int,
@@ -169,7 +169,7 @@ impl Checker<'_> {
         if !matches!(modulus.ty, Type::Int | Type::Bool | Type::None) {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "native integer power requires an integer modulus or None",
             ));
         }
@@ -177,7 +177,7 @@ impl Checker<'_> {
             &args.values[args.order[0]],
             &args.values[args.order[1]],
             modulus.ty != Type::None,
-            call,
+            &call,
         )?;
         args.values = args.values.into_iter().map(integer).collect();
         Ok(self.ordered_builtin(operation, ty, args))

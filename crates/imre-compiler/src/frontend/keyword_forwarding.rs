@@ -27,7 +27,7 @@ impl Defaults {
 pub(super) fn prepare(
     graph: &SourceGraph,
     module: ModuleId,
-    f: &mut Cow<'_, ast::StmtFunctionDef>,
+    f: &mut Declaration<'_>,
     classes: &Classes,
 ) -> Defaults {
     Defaults {
@@ -42,13 +42,13 @@ pub(super) fn prepare(
 pub(super) fn prepare_method(
     graph: &SourceGraph,
     module: ModuleId,
-    method: &mut Cow<'_, ast::StmtFunctionDef>,
+    method: &mut Declaration<'_>,
     context: records::MethodContext,
     info: &ClassInfo,
 ) -> (Defaults, Option<DefinitionId>) {
     let classes = info.declarations;
     let types = info.types;
-    if method.name.as_str() == "__init__"
+    if method.node().name().as_str() == "__init__"
         && let Some(native) = source_options(graph, module, method, context, info)
     {
         return (
@@ -59,7 +59,7 @@ pub(super) fn prepare_method(
             None,
         );
     }
-    if method.name.as_str() == "__init__"
+    if method.node().name().as_str() == "__init__"
         && classes.definitions[context.class].text_wrapper()
         && let Some(native) =
             expand_builtin_initializer(graph, module, method, text_wrapper::parameters(types))
@@ -72,7 +72,7 @@ pub(super) fn prepare_method(
             None,
         );
     }
-    if method.name.as_str() == "__init__"
+    if method.node().name().as_str() == "__init__"
         && let Some(origin) = expand_initializer(graph, module, method, context, classes)
     {
         (
@@ -95,18 +95,18 @@ pub(super) fn prepare_method(
 fn source_options(
     graph: &SourceGraph,
     module: ModuleId,
-    method: &mut Cow<'_, ast::StmtFunctionDef>,
+    method: &mut Declaration<'_>,
     context: records::MethodContext,
     info: &ClassInfo,
 ) -> Option<Vec<Parameter>> {
     let classes = info.declarations;
-    let params = &method.parameters;
-    let pack = params.kwarg.as_deref()?;
-    if params.vararg.is_some()
-        || !params.posonlyargs.is_empty()
-        || !method.decorator_list.is_empty()
-        || method.is_async
-        || method.type_params.is_some()
+    let params = &method.node().parameters();
+    let pack = params.last_kwarg()?;
+    if params.first_vararg().is_some()
+        || params.any_positional_only()
+        || !method.node().decorator_list().is_empty()
+        || method.node().is_async()
+        || method.node().type_params().is_some()
         || context.kind(classes) != crate::classes::MethodKind::Instance
         || !graph.modules[module].is_python_source()
         || graph.resolve_type(module, pack.annotation()?)
@@ -114,18 +114,23 @@ fn source_options(
     {
         return None;
     }
-    let (index, call) = method.body.iter().enumerate().find_map(|(index, stmt)| {
-        let ast::Stmt::Expr(stmt) = stmt else {
-            return None;
-        };
-        let call = stmt.value.as_call_expr()?;
-        crate::classes::resolved_super_init(graph, module, call).then_some((index, call))
-    })?;
-    let (spread, written) = call.arguments.keywords.split_last()?;
+    let (index, call) = method
+        .node()
+        .body()
+        .iter()
+        .enumerate()
+        .find_map(|(index, stmt)| {
+            let ast::StmtKind::Expr(stmt) = stmt.classify() else {
+                return None;
+            };
+            let call = stmt.value().as_call_expr()?;
+            crate::classes::resolved_super_init(graph, module, call).then_some((index, call))
+        })?;
+    let (spread, written) = call.arguments().keywords().split_last()?;
     if calls::starred(call)
-        || spread.arg.is_some()
-        || spread.value.as_name_expr()?.id.as_str() != pack.name.as_str()
-        || written.iter().any(|kw| kw.arg.is_none())
+        || spread.arg().is_some()
+        || spread.value().as_name_expr()?.id() != pack.name().as_str()
+        || written.iter().any(|kw| kw.arg().is_none())
     {
         return None;
     }
@@ -143,14 +148,25 @@ fn source_options(
         || parent.forwarder.is_some()
         || parent.allocation_guard.is_some()
         || classes.exceptions.contains_key(&parent.definition)
-        || !source.decorator_list.is_empty()
-        || source.is_async
-        || source.type_params.is_some()
-        || source.parameters.kwarg.is_some()
-        || source.parameters.vararg.is_some()
-        || !source.parameters.posonlyargs.is_empty()
-        || source.parameters.args.len() <= call.arguments.args.len()
-        || source.parameters.iter_non_variadic_params().count() != target.params.len()
+        || !source.node().decorator_list().is_empty()
+        || source.node().is_async()
+        || source.node().type_params().is_some()
+        || source.node().parameters().last_kwarg().is_some()
+        || source.node().parameters().first_vararg().is_some()
+        || !source
+            .node()
+            .parameters()
+            .iter_positionals()
+            .take_while(|p| p.is_positional_only())
+            .next()
+            .is_none()
+        || source
+            .node()
+            .parameters()
+            .iter_positional_or_keyword()
+            .count()
+            <= call.arguments().args().len()
+        || source.node().parameters().iter_non_variadic().count() != target.params.len()
         || !target
             .method
             .is_some_and(|ctx| ctx.index == init && ctx.class == base)
@@ -159,49 +175,52 @@ fn source_options(
     }
     // New locals must be invisible outside the pack forwarding itself.
     // Do not introduce bindings across scopes, imports or reflective uses.
-    fn closed(body: &[ast::Stmt]) -> bool {
-        body.iter().all(|stmt| match stmt {
-            ast::Stmt::If(branch) => {
-                closed(&branch.body)
+    fn closed(body: ast::Suite<'_>) -> bool {
+        body.iter().all(|stmt| match stmt.classify() {
+            ast::StmtKind::If(branch) => {
+                closed(branch.body())
                     && branch
-                        .elif_else_clauses
+                        .elif_else_clauses()
                         .iter()
-                        .all(|clause| closed(&clause.body))
+                        .all(|clause| closed(clause.body()))
             }
-            ast::Stmt::Expr(_)
-            | ast::Stmt::Assign(_)
-            | ast::Stmt::AnnAssign(_)
-            | ast::Stmt::Pass(_)
-            | ast::Stmt::Assert(_)
-            | ast::Stmt::Raise(_)
-            | ast::Stmt::Return(_) => true,
+            ast::StmtKind::Expr(_)
+            | ast::StmtKind::Assign(_)
+            | ast::StmtKind::AnnAssign(_)
+            | ast::StmtKind::Pass(_)
+            | ast::StmtKind::Assert(_)
+            | ast::StmtKind::Raise(_)
+            | ast::StmtKind::Return(_) => true,
             _ => false,
         })
     }
-    if !closed(&method.body[..index]) || !closed(&method.body[index + 1..]) {
+    if !closed(method.node().body().slice(..index))
+        || !closed(method.node().body().slice(index + 1..))
+    {
         return None;
     }
     let mut uses = Uses {
         names: HashSet::new(),
         bound: HashSet::new(),
-        keyword: pack.name.as_str(),
+        keyword: pack.name().as_str(),
         reads: 0,
         safe: true,
     };
-    for stmt in &method.body {
+    for stmt in method.node().body() {
         uses.visit_stmt(stmt);
     }
     if !uses.safe || uses.bound.contains(uses.keyword) {
         return None;
     }
     let declared: HashSet<_> = params
-        .iter_non_variadic_params()
+        .iter_non_variadic()
         .map(|p| p.name().as_str())
         .collect();
     let mut options = Vec::new();
     for (i, (decl, formal)) in source
-        .parameters
-        .iter_non_variadic_params()
+        .node()
+        .parameters()
+        .iter_non_variadic()
         .zip(&target.params)
         .enumerate()
     {
@@ -209,16 +228,16 @@ fn source_options(
         if name != formal.name || ruff_python_stdlib::identifiers::is_mangled_private(name) {
             return None;
         }
-        let keyword = written.iter().any(|kw| kw.arg.as_deref() == Some(name));
-        if i <= call.arguments.args.len() || keyword {
+        let keyword = written.iter().any(|kw| kw.arg().as_deref() == Some(name));
+        if i <= call.arguments().args().len() || keyword {
             // Otherwise a **pack can duplicate this positional or named
             // input. Do not change the phase or priority of binding errors.
-            if !declared.contains(name) || (i <= call.arguments.args.len() && keyword) {
+            if !declared.contains(name) || (i <= call.arguments().args().len() && keyword) {
                 return None;
             }
             continue;
         }
-        let default = decl.default.as_deref()?;
+        let default = decl.default()?;
         if declared.contains(name)
             || uses.names.contains(name)
             || formal.default.is_none()
@@ -237,38 +256,39 @@ fn source_options(
             !target
                 .params
                 .iter()
-                .any(|p| kw.arg.as_deref() == Some(p.name.as_str()))
+                .any(|p| kw.arg().as_deref() == Some(p.name.as_str()))
         })
     {
         return None;
     }
-    let range = spread.range;
-    if uses.reads > 1 {
-        let inert = |expr: &ast::Expr| {
+    let range = spread.range();
+    let mut edit = FunctionEdit::new(method.node());
+    let prefix = if uses.reads > 1 {
+        let inert = |expr: ast::Expr<'_>| {
             if calls::scalar_literal(expr, &graph.modules[module].source).is_ok() {
                 return true;
             }
-            let root = expr
-                .as_attribute_expr()
-                .map_or(expr, |attr| attr.value.as_ref());
+            let root = expr.as_attribute_expr().map_or(expr, |attr| attr.value());
             root.as_name_expr().is_some_and(|n| {
-                let name = n.id.as_str();
+                let name = n.id();
                 name != uses.keyword
                     && !declared.contains(name)
                     && !uses.bound.contains(name)
                     && enums::member_default(graph, module, classes, expr).is_some()
             })
         };
-        let prefix = observations::prefix(
-            &method.body[..index],
+        observations::prefix(
+            &mut edit.builder,
+            method.node().body().slice(..index),
             &mut options,
             uses.keyword,
             uses.reads - 1,
             inert,
-        )?;
-        method.to_mut().body[..index].clone_from_slice(&prefix);
-    }
-    append_options(method, index, range, &options, true);
+        )?
+    } else {
+        Vec::new()
+    };
+    *method = append_options(edit, index, range, &options, true, prefix);
     Some(options)
 }
 
@@ -277,13 +297,13 @@ fn source_options(
 fn expand_builtin_initializer(
     graph: &SourceGraph,
     module: ModuleId,
-    method: &mut Cow<'_, ast::StmtFunctionDef>,
+    method: &mut Declaration<'_>,
     params: impl IntoIterator<Item = Parameter>,
 ) -> Option<Vec<Parameter>> {
-    let signature = &method.parameters;
-    let pack = signature.kwarg.as_deref()?;
-    if signature.vararg.is_some()
-        || !signature.posonlyargs.is_empty()
+    let signature = &method.node().parameters();
+    let pack = signature.last_kwarg()?;
+    if signature.first_vararg().is_some()
+        || signature.any_positional_only()
         || pack.annotation().is_some_and(|expr| {
             graph.resolve_type(module, expr) != Some(Binding::Intrinsic(Intrinsic::Any))
         })
@@ -291,42 +311,42 @@ fn expand_builtin_initializer(
         return None;
     }
     let declared: HashSet<_> = signature
-        .iter_non_variadic_params()
+        .iter_non_variadic()
         .map(|p| p.name().as_str())
         .collect();
     let mut uses = Uses {
         names: HashSet::new(),
         bound: HashSet::new(),
-        keyword: pack.name.as_str(),
+        keyword: pack.name().as_str(),
         reads: 0,
         safe: true,
     };
     let mut site = None;
-    for (index, stmt) in method.body.iter().enumerate() {
+    for (index, stmt) in method.node().body().iter().enumerate() {
         if !matches!(
-            stmt,
-            ast::Stmt::Assign(_)
-                | ast::Stmt::AnnAssign(_)
-                | ast::Stmt::Expr(_)
-                | ast::Stmt::Pass(_)
-                | ast::Stmt::Assert(_)
+            stmt.classify(),
+            ast::StmtKind::Assign(_)
+                | ast::StmtKind::AnnAssign(_)
+                | ast::StmtKind::Expr(_)
+                | ast::StmtKind::Pass(_)
+                | ast::StmtKind::Assert(_)
         ) {
             return None;
         }
         uses.visit_stmt(stmt);
-        if let ast::Stmt::Expr(stmt) = stmt
-            && let Some(call) = stmt.value.as_call_expr()
+        if let ast::StmtKind::Expr(stmt) = stmt.classify()
+            && let Some(call) = stmt.value().as_call_expr()
             && crate::classes::resolved_super_init(graph, module, call)
             && !calls::starred(call)
-            && let Some((kw, written)) = call.arguments.keywords.split_last()
-            && written.iter().all(|k| k.arg.is_some())
-            && kw.arg.is_none()
+            && let Some((kw, written)) = call.arguments().keywords().split_last()
+            && written.iter().all(|k| k.arg().is_some())
+            && kw.arg().is_none()
             && kw
-                .value
+                .value()
                 .as_name_expr()
-                .is_some_and(|n| n.id == uses.keyword)
+                .is_some_and(|n| n.id() == uses.keyword)
         {
-            site = Some((index, call.arguments.args.len(), written, kw.range));
+            site = Some((index, call.arguments().args().len(), written, kw.range()));
         }
     }
     let (index, positional, written, range) = site?;
@@ -336,7 +356,7 @@ fn expand_builtin_initializer(
     let mut options = Vec::new();
     for mut p in params.into_iter().skip(positional) {
         let name = p.name.as_str();
-        if written.iter().any(|kw| kw.arg.as_deref() == Some(name)) || declared.contains(name) {
+        if written.iter().any(|kw| kw.arg().as_deref() == Some(name)) || declared.contains(name) {
             continue;
         }
         if p.default.is_none() || name == uses.keyword || uses.names.contains(name) {
@@ -345,143 +365,203 @@ fn expand_builtin_initializer(
         p.kind = ParameterKind::KeywordOnly;
         options.push(p);
     }
-    append_options(method, index, range, &options, false);
+    *method = append_options(
+        FunctionEdit::new(method.node()),
+        index,
+        range,
+        &options,
+        false,
+        Vec::new(),
+    );
     Some(options)
 }
 
+/// Expand one final **mapping at the checked call site. Keep the
+/// caller's evaluation order and the original argument source range.
+fn forward_keywords<'a>(
+    edit: &mut FunctionEdit<'_>,
+    index: usize,
+    range: TextRange,
+    names: impl IntoIterator<Item = &'a str>,
+    residual: bool,
+    mut prefix: Vec<syntax::StmtId>,
+) {
+    let node = edit.source;
+    let statement = node.body().at(index);
+    let value = match statement.classify() {
+        ast::StmtKind::Assign(s) => s.value(),
+        ast::StmtKind::Expr(s) => s.value(),
+        ast::StmtKind::Return(s) => s.value().unwrap(),
+        _ => unreachable!(),
+    };
+    let call = value.as_call_expr().expect("checked forwarding call");
+    let b = &mut edit.builder;
+    let (spread, written) = call
+        .arguments()
+        .keywords()
+        .split_last()
+        .expect("checked trailing mapping");
+    let mut keywords: Vec<_> = written.iter().map(|kw| b.copy_node(kw)).collect();
+    for name in names {
+        let arg = Some(syntax::ident(b, range, name));
+        let value = syntax::load(b, range, name);
+        keywords.push(b.add(ast::build::Keyword { range, arg, value }));
+    }
+    if residual {
+        keywords.push(b.copy_node(spread));
+    }
+    let func = b.copy_node(call.func());
+    let args: Vec<_> = call
+        .arguments()
+        .args()
+        .iter()
+        .map(|a| b.copy_node(a))
+        .collect();
+    let replacement = syntax::call(
+        b,
+        call.range(),
+        func,
+        call.arguments().range(),
+        args,
+        keywords,
+    );
+    if prefix.is_empty() {
+        prefix.extend(node.body().slice(..index).iter().map(|s| b.copy_node(s)));
+    }
+    prefix.push(syntax::replace_in(b, statement, value, replacement.into()));
+    prefix.extend(
+        node.body()
+            .slice(index + 1..)
+            .iter()
+            .map(|s| b.copy_node(s)),
+    );
+    edit.body = Some(b.list(prefix));
+}
+
 fn append_options(
-    method: &mut Cow<'_, ast::StmtFunctionDef>,
+    mut edit: FunctionEdit<'_>,
     index: usize,
     range: TextRange,
     options: &[Parameter],
     residual: bool,
-) {
-    let method = method.to_mut();
-    if !residual {
-        method.parameters.kwarg = None;
-    }
-    let ast::Stmt::Expr(stmt) = &mut method.body[index] else {
-        unreachable!()
-    };
-    let ast::Expr::Call(call) = &mut *stmt.value else {
-        unreachable!()
-    };
-    let spread = call
-        .arguments
-        .keywords
-        .pop()
-        .expect("checked trailing mapping");
+    prefix: Vec<syntax::StmtId>,
+) -> Declaration<'static> {
+    let params = edit.source.parameters();
+    let b = &mut edit.builder;
+    let mut items: Vec<_> = params
+        .items()
+        .iter()
+        .filter(|p| !p.is_kwarg())
+        .map(|p| b.copy_node(p))
+        .collect();
     for option in options {
-        let name = option.name.as_str();
-        method
-            .parameters
-            .kwonlyargs
-            .push(ast::ParameterWithDefault {
-                range,
-                node_index: ast::AtomicNodeIndex::NONE,
-                parameter: ast::Parameter {
-                    range,
-                    node_index: ast::AtomicNodeIndex::NONE,
-                    name: ast::Identifier::new(name, range),
-                    annotation: None,
-                },
-                default: None,
-            });
-        if option.kind == ParameterKind::ForwardedPresence {
-            continue;
-        }
-        call.arguments.keywords.push(ast::Keyword {
+        let name = syntax::ident(b, range, &option.name);
+        items.push(b.add(ast::build::Parameter {
             range,
-            node_index: ast::AtomicNodeIndex::NONE,
-            arg: Some(ast::Identifier::new(name, range)),
-            value: ast::Expr::Name(ast::ExprName {
-                range,
-                node_index: ast::AtomicNodeIndex::NONE,
-                id: name.into(),
-                ctx: ast::ExprContext::Load,
-            }),
-        });
+            kind: ast::ParameterKind::KeywordOnly,
+            name,
+            annotation: None,
+            default: None,
+        }));
     }
-    if residual {
-        call.arguments.keywords.push(spread);
+    if residual && let Some(kw) = params.last_kwarg() {
+        items.push(b.copy_node(kw));
     }
+    edit.signature(items);
+    let names = options
+        .iter()
+        .filter(|p| p.kind != ParameterKind::ForwardedPresence)
+        .map(|p| p.name.as_str());
+    forward_keywords(&mut edit, index, range, names, residual, prefix);
+    edit.finish()
 }
 
 fn expand_initializer(
     graph: &SourceGraph,
     module: ModuleId,
-    method: &mut Cow<'_, ast::StmtFunctionDef>,
+    method: &mut Declaration<'_>,
     context: records::MethodContext,
     classes: &Classes,
 ) -> Option<DefinitionId> {
-    let parameters = &method.parameters;
-    let positional = parameters.vararg.as_ref()?;
-    let keywords = parameters.kwarg.as_ref()?;
-    if positional.annotation.is_some()
-        || keywords.annotation.is_some()
-        || !parameters.posonlyargs.is_empty()
-        || !parameters.kwonlyargs.is_empty()
-        || parameters.args.len() != 1
+    let parameters = &method.node().parameters();
+    let positional = parameters.first_vararg()?;
+    let keywords = parameters.last_kwarg()?;
+    if positional.annotation().is_some()
+        || keywords.annotation().is_some()
+        || parameters.any_positional_only()
+        || !parameters.iter_keyword_only().next().is_none()
+        || parameters.iter_positional_or_keyword().count() != 1
     {
         return None;
     }
-    let after_doc = usize::from(docstring_literal(&method.body).is_some());
-    let (first, tail) = method.body.get(after_doc..)?.split_first()?;
-    let ast::Stmt::Expr(stmt) = first else {
+    let after_doc = usize::from(docstring_literal(method.node().body()).is_some());
+    let (first, tail) = method.node().body().slice(after_doc..).split_first()?;
+    let ast::StmtKind::Expr(stmt) = first.classify() else {
         return None;
     };
-    let call = stmt.value.as_call_expr()?;
+    let call = stmt.value().as_call_expr()?;
     let origin = classes.definitions[context.class].method_origins[context.index];
     let parent = &classes.definitions[classes.definitions[classes.ids[&origin]].storage_base?];
-    let direct = crate::classes::direct_base_init(graph, module, parent.definition, method, call);
+    let direct =
+        crate::classes::direct_base_init(graph, module, parent.definition, method.node(), call);
     if !direct && !crate::classes::resolved_super_init(graph, module, call) {
         return None;
     }
-    let [ast::Expr::Starred(star)] = &call.arguments.args[usize::from(direct)..] else {
+    let Some([ast::ExprKind::Starred(star)]) = &call
+        .arguments()
+        .args()
+        .slice(usize::from(direct)..)
+        .as_array()
+        .map(|nodes| nodes.map(|node| node.classify()))
+    else {
         return None;
     };
-    let [kw] = &*call.arguments.keywords else {
+    let Some([kw]) = &call.arguments().keywords().as_array() else {
         return None;
     };
-    if star.value.as_name_expr()?.id.as_str() != positional.name.as_str()
-        || kw.arg.is_some()
-        || kw.value.as_name_expr()?.id.as_str() != keywords.name.as_str()
+    if star.value().as_name_expr()?.id() != positional.name().as_str()
+        || kw.arg().is_some()
+        || kw.value().as_name_expr()?.id() != keywords.name().as_str()
     {
         return None;
     }
 
     let index = parent.initializer?;
     let base = &parent.methods[index];
-    let params = &base.parameters;
+    let params = &base.node().parameters();
     let base_module = parent.method_origins[index].module;
-    if params.vararg.is_some()
-        || params.kwarg.is_some()
-        || !params.kwonlyargs.is_empty()
-        || !params.posonlyargs.is_empty()
-        || params.args.is_empty()
+    if params.first_vararg().is_some()
+        || params.last_kwarg().is_some()
+        || !params.iter_keyword_only().next().is_none()
+        || params.any_positional_only()
+        || params.iter_positional_or_keyword().next().is_none()
     {
         return None;
     }
     let mut uses = Uses {
         names: HashSet::new(),
         bound: HashSet::new(),
-        keyword: keywords.name.as_str(),
+        keyword: keywords.name().as_str(),
         reads: 0,
         safe: true,
     };
     // A base parameter may have the same name as the original callable or module.
-    uses.visit_expr(&call.func);
+    uses.visit_expr(call.func());
     for stmt in tail {
         uses.visit_stmt(stmt);
     }
     if !uses.safe
-        || uses.names.contains(positional.name.as_str())
-        || uses.names.contains(keywords.name.as_str())
+        || uses.names.contains(positional.name().as_str())
+        || uses.names.contains(keywords.name().as_str())
     {
         return None;
     }
-    let receiver = parameters.args[0].name();
-    let fixed = &params.args[1..];
+    let receiver = parameters
+        .iter_positional_or_keyword()
+        .next()
+        .expect("checked parameter position")
+        .name();
+    let fixed = imre_ast::positional_or_keyword(*params).slice(1..);
     // A newly materialized parameter must not shadow a free name or a receiver.
     // Limit inherited defaults to immutables lowered from their defining module.
     if fixed.iter().any(|p| {
@@ -489,34 +569,48 @@ fn expand_initializer(
             || ruff_python_stdlib::identifiers::is_mangled_private(p.name().as_str())
             || uses.names.contains(p.name().as_str())
             || !p.annotation().is_some_and(scalar_annotation)
-            || p.default.as_deref().is_some_and(|d| {
+            || p.default().is_some_and(|d| {
                 calls::scalar_literal(d, &graph.modules[base_module].source).is_err()
             })
     }) {
         return None;
     }
     let range = call.range();
-    let mut forwarded: Vec<_> = call.arguments.args[..usize::from(direct)].to_vec();
-    forwarded.extend(fixed.iter().map(|p| {
-        ast::Expr::Name(ast::ExprName {
-            range,
-            node_index: ast::AtomicNodeIndex::NONE,
-            id: p.name().as_str().into(),
-            ctx: ast::ExprContext::Load,
-        })
+    let mut edit = FunctionEdit::new(method.node());
+    let b = &mut edit.builder;
+    let func = b.copy_node(call.func());
+    let mut args: Vec<_> = call
+        .arguments()
+        .args()
+        .slice(..usize::from(direct))
+        .iter()
+        .map(|a| b.copy_node(a))
+        .collect();
+    for p in fixed {
+        args.push(syntax::load(b, range, p.name().as_str()));
+    }
+    let replacement = syntax::call(b, range, func, call.arguments().range(), args, []);
+    let mut body: Vec<_> = edit
+        .source
+        .body()
+        .slice(..after_doc)
+        .iter()
+        .map(|s| b.copy_node(s))
+        .collect();
+    body.push(syntax::replace_in(
+        b,
+        first,
+        stmt.value(),
+        replacement.into(),
+    ));
+    body.extend(tail.iter().map(|s| b.copy_node(s)));
+    edit.body = Some(b.list(body));
+    let items = b.copy_nodes(parameters.iter_positionals().chain(fixed));
+    edit.parameters = Some(b.add(ast::build::Parameters {
+        range: parameters.range(),
+        items,
     }));
-    let method = method.to_mut();
-    let ast::Stmt::Expr(stmt) = &mut method.body[after_doc] else {
-        unreachable!()
-    };
-    let ast::Expr::Call(call) = &mut *stmt.value else {
-        unreachable!()
-    };
-    call.arguments.args = forwarded.into_iter().collect();
-    call.arguments.keywords.clear();
-    method.parameters.vararg = None;
-    method.parameters.kwarg = None;
-    method.parameters.args.extend(fixed.iter().cloned());
+    *method = edit.finish();
     Some(parent.method_origins[index])
 }
 
@@ -529,26 +623,26 @@ struct Uses<'a> {
 }
 
 impl<'a> Visitor<'a> for Uses<'a> {
-    fn visit_expr(&mut self, expr: &'a ast::Expr) {
-        if let ast::Expr::Name(n) = expr {
-            let name = n.id.as_str();
+    fn visit_expr(&mut self, expr: ast::Expr<'a>) {
+        if let ast::ExprKind::Name(n) = expr.classify() {
+            let name = n.id();
             self.names.insert(name);
-            if n.ctx != ast::ExprContext::Load {
+            if n.ctx() != ast::ExprContext::Load {
                 self.bound.insert(name);
             }
             self.reads += usize::from(name == self.keyword);
             self.safe &= !matches!(name, "locals" | "vars" | "exec" | "eval");
         }
         self.safe &= !matches!(
-            expr,
-            ast::Expr::Lambda(_)
-                | ast::Expr::Named(_)
-                | ast::Expr::ListComp(_)
-                | ast::Expr::SetComp(_)
-                | ast::Expr::DictComp(_)
-                | ast::Expr::Generator(_)
+            expr.classify(),
+            ast::ExprKind::Lambda(_)
+                | ast::ExprKind::Named(_)
+                | ast::ExprKind::ListComp(_)
+                | ast::ExprKind::SetComp(_)
+                | ast::ExprKind::DictComp(_)
+                | ast::ExprKind::Generator(_)
         );
-        walk_expr(self, expr);
+        walk_expr(self, expr.classify());
     }
 }
 
@@ -557,65 +651,79 @@ struct Forwarding<'a> {
     statement: usize,
     range: ruff_text_size::TextRange,
     origin: ModuleId,
-    options: Vec<&'a ast::ParameterWithDefault>,
+    options: Vec<ast::Parameter<'a>>,
 }
 
 fn forwarding<'a>(
     graph: &'a SourceGraph,
     module: ModuleId,
-    function: &ast::StmtFunctionDef,
+    function: ast::StmtFunctionDef<'_>,
     classes: &'a Classes,
     constructor_only: bool,
 ) -> Option<Forwarding<'a>> {
-    let parameters = &function.parameters;
-    let keyword = parameters.kwarg.as_ref()?;
-    if function.is_async || parameters.vararg.is_some() || keyword.annotation.is_some() {
+    let parameters = &function.parameters();
+    let keyword = parameters.last_kwarg()?;
+    if function.is_async() || parameters.first_vararg().is_some() || keyword.annotation().is_some()
+    {
         return None;
     }
     let bound: HashSet<_> = parameters
-        .iter_non_variadic_params()
+        .iter_non_variadic()
         .map(|p| p.name().as_str())
         .collect();
     let mut uses = Uses {
         names: bound.clone(),
         bound,
-        keyword: keyword.name.as_str(),
+        keyword: keyword.name().as_str(),
         reads: 0,
         safe: true,
     };
     let mut site = None;
-    for (index, stmt) in function.body.iter().enumerate() {
-        let expr = match stmt {
-            ast::Stmt::Assign(s) if matches!(s.targets.as_slice(), [ast::Expr::Name(_)]) => {
-                Some(&*s.value)
+    for (index, stmt) in function.body().iter().enumerate() {
+        let expr = match stmt.classify() {
+            ast::StmtKind::Assign(s)
+                if matches!(
+                    s.targets()
+                        .as_array()
+                        .map(|nodes| nodes.map(|node| node.classify())),
+                    Some([ast::ExprKind::Name(_)])
+                ) =>
+            {
+                Some(s.value())
             }
-            ast::Stmt::Expr(s) => Some(&*s.value),
-            ast::Stmt::Return(s) => s.value.as_deref(),
-            ast::Stmt::Pass(_) => None,
+            ast::StmtKind::Expr(s) => Some(s.value()),
+            ast::StmtKind::Return(s) => s.value(),
+            ast::StmtKind::Pass(_) => None,
             _ => return None,
         };
         uses.visit_stmt(stmt);
-        if let Some(ast::Expr::Call(call)) = expr
-            && let Some((kw, written)) = call.arguments.keywords.split_last()
-            && written.iter().all(|kw| kw.arg.is_some())
-            && kw.arg.is_none()
-            && matches!(&kw.value, ast::Expr::Name(n) if n.id.as_str() == keyword.name.as_str())
+        if let Some(call) = expr.and_then(ast::Expr::as_call_expr)
+            && let Some((kw, written)) = call.arguments().keywords().split_last()
+            && written.iter().all(|kw| kw.arg().is_some())
+            && kw.arg().is_none()
+            && matches!(kw.value().classify(), ast::ExprKind::Name(n) if n.id() == keyword.name().as_str())
             && !calls::starred(call)
-            && let ast::Expr::Name(name) = &*call.func
-            && let Some(Binding::Definition(def)) = graph.resolve(module, &call.func)
+            && let ast::ExprKind::Name(name) = call.func().classify()
+            && let Some(Binding::Definition(def)) = graph.resolve(module, call.func())
         {
-            site = Some((index, def, name.id.as_str(), call, written, kw.range));
+            site = Some((index, def, name.id(), call, written, kw.range()));
         }
     }
     let (index, def, name, call, written, range) = site?;
     if uses.reads != 1 || !uses.safe || uses.bound.contains(name) {
         return None;
     }
-    let (target, receiver, origin) = match &graph.modules[def.module].parsed.syntax().body
-        [def.statement]
+    let (target, receiver, origin) = match graph.modules[def.module]
+        .parsed
+        .syntax()
+        .body()
+        .at(def.statement)
+        .classify()
     {
-        ast::Stmt::FunctionDef(f) if !constructor_only && written.is_empty() => (f, 0, def.module),
-        ast::Stmt::ClassDef(_) if graph.modules[module].bundled && module == def.module => {
+        ast::StmtKind::FunctionDef(f) if !constructor_only && written.is_empty() => {
+            (f, 0, def.module)
+        }
+        ast::StmtKind::ClassDef(_) if graph.modules[module].bundled && module == def.module => {
             let class = &classes.definitions[*classes.ids.get(&def)?];
             // Only an ordinary class call uses the initializer's keyword contract.
             if class.abc
@@ -625,38 +733,48 @@ fn forwarding<'a>(
                 return None;
             }
             let init = class.initializer?;
-            (&*class.methods[init], 1, class.method_origins[init].module)
+            (
+                class.methods[init].node(),
+                1,
+                class.method_origins[init].module,
+            )
         }
         _ => return None,
     };
-    let callee = &target.parameters;
-    let supplied = receiver + call.arguments.args.len();
-    if !target.decorator_list.is_empty()
-        || target.is_async
-        || target.type_params.is_some()
-        || callee.vararg.is_some()
-        || (receiver == 0 && supplied != callee.posonlyargs.len() + callee.args.len())
+    let callee = target.parameters();
+    let supplied = receiver + call.arguments().args().len();
+    if !target.decorator_list().is_empty()
+        || target.is_async()
+        || target.type_params().is_some()
+        || callee.first_vararg().is_some()
+        || (receiver == 0 && supplied != callee.iter_positionals().count())
     {
         return None;
     }
-    let remaining = callee
-        .args
-        .get(supplied.checked_sub(callee.posonlyargs.len())?..)?;
-    let (options, origin) = if callee.kwarg.is_some() {
+    let positional = imre_ast::positional_or_keyword(callee);
+    let skip = supplied.checked_sub(callee.iter_positionals().count() - positional.len())?;
+    if skip > positional.len() {
+        return None;
+    }
+    let remaining = positional.slice(skip..);
+    let (options, origin) = if callee.last_kwarg().is_some() {
         // Another wrapper can forward to the same closed constructor, even
         // when the caller's module is checked before the implementation.
-        if receiver != 0 || !graph.modules[def.module].bundled || !callee.kwonlyargs.is_empty() {
+        if receiver != 0
+            || !graph.modules[def.module].bundled
+            || callee.iter_keyword_only().next().is_some()
+        {
             return None;
         }
         let next = forwarding(graph, def.module, target, classes, true)?;
         (next.options, next.origin)
     } else {
-        let remaining = remaining.iter().chain(&callee.kwonlyargs);
+        let remaining = remaining.iter().chain(callee.iter_keyword_only());
         let options = remaining
             .filter(|p| {
                 !written
                     .iter()
-                    .any(|kw| kw.arg.as_deref() == Some(p.name().as_str()))
+                    .any(|kw| kw.arg().as_deref() == Some(p.name().as_str()))
             })
             .collect();
         (options, origin)
@@ -667,8 +785,7 @@ fn forwarding<'a>(
             || uses.names.contains(name)
             || option.annotation().is_some_and(|a| !scalar_annotation(a))
             || !option
-                .default
-                .as_deref()
+                .default()
                 .is_some_and(|e| calls::scalar_literal(e, &graph.modules[origin].source).is_ok())
         {
             return None;
@@ -685,7 +802,7 @@ fn forwarding<'a>(
 fn expand(
     graph: &SourceGraph,
     module: ModuleId,
-    function: &mut Cow<'_, ast::StmtFunctionDef>,
+    function: &mut Declaration<'_>,
     classes: &Classes,
 ) -> Option<(usize, ModuleId)> {
     let Forwarding {
@@ -693,51 +810,48 @@ fn expand(
         range,
         origin,
         options,
-    } = forwarding(graph, module, function, classes, false)?;
-    let expanded: Vec<_> = options
+    } = forwarding(graph, module, function.node(), classes, false)?;
+    let mut edit = FunctionEdit::new(function.node());
+    let params = edit.source.parameters();
+    let first = params.iter_non_variadic().count();
+    let b = &mut edit.builder;
+    let mut items: Vec<_> = params
+        .items()
         .iter()
-        .map(|p| {
-            let name = p.name().as_str();
-            ast::Keyword {
-                range,
-                node_index: ast::AtomicNodeIndex::NONE,
-                arg: Some(ast::Identifier::new(name, range)),
-                value: ast::Expr::Name(ast::ExprName {
-                    range,
-                    node_index: ast::AtomicNodeIndex::NONE,
-                    id: name.into(),
-                    ctx: ast::ExprContext::Load,
-                }),
-            }
-        })
+        .filter(|p| !p.is_kwarg())
+        .map(|p| b.copy_node(p))
         .collect();
-    let first = function.parameters.iter_non_variadic_params().count();
-    let function = function.to_mut();
-    function.parameters.kwarg = None;
-    function
-        .parameters
-        .kwonlyargs
-        .extend(options.into_iter().cloned());
-    let value = match &mut function.body[index] {
-        ast::Stmt::Assign(s) => &mut *s.value,
-        ast::Stmt::Expr(s) => &mut *s.value,
-        ast::Stmt::Return(s) => s.value.as_deref_mut().unwrap(),
-        _ => unreachable!(),
-    };
-    let ast::Expr::Call(call) = value else {
-        unreachable!()
-    };
-    call.arguments.keywords.pop();
-    call.arguments.keywords.extend(expanded);
+    for p in &options {
+        let name = b.copy_node(p.name());
+        let annotation = p.annotation().map(|e| b.copy_node(e));
+        let default = p.default().map(|e| b.copy_node(e));
+        items.push(b.add(ast::build::Parameter {
+            range: p.range(),
+            kind: ast::ParameterKind::KeywordOnly,
+            name,
+            annotation,
+            default,
+        }));
+    }
+    edit.signature(items);
+    forward_keywords(
+        &mut edit,
+        index,
+        range,
+        options.iter().map(|p| p.name().as_str()),
+        false,
+        Vec::new(),
+    );
+    *function = edit.finish();
     Some((first, origin))
 }
 
-fn scalar_annotation(expr: &ast::Expr) -> bool {
-    match expr {
-        ast::Expr::Name(n) => matches!(n.id.as_str(), "bool" | "int" | "float" | "str" | "bytes"),
-        ast::Expr::NoneLiteral(_) => true,
-        ast::Expr::BinOp(b) if b.op == ast::Operator::BitOr => {
-            scalar_annotation(&b.left) && scalar_annotation(&b.right)
+fn scalar_annotation(expr: ast::Expr<'_>) -> bool {
+    match expr.classify() {
+        ast::ExprKind::Name(n) => matches!(n.id(), "bool" | "int" | "float" | "str" | "bytes"),
+        ast::ExprKind::NoneLiteral(_) => true,
+        ast::ExprKind::BinOp(b) if b.op() == ast::Operator::BitOr => {
+            scalar_annotation(b.left()) && scalar_annotation(b.right())
         }
         _ => false,
     }

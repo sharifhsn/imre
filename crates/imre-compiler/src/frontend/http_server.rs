@@ -7,12 +7,14 @@ impl Checker<'_> {
     /// Python try/except implements hasattr's AttributeError suppression.
     pub(super) fn request_method_lookup(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Option<Expr>, String> {
-        if !self.unshadowed_builtin(&call.func, "getattr") || !call.arguments.keywords.is_empty() {
+        if !self.unshadowed_builtin(call.func(), "getattr")
+            || !call.arguments().keywords().is_empty()
+        {
             return Ok(None);
         }
-        let [owner, key] = call.arguments.args.as_ref() else {
+        let Some([owner, key]) = call.arguments().args().as_array() else {
             return Ok(None);
         };
         if !crate::modules::http_command_key(key) {
@@ -33,20 +35,20 @@ impl Checker<'_> {
         let key = self.expr_expected(key, Type::Str)?;
         let key = scope.hold(self, key);
         let result = self.types.callable(vec![], Type::None);
-        let value = self.dispatch_record(base, receiver, call, |checker, class, receiver| {
+        let value = self.dispatch_record(base, receiver, &call, |checker, class, receiver| {
             let declared = &checker.classes.declarations.definitions[class];
             if declared.fields.iter().any(|field| field.name.starts_with("do_"))
                 || declared.static_bindings.keys().any(|name| name.starts_with("do_"))
             {
                 return Err(error(
-                    checker.source, call, "HTTP command attributes require an instance method",
+                    checker.source, &call, "HTTP command attributes require an instance method",
                 ));
             }
             let methods = &checker.classes.methods[class];
             let mut fallback = if let Some(sig) = methods.get("__getattr__").cloned() {
                 if sig.params.len() != 2 || sig.params[1].ty != Type::Str || sig.returns != result {
                     return Err(error(
-                        checker.source, call,
+                        checker.source, &call,
                         "an HTTP handler's dynamic command lookup requires a bound zero-argument Callable",
                     ));
                 }
@@ -76,8 +78,8 @@ impl Checker<'_> {
                 .collect();
             commands.sort_by(|a, b| a.0.cmp(&b.0));
             for (name, sig) in commands {
-                let bound = checker.callable_value(&sig, Some(receiver.clone()), Some(result), call)?;
-                checker.expect(bound.ty, result, call)?;
+                let bound = checker.callable_value(&sig, Some(receiver.clone()), Some(result), &call)?;
+                checker.expect(bound.ty, result, &call)?;
                 let test = Expr {
                     ty: Type::Bool,
                     kind: ExprKind::Compare(

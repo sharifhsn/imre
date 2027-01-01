@@ -2,55 +2,63 @@
 use super::*;
 use ruff_python_ast::visitor::{Visitor, walk_expr, walk_stmt};
 
-pub(super) fn can_specialize(definition: &ast::StmtFunctionDef) -> bool {
-    let params = &definition.parameters;
-    !definition.is_async
-        && definition.decorator_list.is_empty()
-        && definition.type_params.is_none()
-        && definition.returns.is_none()
+pub(super) fn can_specialize(definition: ast::StmtFunctionDef<'_>) -> bool {
+    let params = &definition.parameters();
+    !definition.is_async()
+        && definition.decorator_list().is_empty()
+        && definition.type_params().is_none()
+        && definition.returns().is_none()
         && params.len() == 2
-        && params.posonlyargs.len() + params.args.len() == 2
+        && params.iter_positionals().count() == 2
         && params
-            .iter_non_variadic_params()
-            .all(|p| p.annotation().is_none() && p.default.is_none())
+            .iter_non_variadic()
+            .all(|p| p.annotation().is_none() && p.default().is_none())
 }
 
 /// Find local functions passed to the resolved functools operation in this scope.
 pub(super) fn local_comparators(
-    body: &[ast::Stmt],
-    is_factory: impl Fn(&ast::Expr) -> bool,
+    body: ast::Suite<'_>,
+    is_factory: impl Fn(ast::Expr<'_>) -> bool,
 ) -> HashSet<String> {
     struct Find<F> {
         factory: F,
         names: HashSet<String>,
     }
-    impl<'a, F: Fn(&ast::Expr) -> bool> Visitor<'a> for Find<F> {
-        fn visit_stmt(&mut self, statement: &'a ast::Stmt) {
+    impl<'a, F: Fn(ast::Expr<'_>) -> bool> Visitor<'a> for Find<F> {
+        fn visit_stmt(&mut self, statement: ast::Stmt<'a>) {
             if !matches!(
-                statement,
-                ast::Stmt::ClassDef(_) | ast::Stmt::FunctionDef(_)
+                statement.classify(),
+                ast::StmtKind::ClassDef(_) | ast::StmtKind::FunctionDef(_)
             ) {
-                walk_stmt(self, statement);
+                walk_stmt(self, statement.classify());
             }
         }
-        fn visit_expr(&mut self, expr: &'a ast::Expr) {
-            if let ast::Expr::Call(call) = expr
-                && (self.factory)(&call.func)
+        fn visit_expr(&mut self, expr: ast::Expr<'a>) {
+            if let ast::ExprKind::Call(call) = expr.classify()
+                && (self.factory)(call.func())
             {
-                let arg = match (
-                    call.arguments.args.as_ref(),
-                    call.arguments.keywords.as_ref(),
-                ) {
-                    ([one], []) => Some(one),
-                    ([], [kw]) if kw.arg.as_deref() == Some("mycmp") => Some(&kw.value),
+                let arg = match (call.arguments().args(), call.arguments().keywords()) {
+                    (items0, items1)
+                        if let Some([one]) = items0.as_array()
+                            && let Some([]) = items1.as_array() =>
+                    {
+                        Some(one)
+                    }
+                    (items0, items1)
+                        if let Some([]) = items0.as_array()
+                            && let Some([kw]) = items1.as_array()
+                            && kw.arg().as_deref() == Some("mycmp") =>
+                    {
+                        Some(kw.value())
+                    }
                     _ => None,
                 };
-                if let Some(ast::Expr::Name(name)) = arg {
-                    self.names.insert(name.id.to_string());
+                if let Some(name) = arg.and_then(|e| e.as_name_expr()) {
+                    self.names.insert(name.id().to_string());
                 }
             }
-            if !matches!(expr, ast::Expr::Lambda(_)) {
-                walk_expr(self, expr);
+            if !matches!(expr.classify(), ast::ExprKind::Lambda(_)) {
+                walk_expr(self, expr.classify());
             }
         }
     }
@@ -96,49 +104,49 @@ impl Checker<'_> {
     /// Bind the one public argument and evaluate supplied expressions even on a binding error.
     fn cmp_argument<'e>(
         &mut self,
-        call: &'e ast::ExprCall,
+        call: ast::ExprCall<'e>,
         name: &str,
         param: &str,
         ty: Type,
-    ) -> Result<std::result::Result<&'e ast::Expr, Expr>, String> {
-        let args = &call.arguments;
-        if args.args.is_empty() || !args.keywords.is_empty() {
+    ) -> Result<std::result::Result<ast::Expr<'e>, Expr>, String> {
+        let args = &call.arguments();
+        if args.args().is_empty() || !args.keywords().is_empty() {
             self.graph
                 .checked_missing_argument(self.module, call.range());
         }
         self.graph
-            .checked_keywords(self.module, args.keywords.iter().map(Ranged::range));
-        for extra in args.args.iter().skip(1) {
+            .checked_keywords(self.module, args.keywords().iter().map(|node| node.range()));
+        for extra in args.args().iter().skip(1) {
             self.graph
                 .checked_excess_argument(self.module, extra.range());
         }
-        if let ([arg], []) = (args.args.as_ref(), args.keywords.as_ref()) {
+        if let (Some([arg]), Some([])) = (args.args().as_array(), args.keywords().as_array()) {
             return Ok(Ok(arg));
         }
-        if let ([], [kw]) = (args.args.as_ref(), args.keywords.as_ref())
-            && kw.arg.as_deref() == Some(param)
+        if let (Some([]), Some([kw])) = (args.args().as_array(), args.keywords().as_array())
+            && kw.arg().as_deref() == Some(param)
         {
-            return Ok(Ok(&kw.value));
+            return Ok(Ok(kw.value()));
         }
-        if args.args.iter().any(ast::Expr::is_starred_expr)
-            || args.keywords.iter().any(|kw| kw.arg.is_none())
+        if args.args().iter().any(ast::Expr::is_starred_expr)
+            || args.keywords().iter().any(|kw| kw.arg().is_none())
         {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "comparator keys need explicit arguments",
             ));
         }
-        let count = args.args.len() + args.keywords.len();
+        let count = args.args().len() + args.keywords().len();
         let message = if count > 1 {
             format!("{name}() takes at most 1 argument ({count} given)")
         } else {
             format!("{name}() missing required argument '{param}' (pos 1)")
         };
         let used = args
-            .args
+            .args()
             .iter()
-            .chain(args.keywords.iter().map(|kw| &kw.value))
+            .chain(args.keywords().iter().map(|kw| kw.value()))
             .map(|arg| self.cmp_callback_value(arg).map(|(value, _)| value))
             .collect::<std::result::Result<_, _>>()?;
         Ok(Err(raised(ty, "TypeError", &message, used)))
@@ -175,7 +183,7 @@ impl Checker<'_> {
 
     fn cmp_callback_value(
         &mut self,
-        arg: &ast::Expr,
+        arg: ast::Expr<'_>,
     ) -> Result<(Expr, Option<(usize, u32)>), String> {
         let source = self.deferred_comparator(arg);
         let comparator = if let Some((_, start)) = source {
@@ -186,7 +194,7 @@ impl Checker<'_> {
         Ok((comparator, source))
     }
 
-    pub(super) fn cmp_to_key(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn cmp_to_key(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         let arg = match self.cmp_argument(call, "cmp_to_key", "mycmp", Type::None)? {
             Ok(arg) => arg,
             Err(error) => return Ok(error),
@@ -205,7 +213,7 @@ impl Checker<'_> {
 
     pub(super) fn bind_cmp_key(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         key: Expr,
         frame: usize,
     ) -> Result<Expr, String> {

@@ -163,7 +163,7 @@ fn emit(
                             .parsed
                             .suite()
                             .iter()
-                            .any(|s| matches!(s, Stmt::FunctionDef(d) if d.range() == *range))
+                            .any(|s| matches!(s.classify(), ruff_python_ast::StmtKind::FunctionDef(d) if d.range() == *range))
                 })
         })
         .collect();
@@ -262,10 +262,14 @@ fn emit(
         let local_types = &all_local_types[i];
         let def = fixed.declaration_ranges.get(i).and_then(|range| {
             let source = &graph.modules[owners[i]];
-            source.parsed.suite().iter().find_map(|s| match s {
-                Stmt::FunctionDef(d) if d.range() == *range => Some(d),
-                _ => None,
-            })
+            source
+                .parsed
+                .suite()
+                .iter()
+                .find_map(|s| match s.classify() {
+                    ruff_python_ast::StmtKind::FunctionDef(d) if d.range() == *range => Some(d),
+                    _ => None,
+                })
         });
         let (name, params, access) = if i == module.functions.len() {
             ("__module_entry".to_owned(), vec![], Access::Public)

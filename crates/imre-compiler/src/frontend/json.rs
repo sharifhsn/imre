@@ -11,58 +11,60 @@ pub(super) const UPDATE_TARGET: &str =
 /// Trace nested stores back through local bindings. This only selects storage
 /// at a fresh parse. The checker still resolves the call and checks every use.
 /// Root-only field assignments keep their cheaper, separately validated path.
-fn mutable_parses(body: &[ast::Stmt]) -> HashSet<TextRange> {
+fn mutable_parses(body: ast::Suite<'_>) -> HashSet<TextRange> {
     #[derive(Default)]
     struct Uses<'n> {
-        sources: HashMap<&'n str, Option<&'n ast::Expr>>,
-        stores: Vec<(&'n ast::Expr, bool)>,
+        sources: HashMap<&'n str, Option<ast::Expr<'n>>>,
+        stores: Vec<(ast::Expr<'n>, bool)>,
     }
     impl<'n> Visitor<'n> for Uses<'n> {
-        fn visit_stmt(&mut self, stmt: &'n ast::Stmt) {
-            let binding = match stmt {
-                ast::Stmt::FunctionDef(_) | ast::Stmt::ClassDef(_) => return,
-                ast::Stmt::Assign(a) if a.targets.len() == 1 => {
-                    Some((&a.targets[0], a.value.as_ref()))
+        fn visit_stmt(&mut self, stmt: ast::Stmt<'n>) {
+            let binding = match stmt.classify() {
+                ast::StmtKind::FunctionDef(_) | ast::StmtKind::ClassDef(_) => return,
+                ast::StmtKind::Assign(a) if a.targets().len() == 1 => {
+                    Some((a.targets().at(0), a.value()))
                 }
-                ast::Stmt::AnnAssign(a) => a.value.as_deref().map(|v| (a.target.as_ref(), v)),
-                ast::Stmt::For(f)
-                    if let ast::Expr::Tuple(pair) = &*f.target
-                        && let [_, item] = pair.elts.as_slice()
-                        && let ast::Expr::Call(call) = &*f.iter
-                        && matches!(&*call.func, ast::Expr::Attribute(m) if m.attr.as_str() == "items") =>
+                ast::StmtKind::AnnAssign(a) => a.value().map(|v| (a.target(), v)),
+                ast::StmtKind::For(f)
+                    if let ast::ExprKind::Tuple(pair) = f.target().classify()
+                        && let Some([_, item]) = pair.elts().as_array()
+                        && let ast::ExprKind::Call(call) = f.iter().classify()
+                        && matches!(call.func().classify(), ast::ExprKind::Attribute(m) if m.attr().as_str() == "items") =>
                 {
-                    Some((item, f.iter.as_ref()))
+                    Some((item, f.iter()))
                 }
                 _ => None,
             };
-            if let Some((ast::Expr::Name(name), source)) = binding {
+            if let Some((target, source)) = binding
+                && let Some(name) = target.as_name_expr()
+            {
                 self.sources
-                    .entry(name.id.as_str())
+                    .entry(name.id())
                     .and_modify(|v| *v = None)
                     .or_insert(Some(source));
             }
-            walk_stmt(self, stmt);
+            walk_stmt(self, stmt.classify());
         }
 
-        fn visit_expr(&mut self, expr: &'n ast::Expr) {
-            match expr {
-                ast::Expr::Lambda(_)
-                | ast::Expr::ListComp(_)
-                | ast::Expr::DictComp(_)
-                | ast::Expr::SetComp(_)
-                | ast::Expr::Generator(_) => return,
-                ast::Expr::Subscript(s) if s.ctx == ast::ExprContext::Store => {
-                    self.stores.push((&s.value, false));
+        fn visit_expr(&mut self, expr: ast::Expr<'n>) {
+            match expr.classify() {
+                ast::ExprKind::Lambda(_)
+                | ast::ExprKind::ListComp(_)
+                | ast::ExprKind::DictComp(_)
+                | ast::ExprKind::SetComp(_)
+                | ast::ExprKind::Generator(_) => return,
+                ast::ExprKind::Subscript(s) if s.ctx() == ast::ExprContext::Store => {
+                    self.stores.push((s.value(), false));
                 }
-                ast::Expr::Call(c)
-                    if let ast::Expr::Attribute(m) = &*c.func
-                        && m.attr.as_str() == "setdefault" =>
+                ast::ExprKind::Call(c)
+                    if let ast::ExprKind::Attribute(m) = c.func().classify()
+                        && m.attr().as_str() == "setdefault" =>
                 {
-                    self.stores.push((&m.value, true));
+                    self.stores.push((m.value(), true));
                 }
                 _ => {}
             }
-            walk_expr(self, expr);
+            walk_expr(self, expr.classify());
         }
     }
     let mut uses = Uses::default();
@@ -71,25 +73,25 @@ fn mutable_parses(body: &[ast::Stmt]) -> HashSet<TextRange> {
     let mut parses = HashSet::new();
     for (mut expr, mut nested) in uses.stores {
         loop {
-            expr = match expr {
-                ast::Expr::Name(n)
-                    if seen.insert((n.id.as_str(), nested))
-                        && let Some(Some(value)) = uses.sources.get(n.id.as_str()) =>
+            expr = match expr.classify() {
+                ast::ExprKind::Name(n)
+                    if seen.insert((n.id(), nested))
+                        && let Some(Some(value)) = uses.sources.get(n.id()) =>
                 {
-                    value
+                    *value
                 }
-                ast::Expr::Subscript(s) => {
+                ast::ExprKind::Subscript(s) => {
                     nested = true;
-                    &s.value
+                    s.value()
                 }
-                ast::Expr::Call(c)
-                    if let ast::Expr::Attribute(m) = &*c.func
-                        && matches!(m.attr.as_str(), "get" | "items" | "setdefault") =>
+                ast::ExprKind::Call(c)
+                    if let ast::ExprKind::Attribute(m) = c.func().classify()
+                        && matches!(m.attr().as_str(), "get" | "items" | "setdefault") =>
                 {
                     nested = true;
-                    &m.value
+                    m.value()
                 }
-                ast::Expr::Call(c) if nested => {
+                ast::ExprKind::Call(c) if nested => {
                     parses.insert(c.range());
                     break;
                 }
@@ -162,11 +164,11 @@ pub(super) fn check_updates(
     Ok(())
 }
 
-fn unique_string_keys(dict: &ast::ExprDict) -> bool {
+fn unique_string_keys(dict: ast::ExprDict<'_>) -> bool {
     let mut keys = HashSet::new();
-    dict.items.iter().all(|entry| {
-        matches!(&entry.key,
-        Some(ast::Expr::StringLiteral(key)) if keys.insert(key.value.to_str()))
+    dict.items().iter().all(|entry| {
+        matches!(&entry.key.map(|node|node.classify()),
+        Some(ast::ExprKind::StringLiteral(key)) if keys.insert(key.value().to_str()))
     })
 }
 
@@ -174,7 +176,10 @@ impl Checker<'_> {
     /// A JSON encoder observes a StrEnum's string, but a Python reader can
     /// observe its nominal identity. Only project fields of an unaliased
     /// accumulator whose sole operation besides insertion is serialization.
-    pub(super) fn private_json_rows(&self, function: &ast::StmtFunctionDef) -> HashSet<TextRange> {
+    pub(super) fn private_json_rows(
+        &self,
+        function: ast::StmtFunctionDef<'_>,
+    ) -> HashSet<TextRange> {
         #[derive(Default)]
         struct Table {
             init: TextRange,
@@ -188,84 +193,99 @@ impl Checker<'_> {
             nested: bool,
         }
         impl<'n> Visitor<'n> for Uses<'_, '_> {
-            fn visit_stmt(&mut self, stmt: &'n ast::Stmt) {
-                if matches!(stmt, ast::Stmt::FunctionDef(_) | ast::Stmt::ClassDef(_)) {
+            fn visit_stmt(&mut self, stmt: ast::Stmt<'n>) {
+                if matches!(
+                    stmt.classify(),
+                    ast::StmtKind::FunctionDef(_) | ast::StmtKind::ClassDef(_)
+                ) {
                     let outer = std::mem::replace(&mut self.nested, true);
-                    walk_stmt(self, stmt);
+                    walk_stmt(self, stmt.classify());
                     self.nested = outer;
                     return;
                 }
-                if self.nested || matches!(stmt, ast::Stmt::Global(_) | ast::Stmt::Nonlocal(_)) {
+                if self.nested
+                    || matches!(
+                        stmt.classify(),
+                        ast::StmtKind::Global(_) | ast::StmtKind::Nonlocal(_)
+                    )
+                {
                     if !self.nested {
                         self.tables.clear();
                     }
-                    walk_stmt(self, stmt);
+                    walk_stmt(self, stmt.classify());
                     return;
                 }
-                if let ast::Stmt::Assign(a) = stmt
-                    && let [ast::Expr::Name(name)] = a.targets.as_slice()
+                if let ast::StmtKind::Assign(a) = stmt.classify()
+                    && let Some([ast::ExprKind::Name(name)]) = a
+                        .targets()
+                        .as_array()
+                        .map(|nodes| nodes.map(|node| node.classify()))
                     && self
                         .tables
-                        .get(name.id.as_str())
-                        .is_some_and(|t| t.init == a.value.range())
+                        .get(name.id())
+                        .is_some_and(|t| t.init == a.value().range())
                 {
-                    self.visit_expr(&a.value);
+                    self.visit_expr(a.value());
                     return;
                 }
-                if let ast::Stmt::Assign(a) = stmt
-                    && let [ast::Expr::Subscript(at)] = a.targets.as_slice()
-                    && let Some(name) = at.value.as_name_expr()
-                    && let ast::Expr::Dict(row) = &*a.value
+                if let ast::StmtKind::Assign(a) = stmt.classify()
+                    && let Some([ast::ExprKind::Subscript(at)]) = a
+                        .targets()
+                        .as_array()
+                        .map(|nodes| nodes.map(|node| node.classify()))
+                    && let Some(name) = at.value().as_name_expr()
+                    && let ast::ExprKind::Dict(row) = a.value().classify()
                     && self.checker.json_record_display(row)
-                    && let Some(table) = self.tables.get_mut(name.id.as_str())
+                    && let Some(table) = self.tables.get_mut(name.id())
                     && !table.record
                 {
                     table.rows.push(row.range());
-                    self.visit_expr(&at.slice);
-                    self.visit_expr(&a.value);
+                    self.visit_expr(at.slice());
+                    self.visit_expr(a.value());
                     return;
                 }
-                walk_stmt(self, stmt);
+                walk_stmt(self, stmt.classify());
             }
 
-            fn visit_expr(&mut self, expr: &'n ast::Expr) {
+            fn visit_expr(&mut self, expr: ast::Expr<'n>) {
                 if matches!(
-                    expr,
-                    ast::Expr::Lambda(_)
-                        | ast::Expr::ListComp(_)
-                        | ast::Expr::DictComp(_)
-                        | ast::Expr::SetComp(_)
-                        | ast::Expr::Generator(_)
+                    expr.classify(),
+                    ast::ExprKind::Lambda(_)
+                        | ast::ExprKind::ListComp(_)
+                        | ast::ExprKind::DictComp(_)
+                        | ast::ExprKind::SetComp(_)
+                        | ast::ExprKind::Generator(_)
                 ) {
                     let outer = std::mem::replace(&mut self.nested, true);
-                    walk_expr(self, expr);
+                    walk_expr(self, expr.classify());
                     self.nested = outer;
                     return;
                 }
                 if !self.nested
-                    && let ast::Expr::Call(call) = expr
+                    && let ast::ExprKind::Call(call) = expr.classify()
                     && let Some(Binding::Intrinsic(Intrinsic::JsonDumps | Intrinsic::JsonDump)) =
-                        self.checker.resolve(&call.func)
-                    && let Some(ast::Expr::Name(name)) = call.arguments.args.first()
-                    && let Some(table) = self.tables.get_mut(name.id.as_str())
+                        self.checker.resolve(call.func())
+                    && let Some(ast::ExprKind::Name(name)) =
+                        call.arguments().args().first().map(|node| node.classify())
+                    && let Some(table) = self.tables.get_mut(name.id())
                 {
                     table.encoded = true;
-                    self.visit_expr(&call.func);
-                    for arg in &call.arguments.args[1..] {
+                    self.visit_expr(call.func());
+                    for arg in call.arguments().args().slice(1..) {
                         self.visit_expr(arg);
                     }
-                    for kw in &call.arguments.keywords {
-                        self.visit_expr(&kw.value);
+                    for kw in call.arguments().keywords() {
+                        self.visit_expr(kw.value());
                     }
                     return;
                 }
-                if let ast::Expr::Name(name) = expr {
-                    if matches!(name.id.as_str(), "locals" | "vars" | "eval" | "exec") {
+                if let ast::ExprKind::Name(name) = expr.classify() {
+                    if matches!(name.id(), "locals" | "vars" | "eval" | "exec") {
                         self.tables.clear();
                     }
-                    self.tables.remove(name.id.as_str());
+                    self.tables.remove(name.id());
                 }
-                walk_expr(self, expr);
+                walk_expr(self, expr.classify());
             }
         }
         let mut uses = Uses {
@@ -273,25 +293,28 @@ impl Checker<'_> {
             tables: HashMap::new(),
             nested: false,
         };
-        for stmt in &function.body {
-            if let ast::Stmt::Assign(a) = stmt
-                && let [ast::Expr::Name(name)] = a.targets.as_slice()
-                && let ast::Expr::Dict(dict) = &*a.value
-                && !self.names.contains_key(name.id.as_str())
+        for stmt in function.body() {
+            if let ast::StmtKind::Assign(a) = stmt.classify()
+                && let Some([ast::ExprKind::Name(name)]) = a
+                    .targets()
+                    .as_array()
+                    .map(|nodes| nodes.map(|node| node.classify()))
+                && let ast::ExprKind::Dict(dict) = a.value().classify()
+                && !self.names.contains_key(name.id())
                 && unique_string_keys(dict)
             {
                 uses.tables.insert(
-                    name.id.to_string(),
+                    name.id().to_string(),
                     Table {
-                        init: a.value.range(),
-                        record: !dict.items.is_empty(),
+                        init: a.value().range(),
+                        record: !dict.items().is_empty(),
                         ..Table::default()
                     },
                 );
             }
         }
         if !uses.tables.is_empty() {
-            uses.visit_body(&function.body);
+            uses.visit_body(function.body());
         }
         uses.tables
             .into_values()
@@ -300,18 +323,20 @@ impl Checker<'_> {
             .collect()
     }
 
-    fn json_record_display(&self, row: &ast::ExprDict) -> bool {
-        row.items
-            .iter()
-            .all(|entry| matches!(entry.key, Some(ast::Expr::StringLiteral(_))))
-            && row.items.iter().any(|entry| {
-                matches!(&entry.value, ast::Expr::Call(call)
-                if self.resolve(&call.func) == Some(Binding::Intrinsic(Intrinsic::AsDict)))
-            })
+    fn json_record_display(&self, row: ast::ExprDict<'_>) -> bool {
+        row.items().iter().all(|entry| {
+            matches!(
+                entry.key.map(|node| node.classify()),
+                Some(ast::ExprKind::StringLiteral(_))
+            )
+        }) && row.items().iter().any(|entry| {
+            matches!(entry.value.classify(), ast::ExprKind::Call(call)
+                if self.resolve(call.func()) == Some(Binding::Intrinsic(Intrinsic::AsDict)))
+        })
     }
 
-    pub(super) fn json_row(&mut self, row: &ast::ExprDict) -> Result<Expr, String> {
-        if row.items.is_empty() {
+    pub(super) fn json_row(&mut self, row: ast::ExprDict<'_>) -> Result<Expr, String> {
+        if row.items().is_empty() {
             let item = self.types.dict(Type::Str, documents::ANY);
             return Ok(Expr {
                 ty: self.types.dict(Type::Str, item),
@@ -322,12 +347,12 @@ impl Checker<'_> {
             return self.json_object(row);
         }
         let mut entries = Vec::new();
-        for item in &row.items {
-            let key = self.expr(item.key.as_ref().unwrap())?;
-            let value = self.expr(&item.value)?;
+        for item in row.items() {
+            let key = self.expr(*item.key.as_ref().unwrap())?;
+            let value = self.expr(item.value)?;
             entries.push(ir::DictEntry {
                 key: Some(key),
-                value: self.json_field(value, &item.value)?,
+                value: self.json_field(value, item.value)?,
             });
         }
         Ok(Expr {
@@ -339,21 +364,22 @@ impl Checker<'_> {
     /// A dictionary used exclusively for serialization can keep each field's
     /// exact layout. Tuples retain references until encoding, including fields
     /// whose contents change while later values are evaluated.
-    fn json_object(&mut self, row: &ast::ExprDict) -> Result<Expr, String> {
-        let mut keys = Vec::with_capacity(row.items.len());
-        let mut values = Vec::with_capacity(row.items.len());
-        for item in &row.items {
-            let Some(ast::Expr::StringLiteral(key)) = &item.key else {
+    fn json_object(&mut self, row: ast::ExprDict<'_>) -> Result<Expr, String> {
+        let mut keys = Vec::with_capacity(row.items().len());
+        let mut values = Vec::with_capacity(row.items().len());
+        for item in row.items() {
+            let Some(ast::ExprKind::StringLiteral(key)) = &item.key.map(|node| node.classify())
+            else {
                 unreachable!()
             };
-            keys.push(key.value.to_str().to_owned());
-            let value = match &item.value {
-                ast::Expr::Dict(nested)
-                    if unique_string_keys(nested) && !nested.items.is_empty() =>
+            keys.push(key.value().to_str().to_owned());
+            let value = match item.value.classify() {
+                ast::ExprKind::Dict(nested)
+                    if unique_string_keys(nested) && !nested.items().is_empty() =>
                 {
                     self.json_object(nested)?
                 }
-                other => self.expr(other)?,
+                other => self.expr(other.view())?,
             };
             values.push(value);
         }
@@ -365,11 +391,11 @@ impl Checker<'_> {
         })
     }
 
-    pub(super) fn scalar_asdict(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
-        let [arg] = call.arguments.args.as_ref() else {
+    pub(super) fn scalar_asdict(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
+        let Some([arg]) = call.arguments().args().as_array() else {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "asdict requires a dataclass instance",
             ));
         };
@@ -377,7 +403,7 @@ impl Checker<'_> {
         let Type::Class(class) = value.ty else {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "asdict requires a dataclass instance",
             ));
         };
@@ -385,11 +411,11 @@ impl Checker<'_> {
         if self.classes.has_concrete_subclasses(class) {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "asdict requires an exact dataclass layout",
             ));
         }
-        if !call.arguments.keywords.is_empty()
+        if !call.arguments().keywords().is_empty()
             || decl.dataclass.is_none()
             || !self.classes.fields[class]
                 .iter()
@@ -397,7 +423,7 @@ impl Checker<'_> {
         {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "asdict requires scalar dataclass fields and no custom factory",
             ));
         }
@@ -420,7 +446,7 @@ impl Checker<'_> {
         }))
     }
 
-    fn json_field(&mut self, value: Expr, at: &ast::Expr) -> Result<Expr, String> {
+    fn json_field(&mut self, value: Expr, at: ast::Expr<'_>) -> Result<Expr, String> {
         if let Some(ty) = self.types.payload(value.ty) {
             let mut scope = calls::ArgumentScope::default();
             let local = scope.hold(self, value);
@@ -434,7 +460,7 @@ impl Checker<'_> {
                     kind: ExprKind::None,
                 },
                 documents::ANY,
-                at,
+                &at,
             )?;
             let present = self.json_field(
                 Expr {
@@ -465,7 +491,7 @@ impl Checker<'_> {
                 vec![field],
             ));
         }
-        self.document_coerce(field, documents::ANY, at)
+        self.document_coerce(field, documents::ANY, &at)
     }
 }
 
@@ -540,12 +566,12 @@ pub(super) fn compare(
     values: Vec<Expr>,
     ops: &[ast::CmpOp],
     source: &phase::Source,
-    node: &ast::Expr,
+    node: ast::Expr<'_>,
 ) -> Result<Expr, String> {
     let invalid = || {
         error(
             source,
-            node,
+            &node,
             "comparisons of parsed values require == or != with another parsed value or a literal string",
         )
     };
@@ -670,29 +696,29 @@ impl Checker<'_> {
     pub(super) fn json_get(
         &mut self,
         receiver: Expr,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
         self.reject_builtin_keywords(call)?;
-        let (key, default) = match call.arguments.args.as_ref() {
-            [key] => (key, None),
-            [key, default] => (key, Some(default)),
+        let (key, default) = match call.arguments().args() {
+            items0 if let Some([key]) = items0.as_array() => (key, None),
+            items0 if let Some([key, default]) = items0.as_array() => (key, Some(default)),
             _ => {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "get() on a parsed table takes a key and optional default",
                 ));
             }
         };
-        let (key, operand) = if let ast::Expr::StringLiteral(key) = key {
+        let (key, operand) = if let ast::ExprKind::StringLiteral(key) = key.classify() {
             check_string(key, self.source)?;
-            (Some(key.value.to_string()), None)
+            (Some(key.value().to_string()), None)
         } else {
             let value = self.expr(key)?;
             if !matches!(value.ty, Type::Str | Type::StrLiteral(_)) {
                 return Err(error(
                     self.source,
-                    key,
+                    &key,
                     "get() on a parsed table requires a string key",
                 ));
             }
@@ -700,8 +726,16 @@ impl Checker<'_> {
         };
         let (fallback, default) = match default {
             None => (JsonFallback::Argument, Some(Expr::none())),
-            Some(ast::Expr::List(list)) if list.elts.is_empty() => (JsonFallback::EmptyList, None),
-            Some(ast::Expr::Dict(dict)) if dict.items.is_empty() => {
+            items0
+                if let Some(ast::ExprKind::List(list)) = items0.map(|node| node.classify())
+                    && list.elts().is_empty() =>
+            {
+                (JsonFallback::EmptyList, None)
+            }
+            items0
+                if let Some(ast::ExprKind::Dict(dict)) = items0.map(|node| node.classify())
+                    && dict.items().is_empty() =>
+            {
                 (JsonFallback::EmptyObject, None)
             }
             Some(default) => {
@@ -717,7 +751,7 @@ impl Checker<'_> {
                 ) {
                     return Err(error(
                         self.source,
-                        call,
+                        &call,
                         "get() on a parsed table requires a scalar, empty list or empty dict default",
                     ));
                 }
@@ -748,12 +782,16 @@ impl Checker<'_> {
         })
     }
 
-    pub(super) fn json_loads(&mut self, call: &ast::ExprCall, file: bool) -> Result<Expr, String> {
+    pub(super) fn json_loads(
+        &mut self,
+        call: ast::ExprCall<'_>,
+        file: bool,
+    ) -> Result<Expr, String> {
         self.reject_builtin_keywords(call)?;
-        let [text] = call.arguments.args.as_ref() else {
+        let Some([text]) = call.arguments().args().as_array() else {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 if file {
                     "json.load requires one open stream"
                 } else {
@@ -768,7 +806,7 @@ impl Checker<'_> {
                 kind: ExprKind::Builtin(Builtin::BinaryRead, vec![value]),
             }
         } else if file {
-            let stream = self.coerce(value, Type::TextIO, text)?;
+            let stream = self.coerce(value, Type::TextIO, &text)?;
             Expr {
                 ty: Type::Str,
                 kind: ExprKind::Builtin(Builtin::TextRead, vec![stream]),
@@ -776,17 +814,17 @@ impl Checker<'_> {
         } else if value.ty == Type::Bytes {
             value
         } else {
-            self.coerce(value, Type::Str, text)?
+            self.coerce(value, Type::Str, &text)?
         };
         let module = self.graph.modules[self.module].parsed.syntax();
         let nodes = ast::find_node::covering_node(module.into(), call.range());
         let (scope, body) = nodes
             .ancestors()
-            .find_map(|n| match n {
-                ast::AnyNodeRef::StmtFunctionDef(f) => Some((f.range(), &f.body)),
+            .find_map(|n| match n.classify() {
+                ast::AnyNode::StmtFunctionDef(f) => Some((f.range(), f.body())),
                 _ => None,
             })
-            .unwrap_or((module.range(), &module.body));
+            .unwrap_or((module.range(), module.body()));
         let mutable = self
             .graph
             .mutable_json
@@ -811,22 +849,22 @@ impl Checker<'_> {
 
     /// TOML shares concrete field layouts and defaults, but its document root
     /// is always a table rather than an arbitrary JSON value.
-    pub(super) fn toml_decode(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn toml_decode(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         self.typed_decode(call, true)
             .map_err(|message| message.map_message(|text| text.replace("JSON", "TOML")))
     }
 
     /// The schema is a static type expression; no runtime type object is created.
-    pub(super) fn json_decode(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn json_decode(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         self.typed_decode(call, false)
     }
 
-    fn typed_decode(&mut self, call: &ast::ExprCall, toml: bool) -> Result<Expr, String> {
+    fn typed_decode(&mut self, call: ast::ExprCall<'_>, toml: bool) -> Result<Expr, String> {
         self.reject_builtin_keywords(call)?;
-        let [text, schema] = call.arguments.args.as_ref() else {
+        let Some([text, schema]) = call.arguments().args().as_array() else {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "decode expects text and one record, list, or dictionary schema",
             ));
         };
@@ -837,19 +875,19 @@ impl Checker<'_> {
         ) {
             return Err(error(
                 self.source,
-                schema,
+                &schema,
                 "decode schema must be a fixed record, list, or string-key dictionary",
             ));
         }
         if toml && matches!(ty, Type::ListInt | Type::List(_)) {
             return Err(error(
                 self.source,
-                schema,
+                &schema,
                 "TOML decode schema must be a fixed record or string-key dictionary",
             ));
         }
         check_type(ty, self.types, &mut Vec::new())
-            .map_err(|message| error(self.source, schema, message))?;
+            .map_err(|message| error(self.source, &schema, message))?;
         Ok(Expr {
             ty,
             kind: ExprKind::Builtin(
@@ -866,15 +904,18 @@ impl Checker<'_> {
     /// Runtime schema expressions cannot use quoted annotations or resolve a
     /// namespace through a local value. Erased class receivers still name their
     /// exact owner where the type checker permits that expression.
-    fn json_schema(&self, expression: &ast::Expr) -> Result<Type, String> {
+    fn json_schema(&self, expression: ast::Expr<'_>) -> Result<Type, String> {
         let invalid = || {
             error(
                 self.source,
-                expression,
+                &expression,
                 "JSON schemas require unshadowed static type expressions",
             )
         };
-        if matches!(expression, ast::Expr::Name(_) | ast::Expr::Attribute(_)) {
+        if matches!(
+            expression.classify(),
+            ast::ExprKind::Name(_) | ast::ExprKind::Attribute(_)
+        ) {
             if !self.has_static_namespace_root(expression) {
                 return Err(invalid());
             }
@@ -882,32 +923,32 @@ impl Checker<'_> {
                 return Ok(self.classes.declarations.instance(class));
             }
         }
-        match expression {
-            ast::Expr::Name(name) if self.resolve(expression).is_none() => match name.id.as_str() {
+        match expression.classify() {
+            ast::ExprKind::Name(name) if self.resolve(expression).is_none() => match name.id() {
                 "int" => Ok(Type::Int),
                 "float" => Ok(Type::Float),
                 "bool" => Ok(Type::Bool),
                 "str" => Ok(Type::Str),
                 _ => Err(invalid()),
             },
-            ast::Expr::NoneLiteral(_) => Ok(Type::None),
-            ast::Expr::Subscript(value)
-                if self.has_static_namespace_root(&value.value)
-                    && self.class_reference(&value.value).is_none() =>
+            ast::ExprKind::NoneLiteral(_) => Ok(Type::None),
+            ast::ExprKind::Subscript(value)
+                if self.has_static_namespace_root(value.value())
+                    && self.class_reference(value.value()).is_none() =>
             {
-                match &*value.value {
-                    ast::Expr::Name(name)
-                        if name.id == "list" && self.resolve(&value.value).is_none() =>
+                match value.value().classify() {
+                    ast::ExprKind::Name(name)
+                        if name.id() == "list" && self.resolve(value.value()).is_none() =>
                     {
-                        Ok(self.types.list(self.json_schema(&value.slice)?))
+                        Ok(self.types.list(self.json_schema(value.slice())?))
                     }
-                    ast::Expr::Name(name)
-                        if name.id == "dict" && self.resolve(&value.value).is_none() =>
+                    ast::ExprKind::Name(name)
+                        if name.id() == "dict" && self.resolve(value.value()).is_none() =>
                     {
-                        let ast::Expr::Tuple(arguments) = &*value.slice else {
+                        let ast::ExprKind::Tuple(arguments) = value.slice().classify() else {
                             return Err(invalid());
                         };
-                        let [key, value] = arguments.elts.as_slice() else {
+                        let Some([key, value]) = arguments.elts().as_array() else {
                             return Err(invalid());
                         };
                         Ok(self
@@ -915,27 +956,28 @@ impl Checker<'_> {
                             .dict(self.json_schema(key)?, self.json_schema(value)?))
                     }
                     _ if matches!(
-                        self.resolve(&value.value),
+                        self.resolve(value.value()),
                         Some(Binding::Intrinsic(Intrinsic::Union))
                     ) =>
                     {
-                        let members = if let ast::Expr::Tuple(arguments) = &*value.slice {
-                            arguments
-                                .elts
-                                .iter()
-                                .map(|value| self.json_schema(value))
-                                .collect::<std::result::Result<Vec<_>, _>>()?
-                        } else {
-                            vec![self.json_schema(&value.slice)?]
-                        };
+                        let members =
+                            if let ast::ExprKind::Tuple(arguments) = value.slice().classify() {
+                                arguments
+                                    .elts()
+                                    .iter()
+                                    .map(|value| self.json_schema(value))
+                                    .collect::<std::result::Result<Vec<_>, _>>()?
+                            } else {
+                                vec![self.json_schema(value.slice())?]
+                            };
                         self.types.union(&members).ok_or_else(invalid)
                     }
                     _ => Err(invalid()),
                 }
             }
-            ast::Expr::BinOp(union) if union.op == ast::Operator::BitOr => {
-                let left = self.json_schema(&union.left)?;
-                let right = self.json_schema(&union.right)?;
+            ast::ExprKind::BinOp(union) if union.op() == ast::Operator::BitOr => {
+                let left = self.json_schema(union.left())?;
+                let right = self.json_schema(union.right())?;
                 if left == Type::None && right == Type::None {
                     return Err(invalid());
                 }
@@ -949,21 +991,25 @@ impl Checker<'_> {
     /// module functions and encoder instances.
     fn json_encoding_input(
         &mut self,
-        source_node: &ast::Expr,
+        source_node: ast::Expr<'_>,
         standard: bool,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
-        let source = match source_node {
-            ast::Expr::Dict(row) if standard && self.json_record_display(row) => {
+        let source = match source_node.classify() {
+            ast::ExprKind::Dict(row) if standard && self.json_record_display(row) => {
                 self.json_row(row)?
             }
-            display if standard && documents::constant(display) && needs_document(display) => {
-                self.expr_expected(display, documents::ANY)?
+            display
+                if standard
+                    && documents::constant(display.view())
+                    && needs_document(display.view()) =>
+            {
+                self.expr_expected(display.view(), documents::ANY)?
             }
-            ast::Expr::List(items) if standard && items.elts.is_empty() => {
+            ast::ExprKind::List(items) if standard && items.elts().is_empty() => {
                 self.expr_expected(source_node, Type::ListInt)?
             }
-            ast::Expr::Dict(items) if standard && items.items.is_empty() => {
+            ast::ExprKind::Dict(items) if standard && items.items().is_empty() => {
                 self.expr_expected(source_node, self.types.dict(Type::Str, Type::Int))?
             }
             _ => self.expr(source_node)?,
@@ -974,25 +1020,33 @@ impl Checker<'_> {
         } else {
             check_type(schema, self.types, &mut Vec::new())
         }
-        .map_err(|message| error(self.source, call, message))?;
+        .map_err(|message| error(self.source, &call, message))?;
         Ok(source)
     }
 
     pub(super) fn json_encoder_method(
         &mut self,
         receiver: Expr,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
-        let source = match (
-            call.arguments.args.as_ref(),
-            call.arguments.keywords.as_ref(),
-        ) {
-            ([value], []) => value,
-            ([], [keyword]) if keyword.arg.as_deref() == Some("o") => &keyword.value,
+        let source = match (call.arguments().args(), call.arguments().keywords()) {
+            (items0, items1)
+                if let Some([value]) = items0.as_array()
+                    && let Some([]) = items1.as_array() =>
+            {
+                value
+            }
+            (items0, items1)
+                if let Some([]) = items0.as_array()
+                    && let Some([keyword]) = items1.as_array()
+                    && keyword.arg().as_deref() == Some("o") =>
+            {
+                keyword.value()
+            }
             _ => {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "JSONEncoder.encode requires one value",
                 ));
             }
@@ -1007,17 +1061,23 @@ impl Checker<'_> {
     /// Keep source keyword order while passing a fixed native encoding ABI.
     pub(super) fn json_encode(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         op: Intrinsic,
     ) -> Result<Expr, String> {
         let standard = op != Intrinsic::JsonEncode;
-        let (source, stream) = match (op, call.arguments.args.as_ref()) {
-            (Intrinsic::JsonDump, [value, stream]) => (value, Some(stream)),
-            (Intrinsic::JsonEncode | Intrinsic::JsonDumps, [value]) => (value, None),
+        let (source, stream) = match (op, call.arguments().args()) {
+            (Intrinsic::JsonDump, items0) if let Some([value, stream]) = items0.as_array() => {
+                (value, Some(stream))
+            }
+            (Intrinsic::JsonEncode | Intrinsic::JsonDumps, items0)
+                if let Some([value]) = items0.as_array() =>
+            {
+                (value, None)
+            }
             _ => {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     if op == Intrinsic::JsonDump {
                         "json.dump requires a value and a text stream"
                     } else {
@@ -1027,15 +1087,15 @@ impl Checker<'_> {
             }
         };
         let mut names = HashSet::new();
-        for keyword in &call.arguments.keywords {
-            let name = keyword.arg.as_ref().map(|name| name.as_str());
+        for keyword in call.arguments().keywords() {
+            let name = keyword.arg().as_ref().map(|name| name.as_str());
             if !(matches!(name, Some("indent" | "ensure_ascii"))
                 || standard && matches!(name, Some("allow_nan" | "sort_keys" | "separators")))
                 || !names.insert(name)
             {
                 return Err(error(
                     self.source,
-                    keyword,
+                    &keyword,
                     "unsupported or repeated JSON encoding option",
                 ));
             }
@@ -1060,17 +1120,17 @@ impl Checker<'_> {
         let mut allow_nan = ensure_ascii.clone();
         let mut sort_keys = Expr::boolean(false);
         let mut separators = Expr::none();
-        for keyword in &call.arguments.keywords {
-            let name = keyword.arg.as_ref().unwrap().as_str();
+        for keyword in call.arguments().keywords() {
+            let name = keyword.arg().as_ref().unwrap().as_str();
             let value = if name == "separators" {
-                let value = match &keyword.value {
+                let value = match keyword.value().classify() {
                     // The encoder only unpacks this fresh display; its members can
                     // have different types, and each must be evaluated in order.
-                    ast::Expr::List(items)
-                        if !items.elts.iter().any(ast::Expr::is_starred_expr) =>
+                    ast::ExprKind::List(items)
+                        if !items.elts().iter().any(ast::Expr::is_starred_expr) =>
                     {
                         let values = items
-                            .elts
+                            .elts()
                             .iter()
                             .map(|item| self.expr(item))
                             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -1079,29 +1139,29 @@ impl Checker<'_> {
                             kind: ExprKind::Tuple(values),
                         }
                     }
-                    ast::Expr::Dict(items) if items.items.is_empty() => {
-                        self.expr_expected(&keyword.value, self.types.dict(Type::Str, Type::Int))?
+                    ast::ExprKind::Dict(items) if items.items().is_empty() => {
+                        self.expr_expected(keyword.value(), self.types.dict(Type::Str, Type::Int))?
                     }
-                    _ => self.expr(&keyword.value)?,
+                    _ => self.expr(keyword.value())?,
                 };
                 check_standard_encoding(value.ty, self.types)
-                    .map_err(|message| error(self.source, keyword, message))?;
+                    .map_err(|message| error(self.source, &keyword, message))?;
                 value
             } else if name == "sort_keys" {
-                self.condition(&keyword.value)?
+                self.condition(keyword.value())?
             } else if name == "indent" && standard {
-                let value = self.expr(&keyword.value)?;
+                let value = self.expr(keyword.value())?;
                 match self.types.payload(value.ty).unwrap_or(value.ty) {
                     Type::Str | Type::StrLiteral(_) => Self::string_value(value),
                     Type::Bool if value.ty == Type::Bool => Expr {
                         ty: Type::Int,
                         kind: ExprKind::Builtin(Builtin::Int(None), vec![value]),
                     },
-                    _ => self.coerce(value, optional_int, &keyword.value)?,
+                    _ => self.coerce(value, optional_int, &keyword.value())?,
                 }
             } else {
                 self.expr_expected(
-                    &keyword.value,
+                    keyword.value(),
                     if name == "indent" {
                         optional_int
                     } else {
@@ -1148,16 +1208,16 @@ impl Checker<'_> {
 
 /// A homogeneous scalar display already has ordinary typed storage. A fresh
 /// mixed or nested JSON display can use the existing native document containers.
-fn needs_document(display: &ast::Expr) -> bool {
-    fn mixed<'a>(mut values: impl Iterator<Item = &'a ast::Expr>) -> bool {
+fn needs_document(display: ast::Expr<'_>) -> bool {
+    fn mixed<'a>(mut values: impl Iterator<Item = ast::Expr<'a>>) -> bool {
         let Some(first) = values.next() else {
             return false;
         };
-        let kind = |x: &ast::Expr| match x {
-            ast::Expr::StringLiteral(_) => 1,
-            ast::Expr::BooleanLiteral(_) => 2,
-            ast::Expr::NoneLiteral(_) => 3,
-            ast::Expr::NumberLiteral(n) => match n.value {
+        let kind = |x: ast::Expr<'_>| match x.classify() {
+            ast::ExprKind::StringLiteral(_) => 1,
+            ast::ExprKind::BooleanLiteral(_) => 2,
+            ast::ExprKind::NoneLiteral(_) => 3,
+            ast::ExprKind::NumberLiteral(n) => match n.value() {
                 ast::Number::Int(_) => 4,
                 ast::Number::Float(_) => 5,
                 _ => 6,
@@ -1167,9 +1227,9 @@ fn needs_document(display: &ast::Expr) -> bool {
         let first = kind(first);
         first == 0 || values.any(|v| kind(v) != first)
     }
-    match display {
-        ast::Expr::List(l) => mixed(l.elts.iter()),
-        ast::Expr::Dict(d) => mixed(d.items.iter().map(|i| &i.value)),
+    match display.classify() {
+        ast::ExprKind::List(l) => mixed(l.elts().iter()),
+        ast::ExprKind::Dict(d) => mixed(d.items().iter().map(|i| i.value)),
         _ => false,
     }
 }
@@ -1269,7 +1329,7 @@ pub(super) fn schemas(
         if declaration.generated_initializer && classes.methods[class].contains_key("__post_init__")
         {
             return Err(module.error(
-                declaration.node.as_ref(),
+                &declaration.node(),
                 "typed record decoding requires an initializer without __post_init__",
             ));
         }
@@ -1290,24 +1350,25 @@ pub(super) fn schemas(
             ));
         }
         let mut values = HashMap::new();
-        for statement in &initializer.body {
-            match statement {
-                _ if let Some(([target], value)) =
-                    crate::classes::initializer_assignment(initializer, statement) =>
+        for statement in initializer.node().body() {
+            match statement.classify() {
+                _ if let Some((target, value)) =
+                    crate::classes::initializer_slot(initializer.node(), statement) =>
                 {
-                    let ast::Expr::Attribute(target) = target else {
+                    let ast::ExprKind::Attribute(target) = target.classify() else {
                         return Err(module.error(
-                            statement,
+                            &statement,
                             "JSON constructors require individual self.field assignments",
                         ));
                     };
-                    values.insert(target.attr.as_str(), value);
+                    values.insert(target.attr().as_str(), value);
                 }
-                ast::Stmt::Pass(_) => {}
-                ast::Stmt::Expr(value) if matches!(&*value.value, ast::Expr::StringLiteral(_)) => {}
+                ast::StmtKind::Pass(_) => {}
+                ast::StmtKind::Expr(value)
+                    if matches!(value.value().classify(), ast::ExprKind::StringLiteral(_)) => {}
                 _ => {
                     return Err(module.error(
-                        statement,
+                        &statement,
                         "JSON constructors require one structural field assignment per statement",
                     ));
                 }
@@ -1326,7 +1387,7 @@ pub(super) fn schemas(
                     .as_ref()
                     .map(scalar_default)
                     .transpose()
-                    .map_err(|message| module.error(value, message))?
+                    .map_err(|message| module.error(&value, message))?
             } else if types.element(ty).is_some()
                 && types.payload(parameter.ty) == Some(ty)
                 && parameter.default.as_ref().is_some_and(is_none_default)
@@ -1334,7 +1395,7 @@ pub(super) fn schemas(
             {
                 Some(JsonDefault::EmptyList)
             } else {
-                return Err(module.error(value, "JSON constructors may only copy matching fields or replace a missing optional list with []"));
+                return Err(module.error(&value, "JSON constructors may only copy matching fields or replace a missing optional list with []"));
             };
             fields.push(JsonField {
                 name: field.name.clone(),
@@ -1380,25 +1441,25 @@ fn check_type(
     }
 }
 
-fn is_name(value: &ast::Expr, expected: &str) -> bool {
-    matches!(value, ast::Expr::Name(name) if name.id == expected)
+fn is_name(value: ast::Expr<'_>, expected: &str) -> bool {
+    matches!(value.classify(), ast::ExprKind::Name(name) if name.id() == expected)
 }
 
-fn fresh_list(value: &ast::Expr, name: &str) -> bool {
-    let ast::Expr::If(value) = value else {
+fn fresh_list(value: ast::Expr<'_>, name: &str) -> bool {
+    let ast::ExprKind::If(value) = value.classify() else {
         return false;
     };
-    let ast::Expr::Compare(test) = &*value.test else {
+    let ast::ExprKind::Compare(test) = value.test().classify() else {
         return false;
     };
-    let [left, right] = test.operands.as_ref() else {
+    let Some([left, right]) = test.operands().as_array() else {
         return false;
     };
-    test.ops.as_ref() == [ast::CmpOp::Is]
+    test.ops().as_array() == Some([ast::CmpOp::Is])
         && is_name(left, name)
-        && matches!(right, ast::Expr::NoneLiteral(_))
-        && matches!(&*value.body, ast::Expr::List(list) if list.elts.is_empty())
-        && is_name(&value.orelse, name)
+        && matches!(right.classify(), ast::ExprKind::NoneLiteral(_))
+        && matches!(value.body().classify(), ast::ExprKind::List(list) if list.elts().is_empty())
+        && is_name(value.orelse(), name)
 }
 
 fn is_none_default(value: &Expr) -> bool {

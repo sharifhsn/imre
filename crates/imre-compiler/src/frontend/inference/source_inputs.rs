@@ -12,17 +12,23 @@ struct Writes<'a> {
 }
 
 impl<'ast> Visitor<'ast> for Writes<'_> {
-    fn visit_stmt(&mut self, stmt: &'ast ast::Stmt) {
-        if let ast::Stmt::Assign(assign) = stmt
-            && let [ast::Expr::Name(target)] = assign.targets.as_slice()
-            && let Some(mapping) = source_modules::entry_key(&assign.value)
+    fn visit_stmt(&mut self, stmt: ast::Stmt<'ast>) {
+        if let ast::StmtKind::Assign(assign) = stmt.classify()
+            && let Some([ast::ExprKind::Name(target)]) = assign
+                .targets()
+                .as_array()
+                .map(|nodes| nodes.map(|node| node.classify()))
+            && let Some(mapping) = source_modules::entry_key(assign.value())
             && self.graph.resolve(self.module, mapping)
                 == Some(Binding::Intrinsic(Intrinsic::SysModules))
         {
-            self.names.insert(target.id.to_string());
+            self.names.insert(target.id().to_string());
         }
-        if !matches!(stmt, ast::Stmt::FunctionDef(_) | ast::Stmt::ClassDef(_)) {
-            walk_stmt(self, stmt);
+        if !matches!(
+            stmt.classify(),
+            ast::StmtKind::FunctionDef(_) | ast::StmtKind::ClassDef(_)
+        ) {
+            walk_stmt(self, stmt.classify());
         }
     }
 }
@@ -45,6 +51,7 @@ impl Inference {
         types: &Types,
     ) {
         for (module, function, signature) in definitions {
+            let function = function.node();
             let eligible = |p: &Parameter| {
                 types.payload(p.ty).unwrap_or(p.ty) == Type::NativeModule
                     && p.default
@@ -53,7 +60,7 @@ impl Inference {
             };
             if signature.method.is_some()
                 || signature.asynchronous
-                || !function.decorator_list.is_empty()
+                || !function.decorator_list().is_empty()
                 || self.generics.borrow().contains_key(&signature.id)
                 || !signature.params.iter().any(eligible)
             {
@@ -64,7 +71,7 @@ impl Inference {
                 module: *module,
                 names: HashSet::new(),
             };
-            writes.visit_body(&function.body);
+            writes.visit_body(function.body());
             let mut changed = false;
             for (index, param) in signature.params.iter_mut().enumerate() {
                 if eligible(param) && writes.names.contains(&param.name) {

@@ -123,14 +123,14 @@ fn literal_type(
 impl Checker<'_> {
     pub(super) fn tomllib_input(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         op: Intrinsic,
     ) -> Result<Expr, String> {
         self.reject_builtin_keywords(call)?;
-        let [input] = call.arguments.args.as_ref() else {
+        let Some([input]) = call.arguments().args().as_array() else {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "expected one positional TOML input",
             ));
         };
@@ -150,31 +150,34 @@ impl Checker<'_> {
 
     pub(super) fn tomllib_expression(
         &mut self,
-        expr: &ast::Expr,
+        expr: ast::Expr<'_>,
         hint: Option<Type>,
     ) -> Result<Option<Expr>, String> {
         let mut receiver = expr;
-        while let ast::Expr::Subscript(subscript) = receiver {
-            if !matches!(*subscript.slice, ast::Expr::StringLiteral(_)) {
+        while let ast::ExprKind::Subscript(subscript) = receiver.classify() {
+            if !matches!(
+                subscript.slice().classify(),
+                ast::ExprKind::StringLiteral(_)
+            ) {
                 return Ok(None);
             }
-            receiver = &subscript.value;
+            receiver = subscript.value();
         }
-        let ast::Expr::Call(call) = receiver else {
+        let ast::ExprKind::Call(call) = receiver.classify() else {
             return Ok(None);
         };
         let Some(Binding::Intrinsic(op @ (Intrinsic::TomllibLoad | Intrinsic::TomllibLoads))) =
-            self.resolve(&call.func)
+            self.resolve(call.func())
         else {
             return Ok(None);
         };
         let mut path = Vec::new();
         let mut next = expr;
-        while let ast::Expr::Subscript(subscript) = next {
-            let key = subscript.slice.as_string_literal_expr().unwrap();
+        while let ast::ExprKind::Subscript(subscript) = next.classify() {
+            let key = subscript.slice().as_string_literal_expr().unwrap();
             check_string(key, self.source)?;
-            path.push(key.value.to_str().to_owned());
-            next = &subscript.value;
+            path.push(key.value().to_str().to_owned());
+            next = subscript.value();
         }
         path.reverse();
         self.tomllib_select(call, op, path, hint).map(Some)
@@ -182,21 +185,25 @@ impl Checker<'_> {
 
     pub(super) fn tomllib_select(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         op: Intrinsic,
         path: Vec<String>,
         hint: Option<Type>,
     ) -> Result<Expr, String> {
         let text = self.tomllib_input(call, op)?;
-        let literal = match (&call.arguments.args[0], op) {
-            (ast::Expr::StringLiteral(s), Intrinsic::TomllibLoads) => {
-                Some(Cow::Borrowed(s.value.to_str()))
+        let literal = match (call.arguments().args().at(0).classify(), op) {
+            (ast::ExprKind::StringLiteral(s), Intrinsic::TomllibLoads) => {
+                Some(Cow::Borrowed(s.value().to_str()))
             }
-            (ast::Expr::Call(io), Intrinsic::TomllibLoad)
-                if self.resolve(&io.func) == Some(Binding::Intrinsic(Intrinsic::BytesIo))
-                    && let [ast::Expr::BytesLiteral(s)] = io.arguments.args.as_ref() =>
+            (ast::ExprKind::Call(io), Intrinsic::TomllibLoad)
+                if self.resolve(io.func()) == Some(Binding::Intrinsic(Intrinsic::BytesIo))
+                    && let Some([ast::ExprKind::BytesLiteral(s)]) = io
+                        .arguments()
+                        .args()
+                        .as_array()
+                        .map(|nodes| nodes.map(|node| node.classify())) =>
             {
-                String::from_utf8(s.value.bytes().collect())
+                String::from_utf8(s.value().bytes().collect())
                     .ok()
                     .map(Cow::Owned)
             }
@@ -214,7 +221,7 @@ impl Checker<'_> {
         }
         let ty = match literal {
             Some(s) => literal_type(self.types, &s, &path, hint)
-                .map_err(|msg| error(self.source, call, msg))?,
+                .map_err(|msg| error(self.source, &call, msg))?,
             None => hint,
         };
         let Some(ty) = ty else {
@@ -231,7 +238,7 @@ impl Checker<'_> {
         if !supported(self.types, ty) || (path.is_empty() && !matches!(ty, Type::Dict(_))) {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "tomllib requires dict[str, T] tables with str, bool, int, float, list or nested table values",
             ));
         }

@@ -73,27 +73,27 @@ pub(super) enum FieldValue {
 impl Checker<'_> {
     fn fstring_field(
         &mut self,
-        field: &ast::InterpolatedElement,
+        field: ast::InterpolatedElement<'_>,
         raw: bool,
     ) -> Result<Expr, String> {
-        let conversion = if field.conversion == ast::ConversionFlag::None
-            && field.debug_text.is_some()
-            && field.format_spec.is_none()
+        let conversion = if field.conversion() == ast::ConversionFlag::None
+            && field.debug_text().is_some()
+            && field.format_spec().is_none()
         {
             ast::ConversionFlag::Repr
         } else {
-            field.conversion
+            field.conversion()
         };
         let value = match self.prepare_field(field, conversion)? {
             FieldValue::Formatted(text) => text,
             FieldValue::Operand(mut value) => {
                 if let Some(flag) = conversion.to_char() {
-                    value = self.field_conversion(value, flag, field)?;
+                    value = self.field_conversion(value, flag, &field)?;
                 }
-                let operands = match &field.format_spec {
+                let operands = match &field.format_spec() {
                     Some(elements) => {
                         let mut spec = Parts::default();
-                        self.fstring_elements(&mut spec, &elements.elements, raw)?;
+                        self.fstring_elements(&mut spec, elements.elements(), raw)?;
                         vec![value, spec.finish()]
                     }
                     None => vec![value],
@@ -112,20 +112,22 @@ impl Checker<'_> {
     fn fstring_elements(
         &mut self,
         parts: &mut Parts,
-        elements: &[ast::InterpolatedStringElement],
+        elements: ast::NodeList<'_, ast::kind::InterpolatedStringElement>,
         raw: bool,
     ) -> Result<(), String> {
         for element in elements {
-            match element {
-                ast::InterpolatedStringElement::Literal(lit) => {
+            match element.classify() {
+                ast::InterpolatedStringElementKind::Literal(lit) => {
                     if !raw {
-                        check_string_escapes(&lit.value, lit.range(), self.source)?;
+                        check_string_escapes(lit.value(), lit.range(), self.source)?;
                     }
-                    parts.literals.push_str(&lit.value);
+                    parts.literals.push_str(lit.value());
                 }
-                ast::InterpolatedStringElement::Interpolation(field) => {
-                    if let Some(debug) = &field.debug_text {
-                        parts.literals.push_str(debug.as_str());
+                ast::InterpolatedStringElementKind::Interpolation(field) => {
+                    if let Some(debug) = &field.debug_text() {
+                        parts.literals.push_str(debug.leading());
+                        parts.literals.push_str(debug.expression());
+                        parts.literals.push_str(debug.trailing());
                     }
                     parts.flush();
                     parts.values.push(self.fstring_field(field, raw)?);
@@ -136,18 +138,21 @@ impl Checker<'_> {
     }
 
     /// Adjacent literals share their constant; a lone field keeps its formatted object.
-    pub(super) fn fstring(&mut self, value: &ast::ExprFString) -> Result<Expr, String> {
+    pub(super) fn fstring(&mut self, value: ast::ExprFString<'_>) -> Result<Expr, String> {
         let mut parts = Parts::default();
-        for part in value.value.iter() {
+        for part in value.value().iter() {
             match part {
-                ast::FStringPartRef::Literal(lit) => {
+                ast::FStringPartView::Literal(lit) => {
                     check_string_literal(lit, self.source)?;
-                    parts.literals.push_str(lit);
+                    parts.literals.push_str(&lit);
                 }
-                ast::FStringPartRef::FString(f) => self.fstring_elements(
+                ast::FStringPartView::FString(f) => self.fstring_elements(
                     &mut parts,
-                    &f.elements,
-                    matches!(f.flags.prefix(), ast::str_prefix::FStringPrefix::Raw { .. }),
+                    f.elements(),
+                    matches!(
+                        f.flags().prefix(),
+                        ast::str_prefix::FStringPrefix::Raw { .. }
+                    ),
                 )?,
             }
         }
@@ -156,7 +161,7 @@ impl Checker<'_> {
 
     fn field_format(
         &mut self,
-        field: &ast::InterpolatedElement,
+        field: ast::InterpolatedElement<'_>,
         value: Type,
         spec: Type,
     ) -> Result<Builtin, String> {
@@ -165,7 +170,7 @@ impl Checker<'_> {
                 return Ok(Builtin::FormatField(Default::default()));
             }
             if self.inherits_object_format(value)
-                && let Some(methods) = self.field_repr_methods(value, field)?
+                && let Some(methods) = self.field_repr_methods(value, &field)?
             {
                 self.calls.extend(&methods);
                 return Ok(Builtin::FormatField(ir::FieldFormat {
@@ -175,7 +180,7 @@ impl Checker<'_> {
                 }));
             }
         }
-        Err(self.unsupported_builtin("this f-string field", field))
+        Err(self.unsupported_builtin("this f-string field", &field))
     }
 
     fn inherits_object_format(&self, ty: Type) -> bool {

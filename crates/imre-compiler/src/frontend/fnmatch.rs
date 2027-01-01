@@ -15,7 +15,7 @@ impl Checker<'_> {
     pub(super) fn fnmatch_call(
         &mut self,
         op: FnmatchOperation,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
         let names: &[&str] = match op {
             FnmatchOperation::Match { .. } => &["name", "pat"],
@@ -48,11 +48,11 @@ impl Checker<'_> {
                 return checker.fspath_value(value, source);
             }
             if op == FnmatchOperation::Parts {
-                checker.expect(Type::Str, value.ty, source)?;
+                checker.expect(Type::Str, value.ty, &source)?;
             } else if !matches!(value.ty, Type::Str | Type::Bytes) {
                 return Err(error(
                     checker.source,
-                    source,
+                    &source,
                     "fnmatch requires str or bytes",
                 ));
             }
@@ -89,12 +89,15 @@ impl Checker<'_> {
         Ok(self.ordered_builtin(Builtin::Fnmatch(op), returns, args))
     }
 
-    fn fnmatch_input(&mut self, source: &ast::Expr) -> Result<Iteration, String> {
-        if let ast::Expr::List(list) = source
-            && !list.elts.iter().any(|e| matches!(e, ast::Expr::Starred(_)))
+    fn fnmatch_input(&mut self, source: ast::Expr<'_>) -> Result<Iteration, String> {
+        if let ast::ExprKind::List(list) = source.classify()
+            && !list
+                .elts()
+                .iter()
+                .any(|e| matches!(e.classify(), ast::ExprKind::Starred(_)))
         {
             let values = list
-                .elts
+                .elts()
                 .iter()
                 .map(|n| self.expr(n))
                 .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -112,8 +115,8 @@ impl Checker<'_> {
                 };
                 let values = values
                     .into_iter()
-                    .zip(&list.elts)
-                    .map(|(v, n)| self.coerce(v, element, n))
+                    .zip(list.elts())
+                    .map(|(v, n)| self.coerce(v, element, &n))
                     .collect::<std::result::Result<_, _>>()?;
                 return Ok(Iteration::Container {
                     iterable: Expr {
@@ -136,7 +139,7 @@ impl Checker<'_> {
         pattern: Expr,
         names_first: bool,
         inverse: bool,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
         let elem = pattern.ty;
         let ty = self.types.list(elem);
@@ -163,7 +166,7 @@ impl Checker<'_> {
             if !matches!(value.ty, Type::Str | Type::Bytes) {
                 return Err(error(
                     checker.source,
-                    call,
+                    &call,
                     "fnmatch requires an iterable of str or bytes",
                 ));
             }
@@ -177,7 +180,7 @@ impl Checker<'_> {
             if value.ty != elem {
                 return Ok(vec![Statement::Expr(matched)]);
             }
-            let append = checker.expansion_insert(result, &mut Some(elem), value, false, call)?;
+            let append = checker.expansion_insert(result, &mut Some(elem), value, false, &call)?;
             let (yes, no) = if inverse {
                 (Vec::new(), append)
             } else {
@@ -185,7 +188,7 @@ impl Checker<'_> {
             };
             Ok(vec![Statement::If(matched, yes, no)])
         };
-        body.extend(self.expand_items(input, call, |checker, value| {
+        body.extend(self.expand_items(input, &call, |checker, value| {
             if checker
                 .types
                 .members(value.ty)

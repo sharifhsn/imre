@@ -18,14 +18,14 @@ impl Checker<'_> {
     pub(super) fn path_samefile(
         &mut self,
         receiver: Expr,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
         calls::reject_unpacking(call, self.source)?;
-        let args = &call.arguments.args;
+        let args = &call.arguments().args();
         let mut other = args.first();
         let mut binding_error = None;
-        for keyword in &call.arguments.keywords {
-            let name = keyword.arg.as_deref().unwrap();
+        for keyword in call.arguments().keywords() {
+            let name = keyword.arg().map(|id| id.as_str()).unwrap();
             if name == "self" || (name == "other_path" && other.is_some()) {
                 self.graph
                     .checked_repeated_keyword(self.module, keyword.range());
@@ -33,7 +33,7 @@ impl Checker<'_> {
                     format!("Path.samefile() got multiple values for argument '{name}'")
                 });
             } else if name == "other_path" {
-                other = Some(&keyword.value);
+                other = Some(keyword.value());
             } else {
                 self.graph
                     .checked_keywords(self.module, std::iter::once(keyword.range()));
@@ -43,7 +43,7 @@ impl Checker<'_> {
             }
         }
         if args.len() > 1 {
-            for extra in &args[1..] {
+            for extra in args.slice(1..) {
                 self.graph
                     .checked_excess_argument(self.module, extra.range());
             }
@@ -82,7 +82,12 @@ impl Checker<'_> {
         )
     }
 
-    fn samefile_other(&mut self, left: Expr, other: Expr, at: &ast::Expr) -> Result<Expr, String> {
+    fn samefile_other(
+        &mut self,
+        left: Expr,
+        other: Expr,
+        at: ast::Expr<'_>,
+    ) -> Result<Expr, String> {
         if other.ty == Type::Path {
             let mut scope = calls::ArgumentScope::default();
             let stat = self.follow_stat(other);
@@ -97,14 +102,19 @@ impl Checker<'_> {
         if let Type::Class(id) = other.ty
             && self.classes.has_concrete_subclasses(id)
         {
-            return self.dispatch_record(id, other, at, |checker, _, receiver| {
+            return self.dispatch_record(id, other, &at, |checker, _, receiver| {
                 checker.samefile_exact(left.clone(), receiver, at)
             });
         }
         self.samefile_exact(left, other, at)
     }
 
-    fn samefile_exact(&mut self, left: Expr, other: Expr, at: &ast::Expr) -> Result<Expr, String> {
+    fn samefile_exact(
+        &mut self,
+        left: Expr,
+        other: Expr,
+        at: ast::Expr<'_>,
+    ) -> Result<Expr, String> {
         let path = self.constructor_part(other.clone(), at, Type::Path)?;
         let path = self.concrete_from_part(path, at)?;
         let fallback = self.follow_stat(path);
@@ -175,13 +185,18 @@ impl Checker<'_> {
     /// Ordinary attribute lookup may yield a bound method, a property, or an
     /// instance field. Only AttributeError while looking it up or calling it
     /// triggers Path's conversion fallback.
-    fn samefile_stat_call(&mut self, other: &Expr, at: &ast::Expr) -> Result<Option<Expr>, String> {
+    fn samefile_stat_call(
+        &mut self,
+        other: &Expr,
+        at: ast::Expr<'_>,
+    ) -> Result<Option<Expr>, String> {
         let Type::Class(class) = other.ty else {
             return Ok(None);
         };
-        self.require_protocol(class, "stat", at)?;
+        self.require_protocol(class, "stat", &at)?;
         let call = fspath::protocol_call(at, "stat");
-        let attribute = call.func.as_attribute_expr().unwrap();
+        let call = call.root();
+        let attribute = call.func().as_attribute_expr().unwrap();
         let result = self.types.stat_result();
         let record = &self.classes.declarations.definitions[class];
         let value = if let Some(method) = self.classes.methods[class].get("stat").cloned() {
@@ -189,7 +204,7 @@ impl Checker<'_> {
                 != crate::classes::MethodKind::Property
             {
                 return self
-                    .call_path_method(&call, other.clone(), &method, result)
+                    .call_path_method(call, other.clone(), &method, result)
                     .map(Some);
             }
             self.direct_class_attribute(attribute, class, Some(other.clone()), None)?
@@ -203,10 +218,15 @@ impl Checker<'_> {
         } else {
             return Ok(None);
         };
-        self.invoke_path_value(&call, value, None, result).map(Some)
+        self.invoke_path_value(call, value, None, result).map(Some)
     }
 
-    fn samefile_stats(&mut self, left: Expr, right: Expr, at: &ast::Expr) -> Result<Expr, String> {
+    fn samefile_stats(
+        &mut self,
+        left: Expr,
+        right: Expr,
+        at: ast::Expr<'_>,
+    ) -> Result<Expr, String> {
         if let Some(selected) = self.map_path_protocol_arms(&right, at, |checker, arm| {
             checker.samefile_stats(left.clone(), arm, at)
         })? {
@@ -215,7 +235,7 @@ impl Checker<'_> {
         if let Type::Class(class) = right.ty
             && self.classes.has_concrete_subclasses(class)
         {
-            return self.dispatch_record(class, right, at, |checker, _, exact| {
+            return self.dispatch_record(class, right, &at, |checker, _, exact| {
                 checker.samefile_exact_stats(left.clone(), exact, at)
             });
         }
@@ -226,7 +246,7 @@ impl Checker<'_> {
         &mut self,
         left: Expr,
         right: Expr,
-        at: &ast::Expr,
+        at: ast::Expr<'_>,
     ) -> Result<Expr, String> {
         let mut equal_field = |index| -> Result<Expr, String> {
             let a = Expr {
@@ -254,7 +274,7 @@ impl Checker<'_> {
         &mut self,
         integer: Expr,
         field: Expr,
-        at: &ast::Expr,
+        at: ast::Expr<'_>,
     ) -> Result<Expr, String> {
         if let Some(selected) = self.map_path_protocol_arms(&field, at, |checker, arm| {
             checker.samefile_number_equal(integer.clone(), arm, at)
@@ -294,7 +314,7 @@ impl Checker<'_> {
             _ => {
                 return Err(error(
                     self.source,
-                    at,
+                    &at,
                     "cannot compare this stat attribute with a native inode or device number",
                 ));
             }
@@ -302,7 +322,12 @@ impl Checker<'_> {
         Ok(pipelines::compare(Compare::Equal, integer, field))
     }
 
-    fn samefile_field(&mut self, stat: Expr, index: usize, at: &ast::Expr) -> Result<Expr, String> {
+    fn samefile_field(
+        &mut self,
+        stat: Expr,
+        index: usize,
+        at: ast::Expr<'_>,
+    ) -> Result<Expr, String> {
         if stat.ty == self.types.stat_result() {
             return Ok(Expr {
                 ty: Type::Int,
@@ -311,10 +336,10 @@ impl Checker<'_> {
         }
         let name = crate::types::STAT_SEQUENCE_FIELDS[index];
         if let Type::Class(id) = stat.ty {
-            self.require_protocol(id, name, at)?;
+            self.require_protocol(id, name, &at)?;
             let item = &self.classes.declarations.definitions[id];
             let attribute = fspath::protocol_call(at, name);
-            let attribute = attribute.func.as_attribute_expr().unwrap();
+            let attribute = attribute.root().func().as_attribute_expr().unwrap();
             let value = if self.classes.methods[id].contains_key(name) {
                 Some(self.direct_class_attribute(attribute, id, Some(stat.clone()), None)?)
             } else if item.static_bindings.contains_key(name) {

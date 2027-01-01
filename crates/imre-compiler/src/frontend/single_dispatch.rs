@@ -248,7 +248,7 @@ impl Checker<'_> {
     pub(super) fn pack_callback_value(
         &mut self,
         value: Expr,
-        arg: &ast::Expr,
+        arg: ast::Expr<'_>,
         ty: Type,
     ) -> Result<Expr, String> {
         if value.ty == ty {
@@ -259,7 +259,7 @@ impl Checker<'_> {
         let frame = callback_frame(self.types, self.classes, value).ok_or_else(|| {
             error(
                 self.source,
-                arg,
+                &arg,
                 "this callback argument needs a known builtin class",
             )
         })?;
@@ -267,7 +267,7 @@ impl Checker<'_> {
     }
 
     /// An unbound function cannot retain its dispatcher through a captured receiver.
-    fn dispatch_target(&mut self, node: &ast::Expr) -> Result<Expr, String> {
+    fn dispatch_target(&mut self, node: ast::Expr<'_>) -> Result<Expr, String> {
         let value = self.expr(node)?;
         let unbound = match &value.kind {
             ExprKind::Callable { receiver: None, .. }
@@ -281,24 +281,24 @@ impl Checker<'_> {
         if !unbound || self.types.dispatcher(value.ty).is_some() {
             return Err(error(
                 self.source,
-                node,
+                &node,
                 "single dispatch requires an unbound native function with a known signature",
             ));
         }
         Ok(value)
     }
 
-    pub(super) fn single_dispatch(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn single_dispatch(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         self.reject_builtin_keywords(call)?;
-        let [node] = call.arguments.args.as_ref() else {
+        let Some([node]) = call.arguments().args().as_array() else {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "singledispatch needs one function",
             ));
         };
         let target = self.dispatch_target(node)?;
-        self.new_dispatcher(target, self.declared_function_text(node), call)
+        self.new_dispatcher(target, self.declared_function_text(node), &call)
     }
 
     fn new_dispatcher(
@@ -404,9 +404,9 @@ impl Checker<'_> {
         &mut self,
         receiver: &Expr,
         layout: DispatchFunction,
-        attribute: &ast::ExprAttribute,
+        attribute: ast::ExprAttribute<'_>,
     ) -> Option<Expr> {
-        let (index, ty) = match attribute.attr.as_str() {
+        let (index, ty) = match attribute.attr().as_str() {
             "__wrapped__" => return Some(original(receiver.clone(), layout)),
             "__name__" => (0, Type::Str),
             "__doc__" => (1, self.types.optional(Type::Str)),
@@ -441,14 +441,14 @@ impl Checker<'_> {
         ));
         // A local function definition cannot be rebound. Its dispatcher copies the
         // docstring once, and register only mutates the separate implementation table.
-        if attribute.attr.as_str() == "__doc__"
-            && let Some(binding) = self.local_function_binding(&attribute.value)
+        if attribute.attr().as_str() == "__doc__"
+            && let Some(binding) = self.local_function_binding(attribute.value())
             && binding
                 .value_slot
                 .is_some_and(|slot| matches!(receiver.kind, ExprKind::Local(id) if id == slot))
-            && let Ok(function) = binding.target(self.source, attribute)
+            && let Ok(function) = binding.target(self.source, &attribute)
             && self
-                .function_text(self.module, &function.definition)
+                .function_text(self.module, function.definition.node())
                 .doc
                 .is_some()
         {
@@ -462,23 +462,25 @@ impl Checker<'_> {
 
     pub(super) fn single_dispatch_method(
         &mut self,
-        call: &ast::ExprCall,
-        attr: &ast::ExprAttribute,
+        call: ast::ExprCall<'_>,
+        attr: ast::ExprAttribute<'_>,
         receiver: Expr,
         layout: DispatchFunction,
     ) -> Result<Expr, String> {
-        let name = attr.attr.as_str();
+        let name = attr.attr().as_str();
         if name == "__wrapped__" {
             return self.invoke(call, original(receiver, layout));
         }
         self.reject_builtin_keywords(call)?;
-        let (class, registration) = match (name, call.arguments.args.as_ref()) {
-            ("dispatch", [class]) => (class, None),
-            ("register", [class, target]) => (class, Some(target)),
+        let (class, registration) = match (name, call.arguments().args()) {
+            ("dispatch", items0) if let Some([class]) = items0.as_array() => (class, None),
+            ("register", items0) if let Some([class, target]) = items0.as_array() => {
+                (class, Some(target))
+            }
             _ => {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "native single dispatch supports dispatch(cls) and register(cls, function)",
                 ));
             }
@@ -486,7 +488,7 @@ impl Checker<'_> {
         let selection = self.dispatch_selection(receiver, layout, class)?;
         if let Some(node) = registration {
             let target = self.dispatch_target(node)?;
-            selection.apply(self, target, node)
+            selection.apply(self, target, &node)
         } else {
             Ok(selection
                 .scope
@@ -498,7 +500,7 @@ impl Checker<'_> {
         &mut self,
         receiver: Expr,
         layout: DispatchFunction,
-        class: &ast::Expr,
+        class: ast::Expr<'_>,
     ) -> Result<Registration, String> {
         let mut scope = calls::ArgumentScope::default();
         let table = scope.hold(self, field(context(receiver, layout), 1, layout.registry));
@@ -506,7 +508,7 @@ impl Checker<'_> {
         if class_value.ty != Type::BuiltinClass {
             return Err(error(
                 self.source,
-                class,
+                &class,
                 "single dispatch requires a builtin class object",
             ));
         }
@@ -519,20 +521,20 @@ impl Checker<'_> {
         })
     }
 
-    fn registration(&mut self, expression: &ast::Expr) -> Result<Option<Registration>, String> {
-        let ast::Expr::Call(call) = expression else {
+    fn registration(&mut self, expression: ast::Expr<'_>) -> Result<Option<Registration>, String> {
+        let ast::ExprKind::Call(call) = expression.classify() else {
             return Ok(None);
         };
-        let ast::Expr::Attribute(attr) = &*call.func else {
+        let ast::ExprKind::Attribute(attr) = call.func().classify() else {
             return Ok(None);
         };
-        if attr.attr.as_str() != "register" {
+        if attr.attr().as_str() != "register" {
             return Ok(None);
         }
-        let [class] = call.arguments.args.as_ref() else {
+        let Some([class]) = call.arguments().args().as_array() else {
             return Ok(None);
         };
-        let receiver = self.expr(&attr.value)?;
+        let receiver = self.expr(attr.value())?;
         let Some(layout) = self.types.dispatcher(receiver.ty) else {
             return Ok(None);
         };
@@ -542,18 +544,18 @@ impl Checker<'_> {
 
     pub(super) fn local_dispatch_decorator(
         &mut self,
-        def: &ast::StmtFunctionDef,
+        def: ast::StmtFunctionDef<'_>,
     ) -> Result<Option<LocalDecorator>, String> {
-        let [decorator] = def.decorator_list.as_slice() else {
+        let Some([decorator]) = def.decorator_list().as_array() else {
             return Ok(None);
         };
-        if self.resolve(&decorator.expression)
+        if self.resolve(decorator.expression())
             == Some(Binding::Intrinsic(Intrinsic::SingleDispatch))
         {
             Ok(Some(LocalDecorator::Dispatch))
         } else {
             Ok(self
-                .registration(&decorator.expression)?
+                .registration(decorator.expression())?
                 .map(Box::new)
                 .map(LocalDecorator::Register))
         }
@@ -563,32 +565,32 @@ impl Checker<'_> {
         &mut self,
         decorator: LocalDecorator,
         target: Expr,
-        def: &ast::StmtFunctionDef,
+        def: ast::StmtFunctionDef<'_>,
     ) -> Result<Expr, String> {
         match decorator {
             LocalDecorator::Dispatch => {
-                self.new_dispatcher(target, Some(self.function_text(self.module, def)), def)
+                self.new_dispatcher(target, Some(self.function_text(self.module, def)), &def)
             }
-            LocalDecorator::Register(selection) => selection.apply(self, target, def),
+            LocalDecorator::Register(selection) => selection.apply(self, target, &def),
         }
     }
 
     pub(super) fn immediate_registration(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Option<Expr>, String> {
-        let Some(selection) = self.registration(&call.func)? else {
+        let Some(selection) = self.registration(call.func())? else {
             return Ok(None);
         };
         self.reject_builtin_keywords(call)?;
-        let [implementation] = call.arguments.args.as_ref() else {
+        let Some([implementation]) = call.arguments().args().as_array() else {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "a dispatch registration decorator needs one function",
             ));
         };
         let target = self.dispatch_target(implementation)?;
-        selection.apply(self, target, implementation).map(Some)
+        selection.apply(self, target, &implementation).map(Some)
     }
 }

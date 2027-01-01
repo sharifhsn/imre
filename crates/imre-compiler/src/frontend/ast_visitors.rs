@@ -14,7 +14,7 @@ fn call(id: usize, values: Vec<Expr>) -> Expr {
 impl Checker<'_> {
     pub(super) fn visit_syntax(
         &mut self,
-        site: &ast::ExprCall,
+        site: ast::ExprCall<'_>,
         class: usize,
         receiver: Expr,
         node: Expr,
@@ -23,7 +23,7 @@ impl Checker<'_> {
         let fail = || {
             error(
                 self.source,
-                site,
+                &site,
                 "syntax traversal requires an ordinary visitor with (self, node) methods returning None",
             )
         };
@@ -45,7 +45,7 @@ impl Checker<'_> {
             return Err(fail());
         }
         let ast = python_ast::tree(Kind::Ast);
-        let node = self.coerce(node, ast, site)?;
+        let node = self.coerce(node, ast, &site)?;
         let walk = self
             .graph
             .bundled_definition(crate::modules::AST_TRAVERSAL, "generic_visit")
@@ -81,7 +81,7 @@ impl Checker<'_> {
             if self.classes.source_method(class, name).is_none() {
                 return Ok(None);
             }
-            self.require_protocol(class, name, site)?;
+            self.require_protocol(class, name, &site)?;
             let sig = self.classes.methods[class].get(name).ok_or_else(fail)?;
             let [this, arg] = sig.params.as_slice() else {
                 return Err(fail());

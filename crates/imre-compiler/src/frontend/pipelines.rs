@@ -34,19 +34,19 @@ pub(super) fn generator_frame(module: String, mut body: Vec<Statement>) -> State
 /// Source order matters when both arguments are written by name. In
 /// particular the counter expression can precede evaluation of the iterable.
 pub(super) fn enumerate_arguments(
-    call: &ast::ExprCall,
-) -> Option<(&ast::Expr, Option<&ast::Expr>)> {
+    call: ast::ExprCall<'_>,
+) -> Option<(ast::Expr<'_>, Option<ast::Expr<'_>>)> {
     let mut values = [None; 2];
-    for (i, arg) in call.arguments.args.iter().enumerate() {
+    for (i, arg) in call.arguments().args().iter().enumerate() {
         *values.get_mut(i)? = Some(arg);
     }
-    for keyword in &call.arguments.keywords {
-        let index = match keyword.arg.as_ref()?.as_str() {
+    for keyword in call.arguments().keywords() {
+        let index = match keyword.arg().as_ref()?.as_str() {
             "iterable" => 0,
             "start" => 1,
             _ => return None,
         };
-        if values[index].replace(&keyword.value).is_some() {
+        if values[index].replace(keyword.value()).is_some() {
             return None;
         }
     }
@@ -66,35 +66,45 @@ fn byte_split_source(source: &Iteration) -> Option<(&Expr, u8)> {
 }
 
 /// A skipped field must fail the guard without any observable evaluation.
-fn substring_guard(test: &ast::ExprCompare) -> Option<(&ast::ExprStringLiteral, &ast::ExprName)> {
-    let ([left, right], [op]) = (test.operands.as_ref(), test.ops.as_ref()) else {
+fn substring_guard(
+    test: ast::ExprCompare<'_>,
+) -> Option<(ast::ExprStringLiteral<'_>, ast::ExprName<'_>)> {
+    let (Some([left, right]), Some([op])) = (test.operands().as_array(), test.ops().as_array())
+    else {
         return None;
     };
-    if *op == ast::CmpOp::In {
+    if op == ast::CmpOp::In {
         return Some((left.as_string_literal_expr()?, right.as_name_expr()?));
     }
 
     // A whole-field find returns -1 or a nonnegative position.
-    let (literal, expected) = match (op, right) {
+    let (literal, expected) = match (op, right.classify()) {
         (ast::CmpOp::GtE, _) => (right, 0),
-        (ast::CmpOp::NotEq | ast::CmpOp::Gt, ast::Expr::UnaryOp(n)) if n.op == UnaryOp::USub => {
-            (n.operand.as_ref(), 1)
+        (ast::CmpOp::NotEq | ast::CmpOp::Gt, ast::ExprKind::UnaryOp(n))
+            if n.op() == UnaryOp::USub =>
+        {
+            (n.operand(), 1)
         }
         _ => return None,
     };
-    if !matches!(&literal.as_number_literal_expr()?.value, ast::Number::Int(n) if n.as_i64() == Some(expected))
+    if !matches!(&literal.as_number_literal_expr()?.value(), ast::Number::Int(n) if n.as_i64() == Some(expected))
     {
         return None;
     }
     let call = left.as_call_expr()?;
-    let method = call.func.as_attribute_expr()?;
-    let [ast::Expr::StringLiteral(needle)] = call.arguments.args.as_ref() else {
+    let method = call.func().as_attribute_expr()?;
+    let Some([ast::ExprKind::StringLiteral(needle)]) = call
+        .arguments()
+        .args()
+        .as_array()
+        .map(|nodes| nodes.map(|node| node.classify()))
+    else {
         return None;
     };
-    if method.attr.as_str() != "find" || !call.arguments.keywords.is_empty() {
+    if method.attr().as_str() != "find" || !call.arguments().keywords().is_empty() {
         return None;
     }
-    Some((needle, method.value.as_name_expr()?))
+    Some((needle, method.value().as_name_expr()?))
 }
 
 /// One native index test and step, used by both ordinary loops and resumable pulls.
@@ -261,15 +271,16 @@ impl ClauseLowering for GeneratorClauses<'_, '_> {
         checker.forget_comprehension_writes(plan, depth);
     }
 
-    fn input(&mut self, clause: &ast::Comprehension) -> Result<Prepared, String> {
-        let source = self.checker.expansion_input(&clause.iter, None)?;
+    fn input(&mut self, clause: ast::Comprehension<'_>) -> Result<Prepared, String> {
+        let source = self.checker.expansion_input(clause.iter(), None)?;
         let source = self.checker.fuse_split(source);
-        self.checker.prepare_iteration(source, &clause.iter, false)
+        self.checker
+            .prepare_iteration(source, &clause.iter(), false)
     }
 
     fn with_target(
         &mut self,
-        target: &ast::Expr,
+        target: ast::Expr<'_>,
         mut input: Prepared,
         _: Output<'_>,
         body: impl FnOnce(&mut Self) -> Result<(Vec<Expr>, Expr), String>,
@@ -285,7 +296,7 @@ impl ClauseLowering for GeneratorClauses<'_, '_> {
         Ok(yielded)
     }
 
-    fn filter(&mut self, test: &ast::Expr) -> Result<Expr, String> {
+    fn filter(&mut self, test: ast::Expr<'_>) -> Result<Expr, String> {
         self.checker.filter(test)
     }
 }
@@ -327,7 +338,7 @@ impl Prepared {
     fn bind_ready_row<B: unpacking::PatternBinder>(
         &mut self,
         binder: &mut B,
-        target: &ast::Expr,
+        target: ast::Expr<'_>,
         row: Expr,
     ) -> StdResult<usize, B::Error> {
         if matches!(self.next.first(), Some(Statement::Clear(slot)) if *slot == self.value) {
@@ -345,7 +356,7 @@ impl Prepared {
     pub(super) fn bind_loop_target<B: unpacking::PatternBinder>(
         &mut self,
         binder: &mut B,
-        target: &ast::Expr,
+        target: ast::Expr<'_>,
     ) -> StdResult<&[Statement], B::Error> {
         let row = binder.pattern_local(self.value);
         if row.ty != Type::Unrepresented || target.is_name_expr() {
@@ -444,8 +455,8 @@ pub(super) enum CallbackPipeline<'e> {
     Adapter(Adapter),
     Map,
     MapBuiltin {
-        converter: &'e ast::ExprName,
-        source: &'e ast::Expr,
+        converter: ast::ExprName<'e>,
+        source: ast::Expr<'e>,
     },
 }
 
@@ -459,8 +470,8 @@ enum PipelineBuiltin<'e> {
 
 enum ItemCallback<'e, 's> {
     Value(Expr),
-    Function(&'e ast::Expr, &'s Signature),
-    Lambda(&'e ast::ExprLambda),
+    Function(ast::Expr<'e>, &'s Signature),
+    Lambda(ast::ExprLambda<'e>),
 }
 
 impl ItemCallback<'_, '_> {
@@ -491,7 +502,7 @@ impl ItemCallback<'_, '_> {
                         inference.learn_parameter(signature.id, index, item);
                     }
                 }
-                checker.callable_value(signature, None, None, expression)
+                checker.callable_value(signature, None, None, &expression)
             }
         }
     }
@@ -503,15 +514,15 @@ impl Checker<'_> {
         &mut self,
         list: Expr,
         element: Type,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
-        let [arg] = call.arguments.args.as_slice() else {
-            return Err(self.unsupported_builtin("list.index", call));
+        let Some([arg]) = call.arguments().args().as_array() else {
+            return Err(self.unsupported_builtin("list.index", &call));
         };
         let identity =
             matches!(element, Type::Class(base) if self.classes.uses_object_equality(base));
         if !fixed_positional_arguments(call) || !(identity || self.types.ordered_key(element)) {
-            return Err(self.unsupported_builtin("list.index", call));
+            return Err(self.unsupported_builtin("list.index", &call));
         }
         let value = self.expr_expected(arg, element)?;
         let mut scope = calls::ArgumentScope::default();
@@ -843,19 +854,19 @@ impl Checker<'_> {
 
 /// These constructors have observable acquisition timing and cannot be passed
 /// into an eager comprehension helper as ordinary captured container values.
-pub(super) fn is_pipeline_expression(checker: &Checker<'_>, expression: &ast::Expr) -> bool {
-    let ast::Expr::Call(call) = expression else {
-        return matches!(expression, ast::Expr::Generator(_));
+pub(super) fn is_pipeline_expression(checker: &Checker<'_>, expression: ast::Expr<'_>) -> bool {
+    let ast::ExprKind::Call(call) = expression.classify() else {
+        return matches!(expression.classify(), ast::ExprKind::Generator(_));
     };
-    let binding = checker.resolve(&call.func);
+    let binding = checker.resolve(call.func());
     checker.generator_signature(binding).is_some()
         || matches!(binding, Some(Binding::Intrinsic(Intrinsic::LazyAdapter(_))))
         || binding == Some(Binding::Intrinsic(Intrinsic::ZipLongest))
         || binding == Some(Binding::Intrinsic(Intrinsic::Chain))
         || checker.is_chain_from_iterable(call)
         || checker.pipeline_builtin(call).is_some()
-        || matches!(&*call.func, ast::Expr::Attribute(attribute)
-            if matches!(attribute.attr.as_str(), "iterdir" | "glob" | "rglob" | "walk"))
+        || matches!(call.func().classify(), ast::ExprKind::Attribute(attribute)
+            if matches!(attribute.attr().as_str(), "iterdir" | "glob" | "rglob" | "walk"))
 }
 
 pub(super) fn binary(operation: Binary, left: Expr, right: Expr) -> Expr {
@@ -921,55 +932,59 @@ pub(super) fn check_range_step(step: Expr) -> Statement {
 }
 
 impl<'s> Checker<'s> {
-    fn is_chain_from_iterable(&self, call: &ast::ExprCall) -> bool {
-        let ast::Expr::Attribute(method) = &*call.func else {
+    fn is_chain_from_iterable(&self, call: ast::ExprCall<'_>) -> bool {
+        let ast::ExprKind::Attribute(method) = call.func().classify() else {
             return false;
         };
-        let receiver = &*method.value;
-        let mut root = receiver;
-        while let ast::Expr::Attribute(attr) = root {
-            root = &attr.value;
+        let receiver = &method.value();
+        let mut root = *receiver;
+        while let ast::ExprKind::Attribute(attr) = root.classify() {
+            root = attr.value();
         }
-        method.attr.as_str() == "from_iterable"
+        method.attr().as_str() == "from_iterable"
             && root
                 .as_name_expr()
-                .is_some_and(|n| !self.names.contains_key(n.id.as_str()))
-            && self.resolve(receiver) == Some(Binding::Intrinsic(Intrinsic::Chain))
+                .is_some_and(|n| !self.names.contains_key(n.id()))
+            && self.resolve(*receiver) == Some(Binding::Intrinsic(Intrinsic::Chain))
     }
 
     /// Only the literal substring test runs for a skipped field.
-    pub(super) fn split_guard<'a>(&self, loop_: &'a ast::StmtFor) -> Option<&'a str> {
+    pub(super) fn split_guard<'a>(&self, loop_: ast::StmtFor<'a>) -> Option<&'a str> {
         if self.graph.plain_native {
             return None;
         }
-        let Some([ast::Expr::Name(index), ast::Expr::Name(field)]) =
-            pattern_elements(&loop_.target)
+        let Some([ast::ExprKind::Name(index), ast::ExprKind::Name(field)]) =
+            pattern_elements(loop_.target()).and_then(imre_ast::expr_pair)
         else {
             return None;
         };
-        let [ast::Stmt::If(guard)] = loop_.body.as_slice() else {
+        let Some([ast::StmtKind::If(guard)]) = loop_
+            .body()
+            .as_array()
+            .map(|nodes| nodes.map(|node| node.classify()))
+        else {
             return None;
         };
-        let ast::Expr::Compare(test) = &*guard.test else {
+        let ast::ExprKind::Compare(test) = guard.test().classify() else {
             return None;
         };
         let (needle, subject) = substring_guard(test)?;
-        (index.id != field.id
+        (index.id() != field.id()
             && self
                 .names
-                .get(index.id.as_str())
+                .get(index.id())
                 .is_none_or(|&slot| self.local(slot).ty == Type::Int)
             && self
                 .names
-                .get(field.id.as_str())
+                .get(field.id())
                 .is_none_or(|&slot| self.local(slot).ty == Type::Str)
-            && guard.elif_else_clauses.is_empty()
-            && subject.id == field.id
+            && guard.elif_else_clauses().is_empty()
+            && subject.id() == field.id()
             && {
-                let writes = narrowing::assigned_names(&guard.body);
-                !writes.contains(index.id.as_str()) && !writes.contains(field.id.as_str())
+                let writes = narrowing::assigned_names(guard.body());
+                !writes.contains(index.id()) && !writes.contains(field.id())
             })
-        .then(|| needle.value.to_str())
+        .then(|| needle.value().to_str())
     }
 
     fn matching_fields(&mut self, cursor: Expr) -> Prepared {
@@ -1011,19 +1026,19 @@ impl<'s> Checker<'s> {
         }
     }
 
-    pub(super) fn is_accumulate(&self, call: &ast::ExprCall, binding: Option<Binding>) -> bool {
+    pub(super) fn is_accumulate(&self, call: ast::ExprCall<'_>, binding: Option<Binding>) -> bool {
         matches!(
             binding,
             Some(Binding::Intrinsic(Intrinsic::Named("itertools.accumulate")))
         ) && self
             .graph
             .session
-            .is_stdlib_class(self.module, &call.func, "itertools", "accumulate")
+            .is_stdlib_class(self.module, call.func(), "itertools", "accumulate")
     }
 
     pub(super) fn accumulate_args(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<AccumulateArgs, String> {
         let positional = ParameterKind::PositionalOrKeyword;
         let params = [
@@ -1052,14 +1067,14 @@ impl<'s> Checker<'s> {
                 }
                 checker.evaluated_argument(node)
             })
-            .map_err(|_| self.unsupported_builtin("itertools.accumulate", call))?;
+            .map_err(|_| self.unsupported_builtin("itertools.accumulate", &call))?;
         let [source, func, start] = args.order[..] else {
             unreachable!()
         };
         let Some(element @ (Type::Int | Type::Float)) =
             self.cursor_source_element(args.values[source].ty)
         else {
-            return Err(self.unsupported_builtin("itertools.accumulate", call));
+            return Err(self.unsupported_builtin("itertools.accumulate", &call));
         };
         let operation = args.values[func].ty;
         if (operation != Type::None
@@ -1069,7 +1084,7 @@ impl<'s> Checker<'s> {
                 .is_some_and(|(params, result)| params == [element, element] && result == element))
             || (args.values[start].ty != Type::None && args.values[start].ty != element)
         {
-            return Err(self.unsupported_builtin("itertools.accumulate", call));
+            return Err(self.unsupported_builtin("itertools.accumulate", &call));
         }
         let mut scope = calls::ArgumentScope::default();
         let values: Vec<_> = args
@@ -1090,7 +1105,7 @@ impl<'s> Checker<'s> {
     /// may mutate the source or raise StopIteration during an addition.
     pub(super) fn prepare_accumulate(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         args: AccumulateArgs,
     ) -> Result<Prepared, String> {
         let AccumulateArgs {
@@ -1103,7 +1118,7 @@ impl<'s> Checker<'s> {
         let mut input = if self.types.cursor_element(source.ty).is_some() {
             self.prepare_cursor(source, element)
         } else {
-            self.prepare_container(source, false, call, false)?
+            self.prepare_container(source, false, &call, false)?
         };
         scope.body.append(&mut input.evaluate);
         scope.body.append(&mut input.acquire);
@@ -1187,8 +1202,8 @@ impl<'s> Checker<'s> {
         })
     }
 
-    fn pipeline_builtin<'e>(&self, call: &'e ast::ExprCall) -> Option<PipelineBuiltin<'e>> {
-        Some(match self.builtin_name(&call.func)? {
+    fn pipeline_builtin<'e>(&self, call: ast::ExprCall<'e>) -> Option<PipelineBuiltin<'e>> {
+        Some(match self.builtin_name(call.func())? {
             "iter" => PipelineBuiltin::Iter,
             "zip" => PipelineBuiltin::Zip,
             "reversed" => PipelineBuiltin::Reversed,
@@ -1201,7 +1216,7 @@ impl<'s> Checker<'s> {
 
     pub(super) fn bound_callback_pipeline<'e>(
         &self,
-        call: &'e ast::ExprCall,
+        call: ast::ExprCall<'e>,
     ) -> Option<CallbackPipeline<'e>> {
         match self.pipeline_builtin(call)? {
             PipelineBuiltin::Callback(callback) => Some(callback),
@@ -1209,10 +1224,14 @@ impl<'s> Checker<'s> {
         }
     }
 
-    fn map_callback<'e>(&self, call: &'e ast::ExprCall) -> CallbackPipeline<'e> {
-        if let [first @ ast::Expr::Name(converter), source] = call.arguments.args.as_slice()
+    fn map_callback<'e>(&self, call: ast::ExprCall<'e>) -> CallbackPipeline<'e> {
+        if let Some((first @ ast::ExprKind::Name(converter), source)) = call
+            .arguments()
+            .args()
+            .as_array()
+            .map(|[node0, node1]| (node0.classify(), node1))
             && matches!(
-                self.builtin_name(first),
+                self.builtin_name(first.view()),
                 Some("tuple" | "int" | "str" | "ord" | "type")
             )
         {
@@ -1224,7 +1243,7 @@ impl<'s> Checker<'s> {
     /// Recognizes only sealed constructor syntax at a direct consumer boundary.
     pub(super) fn pipeline_input(
         &mut self,
-        expression: &ast::Expr,
+        expression: ast::Expr<'_>,
         element: Option<Type>,
         split_needle: Option<&str>,
         join: Option<&mut RowJoin<'_>>,
@@ -1237,15 +1256,15 @@ impl<'s> Checker<'s> {
         if let Some(input) = self.enum_iteration(expression) {
             return Ok(Some(input));
         }
-        if let ast::Expr::Generator(generator) = expression {
+        if let ast::ExprKind::Generator(generator) = expression.classify() {
             return Ok(Some(Iteration::Prepared(
                 self.generator_input(generator, element, None, join)?,
             )));
         }
-        let ast::Expr::Call(call) = expression else {
+        let ast::ExprKind::Call(call) = expression.classify() else {
             return Ok(None);
         };
-        let binding = self.resolve(&call.func);
+        let binding = self.resolve(call.func());
         if let Some(Binding::Intrinsic(Intrinsic::LazyAdapter(op))) = binding {
             let input = match op {
                 Adapter::Pairwise => self.pairwise_input(call, element)?,
@@ -1279,7 +1298,7 @@ impl<'s> Checker<'s> {
             ))
         ) {
             let cursor = self.call(call)?;
-            return self.iteration_value(cursor, false, call).map(Some);
+            return self.iteration_value(cursor, false, &call).map(Some);
         }
         if binding == Some(Binding::Intrinsic(Intrinsic::ZipLongest)) {
             return Ok(Some(Iteration::Prepared(self.longest_input(call)?)));
@@ -1333,23 +1352,23 @@ impl<'s> Checker<'s> {
         if binding.is_some() {
             return Ok(None);
         }
-        if let ast::Expr::Attribute(attribute) = &*call.func
-            && attribute.attr.as_str() == "values"
-            && self.class_reference(&attribute.value).is_none()
+        if let ast::ExprKind::Attribute(attribute) = call.func().classify()
+            && attribute.attr().as_str() == "values"
+            && self.class_reference(attribute.value()).is_none()
         {
-            let receiver = self.expr(&attribute.value)?;
+            let receiver = self.expr(attribute.value())?;
             return self
                 .mapping_values_iteration(call, attribute, receiver)
                 .map(Some);
         }
-        if let ast::Expr::Attribute(attribute) = &*call.func
+        if let ast::ExprKind::Attribute(attribute) = call.func().classify()
             && matches!(
-                attribute.attr.as_str(),
+                attribute.attr().as_str(),
                 "iterdir" | "glob" | "rglob" | "walk"
             )
-            && self.class_reference(&attribute.value).is_none()
+            && self.class_reference(attribute.value()).is_none()
         {
-            let receiver = self.expr(&attribute.value)?;
+            let receiver = self.expr(attribute.value())?;
             let iterable = match receiver.ty {
                 Type::Path => self.path_method(receiver, attribute, call)?,
                 Type::Class(class) => {
@@ -1358,30 +1377,30 @@ impl<'s> Checker<'s> {
                 _ => {
                     return Err(error(
                         self.source,
-                        call,
+                        &call,
                         "directory iteration requires pathlib.Path",
                     ));
                 }
             };
-            return self.iteration_value(iterable, false, call).map(Some);
+            return self.iteration_value(iterable, false, &call).map(Some);
         }
         let Some(pipeline) = self.pipeline_builtin(call) else {
             return Ok(None);
         };
         let input = match pipeline {
-            PipelineBuiltin::Iter if call.arguments.args.len() == 1 => return Ok(None),
+            PipelineBuiltin::Iter if call.arguments().args().len() == 1 => return Ok(None),
             PipelineBuiltin::Iter => self.sentinel_input(call)?,
             PipelineBuiltin::Zip => self.zip_input(call, element)?,
             PipelineBuiltin::Reversed => {
-                if !call.arguments.keywords.is_empty() || call.arguments.args.len() != 1 {
+                if !call.arguments().keywords().is_empty() || call.arguments().args().len() != 1 {
                     return Err(error(
                         self.source,
-                        call,
+                        &call,
                         "reversed requires one positional sequence",
                     ));
                 }
-                let source = &call.arguments.args[0];
-                let input = self.expansion_input(source, element)?;
+                let source = &call.arguments().args().at(0);
+                let input = self.expansion_input(*source, element)?;
                 let mut input = self.prepare_iteration(input, source, true)?;
                 input.evaluate.append(&mut input.acquire);
                 input
@@ -1393,7 +1412,7 @@ impl<'s> Checker<'s> {
                 let Some((iterable, initial)) = enumerate_arguments(call) else {
                     return Err(error(
                         self.source,
-                        call,
+                        &call,
                         "enumerate requires an iterable and an optional integer start",
                     ));
                 };
@@ -1427,7 +1446,7 @@ impl<'s> Checker<'s> {
                     return Ok(Some(Iteration::Prepared(self.matching_fields(cursor))));
                 }
                 let source = self.fuse_split(source);
-                let mut input = self.prepare_iteration(source, call, false)?;
+                let mut input = self.prepare_iteration(source, &call, false)?;
                 self.hint_empty_iteration(&input, element);
                 let start = if let Some(start) = initial {
                     self.expr_expected(start, Type::Int)?
@@ -1493,11 +1512,11 @@ impl<'s> Checker<'s> {
     }
 
     /// Retain both operands in source order. The reader runs only on a pull.
-    pub(super) fn bytes_until(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn bytes_until(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         self.reject_builtin_keywords(call)?;
         let signature = self.types.callable(vec![], Type::Bytes);
-        let producer = self.expr_expected(&call.arguments.args[0], signature)?;
-        let stop = self.expr_expected(&call.arguments.args[1], Type::Bytes)?;
+        let producer = self.expr_expected(call.arguments().args().at(0), signature)?;
+        let stop = self.expr_expected(call.arguments().args().at(1), Type::Bytes)?;
         Ok(Expr {
             ty: self.types.cursor(Type::Bytes),
             kind: ExprKind::Builtin(Builtin::BytesUntil, vec![producer, stop]),
@@ -1505,18 +1524,23 @@ impl<'s> Checker<'s> {
     }
 
     /// A sentinel iterator owns its stop value and latches exhaustion at first match.
-    fn sentinel_input(&mut self, call: &ast::ExprCall) -> Result<Prepared, String> {
+    fn sentinel_input(&mut self, call: ast::ExprCall<'_>) -> Result<Prepared, String> {
         self.reject_builtin_keywords(call)?;
-        if let [producer, _] = call.arguments.args.as_ref()
-            && !matches!(producer, ast::Expr::Lambda(_))
+        if let Some([producer, _]) = call.arguments().args().as_array()
+            && !matches!(producer.classify(), ast::ExprKind::Lambda(_))
         {
             let cursor = self.bytes_until(call)?;
             return Ok(self.prepare_cursor(cursor, Type::Bytes));
         }
-        let [ast::Expr::Lambda(lambda), sentinel] = call.arguments.args.as_ref() else {
+        let Some((ast::ExprKind::Lambda(lambda), sentinel)) = call
+            .arguments()
+            .args()
+            .as_array()
+            .map(|[node0, node1]| (node0.classify(), node1))
+        else {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "iter requires a nullary lambda and a sentinel",
             ));
         };
@@ -1525,7 +1549,7 @@ impl<'s> Checker<'s> {
         if !matches!(sentinel.ty, Type::Str | Type::Bytes) || item.ty != sentinel.ty {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "iter requires a producer and sentinel of the same exact str or bytes type",
             ));
         }
@@ -1575,19 +1599,19 @@ impl<'s> Checker<'s> {
     /// only when its predecessor is exhausted and the consumer wants another item.
     fn chain_input(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         hint: Option<Type>,
     ) -> Result<Prepared, String> {
         self.reject_builtin_keywords(call)?;
         let mut inputs = Vec::new();
         let mut element = None;
-        for arg in &call.arguments.args {
+        for arg in call.arguments().args() {
             let input = self.expansion_input(arg, hint)?;
-            let input = self.prepare_iteration(input, arg, false)?;
+            let input = self.prepare_iteration(input, &arg, false)?;
             if !input.elementless {
                 let ty = self.locals[input.value];
                 if let Some(previous) = element {
-                    self.expect(previous, ty, arg)?;
+                    self.expect(previous, ty, &arg)?;
                 }
                 element = Some(ty);
             }
@@ -1661,24 +1685,24 @@ impl<'s> Checker<'s> {
     }
 
     /// Acquire the outer iterator at construction and each inner iterator on demand.
-    fn chain_from_iterable(&mut self, call: &ast::ExprCall) -> Result<Prepared, String> {
+    fn chain_from_iterable(&mut self, call: ast::ExprCall<'_>) -> Result<Prepared, String> {
         self.reject_builtin_keywords(call)?;
-        let [source] = call.arguments.args.as_ref() else {
+        let Some([source]) = call.arguments().args().as_array() else {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "chain.from_iterable requires one positional iterable",
             ));
         };
         let input = self.expansion_input(source, None)?;
-        let mut outer = self.prepare_iteration(input, source, false)?;
+        let mut outer = self.prepare_iteration(input, &source, false)?;
         outer.evaluate.append(&mut outer.acquire);
         outer.eager_list = None;
         if outer.elementless {
             return Ok(outer);
         }
 
-        let mut inner = self.prepare_container(self.local(outer.value), false, call, false)?;
+        let mut inner = self.prepare_container(self.local(outer.value), false, &call, false)?;
         let active = self.hidden(Type::Bool);
         let done = self.hidden(Type::Bool);
         outer.evaluate.extend([
@@ -1757,15 +1781,15 @@ impl<'s> Checker<'s> {
     /// Consume a checked private split, or a direct sorted split of a string local.
     pub(super) fn prepared_split_iteration(
         &mut self,
-        expression: &ast::Expr,
+        expression: ast::Expr<'_>,
     ) -> Result<Option<Iteration>, String> {
-        let (input, sorted) = match expression {
-            ast::Expr::Name(_) => (expression, false),
-            ast::Expr::Call(call)
-                if self.unshadowed_builtin(&call.func, "sorted")
-                    && call.arguments.keywords.is_empty() =>
+        let (input, sorted) = match expression.classify() {
+            ast::ExprKind::Name(_) => (expression, false),
+            ast::ExprKind::Call(call)
+                if self.unshadowed_builtin(call.func(), "sorted")
+                    && call.arguments().keywords().is_empty() =>
             {
-                let [input] = call.arguments.args.as_ref() else {
+                let Some([input]) = call.arguments().args().as_array() else {
                     return Ok(None);
                 };
                 (input, true)
@@ -1776,19 +1800,23 @@ impl<'s> Checker<'s> {
             if let Some(&byte) = self.consuming_lists.split_consumers.get(&input.range()) {
                 (self.expr(input)?, byte)
             } else if sorted
-                && let ast::Expr::Call(split) = input
-                && split.arguments.keywords.is_empty()
-                && let [ast::Expr::StringLiteral(sep)] = split.arguments.args.as_ref()
-                && let [byte] = *sep.value.to_str().as_bytes()
-                && let ast::Expr::Attribute(method) = &*split.func
-                && method.attr.as_str() == "split"
-                && let ast::Expr::Name(name) = &*method.value
+                && let ast::ExprKind::Call(split) = input.classify()
+                && split.arguments().keywords().is_empty()
+                && let Some([ast::ExprKind::StringLiteral(sep)]) = split
+                    .arguments()
+                    .args()
+                    .as_array()
+                    .map(|nodes| nodes.map(|node| node.classify()))
+                && let [byte] = *sep.value().to_str().as_bytes()
+                && let ast::ExprKind::Attribute(method) = split.func().classify()
+                && method.attr().as_str() == "split"
+                && let ast::ExprKind::Name(name) = method.value().classify()
                 && self
                     .names
-                    .get(name.id.as_str())
+                    .get(name.id())
                     .is_some_and(|slot| self.locals[*slot] == Type::Str)
             {
-                (self.expr(&method.value)?, byte)
+                (self.expr(method.value())?, byte)
             } else {
                 return Ok(None);
             };
@@ -1812,18 +1840,18 @@ impl<'s> Checker<'s> {
 
     pub(super) fn mapping_values_iteration(
         &mut self,
-        call: &ast::ExprCall,
-        attribute: &ast::ExprAttribute,
+        call: ast::ExprCall<'_>,
+        attribute: ast::ExprAttribute<'_>,
         raw: Expr,
     ) -> Result<Iteration, String> {
         if raw.ty == Type::Unrepresented
-            || (raw.ty == Type::JsonObject && call.arguments.is_empty())
+            || (raw.ty == Type::JsonObject && call.arguments().is_empty())
         {
             return Err(self.unsupported_call(call));
         }
         if let Type::Class(class) = raw.ty {
             let iterable = self.iteration_method_call(call, attribute, class, raw)?;
-            return self.iteration_value(iterable, false, call);
+            return self.iteration_value(iterable, false, &call);
         }
         let source = if matches!(raw.ty, Type::Document(_)) {
             self.document_map(raw)
@@ -1831,14 +1859,21 @@ impl<'s> Checker<'s> {
             raw
         };
         let source = read_only_mappings::iteration_owner(source);
-        let (_, item) = self
-            .types
-            .mapping(source.ty)
-            .ok_or_else(|| error(self.source, call, "values() requires a concrete dictionary"))?;
-        if !call.arguments.is_empty() {
-            return Err(error(self.source, call, "dict.values() takes no arguments"));
+        let (_, item) = self.types.mapping(source.ty).ok_or_else(|| {
+            error(
+                self.source,
+                &call,
+                "values() requires a concrete dictionary",
+            )
+        })?;
+        if !call.arguments().is_empty() {
+            return Err(error(
+                self.source,
+                &call,
+                "dict.values() takes no arguments",
+            ));
         }
-        let mut input = self.prepare_container(source, true, call, false)?;
+        let mut input = self.prepare_container(source, true, &call, false)?;
         let pair = input.value;
         let value = self.hidden(item);
         input.next.push(Statement::If(
@@ -1950,22 +1985,25 @@ impl<'s> Checker<'s> {
     /// Evaluate every argument before entering set.intersection. In particular
     /// a later yield can mutate an earlier set or raise, even when the first
     /// set was empty. Only the shared, fixed key representation reaches IR.
-    pub(super) fn unbound_intersection(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn unbound_intersection(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         self.reject_builtin_keywords(call)?;
-        let args = call.arguments.args.as_ref();
+        let args = call.arguments().args();
         let missing = "unbound method set.intersection() needs an argument";
         let intersect = |left: Expr, right: Expr| Expr {
             ty: left.ty,
             kind: ExprKind::Builtin(Builtin::KeyIntersection, vec![left, right]),
         };
         let mut scope = calls::ArgumentScope::default();
-        if let [ast::Expr::Starred(star)] = args {
-            let input = if let ast::Expr::Generator(generator) = star.value.as_ref() {
+        if let Some([ast::ExprKind::Starred(star)]) = args
+            .as_array()
+            .map(|nodes| nodes.map(|node| node.classify()))
+        {
+            let input = if let ast::ExprKind::Generator(generator) = star.value().classify() {
                 Iteration::Prepared(self.generator_input(generator, None, None, None)?)
             } else {
-                self.expansion_input(&star.value, None)?
+                self.expansion_input(star.value(), None)?
             };
-            let rows = self.collect_list(input, false, None, star)?;
+            let rows = self.collect_list(input, false, None, &star)?;
             let Some(ty) = self
                 .types
                 .element(rows.ty)
@@ -1973,7 +2011,7 @@ impl<'s> Checker<'s> {
             else {
                 return Err(error(
                     self.source,
-                    star,
+                    &star,
                     "set.intersection requires a sequence of compatible sets",
                 ));
             };
@@ -1985,7 +2023,7 @@ impl<'s> Checker<'s> {
                 iterable: rows,
                 items: false,
             };
-            body.extend(self.expand_items(input, star, |checker, value| {
+            body.extend(self.expand_items(input, &star, |checker, value| {
                 // The first result is always a fresh set, even for one argument.
                 Ok(vec![Statement::If(
                     checker.local(empty),
@@ -2018,7 +2056,7 @@ impl<'s> Checker<'s> {
         if calls::starred(call) {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "mixed unpacking in set.intersection is unsupported",
             ));
         }
@@ -2027,11 +2065,11 @@ impl<'s> Checker<'s> {
         let Some(element) = self.types.set_element(ty) else {
             return Err(error(
                 self.source,
-                first,
+                &first,
                 "set.intersection expects a set receiver",
             ));
         };
-        if let [other] = rest {
+        if let Some([other]) = rest.as_array() {
             return self.intersect_set(receiver, other, element);
         }
         let mut result = scope.hold(self, receiver);
@@ -2049,7 +2087,7 @@ impl<'s> Checker<'s> {
     pub(super) fn intersect_set(
         &mut self,
         receiver: Expr,
-        arg: &ast::Expr,
+        arg: ast::Expr<'_>,
         element: Type,
     ) -> Result<Expr, String> {
         let input = self.expansion_input(arg, Some(element))?;
@@ -2067,10 +2105,10 @@ impl<'s> Checker<'s> {
         }
         let mut scope = calls::ArgumentScope::default();
         let left = scope.hold(self, receiver);
-        let input = self.prepare_iteration(input, arg, false)?;
+        let input = self.prepare_iteration(input, &arg, false)?;
         self.hint_empty_iteration(&input, Some(element));
-        self.expect(element, self.locals[input.value], arg)?;
-        let result = self.collect_set_items(input, arg, Some(left))?;
+        self.expect(element, self.locals[input.value], &arg)?;
+        let result = self.collect_set_items(input, &arg, Some(left))?;
         Ok(scope.finish(result))
     }
 
@@ -2175,20 +2213,20 @@ impl<'s> Checker<'s> {
     pub(super) fn dict_or_record_items(
         &mut self,
         receiver: Expr,
-        attr: &ast::ExprAttribute,
-        call: &ast::ExprCall,
+        attr: ast::ExprAttribute<'_>,
+        call: ast::ExprCall<'_>,
     ) -> Result<Prepared, String> {
-        if !call.arguments.is_empty() {
-            return Err(error(self.source, call, "dict.items() takes no arguments"));
+        if !call.arguments().is_empty() {
+            return Err(error(self.source, &call, "dict.items() takes no arguments"));
         }
         let (slot, test, dict, record) = self.protocol_alternatives(receiver.ty).unwrap();
         let Type::Class(class) = record.ty else {
             unreachable!()
         };
         let items = self.iteration_method_call(call, attr, class, record)?;
-        let a = self.prepare_container(dict, true, call, false)?;
-        let b = self.prepare_container(items, false, call, false)?;
-        self.expect(self.locals[a.value], self.locals[b.value], call)?;
+        let a = self.prepare_container(dict, true, &call, false)?;
+        let b = self.prepare_container(items, false, &call, false)?;
+        self.expect(self.locals[a.value], self.locals[b.value], &call)?;
         Ok(self.select_container(receiver, slot, test, a, b))
     }
 
@@ -2797,24 +2835,31 @@ impl<'s> Checker<'s> {
     /// ```
     fn zip_input(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         element: Option<Type>,
     ) -> Result<Prepared, String> {
         // Star-expanding a finite repeat of an iterator gives zip several
         // references to one position. A repeated *container* would instead
         // acquire independent iterators and must not use this path.
-        if let [ast::Expr::Starred(star)] = call.arguments.args.as_slice()
-            && let Some(repeat) = star.value.as_call_expr()
-            && !self.local_collection_root(&repeat.func)
-            && self.resolve(&repeat.func) == Some(Binding::Intrinsic(Intrinsic::Repeat))
-            && repeat.arguments.keywords.is_empty()
-            && let [source, times] = repeat.arguments.args.as_slice()
+        if let Some([ast::ExprKind::Starred(star)]) = call
+            .arguments()
+            .args()
+            .as_array()
+            .map(|nodes| nodes.map(|node| node.classify()))
+            && let Some(repeat) = star.value().as_call_expr()
+            && !self.local_collection_root(repeat.func())
+            && self.resolve(repeat.func()) == Some(Binding::Intrinsic(Intrinsic::Repeat))
+            && repeat.arguments().keywords().is_empty()
+            && let Some([source, times]) = repeat.arguments().args().as_array()
             && !source.is_starred_expr()
             && !times.is_starred_expr()
-            && let Some(strict) = match call.arguments.keywords.as_slice() {
-                [] => Some(false),
-                [kw] if kw.arg.as_deref() == Some("strict") => {
-                    kw.value.as_boolean_literal_expr().map(|b| b.value)
+            && let Some(strict) = match call.arguments().keywords() {
+                items0 if let Some([]) = items0.as_array() => Some(false),
+                items0
+                    if let Some([kw]) = items0.as_array()
+                        && kw.arg().as_deref() == Some("strict") =>
+                {
+                    kw.value().as_boolean_literal_expr().map(|b| b.value())
                 }
                 _ => None,
             }
@@ -2823,7 +2868,7 @@ impl<'s> Checker<'s> {
             let Some(item) = self.types.cursor_element(cursor.ty) else {
                 return Err(error(
                     self.source,
-                    source,
+                    &source,
                     "repeated zip inputs must share a native iterator",
                 ));
             };
@@ -2841,37 +2886,37 @@ impl<'s> Checker<'s> {
             ));
         }
         if call
-            .arguments
-            .args
+            .arguments()
+            .args()
             .iter()
-            .any(|arg| matches!(arg, ast::Expr::Starred(_)))
-            || call.arguments.keywords.len() > 1
+            .any(|arg| matches!(arg.classify(), ast::ExprKind::Starred(_)))
+            || call.arguments().keywords().len() > 1
             || call
-                .arguments
-                .keywords
+                .arguments()
+                .keywords()
                 .iter()
-                .any(|keyword| keyword.arg.as_ref().map(|arg| arg.as_str()) != Some("strict"))
+                .any(|keyword| keyword.arg().as_ref().map(|arg| arg.as_str()) != Some("strict"))
         {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "zip accepts positional iterables and optional strict=",
             ));
         }
         let mut inputs = Vec::new();
         let fields = element.and_then(|ty| self.types.fields(self.types.payload(ty).unwrap_or(ty)));
-        for (index, expression) in call.arguments.args.iter().enumerate() {
+        for (index, expression) in call.arguments().args().iter().enumerate() {
             let hint = fields
                 .as_ref()
                 .and_then(|fields| fields.get(index))
                 .copied();
             let input = self.expansion_input(expression, hint)?;
-            let input = self.prepare_iteration(input, expression, false)?;
+            let input = self.prepare_iteration(input, &expression, false)?;
             self.hint_empty_iteration(&input, hint);
             inputs.push(input);
         }
-        let strict_expression = match call.arguments.keywords.first() {
-            Some(keyword) => self.condition(&keyword.value)?,
+        let strict_expression = match call.arguments().keywords().first() {
+            Some(keyword) => self.condition(keyword.value())?,
             None => Expr::boolean(false),
         };
         let strict = self.hidden(Type::Bool);
@@ -3005,28 +3050,30 @@ impl<'s> Checker<'s> {
 
     /// Each column stops pulling permanently at its first exhaustion. A row
     /// exists if at least one column succeeded, even when its value is None.
-    fn longest_input(&mut self, call: &ast::ExprCall) -> Result<Prepared, String> {
+    fn longest_input(&mut self, call: ast::ExprCall<'_>) -> Result<Prepared, String> {
         let mut inputs = Vec::new();
         let mut evaluate = Vec::new();
-        for arg in &call.arguments.args {
+        for arg in call.arguments().args() {
             let source = self.expansion_input(arg, None)?;
-            let mut input = self.prepare_iteration(source, arg, false)?;
+            let mut input = self.prepare_iteration(source, &arg, false)?;
             evaluate.append(&mut input.evaluate);
             inputs.push(input);
         }
-        let fill = match call.arguments.keywords.as_ref() {
-            [] => Expr::none(),
-            [kw] if kw
-                .arg
-                .as_ref()
-                .is_some_and(|name| name.as_str() == "fillvalue") =>
+        let fill = match call.arguments().keywords() {
+            items0 if let Some([]) = items0.as_array() => Expr::none(),
+            items0
+                if let Some([kw]) = items0.as_array()
+                    && kw
+                        .arg()
+                        .as_ref()
+                        .is_some_and(|name| name.as_str() == "fillvalue") =>
             {
-                self.expr(&kw.value)?
+                self.expr(kw.value())?
             }
             _ => {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "zip_longest accepts only fillvalue=",
                 ));
             }
@@ -3075,7 +3122,7 @@ impl<'s> Checker<'s> {
             let ty = self.types.join(item.ty, fill.ty).ok_or_else(|| {
                 error(
                     self.source,
-                    call,
+                    &call,
                     "zip_longest needs compatible item and fillvalue types",
                 )
             })?;
@@ -3083,8 +3130,8 @@ impl<'s> Checker<'s> {
                 ty,
                 kind: ExprKind::Conditional(
                     Box::new(self.local(active)),
-                    Box::new(self.coerce(item, ty, call)?),
-                    Box::new(self.coerce(fill, ty, call)?),
+                    Box::new(self.coerce(item, ty, &call)?),
+                    Box::new(self.coerce(fill, ty, &call)?),
                 ),
             });
         }
@@ -3094,7 +3141,7 @@ impl<'s> Checker<'s> {
         if self.may_own_file(ty, false) {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "zip_longest cannot yield resource-owning rows",
             ));
         }
@@ -3135,7 +3182,7 @@ impl<'s> Checker<'s> {
     /// ```
     pub(super) fn generator_input(
         &mut self,
-        generator: &ast::ExprGenerator,
+        generator: ast::ExprGenerator<'_>,
         element: Option<Type>,
         zip_sum: Option<&mut Option<zip_sums::Sum>>,
         join: Option<&mut RowJoin<'_>>,
@@ -3145,7 +3192,7 @@ impl<'s> Checker<'s> {
 
     pub(super) fn tuple_generator_input(
         &mut self,
-        generator: &ast::ExprGenerator,
+        generator: ast::ExprGenerator<'_>,
     ) -> Result<Iteration, String> {
         self.prepare_generator(generator, None, None, None, !self.module_scope)
             .map(Iteration::Prepared)
@@ -3153,7 +3200,7 @@ impl<'s> Checker<'s> {
 
     fn prepare_generator(
         &mut self,
-        generator: &ast::ExprGenerator,
+        generator: ast::ExprGenerator<'_>,
         element: Option<Type>,
         zip_sum: Option<&mut Option<zip_sums::Sum>>,
         join: Option<&mut RowJoin<'_>>,
@@ -3165,7 +3212,7 @@ impl<'s> Checker<'s> {
         if plan.body_suspends() {
             return Err(error(
                 self.source,
-                generator,
+                &generator,
                 "asynchronous generator expressions are unsupported",
             ));
         }
@@ -3177,15 +3224,20 @@ impl<'s> Checker<'s> {
             .as_ref()
             .map(|join| LexicalFrame::Positioned(join.generator_frame()));
         let direct_join = join.and_then(|join| match plan.clauses {
-            [clause] if clause.ifs.is_empty() => Some((
-                join,
-                clause.target.as_name_expr()?,
-                self.join_candidate(&first),
-            )),
+            items0
+                if let Some([clause]) = items0.as_array()
+                    && clause.ifs().is_empty() =>
+            {
+                Some((
+                    join,
+                    clause.target().as_name_expr()?,
+                    self.join_candidate(&first),
+                ))
+            }
             _ => None,
         });
         let first = self.fuse_split(first);
-        let mut first = self.prepare_iteration(first, generator, false)?;
+        let mut first = self.prepare_iteration(first, &generator, false)?;
         let first_private = self.locals.len();
         let scope = self.enter_comprehension(plan.collect_target_names::<Vec<_>>());
         // Suspended generators can observe later enclosing writes. Facts about
@@ -3222,7 +3274,7 @@ impl<'s> Checker<'s> {
         pulls.reverse();
         let value = self.hidden(yielded.ty);
         if let Some((join, name, row)) = direct_join
-            && let Some(&target) = self.names.get(name.id.as_str())
+            && let Some(&target) = self.names.get(name.id())
         {
             join.check(self, row, target, &mut yielded);
         }
@@ -3373,7 +3425,7 @@ impl<'s> Checker<'s> {
 
     fn pull_source(
         &mut self,
-        source: &ast::Expr,
+        source: ast::Expr<'_>,
         element: Option<Type>,
         consumption: Consumption,
         joining: bool,
@@ -3382,15 +3434,15 @@ impl<'s> Checker<'s> {
         // Infer its element layout as we would for a function-local list.
         if joining
             && self.module_scope
-            && let ast::Expr::List(list) = source
+            && let ast::ExprKind::List(list) = source.classify()
         {
             let value = self.inferred_list(list, true)?;
-            return self.iteration_value(value, false, source);
+            return self.iteration_value(value, false, &source);
         }
         // A direct map/filter chain propagates the original StopIteration to
         // next() without a default. Iteration inside a generator consumes it.
         if consumption == Consumption::RequiredNext
-            && let ast::Expr::Call(call) = source
+            && let ast::ExprKind::Call(call) = source.classify()
             && let Some(pipeline) = self.bound_callback_pipeline(call)
         {
             let input = self.callback_input(call, element, pipeline, consumption, None)?;
@@ -3400,13 +3452,13 @@ impl<'s> Checker<'s> {
         let input = self.expansion_input(source, element)?;
         if consumption == Consumption::RequiredNext
             && matches!(input, Iteration::Prepared(_))
-            && !matches!(source, ast::Expr::Generator(_))
+            && !matches!(source.classify(), ast::ExprKind::Generator(_))
         {
             // Other fused adapters may consume StopIteration and discard its
             // payload. A required next must be able to propagate it intact.
             return Err(error(
                 self.source,
-                source,
+                &source,
                 "next without a default cannot preserve StopIteration through this adapter. Use a direct map/filter chain or pass a default",
             ));
         }
@@ -3417,7 +3469,7 @@ impl<'s> Checker<'s> {
     /// pull has independently rooted an item and released runtime storage access.
     pub(super) fn callback_input(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         element: Option<Type>,
         pipeline: CallbackPipeline<'_>,
         consumption: Consumption,
@@ -3433,23 +3485,23 @@ impl<'s> Checker<'s> {
         let starmap = matches!(pipeline, CallbackPipeline::Adapter(Adapter::StarMap));
         let bool_predicate = filter
             && call
-                .arguments
-                .args
+                .arguments()
+                .args()
                 .first()
                 .is_some_and(|arg| self.unshadowed_builtin(arg, "bool"));
         enum Callback<'e, 's> {
-            Escape(&'e ast::Expr),
-            Builtin(&'e ast::ExprName),
+            Escape(ast::Expr<'e>),
+            Builtin(ast::ExprName<'e>),
             Written(ItemCallback<'e, 's>),
         }
-        let join = join.filter(|_| matches!(&pipeline, CallbackPipeline::MapBuiltin { converter, .. } if converter.id == "str"));
+        let join = join.filter(|_| matches!(&pipeline, CallbackPipeline::MapBuiltin { converter, .. } if converter.id() == "str"));
         let (callback, source) = if let CallbackPipeline::MapBuiltin {
             converter, source, ..
         } = pipeline
         {
             self.reject_builtin_keywords(call)?;
             let mut source = self.pull_source(source, None, consumption, join.is_some())?;
-            if matches!(converter.id.as_str(), "type" | "str")
+            if matches!(converter.id(), "type" | "str")
                 && let Iteration::Container {
                     iterable,
                     items: false,
@@ -3466,7 +3518,7 @@ impl<'s> Checker<'s> {
             }
             (Callback::Builtin(converter), source)
         } else if matches!(pipeline, CallbackPipeline::Map)
-            && let [op, source] = call.arguments.args.as_ref()
+            && let Some([op, source]) = call.arguments().args().as_array()
             && self.resolve(op) == Some(Binding::Intrinsic(Intrinsic::RegexEscape))
         {
             self.reject_builtin_keywords(call)?;
@@ -3475,17 +3527,17 @@ impl<'s> Checker<'s> {
                 self.pull_source(source, None, consumption, false)?,
             )
         } else {
-            let [operand, source] = call.arguments.args.as_ref() else {
+            let Some([operand, source]) = call.arguments().args().as_array() else {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "this iterator requires a callback and one concrete iterable",
                 ));
             };
-            if !call.arguments.keywords.is_empty() {
+            if !call.arguments().keywords().is_empty() {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "this iterator requires positional arguments",
                 ));
             }
@@ -3540,7 +3592,7 @@ impl<'s> Checker<'s> {
                     ItemCallback::Lambda(_) => None,
                 }) {
                 let value = self.expr_expected_from(source, ty, Some(declaration))?;
-                self.iteration_value(value, false, source)?
+                self.iteration_value(value, false, &source)?
             } else {
                 self.pull_source(source, input_hint, consumption, false)
                     .map_err(|failure| {
@@ -3560,7 +3612,7 @@ impl<'s> Checker<'s> {
             (Callback::Written(callback), source)
         };
         let row = join.as_ref().and_then(|_| self.join_candidate(&source));
-        let mut input = self.prepare_iteration(source, call, false)?;
+        let mut input = self.prepare_iteration(source, &call, false)?;
         let input_type = self.locals[input.value];
         let (operation, truth_filter) = match callback {
             Callback::Escape(site) => (
@@ -3569,19 +3621,19 @@ impl<'s> Checker<'s> {
             ),
             Callback::Builtin(name) => {
                 let item = self.local(input.value);
-                let mut operation = match name.id.as_str() {
+                let mut operation = match name.id() {
                     "type" => self
                         .value_class(item)
-                        .ok_or_else(|| self.unsupported_builtin("map(type, ...)", call))?,
-                    "tuple" => self.iterable_tuple(&item, call)?.ok_or_else(|| {
+                        .ok_or_else(|| self.unsupported_builtin("map(type, ...)", &call))?,
+                    "tuple" => self.iterable_tuple(&item, &call)?.ok_or_else(|| {
                         error(
                             self.source,
-                            call,
+                            &call,
                             "map(tuple, ...) requires concrete iterable elements",
                         )
                     })?,
-                    "ord" => self.ordinal(item, call)?,
-                    "int" => self.consumer_value(item, true, call)?,
+                    "ord" => self.ordinal(item, &call)?,
+                    "int" => self.consumer_value(item, true, &call)?,
                     _ if item.ty == Type::Str => item,
                     _ if matches!(
                         item.ty,
@@ -3603,7 +3655,7 @@ impl<'s> Checker<'s> {
                     _ => {
                         return Err(error(
                             self.source,
-                            call,
+                            &call,
                             "map(str, ...) requires values with a supported string conversion",
                         ));
                     }
@@ -3648,7 +3700,7 @@ impl<'s> Checker<'s> {
             let mut again = not(self.local(ready));
             let mut keep = vec![Statement::Assign(ready, Expr::boolean(true))];
             let mut discard = vec![Statement::Clear(input.value)];
-            let mut test = self.test_truth(operation, call)?;
+            let mut test = self.test_truth(operation, &call)?;
             match pipeline {
                 CallbackPipeline::Adapter(Adapter::FilterFalse) => test = not(test),
                 CallbackPipeline::Adapter(Adapter::DropWhile | Adapter::TakeWhile) => {
@@ -3764,9 +3816,9 @@ impl<'s> Checker<'s> {
     /// Select the written callback before a later argument can replace it.
     fn item_callback<'e>(
         &mut self,
-        expression: &'e ast::Expr,
+        expression: ast::Expr<'e>,
     ) -> Result<ItemCallback<'e, 's>, String> {
-        if let ast::Expr::Lambda(lambda) = expression {
+        if let ast::ExprKind::Lambda(lambda) = expression.classify() {
             return Ok(ItemCallback::Lambda(lambda));
         }
         if let Some(Binding::Definition(definition)) = self.resolve(expression)
@@ -3780,7 +3832,7 @@ impl<'s> Checker<'s> {
             self.expr(expression)?
         };
         if matches!(value.ty, Type::Unrepresented | Type::ObjectValue) {
-            return Err(self.unsupported_builtin("a live iterator callback", expression));
+            return Err(self.unsupported_builtin("a live iterator callback", &expression));
         }
         Ok(ItemCallback::Value(value))
     }
@@ -3793,7 +3845,7 @@ impl<'s> Checker<'s> {
         callback: Expr,
         evaluation_index: usize,
         consumer: &str,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<(Expr, Option<usize>), String> {
         if let Type::StrDescriptor(method) = callback.ty {
             // Evaluate the descriptor at construction and apply it only when an item is pulled.
@@ -3802,23 +3854,28 @@ impl<'s> Checker<'s> {
                 || (!matches!(item.ty, Type::Str | Type::StrLiteral(_))
                     && self.exact_argument_type_name(item.ty).is_none())
             {
-                return Err(self.unsupported_builtin("str descriptor callback", call));
+                return Err(self.unsupported_builtin("str descriptor callback", &call));
             }
             let slot = self.hidden(callback.ty);
             input
                 .evaluate
                 .insert(evaluation_index, Statement::Assign(slot, callback));
             input.clear.push(slot);
-            let mut bound = call.clone();
-            bound.arguments.keywords.clear();
-            let result =
-                self.apply_str_descriptor(&bound, self.local(slot), method, item, call, &[])?;
+            let bound = crate::syntax::rebind_call(call, call.func(), call.arguments().args(), []);
+            let result = self.apply_str_descriptor(
+                bound.root(),
+                self.local(slot),
+                method,
+                item,
+                &call,
+                Default::default(),
+            )?;
             return Ok((result, Some(slot)));
         }
         let message = || {
             error(
                 self.source,
-                call,
+                &call,
                 &format!("{consumer} requires a callable with one positional parameter"),
             )
         };
@@ -3845,15 +3902,15 @@ impl<'s> Checker<'s> {
             if matches!(item.ty, Type::None | Type::Bool | Type::Int) {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "len callback requires items with a length",
                 ));
             }
-            self.pack_len_value(item, call)?
+            self.pack_len_value(item, &call)?
         } else if self.types.index_callable_signature(callback.ty).is_some() {
-            self.index_value(item, call)?
+            self.index_value(item, &call)?
         } else {
-            self.coerce(item, *parameter, call)?
+            self.coerce(item, *parameter, &call)?
         };
         let args = ir::CallArgs::positional(vec![argument]);
         Ok(self.invoke_pipeline(input, callback, evaluation_index, args, returns))
@@ -3919,9 +3976,9 @@ impl<'s> Checker<'s> {
     /// Normal exhaustion drops the iterator before the user-visible else suite.
     pub(super) fn lower_prepared_iteration(
         &mut self,
-        target: &ast::Expr,
+        target: ast::Expr<'_>,
         mut input: Prepared,
-        orelse: &[ast::Stmt],
+        orelse: ast::Suite<'_>,
         before_iteration: Vec<Statement>,
         lower_body: impl FnOnce(&mut Self, &mut Vec<Statement>) -> Result<bool, String>,
     ) -> Result<(Vec<Statement>, bool), String> {
@@ -3999,13 +4056,13 @@ impl<'s> Checker<'s> {
     /// mutation, raise, or return an owner unrelated to the selected item.
     fn keyed_extremum(
         &mut self,
-        call: &ast::ExprCall,
-        source: &ast::Expr,
+        call: ast::ExprCall<'_>,
+        source: ast::Expr<'_>,
         name: &str,
         order: Compare,
     ) -> Result<Expr, String> {
         let iteration = self.expansion_input(source, None)?;
-        let mut input = self.prepare_iteration(iteration, source, false)?;
+        let mut input = self.prepare_iteration(iteration, &source, false)?;
         let element = self.locals[input.value];
         let empty = self.hidden(Type::Bool);
         let best = self.hidden(element);
@@ -4014,10 +4071,10 @@ impl<'s> Checker<'s> {
         let mut key = None;
         // Evaluate the source followed by keyword expressions in written
         // order. Iterator acquisition and all calls to the key come later.
-        for kw in &call.arguments.keywords {
-            match kw.arg.as_deref() {
+        for kw in call.arguments().keywords() {
+            match kw.arg().as_deref() {
                 Some("default") if default.is_none() => {
-                    let value = self.expr_expected(&kw.value, element)?;
+                    let value = self.expr_expected(kw.value(), element)?;
                     let slot = self.hidden(element);
                     input.evaluate.push(Statement::Assign(slot, value));
                     clear.push(slot);
@@ -4025,7 +4082,7 @@ impl<'s> Checker<'s> {
                 }
                 Some("key") if key.is_none() => {
                     let position = input.evaluate.len();
-                    key = Some(match self.item_callback(&kw.value)? {
+                    key = Some(match self.item_callback(kw.value())? {
                         ItemCallback::Lambda(lambda) => {
                             self.forget_pull_writes(&input);
                             self.immediate_lambda(lambda, vec![self.local(input.value)])?
@@ -4047,7 +4104,7 @@ impl<'s> Checker<'s> {
                 _ => {
                     return Err(error(
                         self.source,
-                        kw,
+                        &kw,
                         "expected one key and an optional default",
                     ));
                 }
@@ -4059,7 +4116,7 @@ impl<'s> Checker<'s> {
         if !self.extremum_ordered(ty) {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "min and max require an orderable key",
             ));
         }
@@ -4105,7 +4162,7 @@ impl<'s> Checker<'s> {
     /// Reduce homogeneous operands in one pass, retaining the first equal item.
     pub(super) fn extremum_call(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         minimum: bool,
     ) -> Result<Expr, String> {
         let name = if minimum { "min" } else { "max" };
@@ -4114,17 +4171,17 @@ impl<'s> Checker<'s> {
         } else {
             Compare::Greater
         };
-        if call.arguments.args.len() >= 2 {
+        if call.arguments().args().len() >= 2 {
             self.reject_builtin_keywords(call)?;
             let args = call
-                .arguments
-                .args
+                .arguments()
+                .args()
                 .iter()
                 .map(|arg| self.expr_expected_or(arg, Type::Int, Some(Type::Float)))
                 .collect::<std::result::Result<Vec<_>, _>>()?;
             let ty = args[0].ty;
-            for (value, node) in args.iter().zip(call.arguments.args.iter()).skip(1) {
-                self.expect(ty, value.ty, node)?;
+            for (value, node) in args.iter().zip(call.arguments().args().iter()).skip(1) {
+                self.expect(ty, value.ty, &node)?;
             }
             let operation = if ty == Type::Float {
                 Builtin::FloatExtremum { minimum }
@@ -4136,23 +4193,24 @@ impl<'s> Checker<'s> {
                 kind: ExprKind::Builtin(operation, args),
             });
         }
-        if let [source] = call.arguments.args.as_ref()
-            && !matches!(source, ast::Expr::Starred(_))
+        if let Some([source]) = call.arguments().args().as_array()
+            && !matches!(source.classify(), ast::ExprKind::Starred(_))
             && call
-                .arguments
-                .keywords
+                .arguments()
+                .keywords()
                 .iter()
-                .any(|kw| kw.arg.as_deref() == Some("key"))
-            && self.unshadowed_builtin(&call.func, name)
+                .any(|kw| kw.arg().as_deref() == Some("key"))
+            && self.unshadowed_builtin(call.func(), name)
         {
             return self.keyed_extremum(call, source, name, order);
         }
         let mut default = None;
-        let input = match (
-            call.arguments.args.as_ref(),
-            call.arguments.keywords.as_ref(),
-        ) {
-            ([source], []) if !matches!(source, ast::Expr::Starred(_)) => {
+        let input = match (call.arguments().args(), call.arguments().keywords()) {
+            (items0, items1)
+                if let Some([source]) = items0.as_array()
+                    && let Some([]) = items1.as_array()
+                    && !matches!(source.classify(), ast::ExprKind::Starred(_)) =>
+            {
                 // An empty display still needs a concrete layout to raise ValueError.
                 // A nonempty display or generator supplies its own element type.
                 let empty = self.empty_argument_type(source).is_some()
@@ -4161,18 +4219,23 @@ impl<'s> Checker<'s> {
                         .any(|name| self.empty_constructor(source, name));
                 Some(self.expansion_input(source, empty.then_some(Type::Int))?)
             }
-            ([source], [keyword])
-                if keyword.arg.as_deref() == Some("default")
-                    && !matches!(source, ast::Expr::Starred(_) | ast::Expr::Generator(_))
-                    && self.unshadowed_builtin(&call.func, name) =>
+            (items0, items1)
+                if let Some([source]) = items0.as_array()
+                    && let Some([keyword]) = items1.as_array()
+                    && keyword.arg().as_deref() == Some("default")
+                    && !matches!(
+                        source.classify(),
+                        ast::ExprKind::Starred(_) | ast::ExprKind::Generator(_)
+                    )
+                    && self.unshadowed_builtin(call.func(), name) =>
             {
                 let iterable = self.expr(source)?;
-                let value = self.expr(&keyword.value)?;
+                let value = self.expr(keyword.value())?;
                 if self.extremum_ordered(value.ty)
                     && self.types.iteration_element(iterable.ty, false) == Some(value.ty)
                 {
                     default = Some(value);
-                    Some(self.iteration_value(iterable, false, source)?)
+                    Some(self.iteration_value(iterable, false, &source)?)
                 } else {
                     None
                 }
@@ -4183,7 +4246,7 @@ impl<'s> Checker<'s> {
             self.reject_builtin_keywords(call)?;
             return Err(error(
                 self.source,
-                call,
+                &call,
                 &format!("{name} requires at least two like-typed numbers or one numeric iterable"),
             ));
         };
@@ -4217,8 +4280,8 @@ impl<'s> Checker<'s> {
         } else {
             input
         };
-        body.extend(self.expand_items(input, call, |checker, item| {
-            checker.expect(element, item.ty, call)?;
+        body.extend(self.expand_items(input, &call, |checker, item| {
+            checker.expect(element, item.ty, &call)?;
             let better = Expr {
                 ty: Type::Bool,
                 kind: ExprKind::Boolean(
@@ -4261,18 +4324,18 @@ impl<'s> Checker<'s> {
     /// deciding element. Fixed tuples preserve eager field evaluation first.
     pub(super) fn quantifier_call(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         all: bool,
     ) -> Result<Expr, String> {
-        if !call.arguments.keywords.is_empty() || call.arguments.args.len() != 1 {
+        if !call.arguments().keywords().is_empty() || call.arguments().args().len() != 1 {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "any and all require one positional iterable",
             ));
         }
-        let source = &call.arguments.args[0];
-        let input = self.expansion_input(source, None)?;
+        let source = &call.arguments().args().at(0);
+        let input = self.expansion_input(*source, None)?;
         let result = self.hidden(Type::Bool);
         let mut body = vec![Statement::Assign(result, Expr::boolean(all))];
         let mut clear = vec![result];
@@ -4291,7 +4354,7 @@ impl<'s> Checker<'s> {
                         ty,
                         kind: ExprKind::Field(Box::new(self.local(captured)), index),
                     },
-                    call,
+                    &call,
                 )?;
                 body.push(Statement::If(
                     if all {
@@ -4304,8 +4367,8 @@ impl<'s> Checker<'s> {
                 ));
             }
         } else {
-            body.extend(self.expand_items(input, call, |checker, value| {
-                let value = checker.test_truth(value, call)?;
+            body.extend(self.expand_items(input, &call, |checker, value| {
+                let value = checker.test_truth(value, &call)?;
                 let deciding = if all { not(value) } else { value };
                 Ok(vec![Statement::If(
                     deciding,

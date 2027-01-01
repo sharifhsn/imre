@@ -13,32 +13,34 @@ pub(crate) enum FunctionBound {
 
 /// Compare the full version tuple with a pair. The caller must
 /// independently resolve the left operand to sys.version_info.
-pub(super) fn version_test(expr: &ast::Expr) -> Option<(&ast::Expr, bool)> {
-    let ast::Expr::Compare(test) = expr else {
+pub(super) fn version_test(expr: ast::Expr<'_>) -> Option<(ast::Expr<'_>, bool)> {
+    let ast::ExprKind::Compare(test) = expr.classify() else {
         return None;
     };
-    let [version, ast::Expr::Tuple(pair)] = test.operands.as_ref() else {
+    let Some((version, ast::ExprKind::Tuple(pair))) = test
+        .operands()
+        .as_array()
+        .map(|[node0, node1]| (node0, node1.classify()))
+    else {
         return None;
     };
-    let [major, minor] = pair.elts.as_slice() else {
-        return None;
-    };
-    let component = |expr: &ast::Expr| match &expr.as_number_literal_expr()?.value {
+    let [major, minor] = pair.elts().as_array()?;
+    let component = |expr: ast::Expr<'_>| match &expr.as_number_literal_expr()?.value() {
         ast::Number::Int(n) => u32::try_from(n.as_i64()?).ok(),
         _ => None,
     };
     let [a, b, _] = crate::version::components(false);
     let before = (a, b) < (component(major)?, component(minor)?);
-    match test.ops.as_ref() {
-        [ast::CmpOp::Lt] => Some((version, before)),
-        [ast::CmpOp::GtE] => Some((version, !before)),
+    match test.ops() {
+        items0 if let Some([ast::CmpOp::Lt]) = items0.as_array() => Some((version, before)),
+        items0 if let Some([ast::CmpOp::GtE]) = items0.as_array() => Some((version, !before)),
         _ => None,
     }
 }
 
 impl SourceGraph {
     /// A matching prefix is smaller than version_info, which has five fields.
-    pub(crate) fn version_pair(&self, module: ModuleId, expr: &ast::Expr) -> Option<bool> {
+    pub(crate) fn version_pair(&self, module: ModuleId, expr: ast::Expr<'_>) -> Option<bool> {
         let (version, result) = version_test(expr)?;
         (self.resolve(module, version) == Some(Binding::Intrinsic(Intrinsic::SysVersionInfo)))
             .then_some(result)
@@ -49,7 +51,7 @@ impl SourceGraph {
     pub(crate) fn parameter_declaration<'a>(
         &self,
         module: ModuleId,
-        statement: &'a ast::Stmt,
+        statement: ast::Stmt<'a>,
     ) -> Option<(&'a str, bool)> {
         self.checked_parameter(module, statement)
             .map(|(name, default, _)| (name, default))
@@ -60,7 +62,7 @@ impl SourceGraph {
     /// Share this proof between the root collector and module execution.
     pub(crate) fn erased_parameter(&self, id: DefinitionId) -> bool {
         let source = &self.modules[id.module];
-        self.parameter_declaration(id.module, &source.parsed.suite()[id.statement])
+        self.parameter_declaration(id.module, source.parsed.suite().at(id.statement))
             .is_some_and(|(name, _)| match source.bindings.get(name) {
                 Some(Binding::Value(owner)) => {
                     *owner == id && !source.rebound_values.contains(&id.statement)
@@ -75,24 +77,22 @@ impl SourceGraph {
     fn checked_parameter<'a>(
         &self,
         module: ModuleId,
-        statement: &'a ast::Stmt,
-    ) -> Option<(&'a str, bool, &'a ast::ExprCall)> {
-        let selected = if let ast::Stmt::If(guard) = statement {
-            if self.resolve(module, &guard.test)
+        statement: ast::Stmt<'a>,
+    ) -> Option<(&'a str, bool, ast::ExprCall<'a>)> {
+        let selected = if let ast::StmtKind::If(guard) = statement.classify() {
+            if self.resolve(module, guard.test())
                 != Some(Binding::Intrinsic(Intrinsic::TypeChecking))
             {
                 return None;
             }
             let mut chosen = None;
-            for clause in &guard.elif_else_clauses {
-                if let Some(test) = &clause.test
-                    && !self.version_pair(module, test)?
+            for clause in guard.elif_else_clauses() {
+                if let Some(test) = &clause.test()
+                    && !self.version_pair(module, *test)?
                 {
                     continue;
                 }
-                let [stmt] = clause.body.as_slice() else {
-                    return None;
-                };
+                let [stmt] = clause.body().as_array()?;
                 chosen = Some(stmt);
                 break;
             }
@@ -100,59 +100,68 @@ impl SourceGraph {
         } else {
             statement
         };
-        let ast::Stmt::Assign(assign) = selected else {
+        let ast::StmtKind::Assign(assign) = selected.classify() else {
             return None;
         };
-        let [ast::Expr::Name(target)] = assign.targets.as_slice() else {
+        let Some([ast::ExprKind::Name(target)]) = assign
+            .targets()
+            .as_array()
+            .map(|nodes| nodes.map(|node| node.classify()))
+        else {
             return None;
         };
-        let ast::Expr::Call(call) = &*assign.value else {
+        let ast::ExprKind::Call(call) = assign.value().classify() else {
             return None;
         };
-        if self.resolve(module, &call.func) != Some(Binding::Intrinsic(Intrinsic::TypeVar))
-            || !matches!(call.arguments.args.as_ref(), [ast::Expr::StringLiteral(name)]
-                if name.value.to_str() == target.id.as_str())
+        if self.resolve(module, call.func()) != Some(Binding::Intrinsic(Intrinsic::TypeVar))
+            || !matches!(call.arguments().args().as_array().map(|nodes|nodes.map(|node|node.classify())), Some([ast::ExprKind::StringLiteral(name)])
+                if name.value().to_str() == target.id())
         {
             return None;
         }
         let mut options = HashSet::new();
         let mut variance = false;
-        for keyword in &call.arguments.keywords {
-            let name = keyword.arg.as_deref()?;
+        for keyword in call.arguments().keywords() {
+            let name = keyword.arg().map(|id| id.as_str())?;
             if !options.insert(name) {
                 return None;
             }
             match name {
                 "covariant" | "contravariant"
-                    if !variance && matches!(keyword.value, ast::Expr::BooleanLiteral(_)) =>
+                    if !variance
+                        && matches!(
+                            keyword.value().classify(),
+                            ast::ExprKind::BooleanLiteral(_)
+                        ) =>
                 {
                     variance = true;
                 }
-                "bound" | "default" if self.closed_generic_argument(module, &keyword.value, 0) => {}
+                "bound" | "default" if self.closed_generic_argument(module, keyword.value(), 0) => {
+                }
                 "bound"
-                    if self.reads_builtin(module, &keyword.value, "Exception")
-                        || self.reads_builtin(module, &keyword.value, "BaseException")
-                        || self.callback_bound(module, &keyword.value).is_some()
-                        || self.quoted_class_bound(module, &keyword.value).is_some() => {}
+                    if self.reads_builtin(module, keyword.value(), "Exception")
+                        || self.reads_builtin(module, keyword.value(), "BaseException")
+                        || self.callback_bound(module, keyword.value()).is_some()
+                        || self.quoted_class_bound(module, keyword.value()).is_some() => {}
                 _ => return None,
             }
         }
-        Some((target.id.as_str(), options.contains("default"), call))
+        Some((target.id(), options.contains("default"), call))
     }
 
     /// Keep an imported reference only if its sole reaching binding is
     /// an eager, earlier from-import of the declaration. A same-spelled
     /// name inside another scope or a possibly unbound branch is insufficient.
-    fn imported_declaration(&self, module: ModuleId, expr: &ast::Expr, declared: &str) -> bool {
+    fn imported_declaration(&self, module: ModuleId, expr: ast::Expr<'_>, declared: &str) -> bool {
         let Some(name) = expr.as_name_expr() else {
             return false;
         };
         let source = &self.modules[module];
-        !self.session.needs_mutable_slot(module, name.id.as_str())
+        !self.session.needs_mutable_slot(module, name.id())
             && source.parsed.suite().iter().take_while(|s| s.end() <= expr.start()).any(|s| {
-                matches!(s, ast::Stmt::ImportFrom(import) if !import.is_lazy
-                    && import.names.iter().any(|alias| alias.name.as_str() == declared
-                        && alias.asname.as_ref().unwrap_or(&alias.name).as_str() == name.id.as_str()
+                matches!(s.classify(), ast::StmtKind::ImportFrom(import) if !import.is_lazy()
+                    && import.names().iter().any(|alias| alias.name().as_str() == declared
+                        && alias.asname().as_ref().unwrap_or(&alias.name()).as_str() == name.id()
                         && self.session.has_binding_at(module, expr, alias.range(), &source.parsed)))
             })
     }
@@ -160,10 +169,10 @@ impl SourceGraph {
     fn type_parameter(
         &self,
         module: ModuleId,
-        class: &ast::StmtClassDef,
-        item: &ast::Expr,
+        class: ast::StmtClassDef<'_>,
+        item: ast::Expr<'_>,
     ) -> Option<(DefinitionId, bool)> {
-        let name = item.as_name_expr()?.id.as_str();
+        let name = item.as_name_expr()?.id();
         if let Some(Binding::Value(id)) = self.resolve(module, item)
             && id.module != module
         {
@@ -184,7 +193,7 @@ impl SourceGraph {
             if stmt.start() >= class.start() {
                 break;
             }
-            if !crate::narrowing::assigned_names(std::slice::from_ref(stmt)).contains(name) {
+            if !crate::narrowing::assigned_in(stmt).contains(name) {
                 continue;
             }
             let (declared, default) = self.parameter_declaration(module, stmt)?;
@@ -199,17 +208,18 @@ impl SourceGraph {
     fn declared_class(
         &self,
         module: ModuleId,
-        item: &ast::Expr,
-    ) -> Option<(ModuleId, &ast::StmtClassDef)> {
-        let name = item.as_name_expr()?.id.as_str();
+        item: ast::Expr<'_>,
+    ) -> Option<(ModuleId, ast::StmtClassDef<'_>)> {
+        let name = item.as_name_expr()?.id();
         let Binding::Definition(id) = self.resolve(module, item)? else {
             return None;
         };
         let owner = &self.modules[id.module];
-        let ast::Stmt::ClassDef(root) = owner.parsed.suite().get(id.statement)? else {
+        let ast::StmtKind::ClassDef(root) = (owner.parsed.suite().get(id.statement)?).classify()
+        else {
             return None;
         };
-        let declared = root.name.id.as_str();
+        let declared = root.name().id();
         if owner.bindings.get(declared) != Some(&Binding::Definition(id))
             || self.session.needs_mutable_slot(id.module, declared)
             || if id.module == module {
@@ -225,7 +235,7 @@ impl SourceGraph {
 
     /// A class argument must have the ordinary type metaclass throughout
     /// its ancestry. Do not infer this from the last class alone.
-    fn ordinary_class_argument(&self, module: ModuleId, item: &ast::Expr, depth: usize) -> bool {
+    fn ordinary_class_argument(&self, module: ModuleId, item: ast::Expr<'_>, depth: usize) -> bool {
         if depth >= 16 {
             return false;
         }
@@ -237,18 +247,18 @@ impl SourceGraph {
         if (!self.identity_class_decorators(owner, class)
             && !matches!(crate::classes::dataclass_options(self, owner, class),
                 Ok(Some(options)) if !options.value_struct && !options.slots))
-            || class.type_params.is_some()
+            || class.type_params().is_some()
             || self.has_generic_hook(owner, class)
         {
             return false;
         }
-        let Some(args) = &class.arguments else {
+        let Some(args) = &class.arguments() else {
             return true;
         };
-        args.keywords.is_empty()
-            && match args.args.as_slice() {
-                [] => true,
-                [base] => {
+        args.keywords().is_empty()
+            && match args.args() {
+                items0 if let Some([]) = items0.as_array() => true,
+                items0 if let Some([base]) = items0.as_array() => {
                     self.reads_builtin(owner, base, "object")
                         || self.ordinary_class_argument(owner, base, depth + 1)
                 }
@@ -256,7 +266,7 @@ impl SourceGraph {
             }
     }
 
-    fn has_generic_hook(&self, module: ModuleId, root: &ast::StmtClassDef) -> bool {
+    fn has_generic_hook(&self, module: ModuleId, root: ast::StmtClassDef<'_>) -> bool {
         let hooks = [
             "__class_getitem__",
             "__mro_entries__",
@@ -265,15 +275,15 @@ impl SourceGraph {
             "__typing_subst__",
             "__typing_prepare_subst__",
         ];
-        root.body.iter().any(|stmt| {
-            if let ast::Stmt::If(guard) = stmt
-                && guard.elif_else_clauses.is_empty()
-                && self.version_pair(module, &guard.test) == Some(false)
+        root.body().iter().any(|stmt| {
+            if let ast::StmtKind::If(guard) = stmt.classify()
+                && guard.elif_else_clauses().is_empty()
+                && self.version_pair(module, guard.test()) == Some(false)
             {
                 return false;
             }
-            matches!(stmt, ast::Stmt::FunctionDef(f) if hooks.contains(&f.name.as_str()))
-                || crate::narrowing::assigned_names(std::slice::from_ref(stmt))
+            matches!(stmt.classify(), ast::StmtKind::FunctionDef(f) if hooks.contains(&f.name().as_str()))
+                || crate::narrowing::assigned_in(stmt)
                     .iter()
                     .any(|n| hooks.contains(&n.as_str()))
         })
@@ -284,13 +294,10 @@ impl SourceGraph {
     fn generic_parameters(
         &self,
         module: ModuleId,
-        class: &ast::StmtClassDef,
-        slice: &ast::Expr,
+        class: ast::StmtClassDef<'_>,
+        slice: ast::Expr<'_>,
     ) -> Option<(HashSet<DefinitionId>, usize)> {
-        let params = match slice {
-            ast::Expr::Tuple(items) => items.elts.as_slice(),
-            single => std::slice::from_ref(single),
-        };
+        let params = imre_ast::ExpressionSequence::subscript(slice);
         let mut seen = HashSet::new();
         let mut required = 0;
         for (index, param) in params.iter().enumerate() {
@@ -314,23 +321,23 @@ impl SourceGraph {
     pub(crate) fn applied_generic_bases<'a>(
         &self,
         module: ModuleId,
-        class: &'a ast::StmtClassDef,
-    ) -> Option<(&'a ast::Expr, Option<&'a ast::Expr>)> {
+        class: ast::StmtClassDef<'a>,
+    ) -> Option<(ast::Expr<'a>, Option<ast::Expr<'a>>)> {
         let (arity, _) = self.applied_generic_arity(module, class, 0)?;
-        let args = &class.arguments.as_ref()?.args;
-        let primary = &*args.first()?.as_subscript_expr()?.value;
+        let args = &class.arguments().as_ref()?.args();
+        let primary = &args.first()?.as_subscript_expr()?.value();
         // Only the typing.Generic marker disappears. An ordinary second
         // base participates in layout, lookup and isinstance checks.
         let companion = args.get(1).filter(|arg| arg.is_name_expr());
         if companion.is_some() && arity != 0 {
             return None;
         }
-        Some((primary, companion))
+        Some((*primary, companion))
     }
 
     /// Only closed class declarations and known typing forms can be
     /// erased here. Arbitrary unions could execute user-defined |.
-    fn closed_generic_argument(&self, module: ModuleId, item: &ast::Expr, depth: usize) -> bool {
+    fn closed_generic_argument(&self, module: ModuleId, item: ast::Expr<'_>, depth: usize) -> bool {
         if depth >= 16 {
             return false;
         }
@@ -351,16 +358,17 @@ impl SourceGraph {
                 else {
                     return false;
                 };
+                let expr = expr.node(&self.modules[owner].parsed);
                 return expr.end() <= item.start()
-                    && !self.session.needs_mutable_slot(module, name.id.as_str())
+                    && !self.session.needs_mutable_slot(module, name.id())
                     && self.closed_generic_argument(owner, expr, depth + 1);
             }
             // These are the compiler's immutable class declarations, with
             // no user metaclass or decorator that could intercept a union.
             Some(Binding::Definition(id)) if self.modules[id.module].bundled => {
-                return matches!(&self.modules[id.module].parsed.suite()[id.statement],
-                    ast::Stmt::ClassDef(class) if class.decorator_list.is_empty()
-                        && class.arguments.as_ref().is_none_or(|args| args.keywords.is_empty()));
+                return matches!(self.modules[id.module].parsed.suite().at(id.statement).classify(),
+                    ast::StmtKind::ClassDef(class) if class.decorator_list().is_empty()
+                        && class.arguments().as_ref().is_none_or(|args| args.keywords().is_empty()));
             }
             Some(Binding::Definition(_)) => {
                 return self.ordinary_class_argument(module, item, depth);
@@ -374,32 +382,32 @@ impl SourceGraph {
             return true;
         }
         let known = |expr| self.closed_generic_argument(module, expr, depth + 1);
-        match item {
-            ast::Expr::Subscript(sub)
-                if self.resolve(module, &sub.value)
+        match item.classify() {
+            ast::ExprKind::Subscript(sub)
+                if self.resolve(module, sub.value())
                     == Some(Binding::Intrinsic(Intrinsic::Union)) =>
             {
-                matches!(sub.slice.as_ref(), ast::Expr::Tuple(items)
-                    if items.elts.len() >= 2 && items.elts.iter().all(known))
+                matches!(sub.slice().classify(), ast::ExprKind::Tuple(items)
+                    if items.elts().len() >= 2 && items.elts().iter().all(known))
             }
-            ast::Expr::Subscript(sub)
-                if self.resolve(module, &sub.value)
+            ast::ExprKind::Subscript(sub)
+                if self.resolve(module, sub.value())
                     == Some(Binding::Intrinsic(Intrinsic::NominalClass("os.PathLike"))) =>
             {
-                known(&sub.slice)
+                known(sub.slice())
             }
-            ast::Expr::BinOp(op) if op.op == ast::Operator::BitOr => {
-                known(&op.left) && known(&op.right)
+            ast::ExprKind::BinOp(op) if op.op() == ast::Operator::BitOr => {
+                known(op.left()) && known(op.right())
             }
-            ast::Expr::Subscript(sub) if self.reads_builtin(module, &sub.value, "tuple") => {
-                matches!(sub.slice.as_ref(), ast::Expr::Tuple(fields)
-                    if matches!(fields.elts.as_slice(), [element, ast::Expr::EllipsisLiteral(_)] if known(element)))
+            ast::ExprKind::Subscript(sub) if self.reads_builtin(module, sub.value(), "tuple") => {
+                matches!(sub.slice().classify(), ast::ExprKind::Tuple(fields)
+                    if matches!(fields.elts().as_array().map(|[node0,node1]| (node0,node1.classify(),)), Some((element,ast::ExprKind::EllipsisLiteral(_),)) if known(element)))
             }
-            ast::Expr::Subscript(sub)
-                if self.resolve(module, &sub.value)
+            ast::ExprKind::Subscript(sub)
+                if self.resolve(module, sub.value())
                     == Some(Binding::Intrinsic(Intrinsic::TYPING_IO)) =>
             {
-                self.resolve(module, &sub.slice) == Some(Binding::Intrinsic(Intrinsic::Any))
+                self.resolve(module, sub.slice()) == Some(Binding::Intrinsic(Intrinsic::Any))
             }
             _ => false,
         }
@@ -408,25 +416,30 @@ impl SourceGraph {
     fn applied_generic_arity(
         &self,
         module: ModuleId,
-        class: &ast::StmtClassDef,
+        class: ast::StmtClassDef<'_>,
         depth: usize,
     ) -> Option<(usize, usize)> {
         if depth >= 32 {
             return None;
         }
-        let args = class.arguments.as_ref()?;
-        if !args.keywords.is_empty()
+        let args = class.arguments()?;
+        if !args.keywords().is_empty()
             || !self.identity_class_decorators(module, class)
-            || class.type_params.is_some()
-            || args.args.len() > 2
+            || class.type_params().is_some()
+            || args.args().len() > 2
         {
             return None;
         }
-        let app = args.args.first()?.as_subscript_expr()?;
-        let (owner, root) = self.declared_class(module, &app.value)?;
+        let app = args.args().first()?.as_subscript_expr()?;
+        let (owner, root) = self.declared_class(module, app.value())?;
         let (arity, required) = if let Some(marker) = self.generic_marker(owner, root) {
-            let sub = root.arguments.as_ref()?.args[marker].as_subscript_expr()?;
-            let (params, required) = self.generic_parameters(owner, root, &sub.slice)?;
+            let sub = root
+                .arguments()
+                .as_ref()?
+                .args()
+                .at(marker)
+                .as_subscript_expr()?;
+            let (params, required) = self.generic_parameters(owner, root, sub.slice())?;
             (params.len(), required)
         } else {
             self.applied_generic_arity(owner, root, depth + 1)?
@@ -434,14 +447,11 @@ impl SourceGraph {
         if self.has_generic_hook(owner, root) {
             return None;
         }
-        let provided = match app.slice.as_ref() {
-            ast::Expr::Tuple(items) => items.elts.as_slice(),
-            single => std::slice::from_ref(single),
-        };
+        let provided = imre_ast::ExpressionSequence::subscript(app.slice());
         if provided.is_empty() || !(required..=arity).contains(&provided.len()) {
             return None;
         }
-        let explicit = if let Some(extra) = args.args.get(1)
+        let explicit = if let Some(extra) = args.args().get(1)
             && extra.is_name_expr()
             && depth == 0
         {
@@ -451,25 +461,25 @@ impl SourceGraph {
                 return None;
             };
             if id.module != module
-                || !matches!(self.modules[module].parsed.suite().get(id.statement),
-                    Some(ast::Stmt::ClassDef(parent)) if parent.start() < class.start())
+                || !matches!(self.modules[module].parsed.suite().get(id.statement).map(|node|node.classify()),
+                    Some(ast::StmtKind::ClassDef(parent)) if parent.start() < class.start())
             {
                 return None;
             }
             None
-        } else if let Some(extra) = args.args.get(1) {
+        } else if let Some(extra) = args.args().get(1) {
             let generic = extra.as_subscript_expr()?;
-            if self.resolve(module, &generic.value) != Some(Binding::Intrinsic(Intrinsic::Generic))
+            if self.resolve(module, generic.value()) != Some(Binding::Intrinsic(Intrinsic::Generic))
             {
                 return None;
             }
-            Some(self.generic_parameters(module, class, &generic.slice)?)
+            Some(self.generic_parameters(module, class, generic.slice())?)
         } else {
             None
         };
         let mut remaining = HashSet::new();
         let mut needed = 0;
-        for item in provided {
+        for item in provided.iter() {
             // typing accepts a direct None argument as type(None). This
             // conversion does not apply to expressions like None | None.
             if item.is_none_literal_expr() || self.closed_generic_argument(module, item, 0) {
@@ -499,11 +509,11 @@ impl SourceGraph {
     pub(crate) fn function_parameter(
         &self,
         module: ModuleId,
-        function: &ast::StmtFunctionDef,
-        item: &ast::Expr,
+        function: ast::StmtFunctionDef<'_>,
+        item: ast::Expr<'_>,
     ) -> Option<DefinitionId> {
         let (id, call) = self.function_variable(module, function, item)?;
-        call.arguments.keywords.is_empty().then_some(id)
+        call.arguments().keywords().is_empty().then_some(id)
     }
 
     /// A class default and a parsed forward reference both read a module
@@ -514,7 +524,7 @@ impl SourceGraph {
         module: ModuleId,
         local: &str,
         declared: &str,
-        before: &ast::Expr,
+        before: ast::Expr<'_>,
     ) -> bool {
         !self.session.needs_mutable_slot(module, local)
             && self.modules[module]
@@ -523,9 +533,9 @@ impl SourceGraph {
                 .iter()
                 .take_while(|s| s.end() <= before.start())
                 .any(|s| {
-                    matches!(s, ast::Stmt::ImportFrom(import) if !import.is_lazy
-                    && import.names.iter().any(|alias| alias.name.as_str() == declared
-                        && alias.asname.as_ref().unwrap_or(&alias.name).as_str() == local))
+                    matches!(s.classify(), ast::StmtKind::ImportFrom(import) if !import.is_lazy()
+                    && import.names().iter().any(|alias| alias.name().as_str() == declared
+                        && alias.asname().as_ref().unwrap_or(&alias.name()).as_str() == local))
                 })
     }
 
@@ -533,30 +543,30 @@ impl SourceGraph {
     /// Resolve names through eager imports in the declaring module, using
     /// the actual bound as the source position. Do not consult a caller's
     /// namespace or evaluate an arbitrary attribute expression.
-    fn callback_bound(&self, module: ModuleId, value: &ast::Expr) -> Option<FunctionBound> {
+    fn callback_bound(&self, module: ModuleId, value: ast::Expr<'_>) -> Option<FunctionBound> {
         let parsed;
-        let expression = if let ast::Expr::StringLiteral(text) = value {
-            parsed = ruff_python_parser::parse_expression(text.value.to_str()).ok()?;
+        let expression = if let ast::ExprKind::StringLiteral(text) = value.classify() {
+            parsed = ruff_python_parser::parse_expression(text.value().to_str()).ok()?;
             parsed.expr()
         } else {
             value
         };
-        let ast::Expr::Subscript(sub) = expression else {
+        let ast::ExprKind::Subscript(sub) = expression.classify() else {
             return self
                 .quoted_function_bound(module, value)
                 .map(FunctionBound::ClassOrFunction);
         };
         let source = &self.modules[module];
-        let symbol = |expr: &ast::Expr, member: &str| -> Option<Binding> {
+        let symbol = |expr: ast::Expr<'_>, member: &str| -> Option<Binding> {
             if let Some(local) = expr.as_name_expr() {
-                let name = local.id.as_str();
+                let name = local.id();
                 return self
                     .earlier_from_import(module, name, member, value)
                     .then(|| source.bindings.get(name).copied())
                     .flatten();
             }
             let attr = expr.as_attribute_expr()?;
-            let name = attr.value.as_name_expr()?.id.as_str();
+            let name = attr.value().as_name_expr()?.id();
             let Binding::IntrinsicModule(namespace) = *source.bindings.get(name)? else {
                 return None;
             };
@@ -565,7 +575,7 @@ impl SourceGraph {
                 IntrinsicModule::CollectionsAbc => "collections.abc",
                 _ => return None,
             };
-            if attr.attr.as_str() != member
+            if attr.attr().as_str() != member
                 || self.session.needs_mutable_slot(module, name)
                 || !source
                     .parsed
@@ -573,20 +583,25 @@ impl SourceGraph {
                     .iter()
                     .take_while(|s| s.end() <= value.start())
                     .any(|s| {
-                        matches!(s, ast::Stmt::Import(import) if !import.is_lazy &&
-                        import.names.iter().any(|alias| alias.name.as_str() == imported
-                            && alias.asname.as_ref().unwrap_or(&alias.name).as_str() == name))
+                        matches!(s.classify(), ast::StmtKind::Import(import) if !import.is_lazy() &&
+                        import.names().iter().any(|alias| alias.name().as_str() == imported
+                            && alias.asname().as_ref().unwrap_or(&alias.name()).as_str() == name))
                     })
             {
                 return None;
             }
             namespace.symbol(member)
         };
-        let [ast::Expr::EllipsisLiteral(_), result] = sub.slice.as_tuple_expr()?.elts.as_slice()
+        let Some((ast::ExprKind::EllipsisLiteral(_), result)) = sub
+            .slice()
+            .as_tuple_expr()?
+            .elts()
+            .as_array()
+            .map(|[node0, node1]| (node0.classify(), node1))
         else {
             return None;
         };
-        (symbol(&sub.value, "Callable")? == Binding::Intrinsic(Intrinsic::Callable)
+        (symbol(sub.value(), "Callable")? == Binding::Intrinsic(Intrinsic::Callable)
             && symbol(result, "Any")? == Binding::Intrinsic(Intrinsic::Any))
         .then_some(FunctionBound::Function)
     }
@@ -594,33 +609,38 @@ impl SourceGraph {
     /// Resolve a quoted union without treating the parsed expression's
     /// offsets as source indexes. Only two simple, earlier names can
     /// participate and neither is looked up through a user-defined object.
-    fn quoted_function_bound(&self, module: ModuleId, value: &ast::Expr) -> Option<DefinitionId> {
-        let ast::Expr::StringLiteral(text) = value else {
+    fn quoted_function_bound(
+        &self,
+        module: ModuleId,
+        value: ast::Expr<'_>,
+    ) -> Option<DefinitionId> {
+        let ast::ExprKind::StringLiteral(text) = value.classify() else {
             return None;
         };
-        let parsed = ruff_python_parser::parse_expression(text.value.to_str()).ok()?;
-        let ast::Expr::BinOp(union) = parsed.expr() else {
+        let parsed = ruff_python_parser::parse_expression(text.value().to_str()).ok()?;
+        let ast::ExprKind::BinOp(union) = parsed.expr().classify() else {
             return None;
         };
-        if union.op != ast::Operator::BitOr {
+        if union.op() != ast::Operator::BitOr {
             return None;
         }
         let source = &self.modules[module];
         let mut record = None;
         let mut function = false;
-        for arm in [&union.left, &union.right] {
-            let name = arm.as_name_expr()?.id.as_str();
+        for arm in [&union.left(), &union.right()] {
+            let name = arm.as_name_expr()?.id();
             if self.session.needs_mutable_slot(module, name) {
                 return None;
             }
             match *source.bindings.get(name)? {
                 Binding::Definition(id) if record.is_none() => {
                     let origin = &self.modules[id.module];
-                    let ast::Stmt::ClassDef(class) = origin.parsed.suite().get(id.statement)?
+                    let ast::StmtKind::ClassDef(class) =
+                        (origin.parsed.suite().get(id.statement)?).classify()
                     else {
                         return None;
                     };
-                    let declared = class.name.as_str();
+                    let declared = class.name().as_str();
                     if origin.bindings.get(declared) != Some(&Binding::Definition(id))
                         || self.session.needs_mutable_slot(id.module, declared)
                     {
@@ -639,12 +659,13 @@ impl SourceGraph {
                     let TypeAlias::Expression(expr) = source.aliases.get(index)? else {
                         return None;
                     };
+                    let expr = expr.node(&source.parsed);
                     let sub = expr.as_subscript_expr()?;
                     if expr.end() > value.start()
-                        || self.resolve(module, &sub.value)
+                        || self.resolve(module, sub.value())
                             != Some(Binding::Intrinsic(Intrinsic::Callable))
-                        || !matches!(sub.slice.as_ref(), ast::Expr::Tuple(items)
-                            if matches!(items.elts.as_slice(), [ast::Expr::EllipsisLiteral(_), result]
+                        || !matches!(sub.slice().classify(), ast::ExprKind::Tuple(items)
+                            if matches!(items.elts().as_array().map(|[node0,node1]| (node0.classify(),node1,)), Some((ast::ExprKind::EllipsisLiteral(_),result,))
                                 if self.resolve(module, result) == Some(Binding::Intrinsic(Intrinsic::Any))))
                     {
                         return None;
@@ -663,64 +684,62 @@ impl SourceGraph {
     pub(crate) fn function_parameter_bound(
         &self,
         module: ModuleId,
-        item: &ast::Expr,
+        item: ast::Expr<'_>,
     ) -> Option<FunctionBound> {
-        let name = item.as_name_expr()?.id.as_str();
+        let name = item.as_name_expr()?.id();
         let statements = self.modules[module].parsed.suite();
         let index = statements.partition_point(|stmt| stmt.end() <= item.start());
         let function = statements.get(index)?.as_function_def_stmt()?;
-        let contains = |expr: &ast::Expr| expr.range().contains_range(item.range());
-        let signature = |f: &ast::StmtFunctionDef| {
-            f.type_params.is_none()
+        let contains = |expr: ast::Expr<'_>| expr.range().contains_range(item.range());
+        let signature = |f: ast::StmtFunctionDef<'_>| {
+            f.type_params().is_none()
                 && (f
-                    .parameters
-                    .iter_non_variadic_params()
+                    .parameters()
+                    .iter_non_variadic()
                     .any(|p| p.annotation().is_some_and(contains))
-                    || f.returns.as_deref().is_some_and(contains))
+                    || f.returns().is_some_and(contains))
         };
         if !signature(function)
-            && (function.type_params.is_some()
+            && (function.type_params().is_some()
                 || !function
-                    .body
+                    .body()
                     .iter()
                     .any(|stmt| stmt.as_function_def_stmt().is_some_and(signature))
                 || function
-                    .parameters
+                    .parameters()
                     .iter()
                     .any(|p| p.name().as_str() == name)
-                || crate::narrowing::assigned_names(&function.body).contains(name))
+                || crate::narrowing::assigned_names(function.body()).contains(name))
         {
             return None;
         }
         let (id, call) = self.function_variable(module, function, item)?;
-        let [keyword] = call.arguments.keywords.as_ref() else {
-            return None;
-        };
-        if keyword.arg.as_deref()? != "bound" {
+        let [keyword] = call.arguments().keywords().as_array()?;
+        if keyword.arg().as_deref()? != "bound" {
             return None;
         }
-        if keyword.value.is_name_expr() {
-            let Binding::Definition(class) = self.resolve(id.module, &keyword.value)? else {
+        if keyword.value().is_name_expr() {
+            let Binding::Definition(class) = self.resolve(id.module, keyword.value())? else {
                 return None;
             };
             Some(FunctionBound::Class(class))
         } else {
-            self.callback_bound(id.module, &keyword.value)
+            self.callback_bound(id.module, keyword.value())
         }
     }
 
     fn function_variable(
         &self,
         module: ModuleId,
-        function: &ast::StmtFunctionDef,
-        item: &ast::Expr,
-    ) -> Option<(DefinitionId, &ast::ExprCall)> {
+        function: ast::StmtFunctionDef<'_>,
+        item: ast::Expr<'_>,
+    ) -> Option<(DefinitionId, ast::ExprCall<'_>)> {
         item.as_name_expr()?;
         let Binding::Value(id) = self.resolve_type(module, item)? else {
             return None;
         };
         let source = &self.modules[module];
-        let Binding::Definition(owner) = *source.bindings.get(function.name.as_str())? else {
+        let Binding::Definition(owner) = *source.bindings.get(function.name().as_str())? else {
             return None;
         };
         if owner.module != module
@@ -735,7 +754,7 @@ impl SourceGraph {
             || origin.rebound_values.contains(&id.statement)
             || self.session.needs_mutable_slot(id.module, declared)
             || (id.module == module
-                && (stmt.end() > function.start() || item.as_name_expr()?.id.as_str() != declared))
+                && (stmt.end() > function.start() || item.as_name_expr()?.id() != declared))
             || (id.module != module && !self.imported_declaration(module, item, declared))
         {
             return None;
@@ -745,11 +764,11 @@ impl SourceGraph {
 
     /// A quoted simple bound can name the class following its TypeVar.
     /// Resolving its declaration does not load the class at module startup.
-    fn quoted_class_bound(&self, module: ModuleId, bound: &ast::Expr) -> Option<DefinitionId> {
-        let ast::Expr::StringLiteral(text) = bound else {
+    fn quoted_class_bound(&self, module: ModuleId, bound: ast::Expr<'_>) -> Option<DefinitionId> {
+        let ast::ExprKind::StringLiteral(text) = bound.classify() else {
             return None;
         };
-        let name = text.value.to_str();
+        let name = text.value().to_str();
         let source = &self.modules[module];
         let Binding::Definition(owner) = *source.bindings.get(name)? else {
             return None;
@@ -761,7 +780,7 @@ impl SourceGraph {
                 .suite()
                 .get(owner.statement)?
                 .as_class_def_stmt()?
-                .name
+                .name()
                 .as_str()
                 != name
         {
@@ -776,8 +795,8 @@ impl SourceGraph {
     pub(crate) fn method_parameter(
         &self,
         owner: DefinitionId,
-        method: &ast::StmtFunctionDef,
-        item: &ast::Expr,
+        method: ast::StmtFunctionDef<'_>,
+        item: ast::Expr<'_>,
     ) -> Option<DefinitionId> {
         let module = owner.module;
         let source = &self.modules[module];
@@ -786,21 +805,21 @@ impl SourceGraph {
             .suite()
             .get(owner.statement)?
             .as_class_def_stmt()?;
-        let name = item.as_name_expr()?.id.as_str();
+        let name = item.as_name_expr()?.id();
         let Binding::Value(variable) = self.resolve_type(module, item)? else {
             return None;
         };
-        if class.type_params.is_some()
-            || method.type_params.is_some()
-            || !method.decorator_list.is_empty()
-            || !class.body.iter().any(|s| {
+        if class.type_params().is_some()
+            || method.type_params().is_some()
+            || !method.decorator_list().is_empty()
+            || !class.body().iter().any(|s| {
                 s.as_function_def_stmt()
-                    .is_some_and(|f| f.range() == method.range() && f.name == method.name)
+                    .is_some_and(|f| f.range() == method.range() && f.name() == method.name())
             })
-            || crate::narrowing::assigned_names(&class.body).contains(name)
+            || crate::narrowing::assigned_names(class.body()).contains(name)
             || self.type_parameter(module, class, item)?.0 != variable
-            || class.arguments.as_ref().is_some_and(|bases| {
-                bases.args.iter().any(|base| {
+            || class.arguments().as_ref().is_some_and(|bases| {
+                bases.args().iter().any(|base| {
                     ast::helpers::any_over_expr(base, |e| {
                         e.is_name_expr()
                             && self.resolve_type(module, e) == Some(Binding::Value(variable))
@@ -815,7 +834,7 @@ impl SourceGraph {
             variable.module,
             origin.parsed.suite().get(variable.statement)?,
         )?;
-        (call.arguments.keywords.is_empty()
+        (call.arguments().keywords().is_empty()
             && origin.bindings.get(declared) == Some(&Binding::Value(variable))
             && !origin.rebound_values.contains(&variable.statement)
             && !self.session.needs_mutable_slot(variable.module, declared))
@@ -830,7 +849,7 @@ impl SourceGraph {
         &self,
         module: ModuleId,
         owner: DefinitionId,
-        item: &ast::Expr,
+        item: ast::Expr<'_>,
         variable: DefinitionId,
     ) -> Option<()> {
         if module != owner.module
@@ -847,42 +866,40 @@ impl SourceGraph {
             .as_class_def_stmt()?;
         let (name, _, call) =
             self.checked_parameter(module, source.parsed.suite().get(variable.statement)?)?;
-        let [keyword] = call.arguments.keywords.as_ref() else {
-            return None;
-        };
-        if keyword.arg.as_deref()? != "bound"
-            || self.quoted_class_bound(module, &keyword.value)? != owner
+        let [keyword] = call.arguments().keywords().as_array()?;
+        if keyword.arg().as_deref()? != "bound"
+            || self.quoted_class_bound(module, keyword.value())? != owner
             || source.bindings.get(name) != Some(&Binding::Value(variable))
             || source.rebound_values.contains(&variable.statement)
             || self.session.needs_mutable_slot(module, name)
-            || class.type_params.is_some()
-            || crate::narrowing::assigned_names(&class.body).contains(name)
+            || class.type_params().is_some()
+            || crate::narrowing::assigned_names(class.body()).contains(name)
             || self.type_parameter(module, class, item)?.0 != variable
         {
             return None;
         }
         let method = class
-            .body
+            .body()
             .iter()
             .filter_map(ast::Stmt::as_function_def_stmt)
             .find(|method| method.range().contains_range(item.range()))?;
-        let mut params = method.parameters.iter_non_variadic_params();
+        let mut params = method.parameters().iter_non_variadic();
         let receiver = params.next()?;
         let receiver_type = receiver.annotation()?;
-        let declared = if method.decorator_list.is_empty() {
+        let declared = if method.decorator_list().is_empty() {
             receiver_type
         } else {
             // Use the descriptor selected by class analysis, including a
             // sealed @override marker. A local class binding can shadow
             // either spelling, so seeing the decorator text is insufficient.
             let subscript = receiver_type.as_subscript_expr()?;
-            let names = crate::narrowing::assigned_names(&class.body);
+            let names = crate::narrowing::assigned_names(class.body());
             if names.contains("type")
-                || !self.reads_builtin(module, &subscript.value, "type")
+                || !self.reads_builtin(module, subscript.value(), "type")
                 || crate::classes::method_kind(self, module, method, &names).ok()?
                     != crate::classes::MethodKind::Class
-                || class.arguments.as_ref().is_some_and(|bases| {
-                    bases.args.iter().any(|base| {
+                || class.arguments().as_ref().is_some_and(|bases| {
+                    bases.args().iter().any(|base| {
                         ast::helpers::any_over_expr(base, |e| {
                             e.is_name_expr()
                                 && self.resolve_type(module, e) == Some(Binding::Value(variable))
@@ -892,18 +909,17 @@ impl SourceGraph {
             {
                 return None;
             }
-            &subscript.slice
+            subscript.slice()
         };
-        if method.type_params.is_some()
-            || declared.as_name_expr()?.id != name
+        if method.type_params().is_some()
+            || declared.as_name_expr()?.id() != name
             || self.resolve_type(module, declared) != Some(Binding::Value(variable))
         {
             return None;
         }
         (declared.range() == item.range()
             || method
-                .returns
-                .as_deref()
+                .returns()
                 .is_some_and(|ret| ret.range() == item.range())
             || params.any(|p| p.annotation().is_some_and(|ty| ty.range() == item.range())))
         .then_some(())
@@ -918,7 +934,7 @@ impl SourceGraph {
         &self,
         module: ModuleId,
         owner: DefinitionId,
-        item: &ast::Expr,
+        item: ast::Expr<'_>,
         variable: DefinitionId,
     ) -> Option<()> {
         if owner.module != module {
@@ -929,10 +945,10 @@ impl SourceGraph {
             .suite()
             .get(owner.statement)?
             .as_class_def_stmt()?;
-        let name = item.as_name_expr()?.id.as_str();
-        if class.type_params.is_some()
+        let name = item.as_name_expr()?.id();
+        if class.type_params().is_some()
             || self.type_parameter(module, class, item)?.0 != variable
-            || crate::narrowing::assigned_names(&class.body).contains(name)
+            || crate::narrowing::assigned_names(class.body()).contains(name)
         {
             return None;
         }
@@ -941,7 +957,7 @@ impl SourceGraph {
             variable.module,
             origin.parsed.suite().get(variable.statement)?,
         )?;
-        if !call.arguments.keywords.is_empty()
+        if !call.arguments().keywords().is_empty()
             || origin.bindings.get(declared) != Some(&Binding::Value(variable))
             || origin.rebound_values.contains(&variable.statement)
             || self.session.needs_mutable_slot(variable.module, declared)
@@ -949,48 +965,54 @@ impl SourceGraph {
             return None;
         }
         let method = class
-            .body
+            .body()
             .iter()
             .filter_map(ast::Stmt::as_function_def_stmt)
-            .find(|f| f.range().contains_range(item.range()) && f.type_params.is_none())?;
+            .find(|f| f.range().contains_range(item.range()) && f.type_params().is_none())?;
         let any =
             |expr| self.resolve_type(module, expr) == Some(Binding::Intrinsic(Intrinsic::Any));
-        let same = |expr: &ast::Expr| {
-            expr.as_name_expr().is_some_and(|n| n.id.as_str() == name)
+        let same = |expr: ast::Expr<'_>| {
+            expr.as_name_expr().is_some_and(|n| n.id() == name)
                 && self.resolve_type(module, expr) == Some(Binding::Value(variable))
         };
-        let result = method.returns.as_deref()?;
-        let output = match result {
-            ast::Expr::BinOp(union) if union.op == ast::Operator::BitOr => {
-                match (&*union.left, &*union.right) {
+        let result = method.returns()?;
+        let output = match result.classify() {
+            ast::ExprKind::BinOp(union) if union.op() == ast::Operator::BitOr => {
+                match (union.left(), union.right()) {
                     (a, b) | (b, a) if any(a) && same(b) => Some(b),
                     _ => return None,
                 }
             }
-            expr if any(expr) => None,
+            expr if any(expr.view()) => None,
             _ => return None,
         };
-        let callback = |expr: &ast::Expr| {
+        let callback = |expr: ast::Expr<'_>| {
             let sub = expr.as_subscript_expr()?;
-            let [ast::Expr::EllipsisLiteral(_), value] = sub.slice.as_tuple_expr()?.elts.as_slice()
+            let Some((ast::ExprKind::EllipsisLiteral(_), value)) = sub
+                .slice()
+                .as_tuple_expr()?
+                .elts()
+                .as_array()
+                .map(|[node0, node1]| (node0.classify(), node1))
             else {
                 return None;
             };
-            (self.resolve_type(module, &sub.value) == Some(Binding::Intrinsic(Intrinsic::Callable))
+            (self.resolve_type(module, sub.value())
+                == Some(Binding::Intrinsic(Intrinsic::Callable))
                 && same(value))
             .then_some(value.range())
         };
         let mut found = None;
         for annotation in method
-            .parameters
-            .iter_non_variadic_params()
+            .parameters()
+            .iter_non_variadic()
             .filter_map(|p| p.annotation())
         {
-            let position = match annotation {
-                ast::Expr::BinOp(union) if union.op == ast::Operator::BitOr => {
-                    callback(&union.left).or_else(|| callback(&union.right))
+            let position = match annotation.classify() {
+                ast::ExprKind::BinOp(union) if union.op() == ast::Operator::BitOr => {
+                    callback(union.left()).or_else(|| callback(union.right()))
                 }
-                other => callback(other),
+                other => callback(other.view()),
             };
             if let Some(range) = position
                 && found.replace(range).is_some()
@@ -1009,16 +1031,17 @@ impl SourceGraph {
         &self,
         module: ModuleId,
         owner: DefinitionId,
-        item: &ast::Expr,
+        item: ast::Expr<'_>,
         binding: Binding,
         types: &crate::types::Types,
-        bound_layout: impl Fn(ModuleId, &ast::Expr) -> Option<crate::ir::Type>,
+        bound_layout: impl Fn(ModuleId, ast::Expr<'_>) -> Option<crate::ir::Type>,
     ) -> Option<crate::ir::Type> {
         use crate::ir::Type;
         if module != owner.module || !item.is_name_expr() {
             return None;
         }
-        let ast::Stmt::ClassDef(root) = self.modules[module].parsed.suite().get(owner.statement)?
+        let ast::StmtKind::ClassDef(root) =
+            (self.modules[module].parsed.suite().get(owner.statement)?).classify()
         else {
             return None;
         };
@@ -1032,10 +1055,13 @@ impl SourceGraph {
                 // only a single earlier, validated TypeVar declaration and
                 // exclude any subsequent writes, including after the class.
                 let (id, _) = self.type_parameter(module, root, item)?;
-                let name = item.as_name_expr()?.id.as_str();
+                let name = item.as_name_expr()?.id();
                 if id.module != module
                     || crate::narrowing::assigned_names(
-                        &self.modules[module].parsed.suite()[id.statement + 1..],
+                        self.modules[module]
+                            .parsed
+                            .suite()
+                            .slice(id.statement + 1..),
                     )
                     .contains(name)
                 {
@@ -1055,14 +1081,11 @@ impl SourceGraph {
         {
             return None;
         }
-        let bound = root.arguments.as_ref()?.args.iter().any(|base| {
+        let bound = root.arguments().as_ref()?.args().iter().any(|base| {
             let Some(sub) = base.as_subscript_expr() else {
                 return false;
             };
-            let parameters = match sub.slice.as_ref() {
-                ast::Expr::Tuple(tuple) => tuple.elts.as_slice(),
-                one => std::slice::from_ref(one),
-            };
+            let parameters = imre_ast::ExpressionSequence::subscript(sub.slice());
             parameters.iter().any(|expr| {
                 self.type_parameter(module, root, expr)
                     .is_some_and(|(id, _)| id == parameter)
@@ -1074,36 +1097,40 @@ impl SourceGraph {
         let mut ty = types
             .record_argument(owner, parameter)
             .unwrap_or(Type::ObjectValue);
-        for option in &call.arguments.keywords {
-            match option.arg.as_deref()? {
+        for option in call.arguments().keywords() {
+            match option.arg().as_deref()? {
                 // A default supplies a missing argument. It is not a bound.
                 "covariant" | "contravariant" | "default" => {}
                 "bound"
                     if matches!(
-                        self.resolve(parameter.module, &option.value),
+                        self.resolve(parameter.module, option.value()),
                         Some(Binding::TypeAlias(..) | Binding::Definition(_))
                     ) =>
                 {
                     // Preserve a nominal bound through the normal annotation
                     // resolver. Access still uses the declared base layout.
-                    ty = bound_layout(parameter.module, &option.value)?;
+                    ty = bound_layout(parameter.module, option.value())?;
                 }
-                "bound" if self.reads_builtin(parameter.module, &option.value, "float") => {
+                "bound" if self.reads_builtin(parameter.module, option.value(), "float") => {
                     ty = types.int_or_float();
                 }
                 "bound"
-                    if self.reads_builtin(parameter.module, &option.value, "Exception")
-                        || self.reads_builtin(parameter.module, &option.value, "BaseException") =>
+                    if self.reads_builtin(parameter.module, option.value(), "Exception")
+                        || self.reads_builtin(
+                            parameter.module,
+                            option.value(),
+                            "BaseException",
+                        ) =>
                 {
                     ty = Type::Exception;
                 }
-                "bound" if self.reads_builtin(parameter.module, &option.value, "str") => {
+                "bound" if self.reads_builtin(parameter.module, option.value(), "str") => {
                     ty = Type::Str
                 }
-                "bound" if self.reads_builtin(parameter.module, &option.value, "int") => {
+                "bound" if self.reads_builtin(parameter.module, option.value(), "int") => {
                     ty = Type::Int
                 }
-                "bound" if self.reads_builtin(parameter.module, &option.value, "bytes") => {
+                "bound" if self.reads_builtin(parameter.module, option.value(), "bytes") => {
                     ty = Type::Bytes
                 }
                 _ => return None,
@@ -1117,12 +1144,13 @@ impl SourceGraph {
     pub(crate) fn checked_generic_annotation<'a>(
         &self,
         module: ModuleId,
-        annotation: &'a ast::ExprSubscript,
-    ) -> Option<Result<(DefinitionId, &'a [ast::Expr]), &'static str>> {
-        let Binding::Definition(id) = self.resolve_type(module, &annotation.value)? else {
+        annotation: ast::ExprSubscript<'a>,
+    ) -> Option<Result<(DefinitionId, imre_ast::ExpressionSequence<'a>), &'static str>> {
+        let Binding::Definition(id) = self.resolve_type(module, annotation.value())? else {
             return None;
         };
-        let ast::Stmt::ClassDef(root) = self.modules[id.module].parsed.suite().get(id.statement)?
+        let ast::StmtKind::ClassDef(root) =
+            (self.modules[id.module].parsed.suite().get(id.statement)?).classify()
         else {
             return None;
         };
@@ -1130,16 +1158,18 @@ impl SourceGraph {
             return None;
         }
         let (arity, required) = if let Some(index) = self.generic_marker(id.module, root) {
-            let marker = root.arguments.as_ref()?.args[index].as_subscript_expr()?;
-            let (params, required) = self.generic_parameters(id.module, root, &marker.slice)?;
+            let marker = root
+                .arguments()
+                .as_ref()?
+                .args()
+                .at(index)
+                .as_subscript_expr()?;
+            let (params, required) = self.generic_parameters(id.module, root, marker.slice())?;
             (params.len(), required)
         } else {
             self.applied_generic_arity(id.module, root, 0)?
         };
-        let args = match annotation.slice.as_ref() {
-            ast::Expr::Tuple(tuple) => tuple.elts.as_slice(),
-            arg => std::slice::from_ref(arg),
-        };
+        let args = imre_ast::ExpressionSequence::subscript(annotation.slice());
         if args.is_empty() || !(required..=arity).contains(&args.len()) {
             return Some(Err(
                 "generic annotation has the wrong number of type arguments",
@@ -1155,23 +1185,23 @@ impl SourceGraph {
         &self,
         classes: &crate::classes::Classes<'_>,
         module: ModuleId,
-        arg: &ast::Expr,
+        arg: ast::Expr<'_>,
         parameter: DefinitionId,
     ) -> bool {
         use imre_ast::exceptions::Kind;
         let source = &self.modules[parameter.module];
         let Some((_, _, declaration)) = self.checked_parameter(
             parameter.module,
-            &source.parsed.suite()[parameter.statement],
+            source.parsed.suite().at(parameter.statement),
         ) else {
             return false;
         };
         let Some(bound) = declaration
-            .arguments
-            .keywords
+            .arguments()
+            .keywords()
             .iter()
-            .find(|kw| kw.arg.as_deref() == Some("bound"))
-            .map(|kw| &kw.value)
+            .find(|kw| kw.arg().as_deref() == Some("bound"))
+            .map(|kw| kw.value())
         else {
             return false;
         };
@@ -1216,7 +1246,7 @@ impl SourceGraph {
             None if let Some(expected) = expected
                 && let Some(name) = arg.as_name_expr() =>
             {
-                let name = name.id.as_str();
+                let name = name.id();
                 self.reads_builtin(module, arg, name)
                     && imre_ast::exceptions::builtin_kind(name)
                         .is_some_and(|kind| kind.matches(expected))
@@ -1231,20 +1261,26 @@ impl SourceGraph {
     pub(crate) fn erased_generic_annotation(
         &self,
         module: ModuleId,
-        annotation: &ast::ExprSubscript,
+        annotation: ast::ExprSubscript<'_>,
         classes: &crate::classes::Classes<'_>,
     ) -> Option<Result<DefinitionId, &'static str>> {
         let (id, args) = match self.checked_generic_annotation(module, annotation)? {
             Ok(result) => result,
             Err(message) => return Some(Err(message)),
         };
-        let root = self.modules[id.module].parsed.suite()[id.statement].as_class_def_stmt()?;
+        let root = self.modules[id.module]
+            .parsed
+            .suite()
+            .at(id.statement)
+            .as_class_def_stmt()?;
         let params = self.generic_marker(id.module, root).and_then(|index| {
-            let sub = root.arguments.as_ref()?.args[index].as_subscript_expr()?;
-            Some(match sub.slice.as_ref() {
-                ast::Expr::Tuple(tuple) => tuple.elts.as_slice(),
-                arg => std::slice::from_ref(arg),
-            })
+            let sub = root
+                .arguments()
+                .as_ref()?
+                .args()
+                .at(index)
+                .as_subscript_expr()?;
+            Some(imre_ast::ExpressionSequence::subscript(sub.slice()))
         });
         for (index, arg) in args.iter().enumerate() {
             if self.resolve_type(module, arg) == Some(Binding::Intrinsic(Intrinsic::Any)) {
@@ -1265,9 +1301,9 @@ impl SourceGraph {
 
     /// Class layout and typing must agree on the decorators that
     /// leave the original class object in place.
-    fn identity_class_decorators(&self, module: ModuleId, class: &ast::StmtClassDef) -> bool {
+    fn identity_class_decorators(&self, module: ModuleId, class: ast::StmtClassDef<'_>) -> bool {
         class
-            .decorator_list
+            .decorator_list()
             .iter()
             .all(|d| self.identity_decorator(module, d))
     }
@@ -1277,12 +1313,12 @@ impl SourceGraph {
     pub(crate) fn generic_marker(
         &self,
         module: ModuleId,
-        class: &ast::StmtClassDef,
+        class: ast::StmtClassDef<'_>,
     ) -> Option<usize> {
-        let args = class.arguments.as_ref()?;
-        if !args.keywords.is_empty()
-            || args.args.len() > 2
-            || class.type_params.is_some()
+        let args = class.arguments()?;
+        if !args.keywords().is_empty()
+            || args.args().len() > 2
+            || class.type_params().is_some()
             || (!self.identity_class_decorators(module, class)
                 && !matches!(crate::classes::dataclass_options(self, module, class),
                     Ok(Some(options)) if !options.value_struct))
@@ -1290,17 +1326,17 @@ impl SourceGraph {
             return None;
         }
         let mut marker = None;
-        for (index, base) in args.args.iter().enumerate() {
+        for (index, base) in args.args().iter().enumerate() {
             if self.resolve(module, base) == Some(Binding::Intrinsic(Intrinsic::Abc)) {
                 continue;
             }
             let sub = base.as_subscript_expr()?;
             if marker.is_some()
-                || self.resolve(module, &sub.value) != Some(Binding::Intrinsic(Intrinsic::Generic))
+                || self.resolve(module, sub.value()) != Some(Binding::Intrinsic(Intrinsic::Generic))
             {
                 return None;
             }
-            self.generic_parameters(module, class, &sub.slice)?;
+            self.generic_parameters(module, class, sub.slice())?;
             marker = Some(index);
         }
         marker
@@ -1325,25 +1361,27 @@ fn inert_forward_type(text: &str) -> bool {
     let Ok(parsed) = ruff_python_parser::parse_expression(text) else {
         return false;
     };
-    let reference = |item: &ast::Expr| {
+    let reference = |item: ast::Expr<'_>| {
         matches!(
-            item,
-            ast::Expr::Name(_) | ast::Expr::Attribute(_) | ast::Expr::Subscript(_)
+            item.classify(),
+            ast::ExprKind::Name(_) | ast::ExprKind::Attribute(_) | ast::ExprKind::Subscript(_)
         )
     };
     let mut pending = vec![parsed.expr()];
     while let Some(expr) = pending.pop() {
-        match expr {
-            ast::Expr::Name(_) | ast::Expr::NoneLiteral(_) | ast::Expr::EllipsisLiteral(_) => {}
-            ast::Expr::Attribute(a) if reference(&a.value) => pending.push(&a.value),
-            ast::Expr::Subscript(s) if reference(&s.value) => {
-                pending.push(&s.value);
-                pending.push(&s.slice);
+        match expr.classify() {
+            ast::ExprKind::Name(_)
+            | ast::ExprKind::NoneLiteral(_)
+            | ast::ExprKind::EllipsisLiteral(_) => {}
+            ast::ExprKind::Attribute(a) if reference(a.value()) => pending.push(a.value()),
+            ast::ExprKind::Subscript(s) if reference(s.value()) => {
+                pending.push(s.value());
+                pending.push(s.slice());
             }
-            ast::Expr::Tuple(t) if !t.elts.is_empty() => pending.extend(t.elts.iter()),
-            ast::Expr::BinOp(op) if op.op == ast::Operator::BitOr => {
-                pending.push(&op.left);
-                pending.push(&op.right);
+            ast::ExprKind::Tuple(t) if !t.elts().is_empty() => pending.extend(t.elts().iter()),
+            ast::ExprKind::BinOp(op) if op.op() == ast::Operator::BitOr => {
+                pending.push(op.left());
+                pending.push(op.right());
             }
             _ => return false,
         }
@@ -1351,37 +1389,43 @@ fn inert_forward_type(text: &str) -> bool {
     true
 }
 
-pub(super) fn type_statement(stmt: &ast::Stmt) -> bool {
-    matches!(stmt, ast::Stmt::Import(_) | ast::Stmt::ImportFrom(_))
-        || matches!(stmt, ast::Stmt::Assign(assign) if matches!(assign.targets.as_slice(), [ast::Expr::Name(_)]))
+pub(super) fn type_statement(stmt: ast::Stmt<'_>) -> bool {
+    matches!(
+        stmt.classify(),
+        ast::StmtKind::Import(_) | ast::StmtKind::ImportFrom(_)
+    ) || matches!(stmt.classify(), ast::StmtKind::Assign(assign) if matches!(assign.targets().as_array().map(|nodes|nodes.map(|node|node.classify())), Some([ast::ExprKind::Name(_)])))
 }
 
 /// A scalar constructor stored in a module cell remains a runtime value.
 /// Recover its type separately for annotations, including imported aliases.
 /// Keep later rebindings and names that shadow a builtin out of this path.
-fn scalar_assignment(modules: &[SourceModule], id: DefinitionId) -> Option<(&str, &ast::Expr)> {
+fn scalar_assignment(modules: &[SourceModule], id: DefinitionId) -> Option<(&str, ast::Expr<'_>)> {
     let source = &modules[id.module];
-    let ast::Stmt::Assign(stmt) = source.parsed.suite().get(id.statement)? else {
+    let ast::StmtKind::Assign(stmt) = (source.parsed.suite().get(id.statement)?).classify() else {
         return None;
     };
-    let [ast::Expr::Name(name)] = stmt.targets.as_slice() else {
+    let Some([ast::ExprKind::Name(name)]) = stmt
+        .targets()
+        .as_array()
+        .map(|nodes| nodes.map(|node| node.classify()))
+    else {
         return None;
     };
-    let builtin = stmt.value.as_name_expr()?.id.as_str();
+    let builtin = stmt.value().as_name_expr()?.id();
     if !matches!(builtin, "int" | "str" | "bytes" | "float" | "bool")
         || source.bindings.contains_key(builtin)
-        || source.bindings.get(name.id.as_str()) != Some(&Binding::Value(id))
+        || source.bindings.get(name.id()) != Some(&Binding::Value(id))
         || source.rebound_values.contains(&id.statement)
     {
         return None;
     }
-    Some((name.id.as_str(), &stmt.value))
+    Some((name.id(), stmt.value()))
 }
 
 impl SourceGraph {
     pub(crate) fn scalar_annotation(&self, id: DefinitionId) -> Option<&str> {
         let (alias, rhs) = scalar_assignment(&self.modules, id)?;
-        let name = rhs.as_name_expr()?.id.as_str();
+        let name = rhs.as_name_expr()?.id();
         (!self.session.needs_mutable_slot(id.module, alias)
             && self.reads_builtin(id.module, rhs, name))
         .then_some(name)
@@ -1390,7 +1434,11 @@ impl SourceGraph {
 
 /// Refuse dynamic subscriptions and unbound names: module-level aliases
 /// really evaluate in Python and may raise before the next statement.
-pub(super) fn static_type(modules: &[SourceModule], module: ModuleId, value: &ast::Expr) -> bool {
+pub(super) fn static_type(
+    modules: &[SourceModule],
+    module: ModuleId,
+    value: ast::Expr<'_>,
+) -> bool {
     static_argument(modules, module, value, false)
 }
 
@@ -1398,25 +1446,25 @@ pub(super) fn static_type(modules: &[SourceModule], module: ModuleId, value: &as
 /// Validate each operator before layout flattening: None | None raises even
 /// inside a larger union, and a metaclass can overload either direction.
 /// Tuple arguments are type expressions, never arbitrary subscriptions.
-fn eager_union(modules: &[SourceModule], module: ModuleId, value: &ast::Expr) -> bool {
+fn eager_union(modules: &[SourceModule], module: ModuleId, value: ast::Expr<'_>) -> bool {
     let mut todo = vec![(module, value, false)];
     let mut expanded = HashSet::new();
     while let Some((module, node, argument)) = todo.pop() {
         let source = &modules[module];
-        match node {
-            ast::Expr::BinOp(op)
-                if op.op == ast::Operator::BitOr
-                    && !(op.left.is_none_literal_expr() && op.right.is_none_literal_expr()) =>
+        match node.classify() {
+            ast::ExprKind::BinOp(op)
+                if op.op() == ast::Operator::BitOr
+                    && !(op.left().is_none_literal_expr() && op.right().is_none_literal_expr()) =>
             {
-                todo.push((module, &op.left, false));
-                todo.push((module, &op.right, false));
+                todo.push((module, op.left(), false));
+                todo.push((module, op.right(), false));
             }
-            ast::Expr::Name(n) if !source.bindings.contains_key(n.id.as_str()) => {
+            ast::ExprKind::Name(n) if !source.bindings.contains_key(n.id()) => {
                 if !static_type(modules, module, node) {
                     return false;
                 }
             }
-            ast::Expr::Name(_) | ast::Expr::Attribute(_) => {
+            ast::ExprKind::Name(_) | ast::ExprKind::Attribute(_) => {
                 match resolve_binding(modules, module, node) {
                     Some(Binding::Definition(id)) if ordinary_alias_class(modules, id) => {}
                     Some(Binding::TypeAlias(owner, index)) => {
@@ -1424,6 +1472,7 @@ fn eager_union(modules: &[SourceModule], module: ModuleId, value: &ast::Expr) ->
                         else {
                             return false;
                         };
+                        let expr = expr.node(&modules[owner].parsed);
                         if owner == module && expr.end() > node.start() {
                             return false;
                         }
@@ -1434,20 +1483,20 @@ fn eager_union(modules: &[SourceModule], module: ModuleId, value: &ast::Expr) ->
                     _ => return false,
                 }
             }
-            ast::Expr::Subscript(s)
-                if s.value
-                    .as_name_expr()
-                    .is_some_and(|n| n.id == "tuple" && !source.bindings.contains_key("tuple")) =>
+            ast::ExprKind::Subscript(s)
+                if s.value().as_name_expr().is_some_and(|n| {
+                    n.id() == "tuple" && !source.bindings.contains_key("tuple")
+                }) =>
             {
-                match &*s.slice {
-                    ast::Expr::Tuple(items) => {
-                        todo.extend(items.elts.iter().map(|item| (module, item, true)));
+                match s.slice().classify() {
+                    ast::ExprKind::Tuple(items) => {
+                        todo.extend(items.elts().iter().map(|item| (module, item, true)));
                     }
-                    item => todo.push((module, item, true)),
+                    item => todo.push((module, item.view(), true)),
                 }
             }
-            ast::Expr::EllipsisLiteral(_) if argument => {}
-            ast::Expr::NoneLiteral(_) => {}
+            ast::ExprKind::EllipsisLiteral(_) if argument => {}
+            ast::ExprKind::NoneLiteral(_) => {}
             _ => return false,
         }
     }
@@ -1460,28 +1509,33 @@ fn eager_union(modules: &[SourceModule], module: ModuleId, value: &ast::Expr) ->
 fn ordinary_alias_class(modules: &[SourceModule], mut id: DefinitionId) -> bool {
     for _ in 0..32 {
         let module = &modules[id.module];
-        let Some(ast::Stmt::ClassDef(class)) = module.parsed.suite().get(id.statement) else {
+        let Some(ast::StmtKind::ClassDef(class)) = module
+            .parsed
+            .suite()
+            .get(id.statement)
+            .map(|node| node.classify())
+        else {
             return false;
         };
         // The uncalled stdlib dataclass decorator preserves the class
         // and its metaclass. Arbitrary decorators can return other values.
-        if !(class.decorator_list.is_empty()
-            || matches!(class.decorator_list.as_slice(), [d]
-                if resolve_binding(modules, id.module, &d.expression)
+        if !(class.decorator_list().is_empty()
+            || matches!(class.decorator_list().as_array(), Some([d])
+                if resolve_binding(modules, id.module, d.expression())
                     == Some(Binding::Intrinsic(Intrinsic::Dataclass))))
-            || class.type_params.is_some()
-            || module.bindings.get(class.name.as_str()) != Some(&Binding::Definition(id))
+            || class.type_params().is_some()
+            || module.bindings.get(class.name().as_str()) != Some(&Binding::Definition(id))
         {
             return false;
         }
-        let Some(args) = class.arguments.as_ref() else {
+        let Some(args) = class.arguments() else {
             return true;
         };
-        if !args.keywords.is_empty() {
+        if !args.keywords().is_empty() {
             return false;
         }
-        let [base] = args.args.as_slice() else {
-            return args.args.is_empty();
+        let Some([base]) = args.args().as_array() else {
+            return args.args().is_empty();
         };
         if !base.is_name_expr() {
             return false;
@@ -1490,7 +1544,9 @@ fn ordinary_alias_class(modules: &[SourceModule], mut id: DefinitionId) -> bool 
         // Explicit object is the same default base as an empty list
         // only when it resolves to the unshadowed builtin.
         if binding.is_none()
-            && base.as_name_expr().is_some_and(|name| name.id == "object")
+            && base
+                .as_name_expr()
+                .is_some_and(|name| name.id() == "object")
             && !module.bindings.contains_key("object")
         {
             return true;
@@ -1523,42 +1579,43 @@ fn ordinary_alias_class(modules: &[SourceModule], mut id: DefinitionId) -> bool 
 fn generic_identity(
     modules: &[SourceModule],
     module: ModuleId,
-    app: &ast::ExprSubscript,
+    app: ast::ExprSubscript<'_>,
 ) -> Option<(DefinitionId, DefinitionId)> {
-    let origin = app.value.as_name_expr()?;
-    let parameter = app.slice.as_name_expr()?;
+    let origin = app.value().as_name_expr()?;
+    let parameter = app.slice().as_name_expr()?;
     let source = &modules[module];
-    let &Binding::Definition(id) = source.bindings.get(origin.id.as_str())? else {
+    let &Binding::Definition(id) = source.bindings.get(origin.id())? else {
         return None;
     };
-    let var = applications::variable(modules, module, &app.slice)?;
+    let var = applications::variable(modules, module, app.slice())?;
     if id.module != module || var.module != module || var.statement >= id.statement {
         return None;
     }
-    let ast::Stmt::ClassDef(class) = source.parsed.suite().get(id.statement)? else {
+    let ast::StmtKind::ClassDef(class) = (source.parsed.suite().get(id.statement)?).classify()
+    else {
         return None;
     };
-    let args = class.arguments.as_ref()?;
-    if !class.decorator_list.is_empty()
-        || class.name.as_str() != origin.id.as_str()
+    let args = class.arguments()?;
+    if !class.decorator_list().is_empty()
+        || class.name().as_str() != origin.id()
         || class.end() > app.start()
-        || class.type_params.is_some()
-        || !args.keywords.is_empty()
-        || !matches!(args.args.as_slice(), [ast::Expr::Subscript(base)]
-            if resolve_binding(modules, module, &base.value) == Some(Binding::Intrinsic(Intrinsic::Generic))
-                && matches!(&*base.slice, ast::Expr::Name(n) if n.id == parameter.id))
+        || class.type_params().is_some()
+        || !args.keywords().is_empty()
+        || !matches!(args.args().as_array().map(|nodes|nodes.map(|node|node.classify())), Some([ast::ExprKind::Subscript(base)])
+            if resolve_binding(modules, module, base.value()) == Some(Binding::Intrinsic(Intrinsic::Generic))
+                && matches!(&base.slice().classify(), ast::ExprKind::Name(n) if n.id() == parameter.id()))
     {
         return None;
     }
     class
-        .body
+        .body()
         .iter()
-        .all(|stmt| match stmt {
-            ast::Stmt::Pass(_) => true,
-            ast::Stmt::Expr(s) => s.value.is_string_literal_expr(),
-            ast::Stmt::FunctionDef(method) => {
-                method.decorator_list.is_empty()
-                    && (method.name.as_str() == "__init__" || !method.name.starts_with("__"))
+        .all(|stmt| match stmt.classify() {
+            ast::StmtKind::Pass(_) => true,
+            ast::StmtKind::Expr(s) => s.value().is_string_literal_expr(),
+            ast::StmtKind::FunctionDef(method) => {
+                method.decorator_list().is_empty()
+                    && (method.name().as_str() == "__init__" || !method.name().starts_with("__"))
             }
             _ => false,
         })
@@ -1570,25 +1627,25 @@ fn generic_identity(
 fn static_argument(
     modules: &[SourceModule],
     module: ModuleId,
-    value: &ast::Expr,
+    value: ast::Expr<'_>,
     alias: bool,
 ) -> bool {
-    let nested = |expr: &ast::Expr| static_argument(modules, module, expr, alias);
-    match value {
-        ast::Expr::BinOp(_) if alias => eager_union(modules, module, value),
+    let nested = |expr: ast::Expr<'_>| static_argument(modules, module, expr, alias);
+    match value.classify() {
+        ast::ExprKind::BinOp(_) if alias => eager_union(modules, module, value),
         // Alias expressions such as tuple[Id, str] can include a prior
         // scalar binding. Annotation lowering rechecks the final binding
         // and rejects writes from nested scopes before choosing a layout.
-        ast::Expr::Name(_) | ast::Expr::Attribute(_)
+        ast::ExprKind::Name(_) | ast::ExprKind::Attribute(_)
             if alias
                 && matches!(resolve_binding(modules, module, value),
                 Some(Binding::Value(id)) if scalar_assignment(modules, id).is_some()) =>
         {
             true
         }
-        ast::Expr::Name(n) if !modules[module].bindings.contains_key(n.id.as_str()) => {
+        ast::ExprKind::Name(n) if !modules[module].bindings.contains_key(n.id()) => {
             matches!(
-                n.id.as_str(),
+                n.id(),
                 "str"
                     | "object"
                     | "bytes"
@@ -1602,7 +1659,7 @@ fn static_argument(
                     | "type"
             )
         }
-        ast::Expr::Name(_) | ast::Expr::Attribute(_) => matches!(
+        ast::ExprKind::Name(_) | ast::ExprKind::Attribute(_) => matches!(
             resolve_binding(modules, module, value),
             Some(
                 Binding::TypeAlias(..)
@@ -1622,55 +1679,69 @@ fn static_argument(
                     )
             )
         ),
-        ast::Expr::Tuple(t) => t.elts.iter().all(nested),
-        ast::Expr::NoneLiteral(_) | ast::Expr::EllipsisLiteral(_) | ast::Expr::StringLiteral(_) => {
-            true
-        }
-        ast::Expr::Subscript(s) => {
-            let builtin = s.value.as_name_expr().is_some_and(|n| {
-                matches!(n.id.as_str(), "tuple" | "list" | "set" | "dict" | "type")
-                    && !modules[module].bindings.contains_key(n.id.as_str())
+        ast::ExprKind::Tuple(t) => t.elts().iter().all(nested),
+        ast::ExprKind::NoneLiteral(_)
+        | ast::ExprKind::EllipsisLiteral(_)
+        | ast::ExprKind::StringLiteral(_) => true,
+        ast::ExprKind::Subscript(s) => {
+            let builtin = s.value().as_name_expr().is_some_and(|n| {
+                matches!(n.id(), "tuple" | "list" | "set" | "dict" | "type")
+                    && !modules[module].bindings.contains_key(n.id())
             });
-            let binding = resolve_binding(modules, module, &s.value);
+            let binding = resolve_binding(modules, module, s.value());
             // A bound class is safe only if evaluating this alias cannot
             // observe custom metaclass behavior. Use the same proof for
             // built-in generics and typing aliases, including imported names.
-            let type_argument = |arg: &ast::Expr| match resolve_binding(modules, module, arg) {
+            let type_argument = |arg: ast::Expr<'_>| match resolve_binding(modules, module, arg) {
                 Some(Binding::Definition(id)) => ordinary_alias_class(modules, id),
                 _ => nested(arg),
             };
-            let argument = |arg: &ast::Expr| match arg {
-                ast::Expr::Tuple(_) | ast::Expr::EllipsisLiteral(_) => false,
-                ast::Expr::StringLiteral(text) => inert_forward_type(text.value.to_str()),
+            let argument = |arg: ast::Expr<'_>| match arg.classify() {
+                ast::ExprKind::Tuple(_) | ast::ExprKind::EllipsisLiteral(_) => false,
+                ast::ExprKind::StringLiteral(text) => inert_forward_type(text.value().to_str()),
                 _ => type_argument(arg),
             };
             // os.PathLike uses the builtin generic alias machinery. Limit
             // erased declarations to recognized, unshadowed result types.
             if binding == Some(Binding::Intrinsic(Intrinsic::NominalClass("os.PathLike"))) {
-                return matches!(s.slice.as_ref(), ast::Expr::Name(item)
-                    if matches!(item.id.as_str(), "str" | "bytes")
-                        && !modules[module].bindings.contains_key(item.id.as_str()));
+                return matches!(s.slice().classify(), ast::ExprKind::Name(item)
+                    if matches!(item.id(), "str" | "bytes")
+                        && !modules[module].bindings.contains_key(item.id()));
             }
             if binding == Some(Binding::Intrinsic(Intrinsic::Named("typing.Tuple"))) {
-                return match &*s.slice {
-                    ast::Expr::Tuple(items) => match items.elts.as_slice() {
-                        [item, ast::Expr::EllipsisLiteral(_)] => argument(item),
+                return match s.slice().classify() {
+                    ast::ExprKind::Tuple(items) => match items.elts() {
+                        items0
+                            if let Some((item, ast::ExprKind::EllipsisLiteral(_))) = items0
+                                .as_array()
+                                .map(|[node0, node1]| (node0, node1.classify())) =>
+                        {
+                            argument(item)
+                        }
                         items => items.iter().all(argument),
                     },
-                    item => argument(item),
+                    item => argument(item.view()),
                 };
             }
             if binding == Some(Binding::Intrinsic(Intrinsic::Callable)) {
-                let ast::Expr::Tuple(items) = &*s.slice else {
+                let ast::ExprKind::Tuple(items) = s.slice().classify() else {
                     return false;
                 };
-                return match items.elts.as_slice() {
-                    [ast::Expr::List(params), result] => {
-                        params.elts.iter().all(argument) && argument(result)
+                return match items.elts() {
+                    items0
+                        if let Some((ast::ExprKind::List(params), result)) = items0
+                            .as_array()
+                            .map(|[node0, node1]| (node0.classify(), node1)) =>
+                    {
+                        params.elts().iter().all(argument) && argument(result)
                     }
                     // This erases the shape of the signature only. Projecting
                     // a function for a call still needs the whole-program proof.
-                    [ast::Expr::EllipsisLiteral(_), result] => {
+                    items0
+                        if let Some((ast::ExprKind::EllipsisLiteral(_), result)) = items0
+                            .as_array()
+                            .map(|[node0, node1]| (node0.classify(), node1)) =>
+                    {
                         resolve_binding(modules, module, result)
                             == Some(Binding::Intrinsic(Intrinsic::Any))
                     }
@@ -1685,13 +1756,13 @@ fn static_argument(
                 // metaclass could run user code even in an unused alias.
                 // Reuse only ordinary aliases already proved inert at
                 // binding time, never a lazy declaration or a NewType.
-                let member = |value: &ast::Expr| match resolve_binding(modules, module, value) {
+                let member = |value: ast::Expr<'_>| match resolve_binding(modules, module, value) {
                     Some(Binding::Intrinsic(Intrinsic::Path | Intrinsic::Any)) => true,
                     Some(Binding::Definition(id)) if alias && value.is_name_expr() => {
                         ordinary_alias_class(modules, id)
                     }
                     None if alias
-                        && matches!(value, ast::Expr::Subscript(app)
+                        && matches!(value.classify(), ast::ExprKind::Subscript(app)
                         if generic_identity(modules, module, app).is_some()) =>
                     {
                         true
@@ -1699,7 +1770,7 @@ fn static_argument(
                     Some(Binding::Value(id)) if alias => scalar_assignment(modules, id).is_some(),
                     Some(Binding::TypeAlias(origin, index)) => matches!(
                         modules[origin].aliases.get(index),
-                        Some(TypeAlias::Expression(ast::Expr::Subscript(_)))
+                        Some(TypeAlias::Expression(expr)) if expr.node(&modules[origin].parsed).is_subscript_expr()
                     ),
                     None | Some(Binding::Definition(_)) => {
                         value.is_none_literal_expr()
@@ -1713,36 +1784,40 @@ fn static_argument(
                 // Optional[T,] passes a tuple and raises before the next
                 // statement. Do not unpack a singleton here.
                 if binding == Some(Binding::Intrinsic(Intrinsic::Optional)) {
-                    return member(&s.slice);
+                    return member(s.slice());
                 }
-                return matches!(&*s.slice, ast::Expr::Tuple(items)
-                    if items.elts.len() > 1 && items.elts.iter().all(member));
+                return matches!(s.slice().classify(), ast::ExprKind::Tuple(items)
+                    if items.elts().len() > 1 && items.elts().iter().all(member));
             }
             if binding == Some(Binding::Intrinsic(Intrinsic::Literal))
-                && let ast::Expr::Attribute(member) = &*s.slice
+                && let ast::ExprKind::Attribute(member) = s.slice().classify()
                 && let Some(Binding::Definition(id)) =
-                    resolve_binding(modules, module, &member.value)
-                && let ast::Stmt::ClassDef(class) =
-                    &modules[id.module].parsed.syntax().body[id.statement]
-                && let Some(args) = &class.arguments
-                && let [base] = args.args.as_ref()
-                && args.keywords.is_empty()
-                && class.decorator_list.is_empty()
+                    resolve_binding(modules, module, member.value())
+                && let ast::StmtKind::ClassDef(class) = modules[id.module]
+                    .parsed
+                    .syntax()
+                    .body()
+                    .at(id.statement)
+                    .classify()
+                && let Some(args) = &class.arguments()
+                && let Some([base]) = args.args().as_array()
+                && args.keywords().is_empty()
+                && class.decorator_list().is_empty()
                 && resolve_binding(modules, id.module, base)
                     == Some(Binding::Intrinsic(Intrinsic::StandardEnum))
             {
                 // Literal hashes its argument when the alias is created.
                 // Only a declared constant with ordinary Enum lookup and
                 // identity equality is safe to erase from initialization.
-                return !member.attr.starts_with('_')
-                    && class.body.iter().any(|stmt| {
-                        matches!(stmt, ast::Stmt::Assign(a)
-                            if matches!(a.targets.as_slice(), [ast::Expr::Name(n)]
-                                if n.id == member.attr.as_str()))
+                return !member.attr().starts_with('_')
+                    && class.body().iter().any(|stmt| {
+                        matches!(stmt.classify(), ast::StmtKind::Assign(a)
+                            if matches!(a.targets().as_array().map(|nodes|nodes.map(|node|node.classify())), Some([ast::ExprKind::Name(n)])
+                                if n.id() == member.attr().as_str()))
                     })
-                    && !class.body.iter().any(|stmt| {
-                        matches!(stmt, ast::Stmt::FunctionDef(f)
-                            if matches!(f.name.as_str(),
+                    && !class.body().iter().any(|stmt| {
+                        matches!(stmt.classify(), ast::StmtKind::FunctionDef(f)
+                            if matches!(f.name().as_str(),
                                 "__eq__" | "__hash__" | "__getattribute__" | "__new__" | "__init__"))
                     });
             }
@@ -1750,28 +1825,26 @@ fn static_argument(
             // Keep their domains distinct even where False == 0. Do not
             // extend this exception to arbitrary subscriptions.
             if binding == Some(Binding::Intrinsic(Intrinsic::Literal)) {
-                let items = match &*s.slice {
-                    ast::Expr::Tuple(t) => t.elts.as_slice(),
-                    value => std::slice::from_ref(value),
-                };
+                let items = imre_ast::ExpressionSequence::subscript(s.slice());
                 if !items.is_empty()
                     && (items.iter().all(|item| {
                         item.is_none_literal_expr() || crate::frontend::integer_text(item).is_some()
                     }) || items.iter().all(|item| {
-                        item.is_none_literal_expr() || matches!(item, ast::Expr::BooleanLiteral(_))
+                        item.is_none_literal_expr()
+                            || matches!(item.classify(), ast::ExprKind::BooleanLiteral(_))
                     }))
                 {
                     return true;
                 }
             }
             if builtin && alias {
-                return match &*s.slice {
-                    ast::Expr::Tuple(items) => items.elts.iter().all(type_argument),
-                    item => type_argument(item),
+                return match s.slice().classify() {
+                    ast::ExprKind::Tuple(items) => items.elts().iter().all(type_argument),
+                    item => type_argument(item.view()),
                 };
             }
             if builtin || binding == Some(Binding::Intrinsic(Intrinsic::Literal)) {
-                return nested(&s.slice);
+                return nested(s.slice());
             }
             // typing generics check arity and parse forward references at
             // subscription time, even if nobody later uses the alias.
@@ -1787,10 +1860,7 @@ fn static_argument(
                 )) => 1,
                 _ => return false,
             };
-            let arguments = match &*s.slice {
-                ast::Expr::Tuple(t) => t.elts.as_slice(),
-                arg => std::slice::from_ref(arg),
-            };
+            let arguments = imre_ast::ExpressionSequence::subscript(s.slice());
             arguments.len() == arity && arguments.iter().all(argument)
         }
         _ => false,
@@ -1808,20 +1878,23 @@ impl Loader<'_> {
     pub(super) fn alias_declaration(
         &mut self,
         module: ModuleId,
-        stmt: &ast::Stmt,
+        stmt: ast::Stmt<'_>,
     ) -> Result<bool, String> {
-        let (name, value) = match stmt {
-            ast::Stmt::Assign(assign)
-                if let [ast::Expr::Name(name)] = assign.targets.as_slice() =>
+        let (name, value) = match stmt.classify() {
+            ast::StmtKind::Assign(assign)
+                if let Some([ast::ExprKind::Name(name)]) = assign
+                    .targets()
+                    .as_array()
+                    .map(|nodes| nodes.map(|node| node.classify())) =>
             {
-                (name, &*assign.value)
+                (name, assign.value())
             }
-            ast::Stmt::AnnAssign(assign)
-                if assign.simple
-                    && resolve_binding(&self.modules, module, &assign.annotation)
+            ast::StmtKind::AnnAssign(assign)
+                if assign.simple()
+                    && resolve_binding(&self.modules, module, assign.annotation())
                         == Some(Binding::Intrinsic(Intrinsic::Named("typing.TypeAlias")))
-                    && let Some(name) = assign.target.as_name_expr()
-                    && let Some(value) = assign.value.as_deref() =>
+                    && let Some(name) = assign.target().as_name_expr()
+                    && let Some(value) = assign.value() =>
             {
                 (name, value)
             }
@@ -1829,47 +1902,57 @@ impl Loader<'_> {
         };
         // A fixed class has one definition. Public aliases such as
         // selectors.DefaultSelector must construct that very same class.
-        if matches!(value, ast::Expr::Name(_))
+        if matches!(value.classify(), ast::ExprKind::Name(_))
             && let Some(binding @ Binding::Definition(def)) =
                 resolve_binding(&self.modules, module, value)
             && matches!(
-                &self.modules[def.module].parsed.syntax().body[def.statement],
-                ast::Stmt::ClassDef(_)
+                self.modules[def.module]
+                    .parsed
+                    .syntax()
+                    .body()
+                    .at(def.statement)
+                    .classify(),
+                ast::StmtKind::ClassDef(_)
             )
         {
-            self.bind(module, name.id.as_str(), binding, name)?;
+            self.bind(module, name.id(), binding, &name)?;
             return Ok(true);
         }
-        let alias = match value {
-            ast::Expr::Call(call)
-                if resolve_binding(&self.modules, module, &call.func)
+        let alias = match value.classify() {
+            ast::ExprKind::Call(call)
+                if resolve_binding(&self.modules, module, call.func())
                     == Some(Binding::Intrinsic(Intrinsic::NewType)) =>
             {
-                let [ast::Expr::StringLiteral(label), value] = call.arguments.args.as_ref() else {
+                let Some((ast::ExprKind::StringLiteral(label), value)) = call
+                    .arguments()
+                    .args()
+                    .as_array()
+                    .map(|[node0, node1]| (node0.classify(), node1))
+                else {
                     return Ok(false);
                 };
-                if !call.arguments.keywords.is_empty()
-                    || label.value.to_str() != name.id.as_str()
-                    || !matches!(value, ast::Expr::Name(_))
+                if !call.arguments().keywords().is_empty()
+                    || label.value().to_str() != name.id()
+                    || !matches!(value.classify(), ast::ExprKind::Name(_))
                     || !static_type(&self.modules, module, value)
                 {
                     return Ok(false);
                 }
-                TypeAlias::NewType(value.clone())
+                TypeAlias::NewType(AliasExpr::from_view(&self.modules[module].parsed, value))
             }
-            value @ ast::Expr::BinOp(_) if eager_union(&self.modules, module, value) => {
-                TypeAlias::Expression(value.clone())
+            ast::ExprKind::BinOp(_) if eager_union(&self.modules, module, value) => {
+                TypeAlias::Expression(AliasExpr::from_view(&self.modules[module].parsed, value))
             }
-            value @ ast::Expr::Subscript(app)
+            ast::ExprKind::Subscript(app)
                 if static_argument(&self.modules, module, value, true)
                     || applications::inert_application(&self.modules, module, app) =>
             {
-                TypeAlias::Expression(value.clone())
+                TypeAlias::Expression(AliasExpr::from_view(&self.modules[module].parsed, value))
             }
             _ => return Ok(false),
         };
         let binding = self.add_alias(module, alias);
-        self.bind(module, name.id.as_str(), binding, name)?;
+        self.bind(module, name.id(), binding, &name)?;
         Ok(true)
     }
 }

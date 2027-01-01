@@ -10,7 +10,7 @@ fn op(kind: Op, ty: Type, args: Vec<Expr>) -> Expr {
     }
 }
 impl Checker<'_> {
-    pub(super) fn log_formatter(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn log_formatter(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         let string = self.types.optional(Type::Str);
         let mut defaults = parameter("defaults", Type::None, Some(Expr::none()));
         defaults.kind = ParameterKind::KeywordOnly;
@@ -25,8 +25,8 @@ impl Checker<'_> {
             if i != 4 {
                 return this.expr_expected(arg, params[i].ty);
             }
-            if let ast::Expr::Dict(dict) = arg
-                && dict.items.is_empty()
+            if let ast::ExprKind::Dict(dict) = arg.classify()
+                && dict.items().is_empty()
             {
                 return this.dictionary(dict, Some((Type::Str, Type::None)), None);
             }
@@ -34,11 +34,11 @@ impl Checker<'_> {
             if value.ty == Type::None
                 || matches!(this.types.mapping(value.ty), Some((Type::Str, _)))
             {
-                this.check_record_value(value, arg)
+                this.check_record_value(value, &arg)
             } else {
                 Err(error(
                     this.source,
-                    arg,
+                    &arg,
                     "formatter defaults need a string-key mapping",
                 ))
             }
@@ -49,15 +49,15 @@ impl Checker<'_> {
     pub(super) fn formatter_attr(
         &self,
         f: Expr,
-        attr: &ast::ExprAttribute,
+        attr: ast::ExprAttribute<'_>,
     ) -> Result<Expr, String> {
         let string = self.types.optional(Type::Str);
-        let (kind, ty) = match attr.attr.as_str() {
+        let (kind, ty) = match attr.attr().as_str() {
             "_fmt" => (Op::Text, Type::Str),
             "datefmt" => (Op::Date, string),
             "default_time_format" => (Op::DefaultTime, Type::Str),
             "default_msec_format" => (Op::DefaultMsec, string),
-            _ => return Err(error(self.source, attr, "unsupported Formatter attribute")),
+            _ => return Err(error(self.source, &attr, "unsupported Formatter attribute")),
         };
         Ok(op(kind, ty, vec![f]))
     }
@@ -65,10 +65,10 @@ impl Checker<'_> {
     pub(super) fn formatter_set(
         &self,
         f: Expr,
-        attr: &ast::ExprAttribute,
+        attr: ast::ExprAttribute<'_>,
         value: Expr,
     ) -> Result<Statement, String> {
-        let (kind, ty) = match attr.attr.as_str() {
+        let (kind, ty) = match attr.attr().as_str() {
             "converter" => (Op::SetUtc, Type::Bool),
             "datefmt" => (Op::SetDate, self.types.optional(Type::Str)),
             "default_time_format" => (Op::SetDefaultTime, Type::Str),
@@ -76,7 +76,7 @@ impl Checker<'_> {
             _ => {
                 return Err(error(
                     self.source,
-                    attr,
+                    &attr,
                     "unsupported Formatter attribute assignment",
                 ));
             }
@@ -84,18 +84,18 @@ impl Checker<'_> {
         Ok(Statement::Expr(op(
             kind,
             Type::None,
-            vec![f, self.coerce(value, ty, attr)?],
+            vec![f, self.coerce(value, ty, &attr)?],
         )))
     }
 
     pub(super) fn formatter_method(
         &mut self,
         f: Expr,
-        attr: &ast::ExprAttribute,
-        call: &ast::ExprCall,
+        attr: ast::ExprAttribute<'_>,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
         let rec = parameter("record", Type::LogRecord, None);
-        let (kind, ty, params) = match attr.attr.as_str() {
+        let (kind, ty, params) = match attr.attr().as_str() {
             "usesTime" => (Op::UsesTime, Type::Bool, vec![]),
             "format" => (Op::Format, Type::Str, vec![rec]),
             "formatMessage" => (Op::Message, Type::Str, vec![rec]),
@@ -113,7 +113,7 @@ impl Checker<'_> {
                 // This operation still evaluates and keeps its receiver before the argument.
                 return Ok(self.ordered_builtin(Builtin::Formatter(Op::Stack), Type::Str, args));
             }
-            _ => return Err(error(self.source, attr, "unsupported Formatter method")),
+            _ => return Err(error(self.source, &attr, "unsupported Formatter method")),
         };
         let args = self.arguments(call, &params, Some(f))?;
         Ok(self.ordered_builtin(Builtin::Formatter(kind), ty, args))

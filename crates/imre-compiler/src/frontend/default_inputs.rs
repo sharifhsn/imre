@@ -7,7 +7,7 @@ use ruff_python_ast::visitor::{Visitor, walk_expr, walk_stmt};
 struct Invocation<'a> {
     module: ModuleId,
     scope: Option<TextRange>,
-    call: &'a ast::ExprCall,
+    call: ast::ExprCall<'a>,
 }
 
 fn reflective(name: &str) -> bool {
@@ -28,25 +28,30 @@ struct Uses<'a> {
 }
 
 impl<'a> Visitor<'a> for Uses<'a> {
-    fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
-        if let ast::Stmt::ImportFrom(import) = stmt {
+    fn visit_stmt(&mut self, stmt: ast::Stmt<'a>) {
+        if let ast::StmtKind::ImportFrom(import) = stmt.classify() {
             self.reflection |= import
-                .names
+                .names()
                 .iter()
-                .any(|name| reflective(name.name.as_str()));
+                .any(|name| reflective(name.name().as_str()));
         }
         let parent = self.scope;
-        if matches!(stmt, ast::Stmt::ClassDef(_) | ast::Stmt::FunctionDef(_)) {
+        if matches!(
+            stmt.classify(),
+            ast::StmtKind::ClassDef(_) | ast::StmtKind::FunctionDef(_)
+        ) {
             self.scope = Some(stmt.range());
         }
-        walk_stmt(self, stmt);
+        walk_stmt(self, stmt.classify());
         self.scope = parent;
     }
 
-    fn visit_expr(&mut self, expression: &'a ast::Expr) {
-        match expression {
-            ast::Expr::Call(call) if let ast::Expr::Attribute(attr) = &*call.func => {
-                let name = attr.attr.as_str();
+    fn visit_expr(&mut self, expression: ast::Expr<'a>) {
+        match expression.classify() {
+            ast::ExprKind::Call(call)
+                if let ast::ExprKind::Attribute(attr) = call.func().classify() =>
+            {
+                let name = attr.attr().as_str();
                 self.reflection |= reflective(name);
                 if self.candidates.contains(name) {
                     self.direct.entry(name).or_default().push(Invocation {
@@ -55,22 +60,22 @@ impl<'a> Visitor<'a> for Uses<'a> {
                         call,
                     });
                 }
-                self.visit_expr(&attr.value);
-                self.visit_arguments(&call.arguments);
+                self.visit_expr(attr.value());
+                self.visit_arguments(call.arguments());
                 return;
             }
-            ast::Expr::Lambda(_) => {
+            ast::ExprKind::Lambda(_) => {
                 let parent = self.scope.replace(expression.range());
-                walk_expr(self, expression);
+                walk_expr(self, expression.classify());
                 self.scope = parent;
                 return;
             }
-            ast::Expr::Attribute(attr) => self.reference(attr.attr.as_str()),
+            ast::ExprKind::Attribute(attr) => self.reference(attr.attr().as_str()),
             // Also cover unqualified references in the class body.
-            ast::Expr::Name(name) => self.reference(name.id.as_str()),
+            ast::ExprKind::Name(name) => self.reference(name.id()),
             _ => {}
         }
-        walk_expr(self, expression);
+        walk_expr(self, expression.classify());
     }
 }
 
@@ -90,7 +95,7 @@ impl<'a> Uses<'a> {
         for (module, unit) in graph.modules.iter().enumerate() {
             if unit.is_python_source() {
                 uses.module = module;
-                uses.visit_body(&unit.parsed.syntax().body);
+                uses.visit_body(unit.parsed.syntax().body());
                 if uses.reflection {
                     break;
                 }
@@ -105,21 +110,22 @@ impl Uses<'_> {
         &self,
         graph: &SourceGraph,
         module: ModuleId,
-        function: &ast::StmtFunctionDef,
+        function: ast::StmtFunctionDef<'_>,
         index: usize,
         parameter: &str,
     ) -> bool {
-        if function.name.as_str().starts_with("__")
-            || !function.body.iter().any(|s| {
-                let ast::Stmt::If(branch) = s else {
+        if function.name().as_str().starts_with("__")
+            || !function.body().iter().any(|s| {
+                let ast::StmtKind::If(branch) = s.classify() else {
                     return false;
                 };
                 branch
-                    .test
+                    .test()
                     .as_compare_expr()
                     .and_then(|test| narrowing::none_identity(test, true))
                     .is_some_and(|(expr, _)| {
-                        expr.as_name_expr().is_some_and(|name| name.id == parameter)
+                        expr.as_name_expr()
+                            .is_some_and(|name| name.id() == parameter)
                     })
             })
         {
@@ -128,7 +134,7 @@ impl Uses<'_> {
         // Index once per program, only for a guarded optional default. An
         // unrelated method of the same name can prevent specialization.
         let uses = self;
-        let name = function.name.as_str();
+        let name = function.name().as_str();
         if uses.reflection || uses.escaped.contains(name) {
             return false;
         }
@@ -136,7 +142,7 @@ impl Uses<'_> {
             return false;
         };
         let keyword_only = matches!(
-            ParameterKind::fixed(&function.parameters, index),
+            ParameterKind::fixed(function.parameters(), index),
             ParameterKind::KeywordOnly
         );
         let mut observed = false;
@@ -150,24 +156,24 @@ impl Uses<'_> {
             // the defining class. Do not count its explicit parent arguments.
             if unit == module
                 && scope == Some(function.range())
-                && call.start() >= function.body.first().unwrap().start()
+                && call.start() >= function.body().first().unwrap().start()
                 && let Some(receiver) = call
-                    .func
+                    .func()
                     .as_attribute_expr()
-                    .and_then(|attr| attr.value.as_call_expr())
-                && graph.reads_builtin(unit, &receiver.func, "super")
-                && receiver.arguments.args.is_empty()
-                && receiver.arguments.keywords.is_empty()
+                    .and_then(|attr| attr.value().as_call_expr())
+                && graph.reads_builtin(unit, receiver.func(), "super")
+                && receiver.arguments().args().is_empty()
+                && receiver.arguments().keywords().is_empty()
             {
                 continue;
             }
             if calls::has_unpacking(call)
-                || (!keyword_only && call.arguments.args.len() >= index)
+                || (!keyword_only && call.arguments().args().len() >= index)
                 || call
-                    .arguments
-                    .keywords
+                    .arguments()
+                    .keywords()
                     .iter()
-                    .any(|kw| kw.arg.as_ref().is_some_and(|arg| arg == parameter))
+                    .any(|kw| kw.arg().as_ref().is_some_and(|arg| arg == parameter))
             {
                 return false;
             }
@@ -187,10 +193,16 @@ pub(super) fn collect(info: &ClassInfo) -> HashSet<(ModuleId, TextRange)> {
             if *kind == crate::classes::MethodKind::Class
                 && method
                     .function
-                    .parameters
-                    .iter_non_variadic_params()
+                    .node()
+                    .parameters()
+                    .iter_non_variadic()
                     .skip(1)
-                    .any(|arg| matches!(arg.default.as_deref(), Some(ast::Expr::NoneLiteral(_))))
+                    .any(|arg| {
+                        matches!(
+                            arg.default().map(|node| node.classify()),
+                            Some(ast::ExprKind::NoneLiteral(_))
+                        )
+                    })
             {
                 candidates.insert(method.name.as_str());
             }
@@ -207,26 +219,28 @@ pub(super) fn collect(info: &ClassInfo) -> HashSet<(ModuleId, TextRange)> {
         for (index, method) in class.methods.iter().enumerate() {
             let function = &method.function;
             if class.method_kinds[index] != crate::classes::MethodKind::Class
-                || method.name != function.name
+                || method.name != function.node().name().as_str()
             {
                 continue;
             }
             let module = class.method_origins[index].module;
             for (position, arg) in function
-                .parameters
-                .iter_non_variadic_params()
+                .node()
+                .parameters()
+                .iter_non_variadic()
                 .enumerate()
                 .skip(1)
             {
-                if matches!(arg.default.as_deref(), Some(ast::Expr::NoneLiteral(_)))
-                    && uses.always_omitted(
-                        info.graph,
-                        module,
-                        function,
-                        position,
-                        arg.name().as_str(),
-                    )
-                {
+                if matches!(
+                    arg.default().map(|node| node.classify()),
+                    Some(ast::ExprKind::NoneLiteral(_))
+                ) && uses.always_omitted(
+                    info.graph,
+                    module,
+                    function.node(),
+                    position,
+                    arg.name().as_str(),
+                ) {
                     absent.insert((module, arg.name().range()));
                 }
             }
@@ -253,10 +267,14 @@ mod tests {
         ] {
             let graph = SourceGraph::single_with_mode(&format!("{prefix}{tail}\n"), true).unwrap();
             let module = graph.entry;
-            let class = graph.modules[module].parsed.syntax().body[0]
+            let class = graph.modules[module]
+                .parsed
+                .syntax()
+                .body()
+                .at(0)
                 .as_class_def_stmt()
                 .unwrap();
-            let function = class.body[0].as_function_def_stmt().unwrap();
+            let function = class.body().at(0).as_function_def_stmt().unwrap();
             let uses = Uses::collect(&graph, HashSet::from(["choose"]));
             assert_eq!(
                 uses.always_omitted(&graph, module, function, 1, "x"),
@@ -292,11 +310,11 @@ mod tests {
             let class = graph.modules[module]
                 .parsed
                 .syntax()
-                .body
+                .body()
                 .iter()
                 .find_map(|stmt| stmt.as_class_def_stmt())
                 .unwrap();
-            let function = class.body[0].as_function_def_stmt().unwrap();
+            let function = class.body().at(0).as_function_def_stmt().unwrap();
             let uses = Uses::collect(&graph, HashSet::from(["choose"]));
             assert!(
                 !uses.always_omitted(&graph, module, function, 1, "x"),

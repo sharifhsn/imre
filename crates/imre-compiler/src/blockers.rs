@@ -251,14 +251,14 @@ fn sole_start<'a>(
         walk(
             module.parsed.suite(),
             |stmt| {
-                match stmt {
-                    Stmt::FunctionDef(node) => roots.extend(
-                        node.parameters
+                match stmt.classify() {
+                    ruff_python_ast::StmtKind::FunctionDef(node) => roots.extend(
+                        node.parameters()
                             .iter()
                             .filter_map(|parameter| parameter.annotation())
-                            .chain(node.returns.as_deref()),
+                            .chain(node.returns()),
                     ),
-                    Stmt::AnnAssign(node) => roots.push(&*node.annotation),
+                    ruff_python_ast::StmtKind::AnnAssign(node) => roots.push(node.annotation()),
                     _ => {}
                 }
                 found.set(found.get() || !annotations && stmt.start() == offset);
@@ -420,30 +420,33 @@ fn code_lines(text: &str) -> usize {
 }
 
 /// The statement lists directly inside a statement.
-fn blocks(stmt: &Stmt) -> Vec<&[Stmt]> {
-    match stmt {
-        Stmt::FunctionDef(node) => vec![&node.body],
-        Stmt::ClassDef(node) => vec![&node.body],
-        Stmt::For(node) => vec![&node.body, &node.orelse],
-        Stmt::While(node) => vec![&node.body, &node.orelse],
-        Stmt::With(node) => vec![&node.body],
-        Stmt::If(node) => std::iter::once(&node.body[..])
-            .chain(node.elif_else_clauses.iter().map(|clause| &clause.body[..]))
+fn blocks(stmt: Stmt<'_>) -> Vec<ruff_python_ast::Suite<'_>> {
+    match stmt.classify() {
+        ruff_python_ast::StmtKind::FunctionDef(node) => vec![node.body()],
+        ruff_python_ast::StmtKind::ClassDef(node) => vec![node.body()],
+        ruff_python_ast::StmtKind::For(node) => vec![node.body(), node.orelse()],
+        ruff_python_ast::StmtKind::While(node) => vec![node.body(), node.orelse()],
+        ruff_python_ast::StmtKind::With(node) => vec![node.body()],
+        ruff_python_ast::StmtKind::If(node) => std::iter::once(node.body())
+            .chain(node.elif_else_clauses().iter().map(|clause| clause.body()))
             .collect(),
-        Stmt::Match(node) => node.cases.iter().map(|case| &case.body[..]).collect(),
-        Stmt::Try(node) => std::iter::once(&node.body[..])
-            .chain(node.handlers.iter().map(|handler| {
-                let ast::ExceptHandler::ExceptHandler(handler) = handler;
-                &handler.body[..]
-            }))
-            .chain([&node.orelse[..], &node.finalbody[..]])
+        ruff_python_ast::StmtKind::Match(node) => {
+            node.cases().iter().map(|case| case.body()).collect()
+        }
+        ruff_python_ast::StmtKind::Try(node) => std::iter::once(node.body())
+            .chain(node.handlers().iter().map(|handler| handler.body()))
+            .chain([node.orelse(), node.finalbody()])
             .collect(),
         _ => Vec::new(),
     }
 }
 
 /// The statements containing an offset, outermost first.
-fn statement_path<'a>(body: &'a [Stmt], offset: TextSize, path: &mut Vec<&'a Stmt>) {
+fn statement_path<'a>(
+    body: ruff_python_ast::Suite<'a>,
+    offset: TextSize,
+    path: &mut Vec<Stmt<'a>>,
+) {
     let Some(stmt) = body.iter().find(|stmt| stmt.range().contains(offset)) else {
         return;
     };
@@ -460,10 +463,10 @@ fn statement_path<'a>(body: &'a [Stmt], offset: TextSize, path: &mut Vec<&'a Stm
 }
 
 /// The enclosing top-level function, class, or `Class.member`.
-fn definition(path: &[&Stmt]) -> String {
-    let mut names = path.iter().filter_map(|stmt| match stmt {
-        Stmt::FunctionDef(node) => Some((node.name.as_str(), false)),
-        Stmt::ClassDef(node) => Some((node.name.as_str(), true)),
+fn definition(path: &[Stmt<'_>]) -> String {
+    let mut names = path.iter().filter_map(|stmt| match stmt.classify() {
+        ruff_python_ast::StmtKind::FunctionDef(node) => Some((node.name().as_str(), false)),
+        ruff_python_ast::StmtKind::ClassDef(node) => Some((node.name().as_str(), true)),
         _ => None,
     });
     match (names.next(), names.next()) {
@@ -474,10 +477,13 @@ fn definition(path: &[&Stmt]) -> String {
 }
 
 /// The statements of a scope, through compound statements but not into definitions.
-fn scope_statements<'a>(body: &'a [Stmt], into: &mut Vec<&'a Stmt>) {
+fn scope_statements<'a>(body: ruff_python_ast::Suite<'a>, into: &mut Vec<Stmt<'a>>) {
     for stmt in body {
         into.push(stmt);
-        if !matches!(stmt, Stmt::FunctionDef(_) | Stmt::ClassDef(_)) {
+        if !matches!(
+            stmt.classify(),
+            ruff_python_ast::StmtKind::FunctionDef(_) | ruff_python_ast::StmtKind::ClassDef(_)
+        ) {
             for block in blocks(stmt) {
                 scope_statements(block, into);
             }
@@ -488,26 +494,26 @@ fn scope_statements<'a>(body: &'a [Stmt], into: &mut Vec<&'a Stmt>) {
 /// The statements of one scope, each with whether it only runs under a type checker:
 /// inside `if TYPE_CHECKING:` or the other arms of `if not TYPE_CHECKING:`.
 fn visible_statements<'a>(
-    body: &'a [Stmt],
+    body: ruff_python_ast::Suite<'a>,
     hidden: bool,
-    type_checking: &dyn Fn(&Expr) -> bool,
-    into: &mut Vec<(&'a Stmt, bool)>,
+    type_checking: &dyn Fn(Expr<'_>) -> bool,
+    into: &mut Vec<(Stmt<'a>, bool)>,
 ) {
     for stmt in body {
         into.push((stmt, hidden));
-        match stmt {
-            Stmt::FunctionDef(_) | Stmt::ClassDef(_) => {}
-            Stmt::If(node) => {
-                let negated = match &*node.test {
-                    Expr::UnaryOp(test) if test.op == ast::UnaryOp::Not => {
-                        type_checking(&test.operand)
+        match stmt.classify() {
+            ruff_python_ast::StmtKind::FunctionDef(_) | ruff_python_ast::StmtKind::ClassDef(_) => {}
+            ruff_python_ast::StmtKind::If(node) => {
+                let negated = match node.test().classify() {
+                    ruff_python_ast::ExprKind::UnaryOp(test) if test.op() == ast::UnaryOp::Not => {
+                        type_checking(test.operand())
                     }
                     _ => false,
                 };
-                let first = hidden || type_checking(&node.test);
-                visible_statements(&node.body, first, type_checking, into);
-                for clause in &node.elif_else_clauses {
-                    visible_statements(&clause.body, hidden || negated, type_checking, into);
+                let first = hidden || type_checking(node.test());
+                visible_statements(node.body(), first, type_checking, into);
+                for clause in node.elif_else_clauses() {
+                    visible_statements(clause.body(), hidden || negated, type_checking, into);
                 }
             }
             _ => {
@@ -522,29 +528,31 @@ fn visible_statements<'a>(
 /// The distinct names `definition` can give in a module. A definition that exists only
 /// for a type checker never runs, so it is not one: every spelling of `TYPE_CHECKING`
 /// counts (the name, an imported alias of it, and `X.TYPE_CHECKING`).
-fn definitions(body: &[Stmt]) -> BTreeSet<String> {
-    fn name(stmt: &Stmt) -> Option<&str> {
-        match stmt {
-            Stmt::FunctionDef(node) => Some(node.name.as_str()),
-            Stmt::ClassDef(node) => Some(node.name.as_str()),
+fn definitions(body: ruff_python_ast::Suite<'_>) -> BTreeSet<String> {
+    fn name(stmt: Stmt<'_>) -> Option<&str> {
+        match stmt.classify() {
+            ruff_python_ast::StmtKind::FunctionDef(node) => Some(node.name().as_str()),
+            ruff_python_ast::StmtKind::ClassDef(node) => Some(node.name().as_str()),
             _ => None,
         }
     }
     let mut aliases: HashSet<&str> = HashSet::from(["TYPE_CHECKING"]);
-    let mut stack: Vec<&Stmt> = body.iter().collect();
+    let mut stack: Vec<Stmt<'_>> = body.iter().collect();
     while let Some(stmt) = stack.pop() {
-        if let Stmt::ImportFrom(import) = stmt {
-            aliases.extend(import.names.iter().filter_map(|alias| {
-                (alias.name.as_str() == "TYPE_CHECKING")
-                    .then(|| alias.asname.as_ref().map(ast::Identifier::as_str))
+        if let ruff_python_ast::StmtKind::ImportFrom(import) = stmt.classify() {
+            aliases.extend(import.names().iter().filter_map(|alias| {
+                (alias.name().as_str() == "TYPE_CHECKING")
+                    .then(|| alias.asname().as_ref().map(|name| name.as_str()))
                     .flatten()
             }));
         }
         stack.extend(blocks(stmt).into_iter().flatten());
     }
-    let type_checking = |test: &Expr| match test {
-        Expr::Name(name) => aliases.contains(name.id.as_str()),
-        Expr::Attribute(attribute) => attribute.attr.as_str() == "TYPE_CHECKING",
+    let type_checking = |test: Expr<'_>| match test.classify() {
+        ruff_python_ast::ExprKind::Name(name) => aliases.contains(name.id()),
+        ruff_python_ast::ExprKind::Attribute(attribute) => {
+            attribute.attr().as_str() == "TYPE_CHECKING"
+        }
         _ => false,
     };
     let mut top = Vec::new();
@@ -552,14 +560,14 @@ fn definitions(body: &[Stmt]) -> BTreeSet<String> {
     let (mut inside, mut outside) = (BTreeSet::new(), BTreeSet::new());
     for (stmt, hidden) in top {
         let names = if hidden { &mut inside } else { &mut outside };
-        match stmt {
-            Stmt::FunctionDef(node) => {
-                names.insert(node.name.as_str().to_owned());
+        match stmt.classify() {
+            ruff_python_ast::StmtKind::FunctionDef(node) => {
+                names.insert(node.name().as_str().to_owned());
             }
-            Stmt::ClassDef(node) => {
-                let class = node.name.as_str();
+            ruff_python_ast::StmtKind::ClassDef(node) => {
+                let class = node.name().as_str();
                 let mut members = Vec::new();
-                visible_statements(&node.body, hidden, &type_checking, &mut members);
+                visible_statements(node.body(), hidden, &type_checking, &mut members);
                 let mut any = false;
                 for (member, member_hidden) in members {
                     if let Some(member) = name(member) {
@@ -584,81 +592,77 @@ fn definitions(body: &[Stmt]) -> BTreeSet<String> {
 }
 
 /// The expressions of a statement outside its nested statement lists.
-fn header(stmt: &Stmt) -> Vec<&Expr> {
-    match stmt {
-        Stmt::FunctionDef(node) => node
-            .decorator_list
+fn header(stmt: Stmt<'_>) -> Vec<Expr<'_>> {
+    match stmt.classify() {
+        ruff_python_ast::StmtKind::FunctionDef(node) => node
+            .decorator_list()
             .iter()
-            .map(|decorator| &decorator.expression)
+            .map(|decorator| decorator.expression())
             .chain(
-                node.parameters
+                node.parameters()
                     .iter()
                     .flat_map(|parameter| [parameter.annotation(), parameter.default()])
                     .flatten(),
             )
-            .chain(node.returns.as_deref())
+            .chain(node.returns())
             .collect(),
-        Stmt::ClassDef(node) => node
-            .decorator_list
+        ruff_python_ast::StmtKind::ClassDef(node) => node
+            .decorator_list()
             .iter()
-            .map(|decorator| &decorator.expression)
+            .map(|decorator| decorator.expression())
             .chain(class_bases(node))
             .collect(),
-        Stmt::Return(node) => node.value.as_deref().into_iter().collect(),
-        Stmt::Delete(node) => node.targets.iter().collect(),
-        Stmt::TypeAlias(node) => vec![&*node.value],
-        Stmt::Assign(node) => node.targets.iter().chain([&*node.value]).collect(),
-        Stmt::AugAssign(node) => vec![&*node.target, &*node.value],
-        Stmt::AnnAssign(node) => [&*node.target, &*node.annotation]
+        ruff_python_ast::StmtKind::Return(node) => node.value().into_iter().collect(),
+        ruff_python_ast::StmtKind::Delete(node) => node.targets().iter().collect(),
+        ruff_python_ast::StmtKind::TypeAlias(node) => vec![node.value()],
+        ruff_python_ast::StmtKind::Assign(node) => {
+            node.targets().iter().chain([node.value()]).collect()
+        }
+        ruff_python_ast::StmtKind::AugAssign(node) => vec![node.target(), node.value()],
+        ruff_python_ast::StmtKind::AnnAssign(node) => [node.target(), node.annotation()]
             .into_iter()
-            .chain(node.value.as_deref())
+            .chain(node.value())
             .collect(),
-        Stmt::For(node) => vec![&*node.target, &*node.iter],
-        Stmt::While(node) => vec![&*node.test],
-        Stmt::If(node) => std::iter::once(&*node.test)
+        ruff_python_ast::StmtKind::For(node) => vec![node.target(), node.iter()],
+        ruff_python_ast::StmtKind::While(node) => vec![node.test()],
+        ruff_python_ast::StmtKind::If(node) => std::iter::once(node.test())
             .chain(
-                node.elif_else_clauses
+                node.elif_else_clauses()
                     .iter()
-                    .filter_map(|clause| clause.test.as_ref()),
+                    .filter_map(|clause| clause.test()),
             )
             .collect(),
-        Stmt::With(node) => node
-            .items
+        ruff_python_ast::StmtKind::With(node) => node
+            .items()
             .iter()
-            .flat_map(|item| [Some(&item.context_expr), item.optional_vars.as_deref()])
+            .flat_map(|item| [Some(item.context_expr()), item.optional_vars()])
             .flatten()
             .collect(),
-        Stmt::Match(node) => std::iter::once(&*node.subject)
-            .chain(node.cases.iter().filter_map(|case| case.guard.as_deref()))
+        ruff_python_ast::StmtKind::Match(node) => std::iter::once(node.subject())
+            .chain(node.cases().iter().filter_map(|case| case.guard()))
             .collect(),
-        Stmt::Raise(node) => node
-            .exc
-            .as_deref()
-            .into_iter()
-            .chain(node.cause.as_deref())
-            .collect(),
-        Stmt::Try(node) => node
-            .handlers
+        ruff_python_ast::StmtKind::Raise(node) => {
+            node.exc().into_iter().chain(node.cause()).collect()
+        }
+        ruff_python_ast::StmtKind::Try(node) => node
+            .handlers()
             .iter()
-            .filter_map(|handler| {
-                let ast::ExceptHandler::ExceptHandler(handler) = handler;
-                handler.type_.as_deref()
-            })
+            .filter_map(|handler| handler.type_())
             .collect(),
-        Stmt::Assert(node) => std::iter::once(&*node.test)
-            .chain(node.msg.as_deref())
-            .collect(),
-        Stmt::Expr(node) => vec![&*node.value],
+        ruff_python_ast::StmtKind::Assert(node) => {
+            std::iter::once(node.test()).chain(node.msg()).collect()
+        }
+        ruff_python_ast::StmtKind::Expr(node) => vec![node.value()],
         _ => Vec::new(),
     }
 }
 
-fn class_bases(class: &ast::StmtClassDef) -> impl Iterator<Item = &Expr> {
-    class.arguments.iter().flat_map(|arguments| {
+fn class_bases(class: ast::StmtClassDef<'_>) -> impl Iterator<Item = Expr<'_>> {
+    class.arguments().into_iter().flat_map(|arguments| {
         arguments
-            .args
+            .args()
             .iter()
-            .chain(arguments.keywords.iter().map(|keyword| &keyword.value))
+            .chain(arguments.keywords().iter().map(|keyword| keyword.value()))
     })
 }
 
@@ -669,31 +673,31 @@ struct Each<S, E> {
     on_expr: E,
 }
 
-impl<'a, S: FnMut(&'a Stmt) -> bool, E: FnMut(&'a Expr)> Visitor<'a> for Each<S, E> {
-    fn visit_stmt(&mut self, stmt: &'a Stmt) {
+impl<'a, S: FnMut(Stmt<'a>) -> bool, E: FnMut(Expr<'a>)> Visitor<'a> for Each<S, E> {
+    fn visit_stmt(&mut self, stmt: Stmt<'a>) {
         if (self.on_stmt)(stmt) {
-            visitor::walk_stmt(self, stmt);
+            visitor::walk_stmt(self, stmt.classify());
         }
     }
 
-    fn visit_expr(&mut self, expr: &'a Expr) {
+    fn visit_expr(&mut self, expr: Expr<'a>) {
         (self.on_expr)(expr);
-        visitor::walk_expr(self, expr);
+        visitor::walk_expr(self, expr.classify());
     }
 }
 
 fn walk<'a>(
-    body: &'a [Stmt],
-    on_stmt: impl FnMut(&'a Stmt) -> bool,
-    on_expr: impl FnMut(&'a Expr),
+    body: ruff_python_ast::Suite<'a>,
+    on_stmt: impl FnMut(Stmt<'a>) -> bool,
+    on_expr: impl FnMut(Expr<'a>),
 ) {
     let mut each = Each { on_stmt, on_expr };
     each.visit_body(body);
 }
 
-fn each_expr<'a>(roots: impl IntoIterator<Item = &'a Expr>, on_expr: impl FnMut(&'a Expr)) {
+fn each_expr<'a>(roots: impl IntoIterator<Item = Expr<'a>>, on_expr: impl FnMut(Expr<'a>)) {
     let mut each = Each {
-        on_stmt: |_: &'a Stmt| true,
+        on_stmt: |_: Stmt<'a>| true,
         on_expr,
     };
     for root in roots {
@@ -704,22 +708,25 @@ fn each_expr<'a>(roots: impl IntoIterator<Item = &'a Expr>, on_expr: impl FnMut(
 /// Visits the statements and expressions of one scope: a nested function or class is
 /// reported to `on_stmt` and not entered.
 fn walk_scope<'a>(
-    body: &'a [Stmt],
-    mut on_stmt: impl FnMut(&'a Stmt),
-    on_expr: impl FnMut(&'a Expr),
+    body: ruff_python_ast::Suite<'a>,
+    mut on_stmt: impl FnMut(Stmt<'a>),
+    on_expr: impl FnMut(Expr<'a>),
 ) {
     walk(
         body,
         |stmt| {
             on_stmt(stmt);
-            !matches!(stmt, Stmt::FunctionDef(_) | Stmt::ClassDef(_))
+            !matches!(
+                stmt.classify(),
+                ruff_python_ast::StmtKind::FunctionDef(_) | ruff_python_ast::StmtKind::ClassDef(_)
+            )
         },
         on_expr,
     );
 }
 
-fn is_super_call(expr: &Expr) -> bool {
-    matches!(expr, Expr::Call(call) if matches!(&*call.func, Expr::Name(name) if name.id.as_str() == "super"))
+fn is_super_call(expr: Expr<'_>) -> bool {
+    matches!(expr.classify(), ruff_python_ast::ExprKind::Call(call) if matches!(&call.func().classify(), ruff_python_ast::ExprKind::Name(name) if name.id() == "super"))
 }
 
 /// Names and `self` attributes that the statements of one scope bind.
@@ -730,47 +737,48 @@ struct Bound {
 }
 
 impl Bound {
-    fn of(body: &[Stmt]) -> Self {
+    fn of(body: ruff_python_ast::Suite<'_>) -> Self {
         let bound = RefCell::new(Self::default());
         walk_scope(
             body,
             |stmt| {
                 let mut bound = bound.borrow_mut();
-                match stmt {
-                    Stmt::FunctionDef(node) => bound.name(&node.name),
-                    Stmt::ClassDef(node) => bound.name(&node.name),
-                    Stmt::Import(node) => {
-                        for alias in &node.names {
-                            match &alias.asname {
-                                Some(asname) => bound.name(asname),
+                match stmt.classify() {
+                    ruff_python_ast::StmtKind::FunctionDef(node) => bound.name(node.name()),
+                    ruff_python_ast::StmtKind::ClassDef(node) => bound.name(node.name()),
+                    ruff_python_ast::StmtKind::Import(node) => {
+                        for alias in node.names() {
+                            match &alias.asname() {
+                                Some(asname) => bound.name(*asname),
                                 None => {
-                                    let top = alias.name.as_str().split('.').next();
+                                    let top = alias.name().as_str().split('.').next();
                                     bound.names.insert(top.unwrap_or_default().to_owned());
                                 }
                             }
                         }
                     }
-                    Stmt::ImportFrom(node) => {
-                        for alias in &node.names {
-                            bound.name(alias.asname.as_ref().unwrap_or(&alias.name));
+                    ruff_python_ast::StmtKind::ImportFrom(node) => {
+                        for alias in node.names() {
+                            bound.name(*alias.asname().as_ref().unwrap_or(&alias.name()));
                         }
                     }
-                    Stmt::Assign(node) => node.targets.iter().for_each(|t| bound.target(t)),
-                    Stmt::AugAssign(node) => bound.target(&node.target),
-                    Stmt::AnnAssign(node) => bound.target(&node.target),
-                    Stmt::For(node) => bound.target(&node.target),
-                    Stmt::With(node) => {
-                        for item in &node.items {
-                            if let Some(target) = &item.optional_vars {
-                                bound.target(target);
+                    ruff_python_ast::StmtKind::Assign(node) => {
+                        node.targets().iter().for_each(|t| bound.target(t))
+                    }
+                    ruff_python_ast::StmtKind::AugAssign(node) => bound.target(node.target()),
+                    ruff_python_ast::StmtKind::AnnAssign(node) => bound.target(node.target()),
+                    ruff_python_ast::StmtKind::For(node) => bound.target(node.target()),
+                    ruff_python_ast::StmtKind::With(node) => {
+                        for item in node.items() {
+                            if let Some(target) = &item.optional_vars() {
+                                bound.target(*target);
                             }
                         }
                     }
-                    Stmt::Try(node) => {
-                        for handler in &node.handlers {
-                            let ast::ExceptHandler::ExceptHandler(handler) = handler;
-                            if let Some(name) = &handler.name {
-                                bound.name(name);
+                    ruff_python_ast::StmtKind::Try(node) => {
+                        for handler in node.handlers() {
+                            if let Some(name) = &handler.name() {
+                                bound.name(*name);
                             }
                         }
                     }
@@ -778,30 +786,34 @@ impl Bound {
                 }
             },
             |expr| {
-                if let Expr::Named(named) = expr {
-                    bound.borrow_mut().target(&named.target);
+                if let ruff_python_ast::ExprKind::Named(named) = expr.classify() {
+                    bound.borrow_mut().target(named.target());
                 }
             },
         );
         bound.into_inner()
     }
 
-    fn name(&mut self, name: &ast::Identifier) {
+    fn name(&mut self, name: ast::Identifier<'_>) {
         self.names.insert(name.as_str().to_owned());
     }
 
-    fn target(&mut self, target: &Expr) {
-        match target {
-            Expr::Name(name) => {
-                self.names.insert(name.id.as_str().to_owned());
+    fn target(&mut self, target: Expr<'_>) {
+        match target.classify() {
+            ruff_python_ast::ExprKind::Name(name) => {
+                self.names.insert(name.id().to_owned());
             }
-            Expr::Tuple(tuple) => tuple.elts.iter().for_each(|elt| self.target(elt)),
-            Expr::List(list) => list.elts.iter().for_each(|elt| self.target(elt)),
-            Expr::Starred(starred) => self.target(&starred.value),
-            Expr::Attribute(attribute) => {
-                if matches!(&*attribute.value, Expr::Name(name) if matches!(name.id.as_str(), "self" | "cls"))
+            ruff_python_ast::ExprKind::Tuple(tuple) => {
+                tuple.elts().iter().for_each(|elt| self.target(elt))
+            }
+            ruff_python_ast::ExprKind::List(list) => {
+                list.elts().iter().for_each(|elt| self.target(elt))
+            }
+            ruff_python_ast::ExprKind::Starred(starred) => self.target(starred.value()),
+            ruff_python_ast::ExprKind::Attribute(attribute) => {
+                if matches!(attribute.value().classify(), ruff_python_ast::ExprKind::Name(name) if matches!(name.id(), "self" | "cls"))
                 {
-                    self.attributes.insert(attribute.attr.as_str().to_owned());
+                    self.attributes.insert(attribute.attr().as_str().to_owned());
                 }
             }
             _ => {}
@@ -821,27 +833,29 @@ struct Flow {
 }
 
 impl Flow {
-    fn of(body: &[Stmt]) -> Self {
+    fn of(body: ruff_python_ast::Suite<'_>) -> Self {
         let flow = RefCell::new(Self::default());
         walk_scope(
             body,
             |stmt| {
                 let mut flow = flow.borrow_mut();
-                match stmt {
-                    Stmt::Return(node) => {
+                match stmt.classify() {
+                    ruff_python_ast::StmtKind::Return(node) => {
                         flow.terminates = true;
-                        flow.returns_value |= node
-                            .value
-                            .as_deref()
-                            .is_some_and(|value| !matches!(value, Expr::NoneLiteral(_)));
+                        flow.returns_value |= node.value().is_some_and(|value| {
+                            !matches!(value.classify(), ruff_python_ast::ExprKind::NoneLiteral(_))
+                        });
                     }
-                    Stmt::Raise(_) => flow.terminates = true,
+                    ruff_python_ast::StmtKind::Raise(_) => flow.terminates = true,
                     _ => {}
                 }
             },
             |expr| {
                 let mut flow = flow.borrow_mut();
-                flow.yields |= matches!(expr, Expr::Yield(_) | Expr::YieldFrom(_));
+                flow.yields |= matches!(
+                    expr.classify(),
+                    ruff_python_ast::ExprKind::Yield(_) | ruff_python_ast::ExprKind::YieldFrom(_)
+                );
                 flow.calls_super |= is_super_call(expr);
             },
         );
@@ -850,16 +864,16 @@ impl Flow {
 }
 
 /// Every name and attribute name read or written under the statements.
-fn references(body: &[Stmt], into: &mut HashSet<String>) {
+fn references(body: ruff_python_ast::Suite<'_>, into: &mut HashSet<String>) {
     walk(
         body,
         |_| true,
-        |expr| match expr {
-            Expr::Name(name) => {
-                into.insert(name.id.as_str().to_owned());
+        |expr| match expr.classify() {
+            ruff_python_ast::ExprKind::Name(name) => {
+                into.insert(name.id().to_owned());
             }
-            Expr::Attribute(attribute) => {
-                into.insert(attribute.attr.as_str().to_owned());
+            ruff_python_ast::ExprKind::Attribute(attribute) => {
+                into.insert(attribute.attr().as_str().to_owned());
             }
             _ => {}
         },
@@ -890,10 +904,10 @@ fn absolute_import(
 /// Every import statement at any depth, with the absolute module names it loads:
 /// the named module, its parent packages, and each imported name that may be a submodule.
 fn imported_names<'a>(
-    body: &'a [Stmt],
+    body: ruff_python_ast::Suite<'a>,
     importer: &str,
     is_package: bool,
-) -> Vec<(&'a Stmt, Vec<String>)> {
+) -> Vec<(Stmt<'a>, Vec<String>)> {
     fn with_parents(name: &str, into: &mut Vec<String>) {
         let mut end = 0;
         for part in name.split('.') {
@@ -907,18 +921,19 @@ fn imported_names<'a>(
         body,
         |stmt| {
             let mut names = Vec::new();
-            match stmt {
-                Stmt::Import(node) => {
-                    for alias in &node.names {
-                        with_parents(alias.name.as_str(), &mut names);
+            match stmt.classify() {
+                ruff_python_ast::StmtKind::Import(node) => {
+                    for alias in node.names() {
+                        with_parents(alias.name().as_str(), &mut names);
                     }
                 }
-                Stmt::ImportFrom(node) => {
-                    let module = node.module.as_ref().map(ast::Identifier::as_str);
-                    if let Some(base) = absolute_import(importer, is_package, node.level, module) {
+                ruff_python_ast::StmtKind::ImportFrom(node) => {
+                    let module = node.module().as_ref().map(|name| name.as_str());
+                    if let Some(base) = absolute_import(importer, is_package, node.level(), module)
+                    {
                         with_parents(&base, &mut names);
-                        for alias in &node.names {
-                            names.push(format!("{base}.{}", alias.name.as_str()));
+                        for alias in node.names() {
+                            names.push(format!("{base}.{}", alias.name().as_str()));
                         }
                     }
                 }
@@ -933,12 +948,12 @@ fn imported_names<'a>(
 }
 
 /// A statement that is never the construct to take out.
-fn fixed(stmt: &Stmt) -> bool {
-    match stmt {
-        Stmt::Pass(_) => true,
-        Stmt::Expr(node) => node.value.is_string_literal_expr(),
-        Stmt::ImportFrom(node) => node
-            .module
+fn fixed(stmt: Stmt<'_>) -> bool {
+    match stmt.classify() {
+        ruff_python_ast::StmtKind::Pass(_) => true,
+        ruff_python_ast::StmtKind::Expr(node) => node.value().is_string_literal_expr(),
+        ruff_python_ast::StmtKind::ImportFrom(node) => node
+            .module()
             .as_ref()
             .is_some_and(|module| module.as_str() == "__future__"),
         _ => false,
@@ -1098,9 +1113,12 @@ impl Driver {
         })
     }
 
-    fn parse(&self, file: &Path) -> Option<(String, ast::Suite)> {
+    fn parse(
+        &self,
+        file: &Path,
+    ) -> Option<(String, ruff_python_parser::Parsed<ast::kind::ModModule>)> {
         let text = self.text(file)?;
-        let suite = ruff_python_parser::parse_module(&text).ok()?.into_suite();
+        let suite = ruff_python_parser::parse_module(&text).ok()?;
         Some((text, suite))
     }
 
@@ -1166,8 +1184,9 @@ impl Driver {
             return Rc::new(taint);
         }
         if let Some((_, body)) = self.parse(file) {
-            self.import_taint(file, &body, &mut taint);
-            self.derive_taint(&body, &mut taint);
+            let body = body.suite();
+            self.import_taint(file, body, &mut taint);
+            self.derive_taint(body, &mut taint);
         }
         self.taint_in_progress.borrow_mut().remove(file);
         let taint = Rc::new(taint);
@@ -1177,12 +1196,15 @@ impl Driver {
         taint
     }
 
-    fn import_taint(&self, file: &Path, body: &[Stmt], taint: &mut Taint) {
+    fn import_taint(&self, file: &Path, body: ruff_python_ast::Suite<'_>, taint: &mut Taint) {
         let mut imports = Vec::new();
         walk(
             body,
             |stmt| {
-                if matches!(stmt, Stmt::Import(_) | Stmt::ImportFrom(_)) {
+                if matches!(
+                    stmt.classify(),
+                    ruff_python_ast::StmtKind::Import(_) | ruff_python_ast::StmtKind::ImportFrom(_)
+                ) {
                     imports.push(stmt);
                 }
                 true
@@ -1190,16 +1212,16 @@ impl Driver {
             |_| {},
         );
         for stmt in imports {
-            match stmt {
-                Stmt::ImportFrom(node) => {
-                    let module = node.module.as_ref().map(ast::Identifier::as_str);
-                    let Some(source) = self.resolve(file, node.level, module) else {
+            match stmt.classify() {
+                ruff_python_ast::StmtKind::ImportFrom(node) => {
+                    let module = node.module().as_ref().map(|name| name.as_str());
+                    let Some(source) = self.resolve(file, node.level(), module) else {
                         continue;
                     };
                     let gone = self.module_taint(&source);
-                    for alias in &node.names {
-                        let name = alias.name.as_str();
-                        let local = alias.asname.as_ref().unwrap_or(&alias.name).as_str();
+                    for alias in node.names() {
+                        let name = alias.name().as_str();
+                        let local = alias.asname().as_ref().unwrap_or(&alias.name()).as_str();
                         if name == "*" {
                             for (name, cause) in &gone.names {
                                 taint.names.entry(name.clone()).or_insert(cause.clone());
@@ -1211,19 +1233,20 @@ impl Driver {
                                 Some(module) => format!("{module}.{name}"),
                                 None => name.to_owned(),
                             };
-                            if let Some(path) = self.resolve(file, node.level, Some(&submodule)) {
+                            if let Some(path) = self.resolve(file, node.level(), Some(&submodule)) {
                                 taint.modules.insert(local.to_owned(), path);
                             }
                         }
                     }
                 }
-                Stmt::Import(node) => {
-                    for alias in &node.names {
+                ruff_python_ast::StmtKind::Import(node) => {
+                    for alias in node.names() {
                         // `import a.b` binds `a`; `import a.b as c` binds the module `a.b`.
-                        let (local, module) = match &alias.asname {
-                            Some(asname) => (asname.as_str(), alias.name.as_str()),
+                        let (local, module) = match &alias.asname() {
+                            Some(asname) => (asname.as_str(), alias.name().as_str()),
                             None => {
-                                let top = alias.name.as_str().split('.').next().unwrap_or_default();
+                                let top =
+                                    alias.name().as_str().split('.').next().unwrap_or_default();
                                 (top, top)
                             }
                         };
@@ -1239,36 +1262,38 @@ impl Driver {
 
     /// A class with a tainted base, a value computed from a tainted name, and a function
     /// whose decorators or declared result mention one are tainted as well.
-    fn derive_taint(&self, body: &[Stmt], taint: &mut Taint) {
+    fn derive_taint(&self, body: ruff_python_ast::Suite<'_>, taint: &mut Taint) {
         let mut statements = Vec::new();
         scope_statements(body, &mut statements);
         loop {
             let mut changed = false;
             for stmt in &statements {
-                let (names, sources): (Vec<&str>, Vec<&Expr>) = match stmt {
-                    Stmt::ClassDef(node) => (vec![node.name.as_str()], header(stmt)),
-                    Stmt::FunctionDef(node) => (
-                        vec![node.name.as_str()],
-                        node.decorator_list
+                let (names, sources): (Vec<&str>, Vec<Expr<'_>>) = match stmt.classify() {
+                    ruff_python_ast::StmtKind::ClassDef(node) => {
+                        (vec![node.name().as_str()], header(*stmt))
+                    }
+                    ruff_python_ast::StmtKind::FunctionDef(node) => (
+                        vec![node.name().as_str()],
+                        node.decorator_list()
                             .iter()
-                            .map(|decorator| &decorator.expression)
-                            .chain(node.returns.as_deref())
+                            .map(|decorator| decorator.expression())
+                            .chain(node.returns())
                             .collect(),
                     ),
-                    Stmt::Assign(node) => (
-                        node.targets
+                    ruff_python_ast::StmtKind::Assign(node) => (
+                        node.targets()
                             .iter()
-                            .filter_map(|target| Some(target.as_name_expr()?.id.as_str()))
+                            .filter_map(|target| Some(target.as_name_expr()?.id()))
                             .collect(),
-                        vec![&*node.value],
+                        vec![node.value()],
                     ),
-                    Stmt::AnnAssign(node) => (
-                        node.target
+                    ruff_python_ast::StmtKind::AnnAssign(node) => (
+                        node.target()
                             .as_name_expr()
-                            .map(|name| name.id.as_str())
+                            .map(|name| name.id())
                             .into_iter()
                             .collect(),
-                        node.value.as_deref().into_iter().collect(),
+                        node.value().into_iter().collect(),
                     ),
                     _ => continue,
                 };
@@ -1291,7 +1316,7 @@ impl Driver {
     /// The first read of something taken out, as the cause of a cascade.
     fn mention<'a>(
         &self,
-        roots: impl IntoIterator<Item = &'a Expr>,
+        roots: impl IntoIterator<Item = Expr<'a>>,
         names: &HashMap<String, String>,
         modules: &HashMap<String, PathBuf>,
         own_classes: &[String],
@@ -1307,15 +1332,19 @@ impl Driver {
             if cause.is_some() {
                 return;
             }
-            match expr {
-                Expr::Name(name) if !matches!(name.ctx, ast::ExprContext::Store) => {
-                    cause = names.get(name.id.as_str()).cloned();
+            match expr.classify() {
+                ruff_python_ast::ExprKind::Name(name)
+                    if !matches!(name.ctx(), ast::ExprContext::Store) =>
+                {
+                    cause = names.get(name.id()).cloned();
                 }
-                Expr::Attribute(attribute) if !matches!(attribute.ctx, ast::ExprContext::Store) => {
-                    let member = attribute.attr.as_str();
-                    match &*attribute.value {
-                        Expr::Name(base) => {
-                            let base = base.id.as_str();
+                ruff_python_ast::ExprKind::Attribute(attribute)
+                    if !matches!(attribute.ctx(), ast::ExprContext::Store) =>
+                {
+                    let member = attribute.attr().as_str();
+                    match attribute.value().classify() {
+                        ruff_python_ast::ExprKind::Name(base) => {
+                            let base = base.id();
                             if let Some(module) = modules.get(base) {
                                 cause = self.module_taint(module).names.get(member).cloned();
                             } else if matches!(base, "self" | "cls") && own_member(member)
@@ -1324,7 +1353,7 @@ impl Driver {
                                 cause = Some(format!("{base}.{member}"));
                             }
                         }
-                        receiver if is_super_call(receiver) && own_member(member) => {
+                        receiver if is_super_call(receiver.view()) && own_member(member) => {
                             cause = Some(format!("super().{member}"));
                         }
                         _ => {}
@@ -1337,29 +1366,29 @@ impl Driver {
     }
 
     /// A class and the classes it names as bases, transitively within its module.
-    fn class_family(body: &[Stmt], class: &ast::StmtClassDef) -> Vec<String> {
+    fn class_family(body: ruff_python_ast::Suite<'_>, class: ast::StmtClassDef<'_>) -> Vec<String> {
         let mut classes = HashMap::new();
         walk(
             body,
             |stmt| {
-                if let Stmt::ClassDef(node) = stmt {
-                    classes.insert(node.name.as_str(), node);
+                if let ruff_python_ast::StmtKind::ClassDef(node) = stmt.classify() {
+                    classes.insert(node.name().as_str(), node);
                 }
                 true
             },
             |_| {},
         );
-        let mut family = vec![class.name.as_str().to_owned()];
+        let mut family = vec![class.name().as_str().to_owned()];
         let mut next = 0;
         while let Some(name) = family.get(next).cloned() {
             next += 1;
             let Some(node) = classes.get(name.as_str()) else {
                 continue;
             };
-            each_expr(class_bases(node), |expr| {
-                let base = match expr {
-                    Expr::Name(name) => name.id.as_str(),
-                    Expr::Attribute(attribute) => attribute.attr.as_str(),
+            each_expr(class_bases(*node), |expr| {
+                let base = match expr.classify() {
+                    ruff_python_ast::ExprKind::Name(name) => name.id(),
+                    ruff_python_ast::ExprKind::Attribute(attribute) => attribute.attr().as_str(),
                     _ => return,
                 };
                 if !family.iter().any(|known| known == base) {
@@ -1376,24 +1405,24 @@ impl Driver {
         &self,
         file: &Path,
         text: &str,
-        body: &[Stmt],
-        path: &[&Stmt],
+        body: ruff_python_ast::Suite<'_>,
+        path: &[Stmt<'_>],
         offset: TextSize,
     ) -> Option<(String, Vec<String>)> {
         let stmt = *path.last()?;
         let taint = self.module_taint(file);
-        if let Stmt::ImportFrom(node) = stmt
+        if let ruff_python_ast::StmtKind::ImportFrom(node) = stmt.classify()
             && let Some(source) = self.resolve(
                 file,
-                node.level,
-                node.module.as_ref().map(ast::Identifier::as_str),
+                node.level(),
+                node.module().as_ref().map(|name| name.as_str()),
             )
         {
             let gone = self.module_taint(&source);
             let lost: Vec<String> = node
-                .names
+                .names()
                 .iter()
-                .map(|alias| alias.name.as_str())
+                .map(|alias| alias.name().as_str())
                 .filter(|name| gone.names.contains_key(*name))
                 .map(str::to_owned)
                 .collect();
@@ -1421,15 +1450,15 @@ impl Driver {
             }
         }
         if let Some(outermost) = functions.first() {
-            self.spread(outermost, &mut names, &taint.modules, &own_classes);
+            self.spread(*outermost, &mut names, &taint.modules, &own_classes);
         }
         if let Some(cause) = self.mention(header(stmt), &names, &taint.modules, &own_classes) {
             return Some((cause, Vec::new()));
         }
         // A diagnostic on a definition as a whole, not on one of its expressions.
-        let (name, decorators) = match stmt {
-            Stmt::FunctionDef(node) => (&node.name, &node.decorator_list),
-            Stmt::ClassDef(node) => (&node.name, &node.decorator_list),
+        let (name, decorators) = match stmt.classify() {
+            ruff_python_ast::StmtKind::FunctionDef(node) => (&node.name(), &node.decorator_list()),
+            ruff_python_ast::StmtKind::ClassDef(node) => (&node.name(), &node.decorator_list()),
             _ => return None,
         };
         if offset > name.end() || decorators.iter().any(|d| d.range().contains(offset)) {
@@ -1459,23 +1488,23 @@ impl Driver {
     /// Adds the local names of a function that receive a tainted value.
     fn spread(
         &self,
-        function: &ast::StmtFunctionDef,
+        function: ast::StmtFunctionDef<'_>,
         names: &mut HashMap<String, String>,
         modules: &HashMap<String, PathBuf>,
         own_classes: &[String],
     ) {
         fn parameters<'a>(
-            function: &'a ast::StmtFunctionDef,
-            flows: &mut Vec<(BTreeSet<String>, &'a Expr)>,
+            function: ast::StmtFunctionDef<'a>,
+            flows: &mut Vec<(BTreeSet<String>, Expr<'a>)>,
         ) {
-            for parameter in function.parameters.iter() {
+            for parameter in function.parameters().iter() {
                 if let Some(annotation) = parameter.annotation() {
                     let name = parameter.name().as_str().to_owned();
                     flows.push((BTreeSet::from([name]), annotation));
                 }
             }
         }
-        fn targets<'a>(targets: impl IntoIterator<Item = &'a Expr>) -> BTreeSet<String> {
+        fn targets<'a>(targets: impl IntoIterator<Item = Expr<'a>>) -> BTreeSet<String> {
             let mut bound = Bound::default();
             targets.into_iter().for_each(|target| bound.target(target));
             bound.names
@@ -1483,35 +1512,41 @@ impl Driver {
         let flows = RefCell::new(Vec::new());
         parameters(function, &mut flows.borrow_mut());
         walk(
-            &function.body,
+            function.body(),
             |stmt| {
                 let mut flows = flows.borrow_mut();
-                match stmt {
-                    Stmt::Assign(node) => flows.push((targets(&node.targets), &*node.value)),
-                    Stmt::AugAssign(node) => flows.push((targets([&*node.target]), &*node.value)),
-                    Stmt::AnnAssign(node) => {
-                        if let Some(value) = node.value.as_deref() {
-                            flows.push((targets([&*node.target]), value));
+                match stmt.classify() {
+                    ruff_python_ast::StmtKind::Assign(node) => {
+                        flows.push((targets(node.targets()), node.value()))
+                    }
+                    ruff_python_ast::StmtKind::AugAssign(node) => {
+                        flows.push((targets([node.target()]), node.value()))
+                    }
+                    ruff_python_ast::StmtKind::AnnAssign(node) => {
+                        if let Some(value) = node.value() {
+                            flows.push((targets([node.target()]), value));
                         }
                     }
-                    Stmt::For(node) => flows.push((targets([&*node.target]), &*node.iter)),
-                    Stmt::With(node) => {
-                        for item in &node.items {
-                            if let Some(target) = item.optional_vars.as_deref() {
-                                flows.push((targets([target]), &item.context_expr));
+                    ruff_python_ast::StmtKind::For(node) => {
+                        flows.push((targets([node.target()]), node.iter()))
+                    }
+                    ruff_python_ast::StmtKind::With(node) => {
+                        for item in node.items() {
+                            if let Some(target) = item.optional_vars() {
+                                flows.push((targets([target]), item.context_expr()));
                             }
                         }
                     }
-                    Stmt::FunctionDef(node) => parameters(node, &mut flows),
+                    ruff_python_ast::StmtKind::FunctionDef(node) => parameters(node, &mut flows),
                     _ => {}
                 }
                 true
             },
             |expr| {
-                if let Expr::Named(named) = expr {
+                if let ruff_python_ast::ExprKind::Named(named) = expr.classify() {
                     flows
                         .borrow_mut()
-                        .push((targets([&*named.target]), &*named.value));
+                        .push((targets([named.target()]), named.value()));
                 }
             },
         );
@@ -1575,10 +1610,11 @@ impl Driver {
         if let Some((text, body)) = self.parse(file)
             && let Some(offset) = offset_at(&text, *line, *column)
         {
+            let body = body.suite();
             let mut path = Vec::new();
-            statement_path(&body, offset, &mut path);
+            statement_path(body, offset, &mut path);
             record.definition = definition(&path);
-            if let Some((cause, lost)) = self.cascade(file, &text, &body, &path, offset) {
+            if let Some((cause, lost)) = self.cascade(file, &text, body, &path, offset) {
                 record.cascade = true;
                 record.cause = Some(cause);
                 lost_imports = lost;
@@ -1604,11 +1640,12 @@ impl Driver {
                 let Some((text, body)) = self.parse(&file) else {
                     continue;
                 };
+                let body = body.suite();
                 let Some(offset) = offset_at(&text, location.line, location.column) else {
                     continue;
                 };
                 let mut path = Vec::new();
-                statement_path(&body, offset, &mut path);
+                statement_path(body, offset, &mut path);
                 let Some(top) = path.first().map(|stmt| stmt.start()) else {
                     continue;
                 };
@@ -1637,9 +1674,10 @@ impl Driver {
             };
             let file = canonical(Path::new(&location.file));
             let top = self.parse(&file).and_then(|(text, body)| {
+                let body = body.suite();
                 let offset = offset_at(&text, location.line, location.column)?;
                 let mut path = Vec::new();
-                statement_path(&body, offset, &mut path);
+                statement_path(body, offset, &mut path);
                 let inside = path.iter().any(|stmt| stmt.is_function_def_stmt());
                 path.first().filter(|_| !inside).map(|stmt| stmt.start())
             });
@@ -1654,21 +1692,22 @@ impl Driver {
     /// imports that pass it on.
     fn value_owner(&self, file: &Path, name: &str, hops: usize) -> Option<(PathBuf, String)> {
         let (_, body) = self.parse(file)?;
+        let body = body.suite();
         let mut statements = Vec::new();
-        scope_statements(&body, &mut statements);
+        scope_statements(body, &mut statements);
         let import = statements.iter().find_map(|stmt| {
             let node = stmt.as_import_from_stmt()?;
             let alias = node
-                .names
+                .names()
                 .iter()
-                .find(|alias| alias.asname.as_ref().unwrap_or(&alias.name).as_str() == name)?;
-            Some((node, alias.name.as_str()))
+                .find(|alias| alias.asname().as_ref().unwrap_or(&alias.name()).as_str() == name)?;
+            Some((node, alias.name().as_str()))
         });
         let Some((node, original)) = import else {
             return Some((file.to_owned(), name.to_owned()));
         };
-        let module = node.module.as_ref().map(ast::Identifier::as_str);
-        let source = self.resolve(file, node.level, module)?;
+        let module = node.module().as_ref().map(|name| name.as_str());
+        let source = self.resolve(file, node.level(), module)?;
         if hops == 0 {
             return None;
         }
@@ -1680,7 +1719,7 @@ impl Driver {
     fn value_read(
         &self,
         file: &Path,
-        body: &[Stmt],
+        body: ruff_python_ast::Suite<'_>,
         offset: TextSize,
     ) -> Option<(PathBuf, String)> {
         let mut read = None;
@@ -1690,53 +1729,63 @@ impl Driver {
             |expr| {
                 if read.is_none()
                     && expr.start() == offset
-                    && matches!(expr, Expr::Name(_) | Expr::Attribute(_))
+                    && matches!(
+                        expr.classify(),
+                        ruff_python_ast::ExprKind::Name(_)
+                            | ruff_python_ast::ExprKind::Attribute(_)
+                    )
                 {
                     read = Some(expr);
                 }
             },
         );
-        match read? {
-            Expr::Name(name) => self.value_owner(file, name.id.as_str(), IMPORT_HOPS),
-            Expr::Attribute(outer) => {
+        match (read?).classify() {
+            ruff_python_ast::ExprKind::Name(name) => self.value_owner(file, name.id(), IMPORT_HOPS),
+            ruff_python_ast::ExprKind::Attribute(outer) => {
                 // The leftmost name of `base.first.second` and the attribute next to it.
                 let mut attribute = outer;
                 let base = loop {
-                    match &*attribute.value {
-                        Expr::Name(base) => break base,
-                        Expr::Attribute(inner) => attribute = inner,
+                    match attribute.value().classify() {
+                        ruff_python_ast::ExprKind::Name(base) => break base,
+                        ruff_python_ast::ExprKind::Attribute(inner) => attribute = inner,
                         _ => return None,
                     }
                 };
                 let mut statements = Vec::new();
                 scope_statements(body, &mut statements);
-                let module = statements.iter().find_map(|stmt| match stmt {
-                    Stmt::Import(node) => node.names.iter().find_map(|alias| {
-                        let bound = alias
-                            .asname
-                            .as_ref()
-                            .map_or(alias.name.as_str(), |n| n.as_str());
-                        (bound == base.id.as_str())
-                            .then(|| self.resolve(file, 0, Some(alias.name.as_str())))
-                            .flatten()
-                    }),
-                    Stmt::ImportFrom(node) => node.names.iter().find_map(|alias| {
-                        let bound = alias.asname.as_ref().unwrap_or(&alias.name).as_str();
-                        let package = node.module.as_ref().map(ast::Identifier::as_str);
-                        let member = match package {
-                            Some(package) => format!("{package}.{}", alias.name.as_str()),
-                            None => alias.name.as_str().to_owned(),
-                        };
-                        (bound == base.id.as_str())
-                            .then(|| self.resolve(file, node.level, Some(&member)))
-                            .flatten()
-                    }),
+                let module = statements.iter().find_map(|stmt| match stmt.classify() {
+                    ruff_python_ast::StmtKind::Import(node) => {
+                        node.names().iter().find_map(|alias| {
+                            let bound = alias
+                                .asname()
+                                .as_ref()
+                                .map_or(alias.name().as_str(), |n| n.as_str());
+                            (bound == base.id())
+                                .then(|| self.resolve(file, 0, Some(alias.name().as_str())))
+                                .flatten()
+                        })
+                    }
+                    ruff_python_ast::StmtKind::ImportFrom(node) => {
+                        node.names().iter().find_map(|alias| {
+                            let bound = alias.asname().as_ref().unwrap_or(&alias.name()).as_str();
+                            let package = node.module().as_ref().map(|name| name.as_str());
+                            let member = match package {
+                                Some(package) => format!("{package}.{}", alias.name().as_str()),
+                                None => alias.name().as_str().to_owned(),
+                            };
+                            (bound == base.id())
+                                .then(|| self.resolve(file, node.level(), Some(&member)))
+                                .flatten()
+                        })
+                    }
                     _ => None,
                 });
                 // An attribute of a module, or else of a module value.
                 match module {
-                    Some(module) => self.value_owner(&module, attribute.attr.as_str(), IMPORT_HOPS),
-                    None => self.value_owner(file, base.id.as_str(), IMPORT_HOPS),
+                    Some(module) => {
+                        self.value_owner(&module, attribute.attr().as_str(), IMPORT_HOPS)
+                    }
+                    None => self.value_owner(file, base.id(), IMPORT_HOPS),
                 }
             }
             _ => None,
@@ -1760,12 +1809,20 @@ impl Driver {
         let location = report.chain.last()?;
         let file = canonical(Path::new(&location.file));
         let (text, body) = self.parse(&file)?;
+        let body = body.suite();
         let offset = offset_at(&text, location.line, location.column)?;
-        let (owner, name) = self.value_read(&file, &body, offset)?;
+        let (owner, name) = self.value_read(&file, body, offset)?;
         let (_, body) = self.parse(&owner)?;
+        let body = body.suite();
         let binding = body
             .iter()
-            .find(|stmt| Bound::of(std::slice::from_ref(stmt)).names.contains(&name))?
+            .enumerate()
+            .find(|(index, _)| {
+                Bound::of(body.slice(*index..*index + 1))
+                    .names
+                    .contains(&name)
+            })?
+            .1
             .start();
         match halts.get(&owner) {
             Some(&(halt, shown_by)) if binding >= halt => Some(shown_by),
@@ -1946,8 +2003,9 @@ impl Driver {
         if let Some((text, body)) = self.parse(importer)
             && let Some(offset) = offset_at(&text, location.line, location.column)
         {
+            let body = body.suite();
             let mut path = Vec::new();
-            statement_path(&body, offset, &mut path);
+            statement_path(body, offset, &mut path);
             record.definition = definition(&path);
         }
         self.records.push((record, Some(importer.to_owned())));
@@ -1966,6 +2024,7 @@ impl Driver {
         let Some((text, body)) = self.parse(file) else {
             return false;
         };
+        let body = body.suite();
         let Some(offset) = offset_at(&text, line, column) else {
             return false;
         };
@@ -1977,20 +2036,21 @@ impl Driver {
             return true;
         }
         let mut path = Vec::new();
-        statement_path(&body, offset, &mut path);
+        statement_path(body, offset, &mut path);
         let Some(&innermost) = path.last() else {
             return false;
         };
-        if let Stmt::ImportFrom(node) = innermost
+        if let ruff_python_ast::StmtKind::ImportFrom(node) = innermost.classify()
             && !lost_imports.is_empty()
-            && lost_imports.len() < node.names.len()
+            && lost_imports.len() < node.names().len()
         {
             edits.push(self.drop_imports(file, &text, &path, node, lost_imports));
             return true;
         }
         let removed = self.removed.get(file);
-        let gone =
-            |stmt: &Stmt| removed.is_some_and(|sites| sites.contains(&site(&text, stmt.start())));
+        let gone = |stmt: Stmt<'_>| {
+            removed.is_some_and(|sites| sites.contains(&site(&text, stmt.start())))
+        };
         let mut index = path.len() - 1;
         let whole_body = loop {
             if !gone(path[index]) && !fixed(path[index]) {
@@ -2010,7 +2070,7 @@ impl Driver {
                 break true;
             }
         };
-        edits.push(self.elide(file, &text, &body, &path[..=index], whole_body));
+        edits.push(self.elide(file, &text, body, &path[..=index], whole_body));
         true
     }
 
@@ -2019,7 +2079,7 @@ impl Driver {
         &mut self,
         file: &Path,
         text: &str,
-        scope: Option<&Stmt>,
+        scope: Option<Stmt<'_>>,
         names: impl IntoIterator<Item = String>,
     ) {
         match scope {
@@ -2028,9 +2088,12 @@ impl Driver {
                 .entry(file.to_owned())
                 .or_default()
                 .extend(names),
-            Some(Stmt::ClassDef(class)) => {
+            items0
+                if let Some(ruff_python_ast::StmtKind::ClassDef(class)) =
+                    items0.map(|node| node.classify()) =>
+            {
                 self.class_members
-                    .entry(class.name.as_str().to_owned())
+                    .entry(class.name().as_str().to_owned())
                     .or_default()
                     .extend(names);
                 self.damaged
@@ -2049,41 +2112,42 @@ impl Driver {
         &mut self,
         file: &Path,
         text: &str,
-        path: &[&Stmt],
-        node: &ast::StmtImportFrom,
+        path: &[Stmt<'_>],
+        node: ast::StmtImportFrom<'_>,
         lost: &[String],
     ) -> Edit {
         let (kept, dropped): (Vec<_>, Vec<_>) = node
-            .names
+            .names()
             .iter()
-            .partition(|alias| !lost.iter().any(|name| name == alias.name.as_str()));
-        let scope = path[..path.len() - 1]
-            .iter()
-            .rev()
-            .copied()
-            .find(|stmt| matches!(stmt, Stmt::FunctionDef(_) | Stmt::ClassDef(_)));
+            .partition(|alias| !lost.iter().any(|name| name == alias.name().as_str()));
+        let scope = path[..path.len() - 1].iter().rev().copied().find(|stmt| {
+            matches!(
+                stmt.classify(),
+                ruff_python_ast::StmtKind::FunctionDef(_) | ruff_python_ast::StmtKind::ClassDef(_)
+            )
+        });
         self.fail(
             file,
             text,
             scope,
             dropped.iter().map(|alias| {
                 alias
-                    .asname
+                    .asname()
                     .as_ref()
-                    .unwrap_or(&alias.name)
+                    .unwrap_or(&alias.name())
                     .as_str()
                     .to_owned()
             }),
         );
         let names: Vec<String> = kept
             .iter()
-            .map(|alias| match &alias.asname {
-                Some(asname) => format!("{} as {}", alias.name.as_str(), asname.as_str()),
-                None => alias.name.as_str().to_owned(),
+            .map(|alias| match &alias.asname() {
+                Some(asname) => format!("{} as {}", alias.name().as_str(), asname.as_str()),
+                None => alias.name().as_str().to_owned(),
             })
             .collect();
-        let dots = ".".repeat(usize::try_from(node.level).unwrap_or_default());
-        let module = node.module.as_ref().map_or("", ast::Identifier::as_str);
+        let dots = ".".repeat(usize::try_from(node.level()).unwrap_or_default());
+        let module = node.module().as_ref().map_or("", |name| name.as_str());
         Edit {
             file: file.to_owned(),
             range: node.range(),
@@ -2097,15 +2161,21 @@ impl Driver {
         &mut self,
         file: &Path,
         text: &str,
-        body: &[Stmt],
-        path: &[&Stmt],
+        body: ruff_python_ast::Suite<'_>,
+        path: &[Stmt<'_>],
         whole_body: bool,
     ) -> Edit {
         let (&stmt, outer) = path.split_last().expect("a statement to take out");
-        let definitions: Vec<&Stmt> = outer
+        let definitions: Vec<Stmt<'_>> = outer
             .iter()
             .copied()
-            .filter(|stmt| matches!(stmt, Stmt::FunctionDef(_) | Stmt::ClassDef(_)))
+            .filter(|stmt| {
+                matches!(
+                    stmt.classify(),
+                    ruff_python_ast::StmtKind::FunctionDef(_)
+                        | ruff_python_ast::StmtKind::ClassDef(_)
+                )
+            })
             .collect();
         let scope = definitions.last().copied();
         // The function that loses code and the definitions around it.
@@ -2122,16 +2192,27 @@ impl Driver {
                 None => (None, definitions.as_slice()),
             },
         };
-        let taken: &[Stmt] = match function {
-            Some(function) if whole_body => &function.body,
-            _ => std::slice::from_ref(stmt),
+        let siblings = outer
+            .last()
+            .map_or_else(|| vec![body], |parent| blocks(*parent));
+        let taken: ruff_python_ast::Suite<'_> = match function {
+            Some(function) if whole_body => function.body(),
+            _ => siblings
+                .iter()
+                .find_map(|block| {
+                    let index = block
+                        .iter()
+                        .position(|item| ast::AstNode::is_same_node(item, stmt))?;
+                    Some(block.slice(index..index + 1))
+                })
+                .expect("statement belongs to its enclosing suite"),
         };
         let bound = Bound::of(taken);
         let flow = Flow::of(taken);
         references(taken, &mut self.lost_references);
         let sites = self.removed.entry(file.to_owned()).or_default();
         if whole_body {
-            sites.insert(site(text, taken[0].start()));
+            sites.insert(site(text, taken.at(0).start()));
             self.stubbed
                 .entry(file.to_owned())
                 .or_default()
@@ -2150,64 +2231,68 @@ impl Driver {
                     .iter()
                     .chain(whole_body.then_some(&stmt))
                     .filter_map(|stmt| stmt.as_function_def_stmt())
-                    .any(|function| CONSTRUCTORS.contains(&function.name.as_str()));
+                    .any(|function| CONSTRUCTORS.contains(&function.name().as_str()));
                 if constructor || flow.calls_super || !bound.attributes.is_empty() {
                     let holder = around[..index].last().copied();
-                    self.fail(file, text, holder, [class.name.as_str().to_owned()]);
+                    self.fail(file, text, holder, [class.name().as_str().to_owned()]);
                 }
                 self.fail(file, text, Some(around[index]), bound.attributes);
             }
             // The result of a function without a declared one is inferred from its body.
-            if flow.yields || flow.returns_value && function.returns.is_none() {
+            if flow.yields || flow.returns_value && function.returns().is_none() {
                 let holder = around.last().copied();
-                self.fail(file, text, holder, [function.name.as_str().to_owned()]);
+                self.fail(file, text, holder, [function.name().as_str().to_owned()]);
             }
         }
         if whole_body {
             let last = taken.last().expect("a function body");
             return Edit {
                 file: file.to_owned(),
-                range: TextRange::new(taken[0].start(), last.end()),
+                range: TextRange::new(taken.at(0).start(), last.end()),
                 replacement: STUB.to_owned(),
             };
         }
         // Inside a function, keep the control flow: where the statement left the
         // function, the replacement leaves it too.
-        let siblings = outer
-            .last()
-            .map_or_else(|| vec![body], |parent| blocks(parent));
-        let last_in_block = siblings
-            .iter()
-            .any(|block| block.last().is_some_and(|last| std::ptr::eq(last, stmt)));
+        let last_in_block = siblings.iter().any(|block| {
+            block
+                .last()
+                .is_some_and(|last| ast::AstNode::is_same_node(last, stmt))
+        });
         let leaves = scope.is_some_and(Stmt::is_function_def_stmt)
-            && (matches!(stmt, Stmt::Return(_) | Stmt::Raise(_))
-                || flow.terminates && last_in_block);
+            && (matches!(
+                stmt.classify(),
+                ruff_python_ast::StmtKind::Return(_) | ruff_python_ast::StmtKind::Raise(_)
+            ) || flow.terminates && last_in_block);
         // The `@overload` stubs of a function taken out go with it: without their
         // implementation they would be reported again, though the fold drops them.
         let mut start = stmt.start();
-        if let Stmt::FunctionDef(function) = stmt
-            && let Some(block) = siblings
-                .iter()
-                .find(|block| block.iter().any(|item| std::ptr::eq(item, stmt)))
+        if let ruff_python_ast::StmtKind::FunctionDef(function) = stmt.classify()
+            && let Some(block) = siblings.iter().find(|block| {
+                block
+                    .iter()
+                    .any(|item| ast::AstNode::is_same_node(item, stmt))
+            })
         {
             let index = block
                 .iter()
-                .position(|item| std::ptr::eq(item, stmt))
+                .position(|item| ast::AstNode::is_same_node(item, stmt))
                 .unwrap();
-            for earlier in block[..index].iter().rev() {
-                let Stmt::FunctionDef(stub) = earlier else {
+            for earlier in block.slice(..index).iter().rev() {
+                let ruff_python_ast::StmtKind::FunctionDef(stub) = earlier.classify() else {
                     break;
                 };
-                let overload =
-                    stub.decorator_list
-                        .iter()
-                        .any(|decorator| match &decorator.expression {
-                            Expr::Name(name) => name.id.as_str() == "overload",
-                            Expr::Attribute(attribute) => attribute.attr.as_str() == "overload",
-                            _ => false,
-                        });
+                let overload = stub.decorator_list().iter().any(|decorator| {
+                    match decorator.expression().classify() {
+                        ruff_python_ast::ExprKind::Name(name) => name.id() == "overload",
+                        ruff_python_ast::ExprKind::Attribute(attribute) => {
+                            attribute.attr().as_str() == "overload"
+                        }
+                        _ => false,
+                    }
+                });
                 // Identifiers compare their ranges too; compare the names.
-                if stub.name.as_str() != function.name.as_str() || !overload {
+                if stub.name().as_str() != function.name().as_str() || !overload {
                     break;
                 }
                 start = stub.start();
@@ -2253,8 +2338,9 @@ impl Driver {
                 let Some((text, body)) = self.parse(source) else {
                     continue;
                 };
+                let body = body.suite();
                 let (importer, is_package) = self.module_identity(source);
-                let imports: Vec<TextSize> = imported_names(&body, &importer, is_package)
+                let imports: Vec<TextSize> = imported_names(body, &importer, is_package)
                     .into_iter()
                     .filter(|(_, names)| names.iter().any(|name| failed.contains(name)))
                     .map(|(stmt, _)| stmt.start())
@@ -2267,9 +2353,9 @@ impl Driver {
                         continue;
                     }
                     let mut path = Vec::new();
-                    statement_path(&body, offset, &mut path);
+                    statement_path(body, offset, &mut path);
                     if !path.is_empty() {
-                        edits.push(self.elide(source, &text, &body, &path, false));
+                        edits.push(self.elide(source, &text, body, &path, false));
                         let (line, column) = position(&text, offset);
                         let location = Location {
                             file: self.shown(source),
@@ -2548,8 +2634,11 @@ mod tests {
         );
     }
 
-    fn located(text: &str, needle: &str) -> (ast::Suite, TextSize) {
-        let suite = ruff_python_parser::parse_module(text).unwrap().into_suite();
+    fn located(
+        text: &str,
+        needle: &str,
+    ) -> (ruff_python_parser::Parsed<ast::kind::ModModule>, TextSize) {
+        let suite = ruff_python_parser::parse_module(text).unwrap();
         (
             suite,
             TextSize::try_from(text.find(needle).unwrap()).unwrap(),
@@ -2562,7 +2651,7 @@ mod tests {
         for (needle, expected) in [("qq", "A.m"), ("rr", "f"), ("zz", ""), ("def m", "A.m")] {
             let (suite, offset) = located(text, needle);
             let mut path = Vec::new();
-            statement_path(&suite, offset, &mut path);
+            statement_path(suite.suite(), offset, &mut path);
             assert_eq!(definition(&path), expected, "{needle}");
         }
     }
@@ -2571,7 +2660,7 @@ mod tests {
     fn definitions_are_functions_and_class_members() {
         let text = "def f(): pass\nif x:\n    def g(): pass\nclass A:\n    def m(self): pass\n    class B: pass\nclass C:\n    x = 1\n";
         let (suite, _) = located(text, "def");
-        let names: Vec<_> = definitions(&suite).into_iter().collect();
+        let names: Vec<_> = definitions(suite.suite()).into_iter().collect();
         assert_eq!(names, ["A.B", "A.m", "C", "f", "g"]);
     }
 
@@ -2579,7 +2668,7 @@ mod tests {
     fn definitions_only_a_type_checker_sees_are_not_counted() {
         let text = "import typing as t\nfrom typing import TYPE_CHECKING as TC\nif TYPE_CHECKING:\n    def a(): pass\nif t.TYPE_CHECKING:\n    class P:\n        def m(self): pass\nelse:\n    def b(): pass\nif not TC:\n    def c(): pass\nelse:\n    def d(): pass\nif TC:\n    def e(): pass\ndef e(): pass\nclass V:\n    if TYPE_CHECKING:\n        def h(self): pass\n    def k(self): pass\n";
         let (suite, _) = located(text, "def");
-        let names: Vec<_> = definitions(&suite).into_iter().collect();
+        let names: Vec<_> = definitions(suite.suite()).into_iter().collect();
         assert_eq!(names, ["V.k", "b", "c", "e"]);
     }
 
@@ -2600,7 +2689,7 @@ mod tests {
         assert_eq!(absolute_import("mod", false, 2, Some("x")), None);
         let text = "import a.b\ndef f():\n    from .c import d\n";
         let (suite, _) = located(text, "import");
-        let names: Vec<_> = imported_names(&suite, "pkg.mod", false)
+        let names: Vec<_> = imported_names(suite.suite(), "pkg.mod", false)
             .into_iter()
             .map(|(_, names)| names)
             .collect();

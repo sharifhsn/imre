@@ -5,7 +5,7 @@ use super::*;
 impl Checker<'_> {
     pub(in crate::frontend) fn warning_display(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         show: bool,
     ) -> Result<Expr, String> {
         let fields: &[&str] = if show {
@@ -63,7 +63,7 @@ impl Checker<'_> {
             if !valid {
                 return Err(error(
                     c.source,
-                    node,
+                    &node,
                     &format!(
                         "unsupported warning display {field}: {}",
                         c.type_name(value.ty)

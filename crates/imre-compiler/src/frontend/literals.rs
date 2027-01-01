@@ -4,7 +4,11 @@ use std::result::Result;
 /// A literal in a constructor or method can establish the type of an
 /// instance field, never its presence. Do not evaluate global initializers
 /// or follow aliases. Every actual store still goes through coercion.
-pub(super) fn scalar_hint(graph: &SourceGraph, module: usize, value: &ast::Expr) -> Option<Type> {
+pub(super) fn scalar_hint(
+    graph: &SourceGraph,
+    module: usize,
+    value: ast::Expr<'_>,
+) -> Option<Type> {
     let value = if value.is_name_expr() {
         let (def, index) = match graph.resolve(module, value)? {
             Binding::Value(def) => (def, None),
@@ -15,26 +19,32 @@ pub(super) fn scalar_hint(graph: &SourceGraph, module: usize, value: &ast::Expr)
         if source.rebound_values.contains(&def.statement) {
             return None;
         }
-        let store = &source.parsed.syntax().body[def.statement];
+        let store = &source.parsed.syntax().body().at(def.statement);
         if let Some(index) = index {
-            crate::modules::literal_members(store)?.1.get(index)?
+            crate::modules::literal_members(*store)?.1.get(index)?
         } else {
-            let ast::Stmt::Assign(assign) = store else {
+            let ast::StmtKind::Assign(assign) = store.classify() else {
                 return None;
             };
-            if !matches!(assign.targets.as_slice(), [ast::Expr::Name(_)]) {
+            if !matches!(
+                assign
+                    .targets()
+                    .as_array()
+                    .map(|nodes| nodes.map(|node| node.classify())),
+                Some([ast::ExprKind::Name(_)])
+            ) {
                 return None;
             }
-            &*assign.value
+            assign.value()
         }
     } else {
         value
     };
-    match value {
-        ast::Expr::BooleanLiteral(_) => Some(Type::Bool),
-        ast::Expr::StringLiteral(_) => Some(Type::Str),
-        ast::Expr::BytesLiteral(_) => Some(Type::Bytes),
-        ast::Expr::NumberLiteral(n) => match n.value {
+    match value.classify() {
+        ast::ExprKind::BooleanLiteral(_) => Some(Type::Bool),
+        ast::ExprKind::StringLiteral(_) => Some(Type::Str),
+        ast::ExprKind::BytesLiteral(_) => Some(Type::Bytes),
+        ast::ExprKind::NumberLiteral(n) => match n.value() {
             ast::Number::Int(_) => Some(Type::Int),
             ast::Number::Float(_) => Some(Type::Float),
             _ => None,
@@ -53,7 +63,7 @@ pub(super) struct IntegerRows {
 }
 
 impl IntegerRows {
-    pub(super) fn from_input(target: &ast::Expr, input: &Iteration) -> Option<Self> {
+    pub(super) fn from_input(target: ast::Expr<'_>, input: &Iteration) -> Option<Self> {
         let Iteration::Container {
             iterable,
             items: false,
@@ -132,7 +142,7 @@ impl IntegerRows {
 impl Checker<'_> {
     pub(super) fn integer_row_loop(
         &mut self,
-        loop_: &ast::StmtFor,
+        loop_: ast::StmtFor<'_>,
         rows: IntegerRows,
         emit: bool,
     ) -> super::Result<statements::Block> {
@@ -142,17 +152,23 @@ impl Checker<'_> {
         let mut body = Vec::new();
         // Use the ordinary parallel assignment for target writes, including
         // duplicate targets, instead of declaring or updating names here.
-        unpacking::bind_input(self, &loop_.target, rows.projection(index), None, &mut body)?;
+        unpacking::bind_input(
+            self,
+            loop_.target(),
+            rows.projection(index),
+            None,
+            &mut body,
+        )?;
         assignments::forget_binding_writes(&mut facts, &body);
         self.loop_breaks.push(None);
         let emit = emit && !self.discarded_function_body();
         let depth = self.regex_guards.len();
-        self.lower_block(&loop_.body, emit.then_some(&mut body))?;
+        self.lower_block(loop_.body(), emit.then_some(&mut body))?;
         self.regex_guards.truncate(depth);
         let breaks = self.loop_breaks.pop().unwrap();
         self.assigned.after_iteration(before);
         self.narrowed = facts;
-        let (orelse, falls) = self.loop_else(&loop_.orelse, breaks, true)?;
+        let (orelse, falls) = self.loop_else(loop_.orelse(), breaks, true)?;
         if !emit || self.discarded_function_body() {
             return Ok((Vec::new(), falls));
         }
@@ -178,13 +194,13 @@ impl Checker<'_> {
 }
 
 pub(super) fn unsigned_scalar(
-    expression: &ast::Expr,
+    expression: ast::Expr<'_>,
     source: &str,
 ) -> Result<Option<Expr>, String> {
     let Some(literal) = expression.as_literal_expr() else {
         return Ok(None);
     };
-    if let ast::LiteralExpressionRef::StringLiteral(string) = literal {
+    if let ast::LiteralExpression::StringLiteral(string) = literal {
         check_string(string, source)?;
     }
     let Some(kind) = scalar(literal) else {
@@ -193,15 +209,15 @@ pub(super) fn unsigned_scalar(
     Ok(kind.scalar_literal_type().map(|ty| Expr { ty, kind }))
 }
 
-pub(super) fn scalar(literal: ast::LiteralExpressionRef<'_>) -> Option<ExprKind> {
-    use ast::LiteralExpressionRef as Literal;
+pub(super) fn scalar(literal: ast::LiteralExpression<'_>) -> Option<ExprKind> {
+    use ast::LiteralExpression as Literal;
     Some(match literal {
-        Literal::NumberLiteral(number) => number_literal(&number.value, false)?,
-        Literal::BooleanLiteral(value) => ExprKind::Bool(value.value),
+        Literal::NumberLiteral(number) => number_literal(&number.value(), false)?,
+        Literal::BooleanLiteral(value) => ExprKind::Bool(value.value()),
         Literal::StringLiteral(value) => {
-            ExprKind::Str(value.value.iter().map(|part| part.as_str()).collect())
+            ExprKind::Str(value.value().iter().map(|part| part.as_str()).collect())
         }
-        Literal::BytesLiteral(value) => ExprKind::Bytes(value.value.bytes().collect()),
+        Literal::BytesLiteral(value) => ExprKind::Bytes(value.value().bytes().collect()),
         Literal::NoneLiteral(_) => ExprKind::None,
         Literal::EllipsisLiteral(_) => return None,
     })
@@ -222,13 +238,16 @@ fn number_literal(number: &ast::Number, minus: bool) -> Option<ExprKind> {
 }
 
 /// A literal sign cannot dispatch to a Python override.
-pub(super) fn signed_number(node: &ast::Expr, accepts: impl FnOnce(Type) -> bool) -> Option<Expr> {
+pub(super) fn signed_number(
+    node: ast::Expr<'_>,
+    accepts: impl FnOnce(Type) -> bool,
+) -> Option<Expr> {
     let unary = node.as_unary_op_expr()?;
-    if !matches!(unary.op, ast::UnaryOp::UAdd | ast::UnaryOp::USub) {
+    if !matches!(unary.op(), ast::UnaryOp::UAdd | ast::UnaryOp::USub) {
         return None;
     }
-    let literal = unary.operand.as_number_literal_expr()?;
-    let ty = match literal.value {
+    let literal = unary.operand().as_number_literal_expr()?;
+    let ty = match literal.value() {
         ast::Number::Int(_) => Type::Int,
         ast::Number::Float(_) => Type::Float,
         ast::Number::Complex { .. } => Type::Unrepresented,
@@ -238,44 +257,45 @@ pub(super) fn signed_number(node: &ast::Expr, accepts: impl FnOnce(Type) -> bool
     }
     Some(Expr {
         ty,
-        kind: number_literal(&literal.value, unary.op == ast::UnaryOp::USub)?,
+        kind: number_literal(&literal.value(), unary.op() == ast::UnaryOp::USub)?,
     })
 }
 
 /// Use the parser's canonical integer magnitude. A leading minus is
 /// syntax rather than a second domain value for zero. No machine-width
 /// conversion is involved, even for constants outside the tagged range.
-pub(crate) fn integer_text(expression: &ast::Expr) -> Option<String> {
-    let (number, negative) = match expression {
-        ast::Expr::NumberLiteral(n) => (n, false),
-        ast::Expr::UnaryOp(unary)
-            if matches!(unary.op, ast::UnaryOp::USub | ast::UnaryOp::UAdd) =>
+pub(crate) fn integer_text(expression: ast::Expr<'_>) -> Option<String> {
+    let (number, negative) = match expression.classify() {
+        ast::ExprKind::NumberLiteral(n) => (n, false),
+        ast::ExprKind::UnaryOp(unary)
+            if matches!(unary.op(), ast::UnaryOp::USub | ast::UnaryOp::UAdd) =>
         {
             (
-                unary.operand.as_number_literal_expr()?,
-                unary.op == ast::UnaryOp::USub,
+                unary.operand().as_number_literal_expr()?,
+                unary.op() == ast::UnaryOp::USub,
             )
         }
         _ => return None,
     };
-    let ast::Number::Int(_) = &number.value else {
+    let ast::Number::Int(_) = &number.value() else {
         return None;
     };
-    let ExprKind::Int(text) = number_literal(&number.value, negative)? else {
+    let ExprKind::Int(text) = number_literal(&number.value(), negative)? else {
         return None;
     };
     Some(text)
 }
 
-pub(super) fn annotation(slice: &ast::Expr, types: &Types, source: &str) -> Result<Type, String> {
-    let arguments = match slice {
-        ast::Expr::Tuple(tuple) => tuple.elts.as_slice(),
-        item => std::slice::from_ref(item),
-    };
+pub(super) fn annotation(
+    slice: ast::Expr<'_>,
+    types: &Types,
+    source: &str,
+) -> Result<Type, String> {
+    let arguments = imre_ast::ExpressionSequence::subscript(slice);
     if arguments.is_empty() {
         return Err(diagnostic_message(
             source,
-            slice,
+            &slice,
             "Literal requires at least one constant",
         ));
     }
@@ -289,17 +309,17 @@ pub(super) fn annotation(slice: &ast::Expr, types: &Types, source: &str) -> Resu
     };
     let nullable = arguments.iter().any(ast::Expr::is_none_literal_expr);
     let result = |ty| if nullable { types.optional(ty) } else { ty };
-    if let ast::Expr::BooleanLiteral(first) = first
+    if let ast::ExprKind::BooleanLiteral(first) = first.classify()
         && values
             .clone()
-            .all(|e| matches!(e, ast::Expr::BooleanLiteral(_)))
+            .all(|e| matches!(e.classify(), ast::ExprKind::BooleanLiteral(_)))
     {
         return Ok(result(
             if values
                 .clone()
-                .all(|e| matches!(e, ast::Expr::BooleanLiteral(b) if b.value == first.value))
+                .all(|e| matches!(e.classify(), ast::ExprKind::BooleanLiteral(b) if b.value() == first.value()))
             {
-                Type::BoolLiteral(first.value)
+                Type::BoolLiteral(first.value())
             } else {
                 Type::Bool
             },
@@ -310,15 +330,15 @@ pub(super) fn annotation(slice: &ast::Expr, types: &Types, source: &str) -> Resu
     }
     let mut strings = Vec::with_capacity(arguments.len());
     for argument in values {
-        let ast::Expr::StringLiteral(string) = argument else {
+        let ast::ExprKind::StringLiteral(string) = argument.classify() else {
             return Err(diagnostic_message(
                 source,
-                argument,
+                &argument,
                 "Literal requires fixed string values or fixed integer values",
             ));
         };
         check_string(string, source)?;
-        strings.push(string.value.to_string());
+        strings.push(string.value().to_string());
     }
     Ok(result(types.string_literal(strings)))
 }
@@ -473,20 +493,20 @@ impl Checker<'_> {
 
     /// Equality with a constant proves the value of an exact scalar local.
     /// Field reads and comparisons with other expressions can observe mutation.
-    pub(super) fn apply_literal_fact(&mut self, test: &ast::Expr, truth: bool) {
-        let ast::Expr::Compare(compare) = test else {
+    pub(super) fn apply_literal_fact(&mut self, test: ast::Expr<'_>, truth: bool) {
+        let ast::ExprKind::Compare(compare) = test.classify() else {
             return;
         };
         if !matches!(
-            (compare.ops.as_ref(), truth),
-            ([ast::CmpOp::Eq], true) | ([ast::CmpOp::NotEq], false)
+            (compare.ops().as_array(), truth),
+            (Some([ast::CmpOp::Eq]), true) | (Some([ast::CmpOp::NotEq]), false)
         ) {
             return;
         }
-        if let [left, right] = compare.operands.as_ref() {
+        if let Some([left, right]) = compare.operands().as_array() {
             for (name, constant) in [(left, right), (right, left)] {
                 if let Some(name) = name.as_name_expr()
-                    && let Some(&slot) = self.names.get(name.id.as_str())
+                    && let Some(&slot) = self.names.get(name.id())
                     && matches!(self.locals[slot], Type::Int | Type::IntLiteral(_))
                     && let Some(text) = integer_text(constant)
                 {
@@ -496,20 +516,40 @@ impl Checker<'_> {
                 }
             }
         }
-        let (name, text) = match compare.operands.as_ref() {
-            [ast::Expr::Attribute(attr), ast::Expr::StringLiteral(text)]
-            | [ast::Expr::StringLiteral(text), ast::Expr::Attribute(attr)] => {
-                self.narrow_command(attr, text.value.to_str());
+        let (name, text) = match imre_ast::expr_pair(compare.operands()) {
+            Some(
+                [
+                    ast::ExprKind::Attribute(attr),
+                    ast::ExprKind::StringLiteral(text),
+                ],
+            )
+            | Some(
+                [
+                    ast::ExprKind::StringLiteral(text),
+                    ast::ExprKind::Attribute(attr),
+                ],
+            ) => {
+                self.narrow_command(attr, text.value().to_str());
                 return;
             }
-            [ast::Expr::Name(name), ast::Expr::StringLiteral(text)]
-            | [ast::Expr::StringLiteral(text), ast::Expr::Name(name)] => (name, text),
+            Some(
+                [
+                    ast::ExprKind::Name(name),
+                    ast::ExprKind::StringLiteral(text),
+                ],
+            )
+            | Some(
+                [
+                    ast::ExprKind::StringLiteral(text),
+                    ast::ExprKind::Name(name),
+                ],
+            ) => (name, text),
             _ => return,
         };
-        if let Some(&slot) = self.names.get(name.id.as_str())
+        if let Some(&slot) = self.names.get(name.id())
             && matches!(self.locals[slot], Type::Str | Type::StrLiteral(_))
         {
-            let ty = self.types.string_literal(vec![text.value.to_string()]);
+            let ty = self.types.string_literal(vec![text.value().to_string()]);
             self.narrowed.insert_mut(slot, ty);
         }
     }

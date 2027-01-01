@@ -7,7 +7,7 @@ use crate::ir::ProcessOperation as Op;
 /// Distinct file handles can reuse a name if every access is dominated by
 /// its own enter. Never split a binding observed between or after suites,
 /// rebound inside a suite, or captured for a deferred read.
-pub(super) fn independent_file_targets(stmts: &[ast::Stmt], name: &str) -> bool {
+pub(super) fn independent_file_targets(stmts: ast::Suite<'_>, name: &str) -> bool {
     use ruff_python_ast::visitor::{Visitor, walk_expr, walk_stmt};
 
     struct Uses<'a> {
@@ -16,36 +16,42 @@ pub(super) fn independent_file_targets(stmts: &[ast::Stmt], name: &str) -> bool 
         valid: bool,
     }
     impl<'a> Visitor<'a> for Uses<'_> {
-        fn visit_expr(&mut self, expr: &'a ast::Expr) {
-            match expr {
-                ast::Expr::Name(n) if n.id.as_str() == self.name => {
-                    self.valid &= self.inside && n.ctx == ast::ExprContext::Load;
+        fn visit_expr(&mut self, expr: ast::Expr<'a>) {
+            match expr.classify() {
+                ast::ExprKind::Name(n) if n.id() == self.name => {
+                    self.valid &= self.inside && n.ctx() == ast::ExprContext::Load;
                 }
-                ast::Expr::Generator(_) | ast::Expr::Lambda(_) if self.inside => {
+                ast::ExprKind::Generator(_) | ast::ExprKind::Lambda(_) if self.inside => {
                     self.valid = false;
                 }
-                _ => walk_expr(self, expr),
+                _ => walk_expr(self, expr.classify()),
             }
         }
 
-        fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
+        fn visit_stmt(&mut self, stmt: ast::Stmt<'a>) {
             if !self.valid {
                 return;
             }
-            if self.inside && matches!(stmt, ast::Stmt::FunctionDef(_) | ast::Stmt::ClassDef(_)) {
+            if self.inside
+                && matches!(
+                    stmt.classify(),
+                    ast::StmtKind::FunctionDef(_) | ast::StmtKind::ClassDef(_)
+                )
+            {
                 self.valid = false;
-            } else if let ast::Stmt::With(block) = stmt
-                && let [item] = block.items.as_slice()
-                && let Some(ast::Expr::Name(n)) = item.optional_vars.as_deref()
-                && n.id.as_str() == self.name
+            } else if let ast::StmtKind::With(block) = stmt.classify()
+                && let Some([item]) = block.items().as_array()
+                && let Some(ast::ExprKind::Name(n)) =
+                    item.optional_vars().map(|node| node.classify())
+                && n.id() == self.name
             {
                 self.valid &= !self.inside;
-                self.visit_expr(&item.context_expr);
+                self.visit_expr(item.context_expr());
                 self.inside = true;
-                self.visit_body(&block.body);
+                self.visit_body(block.body());
                 self.inside = false;
             } else {
-                walk_stmt(self, stmt);
+                walk_stmt(self, stmt.classify());
             }
         }
     }
@@ -58,46 +64,55 @@ pub(super) fn independent_file_targets(stmts: &[ast::Stmt], name: &str) -> bool 
     uses.valid
 }
 
-pub(super) fn decorated(method: &ast::StmtFunctionDef, graph: &SourceGraph, module: usize) -> bool {
-    matches!(method.decorator_list.as_slice(), [decorator]
-        if graph.resolve(module, &decorator.expression) == Some(Binding::Intrinsic(Intrinsic::ContextManager)))
+pub(super) fn decorated(
+    method: ast::StmtFunctionDef<'_>,
+    graph: &SourceGraph,
+    module: usize,
+) -> bool {
+    matches!(method.decorator_list().as_array(), Some([decorator])
+        if graph.resolve(module, decorator.expression()) == Some(Binding::Intrinsic(Intrinsic::ContextManager)))
 }
 
 /// The source call constructs a suspended manager. Only entering it
 /// executes the body. Its checked frame returns None independently of the
 /// type of the value transferred at the single suspension point.
 pub(super) fn prepare(
-    function: &mut Cow<'_, ast::StmtFunctionDef>,
+    function: &mut Declaration<'_>,
     graph: &SourceGraph,
     module: ModuleId,
     classes: &Classes,
     types: &Types,
     owner: Option<usize>,
 ) -> StdResult<Option<Type>, Report> {
-    if !decorated(function, graph, module) {
+    if !decorated(function.node(), graph, module) {
         return Ok(None);
     }
-    let element = match function.returns.as_deref() {
-        None | Some(ast::Expr::NoneLiteral(_)) => Type::None,
+    let element = match function.node().returns() {
+        None => Type::None,
+        Some(n) if n.is_none_literal_expr() => Type::None,
         Some(annotation) => {
             let payload = annotation
                 .as_subscript_expr()
-                .and_then(|sub| match graph.resolve_type(module, &sub.value) {
-                    Some(Binding::Intrinsic(Intrinsic::Iterator)) => Some(sub.slice.as_ref()),
+                .and_then(|sub| match graph.resolve_type(module, sub.value()) {
+                    Some(Binding::Intrinsic(Intrinsic::Iterator)) => Some(sub.slice()),
                     Some(Binding::Intrinsic(Intrinsic::Named("typing.Generator"))) => {
-                        if let Some(tuple) = sub.slice.as_tuple_expr() {
-                            ((2..=3).contains(&tuple.elts.len())
-                                && tuple.elts[1..].iter().all(ast::Expr::is_none_literal_expr))
-                            .then(|| &tuple.elts[0])
+                        if let Some(tuple) = sub.slice().as_tuple_expr() {
+                            ((2..=3).contains(&tuple.elts().len())
+                                && tuple
+                                    .elts()
+                                    .slice(1..)
+                                    .iter()
+                                    .all(ast::Expr::is_none_literal_expr))
+                            .then(|| tuple.elts().at(0))
                         } else {
-                            Some(sub.slice.as_ref())
+                            Some(sub.slice())
                         }
                     }
                     _ => None,
                 })
                 .ok_or_else(|| {
                     graph.modules[module].diagnostic(
-                        annotation,
+                        &annotation,
                         "a context manager requires Iterator[T] or Generator[T, None, None]",
                     )
                 })?;
@@ -106,9 +121,9 @@ pub(super) fn prepare(
         }
     };
     let Some(may_suppress) =
-        suspension(function, element != Type::None).filter(|_| !function.is_async)
+        suspension(function.node(), element != Type::None).filter(|_| !function.node().is_async())
     else {
-        return Err(graph.modules[module].diagnostic(function.as_ref(),
+        return Err(graph.modules[module].diagnostic(&function.node(),
             "a context manager requires one matching yield on each successful path and checked cleanup"));
     };
     let handle = if element == Type::None && !may_suppress {
@@ -120,56 +135,58 @@ pub(super) fn prepare(
         Type::YieldingContext { item, may_suppress }
     };
     let range = function
-        .returns
-        .as_deref()
-        .map_or(function.name.range(), Ranged::range);
-    let function = function.to_mut();
-    function.decorator_list.clear();
-    function.returns = Some(Box::new(ast::Expr::NoneLiteral(ast::ExprNoneLiteral {
-        range,
-        node_index: ast::AtomicNodeIndex::NONE,
-    })));
+        .node()
+        .returns()
+        .map_or(function.node().name().range(), |node| node.range());
+    function.void_frame(range, true);
     Ok(Some(handle))
 }
 
 /// A nested with can suppress an injected exception. Carry that fact to
 /// the consumer so assignments after a throwing operation are not assumed.
-fn suspension(method: &ast::StmtFunctionDef, has_value: bool) -> Option<bool> {
+fn suspension(method: ast::StmtFunctionDef<'_>, has_value: bool) -> Option<bool> {
     use ruff_python_ast::visitor::{Visitor, walk_expr, walk_stmt};
     struct HasYield(bool);
     impl<'a> Visitor<'a> for HasYield {
-        fn visit_expr(&mut self, expr: &'a ast::Expr) {
-            if matches!(expr, ast::Expr::Yield(_) | ast::Expr::YieldFrom(_)) {
+        fn visit_expr(&mut self, expr: ast::Expr<'a>) {
+            if matches!(
+                expr.classify(),
+                ast::ExprKind::Yield(_) | ast::ExprKind::YieldFrom(_)
+            ) {
                 self.0 = true;
             } else {
-                walk_expr(self, expr);
+                walk_expr(self, expr.classify());
             }
         }
     }
-    fn yields(stmt: &ast::Stmt, has_value: bool) -> bool {
-        matches!(stmt, ast::Stmt::Expr(stmt) if matches!(&*stmt.value, ast::Expr::Yield(y) if y.value.is_some() == has_value))
+    fn yields(stmt: ast::Stmt<'_>, has_value: bool) -> bool {
+        matches!(stmt.classify(), ast::StmtKind::Expr(stmt) if matches!(&stmt.value().classify(), ast::ExprKind::Yield(y) if y.value().is_some() == has_value))
     }
-    fn none(body: &[ast::Stmt]) -> bool {
+    fn none(body: ast::Suite<'_>) -> bool {
         let mut has = HasYield(false);
         has.visit_body(body);
         !has.0
     }
-    fn prelude(body: &[ast::Stmt], has_value: bool) -> bool {
+    fn prelude(body: ast::Suite<'_>, has_value: bool) -> bool {
         match body {
-            [rest @ .., y, ast::Stmt::Return(ret)]
-                if yields(y, has_value) && ret.value.is_none() =>
+            items0
+                if let Some((rest, (y, ast::StmtKind::Return(ret)))) = items0
+                    .split_last_chunk()
+                    .map(|(tail, [node0, node1])| (tail, (node0, node1.classify())))
+                    && yields(y, has_value)
+                    && ret.value().is_none() =>
             {
                 prelude(rest, has_value)
             }
-            _ => body.iter().all(|stmt| {
-                if let ast::Stmt::If(branch) = stmt {
-                    prelude(&branch.body, has_value)
+            _ => body.iter().enumerate().all(|(index, stmt)| {
+                if let ast::StmtKind::If(branch) = stmt.classify() {
+                    prelude(branch.body(), has_value)
                         && branch
-                            .elif_else_clauses
+                            .elif_else_clauses()
                             .iter()
-                            .all(|clause| prelude(&clause.body, has_value))
+                            .all(|clause| prelude(clause.body(), has_value))
                 } else {
-                    none(std::slice::from_ref(stmt))
+                    none(body.slice(index..=index))
                 }
             }),
         }
@@ -178,15 +195,18 @@ fn suspension(method: &ast::StmtFunctionDef, has_value: bool) -> Option<bool> {
     // making an otherwise terminating with statement fall through.
     struct NonlocalExit(bool);
     impl<'a> Visitor<'a> for NonlocalExit {
-        fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
-            if matches!(stmt, ast::Stmt::Return(_)) {
+        fn visit_stmt(&mut self, stmt: ast::Stmt<'a>) {
+            if matches!(stmt.classify(), ast::StmtKind::Return(_)) {
                 self.0 = true;
-            } else if !matches!(stmt, ast::Stmt::FunctionDef(_) | ast::Stmt::ClassDef(_)) {
-                walk_stmt(self, stmt);
+            } else if !matches!(
+                stmt.classify(),
+                ast::StmtKind::FunctionDef(_) | ast::StmtKind::ClassDef(_)
+            ) {
+                walk_stmt(self, stmt.classify());
             }
         }
     }
-    fn cleanup(body: &[ast::Stmt]) -> bool {
+    fn cleanup(body: ast::Suite<'_>) -> bool {
         let mut exit = NonlocalExit(false);
         exit.visit_body(body);
         !exit.0 && none(body)
@@ -195,44 +215,51 @@ fn suspension(method: &ast::StmtFunctionDef, has_value: bool) -> Option<bool> {
     // regions. The ordinary with/try lowering already owns cleanup order
     // and exception injection. Here we only prove the yield shape and
     // propagate possible suppression back out to the caller.
-    fn region(body: &[ast::Stmt], has_value: bool) -> Option<bool> {
+    fn region(body: ast::Suite<'_>, has_value: bool) -> Option<bool> {
         let (last, setup) = body.split_last()?;
         if !prelude(setup, has_value) {
             return None;
         }
-        match last {
-            ast::Stmt::With(block)
-                if !block.is_async
-                    && block.items.iter().all(|item| {
+        match last.classify() {
+            ast::StmtKind::With(block)
+                if !block.is_async()
+                    && block.items().iter().all(|item| {
                         let mut has = HasYield(false);
-                        has.visit_expr(&item.context_expr);
-                        if let Some(target) = &item.optional_vars {
-                            has.visit_expr(target);
+                        has.visit_expr(item.context_expr());
+                        if let Some(target) = &item.optional_vars() {
+                            has.visit_expr(*target);
                         }
                         !has.0
                     }) =>
             {
-                region(&block.body, has_value)?;
+                region(block.body(), has_value)?;
                 Some(true)
             }
-            ast::Stmt::Try(t) if !t.is_star && cleanup(&t.finalbody) && cleanup(&t.orelse) => {
-                let mut may_suppress = region(&t.body, has_value)?;
-                for ast::ExceptHandler::ExceptHandler(handler) in &t.handlers {
+            ast::StmtKind::Try(t)
+                if !t.handlers().iter().any(|handler| handler.is_star())
+                    && cleanup(t.finalbody())
+                    && cleanup(t.orelse()) =>
+            {
+                let mut may_suppress = region(t.body(), has_value)?;
+                for handler in t.handlers() {
                     let mut has = HasYield(false);
-                    if let Some(ty) = &handler.type_ {
-                        has.visit_expr(ty);
+                    if let Some(ty) = &handler.type_() {
+                        has.visit_expr(*ty);
                     }
-                    if has.0 || !cleanup(&handler.body) {
+                    if has.0 || !cleanup(handler.body()) {
                         return None;
                     }
-                    may_suppress |= !matches!(handler.body.last(), Some(ast::Stmt::Raise(_)));
+                    may_suppress |= !matches!(
+                        handler.body().last().map(|node| node.classify()),
+                        Some(ast::StmtKind::Raise(_))
+                    );
                 }
                 Some(may_suppress)
             }
             _ => yields(last, has_value).then_some(false),
         }
     }
-    region(&method.body, has_value)
+    region(method.body(), has_value)
 }
 
 pub(super) fn op(op: Op, ty: Type, args: Vec<Expr>) -> Expr {
@@ -317,21 +344,21 @@ impl Checker<'_> {
         &mut self,
         stack: Expr,
         name: &str,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
-        if name == "close" && call.arguments.is_empty() {
+        if name == "close" && call.arguments().is_empty() {
             return Ok(op(Op::ExitStackClose, Type::None, vec![stack]));
         }
         if name == "__exit__"
-            && call.arguments.keywords.is_empty()
-            && call.arguments.args.len() == 3
+            && call.arguments().keywords().is_empty()
+            && call.arguments().args().len() == 3
         {
             // Only callback() registrations are admitted. Their wrappers cannot
             // suppress an exception, but every argument must still be evaluated
             // before cleanup, and remain alive until the last callback returns.
             let mut scope = calls::ArgumentScope::default();
             let stack = scope.hold(self, stack);
-            for (arg, ty) in call.arguments.args.iter().zip([
+            for (arg, ty) in call.arguments().args().iter().zip([
                 Type::ExceptionClass,
                 Type::Exception,
                 Type::ExceptionTraceback,
@@ -347,11 +374,11 @@ impl Checker<'_> {
             )));
             return Ok(scope.finish(Expr::boolean(false)));
         }
-        if name != "callback" || !call.arguments.keywords.is_empty() {
-            return Err(self.unsupported_builtin("contextlib.ExitStack method", call));
+        if name != "callback" || !call.arguments().keywords().is_empty() {
+            return Err(self.unsupported_builtin("contextlib.ExitStack method", &call));
         }
-        let [arg] = call.arguments.args.as_ref() else {
-            return Err(self.unsupported_builtin("ExitStack.callback arguments", call));
+        let Some([arg]) = call.arguments().args().as_array() else {
+            return Err(self.unsupported_builtin("ExitStack.callback arguments", &call));
         };
         let callback = self.expr(arg)?;
         let direct = match &callback.kind {
@@ -375,7 +402,7 @@ impl Checker<'_> {
             || !matches!(self.types.signature(callback.ty),
             Some((params, Type::None)) if params.is_empty())
         {
-            return Err(self.unsupported_builtin("ExitStack.callback target", arg));
+            return Err(self.unsupported_builtin("ExitStack.callback target", &arg));
         }
         Ok(op(Op::ExitStackPush, callback.ty, vec![stack, callback]))
     }
@@ -395,9 +422,9 @@ impl Checker<'_> {
     pub(super) fn context_scope(
         &mut self,
         out: &mut Vec<Statement>,
-        item: &ast::WithItem,
-        remaining: &[ast::WithItem],
-        body: &[ast::Stmt],
+        item: ast::WithItem<'_>,
+        remaining: ast::NodeList<'_, ast::kind::WithItem>,
+        body: ast::Suite<'_>,
         class: usize,
         manager: Expr,
     ) -> Result<(), String> {
@@ -408,16 +435,16 @@ impl Checker<'_> {
             used: bool,
         }
         impl<'a> Visitor<'a> for Metadata<'_> {
-            fn visit_expr(&mut self, expr: &'a ast::Expr) {
-                if let ast::Expr::Name(n) = expr
-                    && (Some(n.id.as_str()) == self.ty || Some(n.id.as_str()) == self.traceback)
+            fn visit_expr(&mut self, expr: ast::Expr<'a>) {
+                if let ast::ExprKind::Name(n) = expr.classify()
+                    && (Some(n.id()) == self.ty || Some(n.id()) == self.traceback)
                 {
                     self.used = true;
                 }
-                walk_expr(self, expr);
+                walk_expr(self, expr.classify());
             }
         }
-        let at = &item.context_expr;
+        let at = &item.context_expr();
         let decl = &self.classes.declarations.definitions[class];
         if self.classes.has_concrete_subclasses(class) || !decl.can_instantiate() {
             return Err(error(
@@ -430,9 +457,15 @@ impl Checker<'_> {
             let ctx = self.classes.methods[class].get(name)?.method?;
             let f = &self.classes.declarations.definitions[ctx.class].methods[ctx.index];
             (ctx.kind(self.classes.declarations) == crate::classes::MethodKind::Instance
-                && !f.is_async
-                && f.parameters.len() == arity
-                && f.parameters.posonlyargs.len() + f.parameters.args.len() == arity)
+                && !f.node().is_async()
+                && f.node().parameters().len() == arity
+                && f.node()
+                    .parameters()
+                    .iter_positionals()
+                    .take_while(|p| p.is_positional_only())
+                    .count()
+                    + f.node().parameters().iter_positional_or_keyword().count()
+                    == arity)
                 .then_some(f)
         };
         let Some(exit) = method("__exit__", 4) else {
@@ -450,13 +483,13 @@ impl Checker<'_> {
         };
         let has_type = typed(1, Type::ExceptionClass);
         let has_traceback = typed(3, Type::ExceptionTraceback);
-        let mut params = exit.parameters.iter_non_variadic_params().skip(1);
+        let mut params = exit.node().parameters().iter_non_variadic().skip(1);
         let mut meta = Metadata {
             ty: (!has_type).then_some(params.next().unwrap().name().as_str()),
             traceback: (!has_traceback).then_some(params.nth(1).unwrap().name().as_str()),
             used: false,
         };
-        meta.visit_body(&exit.body);
+        meta.visit_body(exit.node().body());
         if meta.used {
             return Err(error(
                 self.source,
@@ -481,15 +514,15 @@ impl Checker<'_> {
         } else {
             self.record_primitive(self.local(saved), "__enter__", &[], at)?
         };
-        if let Some(target) = &item.optional_vars {
+        if let Some(target) = &item.optional_vars() {
             if !target.is_name_expr() {
                 return Err(error(
                     self.source,
-                    target.as_ref(),
+                    target,
                     "with targets must be local names",
                 ));
             }
-            self.assign(target, entered, Some(&mut setup))?;
+            self.assign(*target, entered, Some(&mut setup))?;
         } else if !default_entry {
             setup.push(Statement::Expr(entered));
         }
@@ -544,15 +577,34 @@ impl Checker<'_> {
         Ok(())
     }
 
-    pub(super) fn null_context(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
-        let value = match (&call.arguments.args[..], &call.arguments.keywords[..]) {
-            ([], []) => Expr::none(),
-            ([arg], []) => self.expr(arg)?,
-            ([], [kw]) if kw.arg.as_deref() == Some("enter_result") => self.expr(&kw.value)?,
-            _ => return Err(self.unsupported_builtin("contextlib.nullcontext arguments", call)),
+    pub(super) fn null_context(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
+        let value = match (
+            &call.arguments().args().slice(..),
+            &call.arguments().keywords().slice(..),
+        ) {
+            (items0, items1)
+                if let Some([]) = items0.as_array()
+                    && let Some([]) = items1.as_array() =>
+            {
+                Expr::none()
+            }
+            (items0, items1)
+                if let Some([arg]) = items0.as_array()
+                    && let Some([]) = items1.as_array() =>
+            {
+                self.expr(arg)?
+            }
+            (items0, items1)
+                if let Some([]) = items0.as_array()
+                    && let Some([kw]) = items1.as_array()
+                    && kw.arg().as_deref() == Some("enter_result") =>
+            {
+                self.expr(kw.value())?
+            }
+            _ => return Err(self.unsupported_builtin("contextlib.nullcontext arguments", &call)),
         };
         if value.ty == Type::Unrepresented {
-            return Err(self.unsupported_builtin("contextlib.nullcontext result", call));
+            return Err(self.unsupported_builtin("contextlib.nullcontext result", &call));
         }
         let ty = self.types.tuple(vec![value.ty]);
         let Type::Tuple(id) = ty else { unreachable!() };
@@ -583,16 +635,16 @@ impl Checker<'_> {
     pub(super) fn enter_null_context<'s>(
         &mut self,
         out: &'s mut Vec<Statement>,
-        item: &ast::WithItem,
+        item: ast::WithItem<'_>,
         manager: Expr,
     ) -> Result<&'s mut Vec<Statement>, String> {
         // Retain the manager even without an as-target. Its synchronous
         // exit returns None, so exceptions propagate through the scope.
         let slot = self.hidden(manager.ty);
         let mut body = vec![Statement::Assign(slot, manager)];
-        if let Some(target) = &item.optional_vars {
+        if let Some(target) = &item.optional_vars() {
             let result = self.null_result(self.local(slot));
-            self.store_value(target, result, None, Some(&mut body))?;
+            self.store_value(*target, result, None, Some(&mut body))?;
         }
         Ok(open(
             out,
@@ -606,7 +658,7 @@ impl Checker<'_> {
     pub(super) fn enter_generator_context<'s>(
         &mut self,
         out: &'s mut Vec<Statement>,
-        item: &ast::WithItem,
+        item: ast::WithItem<'_>,
         manager: Expr,
     ) -> Result<&'s mut Vec<Statement>, String> {
         let slot = self.hidden(manager.ty);
@@ -617,8 +669,8 @@ impl Checker<'_> {
         } else {
             Expr::none()
         };
-        if let Some(target) = &item.optional_vars {
-            self.assign(target, entered, Some(&mut protected))?;
+        if let Some(target) = &item.optional_vars() {
+            self.assign(*target, entered, Some(&mut protected))?;
         } else if matches!(manager.ty, Type::YieldingContext { .. }) {
             protected.push(Statement::Expr(entered));
         }
@@ -650,7 +702,7 @@ impl Checker<'_> {
     pub(super) fn enter_redirect<'s>(
         &mut self,
         out: &'s mut Vec<Statement>,
-        item: &ast::WithItem,
+        item: ast::WithItem<'_>,
         manager: Expr,
         stream: Type,
     ) -> Result<&'s mut Vec<Statement>, String> {
@@ -668,8 +720,8 @@ impl Checker<'_> {
             })
         };
         let mut binding = Vec::new();
-        if let Some(name) = &item.optional_vars {
-            self.assign(name, self.local(target), Some(&mut binding))?;
+        if let Some(name) = &item.optional_vars() {
+            self.assign(*name, self.local(target), Some(&mut binding))?;
         }
         Ok(enter_native(
             out,

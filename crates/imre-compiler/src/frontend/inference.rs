@@ -20,7 +20,7 @@ use super::*;
 /// from the same field of another return. Never change the type of an alias.
 fn contextualize_empty_lists(
     types: &Types,
-    function: &ast::StmtFunctionDef,
+    function: ast::StmtFunctionDef<'_>,
     returns: &mut [(Type, TextRange)],
 ) {
     if returns.iter().all(|&(ty, _)| ty == returns[0].0)
@@ -31,26 +31,30 @@ fn contextualize_empty_lists(
     #[derive(Default)]
     struct Fresh(std::collections::HashSet<(TextRange, usize)>);
     impl<'ast> Visitor<'ast> for Fresh {
-        fn visit_stmt(&mut self, stmt: &'ast ast::Stmt) {
-            match stmt {
-                ast::Stmt::FunctionDef(_) | ast::Stmt::ClassDef(_) => {}
-                ast::Stmt::Return(ret) => {
-                    if let Some(ast::Expr::Tuple(row)) = ret.value.as_deref()
-                        && !row.elts.iter().any(|e| matches!(e, ast::Expr::Starred(_)))
+        fn visit_stmt(&mut self, stmt: ast::Stmt<'ast>) {
+            match stmt.classify() {
+                ast::StmtKind::FunctionDef(_) | ast::StmtKind::ClassDef(_) => {}
+                ast::StmtKind::Return(ret) => {
+                    if let Some(ast::ExprKind::Tuple(row)) = ret.value().map(|node| node.classify())
+                        && !row
+                            .elts()
+                            .iter()
+                            .any(|e| matches!(e.classify(), ast::ExprKind::Starred(_)))
                     {
-                        for (i, expr) in row.elts.iter().enumerate() {
-                            if matches!(expr, ast::Expr::List(l) if l.elts.is_empty()) {
+                        for (i, expr) in row.elts().iter().enumerate() {
+                            if matches!(expr.classify(), ast::ExprKind::List(l) if l.elts().is_empty())
+                            {
                                 self.0.insert((row.range(), i));
                             }
                         }
                     }
                 }
-                _ => walk_stmt(self, stmt),
+                _ => walk_stmt(self, stmt.classify()),
             }
         }
     }
     let mut fresh = Fresh::default();
-    for stmt in &function.body {
+    for stmt in function.body() {
         fresh.visit_stmt(stmt);
     }
     if fresh.0.is_empty() {
@@ -87,33 +91,31 @@ fn contextualize_empty_lists(
 
 /// An element inserted into a local container and its direct iteration source, when known.
 struct Insertion<'a> {
-    value: &'a ast::Expr,
-    index: Option<&'a ast::Expr>,
-    for_loop: Option<&'a ast::StmtFor>,
+    value: ast::Expr<'a>,
+    index: Option<ast::Expr<'a>>,
+    for_loop: Option<ast::StmtFor<'a>>,
     class: Option<usize>,
     erased: bool,
 }
 
 fn insertion_operand<'a>(
-    stmt: &'a ast::Stmt,
+    stmt: ast::Stmt<'a>,
     name: &str,
     method: &str,
     indexed: bool,
-) -> Option<(&'a ast::Expr, Option<&'a ast::Expr>)> {
-    let call = stmt.as_expr_stmt()?.value.as_call_expr()?;
-    let attr = call.func.as_attribute_expr()?;
-    let [value] = call.arguments.args.as_ref() else {
-        return None;
-    };
+) -> Option<(ast::Expr<'a>, Option<ast::Expr<'a>>)> {
+    let call = stmt.as_expr_stmt()?.value().as_call_expr()?;
+    let attr = call.func().as_attribute_expr()?;
+    let [value] = call.arguments().args().as_array()?;
     let (owner, index) = if indexed {
-        let sub = attr.value.as_subscript_expr()?;
-        (&sub.value, Some(sub.slice.as_ref()))
+        let sub = attr.value().as_subscript_expr()?;
+        (&sub.value(), Some(sub.slice()))
     } else {
-        (&attr.value, None)
+        (&attr.value(), None)
     };
-    (attr.attr.as_str() == method
-        && owner.as_name_expr()?.id.as_str() == name
-        && call.arguments.keywords.is_empty())
+    (attr.attr().as_str() == method
+        && owner.as_name_expr()?.id() == name
+        && call.arguments().keywords().is_empty())
     .then_some((value, index))
 }
 
@@ -122,42 +124,42 @@ fn insertion_operand<'a>(
 /// empty default before checking the call itself.
 fn inserted_bucket<'a>(
     name: &str,
-    stmt: &'a ast::Stmt,
-    next: Option<&'a ast::Stmt>,
-) -> Option<(&'a ast::Expr, &'a ast::Expr, &'a ast::Expr)> {
-    let (call, item) = match stmt {
-        ast::Stmt::Assign(a) => {
-            let [ast::Expr::Name(alias)] = a.targets.as_slice() else {
+    stmt: ast::Stmt<'a>,
+    next: Option<ast::Stmt<'a>>,
+) -> Option<(ast::Expr<'a>, ast::Expr<'a>, ast::Expr<'a>)> {
+    let (call, item) = match stmt.classify() {
+        ast::StmtKind::Assign(a) => {
+            let Some([ast::ExprKind::Name(alias)]) = a
+                .targets()
+                .as_array()
+                .map(|nodes| nodes.map(|node| node.classify()))
+            else {
                 return None;
             };
-            let call = a.value.as_call_expr()?;
-            if alias.id == name {
+            let call = a.value().as_call_expr()?;
+            if alias.id() == name {
                 return None;
             }
-            let (item, _) = insertion_operand(next?, alias.id.as_str(), "append", false)?;
+            let (item, _) = insertion_operand(next?, alias.id(), "append", false)?;
             (call, item)
         }
-        ast::Stmt::Expr(e) => {
-            let append = e.value.as_call_expr()?;
-            let attr = append.func.as_attribute_expr()?;
-            let [item] = append.arguments.args.as_slice() else {
-                return None;
-            };
-            if attr.attr.as_str() != "append" || !append.arguments.keywords.is_empty() {
+        ast::StmtKind::Expr(e) => {
+            let append = e.value().as_call_expr()?;
+            let attr = append.func().as_attribute_expr()?;
+            let [item] = append.arguments().args().as_array()?;
+            if attr.attr().as_str() != "append" || !append.arguments().keywords().is_empty() {
                 return None;
             }
-            (attr.value.as_call_expr()?, item)
+            (attr.value().as_call_expr()?, item)
         }
         _ => return None,
     };
-    let method = call.func.as_attribute_expr()?;
-    let [key, default] = call.arguments.args.as_slice() else {
-        return None;
-    };
-    (method.attr.as_str() == "setdefault"
-        && method.value.as_name_expr()?.id == name
-        && call.arguments.keywords.is_empty()
-        && matches!(default, ast::Expr::List(items) if items.elts.is_empty()))
+    let method = call.func().as_attribute_expr()?;
+    let [key, default] = call.arguments().args().as_array()?;
+    (method.attr().as_str() == "setdefault"
+        && method.value().as_name_expr()?.id() == name
+        && call.arguments().keywords().is_empty()
+        && matches!(default.classify(), ast::ExprKind::List(items) if items.elts().is_empty()))
     .then_some((key, default, item))
 }
 
@@ -166,23 +168,25 @@ fn inserted_bucket<'a>(
 /// so the early and late returns agree without converting any elements.
 pub(super) fn returned_mixed_list(
     name: &str,
-    display: &ast::ExprListComp,
-    later: &[ast::Stmt],
+    display: ast::ExprListComp<'_>,
+    later: ast::Suite<'_>,
 ) -> bool {
-    fn floating(expression: &ast::Expr) -> Option<bool> {
-        match expression {
-            ast::Expr::NumberLiteral(n) => match n.value {
+    fn floating(expression: ast::Expr<'_>) -> Option<bool> {
+        match expression.classify() {
+            ast::ExprKind::NumberLiteral(n) => match n.value() {
                 ast::Number::Int(_) => Some(false),
                 ast::Number::Float(_) => Some(true),
                 _ => None,
             },
-            ast::Expr::UnaryOp(op) if matches!(op.op, ast::UnaryOp::USub | ast::UnaryOp::UAdd) => {
-                floating(&op.operand)
+            ast::ExprKind::UnaryOp(op)
+                if matches!(op.op(), ast::UnaryOp::USub | ast::UnaryOp::UAdd) =>
+            {
+                floating(op.operand())
             }
             _ => None,
         }
     }
-    let Some(first) = floating(&display.elt) else {
+    let Some(first) = floating(display.elt()) else {
         return false;
     };
     struct Stores<'a> {
@@ -193,31 +197,34 @@ pub(super) fn returned_mixed_list(
         rebound: bool,
     }
     impl<'a> Visitor<'a> for Stores<'_> {
-        fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
+        fn visit_stmt(&mut self, stmt: ast::Stmt<'a>) {
             if self.rebound || self.mixed {
                 return;
             }
-            let same = |e: &ast::Expr| e.as_name_expr().is_some_and(|n| n.id == self.name);
-            match stmt {
-                ast::Stmt::FunctionDef(_) | ast::Stmt::ClassDef(_) => {}
-                ast::Stmt::Return(ret) => self.returned |= ret.value.as_deref().is_some_and(same),
-                ast::Stmt::Assign(a) => {
-                    self.rebound = a.targets.iter().any(same);
+            let same = |e: ast::Expr<'_>| e.as_name_expr().is_some_and(|n| n.id() == self.name);
+            match stmt.classify() {
+                ast::StmtKind::FunctionDef(_) | ast::StmtKind::ClassDef(_) => {}
+                ast::StmtKind::Return(ret) => self.returned |= ret.value().is_some_and(same),
+                ast::StmtKind::Assign(a) => {
+                    self.rebound = a.targets().iter().any(same);
                     if self.returned
-                        && let [ast::Expr::Subscript(sub)] = a.targets.as_slice()
-                        && same(&sub.value)
-                        && !sub.slice.is_slice_expr()
-                        && floating(&a.value) == Some(!self.first)
+                        && let Some([ast::ExprKind::Subscript(sub)]) = a
+                            .targets()
+                            .as_array()
+                            .map(|nodes| nodes.map(|node| node.classify()))
+                        && same(sub.value())
+                        && !sub.slice().is_slice_expr()
+                        && floating(a.value()) == Some(!self.first)
                     {
                         self.mixed = true;
                     }
                 }
-                ast::Stmt::AnnAssign(a) => self.rebound = same(&a.target),
-                ast::Stmt::Delete(d) => self.rebound = d.targets.iter().any(same),
-                _ => walk_stmt(self, stmt),
+                ast::StmtKind::AnnAssign(a) => self.rebound = same(a.target()),
+                ast::StmtKind::Delete(d) => self.rebound = d.targets().iter().any(same),
+                _ => walk_stmt(self, stmt.classify()),
             }
         }
-        fn visit_expr(&mut self, _: &'a ast::Expr) {}
+        fn visit_expr(&mut self, _: ast::Expr<'a>) {}
     }
     let mut uses = Stores {
         name,
@@ -238,7 +245,7 @@ fn first_insertion<'ast>(
     name: &str,
     method: &str,
     indexed: bool,
-    statements: &'ast [ast::Stmt],
+    statements: ast::Suite<'ast>,
 ) -> Option<Insertion<'ast>> {
     struct Appends<'checker, 'graph, 'name, 'ast> {
         checker: &'checker Checker<'graph>,
@@ -247,39 +254,40 @@ fn first_insertion<'ast>(
         indexed: bool,
         insertion: Option<Insertion<'ast>>,
         original_class: Option<usize>,
-        for_loop: Option<&'ast ast::StmtFor>,
+        for_loop: Option<ast::StmtFor<'ast>>,
         widen: bool,
     }
 
     impl<'ast> Visitor<'ast> for Appends<'_, '_, '_, 'ast> {
-        fn visit_stmt(&mut self, stmt: &'ast ast::Stmt) {
+        fn visit_stmt(&mut self, stmt: ast::Stmt<'ast>) {
             if self.insertion.is_some() && !self.widen {
                 return;
             }
-            if matches!(stmt, ast::Stmt::FunctionDef(_) | ast::Stmt::ClassDef(_)) {
+            if matches!(
+                stmt.classify(),
+                ast::StmtKind::FunctionDef(_) | ast::StmtKind::ClassDef(_)
+            ) {
                 self.widen = false;
                 return;
             }
-            if let ast::Stmt::For(loop_) = stmt {
-                self.widen &= !loop_.is_async;
-                self.visit_expr(&loop_.iter);
-                self.visit_expr(&loop_.target);
+            if let ast::StmtKind::For(loop_) = stmt.classify() {
+                self.widen &= !loop_.is_async();
+                self.visit_expr(loop_.iter());
+                self.visit_expr(loop_.target());
                 let enclosing = self.for_loop.replace(loop_);
-                self.visit_body(&loop_.body);
+                self.visit_body(loop_.body());
                 self.for_loop = enclosing;
-                self.visit_body(&loop_.orelse);
+                self.visit_body(loop_.orelse());
                 return;
             }
             let heap_item = || {
-                let call = stmt.as_expr_stmt()?.value.as_call_expr()?;
-                let [heap, item] = call.arguments.args.as_ref() else {
-                    return None;
-                };
+                let call = stmt.as_expr_stmt()?.value().as_call_expr()?;
+                let [heap, item] = call.arguments().args().as_array()?;
                 (!self.indexed
                     && self.method == "append"
-                    && heap.as_name_expr()?.id.as_str() == self.name
+                    && heap.as_name_expr()?.id() == self.name
                     && matches!(
-                        self.checker.resolve(&call.func),
+                        self.checker.resolve(call.func()),
                         Some(Binding::Intrinsic(Intrinsic::Heap(ir::Heap::Push, _)))
                     ))
                 .then_some((item, None))
@@ -293,7 +301,7 @@ fn first_insertion<'ast>(
                 }
                 let class = value
                     .as_call_expr()
-                    .and_then(|call| self.checker.class_reference(&call.func));
+                    .and_then(|call| self.checker.class_reference(call.func()));
                 if let Some(first) = &mut self.insertion {
                     if first.class.is_none() {
                         // A primitive first write cannot constrain a later
@@ -332,27 +340,24 @@ fn first_insertion<'ast>(
                                 .is_some_and(|ty| self.checker.boxable_value(ty)));
                 }
             } else {
-                if !matches!(stmt, ast::Stmt::If(_)) {
+                if !matches!(stmt.classify(), ast::StmtKind::If(_)) {
                     self.widen = false;
                 }
                 if self.insertion.is_none() || self.widen {
                     // With widening disabled, this is the old first-insertion scan.
-                    walk_stmt(self, stmt);
+                    walk_stmt(self, stmt.classify());
                 }
             }
         }
 
-        fn visit_expr(&mut self, expr: &'ast ast::Expr) {
+        fn visit_expr(&mut self, expr: ast::Expr<'ast>) {
             if !self.widen {
                 return;
             }
-            if expr
-                .as_name_expr()
-                .is_some_and(|n| n.id.as_str() == self.name)
-            {
+            if expr.as_name_expr().is_some_and(|n| n.id() == self.name) {
                 self.widen = false;
             } else {
-                walk_expr(self, expr);
+                walk_expr(self, expr.classify());
             }
         }
     }
@@ -372,14 +377,14 @@ fn first_insertion<'ast>(
 }
 
 impl Checker<'_> {
-    pub(super) fn empty_constructor(&self, value: &ast::Expr, name: &str) -> bool {
+    pub(super) fn empty_constructor(&self, value: ast::Expr<'_>, name: &str) -> bool {
         value.as_call_expr().is_some_and(|call| {
-            call.arguments.is_empty() && self.unshadowed_builtin(&call.func, name)
+            call.arguments().is_empty() && self.unshadowed_builtin(call.func(), name)
         })
     }
 
-    fn known_storage(&self, name: &ast::Expr) -> Option<Type> {
-        if let Some(&slot) = self.names.get(name.as_name_expr()?.id.as_str()) {
+    fn known_storage(&self, name: ast::Expr<'_>) -> Option<Type> {
+        if let Some(&slot) = self.names.get(name.as_name_expr()?.id()) {
             return Some(self.locals[slot]);
         }
         let Binding::Value(definition) = self.resolve(name)? else {
@@ -401,22 +406,22 @@ impl Checker<'_> {
     /// `for row in rows(): out.extend(row)`, the element type comes from
     /// iterating the native result of rows() twice. Neither call nor store
     /// is lowered until its ordinary checked use.
-    fn insertion_value_layout(&self, value: &ast::Expr) -> Option<Type> {
+    fn insertion_value_layout(&self, value: ast::Expr<'_>) -> Option<Type> {
         use crate::analysis::StoredValue;
         enum Projection<'a> {
             Item,
-            Index(&'a ast::Expr),
+            Index(ast::Expr<'a>),
             FunctionList(&'a str),
-            Call(&'a str, &'a ast::ExprCall),
+            Call(&'a str, ast::ExprCall<'a>),
         }
 
         let session = &self.graph.session;
         let parsed = &self.graph.modules[self.module].parsed;
         // Constructor references are only hints for the native layout of a
         // display. The expression and arguments still run at the actual store.
-        let item_type = |item: &ast::Expr| {
+        let item_type = |item: ast::Expr<'_>| {
             session.scalar_type(self.module, item).or_else(|| {
-                let id = self.class_reference(&item.as_call_expr()?.func)?;
+                let id = self.class_reference(item.as_call_expr()?.func())?;
                 let ty = self.classes.declarations.instance(id);
                 matches!(ty, Type::Class(_)).then_some(ty)
             })
@@ -427,8 +432,8 @@ impl Checker<'_> {
             if let Some(ty) = session.insertion_scalar(self.module, operand) {
                 break ty;
             }
-            match operand {
-                ast::Expr::Name(_) => {
+            match operand.classify() {
+                ast::ExprKind::Name(_) => {
                     let rhs = match session.stored_value(self.module, operand, parsed)? {
                         StoredValue::Parameter => {
                             let storage = self.known_storage(operand)?;
@@ -438,8 +443,7 @@ impl Checker<'_> {
                             // hint. The later read and insert are still checked.
                             if matches!(path.last(), Some(Projection::FunctionList(_)))
                                 && self.types.record_or_callback(storage)
-                                && let Some(&slot) =
-                                    self.names.get(operand.as_name_expr()?.id.as_str())
+                                && let Some(&slot) = self.names.get(operand.as_name_expr()?.id())
                                 && let Some(&arm) = self.narrowed.get(&slot)
                                 && matches!(arm, Type::FunctionValue | Type::Callable(_))
                             {
@@ -459,40 +463,40 @@ impl Checker<'_> {
                     }
                     operand = rhs;
                 }
-                ast::Expr::Attribute(attr) => {
-                    path.push(Projection::FunctionList(attr.attr.as_str()));
-                    operand = &attr.value;
+                ast::ExprKind::Attribute(attr) => {
+                    path.push(Projection::FunctionList(attr.attr().as_str()));
+                    operand = attr.value();
                 }
-                ast::Expr::Call(call) => {
-                    if let Some(Binding::Definition(id)) = self.resolve(&call.func) {
+                ast::ExprKind::Call(call) => {
+                    if let Some(Binding::Definition(id)) = self.resolve(call.func()) {
                         let signature = self.functions.get(&id)?;
                         break match self.inference {
                             Some(state) => state.pending.borrow()[signature.id].returns?,
                             None => signature.returns,
                         };
                     }
-                    let method = call.func.as_attribute_expr()?;
-                    path.push(Projection::Call(method.attr.as_str(), call));
-                    operand = &method.value;
+                    let method = call.func().as_attribute_expr()?;
+                    path.push(Projection::Call(method.attr().as_str(), call));
+                    operand = method.value();
                 }
-                ast::Expr::List(items) => {
-                    let (first, rest) = items.elts.split_first()?;
+                ast::ExprKind::List(items) => {
+                    let (first, rest) = items.elts().split_first()?;
                     let ty = item_type(first)?;
                     if rest.iter().any(|e| item_type(e) != Some(ty)) {
                         return None;
                     }
                     break self.types.list(ty);
                 }
-                ast::Expr::Tuple(fields) => {
-                    let fields = fields.elts.iter().map(item_type).collect::<Option<_>>()?;
+                ast::ExprKind::Tuple(fields) => {
+                    let fields = fields.elts().iter().map(item_type).collect::<Option<_>>()?;
                     break self.types.tuple(fields);
                 }
-                ast::Expr::Subscript(sub) if !sub.slice.is_slice_expr() => {
-                    path.push(Projection::Index(&sub.slice));
-                    if let Some(ty) = self.known_storage(&sub.value) {
+                ast::ExprKind::Subscript(sub) if !sub.slice().is_slice_expr() => {
+                    path.push(Projection::Index(sub.slice()));
+                    if let Some(ty) = self.known_storage(sub.value()) {
                         break ty;
                     }
-                    operand = &sub.value;
+                    operand = sub.value();
                 }
                 _ => return None,
             }
@@ -512,7 +516,7 @@ impl Checker<'_> {
                         return Some(value);
                     }
                     if let Some(fields) = self.types.fields(ty) {
-                        let ast::Number::Int(i) = &index.as_number_literal_expr()?.value else {
+                        let ast::Number::Int(i) = &index.as_number_literal_expr()?.value() else {
                             return None;
                         };
                         return fields.get(usize::try_from(i.as_i64()?).ok()?).copied();
@@ -526,33 +530,36 @@ impl Checker<'_> {
     /// Infer a weak get's optional payload from the next straight-line store.
     /// This is only a layout hint. Never execute the RHS early or fold a miss:
     /// a previous loop iteration or an alias may already have filled the map.
-    pub(super) fn hint_weak_lookup(&self, rhs: &ast::Expr, later: &[ast::Stmt]) {
-        let Some(method) = rhs.as_call_expr().and_then(|c| c.func.as_attribute_expr()) else {
+    pub(super) fn hint_weak_lookup(&self, rhs: ast::Expr<'_>, later: ast::Suite<'_>) {
+        let Some(method) = rhs
+            .as_call_expr()
+            .and_then(|c| c.func().as_attribute_expr())
+        else {
             return;
         };
-        if method.attr.as_str() != "get" {
+        if method.attr().as_str() != "get" {
             return;
         }
-        let Some(owner) = method.value.as_name_expr() else {
+        let Some(owner) = method.value().as_name_expr() else {
             return;
         };
-        let Some(Type::WeakKeyDict(id)) = self.known_storage(&method.value) else {
+        let Some(Type::WeakKeyDict(id)) = self.known_storage(method.value()) else {
             return;
         };
         if self.types.weak_value(id).is_some() {
             return;
         }
         for stmt in later {
-            let assign = match stmt {
-                ast::Stmt::Expr(_) => continue,
-                ast::Stmt::Assign(a) => a,
+            let assign = match stmt.classify() {
+                ast::StmtKind::Expr(_) => continue,
+                ast::StmtKind::Assign(a) => a,
                 _ => return,
             };
-            let [target] = assign.targets.as_slice() else {
+            let Some([target]) = assign.targets().as_array() else {
                 return;
             };
             if let Some(name) = target.as_name_expr() {
-                if name.id == owner.id {
+                if name.id() == owner.id() {
                     return;
                 }
                 continue;
@@ -560,10 +567,14 @@ impl Checker<'_> {
             let Some(index) = target.as_subscript_expr() else {
                 return;
             };
-            if !index.value.as_name_expr().is_some_and(|n| n.id == owner.id) {
+            if !index
+                .value()
+                .as_name_expr()
+                .is_some_and(|n| n.id() == owner.id())
+            {
                 return;
             }
-            let mut value = assign.value.as_ref();
+            let mut value = assign.value();
             if let Some(crate::analysis::StoredValue::Expression(expr)) = self
                 .graph
                 .session
@@ -575,7 +586,7 @@ impl Checker<'_> {
             let hint = self
                 .known_storage(value)
                 .or_else(|| {
-                    self.class_reference(&value.as_call_expr()?.func)
+                    self.class_reference(value.as_call_expr()?.func())
                         .map(Type::Class)
                 })
                 .or_else(|| self.insertion_value_layout(value));
@@ -592,20 +603,20 @@ impl Checker<'_> {
     /// later insertion before the enclosing loop has a local target. This
     /// never produces an operand. The normal checker must validate both
     /// sides of each operation and every write against the chosen layout.
-    fn text_insertion_hint(&self, value: &ast::Expr) -> bool {
+    fn text_insertion_hint(&self, value: ast::Expr<'_>) -> bool {
         value.is_string_literal_expr()
             || self.known_storage(value) == Some(Type::Str)
-            || matches!(value, ast::Expr::BinOp(op) if op.op == ast::Operator::Add
-                && (op.left.is_string_literal_expr() || op.right.is_string_literal_expr()))
+            || matches!(value.classify(), ast::ExprKind::BinOp(op) if op.op() == ast::Operator::Add
+                && (op.left().is_string_literal_expr() || op.right().is_string_literal_expr()))
     }
 
     pub(super) fn module_container_hint(
         &self,
         name: &str,
-        value: &ast::Expr,
-        later: &[ast::Stmt],
+        value: ast::Expr<'_>,
+        later: ast::Suite<'_>,
     ) -> Option<Type> {
-        if matches!(value, ast::Expr::Dict(d) if d.items.is_empty())
+        if matches!(value.classify(), ast::ExprKind::Dict(d) if d.items().is_empty())
             || self.empty_constructor(value, "dict")
         {
             return self.inserted_mapping(name, later);
@@ -617,15 +628,16 @@ impl Checker<'_> {
                     return Some(Type::Str);
                 }
                 let source = first.for_loop?;
-                let item = source.target.as_name_expr()?;
-                if first.value.as_name_expr()?.id != item.id
-                    || narrowing::assigned_names(&source.body).contains(item.id.as_str())
+                let item = source.target().as_name_expr()?;
+                if first.value.as_name_expr()?.id() != item.id()
+                    || narrowing::assigned_names(source.body()).contains(item.id())
                 {
                     return None;
                 }
-                let fields = source.iter.as_tuple_expr()?;
-                (!fields.elts.is_empty() && fields.elts.iter().all(|e| self.text_insertion_hint(e)))
-                    .then_some(Type::Str)
+                let fields = source.iter().as_tuple_expr()?;
+                (!fields.elts().is_empty()
+                    && fields.elts().iter().all(|e| self.text_insertion_hint(e)))
+                .then_some(Type::Str)
             })?;
             return self.types.table_key(ty).then(|| self.types.set(ty));
         }
@@ -636,16 +648,16 @@ impl Checker<'_> {
     /// Nested empty sets or lists also need an indexed insertion.
     /// These are layout hints only: every key, value and later write still
     /// passes through the normal checker before lowering.
-    pub(super) fn inserted_mapping(&self, name: &str, later: &[ast::Stmt]) -> Option<Type> {
+    pub(super) fn inserted_mapping(&self, name: &str, later: ast::Suite<'_>) -> Option<Type> {
         struct Uses<'a, 'graph, 'ast> {
             checker: &'a Checker<'graph>,
             name: &'a str,
-            store: Option<(&'ast ast::Expr, &'ast ast::Expr)>,
-            added: Option<&'ast ast::Expr>,
+            store: Option<(ast::Expr<'ast>, ast::Expr<'ast>)>,
+            added: Option<ast::Expr<'ast>>,
             done: bool,
         }
         impl<'ast> Visitor<'ast> for Uses<'_, '_, 'ast> {
-            fn visit_body(&mut self, body: &'ast [ast::Stmt]) {
+            fn visit_body(&mut self, body: ast::Suite<'ast>) {
                 for (i, stmt) in body.iter().enumerate() {
                     if self.done {
                         break;
@@ -662,29 +674,32 @@ impl Checker<'_> {
                     self.visit_stmt(stmt);
                 }
             }
-            fn visit_stmt(&mut self, stmt: &'ast ast::Stmt) {
-                let indexed = |expr: &'ast ast::Expr| {
-                    expr.as_subscript_expr()
-                        .filter(|sub| sub.value.as_name_expr().is_some_and(|n| n.id == self.name))
+            fn visit_stmt(&mut self, stmt: ast::Stmt<'ast>) {
+                let indexed = |expr: ast::Expr<'ast>| {
+                    expr.as_subscript_expr().filter(|sub| {
+                        sub.value()
+                            .as_name_expr()
+                            .is_some_and(|n| n.id() == self.name)
+                    })
                 };
-                match stmt {
-                    ast::Stmt::FunctionDef(_) | ast::Stmt::ClassDef(_) => {}
-                    ast::Stmt::Assign(a) => {
-                        if a.targets
+                match stmt.classify() {
+                    ast::StmtKind::FunctionDef(_) | ast::StmtKind::ClassDef(_) => {}
+                    ast::StmtKind::Assign(a) => {
+                        if a.targets()
                             .iter()
-                            .any(|t| t.as_name_expr().is_some_and(|n| n.id == self.name))
+                            .any(|t| t.as_name_expr().is_some_and(|n| n.id() == self.name))
                         {
                             self.done = true;
                         } else if self.store.is_none()
-                            && let [target] = a.targets.as_slice()
+                            && let Some([target]) = a.targets().as_array()
                             && let Some(sub) = indexed(target)
                         {
-                            self.store = Some((&sub.slice, &a.value));
-                            self.done = !self.checker.empty_constructor(&a.value, "set")
-                                && !matches!(a.value.as_ref(), ast::Expr::List(list) if list.elts.is_empty());
+                            self.store = Some((sub.slice(), a.value()));
+                            self.done = !self.checker.empty_constructor(a.value(), "set")
+                                && !matches!(a.value().classify(), ast::ExprKind::List(list) if list.elts().is_empty());
                         }
                     }
-                    ast::Stmt::Expr(_) => {
+                    ast::StmtKind::Expr(_) => {
                         let Some((_, value)) = self.store else { return };
                         let method = if value.is_list_expr() {
                             "append"
@@ -696,10 +711,10 @@ impl Checker<'_> {
                             self.done = true;
                         }
                     }
-                    _ => walk_stmt(self, stmt),
+                    _ => walk_stmt(self, stmt.classify()),
                 }
             }
-            fn visit_expr(&mut self, _: &'ast ast::Expr) {}
+            fn visit_expr(&mut self, _: ast::Expr<'ast>) {}
         }
         let mut uses = Uses {
             checker: self,
@@ -710,7 +725,7 @@ impl Checker<'_> {
         };
         uses.visit_body(later);
         let (key, value) = uses.store?;
-        let item = |expr: &ast::Expr| {
+        let item = |expr: ast::Expr<'_>| {
             // A dynamic call or an unpacked loop variable may get its
             // scalar layout only after its actual operands are checked.
             if self.module_scope
@@ -727,12 +742,12 @@ impl Checker<'_> {
         let value = if self.empty_constructor(value, "set") {
             self.types.set(hashable(uses.added?)?)
         } else if value.is_list_expr() {
-            let element = match uses.added? {
-                ast::Expr::Tuple(row) => {
-                    let fields = row.elts.iter().map(item).collect::<Option<Vec<_>>>()?;
+            let element = match (uses.added?).classify() {
+                ast::ExprKind::Tuple(row) => {
+                    let fields = row.elts().iter().map(item).collect::<Option<Vec<_>>>()?;
                     self.types.tuple(fields)
                 }
-                value => item(value)?,
+                value => item(value.view())?,
             };
             self.types.list(element)
         } else {
@@ -740,22 +755,20 @@ impl Checker<'_> {
             // type is still unknown. Infer the arithmetic layout from the
             // default and increment, then check the entire assignment.
             item(value).or_else(|| {
-                let ast::Expr::BinOp(op) = value else {
+                let ast::ExprKind::BinOp(op) = value.classify() else {
                     return None;
                 };
-                if !matches!(op.op, ast::Operator::Add | ast::Operator::Sub) {
+                if !matches!(op.op(), ast::Operator::Add | ast::Operator::Sub) {
                     return None;
                 }
-                let call = op.left.as_call_expr()?;
-                let attr = call.func.as_attribute_expr()?;
-                let [_, default] = call.arguments.args.as_slice() else {
-                    return None;
-                };
-                (attr.attr.as_str() == "get"
-                    && attr.value.as_name_expr()?.id == name
-                    && call.arguments.keywords.is_empty()
+                let call = op.left().as_call_expr()?;
+                let attr = call.func().as_attribute_expr()?;
+                let [_, default] = call.arguments().args().as_array()?;
+                (attr.attr().as_str() == "get"
+                    && attr.value().as_name_expr()?.id() == name
+                    && call.arguments().keywords().is_empty()
                     && item(default)? == Type::Int
-                    && item(&op.right)? == Type::Int)
+                    && item(op.right())? == Type::Int)
                     .then_some(Type::Int)
             })?
         };
@@ -768,34 +781,34 @@ impl Checker<'_> {
         &self,
         name: &str,
         default_list: bool,
-        later: &[ast::Stmt],
+        later: ast::Suite<'_>,
     ) -> Option<Type> {
         let insertion = first_insertion(self, name, "append", true, later)?;
-        let scalar = |value: &ast::Expr| {
+        let scalar = |value: ast::Expr<'_>| {
             self.graph
                 .session
                 .scalar_type(self.module, value)
                 .or_else(|| {
                     let item = value.as_name_expr()?;
-                    if let Some(&slot) = self.names.get(item.id.as_str()) {
+                    if let Some(&slot) = self.names.get(item.id()) {
                         return Some(self.locals[slot]);
                     }
                     let loop_ = insertion.for_loop?;
-                    let source = match loop_.target.as_ref() {
-                        ast::Expr::Name(target) if target.id == item.id => loop_.iter.as_ref(),
-                        ast::Expr::Tuple(targets) => {
-                            let zip = loop_.iter.as_call_expr()?;
-                            if !self.unshadowed_builtin(&zip.func, "zip") {
+                    let source = match loop_.target().classify() {
+                        ast::ExprKind::Name(target) if target.id() == item.id() => loop_.iter(),
+                        ast::ExprKind::Tuple(targets) => {
+                            let zip = loop_.iter().as_call_expr()?;
+                            if !self.unshadowed_builtin(zip.func(), "zip") {
                                 return None;
                             }
-                            let index = targets.elts.iter().position(|t| {
-                                t.as_name_expr().is_some_and(|name| name.id == item.id)
+                            let index = targets.elts().iter().position(|t| {
+                                t.as_name_expr().is_some_and(|name| name.id() == item.id())
                             })?;
-                            zip.arguments.args.get(index)?
+                            zip.arguments().args().get(index)?
                         }
                         _ => return None,
                     };
-                    let &slot = self.names.get(source.as_name_expr()?.id.as_str())?;
+                    let &slot = self.names.get(source.as_name_expr()?.id())?;
                     self.types.element(self.locals[slot])
                 })
         };
@@ -814,7 +827,7 @@ impl Checker<'_> {
         &self,
         name: &str,
         set: bool,
-        later: &[ast::Stmt],
+        later: ast::Suite<'_>,
     ) -> Option<Type> {
         if let Some(ty) = self.single_insertion(name, set, later) {
             return Some(ty);
@@ -825,11 +838,11 @@ impl Checker<'_> {
         let source = first_insertion(self, name, "extend", false, later)?.value;
         // Reversal preserves a sequence's item layout, not its container
         // identity. Use this fact only where extend consumes the iterator.
-        if let ast::Expr::Call(call) = source
-            && call.arguments.keywords.is_empty()
-            && let [items] = call.arguments.args.as_ref()
+        if let ast::ExprKind::Call(call) = source.classify()
+            && call.arguments().keywords().is_empty()
+            && let Some([items]) = call.arguments().args().as_array()
             && !items.is_starred_expr()
-            && self.unshadowed_builtin(&call.func, "reversed")
+            && self.unshadowed_builtin(call.func(), "reversed")
         {
             let ty = self.insertion_value_layout(items)?;
             return self
@@ -845,25 +858,26 @@ impl Checker<'_> {
     /// unannotated generator. Only a direct, unmodified range cursor supplies
     /// an int here. Reads and appends still go through normal checking.
     fn appended_tuple(&self, insertion: &Insertion<'_>) -> Option<Type> {
-        let ast::Expr::Tuple(fields) = insertion.value else {
+        let ast::ExprKind::Tuple(fields) = insertion.value.classify() else {
             return None;
         };
         let fields = fields
-            .elts
+            .elts()
             .iter()
             .map(|e| {
                 if let Some(ty) = self.graph.session.scalar_type(self.module, e) {
                     return Some(ty);
                 }
                 if let Some(loop_) = insertion.for_loop
-                    && let Some(target) = loop_.target.as_name_expr()
-                    && e.as_name_expr().is_some_and(|name| name.id == target.id)
-                    && !loop_.is_async
+                    && let Some(target) = loop_.target().as_name_expr()
+                    && e.as_name_expr()
+                        .is_some_and(|name| name.id() == target.id())
+                    && !loop_.is_async()
                     && loop_
-                        .iter
+                        .iter()
                         .as_call_expr()
-                        .is_some_and(|call| self.unshadowed_builtin(&call.func, "range"))
-                    && !narrowing::assigned_names(&loop_.body).contains(target.id.as_str())
+                        .is_some_and(|call| self.unshadowed_builtin(call.func(), "range"))
+                    && !narrowing::assigned_names(loop_.body()).contains(target.id())
                 {
                     return Some(Type::Int);
                 }
@@ -874,26 +888,26 @@ impl Checker<'_> {
         Some(self.types.tuple(fields))
     }
 
-    fn single_insertion(&self, name: &str, set: bool, later: &[ast::Stmt]) -> Option<Type> {
+    fn single_insertion(&self, name: &str, set: bool, later: ast::Suite<'_>) -> Option<Type> {
         // A fresh list replaced by the result of a text read has no append
         // sites. The subsequent checked assignment still validates the layout.
         if !set
-            && let Some(ast::Stmt::With(block)) = later.first()
-            && let Some(ast::Stmt::Assign(store)) = block.body.first()
-            && matches!(&store.targets[..], [ast::Expr::Name(n)] if n.id == name)
-            && let Some(call) = store.value.as_call_expr()
-            && let Some(attr) = call.func.as_attribute_expr()
-            && attr.attr.as_str() == "readlines"
-            && let Some(stream) = attr.value.as_name_expr()
-            && block.items.iter().any(|item| {
-                item.optional_vars
-                    .as_deref()
+            && let Some(ast::StmtKind::With(block)) = later.first().map(|node| node.classify())
+            && let Some(ast::StmtKind::Assign(store)) =
+                block.body().first().map(|node| node.classify())
+            && matches!(&store.targets().slice(..).as_array().map(|nodes|nodes.map(|node|node.classify())), Some([ast::ExprKind::Name(n)]) if n.id() == name)
+            && let Some(call) = store.value().as_call_expr()
+            && let Some(attr) = call.func().as_attribute_expr()
+            && attr.attr().as_str() == "readlines"
+            && let Some(stream) = attr.value().as_name_expr()
+            && block.items().iter().any(|item| {
+                item.optional_vars()
                     .and_then(ast::Expr::as_name_expr)
-                    .is_some_and(|v| v.id == stream.id)
+                    .is_some_and(|v| v.id() == stream.id())
                     && item
-                        .context_expr
+                        .context_expr()
                         .as_call_expr()
-                        .is_some_and(|ctor| self.unshadowed_builtin(&ctor.func, "open"))
+                        .is_some_and(|ctor| self.unshadowed_builtin(ctor.func(), "open"))
             })
         {
             return Some(Type::Str);
@@ -922,18 +936,18 @@ impl Checker<'_> {
         if self.returns == Type::Unrepresented {
             return None;
         }
-        let item = for_loop.target.as_name_expr()?;
-        let source = for_loop.iter.as_name_expr()?;
-        let element = match self.locals[*self.names.get(source.id.as_str())?] {
+        let item = for_loop.target().as_name_expr()?;
+        let source = for_loop.iter().as_name_expr()?;
+        let element = match self.locals[*self.names.get(source.id())?] {
             Type::Str => Type::Str,
             Type::Bytes | Type::ByteArray => Type::Int,
             _ => return None,
         };
         let assigned = narrowing::assigned_names(later);
-        if for_loop.is_async
-            || insertion.value.as_name_expr()?.id != item.id
-            || narrowing::assigned_names(&for_loop.body).contains(item.id.as_str())
-            || assigned.contains(source.id.as_str())
+        if for_loop.is_async()
+            || insertion.value.as_name_expr()?.id() != item.id()
+            || narrowing::assigned_names(for_loop.body()).contains(item.id())
+            || assigned.contains(source.id())
         {
             return None;
         }
@@ -941,34 +955,34 @@ impl Checker<'_> {
             && !["len", "sorted", "list", "tuple"]
                 .iter()
                 .any(|builtin| assigned.contains(*builtin))
-            && self.local_set_storage(name, element, for_loop, item.id.as_str(), later))
+            && self.local_set_storage(name, element, for_loop, item.id(), later))
         .then_some(element)
     }
 
     /// Native set intersections require matching element layouts.
-    fn intersection_element(&self, name: &str, later: &[ast::Stmt]) -> Option<Type> {
+    fn intersection_element(&self, name: &str, later: ast::Suite<'_>) -> Option<Type> {
         let mut element = None;
         for stmt in later {
-            let value = match stmt {
-                ast::Stmt::Assign(a) => a.value.as_ref(),
-                ast::Stmt::Expr(e) => e.value.as_ref(),
-                ast::Stmt::Return(r) => r.value.as_deref()?,
+            let value = match stmt.classify() {
+                ast::StmtKind::Assign(a) => a.value(),
+                ast::StmtKind::Expr(e) => e.value(),
+                ast::StmtKind::Return(r) => r.value()?,
                 _ => continue,
             };
             if ast::helpers::any_over_expr(value, |expr| {
-                let ast::Expr::BinOp(op) = expr else {
+                let ast::ExprKind::BinOp(op) = expr.classify() else {
                     return false;
                 };
-                if op.op != ast::Operator::BitAnd {
+                if op.op() != ast::Operator::BitAnd {
                     return false;
                 }
-                element = [(&op.left, &op.right), (&op.right, &op.left)]
+                element = [(&op.left(), &op.right()), (&op.right(), &op.left())]
                     .into_iter()
                     .find_map(|(set, other)| {
-                        if set.as_name_expr()?.id != name {
+                        if set.as_name_expr()?.id() != name {
                             return None;
                         }
-                        self.types.set_element(self.known_storage(other)?)
+                        self.types.set_element(self.known_storage(*other)?)
                     });
                 element.is_some()
             }) {
@@ -993,34 +1007,34 @@ impl Checker<'_> {
         &self,
         name: &str,
         element: Type,
-        insertion_loop: &ast::StmtFor,
+        insertion_loop: ast::StmtFor<'_>,
         item: &str,
-        later: &[ast::Stmt],
+        later: ast::Suite<'_>,
     ) -> bool {
         struct Uses<'checker, 'graph, 'ast> {
             checker: &'checker Checker<'graph>,
             name: &'checker str,
             element: Type,
-            insertion_loop: &'ast ast::StmtFor,
+            insertion_loop: ast::StmtFor<'ast>,
             item: &'checker str,
             in_insertion_loop: bool,
             safe: bool,
         }
 
         impl Uses<'_, '_, '_> {
-            fn owner(&self, value: &ast::Expr) -> bool {
+            fn owner(&self, value: ast::Expr<'_>) -> bool {
                 value
                     .as_name_expr()
-                    .is_some_and(|name| name.id == self.name)
+                    .is_some_and(|name| name.id() == self.name)
             }
 
-            fn fits(&self, value: &ast::Expr) -> bool {
+            fn fits(&self, value: ast::Expr<'_>) -> bool {
                 self.exact_scalar(value) == Some(self.element)
             }
 
             /// A native scalar or intrinsic result cannot dispatch an overloaded
             /// Python operator. ty assignability alone does not establish that fact.
-            fn exact_scalar(&self, value: &ast::Expr) -> Option<Type> {
+            fn exact_scalar(&self, value: ast::Expr<'_>) -> Option<Type> {
                 let scalar = |ty| {
                     matches!(
                         ty,
@@ -1028,34 +1042,36 @@ impl Checker<'_> {
                     )
                     .then_some(ty)
                 };
-                match value {
-                    ast::Expr::Name(name) if self.in_insertion_loop && name.id == self.item => {
+                match value.classify() {
+                    ast::ExprKind::Name(name)
+                        if self.in_insertion_loop && name.id() == self.item =>
+                    {
                         scalar(self.element)
                     }
-                    ast::Expr::Name(name) => self
+                    ast::ExprKind::Name(name) => self
                         .checker
                         .names
-                        .get(name.id.as_str())
+                        .get(name.id())
                         .and_then(|&slot| scalar(self.checker.locals[slot])),
-                    ast::Expr::NumberLiteral(_)
-                    | ast::Expr::BooleanLiteral(_)
-                    | ast::Expr::StringLiteral(_)
-                    | ast::Expr::BytesLiteral(_) => self
+                    ast::ExprKind::NumberLiteral(_)
+                    | ast::ExprKind::BooleanLiteral(_)
+                    | ast::ExprKind::StringLiteral(_)
+                    | ast::ExprKind::BytesLiteral(_) => self
                         .checker
                         .graph
                         .session
                         .scalar_type(self.checker.module, value)
                         .and_then(scalar),
-                    ast::Expr::Call(call)
-                        if self.checker.unshadowed_builtin(&call.func, "len")
-                            && matches!(call.arguments.args.as_slice(), [arg] if self.owner(arg))
-                            && call.arguments.keywords.is_empty() =>
+                    ast::ExprKind::Call(call)
+                        if self.checker.unshadowed_builtin(call.func(), "len")
+                            && matches!(call.arguments().args().as_array(), Some([arg]) if self.owner(arg))
+                            && call.arguments().keywords().is_empty() =>
                     {
                         Some(Type::Int)
                     }
-                    ast::Expr::BinOp(binary)
-                        if self.exact_scalar(&binary.left).is_some()
-                            && self.exact_scalar(&binary.right).is_some() =>
+                    ast::ExprKind::BinOp(binary)
+                        if self.exact_scalar(binary.left()).is_some()
+                            && self.exact_scalar(binary.right()).is_some() =>
                     {
                         self.checker
                             .graph
@@ -1063,32 +1079,37 @@ impl Checker<'_> {
                             .scalar_type(self.checker.module, value)
                             .and_then(scalar)
                     }
-                    ast::Expr::UnaryOp(unary) if self.exact_scalar(&unary.operand).is_some() => {
+                    ast::ExprKind::UnaryOp(unary)
+                        if self.exact_scalar(unary.operand()).is_some() =>
+                    {
                         self.checker
                             .graph
                             .session
                             .scalar_type(self.checker.module, value)
                             .and_then(scalar)
                     }
-                    ast::Expr::Compare(compare)
-                        if compare.ops.len() == 1
-                            && matches!(compare.ops[0], ast::CmpOp::In | ast::CmpOp::NotIn)
-                            && self.owner(&compare.operands[1])
-                            && self.fits(&compare.operands[0]) =>
+                    ast::ExprKind::Compare(compare)
+                        if compare.ops().len() == 1
+                            && matches!(
+                                compare.ops().at(0),
+                                ast::CmpOp::In | ast::CmpOp::NotIn
+                            )
+                            && self.owner(compare.operands().at(1))
+                            && self.fits(compare.operands().at(0)) =>
                     {
                         Some(Type::Bool)
                     }
-                    ast::Expr::Compare(compare)
+                    ast::ExprKind::Compare(compare)
                         if compare
-                            .operands
+                            .operands()
                             .iter()
                             .all(|operand| self.exact_scalar(operand).is_some()) =>
                     {
                         Some(Type::Bool)
                     }
-                    ast::Expr::BoolOp(boolean)
+                    ast::ExprKind::BoolOp(boolean)
                         if boolean
-                            .values
+                            .values()
                             .iter()
                             .all(|operand| self.exact_scalar(operand).is_some()) =>
                     {
@@ -1104,36 +1125,38 @@ impl Checker<'_> {
         }
 
         impl<'ast> Visitor<'ast> for Uses<'_, '_, 'ast> {
-            fn visit_stmt(&mut self, stmt: &'ast ast::Stmt) {
+            fn visit_stmt(&mut self, stmt: ast::Stmt<'ast>) {
                 if !self.safe {
                     return;
                 }
-                match stmt {
-                    ast::Stmt::For(loop_) if std::ptr::eq(loop_, self.insertion_loop) => {
-                        self.visit_expr(&loop_.iter);
+                match stmt.classify() {
+                    ast::StmtKind::For(loop_) if loop_.is_same_node(self.insertion_loop) => {
+                        self.visit_expr(loop_.iter());
                         self.in_insertion_loop = true;
-                        self.visit_body(&loop_.body);
+                        self.visit_body(loop_.body());
                         self.in_insertion_loop = false;
-                        self.visit_body(&loop_.orelse);
+                        self.visit_body(loop_.orelse());
                     }
-                    ast::Stmt::Expr(stmt) => self.visit_expr(&stmt.value),
-                    ast::Stmt::Return(stmt) => {
-                        if let Some(value) = &stmt.value {
-                            self.visit_expr(value);
+                    ast::StmtKind::Expr(stmt) => self.visit_expr(stmt.value()),
+                    ast::StmtKind::Return(stmt) => {
+                        if let Some(value) = &stmt.value() {
+                            self.visit_expr(*value);
                         }
                     }
-                    ast::Stmt::Assign(stmt) if stmt.targets.iter().all(ast::Expr::is_name_expr) => {
-                        for target in &stmt.targets {
+                    ast::StmtKind::Assign(stmt)
+                        if stmt.targets().iter().all(ast::Expr::is_name_expr) =>
+                    {
+                        for target in stmt.targets() {
                             self.visit_expr(target);
                         }
-                        self.visit_expr(&stmt.value);
+                        self.visit_expr(stmt.value());
                     }
-                    ast::Stmt::If(branch) => {
-                        for test in std::iter::once(&*branch.test).chain(
+                    ast::StmtKind::If(branch) => {
+                        for test in std::iter::once(branch.test()).chain(
                             branch
-                                .elif_else_clauses
+                                .elif_else_clauses()
                                 .iter()
-                                .filter_map(|clause| clause.test.as_ref()),
+                                .filter_map(|clause| clause.test()),
                         ) {
                             if self.exact_scalar(test).is_none() {
                                 self.safe = false;
@@ -1141,75 +1164,80 @@ impl Checker<'_> {
                             }
                             self.visit_expr(test);
                         }
-                        self.visit_body(&branch.body);
-                        for clause in &branch.elif_else_clauses {
-                            self.visit_body(&clause.body);
+                        self.visit_body(branch.body());
+                        for clause in branch.elif_else_clauses() {
+                            self.visit_body(clause.body());
                         }
                     }
-                    ast::Stmt::Pass(_) | ast::Stmt::Break(_) | ast::Stmt::Continue(_) => {}
+                    ast::StmtKind::Pass(_)
+                    | ast::StmtKind::Break(_)
+                    | ast::StmtKind::Continue(_) => {}
                     _ => self.safe = false,
                 }
             }
 
-            fn visit_expr(&mut self, expr: &'ast ast::Expr) {
+            fn visit_expr(&mut self, expr: ast::Expr<'ast>) {
                 if !self.safe {
                     return;
                 }
-                match expr {
-                    ast::Expr::Call(call) => {
-                        if let ast::Expr::Attribute(attr) = &*call.func
-                            && self.owner(&attr.value)
-                            && matches!(attr.attr.as_str(), "add" | "discard")
-                            && let [value] = call.arguments.args.as_ref()
-                            && call.arguments.keywords.is_empty()
+                match expr.classify() {
+                    ast::ExprKind::Call(call) => {
+                        if let ast::ExprKind::Attribute(attr) = call.func().classify()
+                            && self.owner(attr.value())
+                            && matches!(attr.attr().as_str(), "add" | "discard")
+                            && let Some([value]) = call.arguments().args().as_array()
+                            && call.arguments().keywords().is_empty()
                             && self.fits(value)
                         {
                             self.visit_expr(value);
-                        } else if let [value] = call.arguments.args.as_ref()
+                        } else if let Some([value]) = call.arguments().args().as_array()
                             && self.owner(value)
-                            && call.arguments.keywords.is_empty()
-                            && ["len", "sorted", "list", "tuple"]
-                                .iter()
-                                .any(|builtin| self.checker.unshadowed_builtin(&call.func, builtin))
+                            && call.arguments().keywords().is_empty()
+                            && ["len", "sorted", "list", "tuple"].iter().any(|builtin| {
+                                self.checker.unshadowed_builtin(call.func(), builtin)
+                            })
                         {
                             // These builtins read the set without exposing it to Python code.
                         } else {
                             self.safe = false;
                         }
                     }
-                    ast::Expr::Compare(compare)
-                        if compare.ops.len() == 1
-                            && matches!(compare.ops[0], ast::CmpOp::In | ast::CmpOp::NotIn)
-                            && self.owner(&compare.operands[1])
-                            && self.fits(&compare.operands[0]) =>
+                    ast::ExprKind::Compare(compare)
+                        if compare.ops().len() == 1
+                            && matches!(
+                                compare.ops().at(0),
+                                ast::CmpOp::In | ast::CmpOp::NotIn
+                            )
+                            && self.owner(compare.operands().at(1))
+                            && self.fits(compare.operands().at(0)) =>
                     {
-                        self.visit_expr(&compare.operands[0]);
+                        self.visit_expr(compare.operands().at(0));
                     }
-                    ast::Expr::BinOp(binary) if self.exact_scalar(expr).is_some() => {
-                        self.visit_expr(&binary.left);
-                        self.visit_expr(&binary.right);
+                    ast::ExprKind::BinOp(binary) if self.exact_scalar(expr).is_some() => {
+                        self.visit_expr(binary.left());
+                        self.visit_expr(binary.right());
                     }
-                    ast::Expr::Compare(compare) if self.exact_scalar(expr).is_some() => {
-                        for operand in &compare.operands {
+                    ast::ExprKind::Compare(compare) if self.exact_scalar(expr).is_some() => {
+                        for operand in compare.operands() {
                             self.visit_expr(operand);
                         }
                     }
-                    ast::Expr::UnaryOp(unary) if self.exact_scalar(expr).is_some() => {
-                        self.visit_expr(&unary.operand);
+                    ast::ExprKind::UnaryOp(unary) if self.exact_scalar(expr).is_some() => {
+                        self.visit_expr(unary.operand());
                     }
-                    ast::Expr::BoolOp(boolean) if self.exact_scalar(expr).is_some() => {
-                        for operand in &boolean.values {
+                    ast::ExprKind::BoolOp(boolean) if self.exact_scalar(expr).is_some() => {
+                        for operand in boolean.values() {
                             self.visit_expr(operand);
                         }
                     }
-                    ast::Expr::Name(name) => self.safe &= name.id != self.name,
-                    ast::Expr::NumberLiteral(_)
-                    | ast::Expr::BooleanLiteral(_)
-                    | ast::Expr::StringLiteral(_)
-                    | ast::Expr::BytesLiteral(_)
-                    | ast::Expr::NoneLiteral(_) => {}
-                    ast::Expr::List(_) | ast::Expr::Tuple(_) => {
-                        ruff_python_ast::visitor::walk_expr(self, expr);
+                    ast::ExprKind::Name(name) => self.safe &= name.id() != self.name,
+                    ast::ExprKind::NumberLiteral(_)
+                    | ast::ExprKind::BooleanLiteral(_)
+                    | ast::ExprKind::StringLiteral(_)
+                    | ast::ExprKind::BytesLiteral(_)
+                    | ast::ExprKind::NoneLiteral(_) => {}
+                    ast::ExprKind::List(_) | ast::ExprKind::Tuple(_) => {
+                        ruff_python_ast::visitor::walk_expr(self, expr.classify());
                     }
                     _ => self.safe = false,
                 }
@@ -1231,34 +1259,37 @@ impl Checker<'_> {
 
     /// A later direct call can supply the same Callable context as an inline lambda.
     /// Its body and every use of the resulting local are still checked normally.
-    pub(super) fn local_lambda_context(&self, local: &str, later: &[ast::Stmt]) -> Option<Type> {
+    pub(super) fn local_lambda_context(&self, local: &str, later: ast::Suite<'_>) -> Option<Type> {
         struct Calls<'a, F> {
             hint: Option<Type>,
             context: &'a F,
         }
-        impl<'ast, F: Fn(&ast::ExprCall) -> Option<Type>> Visitor<'ast> for Calls<'_, F> {
-            fn visit_stmt(&mut self, stmt: &'ast ast::Stmt) {
+        impl<'ast, F: Fn(ast::ExprCall<'_>) -> Option<Type>> Visitor<'ast> for Calls<'_, F> {
+            fn visit_stmt(&mut self, stmt: ast::Stmt<'ast>) {
                 if self.hint.is_none()
-                    && !matches!(stmt, ast::Stmt::FunctionDef(_) | ast::Stmt::ClassDef(_))
+                    && !matches!(
+                        stmt.classify(),
+                        ast::StmtKind::FunctionDef(_) | ast::StmtKind::ClassDef(_)
+                    )
                 {
-                    walk_stmt(self, stmt);
+                    walk_stmt(self, stmt.classify());
                 }
             }
 
-            fn visit_expr(&mut self, expr: &'ast ast::Expr) {
-                match expr {
-                    ast::Expr::Call(call) if self.hint.is_none() => {
+            fn visit_expr(&mut self, expr: ast::Expr<'ast>) {
+                match expr.classify() {
+                    ast::ExprKind::Call(call) if self.hint.is_none() => {
                         self.hint = (self.context)(call)
                     }
-                    ast::Expr::Lambda(_)
-                    | ast::Expr::Generator(_)
-                    | ast::Expr::ListComp(_)
-                    | ast::Expr::SetComp(_)
-                    | ast::Expr::DictComp(_) => return,
+                    ast::ExprKind::Lambda(_)
+                    | ast::ExprKind::Generator(_)
+                    | ast::ExprKind::ListComp(_)
+                    | ast::ExprKind::SetComp(_)
+                    | ast::ExprKind::DictComp(_) => return,
                     _ => {}
                 }
                 if self.hint.is_none() {
-                    ruff_python_ast::visitor::walk_expr(self, expr);
+                    ruff_python_ast::visitor::walk_expr(self, expr.classify());
                 }
             }
         }
@@ -1267,28 +1298,28 @@ impl Checker<'_> {
         if assigned.contains(local) {
             return None;
         }
-        let context = |call: &ast::ExprCall| {
-            let mut root = call.func.as_ref();
-            while let ast::Expr::Attribute(attr) = root {
-                root = &attr.value;
+        let context = |call: ast::ExprCall<'_>| {
+            let mut root = call.func();
+            while let ast::ExprKind::Attribute(attr) = root.classify() {
+                root = attr.value();
             }
-            let name = root.as_name_expr()?.id.as_str();
+            let name = root.as_name_expr()?.id();
             if assigned.contains(name)
                 || self.names.contains_key(name)
                 || self.local_functions.contains_key(name)
             {
                 return None;
             }
-            let Binding::Definition(definition) = self.resolve(&call.func)? else {
+            let Binding::Definition(definition) = self.resolve(call.func())? else {
                 return None;
             };
             let params = &self.functions.get(&definition)?.params;
             params.iter().enumerate().find_map(|(index, param)| {
                 let arg = param
                     .kind
-                    .known_argument(&call.arguments, index, &param.name)?;
+                    .known_argument(call.arguments(), index, &param.name)?;
                 let ty = self.types.payload(param.ty).unwrap_or(param.ty);
-                (arg.as_name_expr()?.id == local && self.types.signature(ty).is_some())
+                (arg.as_name_expr()?.id() == local && self.types.signature(ty).is_some())
                     .then_some(ty)
             })
         };
@@ -1305,20 +1336,20 @@ impl Checker<'_> {
     /// a literal string key cannot execute Python code before reading the argument.
     pub(super) fn immediate_present_subscript(
         &self,
-        test: &ast::Expr,
-        body: &[ast::Stmt],
+        test: ast::Expr<'_>,
+        body: ast::Suite<'_>,
     ) -> Option<ruff_text_size::TextRange> {
-        fn literal_lookup(expression: &ast::Expr) -> Option<(&str, &str)> {
-            let ast::Expr::Subscript(sub) = expression else {
+        fn literal_lookup(expression: ast::Expr<'_>) -> Option<(&str, &str)> {
+            let ast::ExprKind::Subscript(sub) = expression.classify() else {
                 return None;
             };
-            let ast::Expr::Name(name) = &*sub.value else {
+            let ast::ExprKind::Name(name) = sub.value().classify() else {
                 return None;
             };
-            let ast::Expr::StringLiteral(key) = &*sub.slice else {
+            let ast::ExprKind::StringLiteral(key) = sub.slice().classify() else {
                 return None;
             };
-            Some((name.id.as_str(), key.value.to_str()))
+            Some((name.id(), key.value().to_str()))
         }
         let (name, key) = literal_lookup(test)?;
         let &dict = self.names.get(name)?;
@@ -1326,27 +1357,25 @@ impl Checker<'_> {
         if key_type != Type::Str || self.types.payload(value_type).is_none() {
             return None;
         }
-        let ast::Stmt::Expr(stmt) = body.first()? else {
+        let ast::StmtKind::Expr(stmt) = (body.first()?).classify() else {
             return None;
         };
-        let ast::Expr::Call(call) = &*stmt.value else {
+        let ast::ExprKind::Call(call) = stmt.value().classify() else {
             return None;
         };
-        let ast::Expr::Attribute(method) = &*call.func else {
+        let ast::ExprKind::Attribute(method) = call.func().classify() else {
             return None;
         };
-        let ast::Expr::Name(receiver) = &*method.value else {
+        let ast::ExprKind::Name(receiver) = method.value().classify() else {
             return None;
         };
-        let &owner = self.names.get(receiver.id.as_str())?;
+        let &owner = self.names.get(receiver.id())?;
         let ty = self.locals[owner];
-        let intrinsic = (method.attr.as_str() == "add" && self.types.set_element(ty).is_some())
-            || (method.attr.as_str() == "append" && self.types.element(ty).is_some());
-        let [argument] = call.arguments.args.as_ref() else {
-            return None;
-        };
+        let intrinsic = (method.attr().as_str() == "add" && self.types.set_element(ty).is_some())
+            || (method.attr().as_str() == "append" && self.types.element(ty).is_some());
+        let [argument] = call.arguments().args().as_array()?;
         (intrinsic
-            && call.arguments.keywords.is_empty()
+            && call.arguments().keywords().is_empty()
             && literal_lookup(argument) == Some((name, key)))
         .then(|| argument.range())
     }
@@ -1354,11 +1383,11 @@ impl Checker<'_> {
     /// Choose a layout without evaluating the RHS or assuming it will run.
     /// The ordinary assignment checker still verifies the actual payload in
     /// each arm, including the producer, element type and local binding.
-    fn branch_payload(&self, rhs: &ast::Expr) -> Option<Type> {
+    fn branch_payload(&self, rhs: ast::Expr<'_>) -> Option<Type> {
         let session = &self.graph.session;
-        if let ast::Expr::List(list) = rhs {
+        if let ast::ExprKind::List(list) = rhs.classify() {
             let mut elements = list
-                .elts
+                .elts()
                 .iter()
                 .map(|e| session.scalar_type(self.module, e));
             let first = elements.next()??;
@@ -1366,13 +1395,13 @@ impl Checker<'_> {
                 .all(|ty| ty == Some(first))
                 .then(|| self.types.list(first));
         }
-        let known = match rhs {
-            ast::Expr::Call(call) => match self.resolve(&call.func) {
+        let known = match rhs.classify() {
+            ast::ExprKind::Call(call) => match self.resolve(call.func()) {
                 Some(Binding::Definition(id)) => self.functions.get(&id).map(|sig| sig.returns),
                 _ => None,
             },
-            ast::Expr::Name(n) => self
-                .stored_name(n.id.as_str())
+            ast::ExprKind::Name(n) => self
+                .stored_name(n.id())
                 .filter(|id| self.assigned.contains(id))
                 .map(|id| self.locals[id]),
             _ => None,
@@ -1389,24 +1418,24 @@ impl Checker<'_> {
     // An exhaustive numeric branch may require both integer and float
     // storage. These are layout hints only. Never speculatively lower a
     // call, run a descriptor, or assume that a checked field is present.
-    fn branch_number(&self, value: &ast::Expr) -> Option<Type> {
+    fn branch_number(&self, value: ast::Expr<'_>) -> Option<Type> {
         let ty = if let Some(field) = value.as_attribute_expr() {
-            let receiver = self.known_storage(&field.value)?;
+            let receiver = self.known_storage(field.value())?;
             let Type::Class(class) = receiver else {
                 return None;
             };
-            let name = field.attr.as_str();
+            let name = field.attr().as_str();
             self.declared_field(class, name)
                 .map(|(_, ty)| ty)
                 .or_else(|| self.setup_field(receiver, name).map(|field| field.ty))?
-        } else if let ast::Expr::BinOp(op) = value
+        } else if let ast::ExprKind::BinOp(op) = value.classify()
             && matches!(
-                op.op,
+                op.op(),
                 ast::Operator::Add | ast::Operator::Sub | ast::Operator::Mult
             )
         {
-            let left = self.branch_number(&op.left)?;
-            let right = self.branch_number(&op.right)?;
+            let left = self.branch_number(op.left())?;
+            let right = self.branch_number(op.right())?;
             if left == Type::Float || right == Type::Float {
                 Type::Float
             } else {
@@ -1424,32 +1453,34 @@ impl Checker<'_> {
     /// and nullable scalar or list arms while retaining normal definite-assignment checks.
     pub(super) fn branch_layouts(
         &mut self,
-        body: &[ast::Stmt],
-        clauses: &[ast::ElifElseClause],
+        body: ast::Suite<'_>,
+        clauses: ast::NodeList<'_, ast::kind::ElifElseClause>,
     ) -> Result<(), String> {
-        if !clauses.last().is_some_and(|c| c.test.is_none())
-            || !body.iter().any(|stmt| matches!(stmt, ast::Stmt::Assign(assign)
-                if matches!(assign.targets.as_slice(), [ast::Expr::Name(name)] if !self.names.contains_key(name.id.as_str()))))
+        if !clauses.last().is_some_and(|c| c.test().is_none())
+            || !body.iter().any(|stmt| matches!(stmt.classify(), ast::StmtKind::Assign(assign)
+                if matches!(assign.targets().as_array().map(|nodes|nodes.map(|node|node.classify())), Some([ast::ExprKind::Name(name)]) if !self.names.contains_key(name.id()))))
         {
             return Ok(());
         }
         let mut arms = HashMap::new();
         for (arm, suite) in std::iter::once(body)
-            .chain(clauses.iter().map(|c| c.body.as_slice()))
+            .chain(clauses.iter().map(|c| c.body()))
             .enumerate()
         {
             for stmt in suite {
-                if let ast::Stmt::Assign(a) = stmt
-                    && let [ast::Expr::Name(n)] = a.targets.as_slice()
-                    && !self.names.contains_key(n.id.as_str())
+                if let ast::StmtKind::Assign(a) = stmt.classify()
+                    && let Some([ast::ExprKind::Name(n)]) = a
+                        .targets()
+                        .as_array()
+                        .map(|nodes| nodes.map(|node| node.classify()))
+                    && !self.names.contains_key(n.id())
                     && self.global_assignment(stmt).is_none()
                 {
-                    let (_, values, unique) =
-                        arms.entry(n.id.as_str()).or_insert((n, Vec::new(), true));
+                    let (_, values, unique) = arms.entry(n.id()).or_insert((n, Vec::new(), true));
                     // Total store count alone cannot distinguish two
                     // writes on a single path and no write on a sibling.
                     *unique &= values.len() == arm;
-                    values.push(a.value.as_ref());
+                    values.push(a.value());
                 }
             }
         }
@@ -1460,47 +1491,49 @@ impl Checker<'_> {
             if let Some(first) = self.branch_number(values[0]) {
                 let mut mixed = false;
                 if values[1..].iter().all(|e| {
-                    let Some(ty) = self.branch_number(e) else {
+                    let Some(ty) = self.branch_number(*e) else {
                         return false;
                     };
                     mixed |= ty != first;
                     true
                 }) && mixed
                 {
-                    self.declare(name, self.types.int_or_float(), site)?;
+                    self.declare(name, self.types.int_or_float(), &site)?;
                     continue;
                 }
             }
-            if values.iter().all(|e| matches!(e, ast::Expr::List(_)))
+            if values
+                .iter()
+                .all(|e| matches!(e.classify(), ast::ExprKind::List(_)))
                 && values
                     .iter()
-                    .any(|e| matches!(e, ast::Expr::List(l) if l.elts.is_empty()))
+                    .any(|e| matches!(e.classify(), ast::ExprKind::List(l) if l.elts().is_empty()))
             {
                 let mut elements = values.iter().flat_map(|e| {
-                    let ast::Expr::List(list) = e else {
+                    let ast::ExprKind::List(list) = e.classify() else {
                         unreachable!()
                     };
-                    list.elts
+                    list.elts()
                         .iter()
                         .map(|element| self.graph.session.scalar_type(self.module, element))
                 });
                 if let Some(Some(first)) = elements.next()
                     && elements.all(|ty| ty == Some(first))
                 {
-                    self.declare(name, self.types.list(first), site)?;
+                    self.declare(name, self.types.list(first), &site)?;
                 }
             } else if values
                 .iter()
-                .any(|e| matches!(e, ast::Expr::NoneLiteral(_)))
+                .any(|e| matches!(e.classify(), ast::ExprKind::NoneLiteral(_)))
             {
                 let mut concrete = values
                     .iter()
-                    .filter(|e| !matches!(e, ast::Expr::NoneLiteral(_)))
-                    .map(|e| self.branch_payload(e));
+                    .filter(|e| !matches!(e.classify(), ast::ExprKind::NoneLiteral(_)))
+                    .map(|e| self.branch_payload(*e));
                 if let Some(Some(first)) = concrete.next()
                     && concrete.all(|ty| ty == Some(first))
                 {
-                    self.declare(name, self.types.optional(first), site)?;
+                    self.declare(name, self.types.optional(first), &site)?;
                 }
             }
         }
@@ -1551,7 +1584,7 @@ impl Pending {
         &self,
         graph: &SourceGraph,
         module: ModuleId,
-        function: &ast::StmtFunctionDef,
+        function: ast::StmtFunctionDef<'_>,
         signature: &Signature,
     ) -> Option<Report> {
         let parameter = self.params.iter().position(Option::is_none);
@@ -1562,7 +1595,7 @@ impl Pending {
         let report = if self.used_as_value {
             Report::at(
                 source,
-                function,
+                &function,
                 "this callable needs a fixed signature. Annotate its parameters and return type or call it directly",
             )
             .classified(Kind::UnsupportedRepresentation)
@@ -1570,7 +1603,7 @@ impl Pending {
             let name = &signature.params[index].name;
             Report::at(
                 source,
-                function,
+                &function,
                 format!(
                     "cannot infer parameter {name:?}. Add an annotation or a concrete direct call"
                 ),
@@ -1585,7 +1618,7 @@ impl Pending {
         } else {
             Report::at(
                 source,
-                function,
+                &function,
                 "cannot infer function return type. Add a return annotation",
             )
         };
@@ -1643,7 +1676,7 @@ impl Inference {
     fn observe_callbacks(
         &self,
         checker: &Checker<'_>,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         signature: &Signature,
         args: &ir::CallArgs,
     ) {
@@ -1659,19 +1692,21 @@ impl Inference {
         if signature.asynchronous || !args.order.iter().any(|&i| callback(i).is_some()) {
             return;
         }
-        if let Some(Binding::Definition(owner)) = checker.resolve(&call.func)
+        if let Some(Binding::Definition(owner)) = checker.resolve(call.func())
             && checker
                 .functions
                 .get(&owner)
                 .is_some_and(|f| f.id == signature.id)
-            && let Some(function) = checker.graph.modules[owner.module].parsed.suite()
-                [owner.statement]
+            && let Some(function) = checker.graph.modules[owner.module]
+                .parsed
+                .suite()
+                .at(owner.statement)
                 .as_function_def_stmt()
             && checker.fixed_callback_call(call)
         {
             let mut callbacks = self.callback_arguments.borrow_mut();
             for (parameter, &index) in
-                closed_calls::parameters(&function.parameters).zip(&args.order)
+                closed_calls::parameters(function.parameters()).zip(&args.order)
             {
                 if parameter.annotation().is_none()
                     && let Some(id) = callback(index)
@@ -1792,7 +1827,7 @@ impl Inference {
         id: usize,
         index: usize,
         expected: Type,
-        site: &ast::Expr,
+        site: ast::Expr<'_>,
     ) -> Type {
         if site.is_list_expr()
             && let Some(parameter) = self.sequence_parameters.borrow().get(&(id, index))
@@ -1850,9 +1885,9 @@ impl Inference {
         member: Type,
         checker: &Checker<'_>,
         value: Expr,
-        site: &ast::Expr,
+        site: ast::Expr<'_>,
     ) -> Result<Expr, String> {
-        let value = checker.coerce(value, member, site)?;
+        let value = checker.coerce(value, member, &site)?;
         let mut sequences = self.sequence_parameters.borrow_mut();
         let parameter = sequences.get_mut(&(id, index)).unwrap();
         let layout = if let Some(seen) = parameter.observed
@@ -1877,7 +1912,7 @@ impl Inference {
         if self.parameter(id, index) != Some(layout) {
             self.widen_parameter(id, index, layout);
         }
-        checker.coerce(value, layout, site)
+        checker.coerce(value, layout, &site)
     }
 
     /// Passing a function as a value is itself an observation of each
@@ -1932,7 +1967,7 @@ impl Inference {
         &self,
         graph: &SourceGraph,
         module: ModuleId,
-        function: Option<&ast::StmtFunctionDef>,
+        function: Option<ast::StmtFunctionDef<'_>>,
     ) {
         if self.mapping_displays.get() {
             return;
@@ -1940,12 +1975,12 @@ impl Inference {
         let table = graph
             .session
             .has_annotated_display(module, function, |annotation, value| {
-                if matches!(value, ast::Expr::List(l) if l.elts.is_empty())
+                if matches!(value.classify(), ast::ExprKind::List(l) if l.elts().is_empty())
                     && documents::collects_lists(graph, module, annotation)
                 {
                     self.widened.set(true);
                 }
-                matches!(value, ast::Expr::Dict(d) if !d.items.is_empty())
+                matches!(value.classify(), ast::ExprKind::Dict(d) if !d.items().is_empty())
                     && documents::constant(value)
             });
         if table {
@@ -2409,7 +2444,7 @@ impl Inference {
                 let class = &classes.declarations.definitions[method.class];
                 let origin = (
                     class.method_origins[method.index],
-                    function.name.as_str(),
+                    function.node().name().as_str(),
                     function.range(),
                 );
                 copies
@@ -2461,7 +2496,7 @@ impl Inference {
     pub fn solve(
         &mut self,
         graph: &SourceGraph,
-        entry_statements: &[ast::Stmt],
+        entry_statements: ast::Suite<'_>,
         owners: &[DefinitionId],
         definitions: &mut [FunctionDefinition<'_>],
         signatures: &mut HashMap<DefinitionId, Signature>,
@@ -2575,7 +2610,7 @@ impl Inference {
         // that determines the callee's concrete representation.
         for (module, function, signature) in definitions.iter() {
             if signature.returns == Type::JsonObject
-                && let Some(annotation) = function.returns.as_deref()
+                && let Some(annotation) = function.node().returns()
             {
                 self.map_returns.insert(
                     signature.id,
@@ -2626,7 +2661,9 @@ impl Inference {
                 let owner = owners[signature.id];
                 if *module != graph.entry
                     || signature.method.is_some()
-                    || graph.modules[*module].bindings.get(function.name.as_str())
+                    || graph.modules[*module]
+                        .bindings
+                        .get(function.node().name().as_str())
                         != Some(&Binding::Definition(owner))
                 {
                     return None;
@@ -2656,22 +2693,21 @@ impl Inference {
                 }
             }
             let original = callers.len();
-            let identifies = |expr: &ast::Expr| {
-                expr.as_name_expr()
-                    .is_some_and(|n| names.contains(n.id.as_str()))
-            };
-            for statement in graph.modules[graph.entry].parsed.suite() {
-                let observed = if let ast::Stmt::FunctionDef(f) = statement {
-                    f.type_params.is_some()
+            let identifies =
+                |expr: ast::Expr<'_>| expr.as_name_expr().is_some_and(|n| names.contains(n.id()));
+            let suite = graph.modules[graph.entry].parsed.suite();
+            for (index, statement) in suite.iter().enumerate() {
+                let observed = if let ast::StmtKind::FunctionDef(f) = statement.classify() {
+                    f.type_params().is_some()
                         || imre_ast::function_definition_expressions(f)
                             .chain(
-                                super::parameter_annotations(&f.parameters, f.returns.as_deref())
+                                super::parameter_annotations(f.parameters(), f.returns())
                                     .map(|(_, value)| value),
                             )
                             .any(|value| ast::helpers::any_over_expr(value, &identifies))
                 } else {
                     local_functions::reads_function_value(
-                        std::slice::from_ref(statement),
+                        suite.slice(index..=index),
                         identifies,
                         None,
                         |_| false,
@@ -2685,7 +2721,7 @@ impl Inference {
                 .session
                 .module_function_readers(graph.entry, &names, |function| {
                     if local_functions::reads_function_value(
-                        &function.body,
+                        function.body(),
                         identifies,
                         None,
                         |_| true,
@@ -2779,8 +2815,8 @@ impl Inference {
                 }
             }
             for (module, function, signature) in definitions.iter() {
-                let physical = matches!(function, Cow::Borrowed(_));
-                let function = function.as_ref();
+                let physical = matches!(function, Declaration::Parsed(_));
+                let function = function.node();
                 if graph.modules[*module].archive.is_some() {
                     continue; // Native declarations must be fully annotated.
                 }
@@ -2902,7 +2938,7 @@ impl Inference {
                         superseded_returns =
                             !falls_through && !returns.is_empty() && !checker.explicit_return;
                         if falls_through || returns.is_empty() {
-                            returns.push((Type::None, function.name.range()));
+                            returns.push((Type::None, function.name().range()));
                         }
                         contextualize_empty_lists(checker.types, function, &mut returns);
                         // A Python result can also hold every concrete returning branch.
@@ -2923,7 +2959,10 @@ impl Inference {
                                         .find(|(ty, _)| *ty != Type::None)
                                         .unwrap_or(returns[0]);
                                     let mut diagnostic = phase::diagnostic(
-                                        format!("incompatible return types in `{}`", function.name),
+                                        format!(
+                                            "incompatible return types in `{}`",
+                                            function.name()
+                                        ),
                                         Annotation::primary(checker.source.span(&site)).message(
                                             format!("returns `{}`", checker.type_name(other)),
                                         ),
@@ -2958,14 +2997,15 @@ impl Inference {
                     // Let the ordinary binder report the same body as an explicit -> None.
                     if infer_return
                         && matches!(diagnostic, Failure::Diagnostic(report) if report.exact_operand().is_some())
-                        && !function.is_async
-                        && !imre_ast::code_flags::is_generator(&function.body)
+                        && !function.is_async()
+                        && !imre_ast::code_flags::is_generator(function.body())
                     {
                         let exits = crate::analysis::explicit_returns(function);
-                        if exits.iter().all(|ret| {
-                            matches!(ret.value.as_deref(), None | Some(ast::Expr::NoneLiteral(_)))
-                        }) && (graph.session.call_may_return_implicitly(*module, function)
-                            || graph.session.has_reachable_return(*module, &exits))
+                        if exits
+                            .iter()
+                            .all(|ret| ret.value().is_none_or(|e| e.is_none_literal_expr()))
+                            && (graph.session.call_may_return_implicitly(*module, function)
+                                || graph.session.has_reachable_return(*module, &exits))
                         {
                             self.pending.borrow_mut()[signature.id].returns = Some(Type::None);
                             self.revision.set(self.revision.get() + 1);
@@ -3184,9 +3224,12 @@ impl Inference {
                 let selected = entry_callable.map(|id| &definitions[id]);
                 for (module, function, signature) in selected.into_iter().chain(definitions.iter())
                 {
-                    let Some(unresolved) =
-                        pending[signature.id].unresolved(graph, *module, function, signature)
-                    else {
+                    let Some(unresolved) = pending[signature.id].unresolved(
+                        graph,
+                        *module,
+                        function.node(),
+                        signature,
+                    ) else {
                         continue;
                     };
                     return Err(unresolved);
@@ -3219,19 +3262,20 @@ impl Inference {
         for (module, function, signature) in definitions.iter() {
             for parameter in &signature.params {
                 if parameter.ty == Type::Unrepresented {
-                    if let Some(conflict) = self.argument_conflict(signature, &function.name, graph)
+                    if let Some(conflict) =
+                        self.argument_conflict(signature, function.node().name().as_str(), graph)
                     {
                         return Err(conflict);
                     }
-                    return Err(graph.modules[*module].diagnostic(&function.name, &format!(
+                    return Err(graph.modules[*module].diagnostic(&function.node().name(), &format!(
                         "parameter '{}' of '{}' needs a single concrete type across calls. Use one type for all callers or split the function",
-                        parameter.name, function.name
+                        parameter.name, function.node().name()
                     )).classified(Kind::UnsupportedRepresentation));
                 }
             }
             if signature.returns == Type::Unrepresented {
-                return Err(graph.modules[*module].diagnostic(&function.name, &format!(
-                    "cannot infer a fixed return type for '{}'. Return one concrete type on all paths or use an optional T | None", function.name
+                return Err(graph.modules[*module].diagnostic(&function.node().name(), &format!(
+                    "cannot infer a fixed return type for '{}'. Return one concrete type on all paths or use an optional T | None", function.node().name()
                 )).classified(Kind::UnsupportedRepresentation));
             }
         }
@@ -3253,7 +3297,7 @@ impl Checker<'_> {
     /// A call can supply a value only if its checked body has a normal exit.
     pub(super) fn checked_call_cannot_return(
         &self,
-        function: &ast::StmtFunctionDef,
+        function: ast::StmtFunctionDef<'_>,
         falls: bool,
     ) -> bool {
         if falls || self.explicit_return {
@@ -3269,14 +3313,14 @@ impl Checker<'_> {
         // The semantic index leaves reachability after a call conditional.
         // An eager function ending in the resolved sys.exit cannot fall through.
         let exit = function
-            .body
+            .body()
             .last()
             .and_then(ast::Stmt::as_expr_stmt)
-            .and_then(|stmt| stmt.value.as_call_expr())
-            .and_then(|call| self.resolve(&call.func));
+            .and_then(|stmt| stmt.value().as_call_expr())
+            .and_then(|call| self.resolve(call.func()));
         exit == Some(Binding::Intrinsic(Intrinsic::SysExit))
-            && !function.is_async
-            && !imre_ast::code_flags::is_generator(&function.body)
+            && !function.is_async()
+            && !imre_ast::code_flags::is_generator(function.body())
     }
 
     pub(super) fn terminating_call(&self, value: &Expr) -> bool {
@@ -3309,7 +3353,7 @@ impl Checker<'_> {
         inference: &Inference,
         consumer: usize,
         index: usize,
-        site: &ast::Expr,
+        site: ast::Expr<'_>,
         actual: Type,
         expected: Type,
     ) -> Type {
@@ -3333,8 +3377,8 @@ impl Checker<'_> {
                 .types
                 .element(actual)
                 .is_some_and(|item| self.object_value_supported(item))
-            && let ast::Expr::Call(call) = site
-            && let Some(Binding::Definition(definition)) = self.resolve(&call.func)
+            && let ast::ExprKind::Call(call) = site.classify()
+            && let Some(Binding::Definition(definition)) = self.resolve(call.func())
             && let Some(producer) = self.functions.get(&definition)
         {
             if inference.pending.borrow()[producer.id].return_context_refused {
@@ -3351,15 +3395,15 @@ impl Checker<'_> {
     fn conflicting_list_argument(
         &self,
         inference: &Inference,
-        site: &ast::Expr,
+        site: ast::Expr<'_>,
         actual: Type,
         expected: Type,
     ) -> bool {
         if actual == self.types.list(Type::ObjectValue)
             && expected != actual
             && self.types.element(expected).is_some()
-            && let ast::Expr::Call(call) = site
-            && let Some(Binding::Definition(definition)) = self.resolve(&call.func)
+            && let ast::ExprKind::Call(call) = site.classify()
+            && let Some(Binding::Definition(definition)) = self.resolve(call.func())
             && let Some(producer) = self.functions.get(&definition)
             && inference.pending.borrow()[producer.id].return_context == Some(actual)
         {
@@ -3374,30 +3418,36 @@ impl Checker<'_> {
     /// when the inner invocation and its operands are independent of callers.
     pub(super) fn forwarded_declaration(
         &self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         index: usize,
         item: Type,
     ) -> Option<TypeDeclaration> {
         let inference = self.inference?;
         let callbacks = inference.callback_arguments.borrow();
-        if callbacks.is_empty() || !call.arguments.args.iter().all(ast::Expr::is_literal_expr) {
+        if callbacks.is_empty()
+            || !call
+                .arguments()
+                .args()
+                .iter()
+                .all(ast::Expr::is_literal_expr)
+        {
             return None;
         }
         let parameter = self
             .graph
             .session
             .operand_types(self.module)
-            .unconditional_parameter(&call.func)?;
+            .unconditional_parameter(call.func())?;
         let id = (*callbacks.get(&(self.module, parameter))?)?;
         self.functions
             .values()
             .find(|f| f.id == id)?
-            .positional_declaration(index, item, call.arguments.args.len())
+            .positional_declaration(index, item, call.arguments().args().len())
     }
 
     pub(super) fn source_call(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         signature: &Signature,
         receiver: Option<Expr>,
         skip: usize,
@@ -3406,10 +3456,10 @@ impl Checker<'_> {
         // arguments. Elide the names only if every call uses one shape.
         if self.classes.cached.contains_key(&signature.id)
             && !call
-                .arguments
-                .keywords
+                .arguments()
+                .keywords()
                 .iter()
-                .map(|kw| kw.arg.as_ref().map(|name| name.as_str()))
+                .map(|kw| kw.arg().as_ref().map(|name| name.as_str()))
                 .eq(signature
                     .params
                     .iter()
@@ -3418,7 +3468,7 @@ impl Checker<'_> {
         {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "cached calls require positional arguments followed by keyword-only arguments in declaration order",
             ));
         }
@@ -3447,7 +3497,7 @@ impl Checker<'_> {
         {
             inference.observe_callbacks(self, call, signature, &args);
         }
-        let ty = self.enter_source_call(call, signature)?;
+        let ty = self.enter_source_call(&call, signature)?;
         self.globals
             .missing_bindings
             .borrow_mut()
@@ -3458,7 +3508,7 @@ impl Checker<'_> {
 
     pub(super) fn bind_source(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         signature: &Signature,
         receiver: Option<Expr>,
         skip: usize,
@@ -3468,7 +3518,7 @@ impl Checker<'_> {
             .source_arguments(call, signature, receiver, skip, scope, false)?
             .continue_value()
             .expect("this caller owns the loaded receiver");
-        Ok((self.enter_source_call(call, signature)?, args))
+        Ok((self.enter_source_call(&call, signature)?, args))
     }
 
     /// The caller needs the return layout only after evaluating its arguments.
@@ -3489,7 +3539,7 @@ impl Checker<'_> {
 
     fn source_arguments(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         signature: &Signature,
         receiver: Option<Expr>,
         skip: usize,
@@ -3499,13 +3549,13 @@ impl Checker<'_> {
         // CPython's accelerated stat functions take an unsigned mode_t through
         // the index protocol. A boolean argument must reach their integer body
         // as 0 or 1; ordinary annotated Python functions retain their own types.
-        let binding = self.resolve(&call.func);
+        let binding = self.resolve(call.func());
         let stat_mode = matches!(binding, Some(Binding::Definition(id))
             if self.graph.modules[id.module].is_bundled("stat"));
         // Only a bound input reaches dedent's runtime error. Malformed calls
         // retain the ordinary argument checker and its first source diagnostic.
         let dedent = matches!(binding, Some(Binding::Definition(id)) if self.graph.is_textwrap_dedent(id))
-            && call.arguments.len() == 1
+            && call.arguments().len() == 1
             && !calls::has_unpacking(call);
         let selector_wait = signature.method.is_some_and(|method| {
             let class = &self.classes.declarations.definitions[method.class];
@@ -3551,7 +3601,7 @@ impl Checker<'_> {
                 let parameter = &signature.params[index];
                 let declaration = signature.parameter_declaration(index);
                 let direct_value =
-                    |checker: &Checker<'_>, value: Expr, expected, site: &ast::Expr| {
+                    |checker: &Checker<'_>, value: Expr, expected, site: ast::Expr<'_>| {
                         if can_stop && checker.terminating_operand(&value) {
                             Ok(value)
                         } else {
@@ -3562,11 +3612,11 @@ impl Checker<'_> {
                                 && let Some(declaration) = checker.value_declaration(&value)
                                 && let Some(element) = checker.types.element(prior)
                             {
-                                checker.expect(element, item, site)
+                                checker.expect(element, item, &site)
                                     .map_err(|error| error.expected_from(Some(declaration), site.range()))?;
                             }
                             match checker.direct_value(value, site, expected, parameter.sign_only) {
-                                Err(failure) if failure.is_storage_mismatch(site)
+                                Err(failure) if failure.is_storage_mismatch(&site)
                                     && signature.inferred_formal(index) => {
                                     // Discard assumptions from a scalar default or earlier call.
                                     // A container producer may still settle on a common native layout.
@@ -3579,7 +3629,7 @@ impl Checker<'_> {
                                         );
                                         inference.widen_parameter(signature.id, index, Type::Unrepresented);
                                     }
-                                    Err(checker.unsupported_builtin("inferred argument storage", site))
+                                    Err(checker.unsupported_builtin("inferred argument storage", &site))
                                 }
                                 result => result,
                             }
@@ -3597,7 +3647,7 @@ impl Checker<'_> {
                     }
                     if timeout {
                         let seconds = checker.selector_seconds(value);
-                        return checker.coerce(seconds, parameter.ty, node);
+                        return checker.coerce(seconds, parameter.ty, &node);
                     }
                     if value.ty == Type::Bool {
                         return Ok(Expr {
@@ -3641,7 +3691,7 @@ impl Checker<'_> {
                             value.ty,
                             checker.types,
                         );
-                        return checker.coerce(value, expected, node);
+                        return checker.coerce(value, expected, &node);
                     }
                     let types = checker.types;
                     let inferred = inference.pending.borrow()[signature.id].inferred_params[index];
@@ -3673,9 +3723,9 @@ impl Checker<'_> {
                     };
                     // Normalized inline keywords carry the value range; source names have their own.
                     if closed_calls::keyword_field(node)
-                        || call.arguments.keywords.iter().any(|kw| {
-                            kw.arg.as_ref().is_some_and(|name| {
-                                name.range() == node.range() && kw.value.range() == node.range()
+                        || call.arguments().keywords().iter().any(|kw| {
+                            kw.arg().as_ref().is_some_and(|name| {
+                                name.range() == node.range() && kw.value().range() == node.range()
                             })
                         })
                     {
@@ -3698,7 +3748,7 @@ impl Checker<'_> {
                         );
                         if checker.conflicting_list_argument(inference, node, supplied.ty, ty) {
                             return Err(checker.classified_error(
-                                Kind::UnsupportedRepresentation, node, "the inferred list return requires distinct consumer storage",
+                                Kind::UnsupportedRepresentation, &node, "the inferred list return requires distinct consumer storage",
                             ));
                         }
                         let optional = scalar_join(ty, supplied.ty).or_else(|| {
@@ -3709,7 +3759,7 @@ impl Checker<'_> {
                         });
                         if let Some(expected) = optional {
                             inference.widen_parameter(signature.id, index, expected);
-                            return checker.coerce(supplied, expected, node);
+                            return checker.coerce(supplied, expected, &node);
                         }
                         if checker.types.payload(supplied.ty) == Some(ty) {
                             inference.widen_parameter(signature.id, index, supplied.ty);
@@ -3784,7 +3834,7 @@ impl Checker<'_> {
                         } else {
                             ty
                         };
-                        checker.coerce(value, expected, node)?
+                        checker.coerce(value, expected, &node)?
                     } else {
                         let ty =
                             inference.sequence_context(signature.id, index, ty, argument.site());
@@ -3834,12 +3884,12 @@ impl Checker<'_> {
                                     if inference.parameter(signature.id, index) != Some(layout) {
                                         inference.widen_parameter(signature.id, index, layout);
                                     }
-                                    return checker.coerce(value, layout, site);
+                                    return checker.coerce(value, layout, &site);
                                 }
                                 if let Some(layout) = inference.forward_stream_input(
                                     signature, index, expected, value.ty, checker,
                                 ) {
-                                    return checker.coerce(value, layout, site);
+                                    return checker.coerce(value, layout, &site);
                                 }
                                 if checker.types.is_io_union(value.ty)
                                     && matches!(expected, Type::TextIO | Type::BinaryIO)
@@ -3870,7 +3920,7 @@ impl Checker<'_> {
                                 );
                                 if checker.conflicting_list_argument(inference, site, value.ty, expected) {
                                     return Err(checker.classified_error(
-                                        Kind::UnsupportedRepresentation, site, "the inferred list return requires distinct consumer storage",
+                                        Kind::UnsupportedRepresentation, &site, "the inferred list return requires distinct consumer storage",
                                     ));
                                 }
                                 if let Some(layout) = scalar_join(expected, value.ty) {

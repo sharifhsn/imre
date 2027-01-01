@@ -28,125 +28,147 @@ fn declared(params: Vec<Parameter>, returns: Type, inference: &inference::Infere
 fn callable<'a>(
     graph: &SourceGraph,
     module: ModuleId,
-    annotation: &'a ast::Expr,
-) -> Option<(&'a ast::Expr, &'a str)> {
-    let ast::Expr::Subscript(sub) = annotation else {
+    annotation: ast::Expr<'a>,
+) -> Option<(ast::Expr<'a>, &'a str)> {
+    let ast::ExprKind::Subscript(sub) = annotation.classify() else {
         return None;
     };
-    if graph.resolve(module, &sub.value) != Some(Binding::Intrinsic(Intrinsic::Callable)) {
+    if graph.resolve(module, sub.value()) != Some(Binding::Intrinsic(Intrinsic::Callable)) {
         return None;
     }
-    let ast::Expr::Tuple(pair) = sub.slice.as_ref() else {
+    let ast::ExprKind::Tuple(pair) = sub.slice().classify() else {
         return None;
     };
-    let [params, ast::Expr::Name(result)] = pair.elts.as_slice() else {
+    let Some((params, ast::ExprKind::Name(result))) = pair
+        .elts()
+        .as_array()
+        .map(|[node0, node1]| (node0, node1.classify()))
+    else {
         return None;
     };
-    Some((params, result.id.as_str()))
+    Some((params, result.id()))
 }
 
-fn named(expr: &ast::Expr, name: &str) -> bool {
-    expr.as_name_expr().is_some_and(|n| n.id == name)
+fn named(expr: ast::Expr<'_>, name: &str) -> bool {
+    expr.as_name_expr().is_some_and(|n| n.id() == name)
 }
 
-fn pack_field(p: &ast::Parameter, pack: &str, field: &str) -> bool {
-    matches!(p.annotation.as_deref(), Some(ast::Expr::Attribute(a))
-        if a.attr.as_str() == field && named(&a.value, pack))
+fn pack_field(p: ast::Parameter<'_>, pack: &str, field: &str) -> bool {
+    matches!(p.annotation().map(|node|node.classify()), Some(ast::ExprKind::Attribute(a))
+        if a.attr().as_str() == field && named(a.value(), pack))
 }
 
 /// Check a single-prefix decorator and find the exact callable at each
 /// innermost application. A dynamic spread or a second ABI keeps the ordinary
 /// diagnostic. The body checker verifies the actual provider's result.
 pub(super) fn specialize(
-    function: &mut Cow<'_, ast::StmtFunctionDef>,
+    function: &mut Declaration<'_>,
     owner: DefinitionId,
     graph: &SourceGraph,
     classes: &ClassInfo,
     inference: &inference::Inference,
 ) -> Option<Signature> {
-    if function.is_async
-        || function.type_params.is_some()
-        || !function.decorator_list.is_empty()
-        || function.parameters.len() != 1
+    if function.node().is_async()
+        || function.node().type_params().is_some()
+        || !function.node().decorator_list().is_empty()
+        || function.node().parameters().len() != 1
     {
         return None;
     }
-    let [formal] = function.parameters.args.as_slice() else {
-        return None;
-    };
-    if formal.default.is_some() {
+    let [formal] = imre_ast::positional_or_keyword(function.node().parameters()).as_array()?;
+    if formal.default().is_some() {
         return None;
     }
     let incoming = formal.name().as_str();
     let (params, result) = callable(graph, owner.module, formal.annotation()?)?;
-    let ast::Expr::Subscript(concat) = params else {
+    let ast::ExprKind::Subscript(concat) = params.classify() else {
         return None;
     };
-    if !named(&concat.value, "Concatenate")
-        && !matches!(&*concat.value, ast::Expr::Attribute(a) if a.attr.as_str()=="Concatenate")
+    if !named(concat.value(), "Concatenate")
+        && !matches!(concat.value().classify(), ast::ExprKind::Attribute(a) if a.attr().as_str()=="Concatenate")
     {
         return None;
     }
-    let ast::Expr::Tuple(items) = concat.slice.as_ref() else {
+    let ast::ExprKind::Tuple(items) = concat.slice().classify() else {
         return None;
     };
-    let [first, ast::Expr::Name(tail)] = items.elts.as_slice() else {
+    let Some((first, ast::ExprKind::Name(tail))) = items
+        .elts()
+        .as_array()
+        .map(|[node0, node1]| (node0, node1.classify()))
+    else {
         return None;
     };
-    let (rest, output) = callable(graph, owner.module, function.returns.as_deref()?)?;
-    if result != output || !named(rest, tail.id.as_str()) {
+    let (rest, output) = callable(graph, owner.module, function.node().returns()?)?;
+    if result != output || !named(rest, tail.id()) {
         return None;
     }
     let offset = usize::from(
-        matches!(function.body.first(),Some(ast::Stmt::Expr(s)) if s.value.is_string_literal_expr()),
+        matches!(function.node().body().first().map(|node|node.classify()),Some(ast::StmtKind::Expr(s)) if s.value().is_string_literal_expr()),
     );
-    let [ast::Stmt::FunctionDef(inner), ast::Stmt::Return(ret)] = &function.body[offset..] else {
+    let Some(
+        [
+            ast::StmtKind::FunctionDef(inner),
+            ast::StmtKind::Return(ret),
+        ],
+    ) = &function
+        .node()
+        .body()
+        .slice(offset..)
+        .as_array()
+        .map(|nodes| nodes.map(|node| node.classify()))
+    else {
         return None;
     };
-    let parameters = &inner.parameters;
-    let args = parameters.vararg.as_deref()?;
-    let kwargs = parameters.kwarg.as_deref()?;
-    if inner.is_async
-        || inner.type_params.is_some()
-        || !inner.decorator_list.is_empty()
+    let parameters = &inner.parameters();
+    let args = parameters.first_vararg()?;
+    let kwargs = parameters.last_kwarg()?;
+    if inner.is_async()
+        || inner.type_params().is_some()
+        || !inner.decorator_list().is_empty()
         || parameters.len() != 2
-        || !pack_field(args, tail.id.as_str(), "args")
-        || !pack_field(kwargs, tail.id.as_str(), "kwargs")
-        || !named(inner.returns.as_deref()?, result)
+        || !pack_field(args, tail.id(), "args")
+        || !pack_field(kwargs, tail.id(), "kwargs")
+        || !named(inner.returns()?, result)
     {
         return None;
     }
-    let [ast::Stmt::Return(body)] = inner.body.as_slice() else {
+    let Some([ast::StmtKind::Return(body)]) = inner
+        .body()
+        .as_array()
+        .map(|nodes| nodes.map(|node| node.classify()))
+    else {
         return None;
     };
-    let call = body.value.as_deref()?.as_call_expr()?;
-    let [ast::Expr::Call(provider), ast::Expr::Starred(star)] = call.arguments.args.as_ref() else {
+    let call = body.value()?.as_call_expr()?;
+    let Some([ast::ExprKind::Call(provider), ast::ExprKind::Starred(star)]) = call
+        .arguments()
+        .args()
+        .as_array()
+        .map(|nodes| nodes.map(|node| node.classify()))
+    else {
         return None;
     };
-    let [kw] = call.arguments.keywords.as_ref() else {
-        return None;
-    };
-    let name = inner.name.as_str();
-    if !named(&call.func, incoming)
-        || !named(&star.value, args.name.as_str())
-        || kw.arg.is_some()
-        || !named(&kw.value, kwargs.name.as_str())
-        || !provider.arguments.args.is_empty()
-        || !provider.arguments.keywords.is_empty()
-        || !matches!(provider.func.as_ref(), ast::Expr::Name(n) if ![name,incoming,args.name.as_str(),kwargs.name.as_str()].contains(&n.id.as_str()))
-        || [name, args.name.as_str(), kwargs.name.as_str()].contains(&incoming)
+    let [kw] = call.arguments().keywords().as_array()?;
+    let name = inner.name().as_str();
+    if !named(call.func(), incoming)
+        || !named(star.value(), args.name().as_str())
+        || kw.arg().is_some()
+        || !named(kw.value(), kwargs.name().as_str())
+        || !provider.arguments().args().is_empty()
+        || !provider.arguments().keywords().is_empty()
+        || !matches!(provider.func().classify(), ast::ExprKind::Name(n) if ![name,incoming,args.name().as_str(),kwargs.name().as_str()].contains(&n.id()))
+        || [name, args.name().as_str(), kwargs.name().as_str()].contains(&incoming)
     {
         return None;
     }
-    let update = ret.value.as_deref()?.as_call_expr()?;
-    let [wrapper, original] = update.arguments.args.as_ref() else {
-        return None;
-    };
-    if !update.arguments.keywords.is_empty()
+    let update = ret.value()?.as_call_expr()?;
+    let [wrapper, original] = update.arguments().args().as_array()?;
+    if !update.arguments().keywords().is_empty()
         || !named(wrapper, name)
         || !named(original, incoming)
-        || !matches!(update.func.as_ref(),ast::Expr::Name(n) if n.id!=name && n.id!=incoming)
-        || graph.resolve(owner.module, &update.func)
+        || !matches!(update.func().classify(),ast::ExprKind::Name(n) if n.id()!=name && n.id()!=incoming)
+        || graph.resolve(owner.module, update.func())
             != Some(Binding::Intrinsic(Intrinsic::UpdateWrapper))
     {
         return None;
@@ -162,16 +184,19 @@ pub(super) fn specialize(
     .ok()?;
     let mut selected = None;
     for site in &graph.decorated_functions {
-        let target =
-            graph.modules[site.module].parsed.suite()[site.statement].as_function_def_stmt()?;
-        if !target.decorator_list.last().is_some_and(|d| {
-            graph.resolve(site.module, &d.expression) == Some(Binding::Definition(owner))
+        let target = graph.modules[site.module]
+            .parsed
+            .suite()
+            .at(site.statement)
+            .as_function_def_stmt()?;
+        if !target.decorator_list().last().is_some_and(|d| {
+            graph.resolve(site.module, d.expression()) == Some(Binding::Definition(owner))
         }) {
             continue;
         }
         let input = signature(
             target,
-            &[],
+            Default::default(),
             graph,
             keyword_forwarding::Defaults::local(site.module),
             classes,
@@ -179,7 +204,7 @@ pub(super) fn specialize(
             &inference::Inference::default(),
         )
         .ok()?;
-        if target.returns.is_none()
+        if target.returns().is_none()
             || input.asynchronous
             || !input.params.iter().all(|p| {
                 p.kind.accepts_positional() && p.default.is_none() && p.ty != Type::Unrepresented
@@ -204,72 +229,100 @@ pub(super) fn specialize(
     let target = classes.types.callable(inputs, returns);
     let outgoing = classes.types.prefix_wrapper(public, target);
     let param = calls::parameter(incoming, target, None);
-    let value = wrapper.clone();
     let range = star.range();
-    let f = function.to_mut();
-    let ast::Stmt::FunctionDef(inner) = &mut f.body[offset] else {
-        unreachable!()
-    };
-    let ast::Stmt::Return(body) = &mut inner.body[0] else {
-        unreachable!()
-    };
-    let Some(ast::Expr::Call(call)) = body.value.as_deref_mut() else {
-        unreachable!()
-    };
-    let mut forwarded = vec![call.arguments.args[0].clone()];
-    inner.parameters.vararg = None;
-    inner.parameters.kwarg = None;
+    let mut edit = FunctionEdit::new(function.node());
+    let b = &mut edit.builder;
+    let mut forwarded = vec![b.copy_node(call.arguments().args().at(0))];
+    let mut items = Vec::with_capacity(arity);
     for i in 0..arity {
         // A synthetic identifier cannot capture a source binding.
-        let name = format!("$forward{i}");
-        inner.parameters.args.push(ast::ParameterWithDefault {
-            node_index: ast::AtomicNodeIndex::NONE,
+        let label = format!("$forward{i}");
+        let name = syntax::ident(b, range, &label);
+        items.push(b.add(ast::build::Parameter {
             range,
+            name,
+            kind: ast::ParameterKind::PositionalOrKeyword,
+            annotation: None,
             default: None,
-            parameter: ast::Parameter {
-                node_index: ast::AtomicNodeIndex::NONE,
-                range,
-                name: ast::Identifier::new(name.as_str(), range),
-                annotation: None,
-            },
-        });
-        forwarded.push(ast::Expr::Name(ast::ExprName {
-            range,
-            node_index: ast::AtomicNodeIndex::NONE,
-            id: name.as_str().into(),
-            ctx: ast::ExprContext::Load,
         }));
+        forwarded.push(syntax::load(b, range, &label));
     }
-    call.arguments.args = forwarded.into();
-    call.arguments.keywords.clear();
-    let ast::Stmt::Return(ret) = &mut f.body[offset + 1] else {
-        unreachable!()
-    };
-    ret.value = Some(Box::new(value));
+    let func = b.copy_node(call.func());
+    let value = Some(
+        syntax::call(
+            b,
+            call.range(),
+            func,
+            call.arguments().range(),
+            forwarded,
+            [],
+        )
+        .into(),
+    );
+    let returned: syntax::StmtId = b
+        .add(ast::build::StmtReturn {
+            range: body.range(),
+            value,
+        })
+        .into();
+    let body = b.list([returned]);
+    let items = b.list(items);
+    let parameters = b.add(ast::build::Parameters {
+        range: inner.parameters().range(),
+        items,
+    });
+    let name = b.copy_node(inner.name());
+    let returns = inner.returns().map(|v| b.copy_node(v));
+    let forwarded = b.add(ast::build::StmtFunctionDef {
+        range: inner.range(),
+        is_async: false,
+        name,
+        parameters,
+        body,
+        returns,
+        type_params: None,
+        decorator_list: Default::default(),
+    });
+    let value = Some(b.copy_node(wrapper));
+    let mut statements: Vec<_> = edit
+        .source
+        .body()
+        .slice(..offset)
+        .iter()
+        .map(|s| b.copy_node(s))
+        .collect();
+    statements.push(forwarded.into());
+    statements.push(
+        b.add(ast::build::StmtReturn {
+            range: ret.range(),
+            value,
+        })
+        .into(),
+    );
+    edit.body = Some(b.list(statements));
+    *function = edit.finish();
     Some(declared(vec![param], outgoing, inference))
 }
 
 pub(super) fn local(
     types: &Types,
     output: Type,
-    inner: &ast::StmtFunctionDef,
+    inner: ast::StmtFunctionDef<'_>,
 ) -> Option<Signature> {
     types.prefix_target(output)?;
     let (params, result) = types.signature(output)?;
-    if params.len() != inner.parameters.args.len()
-        || params.len() != inner.parameters.len()
+    if params.len() != inner.parameters().iter_positional_or_keyword().count()
+        || params.len() != inner.parameters().len()
         || inner
-            .parameters
-            .args
-            .iter()
+            .parameters()
+            .iter_positional_or_keyword()
             .any(|p| !p.name().as_str().starts_with("$forward"))
     {
         return None;
     }
     let params = inner
-        .parameters
-        .args
-        .iter()
+        .parameters()
+        .iter_positional_or_keyword()
         .zip(params)
         .map(|(p, ty)| calls::parameter(p.name().as_str(), ty, None))
         .collect();

@@ -45,21 +45,24 @@ struct Edges<'a, 'src> {
 }
 
 impl<'a> Visitor<'a> for Edges<'_, '_> {
-    fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
-        if !matches!(stmt, ast::Stmt::ClassDef(_) | ast::Stmt::FunctionDef(_)) {
-            walk_stmt(self, stmt);
+    fn visit_stmt(&mut self, stmt: ast::Stmt<'a>) {
+        if !matches!(
+            stmt.classify(),
+            ast::StmtKind::ClassDef(_) | ast::StmtKind::FunctionDef(_)
+        ) {
+            walk_stmt(self, stmt.classify());
         }
     }
 
-    fn visit_expr(&mut self, expr: &'a ast::Expr) {
-        if let ast::Expr::Call(call) = expr
+    fn visit_expr(&mut self, expr: ast::Expr<'a>) {
+        if let ast::ExprKind::Call(call) = expr.classify()
             && let Some((method, function)) = crate::classes::super_method(call)
             && self.graph.reads_builtin(self.module, function, "super")
             && let Some(target) = after(
                 self.classes,
                 self.receiver,
                 self.lexical,
-                method.attr.as_str(),
+                method.attr().as_str(),
             )
             && target.kind(self.classes) == MethodKind::Class
             && !self.pending.contains(&target)
@@ -67,7 +70,7 @@ impl<'a> Visitor<'a> for Edges<'_, '_> {
             self.pending.push(target);
         }
         if !expr.is_lambda_expr() {
-            walk_expr(self, expr);
+            walk_expr(self, expr.classify());
         }
     }
 }
@@ -89,7 +92,7 @@ pub(super) fn variants(info: &ClassInfo, receiver: usize) -> Vec<MethodContext> 
             receiver,
             pending,
         }
-        .visit_body(&definition.methods[index].body);
+        .visit_body(definition.methods[index].node().body());
     };
     for index in 0..classes.definitions[receiver].methods.len() {
         scan(receiver, index, &mut pending);
@@ -107,17 +110,17 @@ pub(super) fn variants(info: &ClassInfo, receiver: usize) -> Vec<MethodContext> 
 impl Checker<'_> {
     pub(super) fn class_super(
         &mut self,
-        call: &ast::ExprCall,
-        method: &ast::ExprAttribute,
+        call: ast::ExprCall<'_>,
+        method: ast::ExprAttribute<'_>,
         lexical: usize,
     ) -> Result<Expr, String> {
         let receiver = self.class.expect("class method receiver");
-        let name = method.attr.as_str();
+        let name = method.attr().as_str();
         let classes = self.classes.declarations;
         let target = after(classes, receiver, lexical, name).ok_or_else(|| {
             error(
                 self.source,
-                method,
+                &method,
                 "super() needs a known parent descriptor",
             )
         })?;
@@ -132,7 +135,7 @@ impl Checker<'_> {
         let Some(signature) = signature.cloned() else {
             return Err(error(
                 self.source,
-                method,
+                &method,
                 "super() needs a parent class or static method",
             ));
         };

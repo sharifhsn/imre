@@ -97,26 +97,28 @@ impl Checker<'_> {
         &mut self,
         receiver: Expr,
         (index, field): (Type, Type),
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
-        if !call.arguments.keywords.is_empty() || !(1..=2).contains(&call.arguments.args.len()) {
+        if !call.arguments().keywords().is_empty()
+            || !(1..=2).contains(&call.arguments().args().len())
+        {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "Mapping.get expects a key and an optional positional default",
             ));
         }
         let mut scope = calls::ArgumentScope::default();
         let view = scope.hold(self, receiver);
-        let key = self.expr_expected_if(&call.arguments.args[0], index, |cx, ty| {
+        let key = self.expr_expected_if(call.arguments().args().at(0), index, |cx, ty| {
             index != Type::ObjectValue && (ty == Type::None || cx.types.payload(ty) == Some(index))
         })?;
-        self.check_boxed_mapping_key(&key, &call.arguments.args[0])?;
+        self.check_boxed_mapping_key(&key, &call.arguments().args().at(0))?;
         let key = scope.hold(self, key);
 
         // Python evaluates the default even on a hit. It can change which
         // entry we find, raise, or remove the last other owner of the table.
-        let default = match call.arguments.args.get(1) {
+        let default = match call.arguments().args().get(1) {
             Some(value) => self.expr_expected(
                 value,
                 if field == Type::ObjectValue {
@@ -136,7 +138,7 @@ impl Checker<'_> {
         } else {
             self.types.optional(field)
         };
-        let miss = self.coerce(default, result, call)?;
+        let miss = self.coerce(default, result, &call)?;
         if key.ty == Type::None {
             return Ok(scope.finish(miss));
         }
@@ -167,7 +169,7 @@ impl Checker<'_> {
                 ),
             };
         }
-        let hit = self.coerce(item(view, key, field), result, call)?;
+        let hit = self.coerce(item(view, key, field), result, &call)?;
         Ok(scope.finish(Expr {
             ty: result,
             kind: ExprKind::Conditional(Box::new(found), Box::new(hit), Box::new(miss)),

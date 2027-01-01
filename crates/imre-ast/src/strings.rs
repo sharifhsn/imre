@@ -143,7 +143,7 @@ pub fn common_indent<'a>(mut lines: impl Iterator<Item = &'a str>) -> usize {
 /// CPython expands tabs at eight-character stops, then removes the common
 /// margin after the first line. Blank lines and the final newline survive.
 pub fn clean_doc(doc: &str) -> String {
-    let expanded = flat_python_trivia::expand_tabs(doc);
+    let expanded = ruff_python_trivia::expand_tabs(doc);
     let mut lines = expanded.split('\n');
     let first = lines.next().unwrap_or_default().trim_start_matches(' ');
     let margin = lines

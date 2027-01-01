@@ -17,39 +17,45 @@ struct Locations<'a, 'db> {
 }
 
 impl<'a> SourceOrderVisitor<'a> for Locations<'a, '_> {
-    fn enter_node(&mut self, node: ast::AnyNodeRef<'a>) -> TraversalSignal {
+    fn enter_node(&mut self, node: ast::AnyNode<'a>) -> TraversalSignal {
         let name = match node {
-            ast::AnyNodeRef::ExprName(n) => n.id.as_str(),
-            ast::AnyNodeRef::Identifier(n) => n.as_str(),
-            ast::AnyNodeRef::StmtAnnAssign(s) => {
+            ast::AnyNode::ExprName(n) => n.id(),
+            ast::AnyNode::Identifier(n) => n.as_str(),
+            ast::AnyNode::StmtAnnAssign(s) => {
                 self.annotated
-                    .insert(self.index.try_expression_scope_id(&*s.target));
+                    .insert(self.index.try_expression_scope_id(&s.target()));
                 return TraversalSignal::Traverse;
             }
-            ast::AnyNodeRef::Keyword(k) => {
-                self.visit_expr(&k.value);
+            ast::AnyNode::Keyword(k) => {
+                self.visit_expr(k.value());
                 return TraversalSignal::Skip;
             }
-            ast::AnyNodeRef::ExprAttribute(a) => {
-                self.visit_expr(&a.value);
+            ast::AnyNode::ExprAttribute(a) => {
+                self.visit_expr(a.value());
                 return TraversalSignal::Skip;
             }
             _ => return TraversalSignal::Traverse,
         };
         if name.starts_with('_')
             && name.contains("__")
-            && !self.skipped.iter().any(|r| r.contains_range(node.range()))
+            && !self
+                .skipped
+                .iter()
+                .any(|r| r.contains_range(node.syntax_node().range()))
         {
-            if let ast::AnyNodeRef::ExprName(n) = node
-                && n.ctx.is_del()
-                && let Some(scope) = self.index.try_expression_scope_id(&ExprRef::Name(n))
+            if let ast::AnyNode::ExprName(n) = node
+                && n.ctx().is_del()
+                && let Some(scope) = self.index.try_expression_scope_id(&Expr::from(n))
             {
                 self.deletes
                     .entry((scope, name))
                     .or_default()
                     .push(n.range());
             }
-            self.names.entry(name).or_default().push(node.range());
+            self.names
+                .entry(name)
+                .or_default()
+                .push(node.syntax_node().range());
         }
         TraversalSignal::Skip
     }
@@ -85,7 +91,7 @@ impl Session {
                     .find_map(|(_, s)| match s.node() {
                         NodeWithScopeKind::Class(c) => {
                             let c = c.node(parsed);
-                            Some(TextRange::new(c.body[0].start(), c.end()))
+                            Some(TextRange::new(c.body().at(0).start(), c.end()))
                         }
                         NodeWithScopeKind::Function(f) => Some(f.node(parsed).range()),
                         _ => None,
@@ -117,7 +123,7 @@ impl Session {
                     if let Some(at) = stores.chain(deletes).find(|&range| {
                         !skipped.iter().any(|r| r.contains_range(range))
                             && !source.type_guards.iter().any(|&i| {
-                                let stmt = &parsed.suite()[i];
+                                let stmt = &parsed.suite().at(i);
                                 stmt.is_if_stmt() && stmt.range().contains_range(range)
                             })
                     }) {
@@ -163,7 +169,7 @@ impl Session {
                         .ancestor_scopes(scope)
                         .find_map(|(_, frame)| match frame.node() {
                             NodeWithScopeKind::Class(owner) => {
-                                Some(owner.node(parsed).name.as_str())
+                                Some(owner.node(parsed).name().as_str())
                             }
                             _ => None,
                         })
@@ -182,9 +188,9 @@ impl Session {
                 // and duplicate spellings in the same class namespace.
                 if let NodeWithScopeKind::Class(owner) = index.scope(scope).node()
                     && site(key).is_none()
-                    && owner.node(parsed).body.iter().any(|statement| {
-                        matches!(statement, ast::Stmt::FunctionDef(method)
-                            if method.name.range() == *at)
+                    && owner.node(parsed).body().iter().any(|statement| {
+                        matches!(statement.classify(), ast::StmtKind::FunctionDef(method)
+                            if method.name().range() == *at)
                     })
                     && locations.names[raw]
                         .iter()

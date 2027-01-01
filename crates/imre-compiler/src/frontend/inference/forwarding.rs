@@ -9,15 +9,15 @@ impl Inference {
     pub(super) fn can_defer(
         &self,
         checker: &Checker<'_>,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         signature: &Signature,
-        node: &ast::Expr,
+        node: ast::Expr<'_>,
         target: usize,
     ) -> bool {
         node.is_name_expr()
-            && call.arguments.keywords.is_empty()
+            && call.arguments().keywords().is_empty()
             && !calls::has_unpacking(call)
-            && call.arguments.args.len() == signature.params.len()
+            && call.arguments().args().len() == signature.params.len()
             && signature.params.iter().all(|p| p.kind.accepts_positional())
             && matches!(checker.resolve(node), Some(Binding::Definition(def))
                 if checker.functions.get(&def).is_some_and(|s| s.id == target && !s.asynchronous))
@@ -41,9 +41,16 @@ impl Inference {
         if checker.functions.get(&def)?.id != signature.id || signature.asynchronous {
             return None;
         }
-        let definition = checker.graph.modules[def.module].parsed.suite()[def.statement]
+        let definition = checker.graph.modules[def.module]
+            .parsed
+            .suite()
+            .at(def.statement)
             .as_function_def_stmt()?;
-        let [ast::Stmt::Return(ret)] = checker.function_statements(definition) else {
+        let Some([ast::StmtKind::Return(ret)]) = checker
+            .function_statements(definition)
+            .as_array()
+            .map(|nodes| nodes.map(|node| node.classify()))
+        else {
             return None;
         };
         let parameter = |name: &str| signature.params.iter().position(|p| p.name == name);
@@ -51,52 +58,54 @@ impl Inference {
             self.parameter(signature.id, parameter(name)?)
                 .filter(|&ty| ty != Type::Unrepresented)
         };
-        let (call, element) = match ret.value.as_deref()? {
-            ast::Expr::Call(call) => (call, None),
-            ast::Expr::ListComp(comp) => {
-                let [clause] = comp.generators.as_slice() else {
-                    return None;
-                };
-                let name = clause.target.as_name_expr()?.id.as_str();
-                if clause.is_async || !clause.ifs.is_empty() || parameter(name).is_some() {
+        let (call, element) = match (ret.value()?).classify() {
+            ast::ExprKind::Call(call) => (call, None),
+            ast::ExprKind::ListComp(comp) => {
+                let [clause] = comp.generators().as_array()?;
+                let name = clause.target().as_name_expr()?.id();
+                if clause.is_async() || !clause.ifs().is_empty() || parameter(name).is_some() {
                     return None;
                 }
-                let ty = match &clause.iter {
-                    ast::Expr::Name(n) => checker.types.element(known(n.id.as_str())?)?,
-                    ast::Expr::Call(c)
-                        if c.func.as_name_expr()?.id == "range"
+                let ty = match clause.iter().classify() {
+                    ast::ExprKind::Name(n) => checker.types.element(known(n.id())?)?,
+                    ast::ExprKind::Call(c)
+                        if c.func().as_name_expr()?.id() == "range"
                             && parameter("range").is_none()
-                            && checker.graph.resolve(def.module, &c.func).is_none() =>
+                            && checker.graph.resolve(def.module, c.func()).is_none() =>
                     {
                         Type::Int
                     }
                     _ => return None,
                 };
-                (comp.elt.as_call_expr()?, Some((name, ty)))
+                (comp.elt().as_call_expr()?, Some((name, ty)))
             }
             _ => return None,
         };
-        if parameter(call.func.as_name_expr()?.id.as_str())? != callback
-            || !call.arguments.keywords.is_empty()
+        if parameter(call.func().as_name_expr()?.id())? != callback
+            || !call.arguments().keywords().is_empty()
             || calls::has_unpacking(call)
-            || self.pending.borrow()[target].params.len() != call.arguments.args.len()
+            || self.pending.borrow()[target].params.len() != call.arguments().args().len()
         {
             return None;
         }
-        let layout = |arg: &ast::Expr| {
-            let name = arg.as_name_expr()?.id.as_str();
+        let layout = |arg: ast::Expr<'_>| {
+            let name = arg.as_name_expr()?.id();
             match element {
                 Some((local, ty)) if name == local => Some(ty),
                 _ => known(name),
             }
         };
         let inputs = call
-            .arguments
-            .args
+            .arguments()
+            .args()
             .iter()
             .map(|arg| {
-                if let ast::Expr::Tuple(tuple) = arg {
-                    let fields = tuple.elts.iter().map(layout).collect::<Option<Vec<_>>>()?;
+                if let ast::ExprKind::Tuple(tuple) = arg.classify() {
+                    let fields = tuple
+                        .elts()
+                        .iter()
+                        .map(layout)
+                        .collect::<Option<Vec<_>>>()?;
                     Some(checker.types.tuple(fields))
                 } else {
                     layout(arg)

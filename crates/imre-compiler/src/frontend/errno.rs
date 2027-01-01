@@ -14,17 +14,17 @@ pub(super) fn module() -> Expr {
 
 impl Checker<'_> {
     /// All import spellings project the same module object and target registry.
-    pub(super) fn errno_value(&self, target: Binding, expression: &ast::Expr) -> Option<Expr> {
+    pub(super) fn errno_value(&self, target: Binding, expression: ast::Expr<'_>) -> Option<Expr> {
         match target {
             Binding::IntrinsicModule(crate::modules::IntrinsicModule::Errno) => Some(module()),
             Binding::Intrinsic(Intrinsic::ErrnoFrom(slot)) => {
                 Some(self.errno_attribute(module(), &self.graph.errno_names[slot]))
             }
             Binding::Intrinsic(Intrinsic::ErrnoAttribute) => {
-                let ast::Expr::Attribute(attr) = expression else {
+                let ast::ExprKind::Attribute(attr) = expression.classify() else {
                     return None;
                 };
-                Some(self.errno_attribute(module(), attr.attr.as_str()))
+                Some(self.errno_attribute(module(), attr.attr().as_str()))
             }
             _ => None,
         }
@@ -73,7 +73,7 @@ impl Checker<'_> {
     pub(super) fn errno_builtin(
         &self,
         name: &str,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         args: &[Expr],
     ) -> Result<Expr, String> {
         let owner = args[0].clone();
@@ -83,9 +83,12 @@ impl Checker<'_> {
         if name == "getattr"
             && let [_, key, default] = args
         {
-            let key = self.coerce(key.clone(), Type::Str, &call.arguments.args[1])?;
-            let default =
-                self.coerce(default.clone(), Type::ObjectValue, &call.arguments.args[2])?;
+            let key = self.coerce(key.clone(), Type::Str, &call.arguments().args().at(1))?;
+            let default = self.coerce(
+                default.clone(),
+                Type::ObjectValue,
+                &call.arguments().args().at(2),
+            )?;
             return Ok(op(
                 Op::DefaultLookup,
                 Type::ObjectValue,
@@ -95,20 +98,20 @@ impl Checker<'_> {
         let [_, key] = args else {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "module attribute lookup requires a name string",
             ));
         };
         if name == "getattr"
-            && let ast::Expr::StringLiteral(lit) = &call.arguments.args[1]
+            && let ast::ExprKind::StringLiteral(lit) = call.arguments().args().at(1).classify()
         {
-            return Ok(self.errno_attribute(owner, lit.value.to_str()));
+            return Ok(self.errno_attribute(owner, lit.value().to_str()));
         }
-        let key = self.coerce(key.clone(), Type::Str, &call.arguments.args[1])?;
+        let key = self.coerce(key.clone(), Type::Str, &call.arguments().args().at(1))?;
         Ok(match name {
             "hasattr" => op(Op::Has, Type::Bool, vec![owner, key]),
             "getattr" => op(Op::Lookup, Type::ObjectValue, vec![owner, key]),
-            _ => return Err(error(self.source, call, "vars takes exactly one module")),
+            _ => return Err(error(self.source, &call, "vars takes exactly one module")),
         })
     }
 }

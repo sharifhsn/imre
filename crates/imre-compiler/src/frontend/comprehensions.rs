@@ -46,8 +46,7 @@ pub(super) struct Helpers {
     /// captured context. They have no receiver edge back to their holder.
     pub(super) unbound_locals: RefCell<HashSet<usize>>,
     /// Lifted functions normally leave scope after checking their enclosing body.
-    pub(super) local_annotations:
-        RefCell<HashMap<usize, (ModuleId, std::rc::Rc<ast::StmtFunctionDef>)>>,
+    pub(super) local_annotations: RefCell<HashMap<usize, (ModuleId, crate::classes::MethodSource)>>,
 }
 
 impl Helpers {
@@ -124,15 +123,15 @@ pub(super) trait ClauseLowering: Sized {
     type Body;
 
     fn before_pull(&mut self, _plan: &Plan<'_>, _depth: usize) {}
-    fn input(&mut self, clause: &ast::Comprehension) -> StdResult<Self::Input, Self::Error>;
+    fn input(&mut self, clause: ast::Comprehension<'_>) -> StdResult<Self::Input, Self::Error>;
     fn with_target(
         &mut self,
-        target: &ast::Expr,
+        target: ast::Expr<'_>,
         input: Self::Input,
         output: Output<'_>,
         body: impl FnOnce(&mut Self) -> StdResult<(Vec<Expr>, Self::Body), Self::Error>,
     ) -> StdResult<Self::Body, Self::Error>;
-    fn filter(&mut self, test: &ast::Expr) -> StdResult<Expr, Self::Error>;
+    fn filter(&mut self, test: ast::Expr<'_>) -> StdResult<Expr, Self::Error>;
 
     fn comprehension_loop<'p>(
         &mut self,
@@ -141,10 +140,10 @@ pub(super) trait ClauseLowering: Sized {
         input: Self::Input,
         emit: &mut impl FnMut(&mut Self, Output<'p>, &[Expr]) -> StdResult<Self::Body, Self::Error>,
     ) -> StdResult<Self::Body, Self::Error> {
-        let clause = &plan.clauses[depth];
-        self.with_target(&clause.target, input, plan.output, |scope| {
+        let clause = &plan.clauses.at(depth);
+        self.with_target(clause.target(), input, plan.output, |scope| {
             let conditions = clause
-                .ifs
+                .ifs()
                 .iter()
                 .map(|test| scope.filter(test))
                 .collect::<StdResult<Vec<_>, _>>()?;
@@ -168,7 +167,7 @@ pub(super) trait EagerDisplay: ClauseLowering<Body = Vec<Statement>> {
     }
     fn collection_key(
         &mut self,
-        key: &ast::Expr,
+        key: ast::Expr<'_>,
         expected: Option<Type>,
         guarded: Option<(usize, usize)>,
     ) -> StdResult<Expr, Self::Error>;
@@ -282,13 +281,13 @@ impl ClauseLowering for Checker<'_> {
         self.forget_comprehension_writes(plan, depth)
     }
 
-    fn input(&mut self, clause: &ast::Comprehension) -> Result<Iteration, String> {
-        self.iteration_input(&clause.iter, None, clause.is_async)
+    fn input(&mut self, clause: ast::Comprehension<'_>) -> Result<Iteration, String> {
+        self.iteration_input(clause.iter(), None, clause.is_async())
     }
 
     fn with_target(
         &mut self,
-        target: &ast::Expr,
+        target: ast::Expr<'_>,
         input: Iteration,
         _: Output<'_>,
         body: impl FnOnce(&mut Self) -> Result<(Vec<Expr>, Vec<Statement>), String>,
@@ -297,7 +296,7 @@ impl ClauseLowering for Checker<'_> {
         self.lower_iteration_after(
             (target, None),
             input,
-            &[],
+            Default::default(),
             Vec::new(),
             None,
             |checker, output| {
@@ -313,7 +312,7 @@ impl ClauseLowering for Checker<'_> {
         .map(|(body, _)| body)
     }
 
-    fn filter(&mut self, test: &ast::Expr) -> Result<Expr, String> {
+    fn filter(&mut self, test: ast::Expr<'_>) -> Result<Expr, String> {
         let condition = self.condition(test)?;
         self.apply_facts(test, true);
         Ok(condition)
@@ -329,7 +328,7 @@ impl EagerDisplay for Checker<'_> {
 
     fn collection_key(
         &mut self,
-        key: &ast::Expr,
+        key: ast::Expr<'_>,
         expected: Option<Type>,
         guarded: Option<(usize, usize)>,
     ) -> Result<Expr, String> {
@@ -338,9 +337,9 @@ impl EagerDisplay for Checker<'_> {
             .map(|(key, _)| key);
         let value = self.guarded_element(key, expected, guarded)?;
         if expected == Some(Type::ObjectValue) {
-            self.check_boxed_mapping_key(&value, key)?;
+            self.check_boxed_mapping_key(&value, &key)?;
         } else {
-            self.check_dictionary_key(value.ty, key)?;
+            self.check_dictionary_key(value.ty, &key)?;
         }
         Ok(value)
     }
@@ -381,7 +380,7 @@ impl EagerDisplay for Checker<'_> {
                     if !self.comprehension_key(value.ty) {
                         return Err(error(
                             self.source,
-                            item,
+                            &item,
                             "set elements must be int, str, bytes, Path, or immutable scalar tuples",
                         ));
                     }
@@ -397,9 +396,10 @@ impl EagerDisplay for Checker<'_> {
 
 /// Writes on the backedge of this loop invalidate earlier narrowing facts.
 fn repeated_writes(plan: &Plan<'_>, depth: usize) -> HashSet<String> {
-    plan.clauses[depth..]
+    plan.clauses
+        .slice(depth..)
         .iter()
-        .flat_map(|clause| std::iter::once(&clause.target).chain(clause.ifs.iter()))
+        .flat_map(|clause| std::iter::once(clause.target()).chain(clause.ifs().iter()))
         .chain(plan.output.elements())
         .flat_map(narrowing::expression_assignments)
         .collect()
@@ -412,32 +412,32 @@ struct FunctionReads {
     bound: Vec<HashSet<String>>,
 }
 
-pub(super) fn function_reads(function: &ast::StmtFunctionDef) -> HashSet<String> {
+pub(super) fn function_reads(function: ast::StmtFunctionDef<'_>) -> HashSet<String> {
     let mut reads = FunctionReads::default();
     reads.visit_function(function);
     reads.names
 }
 
 impl FunctionReads {
-    fn visit_function(&mut self, function: &ast::StmtFunctionDef) {
-        let mut bound = narrowing::assigned_names(&function.body);
-        bound.extend(closed_calls::parameters(&function.parameters).map(|p| p.name.to_string()));
+    fn visit_function(&mut self, function: ast::StmtFunctionDef<'_>) {
+        let mut bound = narrowing::assigned_names(function.body());
+        bound.extend(closed_calls::parameters(function.parameters()).map(|p| p.name().to_string()));
         self.bound.push(bound);
-        self.visit_body(&function.body);
+        self.visit_body(function.body());
         self.bound.pop();
     }
 }
 
 impl<'a> Visitor<'a> for FunctionReads {
-    fn visit_stmt(&mut self, statement: &'a ast::Stmt) {
-        if let ast::Stmt::FunctionDef(function) = statement {
+    fn visit_stmt(&mut self, statement: ast::Stmt<'a>) {
+        if let ast::StmtKind::FunctionDef(function) = statement.classify() {
             self.visit_function(function);
         } else {
-            walk_stmt(self, statement);
+            walk_stmt(self, statement.classify());
         }
     }
 
-    fn visit_expr(&mut self, expression: &'a ast::Expr) {
+    fn visit_expr(&mut self, expression: ast::Expr<'a>) {
         self.names.extend(
             function_scope::expression_reads(expression)
                 .into_iter()
@@ -461,13 +461,11 @@ pub(super) struct ComprehensionScope {
 impl Checker<'_> {
     /// Pure projections need no hashing for up to two elements. A pair uses
     /// ordinary integer equality, including independently allocated huge values.
-    pub(super) fn short_set_len(&mut self, source: &ast::Expr, set: &Expr) -> Option<Expr> {
-        let ast::Expr::SetComp(display) = source else {
+    pub(super) fn short_set_len(&mut self, source: ast::Expr<'_>, set: &Expr) -> Option<Expr> {
+        let ast::ExprKind::SetComp(display) = source.classify() else {
             return None;
         };
-        let [clause] = display.generators.as_slice() else {
-            return None;
-        };
+        let [clause] = display.generators().as_array()?;
         let ExprKind::Scope { body, .. } = &set.kind else {
             return None;
         };
@@ -483,22 +481,24 @@ impl Checker<'_> {
         let Some(Statement::Assign(_, input)) = iteration.first() else {
             return None;
         };
-        let (ast::Expr::Name(source), ExprKind::Local(slot)) = (&clause.iter, &input.kind) else {
+        let (ast::ExprKind::Name(source), ExprKind::Local(slot)) =
+            (clause.iter().classify(), &input.kind)
+        else {
             return None;
         };
-        if !clause.ifs.is_empty() || self.names.get(source.id.as_str()) != Some(slot) {
+        if !clause.ifs().is_empty() || self.names.get(source.id()) != Some(slot) {
             return None;
         }
-        let ast::Expr::Name(target) = &clause.target else {
+        let ast::ExprKind::Name(target) = clause.target().classify() else {
             return None;
         };
-        let mut expression = display.elt.as_ref();
+        let mut expression = display.elt();
         let mut fields = Vec::new();
-        while let ast::Expr::Attribute(attribute) = expression {
-            fields.push(attribute.attr.as_str());
-            expression = &attribute.value;
+        while let ast::ExprKind::Attribute(attribute) = expression.classify() {
+            fields.push(attribute.attr().as_str());
+            expression = attribute.value();
         }
-        if !matches!(expression, ast::Expr::Name(name) if name.id == target.id) {
+        if !matches!(expression.classify(), ast::ExprKind::Name(name) if name.id() == target.id()) {
             return None;
         }
         let element = self.types.element(input.ty)?;
@@ -560,11 +560,16 @@ impl Checker<'_> {
 
     pub(super) fn comprehension(
         &mut self,
-        expression: &ast::Expr,
+        expression: ast::Expr<'_>,
         expected: Option<Type>,
     ) -> Result<Expr, String> {
-        let display = Plan::from_expr(expression)
-            .ok_or_else(|| error(self.source, expression, "unsupported comprehension display"))?;
+        let display = Plan::from_expr(expression).ok_or_else(|| {
+            error(
+                self.source,
+                &expression,
+                "unsupported comprehension display",
+            )
+        })?;
         self.comprehension_display(&display, Collector::Display(expected), None)
     }
 
@@ -574,7 +579,7 @@ impl Checker<'_> {
         collector: Collector,
         join: Option<&mut row_joins::RowJoin<'_>>,
     ) -> Result<Expr, String> {
-        let mut input = self.input(&display.clauses[0])?;
+        let mut input = self.input(display.clauses.at(0))?;
         // A Python iterator owns its pulls and method dispatch. Only a plain
         // container can supply the exact operand required by a bulk filter.
         if !self.graph.plain_native
@@ -609,7 +614,7 @@ impl Checker<'_> {
         let list_input = if !self.graph.plain_native
             && matches!(collector, Collector::Display(_))
             && matches!(display.output, Output::List(_))
-            && matches!(display.clauses, [clause] if clause.ifs.is_empty())
+            && matches!(display.clauses.as_array(), Some([clause]) if clause.ifs().is_empty())
             && let Iteration::Container {
                 iterable,
                 items: false,
@@ -625,11 +630,16 @@ impl Checker<'_> {
         let mut mapping = None;
         let mut integers = None;
         let mut candidate = join.and_then(|join| match display.clauses {
-            [clause] if clause.ifs.is_empty() => Some((
-                join,
-                clause.target.as_name_expr()?,
-                self.join_candidate(&input),
-            )),
+            items0
+                if let Some([clause]) = items0.as_array()
+                    && clause.ifs().is_empty() =>
+            {
+                Some((
+                    join,
+                    clause.target().as_name_expr()?,
+                    self.join_candidate(&input),
+                ))
+            }
             _ => None,
         });
         let discarded = self.discarded_function_body();
@@ -651,7 +661,7 @@ impl Checker<'_> {
                     }
                 }
                 if let Some((join, name, row)) = candidate.take()
-                    && let Some(&target) = cx.names.get(name.id.as_str())
+                    && let Some(&target) = cx.names.get(name.id())
                 {
                     join.check(cx, row, target, item);
                 }
@@ -721,7 +731,7 @@ impl Checker<'_> {
                     }
                 }
             };
-            let passes = display.clauses[0].ifs.iter().all(|test| {
+            let passes = display.clauses.at(0).ifs().iter().all(|test| {
                 bind(test);
                 ast::helpers::Truthiness::from_expr(test, |_| false).into_bool() == Some(true)
             });
@@ -771,8 +781,8 @@ impl Checker<'_> {
         else {
             return None;
         };
-        let target = display.clauses[0].target.as_name_expr()?;
-        if self.names.get(target.id.as_str()) != Some(key) {
+        let target = display.clauses.at(0).target().as_name_expr()?;
+        if self.names.get(target.id()) != Some(key) {
             return None;
         }
         let mut text = text.clone();
@@ -792,9 +802,7 @@ impl Checker<'_> {
 
     /// The fused gather reads the same mapping as the accepted character lookup.
     fn dictionary_gather_mapping(&self, display: &Plan<'_>, item: &Expr) -> Option<Expr> {
-        let [clause] = display.clauses else {
-            return None;
-        };
+        let [clause] = display.clauses.as_array()?;
         let ExprKind::Builtin(Builtin::DictGet, operands) = &item.kind else {
             return None;
         };
@@ -804,8 +812,8 @@ impl Checker<'_> {
         let ExprKind::Local(key) = &key.kind else {
             return None;
         };
-        (clause.ifs.is_empty()
-            && self.names.get(clause.target.as_name_expr()?.id.as_str()) == Some(key)
+        (clause.ifs().is_empty()
+            && self.names.get(clause.target().as_name_expr()?.id()) == Some(key)
             && self.types.mapping(mapping.ty) == Some((Type::Str, Type::Int))
             && matches!(
                 mapping.kind,
@@ -901,7 +909,7 @@ impl Checker<'_> {
 
     fn guarded_element(
         &mut self,
-        expression: &ast::Expr,
+        expression: ast::Expr<'_>,
         expected: Option<Type>,
         guarded: Option<(usize, usize)>,
     ) -> Result<Expr, String> {
@@ -980,14 +988,14 @@ mod tests {
         for (id, stmt) in graph.modules[module]
             .parsed
             .syntax()
-            .body
+            .body()
             .iter()
             .enumerate()
         {
-            let ast::Stmt::Expr(stmt) = stmt else {
+            let ast::StmtKind::Expr(stmt) = stmt.classify() else {
                 unreachable!()
             };
-            let value = checker.expr(&stmt.value).unwrap();
+            let value = checker.expr(stmt.value()).unwrap();
             assert_eq!(value.ty, [Type::Int, Type::Int, Type::ListInt][id]);
             let ExprKind::Scope { body, .. } = value.kind else {
                 panic!("expected the checked display in its owning function")

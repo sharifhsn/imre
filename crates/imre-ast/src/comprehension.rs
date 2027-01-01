@@ -44,20 +44,22 @@ pub fn unpacking_error(
 
 #[derive(Clone, Copy, Debug)]
 pub enum Output<'a> {
-    List(&'a ast::Expr),
-    Set(&'a ast::Expr),
-    Dict(&'a ast::Expr, &'a ast::Expr),
-    Generator(&'a ast::Expr),
+    List(ast::Expr<'a>),
+    Set(ast::Expr<'a>),
+    Dict(ast::Expr<'a>, ast::Expr<'a>),
+    Generator(ast::Expr<'a>),
 }
 
 impl<'a> Output<'a> {
     /// Read the result and clauses of a comprehension expression.
-    pub fn from_expr(expr: &'a ast::Expr) -> Option<(Self, &'a [ast::Comprehension])> {
-        Some(match expr {
-            ast::Expr::ListComp(c) => (Self::List(&c.elt), &c.generators),
-            ast::Expr::SetComp(c) => (Self::Set(&c.elt), &c.generators),
-            ast::Expr::DictComp(c) => (Self::Dict(c.key.as_deref()?, &c.value), &c.generators),
-            ast::Expr::Generator(c) => (Self::Generator(&c.elt), &c.generators),
+    pub fn from_expr(
+        expr: ast::Expr<'a>,
+    ) -> Option<(Self, ast::NodeList<'a, ast::kind::Comprehension>)> {
+        Some(match expr.classify() {
+            ast::ExprKind::ListComp(c) => (Self::List(c.elt()), c.generators()),
+            ast::ExprKind::SetComp(c) => (Self::Set(c.elt()), c.generators()),
+            ast::ExprKind::DictComp(c) => (Self::Dict(c.key()?, c.value()), c.generators()),
+            ast::ExprKind::Generator(c) => (Self::Generator(c.elt()), c.generators()),
             _ => return None,
         })
     }
@@ -71,14 +73,14 @@ impl<'a> Output<'a> {
         }
     }
 
-    pub fn key(self) -> Option<&'a ast::Expr> {
+    pub fn key(self) -> Option<ast::Expr<'a>> {
         match self {
             Self::Dict(key, _) => Some(key),
             _ => None,
         }
     }
 
-    pub fn value(self) -> &'a ast::Expr {
+    pub fn value(self) -> ast::Expr<'a> {
         match self {
             Self::List(value)
             | Self::Set(value)
@@ -88,7 +90,7 @@ impl<'a> Output<'a> {
     }
 
     /// Insertion evaluates the key before the value for a dictionary display.
-    pub fn elements(self) -> impl Iterator<Item = &'a ast::Expr> {
+    pub fn elements(self) -> impl Iterator<Item = ast::Expr<'a>> {
         self.key().into_iter().chain(std::iter::once(self.value()))
     }
 }
@@ -96,37 +98,39 @@ impl<'a> Output<'a> {
 /// An operand evaluated inside the comprehension, including its assignment targets.
 #[derive(Clone, Copy)]
 pub enum BodyOperand<'a> {
-    Target(&'a ast::Expr),
-    Value(&'a ast::Expr),
+    Target(ast::Expr<'a>),
+    Value(ast::Expr<'a>),
 }
 
 pub struct Plan<'a> {
-    pub outer: &'a ast::Expr,
-    pub clauses: &'a [ast::Comprehension],
+    pub outer: ast::Expr<'a>,
+    pub clauses: ast::NodeList<'a, ast::kind::Comprehension>,
     pub output: Output<'a>,
 }
 
 /// The only clause whose iterable expression is evaluated by the caller.
-pub fn outer_clause(clauses: &[ast::Comprehension]) -> &ast::Comprehension {
+pub fn outer_clause(
+    clauses: ast::NodeList<'_, ast::kind::Comprehension>,
+) -> ast::Comprehension<'_> {
     clauses
         .first()
         .expect("comprehension has an outer iterable")
 }
 
 impl<'a> Plan<'a> {
-    pub fn from_expr(expr: &'a ast::Expr) -> Option<Self> {
+    pub fn from_expr(expr: ast::Expr<'a>) -> Option<Self> {
         let (output, clauses) = Output::from_expr(expr)?;
         Some(Self::new(clauses, output))
     }
 
-    pub fn generator(expr: &'a ast::ExprGenerator) -> Self {
-        Self::new(&expr.generators, Output::Generator(&expr.elt))
+    pub fn generator(expr: ast::ExprGenerator<'a>) -> Self {
+        Self::new(expr.generators(), Output::Generator(expr.elt()))
     }
 
-    pub fn new(clauses: &'a [ast::Comprehension], output: Output<'a>) -> Self {
+    pub fn new(clauses: ast::NodeList<'a, ast::kind::Comprehension>, output: Output<'a>) -> Self {
         let outer = outer_clause(clauses);
         Self {
-            outer: &outer.iter,
+            outer: outer.iter(),
             clauses,
             output,
         }
@@ -142,10 +146,10 @@ impl<'a> Plan<'a> {
         self.clauses.iter().any(|clause| {
             let mut bound = false;
             visit_target_leaves(
-                &clause.target,
+                clause.target(),
                 |_| Ok(()),
                 |leaf| {
-                    bound |= matches!(leaf, ast::Expr::Name(target) if target.id.as_str() == name);
+                    bound |= matches!(leaf.classify(), ast::ExprKind::Name(target) if target.id() == name);
                 },
             )
             .expect("collecting names without validation");
@@ -161,7 +165,7 @@ impl<'a> Plan<'a> {
     /// Collect declarations and visit the expressions evaluated to store into their targets.
     pub fn target_bindings<T: Default + Extend<String>>(
         &self,
-        visit: impl FnMut(&'a ast::Expr),
+        visit: impl FnMut(ast::Expr<'a>),
     ) -> T {
         self.target_names_with(|_| Ok(()), visit)
             .expect("collecting names without validation")
@@ -176,11 +180,11 @@ impl<'a> Plan<'a> {
     fn target_names_with<T: Default + Extend<String>>(
         &self,
         invalid: impl Fn(InvalidTarget) -> Result<(), InvalidTarget>,
-        mut visit: impl FnMut(&'a ast::Expr),
+        mut visit: impl FnMut(ast::Expr<'a>),
     ) -> Result<T, InvalidTarget> {
         let mut names = T::default();
         for clause in self.clauses {
-            visit_target(&clause.target, &mut names, &invalid, &mut visit)?;
+            visit_target(clause.target(), &mut names, &invalid, &mut visit)?;
         }
         Ok(names)
     }
@@ -193,15 +197,15 @@ impl<'a> Plan<'a> {
             .enumerate()
             .flat_map(|(depth, clause)| {
                 (depth > 0)
-                    .then_some(BodyOperand::Value(&clause.iter))
+                    .then_some(BodyOperand::Value(clause.iter()))
                     .into_iter()
-                    .chain(std::iter::once(BodyOperand::Target(&clause.target)))
-                    .chain(clause.ifs.iter().map(BodyOperand::Value))
+                    .chain(std::iter::once(BodyOperand::Target(clause.target())))
+                    .chain(clause.ifs().iter().map(BodyOperand::Value))
             })
             .chain(self.output.elements().map(BodyOperand::Value))
     }
 
-    pub fn visit_body(&self, mut visit: impl FnMut(&'a ast::Expr)) {
+    pub fn visit_body(&self, mut visit: impl FnMut(ast::Expr<'a>)) {
         for operand in self.body_operands() {
             match operand {
                 BodyOperand::Value(expr) | BodyOperand::Target(expr) => visit(expr),
@@ -212,11 +216,11 @@ impl<'a> Plan<'a> {
     /// Collect the private scope's bindings and visit its reads in symbol-table order.
     pub fn scope_bindings<T: Default + Extend<String>>(
         &self,
-        visit: impl FnMut(&'a ast::Expr),
+        visit: impl FnMut(ast::Expr<'a>),
     ) -> T {
         struct Reads<F>(F);
-        impl<'a, F: FnMut(&'a ast::Expr)> Visitor<'a> for Reads<F> {
-            fn visit_expr(&mut self, expr: &'a ast::Expr) {
+        impl<'a, F: FnMut(ast::Expr<'a>)> Visitor<'a> for Reads<F> {
+            fn visit_expr(&mut self, expr: ast::Expr<'a>) {
                 (self.0)(expr);
             }
         }
@@ -239,15 +243,15 @@ impl<'a> Plan<'a> {
     pub(super) fn visit_symbol_body<V: Visitor<'a>>(
         &self,
         visitor: &mut V,
-        mut target: impl FnMut(&mut V, &'a ast::Expr),
-        iterable: impl Fn(&mut V, &'a ast::Expr),
+        mut target: impl FnMut(&mut V, ast::Expr<'a>),
+        iterable: impl Fn(&mut V, ast::Expr<'a>),
     ) {
         for (depth, clause) in self.clauses.iter().enumerate() {
-            target(visitor, &clause.target);
+            target(visitor, clause.target());
             if depth > 0 {
-                iterable(visitor, &clause.iter);
+                iterable(visitor, clause.iter());
             }
-            for test in &clause.ifs {
+            for test in clause.ifs() {
                 visitor.visit_expr(test);
             }
         }
@@ -260,7 +264,7 @@ impl<'a> Plan<'a> {
     /// Includes implicit awaits in async iteration, and excludes the acquisition
     /// expression which runs in the caller when constructing a generator.
     pub fn body_suspends(&self) -> bool {
-        if self.clauses.iter().any(|clause| clause.is_async) {
+        if self.clauses.iter().any(|clause| clause.is_async()) {
             return true;
         }
         let mut scan = Suspension::default();
@@ -277,7 +281,7 @@ impl<'a> Plan<'a> {
 
 /// Recognize yield, await and implicit asynchronous pulls in this scope.
 /// Nested lazy bodies begin executing only when their generator is advanced.
-pub fn expression_suspends(expression: &ast::Expr) -> bool {
+pub fn expression_suspends(expression: ast::Expr<'_>) -> bool {
     let mut scan = Suspension {
         include_yield: true,
         ..Suspension::default()
@@ -295,48 +299,54 @@ pub enum InvalidTarget {
 
 /// Only names in a binding pattern become local. Analysis can collect names
 /// before its owning compiler reports a malformed assignment pattern.
-pub fn collect_target_names(target: &ast::Expr, names: &mut HashSet<String>) {
+pub fn collect_target_names(target: ast::Expr<'_>, names: &mut HashSet<String>) {
     let _ = visit_target(target, names, |_| Ok(()), |_| {});
 }
 
 /// Declare bindings left to right. Attribute and subscript receivers are
 /// expressions, and only an unpacking pattern may contain a starred target.
 pub fn try_collect_target_names(
-    target: &ast::Expr,
+    target: ast::Expr<'_>,
     names: &mut impl Extend<String>,
 ) -> Result<(), InvalidTarget> {
     visit_target(target, names, Err, |_| {})
 }
 
 fn visit_target<'a>(
-    target: &'a ast::Expr,
+    target: ast::Expr<'a>,
     names: &mut impl Extend<String>,
     invalid: impl Fn(InvalidTarget) -> Result<(), InvalidTarget>,
-    mut visit: impl FnMut(&'a ast::Expr),
+    mut visit: impl FnMut(ast::Expr<'a>),
 ) -> Result<(), InvalidTarget> {
-    visit_target_leaves(target, invalid, |leaf| match leaf {
-        ast::Expr::Name(name) => names.extend([name.id.to_string()]),
-        expr => visit(expr),
+    visit_target_leaves(target, invalid, |leaf| match leaf.classify() {
+        ast::ExprKind::Name(name) => names.extend([name.id().to_string()]),
+        _ => visit(leaf),
     })
 }
 
 /// Visit binding names and evaluated receivers in the order in which they occur in a target.
 pub(super) fn visit_target_leaves<'a>(
-    mut target: &'a ast::Expr,
+    mut target: ast::Expr<'a>,
     invalid: impl Fn(InvalidTarget) -> Result<(), InvalidTarget>,
-    mut visit: impl FnMut(&'a ast::Expr),
+    mut visit: impl FnMut(ast::Expr<'a>),
 ) -> Result<(), InvalidTarget> {
     let mut pending = Vec::new();
     loop {
-        match target {
-            ast::Expr::Name(_) | ast::Expr::Attribute(_) | ast::Expr::Subscript(_) => visit(target),
-            ast::Expr::Starred(star) => {
+        match target.classify() {
+            ast::ExprKind::Name(_) | ast::ExprKind::Attribute(_) | ast::ExprKind::Subscript(_) => {
+                visit(target)
+            }
+            ast::ExprKind::Starred(star) => {
                 invalid(InvalidTarget::BareStar)?;
-                target = &star.value;
+                target = star.value();
                 continue;
             }
-            ast::Expr::Tuple(ast::ExprTuple { elts, .. })
-            | ast::Expr::List(ast::ExprList { elts, .. }) => {
+            node @ (ast::ExprKind::Tuple(_) | ast::ExprKind::List(_)) => {
+                let elts = match node {
+                    ast::ExprKind::Tuple(t) => t.elts(),
+                    ast::ExprKind::List(l) => l.elts(),
+                    _ => unreachable!(),
+                };
                 if elts
                     .iter()
                     .filter(|elt| elt.is_starred_expr())
@@ -345,10 +355,11 @@ pub(super) fn visit_target_leaves<'a>(
                 {
                     invalid(InvalidTarget::MultipleStars)?;
                 }
-                pending.extend(elts.iter().rev().map(|item| match item {
-                    ast::Expr::Starred(star) => star.value.as_ref(),
-                    item => item,
-                }));
+                pending.extend(
+                    elts.iter()
+                        .rev()
+                        .map(|item| item.as_starred_expr().map_or(item, |star| star.value())),
+                );
             }
             _ => {
                 invalid(InvalidTarget::Unsupported)?;
@@ -365,11 +376,11 @@ pub(super) fn visit_target_leaves<'a>(
 #[derive(Default)]
 struct Suspension<'a> {
     include_yield: bool,
-    pending: Vec<&'a ast::Expr>,
+    pending: Vec<ast::Expr<'a>>,
 }
 
 impl<'a> Visitor<'a> for Suspension<'a> {
-    fn visit_expr(&mut self, expr: &'a ast::Expr) {
+    fn visit_expr(&mut self, expr: ast::Expr<'a>) {
         self.pending.push(expr);
     }
 }
@@ -377,24 +388,26 @@ impl<'a> Visitor<'a> for Suspension<'a> {
 impl Suspension<'_> {
     fn any(&mut self) -> bool {
         while let Some(expr) = self.pending.pop() {
-            match expr {
-                ast::Expr::Await(_) => return true,
-                ast::Expr::Yield(_) | ast::Expr::YieldFrom(_) if self.include_yield => return true,
-                ast::Expr::Lambda(lambda) => {
-                    if let Some(params) = &lambda.parameters {
+            match expr.classify() {
+                ast::ExprKind::Await(_) => return true,
+                ast::ExprKind::Yield(_) | ast::ExprKind::YieldFrom(_) if self.include_yield => {
+                    return true;
+                }
+                ast::ExprKind::Lambda(lambda) => {
+                    if let Some(params) = lambda.parameters() {
                         self.visit_parameters(params);
                     }
                 }
-                ast::Expr::Generator(generator) => {
-                    self.visit_expr(&outer_clause(&generator.generators).iter)
+                ast::ExprKind::Generator(generator) => {
+                    self.visit_expr(outer_clause(generator.generators()).iter())
                 }
-                expr => {
+                _ => {
                     if Output::from_expr(expr)
-                        .is_some_and(|(_, clauses)| clauses.iter().any(|c| c.is_async))
+                        .is_some_and(|(_, clauses)| clauses.iter().any(|c| c.is_async()))
                     {
                         return true;
                     }
-                    visitor::walk_expr(self, expr);
+                    visitor::walk_expr(self, expr.classify());
                 }
             }
         }
@@ -452,13 +465,13 @@ mod tests {
             let parsed = ruff_python_parser::parse_expression(source).unwrap();
             let plan = Plan::from_expr(parsed.expr()).unwrap();
             let outer = plan.outer.as_name_expr().unwrap();
-            assert_eq!((outer.id.as_str(), outer.ctx), ("source", Load));
+            assert_eq!((outer.id(), outer.ctx()), ("source", Load));
 
             let mut body = Vec::new();
             plan.visit_body(|operand| {
-                assert!(!std::ptr::eq(operand, plan.outer));
+                assert!(!ast::AstNode::is_same_node(operand, plan.outer));
                 let name = operand.as_name_expr().unwrap();
-                body.push((name.id.as_str(), name.ctx));
+                body.push((name.id(), name.ctx()));
             });
             assert_eq!(
                 body,
@@ -516,11 +529,11 @@ mod tests {
             try_collect_target_names(pattern.expr(), &mut names),
             Err(InvalidTarget::MultipleStars)
         );
-        let ast::Expr::Tuple(tuple) = pattern.expr() else {
+        let ast::ExprKind::Tuple(tuple) = pattern.expr().classify() else {
             unreachable!()
         };
         assert_eq!(
-            try_collect_target_names(&tuple.elts[0], &mut names),
+            try_collect_target_names(tuple.elts().at(0), &mut names),
             Err(InvalidTarget::BareStar)
         );
         collect_target_names(pattern.expr(), &mut names);

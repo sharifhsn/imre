@@ -5,9 +5,9 @@ use super::*;
 pub(super) fn marks_function(
     graph: &SourceGraph,
     module: ModuleId,
-    function: &ast::StmtFunctionDef,
+    function: ast::StmtFunctionDef<'_>,
 ) -> bool {
-    matches!(function.decorator_list.as_slice(), [decorator] if graph.resolve(module, &decorator.expression)
+    matches!(function.decorator_list().as_array(), Some([decorator]) if graph.resolve(module, decorator.expression())
         == Some(Binding::Intrinsic(Intrinsic::InspectCoroutine { mark: true })))
 }
 
@@ -97,18 +97,23 @@ fn builtin_plain_name(ty: Type, name: &str) -> bool {
 
 pub(super) fn class_has_name(base: &crate::classes::Class, name: &str) -> bool {
     base.static_bindings.contains_key(name)
-        || base.node.body.iter().any(|statement| match statement {
-            ast::Stmt::Assign(assign) => assign
-                .targets
-                .iter()
-                .any(|target| target.as_name_expr().is_some_and(|n| n.id == name)),
-            ast::Stmt::AnnAssign(assign) => {
-                assign.target.as_name_expr().is_some_and(|n| n.id == name)
-            }
-            ast::Stmt::FunctionDef(function) => function.name.as_str() == name,
-            ast::Stmt::ClassDef(class) => class.name.as_str() == name,
-            _ => false,
-        })
+        || base
+            .node()
+            .body()
+            .iter()
+            .any(|statement| match statement.classify() {
+                ast::StmtKind::Assign(assign) => assign
+                    .targets()
+                    .iter()
+                    .any(|target| target.as_name_expr().is_some_and(|n| n.id() == name)),
+                ast::StmtKind::AnnAssign(assign) => assign
+                    .target()
+                    .as_name_expr()
+                    .is_some_and(|n| n.id() == name),
+                ast::StmtKind::FunctionDef(function) => function.name().as_str() == name,
+                ast::StmtKind::ClassDef(class) => class.name().as_str() == name,
+                _ => false,
+            })
 }
 
 fn missing(types: &Types, name: &str, default: Option<Expr>) -> Expr {
@@ -153,20 +158,28 @@ fn missing(types: &Types, name: &str, default: Option<Expr>) -> Expr {
 impl Checker<'_> {
     pub(super) fn inspect_coroutine(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         mark: bool,
     ) -> Result<Expr, String> {
         let parameter = if mark { "func" } else { "obj" };
-        let node = match (
-            call.arguments.args.as_ref(),
-            call.arguments.keywords.as_ref(),
-        ) {
-            ([arg], []) => arg,
-            ([], [kw]) if kw.arg.as_deref() == Some(parameter) => &kw.value,
+        let node = match (call.arguments().args(), call.arguments().keywords()) {
+            (items0, items1)
+                if let Some([arg]) = items0.as_array()
+                    && let Some([]) = items1.as_array() =>
+            {
+                arg
+            }
+            (items0, items1)
+                if let Some([]) = items0.as_array()
+                    && let Some([kw]) = items1.as_array()
+                    && kw.arg().as_deref() == Some(parameter) =>
+            {
+                kw.value()
+            }
             _ => {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "coroutine inspection requires one argument",
                 ));
             }
@@ -186,7 +199,7 @@ impl Checker<'_> {
             }
             return Err(error(
                 self.source,
-                node,
+                &node,
                 "marking this coroutine function requires a dynamic function dictionary",
             ));
         }
@@ -210,7 +223,7 @@ impl Checker<'_> {
         }
         Err(error(
             self.source,
-            node,
+            &node,
             "coroutine inspection requires runtime attributes for this object",
         ))
     }
@@ -219,9 +232,9 @@ impl Checker<'_> {
         &self,
         receiver: Expr,
         method: ir::StrDescriptor,
-        attr: &ast::ExprAttribute,
+        attr: ast::ExprAttribute<'_>,
     ) -> Result<Expr, String> {
-        let text = match attr.attr.as_str() {
+        let text = match attr.attr().as_str() {
             "__objclass__" => {
                 return Ok(evaluated(
                     receiver,
@@ -233,7 +246,7 @@ impl Checker<'_> {
             _ => {
                 return Err(error(
                     self.source,
-                    attr,
+                    &attr,
                     "unsupported method descriptor attribute",
                 ));
             }
@@ -243,17 +256,25 @@ impl Checker<'_> {
 
     /// The supported descriptor values come from builtin type dictionaries.
     /// Other exact scalar values have no descriptor protocol.
-    pub(super) fn is_method_descriptor(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
-        let arg = match (
-            call.arguments.args.as_ref(),
-            call.arguments.keywords.as_ref(),
-        ) {
-            ([arg], []) => arg,
-            ([], [kw]) if kw.arg.as_deref() == Some("object") => &kw.value,
+    pub(super) fn is_method_descriptor(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
+        let arg = match (call.arguments().args(), call.arguments().keywords()) {
+            (items0, items1)
+                if let Some([arg]) = items0.as_array()
+                    && let Some([]) = items1.as_array() =>
+            {
+                arg
+            }
+            (items0, items1)
+                if let Some([]) = items0.as_array()
+                    && let Some([kw]) = items1.as_array()
+                    && kw.arg().as_deref() == Some("object") =>
+            {
+                kw.value()
+            }
             _ => {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "inspect.ismethoddescriptor requires one object",
                 ));
             }
@@ -273,7 +294,7 @@ impl Checker<'_> {
             _ => {
                 return Err(error(
                     self.source,
-                    arg,
+                    &arg,
                     "the native descriptor protocol for this type is unknown",
                 ));
             }
@@ -283,30 +304,36 @@ impl Checker<'_> {
 
     pub(super) fn invoke_descriptor(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         callable: Expr,
         method: ir::StrDescriptor,
     ) -> Result<Expr, String> {
         calls::reject_unpacking(call, self.source)?;
-        let Some((instance, tail)) = call.arguments.args.split_first() else {
+        let Some((instance, tail)) = call.arguments().args().split_first() else {
             self.graph
                 .checked_missing_argument(self.module, call.range());
             let message = format!("unbound method str.{}() needs an argument", method.name());
-            return self.descriptor_call_error(call, method, vec![callable], &[], message);
+            return self.descriptor_call_error(
+                call,
+                method,
+                vec![callable],
+                Default::default(),
+                message,
+            );
         };
         let receiver = self.expr(instance)?;
-        self.apply_str_descriptor(call, callable, method, receiver, instance, tail)
+        self.apply_str_descriptor(call, callable, method, receiver, &instance, tail)
     }
 
     /// Apply a builtin str descriptor to a receiver and the remaining call arguments.
     pub(super) fn apply_str_descriptor(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         callable: Expr,
         method: ir::StrDescriptor,
         receiver: Expr,
         instance: &impl Ranged,
-        tail: &[ast::Expr],
+        tail: ast::NodeList<'_, ast::kind::Expr>,
     ) -> Result<Expr, String> {
         let string_enum = matches!(receiver.ty, Type::StrEnum(_));
         let copy = string_enum && method == ir::StrDescriptor::ZFill;
@@ -338,25 +365,26 @@ impl Checker<'_> {
                 message,
             );
         }
-        let mut bound = call.clone();
-        bound.arguments.args = tail.iter().cloned().collect();
+        let rebound =
+            crate::syntax::rebind_call(call, call.func(), tail, call.arguments().keywords());
+        let bound = rebound.root();
         let receiver = Self::string_value(receiver);
         let result = if method.is_predicate() || mapping {
-            self.splitlines_or_unary_text(receiver, method.name(), &bound)?
+            self.splitlines_or_unary_text(receiver, method.name(), bound)?
         } else if method == ir::StrDescriptor::ZFill {
-            self.zfill(receiver, &bound, copy)?
+            self.zfill(receiver, bound, copy)?
         } else {
-            self.text_method(receiver, method.name(), &bound)?
+            self.text_method(receiver, method.name(), bound)?
         };
         Ok(evaluated(callable, result))
     }
 
     fn descriptor_call_error(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         method: ir::StrDescriptor,
         mut values: Vec<Expr>,
-        tail: &[ast::Expr],
+        tail: ast::NodeList<'_, ast::kind::Expr>,
         message: String,
     ) -> Result<Expr, String> {
         self.graph.checked_overload(self.module, call.range());
@@ -364,16 +392,16 @@ impl Checker<'_> {
             self.graph.checked_excess_argument(self.module, arg.range());
             values.push(self.expr(arg)?);
         }
-        for kw in &call.arguments.keywords {
-            if kw.arg.as_deref() == Some("self") {
+        for kw in call.arguments().keywords() {
+            if kw.arg().as_deref() == Some("self") {
                 self.graph
                     .checked_positional_keyword(self.module, kw.range());
             }
-            values.push(self.expr(&kw.value)?);
+            values.push(self.expr(kw.value())?);
         }
         self.graph.checked_keywords(
             self.module,
-            call.arguments.keywords.iter().map(Ranged::range),
+            call.arguments().keywords().iter().map(|node| node.range()),
         );
         let ty = if method.is_predicate() {
             Type::Bool
@@ -383,7 +411,7 @@ impl Checker<'_> {
         Ok(calls::type_error(ty, values, message))
     }
 
-    pub(super) fn static_attribute(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn static_attribute(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         // A default is evaluated even on a successful lookup. Keywords can place
         // that evaluation before the object, so root each argument as supplied.
         let mut scope = calls::ArgumentScope::default();
@@ -391,40 +419,40 @@ impl Checker<'_> {
         let mut name = None;
         let mut default = None;
         let mut seen = [false; 3];
-        let positional = call.arguments.args.iter().enumerate();
+        let positional = call.arguments().args().iter().enumerate();
         let mut arguments = positional.collect::<Vec<_>>();
-        for keyword in &call.arguments.keywords {
-            let index = match keyword.arg.as_deref() {
+        for keyword in call.arguments().keywords() {
+            let index = match keyword.arg().as_deref() {
                 Some("obj") => 0,
                 Some("attr") => 1,
                 Some("default") => 2,
                 _ => {
                     return Err(error(
                         self.source,
-                        keyword,
+                        &keyword,
                         "unsupported inspect.getattr_static keyword",
                     ));
                 }
             };
-            arguments.push((index, &keyword.value));
+            arguments.push((index, keyword.value()));
         }
         for (index, node) in arguments {
             if index >= 3 || std::mem::replace(&mut seen[index], true) {
                 return Err(error(
                     self.source,
-                    node,
+                    &node,
                     "invalid inspect.getattr_static arguments",
                 ));
             }
             if index == 1 {
-                let ast::Expr::StringLiteral(label) = node else {
+                let ast::ExprKind::StringLiteral(label) = node.classify() else {
                     return Err(error(
                         self.source,
-                        node,
+                        &node,
                         "static attribute lookup requires a literal name",
                     ));
                 };
-                name = Some(label.value.to_string());
+                name = Some(label.value().to_string());
             } else {
                 let value = self.expr(node)?;
                 let local = scope.hold(self, value);
@@ -438,7 +466,7 @@ impl Checker<'_> {
         let (Some(receiver), Some(name)) = (receiver, name) else {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "inspect.getattr_static requires obj and attr",
             ));
         };
@@ -447,7 +475,7 @@ impl Checker<'_> {
         if name.starts_with("__") {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "this descriptor has no native static value",
             ));
         }
@@ -460,7 +488,7 @@ impl Checker<'_> {
                 if builtin_plain_name(receiver.ty, &name) {
                     return Err(error(
                         self.source,
-                        call,
+                        &call,
                         "this builtin descriptor has no native static value",
                     ));
                 }
@@ -484,7 +512,7 @@ impl Checker<'_> {
                 {
                     return Err(error(
                         self.source,
-                        call,
+                        &call,
                         "this class hierarchy or descriptor needs a native static value",
                     ));
                 }
@@ -496,7 +524,7 @@ impl Checker<'_> {
                     if self.classes.children_slot(class, index) {
                         return Err(error(
                             self.source,
-                            call,
+                            &call,
                             "a recursive child sequence cannot escape its owner",
                         ));
                     }
@@ -508,7 +536,7 @@ impl Checker<'_> {
                     if lineage().any(|base| class_has_name(base, &name)) {
                         return Err(error(
                             self.source,
-                            call,
+                            &call,
                             "this class attribute has no native static value",
                         ));
                     }
@@ -518,7 +546,7 @@ impl Checker<'_> {
             _ => {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "static attribute lookup requires an exact native instance",
                 ));
             }

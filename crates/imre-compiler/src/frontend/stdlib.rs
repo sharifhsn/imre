@@ -74,38 +74,61 @@ enum SortCallback {
     },
 }
 
-fn replace_arguments(call: &ast::ExprCall) -> Option<(&ast::Expr, &ast::Expr, Option<&ast::Expr>)> {
-    match (&*call.arguments.args, &*call.arguments.keywords) {
-        ([old, new], []) => Some((old, new, None)),
-        ([old, new, count], []) => Some((old, new, Some(count))),
-        ([old, new], [kw]) if kw.arg.as_deref() == Some("count") => {
-            Some((old, new, Some(&kw.value)))
+fn replace_arguments(
+    call: ast::ExprCall<'_>,
+) -> Option<(ast::Expr<'_>, ast::Expr<'_>, Option<ast::Expr<'_>>)> {
+    match (&call.arguments().args(), &call.arguments().keywords()) {
+        (items0, items1)
+            if let Some([old, new]) = items0.as_array()
+                && let Some([]) = items1.as_array() =>
+        {
+            Some((old, new, None))
+        }
+        (items0, items1)
+            if let Some([old, new, count]) = items0.as_array()
+                && let Some([]) = items1.as_array() =>
+        {
+            Some((old, new, Some(count)))
+        }
+        (items0, items1)
+            if let Some([old, new]) = items0.as_array()
+                && let Some([kw]) = items1.as_array()
+                && kw.arg().as_deref() == Some("count") =>
+        {
+            Some((old, new, Some(kw.value())))
         }
         _ => None,
     }
 }
 
 /// The receiver fixes the method, and the completed operand has a builtin non-string class.
-fn fixed_replace_operand(call: &ast::ExprCall, operand: &ast::Expr) -> bool {
-    let Some(method) = call.func.as_attribute_expr() else {
+fn fixed_replace_operand(call: ast::ExprCall<'_>, operand: ast::Expr<'_>) -> bool {
+    let Some(method) = call.func().as_attribute_expr() else {
         return false;
     };
-    if method.attr.as_str() != "replace" || !method.value.is_string_literal_expr() {
+    if method.attr().as_str() != "replace" || !method.value().is_string_literal_expr() {
         return false;
     }
-    match operand {
-        ast::Expr::List(_) | ast::Expr::Tuple(_) | ast::Expr::Set(_) | ast::Expr::Dict(_) => true,
-        ast::Expr::UnaryOp(op) => {
-            matches!(op.op, ast::UnaryOp::UAdd | ast::UnaryOp::USub)
-                && op.operand.is_number_literal_expr()
+    match operand.classify() {
+        ast::ExprKind::List(_)
+        | ast::ExprKind::Tuple(_)
+        | ast::ExprKind::Set(_)
+        | ast::ExprKind::Dict(_) => true,
+        ast::ExprKind::UnaryOp(op) => {
+            matches!(op.op(), ast::UnaryOp::UAdd | ast::UnaryOp::USub)
+                && op.operand().is_number_literal_expr()
         }
         _ => operand.is_literal_expr() && !operand.is_string_literal_expr(),
     }
 }
 
 /// Select an existing ty overload diagnostic after the typed frontend stopped lowering.
-pub(crate) fn literal_replace_mismatch(call: &ast::ExprCall) -> bool {
-    !call.arguments.args.iter().any(ast::Expr::is_starred_expr)
+pub(crate) fn literal_replace_mismatch(call: ast::ExprCall<'_>) -> bool {
+    !call
+        .arguments()
+        .args()
+        .iter()
+        .any(ast::Expr::is_starred_expr)
         && replace_arguments(call).is_some_and(|(old, new, _)| {
             fixed_replace_operand(call, old) || fixed_replace_operand(call, new)
         })
@@ -140,12 +163,12 @@ fn local_key_union(expr: &Expr, dictionaries: &mut Vec<Expr>) -> bool {
 }
 
 impl Checker<'_> {
-    pub(super) fn math_fmod(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn math_fmod(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         calls::reject_unpacking(call, self.source)?;
-        let args = &call.arguments;
-        if !args.keywords.is_empty() || args.args.len() != 2 {
-            let message = if args.keywords.is_empty() {
-                format!("fmod expected 2 arguments, got {}", args.args.len())
+        let args = &call.arguments();
+        if !args.keywords().is_empty() || args.args().len() != 2 {
+            let message = if args.keywords().is_empty() {
+                format!("fmod expected 2 arguments, got {}", args.args().len())
             } else {
                 "math.fmod() takes no keyword arguments".to_owned()
             };
@@ -157,12 +180,12 @@ impl Checker<'_> {
             );
         }
         let mut values = Vec::with_capacity(2);
-        for arg in &args.args {
+        for arg in args.args() {
             let value = powers::integer(self.expr(arg)?);
             if !matches!(value.ty, Type::Int | Type::Float) {
                 return Err(error(
                     self.source,
-                    arg,
+                    &arg,
                     "math.fmod requires an integer or float",
                 ));
             }
@@ -175,23 +198,23 @@ impl Checker<'_> {
     }
 
     /// Keep argument evaluation ahead of index conversion, including when k evaluates to None.
-    pub(super) fn math_perm(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
-        let args = &call.arguments;
+    pub(super) fn math_perm(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
+        let args = &call.arguments();
         if !self
             .graph
             .session
-            .is_stdlib_function(self.module, &call.func, "math", "perm")
+            .is_stdlib_function(self.module, call.func(), "math", "perm")
         {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "checked permutation requires a resolved math.perm call",
             ));
         }
-        let message = if !args.keywords.is_empty() {
+        let message = if !args.keywords().is_empty() {
             Some("math.perm() takes no keyword arguments".into())
         } else {
-            match args.args.len() {
+            match args.args().len() {
                 0 => Some("perm expected at least 1 argument, got 0".into()),
                 1 | 2 => None,
                 count => Some(format!("perm expected at most 2 arguments, got {count}")),
@@ -208,16 +231,16 @@ impl Checker<'_> {
         }
 
         let mut scope = calls::ArgumentScope::default();
-        let n_node = &args.args[0];
-        let n = self.expr(n_node)?;
+        let n_node = &args.args().at(0);
+        let n = self.expr(*n_node)?;
         let n = scope.hold(self, n);
-        let k = if let Some(node) = args.args.get(1) {
+        let k = if let Some(node) = args.args().get(1) {
             let value = self.expr(node)?;
             Some((node, scope.hold(self, value)))
         } else {
             None
         };
-        let n = self.index_word(n, n_node, false)?;
+        let n = self.index_word(n, *n_node, false)?;
         self.graph
             .checked_argument_type(self.module, n_node.range());
         let factorial = |n| Expr {
@@ -265,13 +288,13 @@ impl Checker<'_> {
     /// calls, and keeps the source argument rooted until the sorted result escapes.
     pub(super) fn sorted_call(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         element: Option<Type>,
     ) -> Result<Expr, String> {
-        if call.arguments.args.len() != 1 {
+        if call.arguments().args().len() != 1 {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "sorted requires one positional iterable",
             ));
         }
@@ -287,12 +310,12 @@ impl Checker<'_> {
         // storage requested for the newly allocated result. Real keys retain
         // the destination context used to check their parameter.
         let input_hint = match (element, key) {
-            (Some(Type::ObjectValue), Ok(None | Some(ast::Expr::NoneLiteral(_)))) => None,
+            (Some(Type::ObjectValue), Ok(k)) if k.is_none_or(|e| e.is_none_literal_expr()) => None,
             _ => element,
         };
-        let input = self.expansion_input(&call.arguments.args[0], input_hint)?;
+        let input = self.expansion_input(call.arguments().args().at(0), input_hint)?;
         if !self.graph.plain_native
-            && call.arguments.keywords.is_empty()
+            && call.arguments().keywords().is_empty()
             && element.is_none_or(|ty| ty == Type::Int)
             && let Iteration::Container {
                 iterable,
@@ -305,7 +328,7 @@ impl Checker<'_> {
                 kind: ExprKind::Builtin(Builtin::SortedIntSet, vec![iterable.clone()]),
             });
         }
-        if call.arguments.keywords.is_empty()
+        if call.arguments().keywords().is_empty()
             && element.is_none_or(|ty| ty == Type::Str)
             && let Iteration::Container {
                 iterable,
@@ -330,26 +353,27 @@ impl Checker<'_> {
                 items: false,
             } = &input
             && iterable.ty == Type::JsonValue
-            && let Ok(Some(ast::Expr::Lambda(lambda))) = key
-            && let Some(params) = &lambda.parameters
-            && let Some(param) = params.iter_non_variadic_params().next()
-            && let ast::Expr::Subscript(index) = &*lambda.body
-            && let ast::Expr::Name(row) = &*index.value
-            && row.id.as_str() == param.name().as_str()
-            && let ast::Expr::StringLiteral(name) = &*index.slice
+            && let Ok(Some(f)) = key
+            && let Some(lambda) = f.as_lambda_expr()
+            && let Some(params) = &lambda.parameters()
+            && let Some(param) = params.iter_non_variadic().next()
+            && let ast::ExprKind::Subscript(index) = lambda.body().classify()
+            && let ast::ExprKind::Name(row) = index.value().classify()
+            && row.id() == param.name().as_str()
+            && let ast::ExprKind::StringLiteral(name) = index.slice().classify()
         {
-            Some((iterable.clone(), name.value.to_string()))
+            Some((iterable.clone(), name.value().to_string()))
         } else {
             None
         };
-        let input = self.prepare_iteration(input, call, false)?;
+        let input = self.prepare_iteration(input, &call, false)?;
         self.hint_empty_iteration(&input, Some(input_hint.unwrap_or(Type::Int)));
         let pulled = self.locals[input.value];
 
         let (callback, reverse) = self.sort_options(call, key, pulled, &mut body, &mut clear)?;
         if callback.is_none() {
             // The surrounding check can continue after a refused sort.
-            self.sortable_key(pulled, call)
+            self.sortable_key(pulled, &call)
                 .inspect_err(|_| self.forget_pull_writes(&input))?;
         }
         let object_key = matches!(callback, Some(SortCallback::Value { slot, .. })
@@ -371,10 +395,10 @@ impl Checker<'_> {
         let (mut collection, result) = self.collect_list_body(
             Iteration::Prepared(input),
             storage,
-            call,
+            &call,
             |checker, result, value| {
                 let value = if storage != pulled {
-                    checker.coerce(value, storage, call)?
+                    checker.coerce(value, storage, &call)?
                 } else {
                     value
                 };
@@ -464,15 +488,15 @@ impl Checker<'_> {
         &mut self,
         sequence: ReverseSequence,
         receiver: Option<Expr>,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
         calls::reject_unpacking(call, self.source)?;
-        let args = &call.arguments;
+        let args = &call.arguments();
         let skip = usize::from(receiver.is_none());
         let mut receiver = if let Some(receiver) = receiver {
             Some(receiver)
         } else {
-            args.args
+            args.args()
                 .first()
                 .map(|arg| self.evaluated_argument(arg))
                 .transpose()?
@@ -480,7 +504,7 @@ impl Checker<'_> {
         let (owner, descriptor, builtin) = match sequence {
             ReverseSequence::List => {
                 if let Some(value) = receiver.take() {
-                    receiver = Some(self.mutation_receiver(value, call)?);
+                    receiver = Some(self.mutation_receiver(value, &call)?);
                 }
                 ("list", "list", Builtin::ListReverse)
             }
@@ -490,7 +514,7 @@ impl Checker<'_> {
             ReverseSequence::List => self.types.element(ty).is_some(),
             ReverseSequence::Deque => self.types.deque_element(ty).is_some(),
         };
-        let extra = args.args.len().saturating_sub(skip);
+        let extra = args.args().len().saturating_sub(skip);
         let message = match receiver.as_ref() {
             None => {
                 self.graph
@@ -520,7 +544,7 @@ impl Checker<'_> {
                     _ => {
                         return Err(error(
                             self.source,
-                            call,
+                            &call,
                             &format!(
                                 "{owner}.reverse requires an exact native {owner} or known descriptor receiver"
                             ),
@@ -531,7 +555,7 @@ impl Checker<'_> {
                     "descriptor 'reverse' for '{descriptor}' objects doesn't apply to a '{name}' object"
                 )
             }
-            Some(_) if !args.keywords.is_empty() => {
+            Some(_) if !args.keywords().is_empty() => {
                 format!("{owner}.reverse() takes no keyword arguments")
             }
             Some(_) if extra != 0 => {
@@ -546,16 +570,16 @@ impl Checker<'_> {
         };
         self.graph.checked_overload(self.module, call.range());
         self.graph
-            .checked_keywords(self.module, args.keywords.iter().map(Ranged::range));
-        for arg in args.args.iter().skip(skip) {
+            .checked_keywords(self.module, args.keywords().iter().map(|node| node.range()));
+        for arg in args.args().iter().skip(skip) {
             self.graph.checked_excess_argument(self.module, arg.range());
         }
         let mut values: Vec<_> = receiver.into_iter().collect();
         for arg in args
-            .args
+            .args()
             .iter()
             .skip(skip)
-            .chain(args.keywords.iter().map(|kw| &kw.value))
+            .chain(args.keywords().iter().map(|kw| kw.value()))
         {
             values.push(self.evaluated_argument(arg)?);
         }
@@ -567,12 +591,12 @@ impl Checker<'_> {
     pub(super) fn list_sort(
         &mut self,
         receiver: Expr,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
-        if !call.arguments.args.is_empty() {
+        if !call.arguments().args().is_empty() {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "list.sort accepts only keyword arguments",
             ));
         }
@@ -622,7 +646,7 @@ impl Checker<'_> {
                 })],
             });
         } else {
-            self.sortable_key(element, call)?;
+            self.sortable_key(element, &call)?;
             self.sort_values(
                 call,
                 target,
@@ -643,16 +667,18 @@ impl Checker<'_> {
     }
 
     /// Find the key without evaluating any keyword or changing diagnostics.
-    fn sort_key(call: &ast::ExprCall) -> std::result::Result<Option<&ast::Expr>, &ast::Keyword> {
+    fn sort_key(
+        call: ast::ExprCall<'_>,
+    ) -> std::result::Result<Option<ast::Expr<'_>>, ast::Keyword<'_>> {
         let mut names = HashSet::new();
         let mut key = None;
-        for keyword in &call.arguments.keywords {
-            let name = keyword.arg.as_ref().map(|name| name.as_str());
+        for keyword in call.arguments().keywords() {
+            let name = keyword.arg().as_ref().map(|name| name.as_str());
             if !matches!(name, Some("key" | "reverse")) || !names.insert(name) {
                 return Err(keyword);
             }
             if name == Some("key") {
-                key = Some(&keyword.value);
+                key = Some(keyword.value());
             }
         }
         Ok(key)
@@ -660,8 +686,8 @@ impl Checker<'_> {
 
     fn sort_options(
         &mut self,
-        call: &ast::ExprCall,
-        key: std::result::Result<Option<&ast::Expr>, &ast::Keyword>,
+        call: ast::ExprCall<'_>,
+        key: std::result::Result<Option<ast::Expr<'_>>, ast::Keyword<'_>>,
         element: Type,
         body: &mut Vec<Statement>,
         clear: &mut Vec<usize>,
@@ -669,16 +695,16 @@ impl Checker<'_> {
         if let Err(keyword) = key {
             return Err(error(
                 self.source,
-                keyword,
+                &keyword,
                 "sort accepts key and reverse once each",
             ));
         }
         let mut callback = None;
         let mut reverse = Expr::boolean(false);
-        for keyword in &call.arguments.keywords {
-            let value = match keyword.arg.as_ref().unwrap().as_str() {
+        for keyword in call.arguments().keywords() {
+            let value = match keyword.arg().as_ref().unwrap().as_str() {
                 "key" => {
-                    if let ast::Expr::Lambda(lambda) = &keyword.value {
+                    if let ast::ExprKind::Lambda(lambda) = keyword.value().classify() {
                         let item = self.hidden(element);
                         clear.push(item);
                         // Read captured locals on each key call, after exhausting the input.
@@ -686,22 +712,22 @@ impl Checker<'_> {
                         callback = Some(SortCallback::Immediate { item, key });
                         continue;
                     }
-                    self.sort_callback(&keyword.value, element)?
+                    self.sort_callback(keyword.value(), element)?
                 }
-                "reverse" => self.expr_expected(&keyword.value, Type::Bool)?,
+                "reverse" => self.expr_expected(keyword.value(), Type::Bool)?,
                 _ => unreachable!("keyword names were checked"),
             };
             let slot = self.hidden(value.ty);
             clear.push(slot);
-            if keyword.arg.as_ref().unwrap() == "reverse" {
+            if keyword.arg().as_ref().unwrap() == "reverse" {
                 reverse = self.local(slot);
             } else if self.locals[slot] != Type::None {
-                let declaration = if let [input] = call.arguments.args.as_slice()
+                let declaration = if let Some([input]) = call.arguments().args().as_array()
                     && self.literal_callback_items(input)
                     && let Some((params, _)) = self.types.signature(value.ty)
                     && let [item] = params.as_slice()
                 {
-                    self.item_declaration(&keyword.value, &value, *item)
+                    self.item_declaration(keyword.value(), &value, *item)
                 } else {
                     None
                 };
@@ -715,7 +741,7 @@ impl Checker<'_> {
     /// Collects keys in forward order before applying one stable permutation.
     fn sort_values(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         result: usize,
         (callback, source): (Option<SortCallback>, SortKeys),
         reverse: Expr,
@@ -732,7 +758,7 @@ impl Checker<'_> {
                 frame,
                 element,
                 reverse,
-                call,
+                &call,
             )?));
             return Ok(());
         }
@@ -743,7 +769,7 @@ impl Checker<'_> {
                 }
                 SortCallback::Immediate { key, .. } => key.ty,
             };
-            self.sortable_key(key, call)?;
+            self.sortable_key(key, &call)?;
             let key_list = self.types.list(key);
             let keys = self.hidden(key_list);
             clear.push(keys);
@@ -759,7 +785,7 @@ impl Checker<'_> {
                     iterable: self.local(result),
                     items: false,
                 },
-                call,
+                &call,
                 |checker, value| {
                     let mut steps = Vec::new();
                     let key = match &callback {
@@ -773,7 +799,7 @@ impl Checker<'_> {
                             let [parameter] = parameters.as_slice() else {
                                 return Err(error(
                                     checker.source,
-                                    call,
+                                    &call,
                                     "sorted key requires one positional parameter",
                                 ));
                             };
@@ -782,7 +808,7 @@ impl Checker<'_> {
                                 kind: ExprKind::Invoke {
                                     callable: Box::new(checker.local(*slot)),
                                     args: ir::CallArgs::positional(vec![
-                                        checker.coerce(value, *parameter, call).map_err(
+                                        checker.coerce(value, *parameter, &call).map_err(
                                             |error| error.expected_from(*declaration, call.range()),
                                         )?,
                                     ]),
@@ -812,7 +838,7 @@ impl Checker<'_> {
         if matches!(source, SortKeys::Stored) {
             let key = self.types.element(operands[1].ty).unwrap();
             if !self.types.sortable_key(key) {
-                operands.insert(2, self.key_comparator(key, call)?);
+                operands.insert(2, self.key_comparator(key, &call)?);
                 sort = Builtin::SortByComparator;
             }
         }
@@ -891,7 +917,7 @@ impl Checker<'_> {
     }
 
     /// Learn the callback input from the already checked iterable.
-    fn sort_callback(&mut self, expression: &ast::Expr, input: Type) -> Result<Expr, String> {
+    fn sort_callback(&mut self, expression: ast::Expr<'_>, input: Type) -> Result<Expr, String> {
         let value = if let Some(Binding::Definition(definition)) = self.resolve(expression)
             && let Some(signature) = self.functions.get(&definition).cloned()
         {
@@ -900,19 +926,19 @@ impl Checker<'_> {
             {
                 inference.learn_parameter(signature.id, 0, input);
             }
-            self.callable_value(&signature, None, None, expression)?
+            self.callable_value(&signature, None, None, &expression)?
         } else {
             self.expr(expression)?
         };
         if matches!(value.ty, Type::Unrepresented | Type::ObjectValue) {
-            return Err(self.unsupported_builtin("a live sort key", expression));
+            return Err(self.unsupported_builtin("a live sort key", &expression));
         }
         if !matches!(value.ty, Type::None | Type::CmpKey(..))
             && self.types.signature(value.ty).is_none()
         {
             return Err(error(
                 self.source,
-                expression,
+                &expression,
                 "sorted key requires an exact Callable or None",
             ));
         }
@@ -938,13 +964,13 @@ impl Checker<'_> {
     pub(super) fn join_call(
         &mut self,
         receiver: Expr,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
         self.reject_builtin_keywords(call)?;
-        let [source] = call.arguments.args.as_ref() else {
+        let Some([source]) = call.arguments().args().as_array() else {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "str.join requires one string iterable",
             ));
         };
@@ -962,8 +988,8 @@ impl Checker<'_> {
     pub(super) fn join_parts(
         &mut self,
         receiver: Expr,
-        source: &ast::Expr,
-        call: &ast::ExprCall,
+        source: ast::Expr<'_>,
+        call: ast::ExprCall<'_>,
         style: JoinStyle,
     ) -> Result<Expr, String> {
         let input = if style == JoinStyle::WindowsCommand
@@ -1039,7 +1065,7 @@ impl Checker<'_> {
                     scope.hold(self, receiver)
                 };
                 let parts =
-                    self.collect_list_with(input, Some(Type::Str), call, |checker, value| {
+                    self.collect_list_with(input, Some(Type::Str), &call, |checker, value| {
                         match style {
                             JoinStyle::Plain => Ok(value),
                             JoinStyle::Shell => checker.shlex_quote_value(value, call),
@@ -1062,7 +1088,7 @@ impl Checker<'_> {
         };
         if !self.graph.plain_native
             && style == JoinStyle::Plain
-            && let ast::Expr::ListComp(comp) = source
+            && let ast::ExprKind::ListComp(comp) = source.classify()
         {
             if let Some(join) = self.join_set_words(&separator, comp) {
                 return Ok(scope.finish(join));
@@ -1083,36 +1109,39 @@ impl Checker<'_> {
     pub(super) fn string_format_call(
         &mut self,
         receiver: Expr,
-        call: &ast::ExprCall,
-        method: &ast::ExprAttribute,
+        call: ast::ExprCall<'_>,
+        method: ast::ExprAttribute<'_>,
     ) -> Result<Expr, String> {
         calls::reject_unpacking(call, self.source)?;
-        if let ast::Expr::StringLiteral(template) = &*method.value {
-            return self.literal_format(template.value.to_str(), call);
+        if let ast::ExprKind::StringLiteral(template) = method.value().classify() {
+            return self.literal_format(template.value().to_str(), call);
         }
-        if !call.arguments.args.is_empty() {
+        if !call.arguments().args().is_empty() {
             // Specialize only an immutable module slot. Keep its evaluation
             // before arguments so initialization-order checks still apply.
             if let ExprKind::Builtin(Builtin::GlobalGet(slot), _) = &receiver.kind
-                && let Some(Binding::Value(definition)) = self.resolve(&method.value)
+                && let Some(Binding::Value(definition)) = self.resolve(method.value())
                 && self.globals.slot(definition, 0) == Some(*slot)
-                && let ast::Stmt::Assign(store) =
-                    &self.graph.modules[definition.module].parsed.suite()[definition.statement]
-                && let ast::Expr::StringLiteral(template) = &*store.value
+                && let ast::StmtKind::Assign(store) = self.graph.modules[definition.module]
+                    .parsed
+                    .suite()
+                    .at(definition.statement)
+                    .classify()
+                && let ast::ExprKind::StringLiteral(template) = store.value().classify()
             {
-                let result = self.literal_format(template.value.to_str(), call)?;
+                let result = self.literal_format(template.value().to_str(), call)?;
                 return Ok(Expr::scope(vec![Statement::Expr(receiver)], result, vec![]));
             }
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "positional str.format requires a literal template",
             ));
         }
         let mut fields = vec![receiver];
-        let mut layout = Vec::with_capacity(call.arguments.len());
-        for keyword in &call.arguments.keywords {
-            let value = self.expr(&keyword.value)?;
+        let mut layout = Vec::with_capacity(call.arguments().len());
+        for keyword in call.arguments().keywords() {
+            let value = self.expr(keyword.value())?;
             let value = if matches!(value.ty, Type::StrLiteral(_)) {
                 Self::string_value(value)
             } else {
@@ -1121,13 +1150,13 @@ impl Checker<'_> {
             if !self.types.named_format_field(value.ty) {
                 return Err(error(
                     self.source,
-                    keyword,
+                    &keyword,
                     "dynamic str.format requires a supported scalar or homogeneous sequence field",
                 ));
             }
             // A dynamic !r needs the member, even when !s would use its value.
             fields.push(value);
-            layout.push(keyword.arg.as_ref().expect("checked keyword").to_string());
+            layout.push(keyword.arg().as_ref().expect("checked keyword").to_string());
         }
         Ok(Expr {
             ty: Type::Str,
@@ -1138,20 +1167,20 @@ impl Checker<'_> {
     pub(super) fn replace_call(
         &mut self,
         receiver: Expr,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
         let Some((old, new, count)) = replace_arguments(call) else {
-            return Err(self.unsupported_builtin("str.replace", call));
+            return Err(self.unsupported_builtin("str.replace", &call));
         };
-        let mut string_argument = |node: &ast::Expr| {
+        let mut string_argument = |node: ast::Expr<'_>| {
             if fixed_replace_operand(call, node) {
                 let value = self
                     .expr(node)
-                    .map_err(|_| self.unsupported_builtin("str.replace", call))?;
-                self.coerce(value, Type::Str, node)
+                    .map_err(|_| self.unsupported_builtin("str.replace", &call))?;
+                self.coerce(value, Type::Str, &node)
             } else {
                 self.expr_expected(node, Type::Str)
-                    .map_err(|_| self.unsupported_builtin("str.replace", call))
+                    .map_err(|_| self.unsupported_builtin("str.replace", &call))
             }
         };
         let old = string_argument(old)?;
@@ -1160,7 +1189,7 @@ impl Checker<'_> {
         if let Some(count) = count {
             let count = powers::integer(self.expr(count)?);
             if count.ty != Type::Int {
-                return Err(self.unsupported_builtin("str.replace", call));
+                return Err(self.unsupported_builtin("str.replace", &call));
             }
             args.push(count);
         }
@@ -1170,12 +1199,12 @@ impl Checker<'_> {
         })
     }
 
-    pub(super) fn abs_call(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn abs_call(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         self.reject_builtin_keywords(call)?;
-        let [value] = call.arguments.args.as_ref() else {
-            return Err(error(self.source, call, "abs requires one int or float"));
+        let Some([value]) = call.arguments().args().as_array() else {
+            return Err(error(self.source, &call, "abs requires one int or float"));
         };
-        if self.complex_source(value) && self.unshadowed_builtin(&call.func, "abs") {
+        if self.complex_source(value) && self.unshadowed_builtin(call.func(), "abs") {
             return self.complex_read(value, None);
         }
         let mut value = self.expr(value)?;
@@ -1186,7 +1215,7 @@ impl Checker<'_> {
             };
         }
         if !matches!(value.ty, Type::Int | Type::Float) {
-            return Err(error(self.source, call, "abs requires one int or float"));
+            return Err(error(self.source, &call, "abs requires one int or float"));
         }
         Ok(Expr {
             ty: value.ty,
@@ -1196,7 +1225,7 @@ impl Checker<'_> {
 
     /// A stream may be passed by keyword before the prompt. Bind operands
     /// first, including echo_char, and enter terminal mode only at the call.
-    pub(super) fn getpass(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn getpass(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         let params = [
             calls::parameter("prompt", Type::Str, Some(unpacking::string("Password: "))),
             calls::parameter("stream", Type::None, Some(Expr::none())),
@@ -1214,7 +1243,7 @@ impl Checker<'_> {
                 if matches!(stream, Type::None | Type::TextIO | Type::StringIO) {
                     Ok(value)
                 } else {
-                    Err(checker.unsupported_builtin("getpass stream", arg))
+                    Err(checker.unsupported_builtin("getpass stream", &arg))
                 }
             }
             _ => {
@@ -1225,7 +1254,7 @@ impl Checker<'_> {
                 {
                     Ok(value)
                 } else {
-                    Err(checker.unsupported_builtin("getpass echo_char", arg))
+                    Err(checker.unsupported_builtin("getpass echo_char", &arg))
                 }
             }
         })?;
@@ -1236,7 +1265,7 @@ impl Checker<'_> {
     pub(super) fn input_prompt(
         &mut self,
         prompt: Expr,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
         let mut scope = calls::ArgumentScope::default();
         let prompt = scope.hold(self, prompt);
@@ -1263,11 +1292,11 @@ impl Checker<'_> {
     pub(super) fn checked_string(
         &mut self,
         value: Expr,
-        at: &ast::ExprCall,
+        at: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
         let ty = value.ty;
         if ty == Type::Unrepresented {
-            return Err(self.unsupported_builtin("str", at));
+            return Err(self.unsupported_builtin("str", &at));
         }
         if matches!(ty, Type::Calendar(_)) {
             return Ok(calendar::format_builtin("str", vec![value]));
@@ -1293,7 +1322,7 @@ impl Checker<'_> {
             return self.optional_text(value, at);
         }
         if self.builtin_path_display(ty) {
-            return self.path_text(value, at);
+            return self.path_text(value, &at);
         }
         if ty == Type::PathInfo {
             return Ok(paths::operation(
@@ -1331,9 +1360,9 @@ impl Checker<'_> {
             | Type::JsonObject
             | Type::JsonValue => Builtin::Str(None),
             _ => {
-                return match self.structured_display("str", &value, at)? {
+                return match self.structured_display("str", &value, &at)? {
                     Some(text) => Ok(text),
-                    None => Err(self.unsupported_builtin("str", at)),
+                    None => Err(self.unsupported_builtin("str", &at)),
                 };
             }
         };
@@ -1423,17 +1452,17 @@ impl Checker<'_> {
         &mut self,
         value: Expr,
         spec: &str,
-        at: &ast::ExprCall,
+        at: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
         let value = Self::string_value(value);
         if spec.is_empty() {
-            return self.scalar_field(at, ast::ConversionFlag::None, None, value);
+            return self.scalar_field(&at, ast::ConversionFlag::None, None, value);
         }
         if let Some(format) = NumericField::parse(spec)
             && (matches!(value.ty, Type::Int | Type::Bool)
                 || (value.ty == Type::Float && matches!(format, NumericField::Float { .. })))
         {
-            return self.scalar_field(at, ast::ConversionFlag::None, Some(format), value);
+            return self.scalar_field(&at, ast::ConversionFlag::None, Some(format), value);
         }
         Ok(Expr {
             ty: Type::Str,
@@ -1444,15 +1473,15 @@ impl Checker<'_> {
         })
     }
 
-    pub(super) fn hex_call(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn hex_call(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         calls::reject_unpacking(call, self.source)?;
-        let args = &call.arguments;
-        let ([arg], []) = (args.args.as_ref(), args.keywords.as_ref()) else {
+        let args = &call.arguments();
+        let (Some([arg]), Some([])) = (args.args().as_array(), args.keywords().as_array()) else {
             return self.one_positional_error(call, "hex", "number", Type::Str);
         };
         let value = self.expr(arg)?;
         if !matches!(value.ty, Type::Int | Type::Bool) {
-            return Err(error(self.source, arg, "hex() requires an int or bool"));
+            return Err(error(self.source, &arg, "hex() requires an int or bool"));
         }
         self.literal_format_value(value, "#x", call)
     }
@@ -1461,23 +1490,23 @@ impl Checker<'_> {
     /// percentage fields use Python's checked integer-to-float conversion.
     pub(super) fn prepare_field(
         &mut self,
-        field: &ast::InterpolatedElement,
+        field: ast::InterpolatedElement<'_>,
         conversion: ast::ConversionFlag,
     ) -> Result<fstrings::FieldValue, String> {
         use fstrings::FieldValue::{Formatted, Operand};
-        let operand = |checker: &mut Self| checker.expr(&field.expression).map(Operand);
+        let operand = |checker: &mut Self| checker.expr(field.expression()).map(Operand);
         let mut specification = String::new();
-        if let Some(spec) = &field.format_spec {
-            for part in &spec.elements {
-                let ast::InterpolatedStringElement::Literal(literal) = part else {
+        if let Some(spec) = &field.format_spec() {
+            for part in spec.elements() {
+                let ast::InterpolatedStringElementKind::Literal(literal) = part.classify() else {
                     return operand(self);
                 };
-                specification.push_str(&literal.value);
+                specification.push_str(literal.value());
             }
         }
         if conversion == ast::ConversionFlag::Ascii {
             return if specification.is_empty() {
-                self.ascii_expr(&field.expression).map(Formatted)
+                self.ascii_expr(field.expression()).map(Formatted)
             } else {
                 operand(self)
             };
@@ -1490,12 +1519,12 @@ impl Checker<'_> {
             return operand(self);
         };
         if format.is_none()
-            && let Some(text) = self.unittest_failure_repr(&field.expression)?
+            && let Some(text) = self.unittest_failure_repr(field.expression())?
         {
             return Ok(Formatted(text));
         }
-        let value = self.expr(&field.expression)?;
-        if field.format_spec.is_none()
+        let value = self.expr(field.expression())?;
+        if field.format_spec().is_none()
             && ((value.ty == Type::Str || value.ty.is_path())
                 && conversion == ast::ConversionFlag::None
                 || value.ty == Type::Str && conversion == ast::ConversionFlag::Repr)
@@ -1516,9 +1545,9 @@ impl Checker<'_> {
             return Ok(Formatted(formatted));
         }
         if value.ty == Type::Unrepresented {
-            return Err(self.unsupported_builtin("this f-string field", field));
+            return Err(self.unsupported_builtin("this f-string field", &field));
         }
-        self.scalar_field(field, conversion, format, value)
+        self.scalar_field(&field, conversion, format, value)
             .map(Formatted)
     }
 

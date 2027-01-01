@@ -1,9 +1,9 @@
 //! Adapt CPython's indentation columns to the pinned Ruff lexer while retaining source offsets.
 
-use flat_python_ast::token::TokenKind;
-use flat_python_parser::{Mode, lexer::lex};
+use ruff_python_ast::token::TokenKind;
 #[cfg(feature = "compiler")]
 use ruff_python_parser::Parsed;
+use ruff_python_parser::{Mode, lexer::lex};
 use std::borrow::Cow;
 
 #[derive(Clone, Copy, Debug)]
@@ -45,7 +45,7 @@ impl<'a> Source<'a> {
     }
 
     #[cfg(feature = "compiler")]
-    pub fn parse_module(&self) -> Result<Parsed<ruff_python_ast::ModModule>, String> {
+    pub fn parse_module(&self) -> Result<Parsed<ruff_python_ast::kind::ModModule>, String> {
         let parsed = ruff_python_parser::parse_module(&self.text);
         if let Some(issue) =
             self.first_issue(parsed.as_ref().err().map(|e| e.location.start().to_usize()))

@@ -10,17 +10,14 @@ license.workspace = true
 # Compiler-only visitors are not needed by generated executables.
 default = ["compiler"]
 compiler = [
-    "dep:ruff_python_ast",
-    "dep:ruff_python_parser",
     "dep:ruff_python_codegen",
     "dep:ruff_python_stdlib",
-    "dep:ruff_text_size",
 ]
 
 [dependencies]
-flat_python_ast.workspace = true
-flat_python_parser.workspace = true
-flat_text_size.workspace = true
+ruff_python_ast.workspace = true
+ruff_python_parser.workspace = true
+ruff_text_size.workspace = true
 indexmap = "=2.14.2"
 memchr = "=2.8.3"
 num-bigint.workspace = true
@@ -28,12 +25,9 @@ num-traits.workspace = true
 compact_str.workspace = true
 ruff_python_literal.workspace = true
 ryu = "=1.0.23"
-ruff_python_ast = { workspace = true, optional = true }
-ruff_python_parser = { workspace = true, optional = true }
 ruff_python_codegen = { workspace = true, optional = true }
 ruff_python_stdlib = { workspace = true, optional = true }
-flat_python_trivia.workspace = true
-ruff_text_size = { workspace = true, optional = true }
+ruff_python_trivia.workspace = true
 smallvec = { version = "=1.16.3", features = ["union"] }
 stacker = "=0.1.25"
 unicode_names2 = "=1.3.0"

@@ -48,7 +48,7 @@ impl Checker<'_> {
         })
     }
 
-    fn readiness_timeout(&mut self, arg: Option<&ast::Expr>) -> Result<Expr, String> {
+    fn readiness_timeout(&mut self, arg: Option<ast::Expr<'_>>) -> Result<Expr, String> {
         let Some(arg) = arg else {
             return Ok(Expr::none());
         };
@@ -59,7 +59,7 @@ impl Checker<'_> {
         ) {
             return Err(error(
                 self.source,
-                arg,
+                &arg,
                 "readiness timeout needs a number or None",
             ));
         }
@@ -68,14 +68,19 @@ impl Checker<'_> {
 
     pub(super) fn readiness_call(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         operation: Readiness,
     ) -> Result<Expr, String> {
         self.reject_builtin_keywords(call)?;
-        let args = call.arguments.args.as_ref();
+        let args = call.arguments().args();
         match (operation, args) {
-            (Readiness::New, []) => Ok(op(operation, Type::Poll, vec![])),
-            (Readiness::Select, [r, w, x, ..]) if args.len() <= 4 => {
+            (Readiness::New, items0) if let Some([]) = items0.as_array() => {
+                Ok(op(operation, Type::Poll, vec![]))
+            }
+            (Readiness::Select, items0)
+                if let Some(([r, w, x], _)) = items0.split_first_chunk()
+                    && args.len() <= 4 =>
+            {
                 let args = vec![
                     self.expr_expected(r, Type::ListInt)?,
                     self.expr_expected(w, Type::ListInt)?,
@@ -90,7 +95,7 @@ impl Checker<'_> {
             }
             _ => Err(error(
                 self.source,
-                call,
+                &call,
                 "expected poll() or select(rlist, wlist, xlist[, timeout])",
             )),
         }
@@ -99,26 +104,27 @@ impl Checker<'_> {
     pub(super) fn poll_method(
         &mut self,
         receiver: Expr,
-        attr: &ast::ExprAttribute,
-        call: &ast::ExprCall,
+        attr: ast::ExprAttribute<'_>,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
         use Readiness::*;
         self.reject_builtin_keywords(call)?;
-        let supplied = call.arguments.args.as_ref();
+        let supplied = call.arguments().args();
         let mut args = vec![receiver];
-        let (operation, returns) = match (attr.attr.as_str(), supplied) {
-            ("poll", [] | [_]) => {
+        let (operation, returns) = match (attr.attr().as_str(), supplied.len()) {
+            ("poll", 0 | 1) => {
                 args.push(self.readiness_timeout(supplied.first())?);
                 let pair = self.types.tuple(vec![Type::Int, Type::Int]);
                 (Poll, self.types.list(pair))
             }
-            ("register", [fd] | [fd, _]) | ("modify", [fd, _]) | ("unregister", [fd]) => {
+            ("register", 1 | 2) | ("modify", 2) | ("unregister", 1) => {
+                let fd = supplied.at(0);
                 args.push(self.expr_expected(fd, Type::Int)?);
                 if let Some(mask) = supplied.get(1) {
                     args.push(self.expr_expected(mask, Type::Int)?);
                 }
                 (
-                    match attr.attr.as_str() {
+                    match attr.attr().as_str() {
                         "register" => Register,
                         "modify" => Modify,
                         _ => Unregister,
@@ -129,7 +135,7 @@ impl Checker<'_> {
             _ => {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "expected poll.register(fd[, mask]), modify(fd, mask), unregister(fd), or poll([timeout])",
                 ));
             }

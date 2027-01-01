@@ -7,20 +7,20 @@ use ruff_text_size::{Ranged, TextRange};
 
 use crate::comprehension::{Output, Plan};
 
-type Error<'a> = (&'a Expr, &'static str);
+type Error<'a> = (Expr<'a>, &'static str);
 
 /// Validate annotation scopes before execution, including nested and untaken declarations.
-pub fn annotation_scope_error(body: &[Stmt]) -> Option<(TextRange, String)> {
+pub fn annotation_scope_error(body: ruff_python_ast::Suite<'_>) -> Option<(TextRange, String)> {
     #[derive(Default)]
     struct Module(Option<(TextRange, String)>);
     impl<'a> Visitor<'a> for Module {
-        fn visit_stmt(&mut self, stmt: &'a Stmt) {
+        fn visit_stmt(&mut self, stmt: Stmt<'a>) {
             if self.0.is_some() {
                 return;
             }
-            let params = match stmt {
-                Stmt::TypeAlias(alias) => alias.type_params.as_deref(),
-                Stmt::ClassDef(class) => class.type_params.as_deref(),
+            let params = match stmt.classify() {
+                ruff_python_ast::StmtKind::TypeAlias(alias) => alias.type_params(),
+                ruff_python_ast::StmtKind::ClassDef(class) => class.type_params(),
                 _ => None,
             };
             if let Some(params) = params {
@@ -34,25 +34,24 @@ pub fn annotation_scope_error(body: &[Stmt]) -> Option<(TextRange, String)> {
                     }
                 }
             }
-            let error = match stmt {
-                Stmt::TypeAlias(alias) => {
+            let error = match stmt.classify() {
+                ruff_python_ast::StmtKind::TypeAlias(alias) => {
                     let mut rhs = Rhs::default();
-                    rhs.visit_expr(&alias.value);
+                    rhs.visit_expr(alias.value());
                     rhs.error
                 }
-                Stmt::ClassDef(class) if params.is_some() => class
-                    .arguments
-                    .as_deref()
-                    .and_then(generic_class_arguments_error),
+                ruff_python_ast::StmtKind::ClassDef(class) if params.is_some() => {
+                    class.arguments().and_then(generic_class_arguments_error)
+                }
                 _ => None,
             };
             if let Some((expr, reason)) = error {
                 self.0 = Some((expr.range(), reason.to_owned()));
             } else {
-                visitor::walk_stmt(self, stmt);
+                visitor::walk_stmt(self, stmt.classify());
             }
         }
-        fn visit_expr(&mut self, _: &'a Expr) {}
+        fn visit_expr(&mut self, _: Expr<'a>) {}
     }
 
     let mut module = Module::default();
@@ -61,7 +60,7 @@ pub fn annotation_scope_error(body: &[Stmt]) -> Option<(TextRange, String)> {
 }
 
 /// Validate the base and keyword expressions executed in a generic class's parameter scope.
-pub fn generic_class_arguments_error(arguments: &ast::Arguments) -> Option<Error<'_>> {
+pub fn generic_class_arguments_error(arguments: ast::Arguments<'_>) -> Option<Error<'_>> {
     let mut rhs = Rhs {
         generic_class: true,
         ..Default::default()
@@ -74,17 +73,17 @@ pub fn generic_class_arguments_error(arguments: &ast::Arguments) -> Option<Error
 struct Rhs<'a> {
     generic_class: bool,
     error: Option<Error<'a>>,
-    comprehension: Option<&'a Expr>,
+    comprehension: Option<Expr<'a>>,
     in_iterable: bool,
 }
 
 impl<'a> Visitor<'a> for Rhs<'a> {
-    fn visit_expr(&mut self, expr: &'a Expr) {
+    fn visit_expr(&mut self, expr: Expr<'a>) {
         if self.error.is_some() {
             return;
         }
-        let error = match expr {
-            Expr::Named(_) if self.comprehension.is_none() => (
+        let error = match expr.classify() {
+            ruff_python_ast::ExprKind::Named(_) if self.comprehension.is_none() => (
                 expr,
                 if self.generic_class {
                     "named expression cannot be used within the definition of a generic"
@@ -92,24 +91,30 @@ impl<'a> Visitor<'a> for Rhs<'a> {
                     "named expression cannot be used within a type alias"
                 },
             ),
-            Expr::Named(_) if self.in_iterable => (
+            ruff_python_ast::ExprKind::Named(_) if self.in_iterable => (
                 expr,
                 "assignment expression cannot be used in a comprehension iterable expression",
             ),
-            Expr::Named(n) => (
-                &*n.target,
+            ruff_python_ast::ExprKind::Named(n) => (
+                n.target(),
                 if self.generic_class {
                     "assignment expression within a comprehension cannot be used within the definition of a generic"
                 } else {
                     "assignment expression within a comprehension cannot be used in a type alias"
                 },
             ),
-            Expr::Yield(_) | Expr::YieldFrom(_) => (
+            ruff_python_ast::ExprKind::Yield(_) | ruff_python_ast::ExprKind::YieldFrom(_) => (
                 expr,
-                match self.comprehension {
-                    Some(Expr::ListComp(_)) => "'yield' inside list comprehension",
-                    Some(Expr::SetComp(_)) => "'yield' inside set comprehension",
-                    Some(Expr::DictComp(_)) => "'yield' inside dict comprehension",
+                match self.comprehension.map(Expr::classify) {
+                    Some(ruff_python_ast::ExprKind::ListComp(_)) => {
+                        "'yield' inside list comprehension"
+                    }
+                    Some(ruff_python_ast::ExprKind::SetComp(_)) => {
+                        "'yield' inside set comprehension"
+                    }
+                    Some(ruff_python_ast::ExprKind::DictComp(_)) => {
+                        "'yield' inside dict comprehension"
+                    }
                     Some(_) => "'yield' inside generator expression",
                     None if self.generic_class => {
                         "yield expression cannot be used within the definition of a generic"
@@ -117,7 +122,7 @@ impl<'a> Visitor<'a> for Rhs<'a> {
                     None => "yield expression cannot be used within a type alias",
                 },
             ),
-            Expr::Await(_) if self.comprehension.is_none() => (
+            ruff_python_ast::ExprKind::Await(_) if self.comprehension.is_none() => (
                 expr,
                 if self.generic_class {
                     "await expression cannot be used within the definition of a generic"
@@ -125,21 +130,21 @@ impl<'a> Visitor<'a> for Rhs<'a> {
                     "await expression cannot be used within a type alias"
                 },
             ),
-            Expr::Lambda(lambda) => {
+            ruff_python_ast::ExprKind::Lambda(lambda) => {
                 // Defaults run in the enclosing scope. The lambda body has its own scope.
-                if let Some(params) = &lambda.parameters {
+                if let Some(params) = lambda.parameters() {
                     self.visit_parameters(params);
                 }
                 return;
             }
-            expr if let Some(plan) = Plan::from_expr(expr) => {
+            _ if let Some(plan) = Plan::from_expr(expr) => {
                 return self.comprehension(expr, &plan);
             }
             // A missing key is the parser's invalid dictionary-unpack comprehension.
-            Expr::DictComp(_) => return,
+            ruff_python_ast::ExprKind::DictComp(_) => return,
             _ => {
                 return stacker::maybe_grow(128 * 1024, 2 * 1024 * 1024, || {
-                    visitor::walk_expr(self, expr)
+                    visitor::walk_expr(self, expr.classify())
                 });
             }
         };
@@ -148,7 +153,7 @@ impl<'a> Visitor<'a> for Rhs<'a> {
 }
 
 impl<'a> Rhs<'a> {
-    fn comprehension(&mut self, expr: &'a Expr, plan: &Plan<'a>) {
+    fn comprehension(&mut self, expr: Expr<'a>, plan: &Plan<'a>) {
         self.visit_expr(plan.outer);
         let mut child = Self {
             generic_class: self.generic_class,
@@ -199,7 +204,7 @@ mod tests {
             ),
         ] {
             let parsed = ruff_python_parser::parse_module(source).unwrap();
-            let (span, reason) = annotation_scope_error(&parsed.syntax().body).unwrap();
+            let (span, reason) = annotation_scope_error(parsed.syntax().body()).unwrap();
             assert_eq!(reason, expected);
             assert_eq!(&source[span], offender);
         }
@@ -251,7 +256,7 @@ mod tests {
         ] {
             let source = format!("if False:\n    type T = {expr}\n");
             let parsed = ruff_python_parser::parse_module(&source).unwrap();
-            let (range, reason) = annotation_scope_error(&parsed.syntax().body).unwrap();
+            let (range, reason) = annotation_scope_error(parsed.syntax().body()).unwrap();
             assert_eq!(reason, message, "{expr}");
             assert_eq!(&source[range], offender, "{expr}");
         }
@@ -262,7 +267,7 @@ mod tests {
         ] {
             let parsed = ruff_python_parser::parse_module(&format!("type T = {expr}")).unwrap();
             assert!(
-                annotation_scope_error(&parsed.syntax().body).is_none(),
+                annotation_scope_error(parsed.syntax().body()).is_none(),
                 "{expr}"
             );
         }

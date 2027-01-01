@@ -3,12 +3,12 @@ use super::calls::parameter;
 use super::*;
 
 impl Checker<'_> {
-    pub(super) fn hmac_compare_digest(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn hmac_compare_digest(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         self.reject_builtin_keywords(call)?;
-        let [left, right] = call.arguments.args.as_ref() else {
+        let Some([left, right]) = call.arguments().args().as_array() else {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "compare_digest requires two positional arguments",
             ));
         };
@@ -23,7 +23,7 @@ impl Checker<'_> {
                 else {
                     return Err(error(
                         self.source,
-                        call,
+                        &call,
                         "compare_digest requires concrete bytes or ASCII string operands",
                     ));
                 };
@@ -47,15 +47,15 @@ impl Checker<'_> {
 
     pub(super) fn hash_constructor(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         constructor: Intrinsic,
     ) -> Result<Expr, String> {
         if matches!(
             constructor,
             Intrinsic::NamedHash("blake2b" | "blake2s") | Intrinsic::HashNew
-        ) && call.arguments.keywords.iter().any(|kw| {
+        ) && call.arguments().keywords().iter().any(|kw| {
             matches!(
-                kw.arg.as_deref(),
+                kw.arg().as_deref(),
                 Some(
                     "digest_size"
                         | "key"
@@ -73,7 +73,7 @@ impl Checker<'_> {
         }) {
             return Err(self.classified_error(
                 Kind::UnsupportedRepresentation,
-                call,
+                &call,
                 "BLAKE2 parameter conversion requires native object dispatch",
             ));
         }
@@ -93,9 +93,9 @@ impl Checker<'_> {
             ),
         ];
         let named = constructor == Intrinsic::HashNew;
-        let supplied = |key: &str| call.arguments.find_keyword(key).is_some();
+        let supplied = |key: &str| call.arguments().find_keyword(key).is_some();
         let string = supplied("string");
-        let data = call.arguments.args.len() > usize::from(named) || supplied("data");
+        let data = call.arguments().args().len() > usize::from(named) || supplied("data");
         if string {
             if data {
                 params.push(Parameter {
@@ -168,7 +168,7 @@ impl Checker<'_> {
     fn hash_input_error(
         &self,
         ty: Type,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Option<&'static str>, String> {
         match ty {
             Type::Bytes => Ok(None),
@@ -178,7 +178,7 @@ impl Checker<'_> {
             }
             _ => Err(error(
                 self.source,
-                call,
+                &call,
                 "hashing requires a concrete bytes-like input",
             )),
         }
@@ -187,12 +187,12 @@ impl Checker<'_> {
     pub(super) fn hash_method(
         &mut self,
         receiver: Expr,
-        attr: &ast::ExprAttribute,
-        call: &ast::ExprCall,
+        attr: ast::ExprAttribute<'_>,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
-        let method = attr.attr.as_str();
+        let method = attr.attr().as_str();
         if matches!(method, "digest" | "hexdigest") {
-            if !call.arguments.args.is_empty() || !call.arguments.keywords.is_empty() {
+            if !call.arguments().args().is_empty() || !call.arguments().keywords().is_empty() {
                 return self.hash_digest_arguments(receiver, method, call);
             }
             // A runtime-selected XOF reports its missing length at the call.
@@ -200,8 +200,8 @@ impl Checker<'_> {
                 .checked_missing_argument(self.module, call.range());
         }
         self.reject_builtin_keywords(call)?;
-        if attr.attr.as_str() == "hexdigest"
-            && call.arguments.args.is_empty()
+        if attr.attr().as_str() == "hexdigest"
+            && call.arguments().args().is_empty()
             && let ExprKind::Builtin(constructor @ (Builtin::Sha1New | Builtin::Sha256New), inputs) =
                 receiver.kind
         {
@@ -219,8 +219,8 @@ impl Checker<'_> {
             });
         }
         let mut args = vec![receiver];
-        let (op, ty) = match (attr.attr.as_str(), call.arguments.args.as_ref()) {
-            ("update", [data]) => {
+        let (op, ty) = match (attr.attr().as_str(), call.arguments().args()) {
+            ("update", items0) if let Some([data]) = items0.as_array() => {
                 let value = self.evaluated_argument(data)?;
                 let invalid = self.hash_input_error(value.ty, call)?;
                 args.push(value);
@@ -230,13 +230,17 @@ impl Checker<'_> {
                 }
                 (Builtin::HashUpdate, Type::None)
             }
-            ("hexdigest", []) => (Builtin::HashDigest { hex: true }, Type::Str),
-            ("digest", []) => (Builtin::HashDigest { hex: false }, Type::Bytes),
-            ("copy", []) => (Builtin::HashCopy, Type::Hash),
+            ("hexdigest", items0) if let Some([]) = items0.as_array() => {
+                (Builtin::HashDigest { hex: true }, Type::Str)
+            }
+            ("digest", items0) if let Some([]) = items0.as_array() => {
+                (Builtin::HashDigest { hex: false }, Type::Bytes)
+            }
+            ("copy", items0) if let Some([]) = items0.as_array() => (Builtin::HashCopy, Type::Hash),
             _ => {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "hash objects support update(bytes), digest(), hexdigest(), and copy()",
                 ));
             }
@@ -251,10 +255,10 @@ impl Checker<'_> {
         &mut self,
         receiver: Expr,
         method: &str,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
         calls::reject_unpacking(call, self.source)?;
-        let arguments = &call.arguments;
+        let arguments = &call.arguments();
         let mut scope = calls::ArgumentScope::default();
         // A known fixed-output constructor rejects every length before
         // conversion. Do not require an unreachable __index__ implementation.
@@ -274,26 +278,28 @@ impl Checker<'_> {
         let mut length = None;
         let mut count = 0;
         for node in arguments
-            .args
+            .args()
             .iter()
-            .chain(arguments.keywords.iter().map(|kw| &kw.value))
+            .chain(arguments.keywords().iter().map(|kw| kw.value()))
         {
             let value = self.evaluated_argument(node)?;
             length = Some((scope.hold(self, value), node));
             count += 1;
             self.graph.checked_argument_type(self.module, node.range());
         }
-        for node in &arguments.args {
+        for node in arguments.args() {
             self.graph
                 .checked_excess_argument(self.module, node.range());
         }
-        self.graph
-            .checked_keywords(self.module, arguments.keywords.iter().map(Ranged::range));
+        self.graph.checked_keywords(
+            self.module,
+            arguments.keywords().iter().map(|node| node.range()),
+        );
         self.graph
             .checked_missing_argument(self.module, call.range());
         let hex = method == "hexdigest";
         let ty = if hex { Type::Str } else { Type::Bytes };
-        let fixed_error = if arguments.keywords.is_empty() {
+        let fixed_error = if arguments.keywords().is_empty() {
             format!("HASH.{method}() takes no arguments ({count} given)")
         } else {
             format!("HASH.{method}() takes no keyword arguments")
@@ -302,7 +308,7 @@ impl Checker<'_> {
             return Ok(scope.finish(calls::type_error(ty, vec![], fixed_error)));
         }
         let xof = if count > 1 {
-            let kind = if arguments.args.is_empty() {
+            let kind = if arguments.args().is_empty() {
                 "keyword "
             } else {
                 ""
@@ -312,7 +318,7 @@ impl Checker<'_> {
                 vec![],
                 format!("{method}() takes at most 1 {kind}argument ({count} given)"),
             )
-        } else if !arguments.keywords.is_empty() && arguments.find_keyword("length").is_none() {
+        } else if !arguments.keywords().is_empty() && arguments.find_keyword("length").is_none() {
             calls::type_error(
                 ty,
                 vec![],
@@ -344,9 +350,9 @@ impl Checker<'_> {
     pub(super) fn hash_attribute(
         &self,
         receiver: Expr,
-        attr: &ast::ExprAttribute,
+        attr: ast::ExprAttribute<'_>,
     ) -> Result<Expr, String> {
-        let (op, ty) = match attr.attr.as_str() {
+        let (op, ty) = match attr.attr().as_str() {
             "__class__" => (Builtin::HashType, Type::BuiltinClass),
             "name" => (Builtin::HashName, Type::Str),
             "digest_size" => (Builtin::HashDigestSize, Type::Int),
@@ -354,7 +360,7 @@ impl Checker<'_> {
             _ => {
                 return Err(error(
                     self.source,
-                    attr,
+                    &attr,
                     "hash objects expose name, digest_size, and block_size",
                 ));
             }

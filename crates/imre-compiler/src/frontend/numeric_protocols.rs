@@ -10,16 +10,16 @@ use super::*;
 pub(super) fn structural_input(
     graph: &SourceGraph,
     module: ModuleId,
-    annotation: &ast::Expr,
+    annotation: ast::Expr<'_>,
 ) -> bool {
-    fn classify(graph: &SourceGraph, module: ModuleId, expr: &ast::Expr) -> Option<bool> {
-        match expr {
-            ast::Expr::BinOp(b) if b.op == ast::Operator::BitOr => {
-                let left = classify(graph, module, &b.left)?;
-                let right = classify(graph, module, &b.right)?;
+    fn classify(graph: &SourceGraph, module: ModuleId, expr: ast::Expr<'_>) -> Option<bool> {
+        match expr.classify() {
+            ast::ExprKind::BinOp(b) if b.op() == ast::Operator::BitOr => {
+                let left = classify(graph, module, b.left())?;
+                let right = classify(graph, module, b.right())?;
                 Some(left || right)
             }
-            ast::Expr::NoneLiteral(_) => Some(false),
+            ast::ExprKind::NoneLiteral(_) => Some(false),
             _ if matches!(
                 graph.resolve_type(module, expr),
                 Some(Binding::Intrinsic(Intrinsic::Declaration(
@@ -49,11 +49,11 @@ impl Checker<'_> {
         &mut self,
         id: usize,
         receiver: Expr,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         target: Type,
     ) -> Result<Expr, String> {
         if self.classes.has_concrete_subclasses(id) {
-            return self.dispatch_record(id, receiver, call, |checker, class, value| {
+            return self.dispatch_record(id, receiver, &call, |checker, class, value| {
                 checker.exact_record_number(class, value, call, target)
             });
         }
@@ -64,7 +64,7 @@ impl Checker<'_> {
         &mut self,
         class: usize,
         receiver: Expr,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         target: Type,
     ) -> Result<Expr, String> {
         let method = if target == Type::Int {
@@ -72,16 +72,16 @@ impl Checker<'_> {
         } else {
             "__float__"
         };
-        self.require_protocol(class, method, call)?;
+        self.require_protocol(class, method, &call)?;
         if self.classes.methods[class].contains_key(method) {
-            let value = self.record_slot(class, receiver, method, &[], call)?;
+            let value = self.record_slot(class, receiver, method, &[], &call)?;
             if value.ty == target {
                 return Ok(value);
             }
             if matches!(value.ty, Type::Bool | Type::IntEnum(_)) && target == Type::Int {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "__int__ returning an integer subclass requires Python's deprecation warning",
                 ));
             }
@@ -95,7 +95,7 @@ impl Checker<'_> {
                 _ => {
                     return Err(error(
                         self.source,
-                        call,
+                        &call,
                         "numeric conversion needs a known result type",
                     ));
                 }
@@ -107,13 +107,13 @@ impl Checker<'_> {
             };
             return Ok(expandtabs::type_error_after(target, vec![value], message));
         }
-        self.require_protocol(class, "__index__", call)?;
+        self.require_protocol(class, "__index__", &call)?;
         if !self.classes.methods[class].contains_key("__index__") {
             return Err(
-                self.unsupported_builtin(if target == Type::Int { "int" } else { "float" }, call)
+                self.unsupported_builtin(if target == Type::Int { "int" } else { "float" }, &call)
             );
         }
-        let value = self.exact_index(class, receiver, &call.func)?;
+        let value = self.exact_index(class, receiver, call.func())?;
         if target == Type::Int {
             return Ok(value);
         }

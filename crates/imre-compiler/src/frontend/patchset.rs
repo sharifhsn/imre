@@ -11,16 +11,28 @@ fn operation(op: PatchOperation, returns: Type, input: Expr) -> Expr {
 }
 
 impl Checker<'_> {
-    pub(super) fn parse_patch(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
-        let input = match (&*call.arguments.args, &*call.arguments.keywords) {
-            ([input], []) => input,
-            ([], [keyword]) if keyword.arg.as_ref().is_some_and(|key| key.as_str() == "f") => {
-                &keyword.value
+    pub(super) fn parse_patch(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
+        let input = match (&call.arguments().args(), &call.arguments().keywords()) {
+            (items0, items1)
+                if let Some([input]) = items0.as_array()
+                    && let Some([]) = items1.as_array() =>
+            {
+                input
+            }
+            (items0, items1)
+                if let Some([]) = items0.as_array()
+                    && let Some([keyword]) = items1.as_array()
+                    && keyword
+                        .arg()
+                        .as_ref()
+                        .is_some_and(|key| key.as_str() == "f") =>
+            {
+                keyword.value()
             }
             _ => {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "PatchSet requires one unified-diff string",
                 ));
             }
@@ -36,9 +48,9 @@ impl Checker<'_> {
         &self,
         kind: PatchKind,
         value: Expr,
-        attribute: &ast::ExprAttribute,
+        attribute: ast::ExprAttribute<'_>,
     ) -> Result<Expr, String> {
-        let (op, returns) = match (kind, attribute.attr.as_str()) {
+        let (op, returns) = match (kind, attribute.attr().as_str()) {
             (PatchKind::Set, "modified_files") => (
                 PatchOperation::ModifiedFiles,
                 self.types.list(Type::Patch(PatchKind::File)),
@@ -48,7 +60,7 @@ impl Checker<'_> {
             _ => {
                 return Err(error(
                     self.source,
-                    attribute,
+                    &attribute,
                     "unsupported unified-diff attribute",
                 ));
             }

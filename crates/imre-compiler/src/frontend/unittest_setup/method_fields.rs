@@ -10,39 +10,40 @@ fn indexed_child(
     classes: &Classes,
     id: usize,
     this: &str,
-    item: &ast::Expr,
+    item: ast::Expr<'_>,
 ) -> Option<Type> {
-    let access = item.as_subscript_expr()?.value.as_attribute_expr()?;
-    let link = crate::classes::receiver_field(&access.value, this)?;
+    let access = item.as_subscript_expr()?.value().as_attribute_expr()?;
+    let link = crate::classes::receiver_field(access.value(), this)?;
     let child = &classes.definitions[id];
     let constructor = &child.methods[child.initializer?];
-    let mut params = constructor.parameters.iter_non_variadic_params();
+    let mut params = constructor.node().parameters().iter_non_variadic();
     let receiver = params.next()?.name().as_str();
     let parent = params.next()?.name().as_str();
-    if !constructor.body.iter().any(|stmt| {
-        matches!(crate::classes::initializer_assignment(constructor, stmt),
-            Some(([target], ast::Expr::Name(arg))) if arg.id == parent
+    if !constructor.node().body().iter().any(|stmt| {
+        matches!(crate::classes::initializer_slot(constructor.node(), stmt).map(|(target,value)|(target,value.classify())),
+            Some((target, ast::ExprKind::Name(arg))) if arg.id() == parent
                 && crate::classes::receiver_field(target, receiver) == Some(link))
     }) {
         return None;
     }
     for owner in &classes.definitions {
-        if owner.fresh_child_list.as_deref() != Some(access.attr.as_str()) {
+        if owner.fresh_child_list.as_deref() != Some(access.attr().as_str()) {
             continue;
         }
         let init = &owner.methods[owner.initializer?];
         let receiver = init
-            .parameters
-            .iter_non_variadic_params()
+            .node()
+            .parameters()
+            .iter_non_variadic()
             .next()?
             .name()
             .as_str();
-        if init.body.iter().any(|stmt| {
-            matches!(crate::classes::initializer_assignment(init, stmt),
-            Some(([target], ast::Expr::ListComp(comp)))
-                if crate::classes::receiver_field(target, receiver) == Some(access.attr.as_str())
-                    && comp.elt.as_call_expr().is_some_and(|call| {
-                        graph.resolve(owner.definition.module, &call.func)
+        if init.node().body().iter().any(|stmt| {
+            matches!(crate::classes::initializer_slot(init.node(), stmt).map(|(target,value)|(target,value.classify())),
+            Some((target, ast::ExprKind::ListComp(comp)))
+                if crate::classes::receiver_field(target, receiver) == Some(access.attr().as_str())
+                    && comp.elt().as_call_expr().is_some_and(|call| {
+                        graph.resolve(owner.definition.module, call.func())
                             == Some(Binding::Definition(child.definition))
                     }))
         }) {
@@ -62,18 +63,21 @@ fn indexed_child(
 struct Copies<'a>(Vec<(&'a str, &'a str)>);
 
 impl<'a> Visitor<'a> for Copies<'a> {
-    fn visit_expr(&mut self, _: &'a ast::Expr) {}
+    fn visit_expr(&mut self, _: ast::Expr<'a>) {}
 
-    fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
-        if let ast::Stmt::Assign(assign) = stmt
-            && let [ast::Expr::Attribute(dest)] = assign.targets.as_slice()
-            && let Some(name) = dest.value.as_name_expr()
-            && let Some(source) = crate::classes::receiver_field(&assign.value, name.id.as_str())
-            && dest.attr.as_str() != source
+    fn visit_stmt(&mut self, stmt: ast::Stmt<'a>) {
+        if let ast::StmtKind::Assign(assign) = stmt.classify()
+            && let Some([ast::ExprKind::Attribute(dest)]) = assign
+                .targets()
+                .as_array()
+                .map(|nodes| nodes.map(|node| node.classify()))
+            && let Some(name) = dest.value().as_name_expr()
+            && let Some(source) = crate::classes::receiver_field(assign.value(), name.id())
+            && dest.attr().as_str() != source
         {
-            self.0.push((dest.attr.as_str(), source));
+            self.0.push((dest.attr().as_str(), source));
         }
-        walk_stmt(self, stmt);
+        walk_stmt(self, stmt.classify());
     }
 }
 
@@ -98,8 +102,12 @@ pub(super) fn collect(
             || class.forwarder.is_some()
             || !class.bases.is_empty()
             || !types.concrete_subclasses(id).is_empty()
-            || !class.node.decorator_list.is_empty()
-            || class.node.arguments.as_ref().is_some_and(|a| !a.is_empty())
+            || !class.node().decorator_list().is_empty()
+            || class
+                .node()
+                .arguments()
+                .as_ref()
+                .is_some_and(|a| !a.is_empty())
             || [
                 "__getattr__",
                 "__setattr__",
@@ -125,29 +133,29 @@ pub(super) fn collect(
         let mut names = BTreeMap::new();
         let mut fresh_lists = HashSet::new();
         let mut insertions = Vec::new();
-        for statement in &class.node.body {
-            let ast::Stmt::FunctionDef(method) = statement else {
+        for statement in class.node().body() {
+            let ast::StmtKind::FunctionDef(method) = statement.classify() else {
                 continue;
             };
-            if method.name.as_str() == "__init__" || !method.decorator_list.is_empty() {
+            if method.name().as_str() == "__init__" || !method.decorator_list().is_empty() {
                 continue;
             }
             let Some(first) = method
-                .parameters
-                .posonlyargs
-                .iter()
-                .chain(&method.parameters.args)
+                .parameters()
+                .iter_positionals()
+                .take_while(|p| p.is_positional_only())
+                .chain(method.parameters().iter_positional_or_keyword())
                 .next()
             else {
                 continue;
             };
             let mut writes = Writes {
-                receiver: first.parameter.name.as_str(),
+                receiver: first.name().as_str(),
                 assignments: Vec::new(),
                 appends: Vec::new(),
                 indexed: Vec::new(),
             };
-            for stmt in &method.body {
+            for stmt in method.body() {
                 writes.visit_stmt(stmt);
             }
             for name in writes.indexed {
@@ -158,20 +166,20 @@ pub(super) fn collect(
             for (name, item) in writes.appends {
                 let mut same_value = None;
                 let hint = if let Some(arg) = item.as_name_expr() {
-                    if arg.id == writes.receiver {
+                    if arg.id() == writes.receiver {
                         Some(Type::Class(id))
                     } else {
                         // If the same argument also initializes a scalar field
                         // in this method, its established type supplies context.
                         same_value = writes.assignments.iter().find_map(|&(member, rhs)| {
-                            (rhs.as_name_expr().is_some_and(|rhs| rhs.id == arg.id)
+                            (rhs.as_name_expr().is_some_and(|rhs| rhs.id() == arg.id())
                                 && member != name)
                                 .then_some(member)
                         });
                         method
-                            .parameters
-                            .iter_non_variadic_params()
-                            .find(|parameter| parameter.name().as_str() == arg.id.as_str())
+                            .parameters()
+                            .iter_non_variadic()
+                            .find(|parameter| parameter.name().as_str() == arg.id())
                             .and_then(|parameter| parameter.annotation())
                             .and_then(|site| {
                                 annotation_in_class(site, graph, module, classes, types, Some(id))
@@ -190,18 +198,18 @@ pub(super) fn collect(
                 }
                 if value
                     .as_list_expr()
-                    .is_some_and(|list| list.elts.is_empty())
+                    .is_some_and(|list| list.elts().is_empty())
                 {
                     fresh_lists.insert(name);
                     continue;
                 }
                 let ty = if value
                     .as_name_expr()
-                    .is_some_and(|v| v.id == writes.receiver)
+                    .is_some_and(|v| v.id() == writes.receiver)
                 {
                     Some(Type::Class(id))
                 } else if let Some(call) = value.as_call_expr()
-                    && let Some(Binding::Definition(def)) = graph.resolve(module, &call.func)
+                    && let Some(Binding::Definition(def)) = graph.resolve(module, call.func())
                     && let Some(&target) = classes.ids.get(&def)
                     && classes.definitions[target].enum_members.is_none()
                     && !types.is_value_struct(Type::Class(target))
@@ -244,7 +252,7 @@ pub(super) fn collect(
         // supply both the exact receiver and its storage layout.
         let pairs = copies.entry(module).or_insert_with(|| {
             let mut found = Copies::default();
-            found.visit_body(&graph.modules[module].parsed.syntax().body);
+            found.visit_body(graph.modules[module].parsed.syntax().body());
             found.0
         });
         for &(name, source) in pairs.iter() {

@@ -4,23 +4,23 @@ use super::*;
 
 impl Checker<'_> {
     /// A local named like the import (or its module) remains a normal callable.
-    pub(super) fn is_defaultdict_constructor(&self, func: &ast::Expr) -> bool {
+    pub(super) fn is_defaultdict_constructor(&self, func: ast::Expr<'_>) -> bool {
         self.collection_binding(func) == Some(Binding::Intrinsic(Intrinsic::DefaultDict))
     }
 
-    pub(super) fn default_list_factory(&self, call: &ast::ExprCall) -> bool {
-        matches!(call.arguments.args.as_slice(), [factory] if self.unshadowed_builtin(factory, "list"))
-            && call.arguments.keywords.is_empty()
+    pub(super) fn default_list_factory(&self, call: ast::ExprCall<'_>) -> bool {
+        matches!(call.arguments().args().as_array(), Some([factory]) if self.unshadowed_builtin(factory, "list"))
+            && call.arguments().keywords().is_empty()
     }
 
     /// Construct even empty argument containers before raising. Their elements
     /// cannot be read by a constructor that rejects the factory.
-    fn defaultdict_argument(&mut self, arg: &ast::Expr) -> Result<Expr, String> {
-        match arg {
-            ast::Expr::Dict(value) if value.items.is_empty() => {
+    fn defaultdict_argument(&mut self, arg: ast::Expr<'_>) -> Result<Expr, String> {
+        match arg.classify() {
+            ast::ExprKind::Dict(value) if value.items().is_empty() => {
                 self.expr_expected(arg, self.types.dict(Type::Str, Type::Int))
             }
-            ast::Expr::List(value) if value.elts.is_empty() => {
+            ast::ExprKind::List(value) if value.elts().is_empty() => {
                 self.expr_expected(arg, Type::ListInt)
             }
             _ => self.expr(arg),
@@ -31,16 +31,18 @@ impl Checker<'_> {
     /// factory. Evaluating a later argument can raise before factory validation.
     pub(super) fn defaultdict_factory_error(
         &mut self,
-        call: &ast::ExprCall,
-        (factory, rest): (&ast::Expr, &[ast::Expr]),
+        call: ast::ExprCall<'_>,
+        (factory, rest): (ast::Expr<'_>, ast::NodeList<'_, ast::kind::Expr>),
         result: Type,
     ) -> Result<Option<Expr>, String> {
-        match factory {
-            ast::Expr::NoneLiteral(_) | ast::Expr::Lambda(_) | ast::Expr::Starred(_) => {
+        match factory.classify() {
+            ast::ExprKind::NoneLiteral(_)
+            | ast::ExprKind::Lambda(_)
+            | ast::ExprKind::Starred(_) => {
                 return Ok(None);
             }
-            ast::Expr::Name(name) if !self.names.contains_key(name.id.as_str()) => return Ok(None),
-            ast::Expr::Attribute(_) if self.resolve(factory).is_some() => return Ok(None),
+            ast::ExprKind::Name(name) if !self.names.contains_key(name.id()) => return Ok(None),
+            ast::ExprKind::Attribute(_) if self.resolve(factory).is_some() => return Ok(None),
             _ => {}
         }
         let first = self.defaultdict_argument(factory)?;
@@ -71,8 +73,8 @@ impl Checker<'_> {
         for value in rest {
             inputs.push(self.defaultdict_argument(value)?);
         }
-        for kw in &call.arguments.keywords {
-            inputs.push(self.defaultdict_argument(&kw.value)?);
+        for kw in call.arguments().keywords() {
+            inputs.push(self.defaultdict_argument(kw.value())?);
         }
         inputs.push(Expr {
             ty: Type::Exception,

@@ -7,13 +7,13 @@ impl Checker<'_> {
     /// exact default gives an exact result; None and optional defaults stay nullable.
     pub(super) fn chainmap_get(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         owner: Expr,
         key: Type,
         value: Type,
     ) -> Result<Expr, String> {
         let optional = self.types.optional(value);
-        let none = self.coerce(Expr::none(), optional, call)?;
+        let none = self.coerce(Expr::none(), optional, &call)?;
         let parameter = |name: &str, ty, default| Parameter {
             name: name.to_owned(),
             ty,
@@ -53,13 +53,13 @@ impl Checker<'_> {
     /// argument early: the generated list retains the original argument order.
     pub(super) fn chainmap(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         mut shape: Option<(Type, Type)>,
     ) -> Result<Expr, String> {
         self.reject_builtin_keywords(call)?;
         let mut mappings = Vec::new();
-        for arg in &call.arguments.args {
-            if matches!(arg, ast::Expr::Dict(dict) if dict.items.is_empty()) {
+        for arg in call.arguments().args() {
+            if matches!(arg.classify(), ast::ExprKind::Dict(dict) if dict.items().is_empty()) {
                 mappings.push(None);
                 continue;
             }
@@ -70,12 +70,12 @@ impl Checker<'_> {
                 let (key, value) = self.types.mapping(mapping.ty).ok_or_else(|| {
                     error(
                         self.source,
-                        arg,
+                        &arg,
                         "ChainMap arguments require typed dictionaries",
                     )
                 })?;
                 shape = Some((key, value));
-                self.coerce(mapping, self.types.dict(key, value), arg)?
+                self.coerce(mapping, self.types.dict(key, value), &arg)?
             };
             mappings.push(Some(mapping));
         }

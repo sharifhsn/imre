@@ -7,29 +7,29 @@ impl Checker<'_> {
     /// mapping annotation. Its allocation site owns the invariant schema.
     pub(super) fn annotated_weak_mapping(
         &self,
-        assign: &ast::StmtAnnAssign,
+        assign: ast::StmtAnnAssign<'_>,
     ) -> Result<Option<Type>, String> {
-        let Some(call) = assign.value.as_deref().and_then(ast::Expr::as_call_expr) else {
+        let Some(call) = assign.value().and_then(ast::Expr::as_call_expr) else {
             return Ok(None);
         };
-        let ast::Expr::Subscript(sub) = &*assign.annotation else {
+        let ast::ExprKind::Subscript(sub) = assign.annotation().classify() else {
             return Ok(None);
         };
-        if self.resolve(&call.func) != Some(Binding::Intrinsic(Intrinsic::WeakKeyDictionary))
-            || self.graph.resolve_type(self.module, &sub.value)
+        if self.resolve(call.func()) != Some(Binding::Intrinsic(Intrinsic::WeakKeyDictionary))
+            || self.graph.resolve_type(self.module, sub.value())
                 != Some(Binding::Intrinsic(Intrinsic::NominalClass(
                     "collections.abc.MutableMapping",
                 )))
         {
             return Ok(None);
         }
-        let ast::Expr::Tuple(pair) = &*sub.slice else {
+        let ast::ExprKind::Tuple(pair) = sub.slice().classify() else {
             return Ok(None);
         };
-        let [key, value] = pair.elts.as_slice() else {
+        let Some([key, value]) = pair.elts().as_array() else {
             return Ok(None);
         };
-        let layout = |annotation: &ast::Expr| {
+        let layout = |annotation: ast::Expr<'_>| {
             annotation_in_class(
                 annotation,
                 self.graph,
@@ -62,7 +62,7 @@ impl Checker<'_> {
         if !self.types.bind_weak_key(id, key) || !self.types.bind_weak_value(id, value) {
             return Err(error(
                 self.source,
-                assign,
+                &assign,
                 "weak mapping annotation conflicts with its stored key or value type",
             ));
         }
@@ -81,19 +81,19 @@ impl Checker<'_> {
     /// before the first assignment has established a concrete value layout.
     pub(super) fn weak_presence_test(
         &mut self,
-        value: &ast::Expr,
+        value: ast::Expr<'_>,
         op: ast::CmpOp,
     ) -> Result<Option<Expr>, String> {
-        if let ast::Expr::Call(call) = value
-            && let ast::Expr::Attribute(attr) = call.func.as_ref()
-            && attr.attr.as_str() == "get"
-            && let ast::Expr::Name(name) = attr.value.as_ref()
-            && let Some(slot) = self.stored_name(name.id.as_str())
+        if let ast::ExprKind::Call(call) = value.classify()
+            && let ast::ExprKind::Attribute(attr) = call.func().classify()
+            && attr.attr().as_str() == "get"
+            && let ast::ExprKind::Name(name) = attr.value().classify()
+            && let Some(slot) = self.stored_name(name.id())
             && matches!(self.locals[slot], Type::WeakKeyDict(_))
-            && let [arg] = call.arguments.args.as_ref()
-            && call.arguments.keywords.is_empty()
+            && let Some([arg]) = call.arguments().args().as_array()
+            && call.arguments().keywords().is_empty()
         {
-            let map = self.expr(&attr.value)?;
+            let map = self.expr(attr.value())?;
             let key = self.weak_dictionary_key(arg)?;
             if key.ty == Type::Int {
                 return Ok(Some(Self::identity_is_none(
@@ -101,7 +101,7 @@ impl Checker<'_> {
                     op,
                 )));
             }
-            let found = self.weak_operation(map, key, None, Type::Bool, call)?;
+            let found = self.weak_operation(map, key, None, Type::Bool, &call)?;
             return Ok(Some(if op == ast::CmpOp::Is {
                 Expr::not(found)
             } else {
@@ -251,7 +251,7 @@ impl Checker<'_> {
     }
 
     /// Plain source classes may use identity or a checked pair of custom slots.
-    pub(super) fn weak_dictionary_key(&mut self, node: &ast::Expr) -> Result<Expr, String> {
+    pub(super) fn weak_dictionary_key(&mut self, node: ast::Expr<'_>) -> Result<Expr, String> {
         // Integers have a checked error path, never a record ABI call.
         let key = self.expr(node)?;
         if key.ty == Type::Int || self.types.is_stream_handle(key.ty) {
@@ -280,19 +280,21 @@ impl Checker<'_> {
         }
         Err(error(
             self.source,
-            node,
+            &node,
             "weak dictionary key needs a weak-referenceable identity class",
         ))
     }
 
-    pub(super) fn weak_proxy(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn weak_proxy(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         self.reject_builtin_keywords(call)?;
-        let target = match call.arguments.args.as_ref() {
-            [target] | [target, ast::Expr::NoneLiteral(_)] => self.expr(target)?,
+        let target = match imre_ast::optional_tail(call.arguments().args()) {
+            Some(([target], callback)) if callback.is_none_or(|arg| arg.is_none_literal_expr()) => {
+                self.expr(target)?
+            }
             _ => {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "weakref.proxy requires one fixed record and an optional None callback",
                 ));
             }
@@ -326,7 +328,7 @@ impl Checker<'_> {
             }
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "weakref.proxy requires a fixed class instance",
             ));
         };
@@ -335,7 +337,7 @@ impl Checker<'_> {
             if checker.graph.modules[declaration.definition.module].bundled {
                 return Err(error(
                     checker.source,
-                    call,
+                    &call,
                     "weak proxy support requires a source-defined class",
                 ));
             }
@@ -362,7 +364,7 @@ impl Checker<'_> {
             })
         };
         if self.classes.has_concrete_subclasses(class) {
-            self.dispatch_record(class, target, call, create)
+            self.dispatch_record(class, target, &call, create)
         } else {
             create(self, class, target)
         }
@@ -429,12 +431,12 @@ impl Checker<'_> {
     /// after every supplied argument has run. Argument code can drop the last strong owner.
     pub(super) fn weak_proxy_call(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         proxy: Expr,
         class: usize,
     ) -> Result<Expr, String> {
         let mut scope = calls::ArgumentScope::default();
-        self.require_call_slots(class, call)?;
+        self.require_call_slots(class, &call)?;
         let proxy = scope.hold(self, proxy);
         let layouts: Vec<_> = self.classes.declarations.concrete_layouts(class).collect();
         let Some(signature) = layouts
@@ -445,15 +447,15 @@ impl Checker<'_> {
             if calls::starred(call) {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "unpacking a call to a noncallable weak proxy is unsupported",
                 ));
             }
             let mut args = call
-                .arguments
-                .args
+                .arguments()
+                .args()
                 .iter()
-                .chain(call.arguments.keywords.iter().map(|k| &k.value));
+                .chain(call.arguments().keywords().iter().map(|k| k.value()));
             let values = args
                 .by_ref()
                 .map(|arg| self.expr(arg))
@@ -468,12 +470,12 @@ impl Checker<'_> {
             .iter()
             .filter_map(|&id| self.classes.methods[id].get("__call__"))
             .any(|other| other.id != signature.id)
-            && (!call.arguments.keywords.is_empty()
-                || call.arguments.args.len() + 1 != signature.params.len())
+            && (!call.arguments().keywords().is_empty()
+                || call.arguments().args().len() + 1 != signature.params.len())
         {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "calling different weak proxy overrides requires all arguments positionally",
             ));
         }
@@ -494,7 +496,7 @@ impl Checker<'_> {
             .collect();
         let invoke = |checker: &mut Self, layout: usize, target: Expr| {
             if checker.classes.methods[layout].contains_key("__call__") {
-                checker.record_slot(layout, target, "__call__", &args, call)
+                checker.record_slot(layout, target, "__call__", &args, &call)
             } else {
                 Ok(calls::type_error(
                     ty,
@@ -505,7 +507,7 @@ impl Checker<'_> {
         };
         let target = Self::weak_target(proxy.clone());
         let mut result = if self.classes.has_concrete_subclasses(class) {
-            self.dispatch_record(class, target, call, invoke)?
+            self.dispatch_record(class, target, &call, invoke)?
         } else {
             invoke(self, class, target)?
         };
@@ -535,12 +537,12 @@ impl Checker<'_> {
         &mut self,
         values: Vec<Expr>,
         ops: &[ast::CmpOp],
-        expression: &ast::Expr,
+        expression: ast::Expr<'_>,
     ) -> Result<Expr, String> {
         let [op @ (ast::CmpOp::Eq | ast::CmpOp::NotEq)] = ops else {
             return Err(error(
                 self.source,
-                expression,
+                &expression,
                 "weak record proxies support single equality comparisons",
             ));
         };
@@ -555,7 +557,7 @@ impl Checker<'_> {
         {
             return Err(error(
                 self.source,
-                expression,
+                &expression,
                 "weak proxy equality requires comparable fixed records",
             ));
         }

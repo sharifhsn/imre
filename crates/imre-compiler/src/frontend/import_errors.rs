@@ -7,25 +7,25 @@ mod keywords;
 pub(super) fn available_return_arms<'a>(
     graph: &SourceGraph,
     module: ModuleId,
-    function: &ast::StmtFunctionDef,
-    annotation: &'a ast::Expr,
-) -> Option<Vec<&'a ast::Expr>> {
-    let arms = match annotation {
-        ast::Expr::BinOp(union) if union.op == ast::Operator::BitOr => {
+    function: ast::StmtFunctionDef<'_>,
+    annotation: ast::Expr<'a>,
+) -> Option<Vec<ast::Expr<'a>>> {
+    let arms = match annotation.classify() {
+        ast::ExprKind::BinOp(union) if union.op() == ast::Operator::BitOr => {
             union_arms(union).collect::<Vec<_>>()
         }
-        ast::Expr::Subscript(sub)
-            if graph.resolve_type(module, &sub.value)
+        ast::ExprKind::Subscript(sub)
+            if graph.resolve_type(module, sub.value())
                 == Some(Binding::Intrinsic(Intrinsic::Union)) =>
         {
-            sub.slice.as_tuple_expr()?.elts.iter().collect()
+            sub.slice().as_tuple_expr()?.elts().iter().collect()
         }
         _ => return None,
     };
     let kept: Vec<_> = arms
         .iter()
         .copied()
-        .filter(|arm| !graph.unavailable_return_arm(module, function, arm))
+        .filter(|arm| !graph.unavailable_return_arm(module, function, *arm))
         .collect();
     (!kept.is_empty() && kept.len() < arms.len()).then_some(kept)
 }
@@ -90,7 +90,7 @@ impl Checker<'_> {
 
     pub(super) fn import_error(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         kind: u32,
         receiver: Option<Expr>,
     ) -> phase::Result<Expr, String> {
@@ -98,11 +98,11 @@ impl Checker<'_> {
         // our resolved builtin supplies the CPython constructor or its exact TypeError.
         self.graph.checked_keywords(
             self.module,
-            call.arguments.keywords.iter().map(Ranged::range),
+            call.arguments().keywords().iter().map(|node| node.range()),
         );
         let callable = if receiver.is_some() {
             "ImportError.__init__".to_owned()
-        } else if let Some(Binding::Definition(def)) = self.resolve(&call.func)
+        } else if let Some(Binding::Definition(def)) = self.resolve(call.func())
             && let Some(decl) = self
                 .types
                 .exception_declarations()
@@ -123,7 +123,7 @@ impl Checker<'_> {
             "ImportError".to_owned()
         };
         let keywords = keywords::bind(self.source, call, &callable)?;
-        let args = &call.arguments.args;
+        let args = &call.arguments().args();
         if let Some(message) = keywords.binding_error {
             let ty = if receiver.is_some() {
                 Type::None
@@ -190,12 +190,12 @@ impl Checker<'_> {
     }
 
     /// Convert a value when the native argument tuple or a keyword field retains it.
-    fn import_argument(&mut self, node: &ast::Expr) -> phase::Result<Expr, String> {
+    fn import_argument(&mut self, node: ast::Expr<'_>) -> phase::Result<Expr, String> {
         let value = self.expr(node)?;
         if !self.boxable_value(value.ty) {
             return Err(error(
                 self.source,
-                node,
+                &node,
                 "import exception arguments support None, bool, int, str, bytes, and fixed tuples of these values",
             ));
         }

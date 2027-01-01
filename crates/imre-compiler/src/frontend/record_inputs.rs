@@ -6,7 +6,7 @@ pub(super) struct Normalizer<'a> {
     pub field: &'a str,
     pub wrapper: usize,
     pub module: ModuleId,
-    pub call: &'a ast::ExprCall,
+    pub call: ast::ExprCall<'a>,
 }
 
 impl<'a> Checker<'a> {
@@ -24,68 +24,81 @@ impl<'a> Checker<'a> {
             .enumerate()
             .find(|(_, m)| m.name.as_str() == "__post_init__")?;
         let this = post
-            .parameters
-            .iter_non_variadic_params()
+            .node()
+            .parameters()
+            .iter_non_variadic()
             .next()?
             .name()
             .as_str();
-        let [ast::Stmt::If(branch)] = post.body.as_slice() else {
+        let Some([ast::StmtKind::If(branch)]) = post
+            .node()
+            .body()
+            .as_array()
+            .map(|nodes| nodes.map(|node| node.classify()))
+        else {
             return None;
         };
-        if !branch.elif_else_clauses.is_empty() {
+        if !branch.elif_else_clauses().is_empty() {
             return None;
         }
-        let ast::Expr::Call(test) = &*branch.test else {
+        let ast::ExprKind::Call(test) = branch.test().classify() else {
             return None;
         };
         let module = owner.method_origins[i].module;
-        let builtin = |expr: &ast::Expr, name: &str| self.graph.reads_builtin(module, expr, name);
-        let [value, class_spec] = test.arguments.args.as_ref() else {
-            return None;
-        };
+        let builtin =
+            |expr: ast::Expr<'_>, name: &str| self.graph.reads_builtin(module, expr, name);
+        let [value, class_spec] = test.arguments().args().as_array()?;
         let field = crate::classes::receiver_field(value, this)?;
-        if !builtin(&test.func, "isinstance")
-            || !test.arguments.keywords.is_empty()
+        if !builtin(test.func(), "isinstance")
+            || !test.arguments().keywords().is_empty()
             || !builtin(class_spec, "dict")
         {
             return None;
         }
-        let [ast::Stmt::Expr(stmt)] = branch.body.as_slice() else {
-            return None;
-        };
-        let ast::Expr::Call(set) = &*stmt.value else {
-            return None;
-        };
-        let ast::Expr::Attribute(setter) = &*set.func else {
-            return None;
-        };
-        if setter.attr.as_str() != "__setattr__"
-            || !builtin(&setter.value, "object")
-            || !set.arguments.keywords.is_empty()
-        {
-            return None;
-        }
-        let [
-            ast::Expr::Name(receiver),
-            ast::Expr::StringLiteral(name),
-            ast::Expr::Call(wrap),
-        ] = set.arguments.args.as_ref()
+        let Some([ast::StmtKind::Expr(stmt)]) = branch
+            .body()
+            .as_array()
+            .map(|nodes| nodes.map(|node| node.classify()))
         else {
             return None;
         };
-        if receiver.id.as_str() != this
-            || name.value.to_str() != field
-            || !wrap.arguments.args.is_empty()
+        let ast::ExprKind::Call(set) = stmt.value().classify() else {
+            return None;
+        };
+        let ast::ExprKind::Attribute(setter) = set.func().classify() else {
+            return None;
+        };
+        if setter.attr().as_str() != "__setattr__"
+            || !builtin(setter.value(), "object")
+            || !set.arguments().keywords().is_empty()
         {
             return None;
         }
-        let [kw] = wrap.arguments.keywords.as_ref() else {
+        let Some(
+            [
+                ast::ExprKind::Name(receiver),
+                ast::ExprKind::StringLiteral(name),
+                ast::ExprKind::Call(wrap),
+            ],
+        ) = set
+            .arguments()
+            .args()
+            .as_array()
+            .map(|nodes| nodes.map(|node| node.classify()))
+        else {
             return None;
         };
-        if kw.arg.is_none() || crate::classes::receiver_field(&kw.value, this) != Some(field) {
+        if receiver.id() != this
+            || name.value().to_str() != field
+            || !wrap.arguments().args().is_empty()
+        {
             return None;
         }
-        let Binding::Definition(target) = self.graph.resolve(module, &wrap.func)? else {
+        let [kw] = wrap.arguments().keywords().as_array()?;
+        if kw.arg().is_none() || crate::classes::receiver_field(kw.value(), this) != Some(field) {
+            return None;
+        }
+        let Binding::Definition(target) = self.graph.resolve(module, wrap.func())? else {
             return None;
         };
         let &index = self.classes.declarations.ids.get(&target)?;
@@ -112,90 +125,96 @@ impl<'a> Checker<'a> {
 /// A closed `**kwargs` dataclass copy consumes precisely the caller's fixed
 /// keyword names. No general variadic dictionary escapes into native code.
 pub(super) fn copies_keywords(
-    method: &ast::StmtFunctionDef,
+    method: ast::StmtFunctionDef<'_>,
     graph: &SourceGraph,
     module: usize,
 ) -> bool {
-    let parameters = &method.parameters;
-    let Some(kwargs) = &parameters.kwarg else {
+    let parameters = &method.parameters();
+    let Some(kwargs) = &parameters.last_kwarg() else {
         return false;
     };
-    if !method.decorator_list.is_empty()
-        || method.is_async
-        || parameters.vararg.is_some()
-        || parameters.iter_non_variadic_params().count() != 1
-        || method
-            .returns
-            .as_deref()
-            .and_then(|r| graph.resolve_type(module, r))
+    if !method.decorator_list().is_empty()
+        || method.is_async()
+        || parameters.first_vararg().is_some()
+        || parameters.iter_non_variadic().count() != 1
+        || method.returns().and_then(|r| graph.resolve_type(module, r))
             != Some(Binding::Intrinsic(Intrinsic::SelfType))
     {
         return false;
     }
     let receiver = parameters
-        .iter_non_variadic_params()
+        .iter_non_variadic()
         .next()
         .unwrap()
         .name()
         .as_str();
-    let is_name =
-        |expr: &ast::Expr, name: &str| matches!(expr, ast::Expr::Name(n) if n.id.as_str() == name);
-    let body = match method.body.as_slice() {
-        [ast::Stmt::Expr(s), rest @ ..] if matches!(&*s.value, ast::Expr::StringLiteral(_)) => rest,
+    let is_name = |expr: ast::Expr<'_>, name: &str| matches!(expr.classify(), ast::ExprKind::Name(n) if n.id() == name);
+    let body = match method.body() {
+        items0
+            if let Some(((ast::StmtKind::Expr(s),), rest)) = items0
+                .split_first_chunk()
+                .map(|([node0], tail)| ((node0.classify(),), tail))
+                && matches!(s.value().classify(), ast::ExprKind::StringLiteral(_)) =>
+        {
+            rest
+        }
         body => body,
     };
-    let [ast::Stmt::Return(ret)] = body else {
+    let Some([ast::StmtKind::Return(ret)]) = body
+        .as_array()
+        .map(|nodes| nodes.map(|node| node.classify()))
+    else {
         return false;
     };
-    let Some(ast::Expr::Call(call)) = ret.value.as_deref() else {
+    let Some(ast::ExprKind::Call(call)) = ret.value().map(|node| node.classify()) else {
         return false;
     };
-    let ast::Expr::Call(ty) = &*call.func else {
+    let ast::ExprKind::Call(ty) = call.func().classify() else {
         return false;
     };
-    let [v] = ty.arguments.args.as_ref() else {
+    let Some([v]) = ty.arguments().args().as_array() else {
         return false;
     };
-    if !graph.reads_builtin(module, &ty.func, "type")
+    if !graph.reads_builtin(module, ty.func(), "type")
         || !is_name(v, receiver)
-        || !ty.arguments.keywords.is_empty()
-        || !call.arguments.args.is_empty()
+        || !ty.arguments().keywords().is_empty()
+        || !call.arguments().args().is_empty()
     {
         return false;
     }
-    let [kw] = call.arguments.keywords.as_ref() else {
+    let Some([kw]) = call.arguments().keywords().as_array() else {
         return false;
     };
-    let ast::Expr::Dict(d) = &kw.value else {
+    let ast::ExprKind::Dict(d) = kw.value().classify() else {
         return false;
     };
-    let [base, updates] = d.items.as_slice() else {
+    let Some([base, updates]) = d.items().as_array() else {
         return false;
     };
-    if kw.arg.is_some()
+    if kw.arg().is_some()
         || base.key.is_some()
         || updates.key.is_some()
-        || !is_name(&updates.value, kwargs.name.as_str())
+        || !is_name(updates.value, kwargs.name().as_str())
     {
         return false;
     }
-    let ast::Expr::Call(asdict) = &base.value else {
+    let ast::ExprKind::Call(asdict) = base.value.classify() else {
         return false;
     };
-    graph.resolve(module, &asdict.func) == Some(Binding::Intrinsic(Intrinsic::AsDict))
-        && matches!(asdict.arguments.args.as_ref(), [arg] if is_name(arg, receiver))
-        && asdict.arguments.keywords.is_empty()
+    graph.resolve(module, asdict.func()) == Some(Binding::Intrinsic(Intrinsic::AsDict))
+        && matches!(asdict.arguments().args().as_array(), Some([arg]) if is_name(arg, receiver))
+        && asdict.arguments().keywords().is_empty()
 }
 
 impl Checker<'_> {
     /// A shallow replacement reads ordinary init fields on the exact runtime
     /// class. There must be no hooks or descriptors involved in those reads.
-    pub(super) fn replace_dataclass(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn replace_dataclass(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         calls::reject_unpacking(call, self.source)?;
-        let [object] = call.arguments.args.as_ref() else {
+        let Some([object]) = call.arguments().args().as_array() else {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "dataclasses.replace requires one positional instance",
             ));
         };
@@ -203,7 +222,7 @@ impl Checker<'_> {
         let Type::Class(class) = receiver.ty else {
             return Err(error(
                 self.source,
-                object,
+                &object,
                 "dataclasses.replace requires a dataclass instance",
             ));
         };
@@ -217,25 +236,35 @@ impl Checker<'_> {
             || owner.dataclass.is_none_or(|d| d.value_struct)
             || !owner.abstract_methods.is_empty()
             || self.classes.has_concrete_subclasses(class)
-            || owner.node.arguments.as_ref().is_some_and(|a| !a.is_empty())
-            || !owner.node.body.iter().all(|stmt| match stmt {
-                ast::Stmt::AnnAssign(field) => field.simple,
-                ast::Stmt::Pass(_) => true,
-                ast::Stmt::Expr(s) => matches!(&*s.value, ast::Expr::StringLiteral(_)),
-                // Generated initializers already invoke a checked self-only
-                // post-init. Never bypass a missing or deferred hook.
-                ast::Stmt::FunctionDef(f) if f.name.as_str() == "__post_init__" => {
-                    f.decorator_list.is_empty()
-                        && !f.is_async
-                        && !imre_ast::code_flags::is_generator(&f.body)
-                        && self.classes.methods[class].contains_key("__post_init__")
-                        && self.normalized_record_input(class).is_none()
-                }
-                ast::Stmt::FunctionDef(f) => {
-                    !f.name.starts_with("__") && f.decorator_list.is_empty()
-                }
-                _ => false,
-            })
+            || owner
+                .node()
+                .arguments()
+                .as_ref()
+                .is_some_and(|a| !a.is_empty())
+            || !owner
+                .node()
+                .body()
+                .iter()
+                .all(|stmt| match stmt.classify() {
+                    ast::StmtKind::AnnAssign(field) => field.simple(),
+                    ast::StmtKind::Pass(_) => true,
+                    ast::StmtKind::Expr(s) => {
+                        matches!(s.value().classify(), ast::ExprKind::StringLiteral(_))
+                    }
+                    // Generated initializers already invoke a checked self-only
+                    // post-init. Never bypass a missing or deferred hook.
+                    ast::StmtKind::FunctionDef(f) if f.name().as_str() == "__post_init__" => {
+                        f.decorator_list().is_empty()
+                            && !f.is_async()
+                            && !imre_ast::code_flags::is_generator(f.body())
+                            && self.classes.methods[class].contains_key("__post_init__")
+                            && self.normalized_record_input(class).is_none()
+                    }
+                    ast::StmtKind::FunctionDef(f) => {
+                        !f.name().starts_with("__") && f.decorator_list().is_empty()
+                    }
+                    _ => false,
+                })
             || !fields.iter().all(|&ty| {
                 plain(ty)
                     || self.types.element(ty).is_some_and(plain)
@@ -248,7 +277,7 @@ impl Checker<'_> {
         {
             return Err(error(
                 self.source,
-                object,
+                &object,
                 "dataclasses.replace requires an exact plain dataclass with a generated initializer",
             ));
         }
@@ -268,32 +297,32 @@ impl Checker<'_> {
         if !complete {
             return Err(error(
                 self.source,
-                object,
+                &object,
                 "dataclasses.replace requires all fields to be initializer parameters",
             ));
         }
         let mut seen = HashSet::new();
-        for kw in &call.arguments.keywords {
-            let Some(name) = &kw.arg else {
-                return Err(error(self.source, kw, calls::UNSUPPORTED_UNPACKING));
+        for kw in call.arguments().keywords() {
+            let Some(name) = &kw.arg() else {
+                return Err(error(self.source, &kw, calls::UNSUPPORTED_UNPACKING));
             };
             if !seen.insert(name.as_str()) || !owner.fields.iter().any(|f| f.name == name.as_str())
             {
                 return Err(error(
                     self.source,
-                    kw,
+                    &kw,
                     "duplicate or unknown dataclasses.replace field",
                 ));
             }
         }
-        self.construct_copy(class, receiver, &call.arguments.keywords)
+        self.construct_copy(class, receiver, call.arguments().keywords())
     }
 
     pub(super) fn copy_with_keywords(
         &mut self,
         class: usize,
         receiver: Expr,
-        keywords: &[ast::Keyword],
+        keywords: ast::NodeList<'_, ast::kind::Keyword>,
         site: &impl Ranged,
     ) -> Result<Expr, String> {
         let declaration = &self.classes.declarations.definitions[class];
@@ -327,7 +356,7 @@ impl Checker<'_> {
         &mut self,
         class: usize,
         receiver: Expr,
-        keywords: &[ast::Keyword],
+        keywords: ast::NodeList<'_, ast::kind::Keyword>,
     ) -> Result<Expr, String> {
         let declaration = &self.classes.declarations.definitions[class];
         let source = self.hidden(receiver.ty);
@@ -349,10 +378,10 @@ impl Checker<'_> {
             })
             .collect::<Vec<_>>();
         for keyword in keywords {
-            let Some(name) = &keyword.arg else {
+            let Some(name) = &keyword.arg() else {
                 return Err(error(
                     self.source,
-                    keyword,
+                    &keyword,
                     "dataclass copies require static keywords",
                 ));
             };
@@ -362,11 +391,11 @@ impl Checker<'_> {
                 .ok_or_else(|| {
                     error(
                         self.source,
-                        keyword,
+                        &keyword,
                         "unknown field in asdict constructor expansion",
                     )
                 })?;
-            let arg = self.expr_expected(&keyword.value, values[i].ty)?;
+            let arg = self.expr_expected(keyword.value(), values[i].ty)?;
             let slot = self.hidden(arg.ty);
             body.push(Statement::Assign(slot, arg));
             clear.push(slot);

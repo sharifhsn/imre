@@ -11,7 +11,7 @@ fn op(operation: Op, ty: Type, args: Vec<Expr>) -> Expr {
 }
 
 impl Checker<'_> {
-    pub(super) fn clock_time(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn clock_time(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         let integer = |name| parameter(name, Type::Int, Some(Expr::integer(0)));
         let mut fold = integer("fold");
         fold.kind = ParameterKind::KeywordOnly;
@@ -25,15 +25,15 @@ impl Checker<'_> {
         ];
         let args = self.arguments(call, &params, None).map_err(|error| {
             let zone = call
-                .arguments
-                .args
+                .arguments()
+                .args()
                 .get(4)
-                .or_else(|| call.arguments.find_keyword("tzinfo").map(|kw| &kw.value));
+                .or_else(|| call.arguments().find_keyword("tzinfo").map(|kw| kw.value()));
             if zone.is_some_and(|e| {
                 self.expr(e)
                     .is_ok_and(|v| v.ty == Type::Calendar(ir::CalendarType::Zone))
             }) {
-                self.unsupported_builtin("fixed-offset datetime.time", call)
+                self.unsupported_builtin("fixed-offset datetime.time", &call)
             } else {
                 self.packed_calendar_error(call, 2, error)
             }
@@ -41,7 +41,7 @@ impl Checker<'_> {
         Ok(self.ordered_builtin(Builtin::Timed(Op::Clock), Type::ClockTime, args))
     }
 
-    pub(super) fn timed_handler(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn timed_handler(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         let string = self.types.optional(Type::Str);
         let clock = self.types.optional(Type::ClockTime);
         let off = Expr::boolean(false);
@@ -68,13 +68,13 @@ impl Checker<'_> {
                 checker.path_argument(arg)
             } else {
                 if index == 4
-                    && !matches!(arg, ast::Expr::NoneLiteral(_))
-                    && !matches!(arg, ast::Expr::StringLiteral(s) if matches!(
-                        s.value.to_str().to_ascii_lowercase().as_str(), "utf8" | "utf-8" | "utf_8"))
+                    && !matches!(arg.classify(), ast::ExprKind::NoneLiteral(_))
+                    && !matches!(arg.classify(), ast::ExprKind::StringLiteral(s) if matches!(
+                        s.value().to_str().to_ascii_lowercase().as_str(), "utf8" | "utf-8" | "utf_8"))
                 {
                     return Err(error(
                         checker.source,
-                        arg,
+                        &arg,
                         "timed file handlers currently support UTF-8 encoding",
                     ));
                 }
@@ -87,14 +87,14 @@ impl Checker<'_> {
     pub(super) fn timed_attribute(
         &self,
         receiver: Expr,
-        attr: &ast::ExprAttribute,
+        attr: ast::ExprAttribute<'_>,
     ) -> Result<Expr, String> {
-        let name = attr.attr.as_str();
+        let name = attr.attr().as_str();
         if receiver.ty == Type::ClockTime {
             let index = ["hour", "minute", "second", "microsecond", "fold"]
                 .iter()
                 .position(|&field| field == name)
-                .ok_or_else(|| error(self.source, attr, "unsupported datetime.time attribute"))?;
+                .ok_or_else(|| error(self.source, &attr, "unsupported datetime.time attribute"))?;
             return Ok(op(
                 Op::ClockPart,
                 Type::Int,
@@ -115,7 +115,7 @@ impl Checker<'_> {
             _ => {
                 return Err(error(
                     self.source,
-                    attr,
+                    &attr,
                     "unsupported timed file handler attribute",
                 ));
             }
@@ -126,10 +126,10 @@ impl Checker<'_> {
     pub(super) fn timed_method(
         &mut self,
         receiver: Expr,
-        attr: &ast::ExprAttribute,
-        call: &ast::ExprCall,
+        attr: ast::ExprAttribute<'_>,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
-        if attr.attr.as_str() == "shouldRollover" {
+        if attr.attr().as_str() == "shouldRollover" {
             let args = self.arguments_with(
                 call,
                 &[parameter("record", Type::None, None)],
@@ -138,7 +138,7 @@ impl Checker<'_> {
             )?;
             return Ok(self.ordered_builtin(Builtin::Timed(Op::ShouldRollover), Type::Bool, args));
         }
-        if attr.attr.as_str() == "computeRollover" {
+        if attr.attr().as_str() == "computeRollover" {
             let args = self.arguments_with(
                 call,
                 &[parameter("currentTime", Type::Int, None)],
@@ -152,14 +152,14 @@ impl Checker<'_> {
                 _ => {
                     return Err(error(
                         self.source,
-                        call,
+                        &call,
                         "rollover time must be an int or float",
                     ));
                 }
             };
             return Ok(self.ordered_builtin(Builtin::Timed(operation), ty, args));
         }
-        let (operation, ty) = match (attr.attr.as_str(), call.arguments.is_empty()) {
+        let (operation, ty) = match (attr.attr().as_str(), call.arguments().is_empty()) {
             ("doRollover", true) => (Op::DoRollover, Type::None),
             ("close", true) => (Op::Close, Type::None),
             ("flush", true) => (Op::Flush, Type::None),
@@ -167,7 +167,7 @@ impl Checker<'_> {
             _ => {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "unsupported timed file handler method or arguments",
                 ));
             }

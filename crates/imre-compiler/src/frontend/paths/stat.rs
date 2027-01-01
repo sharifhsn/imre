@@ -7,16 +7,16 @@ impl Checker<'_> {
         &mut self,
         receiver: Expr,
         name: &str,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
         calls::reject_unpacking(call, self.source)?;
         let lstat = name == "lstat";
         let mut follow = None;
         let mut error = None;
-        for keyword in &call.arguments.keywords {
-            let key = keyword.arg.as_ref().unwrap().as_str();
+        for keyword in call.arguments().keywords() {
+            let key = keyword.arg().as_ref().unwrap().as_str();
             if !lstat && key == "follow_symlinks" {
-                follow = Some(&keyword.value);
+                follow = Some(keyword.value());
             } else if key == "self" {
                 self.graph
                     .checked_repeated_keyword(self.module, keyword.range());
@@ -31,11 +31,11 @@ impl Checker<'_> {
                 });
             }
         }
-        if !call.arguments.args.is_empty() {
-            for arg in &call.arguments.args {
+        if !call.arguments().args().is_empty() {
+            for arg in call.arguments().args() {
                 self.graph.checked_excess_argument(self.module, arg.range());
             }
-            let count = call.arguments.args.len() + 1;
+            let count = call.arguments().args().len() + 1;
             let extra = if follow.is_some() {
                 " positional arguments (and 1 keyword-only argument)"
             } else {

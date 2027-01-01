@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 #[derive(Default)]
 pub(super) struct Keywords<'a> {
-    pub values: Vec<&'a ast::Expr>,
+    pub values: Vec<ast::Expr<'a>>,
     pub fields: [Option<usize>; 3],
     pub init_error: Option<String>,
     pub binding_error: Option<String>,
@@ -15,43 +15,50 @@ pub(super) struct Keywords<'a> {
 /// inside a display replace the value; duplicates across groups stop evaluation.
 pub(super) fn bind<'a>(
     source: &str,
-    call: &'a ast::ExprCall,
+    call: ast::ExprCall<'a>,
     callable: &str,
 ) -> Result<Keywords<'a>, String> {
     let mut result = Keywords::default();
     let mut seen = HashSet::new();
-    let mut kwargs = call.arguments.keywords.iter().peekable();
+    let mut kwargs = call.arguments().keywords().iter().peekable();
     while let Some(kw) = kwargs.next() {
         let mut group = Vec::new();
-        if let Some(name) = &kw.arg {
-            result.values.push(&kw.value);
+        if let Some(name) = &kw.arg() {
+            result.values.push(kw.value());
             group.push((true, name.to_string(), result.values.len()));
-            while let Some(next) = kwargs.next_if(|next| next.arg.is_some()) {
-                result.values.push(&next.value);
+            while let Some(next) = kwargs.next_if(|next| next.arg().is_some()) {
+                result.values.push(next.value());
                 group.push((
                     true,
-                    next.arg.as_ref().unwrap().to_string(),
+                    next.arg().as_ref().unwrap().to_string(),
                     result.values.len(),
                 ));
             }
-        } else if let ast::Expr::Dict(display) = &kw.value {
-            for item in &display.items {
+        } else if let ast::ExprKind::Dict(display) = kw.value().classify() {
+            for item in display.items() {
                 let (string, key) = match item.key.as_ref() {
-                    Some(ast::Expr::StringLiteral(key)) => (true, key.value.to_string()),
-                    Some(ast::Expr::NumberLiteral(number))
-                        if let ast::Number::Int(n) = &number.value =>
+                    items0
+                        if let Some(ast::ExprKind::StringLiteral(key)) =
+                            items0.map(|node| node.classify()) =>
+                    {
+                        (true, key.value().to_string())
+                    }
+                    items0
+                        if let Some(ast::ExprKind::NumberLiteral(number)) =
+                            items0.map(|node| node.classify())
+                            && let ast::Number::Int(n) = &number.value() =>
                     {
                         (false, n.to_string())
                     }
                     _ => {
                         return Err(diagnostic_message(
                             source,
-                            kw,
+                            &kw,
                             "import exception keyword displays require fixed string or integer keys",
                         ));
                     }
                 };
-                result.values.push(&item.value);
+                result.values.push(item.value);
                 let index = result.values.len();
                 if let Some((_, _, previous)) =
                     group.iter_mut().find(|(s, k, _)| *s == string && *k == key)
@@ -62,22 +69,24 @@ pub(super) fn bind<'a>(
                 }
             }
         } else {
-            let ty = match &kw.value {
-                ast::Expr::NumberLiteral(number) if matches!(number.value, ast::Number::Int(_)) => {
+            let ty = match kw.value().classify() {
+                ast::ExprKind::NumberLiteral(number)
+                    if matches!(number.value(), ast::Number::Int(_)) =>
+                {
                     "int"
                 }
-                ast::Expr::StringLiteral(_) => "str",
-                ast::Expr::BooleanLiteral(_) => "bool",
-                ast::Expr::NoneLiteral(_) => "NoneType",
+                ast::ExprKind::StringLiteral(_) => "str",
+                ast::ExprKind::BooleanLiteral(_) => "bool",
+                ast::ExprKind::NoneLiteral(_) => "NoneType",
                 _ => {
                     return Err(diagnostic_message(
                         source,
-                        kw,
+                        &kw,
                         "expanded import exception keywords require a fixed dictionary display",
                     ));
                 }
             };
-            result.values.push(&kw.value);
+            result.values.push(kw.value());
             result.binding_error = Some(format!(
                 "{callable}() argument after ** must be a mapping, not {ty}"
             ));

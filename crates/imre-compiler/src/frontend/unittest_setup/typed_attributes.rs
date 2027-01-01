@@ -25,7 +25,7 @@ impl ClassInfo<'_> {
                 || class.abc
                 || class.mapping
                 || class.forwarder.is_some()
-                || !class.node.decorator_list.is_empty()
+                || !class.node().decorator_list().is_empty()
                 || !class.static_bindings.is_empty()
                 || class.concrete_methods.iter().any(|name| {
                     matches!(
@@ -95,7 +95,7 @@ impl Checker<'_> {
         &mut self,
         op: &str,
         args: &[Expr],
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Option<Expr>, String> {
         let [receiver, key, rest @ ..] = args else {
             return Ok(None);
@@ -120,9 +120,9 @@ impl Checker<'_> {
             return Ok(None);
         };
         self.reject_builtin_keywords(call)?;
-        let key = self.coerce(key.clone(), Type::Str, call)?;
+        let key = self.coerce(key.clone(), Type::Str, &call)?;
         if let ("setattr", [value]) = (op, rest) {
-            let value = self.coerce(value.clone(), payload, call)?;
+            let value = self.coerce(value.clone(), payload, &call)?;
             self.classes.use_attributes(id, payload, Some(&key));
             return Ok(Some(Expr {
                 ty: Type::None,

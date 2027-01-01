@@ -59,7 +59,7 @@ impl Application {
             .get(record.definition.statement)?
             .as_class_def_stmt()?;
         let mut evidence = None;
-        for base in &original.arguments.as_ref()?.args {
+        for base in original.arguments().as_ref()?.args() {
             let Some(sub) = base.as_subscript_expr() else {
                 continue;
             };
@@ -67,14 +67,14 @@ impl Application {
                 continue;
             };
             if owner != self.owner
-                || graph.resolve(module, &sub.value) != Some(Binding::Definition(self.owner))
+                || graph.resolve(module, sub.value()) != Some(Binding::Definition(self.owner))
             {
                 continue;
             }
             if evidence.is_some() || args.len() != self.arguments.len() {
                 return None;
             }
-            for (&expected, arg) in self.arguments.iter().zip(args) {
+            for (&expected, arg) in self.arguments.iter().zip(args.iter()) {
                 let concrete = scalar_arm(graph, module, arg)?;
                 if let Some(fixed) = expected {
                     if fixed != concrete {
@@ -109,26 +109,29 @@ impl Occurrence {
     fn parse(
         graph: &SourceGraph,
         module: ModuleId,
-        resolve: &dyn Fn(&ast::Expr) -> Option<DefinitionId>,
-        mut item: &ast::Expr,
+        resolve: &dyn Fn(ast::Expr<'_>) -> Option<DefinitionId>,
+        mut item: ast::Expr<'_>,
     ) -> Option<Self> {
         let range = item.range();
         let mut wrappers = Vec::new();
-        while let ast::Expr::Subscript(sub) = item {
+        while let ast::ExprKind::Subscript(sub) = item.classify() {
             if wrappers.len() >= 32 {
                 return None;
             }
-            let binding = graph.resolve_type(module, &sub.value);
-            item = &sub.slice;
-            if graph.reads_builtin(module, &sub.value, "list")
+            let binding = graph.resolve_type(module, sub.value());
+            item = sub.slice();
+            if graph.reads_builtin(module, sub.value(), "list")
                 || binding == Some(Binding::Intrinsic(Intrinsic::Named("typing.List")))
             {
                 wrappers.push(Wrapper::List);
-            } else if graph.reads_builtin(module, &sub.value, "tuple")
+            } else if graph.reads_builtin(module, sub.value(), "tuple")
                 || binding == Some(Binding::Intrinsic(Intrinsic::Named("typing.Tuple")))
             {
-                let fields = item.as_tuple_expr()?.elts.as_slice();
-                if let [element, ast::Expr::EllipsisLiteral(_)] = fields {
+                let fields = item.as_tuple_expr()?.elts();
+                if let Some((element, ast::ExprKind::EllipsisLiteral(_))) = fields
+                    .as_array()
+                    .map(|[node0, node1]| (node0, node1.classify()))
+                {
                     wrappers.push(Wrapper::Tuple);
                     item = element;
                 } else {
@@ -145,28 +148,32 @@ impl Occurrence {
                     }
                     let index = position?;
                     wrappers.push(Wrapper::TupleField { index, fixed });
-                    item = &fields[index];
+                    item = fields.at(index);
                 }
             } else if annotations::sequence_annotation(binding) {
                 wrappers.push(Wrapper::Sequence);
             } else if binding == Some(Binding::Intrinsic(Intrinsic::Callable)) {
-                let [ast::Expr::List(params), result] = item.as_tuple_expr()?.elts.as_slice()
+                let Some((ast::ExprKind::List(params), result)) = item
+                    .as_tuple_expr()?
+                    .elts()
+                    .as_array()
+                    .map(|[node0, node1]| (node0.classify(), node1))
                 else {
                     return None;
                 };
                 let params = params
-                    .elts
+                    .elts()
                     .iter()
                     .map(|param| scalar_arm(graph, module, param))
                     .collect::<Option<Vec<_>>>()?;
                 wrappers.push(Wrapper::Callback(params));
                 item = result;
-            } else if graph.reads_builtin(module, &sub.value, "type") {
+            } else if graph.reads_builtin(module, sub.value(), "type") {
                 wrappers.push(Wrapper::ClassObject);
             } else if let Some(Ok((owner, args))) = graph.checked_generic_annotation(module, sub) {
                 let mut variable = None;
                 let mut arguments = Vec::with_capacity(args.len());
-                for arg in args {
+                for arg in args.iter() {
                     if resolve(arg).is_some() {
                         if variable.replace(arg).is_some() {
                             return None;
@@ -260,14 +267,14 @@ impl Occurrence {
     }
 }
 
-fn scalar_arm(graph: &SourceGraph, module: ModuleId, arm: &ast::Expr) -> Option<Type> {
+fn scalar_arm(graph: &SourceGraph, module: ModuleId, arm: ast::Expr<'_>) -> Option<Type> {
     if let Some(Binding::Value(id)) = graph.resolve_type(module, arm)
         && let Some(name @ ("str" | "bytes" | "bool" | "int" | "float")) =
             graph.scalar_annotation(id)
     {
         return builtin_annotation(name);
     }
-    let name = arm.as_name_expr()?.id.as_str();
+    let name = arm.as_name_expr()?.id();
     if !matches!(name, "str" | "bytes" | "bool" | "int" | "float")
         || !graph.reads_builtin(module, arm, name)
     {
@@ -289,14 +296,14 @@ enum Argument {
 }
 
 impl Argument {
-    fn read(graph: &SourceGraph, module: ModuleId, expr: &ast::Expr) -> Option<Self> {
+    fn read(graph: &SourceGraph, module: ModuleId, expr: ast::Expr<'_>) -> Option<Self> {
         if expr.is_none_literal_expr() {
             return Some(Self::Exact(Type::None));
         }
         if let Some(ty) = scalar_arm(graph, module, expr) {
             return Some(Self::Exact(ty));
         }
-        let name = expr.as_name_expr()?.id.as_str();
+        let name = expr.as_name_expr()?.id();
         if !graph.reads_builtin(module, expr, name) {
             return None;
         }
@@ -331,35 +338,35 @@ struct OpenCallback {
 }
 
 impl OpenCallback {
-    fn read(graph: &SourceGraph, module: ModuleId, annotation: &ast::Expr) -> Option<Self> {
-        let (callable, nullable) = match annotation {
-            ast::Expr::Subscript(sub)
-                if graph.resolve_type(module, &sub.value)
+    fn read(graph: &SourceGraph, module: ModuleId, annotation: ast::Expr<'_>) -> Option<Self> {
+        let (callable, nullable) = match annotation.classify() {
+            ast::ExprKind::Subscript(sub)
+                if graph.resolve_type(module, sub.value())
                     == Some(Binding::Intrinsic(Intrinsic::Optional)) =>
             {
-                (&*sub.slice, true)
+                (sub.slice(), true)
             }
-            ast::Expr::BinOp(union)
-                if union.op == ast::Operator::BitOr && union.right.is_none_literal_expr() =>
+            ast::ExprKind::BinOp(union)
+                if union.op() == ast::Operator::BitOr && union.right().is_none_literal_expr() =>
             {
-                (&*union.left, true)
+                (union.left(), true)
             }
-            ast::Expr::BinOp(union)
-                if union.op == ast::Operator::BitOr && union.left.is_none_literal_expr() =>
+            ast::ExprKind::BinOp(union)
+                if union.op() == ast::Operator::BitOr && union.left().is_none_literal_expr() =>
             {
-                (&*union.right, true)
+                (union.right(), true)
             }
             _ => (annotation, false),
         };
         let sub = callable.as_subscript_expr()?;
-        if graph.resolve_type(module, &sub.value) != Some(Binding::Intrinsic(Intrinsic::Callable)) {
+        if graph.resolve_type(module, sub.value()) != Some(Binding::Intrinsic(Intrinsic::Callable))
+        {
             return None;
         }
-        let [ast::Expr::List(args), result] = sub.slice.as_tuple_expr()?.elts.as_slice() else {
-            return None;
-        };
+        let [args, result] = sub.slice().as_tuple_expr()?.elts().as_array()?;
         let params = args
-            .elts
+            .as_list_expr()?
+            .elts()
             .iter()
             .map(|e| Argument::read(graph, module, e))
             .collect::<Option<Vec<_>>>()?;
@@ -416,7 +423,7 @@ impl Contract {
     pub(super) fn method(
         graph: &SourceGraph,
         owner: DefinitionId,
-        function: &ast::StmtFunctionDef,
+        function: ast::StmtFunctionDef<'_>,
     ) -> Option<Self> {
         let contract = Self::read(graph, owner.module, function, 1, &|item| {
             graph.method_parameter(owner, function, item)
@@ -427,7 +434,7 @@ impl Contract {
     pub(super) fn discover(
         graph: &SourceGraph,
         module: ModuleId,
-        function: &ast::StmtFunctionDef,
+        function: ast::StmtFunctionDef<'_>,
     ) -> Self {
         Self::read(graph, module, function, 0, &|item| {
             graph.function_parameter(module, function, item)
@@ -437,31 +444,31 @@ impl Contract {
     fn read(
         graph: &SourceGraph,
         module: ModuleId,
-        function: &ast::StmtFunctionDef,
+        function: ast::StmtFunctionDef<'_>,
         skip: usize,
-        resolve: &dyn Fn(&ast::Expr) -> Option<DefinitionId>,
+        resolve: &dyn Fn(ast::Expr<'_>) -> Option<DefinitionId>,
     ) -> Self {
         let mut result = Self::default();
         for (index, parameter) in function
-            .parameters
-            .iter_non_variadic_params()
+            .parameters()
+            .iter_non_variadic()
             .enumerate()
             .skip(skip)
         {
             if let Some(annotation) = parameter.annotation()
                 && let Some(input) = Self::occurrence(graph, module, resolve, annotation)
-                && (parameter.default.is_none()
+                && (parameter.default().is_none()
                     || input.nullable
                         && matches!(
-                            parameter.default.as_deref(),
-                            Some(ast::Expr::NoneLiteral(_))
+                            parameter.default().map(|node| node.classify()),
+                            Some(ast::ExprKind::NoneLiteral(_))
                         ))
             {
                 result.inputs.push((index, input));
             }
         }
         if !result.inputs.is_empty()
-            && let Some(annotation) = function.returns.as_deref()
+            && let Some(annotation) = function.returns()
             && let Some(output) = Self::occurrence(graph, module, resolve, annotation)
             && result
                 .inputs
@@ -479,26 +486,26 @@ impl Contract {
     fn occurrence(
         graph: &SourceGraph,
         module: ModuleId,
-        resolve: &dyn Fn(&ast::Expr) -> Option<DefinitionId>,
-        annotation: &ast::Expr,
+        resolve: &dyn Fn(ast::Expr<'_>) -> Option<DefinitionId>,
+        annotation: ast::Expr<'_>,
     ) -> Option<Occurrence> {
         let mut nullable = false;
-        let arms = match annotation {
-            ast::Expr::BinOp(union) if union.op == ast::Operator::BitOr => {
+        let arms = match annotation.classify() {
+            ast::ExprKind::BinOp(union) if union.op() == ast::Operator::BitOr => {
                 union_arms(union).collect::<Vec<_>>()
             }
-            ast::Expr::Subscript(union)
-                if graph.resolve_type(module, &union.value)
+            ast::ExprKind::Subscript(union)
+                if graph.resolve_type(module, union.value())
                     == Some(Binding::Intrinsic(Intrinsic::Union)) =>
             {
-                union.slice.as_tuple_expr()?.elts.iter().collect()
+                union.slice().as_tuple_expr()?.elts().iter().collect()
             }
-            ast::Expr::Subscript(optional)
-                if graph.resolve_type(module, &optional.value)
+            ast::ExprKind::Subscript(optional)
+                if graph.resolve_type(module, optional.value())
                     == Some(Binding::Intrinsic(Intrinsic::Optional)) =>
             {
                 nullable = true;
-                vec![&*optional.slice]
+                vec![optional.slice()]
             }
             _ => return Occurrence::parse(graph, module, resolve, annotation),
         };
@@ -546,14 +553,17 @@ impl Contract {
         &mut self,
         graph: &SourceGraph,
         module: ModuleId,
-        function: &ast::StmtFunctionDef,
+        function: ast::StmtFunctionDef<'_>,
     ) {
-        for (index, param) in function.parameters.iter_non_variadic_params().enumerate() {
+        for (index, param) in function.parameters().iter_non_variadic().enumerate() {
             if let Some(annotation) = param.annotation()
                 && let Some(callback) = OpenCallback::read(graph, module, annotation)
-                && (param.default.is_none()
+                && (param.default().is_none()
                     || callback.nullable
-                        && matches!(param.default.as_deref(), Some(ast::Expr::NoneLiteral(_))))
+                        && matches!(
+                            param.default().map(|node| node.classify()),
+                            Some(ast::ExprKind::NoneLiteral(_))
+                        ))
             {
                 self.callbacks.push((index, callback));
             }
@@ -595,20 +605,24 @@ impl Contract {
     pub(super) fn absent_return<'a>(
         &self,
         signature: &Signature,
-        statements: &'a [ast::Stmt],
-    ) -> Option<&'a [ast::Stmt]> {
+        statements: ast::Suite<'a>,
+    ) -> Option<ast::Suite<'a>> {
         let guard = statements.first()?.as_if_stmt()?;
-        let (operand, false) = narrowing::none_identity(guard.test.as_compare_expr()?, true)?
+        let (operand, false) = narrowing::none_identity(guard.test().as_compare_expr()?, true)?
         else {
             return None;
         };
-        let name = operand.as_name_expr()?.id.as_str();
-        let [ast::Stmt::Return(ret)] = guard.body.as_slice() else {
+        let name = operand.as_name_expr()?.id();
+        let Some([ast::StmtKind::Return(ret)]) = guard
+            .body()
+            .as_array()
+            .map(|nodes| nodes.map(|node| node.classify()))
+        else {
             return None;
         };
         if !matches!(
-            ret.value.as_deref(),
-            None | Some(ast::Expr::NoneLiteral(_) | ast::Expr::Name(_))
+            ret.value().map(|e| e.classify()),
+            None | Some(ast::ExprKind::NoneLiteral(_) | ast::ExprKind::Name(_))
         ) {
             return None;
         }
@@ -623,7 +637,7 @@ impl Contract {
                     && (item.class_argument()
                         || matches!(item.wrappers.as_slice(), [Wrapper::Callback(_)]))
             })
-            .then_some(guard.body.as_slice())
+            .then_some(guard.body())
     }
 
     pub(super) fn output(&self) -> bool {

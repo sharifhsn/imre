@@ -23,18 +23,18 @@ impl Checker<'_> {
     /// The unbound method comes from the concrete class. An object's
     /// instance dictionary is not involved in the lookup. Preserve the
     /// original written keyword nodes and bind the receiver exactly once.
-    pub(super) fn copy_replace(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
-        let [source] = call.arguments.args.as_ref() else {
+    pub(super) fn copy_replace(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
+        let Some([source]) = call.arguments().args().as_array() else {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "copy.replace requires one positional object",
             ));
         };
         if source.is_starred_expr() || calls::unpacked_keywords(call) {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "copy.replace requires a known keyword set",
             ));
         }
@@ -42,18 +42,23 @@ impl Checker<'_> {
         let Type::Class(base) = receiver.ty else {
             return Err(error(
                 self.source,
-                source,
+                &source,
                 "copy.replace requires a source record with __replace__",
             ));
         };
-        let mut changes = call.clone();
-        changes.arguments.args.clear();
-        self.dispatch_record(base, receiver, call, |checker, class, obj| {
-            checker.require_protocol(class, "__replace__", call)?;
+        let changed = crate::syntax::rebind_call(
+            call,
+            call.func(),
+            Default::default(),
+            call.arguments().keywords(),
+        );
+        let changes = changed.root();
+        self.dispatch_record(base, receiver, &call, |checker, class, obj| {
+            checker.require_protocol(class, "__replace__", &call)?;
             let Some(signature) = checker.classes.methods[class].get("__replace__").cloned() else {
                 return Err(error(
                     checker.source,
-                    call,
+                    &call,
                     "copy.replace requires an explicit __replace__ method",
                 ));
             };
@@ -62,25 +67,33 @@ impl Checker<'_> {
             }) {
                 return Err(error(
                     checker.source,
-                    call,
+                    &call,
                     "copy.replace needs a plain instance __replace__ method",
                 ));
             }
-            checker.source_call(&changes, &signature, Some(obj), 1)
+            checker.source_call(changes, &signature, Some(obj), 1)
         })
     }
 
-    pub(super) fn shallow_copy(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
-        let source = match (
-            call.arguments.args.as_ref(),
-            call.arguments.keywords.as_ref(),
-        ) {
-            ([value], []) => value,
-            ([], [kw]) if kw.arg.as_ref().is_some_and(|name| name.as_str() == "x") => &kw.value,
+    pub(super) fn shallow_copy(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
+        let source = match (call.arguments().args(), call.arguments().keywords()) {
+            (items0, items1)
+                if let Some([value]) = items0.as_array()
+                    && let Some([]) = items1.as_array() =>
+            {
+                value
+            }
+            (items0, items1)
+                if let Some([]) = items0.as_array()
+                    && let Some([kw]) = items1.as_array()
+                    && kw.arg().as_ref().is_some_and(|name| name.as_str() == "x") =>
+            {
+                kw.value()
+            }
             _ => {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "copy.copy requires one argument, x",
                 ));
             }
@@ -98,7 +111,7 @@ impl Checker<'_> {
                 Ok(source)
             }
             Type::Class(class) if self.classes.has_concrete_subclasses(class) => self
-                .dispatch_record(class, source, call, |checker, actual, obj| {
+                .dispatch_record(class, source, &call, |checker, actual, obj| {
                     checker.copy_method(actual, obj, call)
                 }),
             Type::Class(class) => self.copy_method(class, source, call),
@@ -116,38 +129,38 @@ impl Checker<'_> {
             }),
             _ => Err(error(
                 self.source,
-                call,
+                &call,
                 "copy.copy requires a supported atomic type or container",
             )),
         }
     }
 
-    pub(super) fn deep_copy(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
-        let positional = call.arguments.args.as_ref();
+    pub(super) fn deep_copy(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
+        let positional = call.arguments().args();
         if positional.len() > 2 {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "deepcopy requires x and an optional memo",
             ));
         }
         let mut x = positional.first();
         let mut memo = positional.get(1);
-        for kw in &*call.arguments.keywords {
-            let arg = match kw.arg.as_ref().map(|name| name.as_str()) {
+        for kw in call.arguments().keywords() {
+            let arg = match kw.arg().as_ref().map(|name| name.as_str()) {
                 Some("x") => &mut x,
                 Some("memo") => &mut memo,
-                _ => return Err(error(self.source, kw, "unsupported deepcopy keyword")),
+                _ => return Err(error(self.source, &kw, "unsupported deepcopy keyword")),
             };
-            if arg.replace(&kw.value).is_some() {
-                return Err(error(self.source, kw, "duplicate deepcopy argument"));
+            if arg.replace(kw.value()).is_some() {
+                return Err(error(self.source, &kw, "duplicate deepcopy argument"));
             }
         }
-        let node = x.ok_or_else(|| error(self.source, call, "deepcopy requires x"))?;
-        if memo.is_some_and(|m| !matches!(m, ast::Expr::NoneLiteral(_))) {
+        let node = x.ok_or_else(|| error(self.source, &call, "deepcopy requires x"))?;
+        if memo.is_some_and(|m| !matches!(m.classify(), ast::ExprKind::NoneLiteral(_))) {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "deepcopy requires an implicit memo or literal None",
             ));
         }
@@ -158,12 +171,12 @@ impl Checker<'_> {
         if let Type::Class(class) = source.ty
             && !self.types.is_value_struct(source.ty)
         {
-            return self.dispatch_record(class, source, call, |checker, layout, receiver| {
-                checker.require_protocol(layout, "__deepcopy__", call)?;
+            return self.dispatch_record(class, source, &call, |checker, layout, receiver| {
+                checker.require_protocol(layout, "__deepcopy__", &call)?;
                 if !checker.classes.methods[layout].contains_key("__deepcopy__") {
                     return Err(error(
                         checker.source,
-                        call,
+                        &call,
                         "deep copying a native record requires an explicit __deepcopy__ method",
                     ));
                 }
@@ -173,13 +186,13 @@ impl Checker<'_> {
                     ty: checker.types.dict(Type::Int, Type::Int),
                     kind: ExprKind::Dict(Vec::new()),
                 };
-                checker.record_slot(layout, receiver, "__deepcopy__", &[memo], call)
+                checker.record_slot(layout, receiver, "__deepcopy__", &[memo], &call)
             });
         }
         if !self.deep_copy_shape(source.ty) {
             return Err(error(
                 self.source,
-                node,
+                &node,
                 "deepcopy requires a closed container graph with atomic keys and supported leaf types",
             ));
         }
@@ -223,9 +236,9 @@ impl Checker<'_> {
         &mut self,
         class: usize,
         receiver: Expr,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
-        self.require_protocol(class, "__copy__", call)?;
+        self.require_protocol(class, "__copy__", &call)?;
         let Some(signature) = self.classes.methods[class].get("__copy__") else {
             let declarations = &self.classes.declarations.definitions;
             if self
@@ -235,11 +248,17 @@ impl Checker<'_> {
                 .contains_key(&declarations[class].definition)
                 || std::iter::once(class)
                     .chain(declarations[class].bases.iter().copied())
-                    .any(|id| declarations[id].node.body.iter().any(custom_reconstruction))
+                    .any(|id| {
+                        declarations[id]
+                            .node()
+                            .body()
+                            .iter()
+                            .any(custom_reconstruction)
+                    })
             {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "copying this class requires an unsupported reconstruction protocol",
                 ));
             }
@@ -270,7 +289,7 @@ impl Checker<'_> {
 
 /// Reachability may omit an unused method from the native table. Check the
 /// original class declarations before treating a record as plain Python state.
-fn custom_reconstruction(statement: &ast::Stmt) -> bool {
+fn custom_reconstruction(statement: ast::Stmt<'_>) -> bool {
     fn protocol(name: &str) -> bool {
         matches!(
             name,
@@ -290,12 +309,11 @@ fn custom_reconstruction(statement: &ast::Stmt) -> bool {
                 | "__dict__"
         )
     }
-    let binding =
-        |target: &ast::Expr| matches!(target, ast::Expr::Name(n) if protocol(n.id.as_str()));
-    match statement {
-        ast::Stmt::FunctionDef(f) => protocol(f.name.as_str()),
-        ast::Stmt::Assign(a) => a.targets.iter().any(binding),
-        ast::Stmt::AnnAssign(a) => binding(&a.target),
+    let binding = |target: ast::Expr<'_>| matches!(target.classify(), ast::ExprKind::Name(n) if protocol(n.id()));
+    match statement.classify() {
+        ast::StmtKind::FunctionDef(f) => protocol(f.name().as_str()),
+        ast::StmtKind::Assign(a) => a.targets().iter().any(binding),
+        ast::StmtKind::AnnAssign(a) => binding(a.target()),
         _ => false,
     }
 }

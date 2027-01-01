@@ -6,16 +6,16 @@ use crate::frontend::phase::Result;
 impl Checker<'_> {
     pub(super) fn pairwise_input(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         element: Option<Type>,
     ) -> Result<Prepared, String> {
         self.reject_builtin_keywords(call)?;
-        let [source] = call.arguments.args.as_ref() else {
-            return Err(error(self.source, call, "pairwise requires one iterable"));
+        let Some([source]) = call.arguments().args().as_array() else {
+            return Err(error(self.source, &call, "pairwise requires one iterable"));
         };
         let hint = element.and_then(|ty| self.types.homogeneous_tuple_element(ty));
         let input = self.expansion_input(source, hint)?;
-        let mut input = self.prepare_iteration(input, source, false)?;
+        let mut input = self.prepare_iteration(input, &source, false)?;
         let item = input.value;
         let item_type = self.locals[item];
         let ty = self.types.tuple(vec![item_type; 2]);
@@ -74,21 +74,21 @@ impl Checker<'_> {
 
     pub(super) fn compress_input(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         element: Option<Type>,
     ) -> Result<Prepared, String> {
         self.reject_builtin_keywords(call)?;
-        let [data, selectors] = call.arguments.args.as_ref() else {
+        let Some([data, selectors]) = call.arguments().args().as_array() else {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "compress requires data and selectors",
             ));
         };
         let source = self.expansion_input(data, element)?;
-        let mut input = self.prepare_iteration(source, data, false)?;
+        let mut input = self.prepare_iteration(source, &data, false)?;
         let source = self.expansion_input(selectors, None)?;
-        let mut flags = self.prepare_iteration(source, selectors, false)?;
+        let mut flags = self.prepare_iteration(source, &selectors, false)?;
         input.evaluate.append(&mut flags.evaluate);
         input.evaluate.append(&mut input.acquire);
         input.evaluate.append(&mut flags.acquire);
@@ -106,7 +106,7 @@ impl Checker<'_> {
             stop.clone(),
             Vec::new(),
         ));
-        let test = self.test_truth(self.local(flags.value), call)?;
+        let test = self.test_truth(self.local(flags.value), &call)?;
         step.extend(catch_stop_iteration(
             self.types,
             vec![Statement::Assign(ready, test)],
@@ -135,12 +135,12 @@ impl Checker<'_> {
         input: &mut Prepared,
         callback: ItemCallback<'_, '_>,
         element: Option<Type>,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
         let fields = self
             .types
             .fields(self.locals[input.value])
-            .ok_or_else(|| error(self.source, call, "starmap requires fixed tuple items"))?;
+            .ok_or_else(|| error(self.source, &call, "starmap requires fixed tuple items"))?;
         let callback = callback.bind_params(self, &fields, element)?;
         let Some((params, returns)) = self
             .types
@@ -149,7 +149,7 @@ impl Checker<'_> {
         else {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "starmap requires a callable matching the tuple fields",
             ));
         };
@@ -159,7 +159,7 @@ impl Checker<'_> {
                 ty,
                 kind: ExprKind::Field(Box::new(self.local(input.value)), index),
             };
-            args.push(self.coerce(field, parameter, call)?);
+            args.push(self.coerce(field, parameter, &call)?);
         }
         let args = ir::CallArgs::positional(args);
         Ok(self.invoke_pipeline(input, callback, 0, args, returns).0)

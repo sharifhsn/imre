@@ -7,16 +7,16 @@ impl SourceGraph {
         let mut values = HashSet::new();
         for (module, source) in self.modules.iter().enumerate() {
             for (statement, item) in source.parsed.suite().iter().enumerate() {
-                let ast::Stmt::FunctionDef(f) = item else {
+                let ast::StmtKind::FunctionDef(f) = item.classify() else {
                     continue;
                 };
                 let id = DefinitionId { module, statement };
-                if f.decorator_list.is_empty()
-                    || f.is_async
-                    || f.type_params.is_some()
-                    || !inert_defaults(&f.parameters)
-                    || source.bindings.get(f.name.as_str()) != Some(&Binding::Definition(id))
-                    || f.decorator_list
+                if f.decorator_list().is_empty()
+                    || f.is_async()
+                    || f.type_params().is_some()
+                    || !inert_defaults(f.parameters())
+                    || source.bindings.get(f.name().as_str()) != Some(&Binding::Definition(id))
+                    || f.decorator_list()
                         .iter()
                         .all(|d| self.identity_decorator(module, d))
                 {
@@ -24,17 +24,17 @@ impl SourceGraph {
                 }
                 // Only direct references to plain source definitions. Builtin
                 // decorators and descriptors have their own lowering rules.
-                if f.decorator_list.iter().all(|d| {
-                    let expr = &d.expression;
-                    let callee = expr.as_call_expr().map_or(expr, |c| &*c.func);
+                if f.decorator_list().iter().all(|d| {
+                    let expr = d.expression();
+                    let callee = expr.as_call_expr().map_or(expr, |c| c.func());
                     let Some(Binding::Definition(origin)) = self.resolve(module, callee) else { return false };
                     let target = &self.modules[origin.module];
                     (origin.module != module || origin.statement < statement)
-                        && matches!(&target.parsed.suite()[origin.statement],
-                            ast::Stmt::FunctionDef(decorator) if !decorator.is_async
-                                && decorator.type_params.is_none()
-                                && decorator.decorator_list.is_empty()
-                                && target.bindings.get(decorator.name.as_str()) == Some(&Binding::Definition(origin)))
+                        && matches!(target.parsed.suite().at(origin.statement).classify(),
+                            ast::StmtKind::FunctionDef(decorator) if !decorator.is_async()
+                                && decorator.type_params().is_none()
+                                && decorator.decorator_list().is_empty()
+                                && target.bindings.get(decorator.name().as_str()) == Some(&Binding::Definition(origin)))
                 }) {
                     values.insert(id);
                 }

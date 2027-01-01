@@ -23,10 +23,10 @@ impl KeywordEntry {
         self.fields.contains_key(key)
     }
 
-    fn scalar(value: &ast::Expr) -> Option<Type> {
-        match value {
-            ast::Expr::StringLiteral(_) | ast::Expr::FString(_) => Some(Type::Str),
-            ast::Expr::BooleanLiteral(_) => Some(Type::Bool),
+    fn scalar(value: ast::Expr<'_>) -> Option<Type> {
+        match value.classify() {
+            ast::ExprKind::StringLiteral(_) | ast::ExprKind::FString(_) => Some(Type::Str),
+            ast::ExprKind::BooleanLiteral(_) => Some(Type::Bool),
             _ => None,
         }
     }
@@ -48,7 +48,7 @@ impl KeywordEntry {
             .is_some_and(|known| known.is_none() || *known == ty)
     }
 
-    pub(crate) fn accepts(&self, name: &str, value: &ast::Expr) -> bool {
+    pub(crate) fn accepts(&self, name: &str, value: ast::Expr<'_>) -> bool {
         self.permits(name, Self::scalar(value))
     }
 }
@@ -67,12 +67,17 @@ impl KeywordBounds {
     pub(crate) fn entry(
         &self,
         module: ModuleId,
-        parameter: &ast::Parameter,
+        parameter: ast::Parameter<'_>,
     ) -> Option<Arc<KeywordEntry>> {
         self.entries.get(&(module, parameter.range())).cloned()
     }
 
-    pub(crate) fn scalar(&self, module: ModuleId, mapping: &ast::Expr, key: &str) -> Option<Type> {
+    pub(crate) fn scalar(
+        &self,
+        module: ModuleId,
+        mapping: ast::Expr<'_>,
+        key: &str,
+    ) -> Option<Type> {
         if !mapping.is_name_expr() {
             return None;
         }
@@ -87,7 +92,7 @@ impl KeywordBounds {
     pub(crate) fn accepts_mapping(
         &self,
         module: ModuleId,
-        mapping: &ast::Expr,
+        mapping: ast::Expr<'_>,
         destination: &KeywordEntry,
         fixed: impl Fn(&str) -> bool,
     ) -> bool {
@@ -103,23 +108,27 @@ impl KeywordBounds {
                 })
     }
 
-    pub(crate) fn checked_default(&self, module: ModuleId, call: &ast::ExprCall) -> Option<Type> {
+    pub(crate) fn checked_default(
+        &self,
+        module: ModuleId,
+        call: ast::ExprCall<'_>,
+    ) -> Option<Type> {
         self.defaults.get(&(module, call.range())).copied()
     }
 
     pub(crate) fn element(
         &self,
         module: ModuleId,
-        parameter: &ast::Parameter,
+        parameter: ast::Parameter<'_>,
     ) -> Option<(Type, bool)> {
         self.elements.get(&(module, parameter.range())).copied()
     }
 
-    pub(crate) fn missing_lookup(&self, module: ModuleId, call: &ast::ExprCall) -> bool {
+    pub(crate) fn missing_lookup(&self, module: ModuleId, call: ast::ExprCall<'_>) -> bool {
         self.absent.contains(&(module, call.range()))
     }
 
-    pub(crate) fn excludes(&self, module: ModuleId, mapping: &ast::Expr, key: &str) -> bool {
+    pub(crate) fn excludes(&self, module: ModuleId, mapping: ast::Expr<'_>, key: &str) -> bool {
         mapping.is_name_expr()
             && self
                 .forwards
@@ -133,29 +142,30 @@ impl KeywordBounds {
             if !source.is_python_source() || !source.source.contains("**") {
                 continue;
             }
-            for (statement, stmt) in source.parsed.syntax().body.iter().enumerate() {
+            for (statement, stmt) in source.parsed.syntax().body().iter().enumerate() {
                 let id = DefinitionId { module, statement };
-                let ast::Stmt::FunctionDef(f) = stmt else {
+                let ast::StmtKind::FunctionDef(f) = stmt.classify() else {
                     continue;
                 };
-                let Some(parameter) = f.parameters.kwarg.as_deref() else {
+                let Some(parameter) = f.parameters().last_kwarg() else {
                     continue;
                 };
                 if !graph.includes(id)
-                    || f.is_async
-                    || !f.decorator_list.is_empty()
-                    || f.type_params.is_some()
-                    || parameter.annotation.is_none()
-                    || source.bindings.get(f.name.as_str()) != Some(&Binding::Definition(id))
+                    || f.is_async()
+                    || !f.decorator_list().is_empty()
+                    || f.type_params().is_some()
+                    || parameter.annotation().is_none()
+                    || source.bindings.get(f.name().as_str()) != Some(&Binding::Definition(id))
                     || graph.decorated_functions.contains(&id)
-                    || crate::narrowing::assigned_names(&f.body).contains(parameter.name.as_str())
+                    || crate::narrowing::assigned_names(f.body())
+                        .contains(parameter.name().as_str())
                 {
                     continue;
                 }
                 let mut uses = Uses {
                     graph,
                     module,
-                    name: parameter.name.as_str(),
+                    name: parameter.name().as_str(),
                     escaped: false,
                     effects: KeywordEntry::default(),
                     defaults: Vec::new(),
@@ -164,16 +174,15 @@ impl KeywordBounds {
                     writes: Vec::new(),
                     open_target: false,
                 };
-                uses.visit_body(&f.body);
+                uses.visit_body(f.body());
                 if uses.escaped || (uses.lookups.is_empty() && uses.forwards.is_empty()) {
                     continue;
                 }
                 // A positional-only name can itself be in the rest dictionary.
                 let fixed = f
-                    .parameters
-                    .args
-                    .iter()
-                    .chain(f.parameters.kwonlyargs.iter())
+                    .parameters()
+                    .iter_positional_or_keyword()
+                    .chain(f.parameters().iter_keyword_only())
                     .map(|p| p.name().to_string())
                     .collect();
                 candidates.insert(
@@ -212,20 +221,20 @@ impl KeywordBounds {
         }
         for (module, source) in graph.modules.iter().enumerate() {
             let mut cold = HashSet::new();
-            for (statement, stmt) in source.parsed.syntax().body.iter().enumerate() {
-                if let ast::Stmt::FunctionDef(f) = stmt
+            for (statement, stmt) in source.parsed.syntax().body().iter().enumerate() {
+                if let ast::StmtKind::FunctionDef(f) = stmt.classify()
                     && !graph.includes(DefinitionId { module, statement })
-                    && let Some(first) = f.body.first()
+                    && let Some(first) = f.body().first()
                 {
                     cold.insert(first.start());
                 }
-                if let ast::Stmt::ClassDef(c) = stmt {
-                    for item in &c.body {
-                        if let ast::Stmt::FunctionDef(f) = item
-                            && f.decorator_list.is_empty()
-                            && !f.name.as_str().starts_with("__")
+                if let ast::StmtKind::ClassDef(c) = stmt.classify() {
+                    for item in c.body() {
+                        if let ast::StmtKind::FunctionDef(f) = item.classify()
+                            && f.decorator_list().is_empty()
+                            && !f.name().as_str().starts_with("__")
                             && !graph.includes_method(module, f)
-                            && let Some(first) = f.body.first()
+                            && let Some(first) = f.body().first()
                         {
                             cold.insert(first.start());
                         }
@@ -239,7 +248,7 @@ impl KeywordBounds {
                 candidates: &mut candidates,
                 sources: &sources,
             }
-            .visit_body(&source.parsed.syntax().body);
+            .visit_body(source.parsed.syntax().body());
         }
         // Each successful expansion copies the surviving keys into
         // a fresh **rest. A discarded source or a cycle prevents this
@@ -328,8 +337,11 @@ struct Calls<'a> {
 }
 
 impl Calls<'_> {
-    fn target(&self, expr: &ast::Expr) -> Option<DefinitionId> {
-        if !matches!(expr, ast::Expr::Name(_) | ast::Expr::Attribute(_)) {
+    fn target(&self, expr: ast::Expr<'_>) -> Option<DefinitionId> {
+        if !matches!(
+            expr.classify(),
+            ast::ExprKind::Name(_) | ast::ExprKind::Attribute(_)
+        ) {
             return None;
         }
         let Binding::Definition(id) = self.graph.resolve(self.module, expr)? else {
@@ -340,7 +352,7 @@ impl Calls<'_> {
 }
 
 impl<'ast> Visitor<'ast> for Calls<'_> {
-    fn visit_body(&mut self, body: &'ast [ast::Stmt]) {
+    fn visit_body(&mut self, body: ast::Suite<'ast>) {
         // Keep decorators, annotations and defaults even on omitted bodies.
         if !body
             .first()
@@ -350,24 +362,24 @@ impl<'ast> Visitor<'ast> for Calls<'_> {
         }
     }
 
-    fn visit_expr(&mut self, expr: &'ast ast::Expr) {
+    fn visit_expr(&mut self, expr: ast::Expr<'ast>) {
         if self.candidates.is_empty() {
             return;
         }
-        if let ast::Expr::Call(call) = expr
-            && let Some(id) = self.target(&call.func)
+        if let ast::ExprKind::Call(call) = expr.classify()
+            && let Some(id) = self.target(call.func())
         {
             let entry = self.candidates.get_mut(&id).unwrap();
-            if call.arguments.keywords.iter().all(|kw| {
-                let Some(name) = kw.arg.as_deref() else {
-                    let Some(&parent) = self.sources.get(&(self.module, kw.value.range())) else {
+            if call.arguments().keywords().iter().all(|kw| {
+                let Some(name) = kw.arg().map(|id| id.as_str()) else {
+                    let Some(&parent) = self.sources.get(&(self.module, kw.value().range())) else {
                         return false;
                     };
                     entry.parents.insert(parent);
                     return true;
                 };
                 if !entry.fixed.contains(name) {
-                    entry.input.include(name, KeywordEntry::scalar(&kw.value));
+                    entry.input.include(name, KeywordEntry::scalar(kw.value()));
                 }
                 true
             }) {
@@ -375,7 +387,7 @@ impl<'ast> Visitor<'ast> for Calls<'_> {
             } else {
                 self.candidates.remove(&id);
             }
-            self.visit_arguments(&call.arguments);
+            self.visit_arguments(call.arguments());
             return;
         }
         // Storing the function or passing it as a value loses the closed
@@ -383,7 +395,7 @@ impl<'ast> Visitor<'ast> for Calls<'_> {
         if let Some(id) = self.target(expr) {
             self.candidates.remove(&id);
         }
-        walk_expr(self, expr);
+        walk_expr(self, expr.classify());
     }
 }
 
@@ -391,7 +403,7 @@ struct Uses<'a, 'ast> {
     graph: &'a SourceGraph,
     module: ModuleId,
     name: &'a str,
-    writes: Vec<&'ast ast::Expr>,
+    writes: Vec<ast::Expr<'ast>>,
     open_target: bool,
     escaped: bool,
     effects: KeywordEntry,
@@ -401,74 +413,82 @@ struct Uses<'a, 'ast> {
 }
 
 impl Uses<'_, '_> {
-    fn parameter(&self, expr: &ast::Expr) -> bool {
-        matches!(expr, ast::Expr::Name(n) if n.id == self.name && n.ctx == ast::ExprContext::Load)
+    fn parameter(&self, expr: ast::Expr<'_>) -> bool {
+        matches!(expr.classify(), ast::ExprKind::Name(n) if n.id() == self.name && n.ctx() == ast::ExprContext::Load)
             && self.graph.name_lookup(self.module, expr, self.name) == Some(NameLookup::Slot)
     }
 }
 
 impl<'ast> Visitor<'ast> for Uses<'_, 'ast> {
-    fn visit_body(&mut self, body: &'ast [ast::Stmt]) {
+    fn visit_body(&mut self, body: ast::Suite<'ast>) {
         if !self.escaped {
             walk_body(self, body);
         }
     }
 
-    fn visit_stmt(&mut self, stmt: &'ast ast::Stmt) {
+    fn visit_stmt(&mut self, stmt: ast::Stmt<'ast>) {
         if self.escaped {
             return;
         }
-        match stmt {
-            ast::Stmt::Assign(a)
-                if let [ast::Expr::Subscript(target)] = a.targets.as_slice()
-                    && self.parameter(&target.value)
-                    && let ast::Expr::StringLiteral(key) = target.slice.as_ref() =>
+        match stmt.classify() {
+            ast::StmtKind::Assign(a)
+                if let Some([ast::ExprKind::Subscript(target)]) = a
+                    .targets()
+                    .as_array()
+                    .map(|nodes| nodes.map(|node| node.classify()))
+                    && self.parameter(target.value())
+                    && let ast::ExprKind::StringLiteral(key) = target.slice().classify() =>
             {
-                self.effects.include(&key.value.to_string(), None);
-                self.writes.push(&a.value);
-                self.visit_expr(&a.value);
+                self.effects.include(&key.value().to_string(), None);
+                self.writes.push(a.value());
+                self.visit_expr(a.value());
                 return;
             }
             // A competing binding in any child scope would make a bare
             // name insufficient to identify this particular dictionary.
-            ast::Stmt::FunctionDef(f) => {
-                self.escaped |= f.name.as_str() == self.name
-                    || f.type_params.is_some()
-                    || crate::narrowing::assigned_names(&f.body).contains(self.name);
+            ast::StmtKind::FunctionDef(f) => {
+                self.escaped |= f.name().as_str() == self.name
+                    || f.type_params().is_some()
+                    || crate::narrowing::assigned_names(f.body()).contains(self.name);
             }
-            ast::Stmt::Global(_)
-            | ast::Stmt::Nonlocal(_)
-            | ast::Stmt::ClassDef(_)
-            | ast::Stmt::Import(_)
-            | ast::Stmt::ImportFrom(_)
-            | ast::Stmt::TypeAlias(_) => {
+            ast::StmtKind::Global(_)
+            | ast::StmtKind::Nonlocal(_)
+            | ast::StmtKind::ClassDef(_)
+            | ast::StmtKind::Import(_)
+            | ast::StmtKind::ImportFrom(_)
+            | ast::StmtKind::TypeAlias(_) => {
                 self.escaped = true;
             }
             _ => {}
         }
-        walk_stmt(self, stmt);
+        walk_stmt(self, stmt.classify());
     }
 
-    fn visit_parameter(&mut self, parameter: &'ast ast::Parameter) {
-        self.escaped |= parameter.name.as_str() == self.name;
+    fn visit_parameter(&mut self, parameter: ast::Parameter<'ast>) {
+        self.escaped |= parameter.name().as_str() == self.name;
         walk_parameter(self, parameter);
     }
 
-    fn visit_expr(&mut self, expr: &'ast ast::Expr) {
+    fn visit_expr(&mut self, expr: ast::Expr<'ast>) {
         if self.escaped {
             return;
         }
-        match expr {
-            ast::Expr::UnaryOp(op) if op.op == ast::UnaryOp::Not && self.parameter(&op.operand) => {
+        match expr.classify() {
+            ast::ExprKind::UnaryOp(op)
+                if op.op() == ast::UnaryOp::Not && self.parameter(op.operand()) =>
+            {
                 return;
             }
-            ast::Expr::Call(call)
-                if let ast::Expr::Attribute(attr) = call.func.as_ref()
-                    && attr.attr.as_str() == "setdefault"
-                    && self.parameter(&attr.value)
-                    && call.arguments.keywords.is_empty()
-                    && let [ast::Expr::StringLiteral(key), default] =
-                        call.arguments.args.as_ref()
+            ast::ExprKind::Call(call)
+                if let ast::ExprKind::Attribute(attr) = call.func().classify()
+                    && attr.attr().as_str() == "setdefault"
+                    && self.parameter(attr.value())
+                    && call.arguments().keywords().is_empty()
+                    && let Some((ast::ExprKind::StringLiteral(key), default)) = call
+                        .arguments()
+                        .args()
+                        .as_array()
+                        .map(|[node0, node1]| (node0.classify(), node1))
                     && !default.is_starred_expr() =>
             {
                 // Inferred types are a hint. Every contributing value
@@ -486,64 +506,74 @@ impl<'ast> Visitor<'ast> for Uses<'_, 'ast> {
                 if let Some(ty) = ty {
                     self.defaults.push((call.range(), ty));
                 }
-                self.effects.include(&key.value.to_string(), ty);
+                self.effects.include(&key.value().to_string(), ty);
                 self.writes.push(default);
-                self.visit_arguments(&call.arguments);
+                self.visit_arguments(call.arguments());
                 return;
             }
-            ast::Expr::Call(call)
-                if let ast::Expr::Attribute(attr) = call.func.as_ref()
-                    && matches!(attr.attr.as_str(), "get" | "pop")
-                    && self.parameter(&attr.value)
-                    && call.arguments.keywords.is_empty()
-                    && let [ast::Expr::StringLiteral(key), rest @ ..] =
-                        call.arguments.args.as_ref() =>
+            ast::ExprKind::Call(call)
+                if let ast::ExprKind::Attribute(attr) = call.func().classify()
+                    && matches!(attr.attr().as_str(), "get" | "pop")
+                    && self.parameter(attr.value())
+                    && call.arguments().keywords().is_empty()
+                    && let Some(((ast::ExprKind::StringLiteral(key),), rest)) = call
+                        .arguments()
+                        .args()
+                        .split_first_chunk()
+                        .map(|([node0], tail)| ((node0.classify(),), tail)) =>
             {
                 // A missing pop without a default must still raise KeyError.
-                if (rest.is_empty() && attr.attr.as_str() == "get")
-                    || matches!(rest, [ast::Expr::NoneLiteral(_)])
+                if (rest.is_empty() && attr.attr().as_str() == "get")
+                    || matches!(
+                        rest.as_array()
+                            .map(|nodes| nodes.map(|node| node.classify())),
+                        Some([ast::ExprKind::NoneLiteral(_)])
+                    )
                 {
-                    self.lookups.push((call.range(), key.value.to_string()));
+                    self.lookups.push((call.range(), key.value().to_string()));
                 }
-                self.visit_arguments(&call.arguments);
+                self.visit_arguments(call.arguments());
                 return;
             }
-            ast::Expr::Call(call)
+            ast::ExprKind::Call(call)
                 if call
-                    .arguments
-                    .keywords
+                    .arguments()
+                    .keywords()
                     .iter()
-                    .any(|keyword| keyword.arg.is_none() && self.parameter(&keyword.value)) =>
+                    .any(|keyword| keyword.arg().is_none() && self.parameter(keyword.value())) =>
             {
                 // An open target may need the original erased dictionary
                 // for its own rest parameter. Do not change that ABI.
-                if let Some(Binding::Definition(id)) = self.graph.resolve(self.module, &call.func)
-                    && let ast::Stmt::FunctionDef(target) =
-                        &self.graph.modules[id.module].parsed.syntax().body[id.statement]
-                    && target.parameters.kwarg.is_some()
+                if let Some(Binding::Definition(id)) = self.graph.resolve(self.module, call.func())
+                    && let ast::StmtKind::FunctionDef(target) = self.graph.modules[id.module]
+                        .parsed
+                        .syntax()
+                        .body()
+                        .at(id.statement)
+                        .classify()
+                    && target.parameters().last_kwarg().is_some()
                 {
                     self.open_target = true;
                 }
             }
-            ast::Expr::Name(n)
-                if n.id == self.name
-                    || matches!(n.id.as_str(), "locals" | "vars" | "eval" | "exec") =>
+            ast::ExprKind::Name(n)
+                if n.id() == self.name || matches!(n.id(), "locals" | "vars" | "eval" | "exec") =>
             {
                 self.escaped = true
             }
-            ast::Expr::Attribute(attr)
-                if attr.attr.as_str() == "__closure__" || attr.attr.as_str() == "_getframe" =>
+            ast::ExprKind::Attribute(attr)
+                if attr.attr().as_str() == "__closure__" || attr.attr().as_str() == "_getframe" =>
             {
                 self.escaped = true
             }
             _ => {}
         }
-        walk_expr(self, expr);
+        walk_expr(self, expr.classify());
     }
 
-    fn visit_keyword(&mut self, keyword: &'ast ast::Keyword) {
-        if keyword.arg.is_none() && self.parameter(&keyword.value) {
-            self.forwards.push(keyword.value.range());
+    fn visit_keyword(&mut self, keyword: ast::Keyword<'ast>) {
+        if keyword.arg().is_none() && self.parameter(keyword.value()) {
+            self.forwards.push(keyword.value().range());
         } else {
             walk_keyword(self, keyword);
         }

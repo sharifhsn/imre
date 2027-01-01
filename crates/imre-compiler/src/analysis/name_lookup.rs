@@ -141,7 +141,7 @@ fn writes(db: &dyn Db, file: File, scope: FileScopeId, name: Name) -> Option<Vec
     let parsed = ruff_db::parsed::parsed_module(db, db.program_file(file).python_file(db)).load(db);
     let suite = match index.scope(scope).node() {
         NodeWithScopeKind::Module => parsed.suite(),
-        NodeWithScopeKind::Class(c) => c.node(&parsed).body.as_slice(),
+        NodeWithScopeKind::Class(c) => c.node(&parsed).body(),
         _ => return None,
     };
     let mut result = Vec::new();
@@ -149,21 +149,25 @@ fn writes(db: &dyn Db, file: File, scope: FileScopeId, name: Name) -> Option<Vec
         let target = kind.target_range(&parsed);
         let n = suite.partition_point(|s| s.end() <= target.start());
         let stmt = suite.get(n).filter(|s| s.range().contains_range(target))?;
-        let before_store = match (stmt, kind) {
-            (Stmt::Assign(a), DefinitionKind::Assignment(d))
-                if std::ptr::eq(&*a.value, d.value(&parsed)) =>
+        let before_store = match (stmt.classify(), kind) {
+            (ruff_python_ast::StmtKind::Assign(a), DefinitionKind::Assignment(d))
+                if a.value().is_same_node(d.value(&parsed)) =>
             {
-                Some(a.value.range())
+                Some(a.value().range())
             }
-            (Stmt::AnnAssign(a), DefinitionKind::AnnotatedAssignment(_))
-                if target == a.target.range() =>
+            (ruff_python_ast::StmtKind::AnnAssign(a), DefinitionKind::AnnotatedAssignment(_))
+                if target == a.target().range() =>
             {
-                a.value.as_deref().map(Ranged::range)
+                a.value().map(|e| e.range())
             }
-            (Stmt::FunctionDef(f), DefinitionKind::Function(_)) if target == f.name.range() => {
+            (ruff_python_ast::StmtKind::FunctionDef(f), DefinitionKind::Function(_))
+                if target == f.name().range() =>
+            {
                 Some(stmt.range())
             }
-            (Stmt::ClassDef(c), DefinitionKind::Class(_)) if target == c.name.range() => {
+            (ruff_python_ast::StmtKind::ClassDef(c), DefinitionKind::Class(_))
+                if target == c.name().range() =>
+            {
                 Some(stmt.range())
             }
             _ => None,
@@ -171,7 +175,7 @@ fn writes(db: &dyn Db, file: File, scope: FileScopeId, name: Name) -> Option<Vec
         result.push(Write {
             statement: stmt.start(),
             before_store,
-            enclosing_if: matches!(stmt, Stmt::If(g) if g.test.end() <= target.start())
+            enclosing_if: matches!(stmt.classify(),ruff_python_ast::StmtKind::If(g) if g.test().end() <= target.start())
                 .then_some(n),
         });
     }
@@ -184,10 +188,10 @@ impl Session {
     pub(crate) fn class_cell(&self, module: usize, expression: &Expr) -> Option<TextRange> {
         let operands = self.operand_types(module);
         let parsed = operands.parsed();
-        let (read, scope, file) = operands.original_operand(&parsed, expression.into())?;
+        let (read, scope, file) = operands.original_operand(&parsed, *expression)?;
         let index = ty_python_core::semantic_index(&self.db, file);
         let (class, frame) = class_closure(index, scope, "__class__")?;
-        match read.as_name_expr()?.id.as_str() {
+        match read.as_name_expr()?.id() {
             "__class__" => {}
             "super" if index.class_definition_of_method(&self.db, frame).is_some() => {}
             _ => return None,
@@ -205,23 +209,23 @@ impl Session {
         // Forwarded or synthesized operands may carry another node's index.
         let operands = self.operand_types(module);
         let parsed = operands.parsed();
-        let (name_use, scope, file) = operands.original_operand(&parsed, expression.into())?;
+        let (name_use, scope, file) = operands.original_operand(&parsed, *expression)?;
         let name = name_use.as_name_expr()?;
         // Bytecode creates these bindings in the class namespace even
         // when the source contains no assignment for the symbol table.
-        if name.id.starts_with("__")
+        if name.id().starts_with("__")
             && !scope.is_global()
             && let NodeWithScopeKind::Class(class) = ty_python_core::semantic_index(&self.db, file)
                 .scope(scope)
                 .node()
-            && match name.id.as_str() {
+            && match name.id() {
                 "__module__" | "__qualname__" | "__firstlineno__" => true,
-                "__type_params__" => class.node(&parsed).type_params.is_some(),
+                "__type_params__" => class.node(&parsed).type_params().is_some(),
                 "__doc__" => {
                     !strip_docstrings
                         && matches!(
-                            class.node(&parsed).body.first(),
-                            Some(Stmt::Expr(e)) if e.value.is_string_literal_expr()
+                            class.node(&parsed).body().first().map(|s|s.classify()),
+                            Some(ruff_python_ast::StmtKind::Expr(e)) if e.value().is_string_literal_expr()
                         )
                 }
                 _ => false,
@@ -230,16 +234,16 @@ impl Session {
             return Some(NameLookup::ClassLocal);
         }
         let uses = module_uses(&self.db, self.files[module])
-            .get(&name.id)
+            .get(name.id())
             .filter(|u| u.implicit);
         if uses.is_some_and(|u| !u.shadowed) {
             return Some(NameLookup::Implicit);
         }
         let index = ty_python_core::semantic_index(&self.db, file);
         let table = index.place_table(scope);
-        let id = table.symbol_id(name.id.as_str())?;
+        let id = table.symbol_id(name.id())?;
         let precedes_writes = |owner, deferred: bool, guards: &[usize]| {
-            let stores = writes(&self.db, self.files[module], owner, name.id.clone());
+            let stores = writes(&self.db, self.files[module], owner, name.id().into());
             precedes_stores(name_use.range(), stores.as_deref(), deferred, guards)
         };
         Some(match lookup(index, scope, id) {
@@ -291,10 +295,11 @@ mod tests {
         ruff_python_ast::helpers::any_over_body(
             session.parsed(session.files[module]).suite(),
             |e| {
-                if matches!(e, Expr::Name(n) if n.id == "ord" && n.ctx.is_load()) {
+                if matches!(e.classify(), ruff_python_ast::ExprKind::Name(n) if n.id()=="ord" && n.ctx().is_load())
+                {
                     reads.push((
                         e.start(),
-                        session.name_lookup(module, e, &[], false) == Some(NameLookup::Implicit),
+                        session.name_lookup(module, &e, &[], false) == Some(NameLookup::Implicit),
                     ));
                 }
                 false
@@ -358,15 +363,21 @@ mod tests {
             .add(&root.join("m.py"), "len\nord\n", crate::SourceKind::File)
             .unwrap();
         assert_eq!(answers(&session, 0), [true]);
-        let mut name = parsed.suite()[0]
-            .as_expr_stmt()
-            .unwrap()
-            .value
-            .as_name_expr()
-            .unwrap()
-            .clone();
-        name.id = "ord".into();
-        assert_eq!(session.name_lookup(0, &Expr::Name(name), &[], false), None);
+        let original = parsed.suite().at(0).as_expr_stmt().unwrap().value();
+        // A detached subtree can reuse scope facts even when its local
+        // slot has changed, but a new load at the same span cannot.
+        let mut projected = ruff_python_ast::Builder::for_rewrite();
+        crate::syntax::load(&mut projected, original.range(), "padding");
+        let copy = projected.copy_node(original);
+        let copy = projected.finish_tree(copy);
+        assert_eq!(
+            session.name_lookup(0, &copy.root(), &[], false),
+            Some(NameLookup::Implicit)
+        );
+        let mut builder = ruff_python_ast::Builder::for_rewrite();
+        let root = crate::syntax::load(&mut builder, original.range(), "ord");
+        let unrelated = builder.finish_tree(root);
+        assert_eq!(session.name_lookup(0, &unrelated.root(), &[], false), None);
         session.write_file("/project/m.pyi", "").unwrap();
         session
             .write_file("/project/m.py", "from dependency import ord\nord\n")

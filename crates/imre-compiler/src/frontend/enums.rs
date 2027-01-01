@@ -18,7 +18,7 @@ pub(super) fn member_default(
     graph: &SourceGraph,
     module: ModuleId,
     classes: &Classes,
-    expression: &ast::Expr,
+    expression: ast::Expr<'_>,
 ) -> Option<Expr> {
     let (owner, value) = if expression.is_name_expr() {
         graph.captured_initializer(module, expression)?
@@ -26,38 +26,38 @@ pub(super) fn member_default(
         (module, expression)
     };
     let attr = value.as_attribute_expr()?;
-    let Binding::Definition(id) = graph.resolve(owner, &attr.value)? else {
+    let Binding::Definition(id) = graph.resolve(owner, attr.value())? else {
         return None;
     };
-    if !graph.session.captures_class(owner, &attr.value, id) {
+    if !graph.session.captures_class(owner, attr.value(), id) {
         return None;
     }
-    member_value(classes, *classes.ids.get(&id)?, attr.attr.as_str())
+    member_value(classes, *classes.ids.get(&id)?, attr.attr().as_str())
 }
 
 impl Checker<'_> {
     pub(super) fn assert_never(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         exhausted_pair: bool,
     ) -> Result<Statement, String> {
-        let [arg] = call.arguments.args.as_ref() else {
+        let Some([arg]) = call.arguments().args().as_array() else {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "assert_never requires one exhausted argument",
             ));
         };
         let val = self.expr(arg)?;
-        let enum_local = matches!(arg, ast::Expr::Name(name) if self.names.contains_key(name.id.as_str()))
+        let enum_local = matches!(arg.classify(), ast::ExprKind::Name(name) if self.names.contains_key(name.id()))
             && (matches!(
                 self.types.payload(val.ty).unwrap_or(val.ty),
                 Type::StrEnum(_)
             ));
-        if !call.arguments.keywords.is_empty() || !(enum_local || exhausted_pair) {
+        if !call.arguments().keywords().is_empty() || !(enum_local || exhausted_pair) {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "assert_never requires a StrEnum local or an exhausted boolean pair",
             ));
         }
@@ -66,14 +66,14 @@ impl Checker<'_> {
         if self.in_finally {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "assert_never inside finally is unsupported",
             ));
         }
         if !exhausted_pair && !self.graph.session.is_never(self.module, arg) {
             return Err(error(
                 self.source,
-                arg,
+                &arg,
                 "assert_never requires an exhausted StrEnum domain",
             ));
         }
@@ -87,8 +87,8 @@ impl Checker<'_> {
         let slot = self.hidden(Type::Str);
         let limit = Expr::integer(100);
         let index_type = self.types.optional(Type::Int);
-        let absent = self.coerce(Expr::none(), index_type, call)?;
-        let stop = self.coerce(limit.clone(), index_type, call)?;
+        let absent = self.coerce(Expr::none(), index_type, &call)?;
+        let stop = self.coerce(limit.clone(), index_type, &call)?;
         let len = Expr {
             ty: Type::Int,
             kind: ExprKind::Builtin(Builtin::Len, vec![self.local(slot)]),
@@ -134,21 +134,21 @@ impl Checker<'_> {
 
     /// A direct iterator can read the sealed enum without exposing a mutable mapping.
     /// Enum iteration visits distinct values; __members__.values() also visits aliases.
-    pub(super) fn enum_iteration(&self, expression: &ast::Expr) -> Option<Iteration> {
-        let (class, aliases) = if let ast::Expr::Call(call) = expression {
-            let ast::Expr::Attribute(values) = &*call.func else {
+    pub(super) fn enum_iteration(&self, expression: ast::Expr<'_>) -> Option<Iteration> {
+        let (class, aliases) = if let ast::ExprKind::Call(call) = expression.classify() {
+            let ast::ExprKind::Attribute(values) = call.func().classify() else {
                 return None;
             };
-            let ast::Expr::Attribute(members) = &*values.value else {
+            let ast::ExprKind::Attribute(members) = values.value().classify() else {
                 return None;
             };
-            if !call.arguments.is_empty()
-                || values.attr.as_str() != "values"
-                || members.attr.as_str() != "__members__"
+            if !call.arguments().is_empty()
+                || values.attr().as_str() != "values"
+                || members.attr().as_str() != "__members__"
             {
                 return None;
             }
-            (self.class_reference(&members.value)?, true)
+            (self.class_reference(members.value())?, true)
         } else {
             (self.class_reference(expression)?, false)
         };
@@ -181,17 +181,17 @@ impl Checker<'_> {
     /// Only this subscript sees the temporary mapping. Aliases retain their canonical tags.
     pub(super) fn enum_name_lookup(
         &mut self,
-        sub: &ast::ExprSubscript,
+        sub: ast::ExprSubscript<'_>,
     ) -> Result<Option<Expr>, String> {
-        let Some(class) = self.class_reference(&sub.value) else {
+        let Some(class) = self.class_reference(sub.value()) else {
             return Ok(None);
         };
         let Some(members) = &self.classes.declarations.definitions[class].enum_members else {
             return Ok(None);
         };
         let ty = self.classes.declarations.instance(class);
-        if let ast::Expr::StringLiteral(name) = &*sub.slice
-            && let Some(member) = self.enum_member(class, name.value.to_str())
+        if let ast::ExprKind::StringLiteral(name) = sub.slice().classify()
+            && let Some(member) = self.enum_member(class, name.value().to_str())
         {
             return Ok(Some(member));
         }
@@ -209,18 +209,18 @@ impl Checker<'_> {
             ty: self.types.dict(Type::Str, ty),
             kind: ExprKind::dict_pairs(entries),
         };
-        let key = self.expr_expected(&sub.slice, Type::Str)?;
+        let key = self.expr_expected(sub.slice(), Type::Str)?;
         Ok(Some(Expr {
             ty,
             kind: ExprKind::Builtin(Builtin::DictGet, vec![mapping, key]),
         }))
     }
 
-    pub(super) fn qualified_member(&self, value: &ast::Expr) -> Option<Expr> {
-        let ast::Expr::Attribute(attr) = value else {
+    pub(super) fn qualified_member(&self, value: ast::Expr<'_>) -> Option<Expr> {
+        let ast::ExprKind::Attribute(attr) = value.classify() else {
             return None;
         };
-        self.enum_member(self.class_reference(&attr.value)?, attr.attr.as_str())
+        self.enum_member(self.class_reference(attr.value())?, attr.attr().as_str())
     }
 
     pub(super) fn enum_integer(value: Expr) -> Expr {
@@ -252,7 +252,7 @@ impl Checker<'_> {
         &mut self,
         value: Expr,
         scalar: Type,
-        node: &ast::Expr,
+        node: ast::Expr<'_>,
     ) -> Result<Expr, String> {
         let payload = self.types.payload(value.ty);
         let Some(convert) = Self::scalar_conversion(payload.unwrap_or(value.ty), scalar) else {
@@ -263,8 +263,8 @@ impl Checker<'_> {
         }
         let (slot, is_none, none, member) = self.protocol_alternatives(value.ty).unwrap();
         let optional = self.types.optional(scalar);
-        let absent = self.coerce(none, optional, node)?;
-        let present = self.coerce(convert(member), optional, node)?;
+        let absent = self.coerce(none, optional, &node)?;
+        let present = self.coerce(convert(member), optional, &node)?;
         Ok(Expr {
             ty: optional,
             kind: ExprKind::Scope {
@@ -305,19 +305,19 @@ impl Checker<'_> {
     /// The operand order and polarity used by both expression lowering and flow narrowing.
     pub(super) fn identity_test<'n>(
         &self,
-        test: &'n ast::Expr,
-    ) -> Option<(&'n ast::Expr, ast::CmpOp, &'n ast::Expr)> {
-        match test {
-            ast::Expr::Compare(compare) => {
+        test: ast::Expr<'n>,
+    ) -> Option<(ast::Expr<'n>, ast::CmpOp, ast::Expr<'n>)> {
+        match test.classify() {
+            ast::ExprKind::Compare(compare) => {
                 let (left, op @ (ast::CmpOp::Is | ast::CmpOp::IsNot), right) =
                     compare.as_single()?
                 else {
                     return None;
                 };
-                Some((left, *op, right))
+                Some((left, op, right))
             }
-            ast::Expr::Call(call) => {
-                let Binding::Intrinsic(Intrinsic::Named(name)) = self.resolve(&call.func)? else {
+            ast::ExprKind::Call(call) => {
+                let Binding::Intrinsic(Intrinsic::Named(name)) = self.resolve(call.func())? else {
                     return None;
                 };
                 self.operator_identity_call(call, name)
@@ -328,30 +328,28 @@ impl Checker<'_> {
 
     pub(super) fn operator_identity_call<'n>(
         &self,
-        call: &'n ast::ExprCall,
+        call: ast::ExprCall<'n>,
         name: &str,
-    ) -> Option<(&'n ast::Expr, ast::CmpOp, &'n ast::Expr)> {
+    ) -> Option<(ast::Expr<'n>, ast::CmpOp, ast::Expr<'n>)> {
         let (member, op) = match name {
             "operator.is_" => ("is_", ast::CmpOp::Is),
             "operator.is_not" => ("is_not", ast::CmpOp::IsNot),
             _ => return None,
         };
-        let [left, right] = call.arguments.args.as_ref() else {
-            return None;
-        };
-        (call.arguments.keywords.is_empty()
+        let [left, right] = call.arguments().args().as_array()?;
+        (call.arguments().keywords().is_empty()
             && ["operator", "_operator"].into_iter().any(|owner| {
                 self.graph
                     .session
-                    .is_stdlib_function(self.module, &call.func, owner, member)
+                    .is_stdlib_function(self.module, call.func(), owner, member)
             }))
         .then_some((left, op, right))
     }
 
     pub(super) fn identity_comparison(
         &mut self,
-        left: &ast::Expr,
-        right: &ast::Expr,
+        left: ast::Expr<'_>,
+        right: ast::Expr<'_>,
         op: ast::CmpOp,
         node: &impl Ranged,
     ) -> Result<Expr, String> {
@@ -387,13 +385,13 @@ impl Checker<'_> {
         if let (Some(left), Some(right)) = classes {
             return Ok(Expr::boolean((left == right) == (op == ast::CmpOp::Is)));
         }
-        if let (ast::Expr::NoneLiteral(_), value) | (value, ast::Expr::NoneLiteral(_)) =
-            (left, right)
+        if let (ast::ExprKind::NoneLiteral(_), value) | (value, ast::ExprKind::NoneLiteral(_)) =
+            (left.classify(), right.classify())
         {
-            if let Some(test) = self.weak_presence_test(value, op)? {
+            if let Some(test) = self.weak_presence_test(value.view(), op)? {
                 return Ok(test);
             }
-            return Ok(Self::identity_is_none(self.expr(value)?, op));
+            return Ok(Self::identity_is_none(self.expr(value.view())?, op));
         }
         if let Some(value) = self.context_missing_test(left, right, op == ast::CmpOp::IsNot)? {
             return Ok(value);
@@ -1063,7 +1061,11 @@ impl Checker<'_> {
     }
 
     /// Guards can fail. Only unconditional cases count toward a finite match.
-    pub(super) fn enum_exhaustive(&self, ty: Type, cases: &[ast::MatchCase]) -> bool {
+    pub(super) fn enum_exhaustive(
+        &self,
+        ty: Type,
+        cases: ast::NodeList<'_, ast::kind::MatchCase>,
+    ) -> bool {
         let payload = self.types.payload(ty);
         let (Type::IntEnum(class) | Type::StrEnum(class) | Type::Enum(class)) =
             payload.unwrap_or(ty)
@@ -1078,26 +1080,28 @@ impl Checker<'_> {
         let mut none = payload.is_some();
         let mut patterns: Vec<_> = cases
             .iter()
-            .filter(|case| case.guard.is_none())
-            .map(|case| &case.pattern)
+            .filter(|case| case.guard().is_none())
+            .map(|case| case.pattern())
             .collect();
         while let Some(pattern) = patterns.pop() {
-            match pattern {
-                ast::Pattern::MatchValue(value) => {
-                    if let Some(attr) = value.value.as_attribute_expr()
-                        && self.class_reference(&attr.value) == Some(class)
-                        && let Some(&member) = members.names.get(attr.attr.as_str())
+            match pattern.classify() {
+                ast::PatternKind::MatchValue(value) => {
+                    if let Some(attr) = value.value().as_attribute_expr()
+                        && self.class_reference(attr.value()) == Some(class)
+                        && let Some(&member) = members.names.get(attr.attr().as_str())
                     {
                         remaining[member] = false;
                     }
                 }
-                ast::Pattern::MatchSingleton(value) if value.value == ast::Singleton::None => {
+                ast::PatternKind::MatchSingleton(value)
+                    if value.value() == ast::Singleton::None =>
+                {
                     none = false
                 }
-                ast::Pattern::MatchAs(value) if let Some(inner) = &value.pattern => {
+                ast::PatternKind::MatchAs(value) if let Some(inner) = value.pattern() => {
                     patterns.push(inner)
                 }
-                ast::Pattern::MatchOr(or) => patterns.extend(&or.patterns),
+                ast::PatternKind::MatchOr(or) => patterns.extend(or.patterns()),
                 _ => {}
             }
         }

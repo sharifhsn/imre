@@ -128,7 +128,7 @@ impl Checker<'_> {
     pub(super) fn regex_guard(
         &self,
         condition: &Expr,
-        body: &[ast::Stmt],
+        body: ast::Suite<'_>,
     ) -> Option<(usize, CaptureLayout)> {
         let ExprKind::Builtin(Builtin::Bool, args) = &condition.kind else {
             return None;
@@ -206,7 +206,7 @@ impl Checker<'_> {
     pub(super) fn finditer_layout(
         &self,
         input: &Iteration,
-        target: &ast::StmtFor,
+        target: ast::StmtFor<'_>,
     ) -> Option<CaptureLayout> {
         let Iteration::Prepared(input) = input else {
             return None;
@@ -222,8 +222,8 @@ impl Checker<'_> {
         let ExprKind::Builtin(Builtin::RegexFindIter, args) = &iterable.kind else {
             return None;
         };
-        let name = target.target.as_name_expr()?;
-        if narrowing::assigned_names(&target.body).contains(name.id.as_str()) {
+        let name = target.target().as_name_expr()?;
+        if narrowing::assigned_names(target.body()).contains(name.id()) {
             return None;
         }
         self.capture_layout(&args[0])
@@ -231,22 +231,28 @@ impl Checker<'_> {
 
     /// Infer an appended capture tuple or a field of a text findall row.
     /// The receiver, row layout and append are checked again in source order.
-    pub(super) fn appended_groups(&self, value: &ast::Expr, loop_: &ast::StmtFor) -> Option<Type> {
+    pub(super) fn appended_groups(
+        &self,
+        value: ast::Expr<'_>,
+        loop_: ast::StmtFor<'_>,
+    ) -> Option<Type> {
         if let Some(field) = value.as_subscript_expr() {
-            let item = loop_.target.as_name_expr()?;
-            if field.value.as_name_expr()?.id != item.id || !field.slice.is_number_literal_expr() {
+            let item = loop_.target().as_name_expr()?;
+            if field.value().as_name_expr()?.id() != item.id()
+                || !field.slice().is_number_literal_expr()
+            {
                 return None;
             }
-            let call = loop_.iter.as_call_expr()?;
-            let subject = if self.graph.regex_pattern_method(self.module, &call.func)
+            let call = loop_.iter().as_call_expr()?;
+            let subject = if self.graph.regex_pattern_method(self.module, call.func())
                 == Some("re.Pattern.findall")
             {
-                call.arguments.args.first()?
+                call.arguments().args().first()?
             } else if matches!(
-                self.resolve(&call.func),
+                self.resolve(call.func()),
                 Some(Binding::Intrinsic(Intrinsic::RegexRuns { split: false }))
             ) {
-                call.arguments.args.get(1)?
+                call.arguments().args().get(1)?
             } else {
                 return None;
             };
@@ -254,38 +260,39 @@ impl Checker<'_> {
             return (self.graph.session.scalar_type(self.module, subject) == Some(Type::Str))
                 .then_some(Type::Str);
         }
-        let groups = value.as_call_expr()?.func.as_attribute_expr()?;
-        if groups.attr.as_str() != "groups" {
+        let groups = value.as_call_expr()?.func().as_attribute_expr()?;
+        if groups.attr().as_str() != "groups" {
             return None;
         }
-        let search = if let Some(name) = groups.value.as_name_expr() {
-            let assignment = loop_.body.iter().rev()
+        let search = if let Some(name) = groups.value().as_name_expr() {
+            let assignment = loop_.body().iter().rev()
                 .filter(|stmt| stmt.end() <= value.start())
                 .find_map(|stmt| {
                     let assignment = stmt.as_assign_stmt()?;
-                    matches!(&assignment.targets[..], [ast::Expr::Name(target)] if name.id == target.id)
+                    matches!(&assignment.targets().slice(..).as_array().map(|nodes|nodes.map(|node|node.classify())), Some([ast::ExprKind::Name(target)]) if name.id() == target.id())
                         .then_some(assignment)
                 })?;
-            &*assignment.value
+            &assignment.value()
         } else {
-            &*groups.value
+            &groups.value()
         };
         let call = search.as_call_expr()?;
         let pattern = if matches!(
-            self.resolve(&call.func),
+            self.resolve(call.func()),
             Some(Binding::Intrinsic(
                 Intrinsic::RegexSearch | Intrinsic::RegexMatchStart | Intrinsic::RegexFullMatch
             ))
         ) {
             let flags = self.regex_flags(call, 2).ok()?;
-            self.fixed_regex(call.arguments.args.first()?, flags).ok()?
+            self.fixed_regex(call.arguments().args().first()?, flags)
+                .ok()?
         } else {
-            let method = call.func.as_attribute_expr()?;
-            if !matches!(method.attr.as_str(), "search" | "match" | "fullmatch") {
+            let method = call.func().as_attribute_expr()?;
+            if !matches!(method.attr().as_str(), "search" | "match" | "fullmatch") {
                 return None;
             }
-            let pattern = method.value.as_name_expr()?;
-            self.local(*self.names.get(pattern.id.as_str())?)
+            let pattern = method.value().as_name_expr()?;
+            self.local(*self.names.get(pattern.id())?)
         };
         let group_type = match pattern.ty {
             Type::RegexPattern => Type::Str,
@@ -311,10 +318,10 @@ impl Checker<'_> {
 
     pub(super) fn remember_regex_assignment(
         &mut self,
-        stmt: &ast::Stmt,
+        stmt: ast::Stmt<'_>,
         body: &mut Vec<Statement>,
         start: usize,
-        later: &[ast::Stmt],
+        later: ast::Suite<'_>,
     ) {
         let [Statement::Assign(slot, value)] = &body[start..] else {
             return;
@@ -338,14 +345,19 @@ impl Checker<'_> {
         {
             return;
         }
-        let name = match stmt {
-            ast::Stmt::Assign(assign)
-                if let [ast::Expr::Name(name)] = assign.targets.as_slice() =>
+        let name = match stmt.classify() {
+            ast::StmtKind::Assign(assign)
+                if let Some([ast::ExprKind::Name(name)]) = assign
+                    .targets()
+                    .as_array()
+                    .map(|nodes| nodes.map(|node| node.classify())) =>
             {
-                name.id.as_str()
+                name.id()
             }
-            ast::Stmt::AnnAssign(assign) if let ast::Expr::Name(name) = &*assign.target => {
-                name.id.as_str()
+            ast::StmtKind::AnnAssign(assign)
+                if let ast::ExprKind::Name(name) = assign.target().classify() =>
+            {
+                name.id()
             }
             _ => return,
         };
@@ -446,44 +458,49 @@ impl Checker<'_> {
     }
 
     /// Accepts the optional flags parameter in either of its source spellings.
-    fn regex_flags(&self, call: &ast::ExprCall, required: usize) -> Result<i64, String> {
-        let args = &call.arguments;
-        let flags = match (args.args.get(required..), args.keywords.as_ref()) {
-            (Some([]), []) => return Ok(0),
-            (Some([flags]), []) => flags,
-            (Some([]), [keyword]) if keyword.arg.as_deref() == Some("flags") => &keyword.value,
+    fn regex_flags(&self, call: ast::ExprCall<'_>, required: usize) -> Result<i64, String> {
+        let args = &call.arguments();
+        let flags = match (
+            args.args().len().checked_sub(required),
+            args.keywords().len(),
+        ) {
+            (Some(0), 0) => return Ok(0),
+            (Some(1), 0) => args.args().at(required),
+            (Some(0), 1) if args.keywords().at(0).arg().as_deref() == Some("flags") => {
+                args.keywords().at(0).value()
+            }
             _ => {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "expected positional regex arguments and at most one flags argument",
                 ));
             }
         };
         if self.debug_flags(flags) {
             // Emitting a fresh diagnostic uses the current Python stdout on each compile.
-            return Err(self.unsupported_builtin("re.DEBUG", flags));
+            return Err(self.unsupported_builtin("re.DEBUG", &flags));
         }
         let bits = self.fixed_flags(flags).ok_or_else(|| {
-            error(self.source, flags, "fixed regex flags must be literal integers or re.ASCII, re.DOTALL, re.IGNORECASE, re.MULTILINE, re.VERBOSE or re.UNICODE, optionally combined with |")
+            error(self.source, &flags, "fixed regex flags must be literal integers or re.ASCII, re.DOTALL, re.IGNORECASE, re.MULTILINE, re.VERBOSE or re.UNICODE, optionally combined with |")
         })?;
         if bits & ASCII_FLAG != 0 && bits & UNICODE_FLAG != 0 {
             return Err(error(
                 self.source,
-                flags,
+                &flags,
                 "ASCII and UNICODE flags are incompatible",
             ));
         }
         Ok(bits)
     }
 
-    fn debug_flags(&self, expression: &ast::Expr) -> bool {
-        match expression {
-            ast::Expr::BinOp(op) if op.op == ast::Operator::BitOr => {
-                self.debug_flags(&op.left) || self.debug_flags(&op.right)
+    fn debug_flags(&self, expression: ast::Expr<'_>) -> bool {
+        match expression.classify() {
+            ast::ExprKind::BinOp(op) if op.op() == ast::Operator::BitOr => {
+                self.debug_flags(op.left()) || self.debug_flags(op.right())
             }
-            ast::Expr::NumberLiteral(n) => {
-                matches!(&n.value, ast::Number::Int(value) if value.as_i64().is_some_and(|bits| bits & imre_regex::flags::DEBUG != 0))
+            ast::ExprKind::NumberLiteral(n) => {
+                matches!(&n.value(), ast::Number::Int(value) if value.as_i64().is_some_and(|bits| bits & imre_regex::flags::DEBUG != 0))
             }
             _ => self.resolve(expression) == Some(Binding::Intrinsic(Intrinsic::REGEX_DEBUG)),
         }
@@ -491,7 +508,7 @@ impl Checker<'_> {
 
     /// UNICODE is already the matching mode for a str pattern, but is still a
     /// nonzero flag when re.search receives an already compiled Pattern.
-    fn fixed_flags(&self, expression: &ast::Expr) -> Option<i64> {
+    fn fixed_flags(&self, expression: ast::Expr<'_>) -> Option<i64> {
         match self.resolve(expression) {
             Some(Binding::Intrinsic(Intrinsic::RegexVerbose)) => return Some(VERBOSE_FLAG),
             Some(Binding::Intrinsic(Intrinsic::RegexIgnoreCase)) => return Some(IGNORECASE_FLAG),
@@ -501,19 +518,19 @@ impl Checker<'_> {
             Some(Binding::Intrinsic(Intrinsic::RegexAscii)) => return Some(ASCII_FLAG),
             _ => {}
         }
-        match expression {
-            ast::Expr::Call(call)
-                if self.unshadowed_builtin(&call.func, "int")
-                    && call.arguments.keywords.is_empty()
-                    && let [flag] = call.arguments.args.as_ref() =>
+        match expression.classify() {
+            ast::ExprKind::Call(call)
+                if self.unshadowed_builtin(call.func(), "int")
+                    && call.arguments().keywords().is_empty()
+                    && let Some([flag]) = call.arguments().args().as_array() =>
             {
                 self.fixed_flags(flag)
             }
-            ast::Expr::BinOp(op) if op.op == ast::Operator::BitOr => {
-                Some(self.fixed_flags(&op.left)? | self.fixed_flags(&op.right)?)
+            ast::ExprKind::BinOp(op) if op.op() == ast::Operator::BitOr => {
+                Some(self.fixed_flags(op.left())? | self.fixed_flags(op.right())?)
             }
-            ast::Expr::NumberLiteral(n) => {
-                let ast::Number::Int(value) = &n.value else {
+            ast::ExprKind::NumberLiteral(n) => {
+                let ast::Number::Int(value) = &n.value() else {
                     return None;
                 };
                 let bits = value.as_i64()?;
@@ -531,13 +548,13 @@ impl Checker<'_> {
         }
     }
 
-    pub(super) fn fixed_regex(&self, pattern: &ast::Expr, flags: i64) -> Result<Expr, String> {
+    pub(super) fn fixed_regex(&self, pattern: ast::Expr<'_>, flags: i64) -> Result<Expr, String> {
         self.parse_regex_literal(pattern, flags, false)
     }
 
     fn parse_regex_literal(
         &self,
-        pattern: &ast::Expr,
+        pattern: ast::Expr<'_>,
         flags: i64,
         substitution: bool,
     ) -> Result<Expr, String> {
@@ -546,7 +563,7 @@ impl Checker<'_> {
 
     fn lower_fixed_regex(
         &self,
-        pattern: &ast::Expr,
+        pattern: ast::Expr<'_>,
         flags: i64,
         substitution: bool,
         computed: Option<&str>,
@@ -555,14 +572,14 @@ impl Checker<'_> {
         let ascii = flags & ASCII_FLAG != 0;
         let verbose = flags & VERBOSE_FLAG != 0;
         let multiline = flags & MULTILINE_FLAG != 0;
-        let (spelling, literal, alphabet, ty) = match pattern {
+        let (spelling, literal, alphabet, ty) = match pattern.classify() {
             _ if computed.is_some() || pattern.is_string_literal_expr() => {
                 let text = if let Some(text) = computed {
                     text
                 } else {
                     let literal = pattern.as_string_literal_expr().unwrap();
                     check_string(literal, self.source)?;
-                    literal.value.to_str()
+                    literal.value().to_str()
                 };
                 (
                     std::borrow::Cow::Borrowed(text),
@@ -571,18 +588,20 @@ impl Checker<'_> {
                     Type::RegexPattern,
                 )
             }
-            ast::Expr::BytesLiteral(literal) => {
+            ast::ExprKind::BytesLiteral(literal) => {
                 if flags & IGNORECASE_FLAG != 0 {
-                    return Err(self.unsupported_builtin("bytes regex with re.IGNORECASE", pattern));
+                    return Err(
+                        self.unsupported_builtin("bytes regex with re.IGNORECASE", &pattern)
+                    );
                 }
                 if flags & UNICODE_FLAG != 0 {
                     return Err(error(
                         self.source,
-                        pattern,
+                        &pattern,
                         "cannot use UNICODE flag with a bytes pattern",
                     ));
                 }
-                let bytes = literal.value.bytes().collect::<Vec<_>>();
+                let bytes = literal.value().bytes().collect::<Vec<_>>();
                 (
                     std::borrow::Cow::Owned(imre_regex::byte_pattern(&bytes)),
                     Expr {
@@ -596,7 +615,7 @@ impl Checker<'_> {
             _ => {
                 return Err(error(
                     self.source,
-                    pattern,
+                    &pattern,
                     "re.compile requires a literal str pattern",
                 ));
             }
@@ -618,12 +637,12 @@ impl Checker<'_> {
         }
         .map_err(|message| {
             if message == crate::fixed_regex::NEEDS_CLASS_WARNING {
-                return self.unsupported_builtin("regex class warning", pattern);
+                return self.unsupported_builtin("regex class warning", &pattern);
             }
-            error(self.source, pattern, &message)
+            error(self.source, &pattern, &message)
         })?;
         if ascii && !bytes_pattern && spelling.contains("(?u:") {
-            return Err(self.unsupported_builtin("re.compile", pattern));
+            return Err(self.unsupported_builtin("re.compile", &pattern));
         }
         Ok(Expr {
             ty,
@@ -640,21 +659,21 @@ impl Checker<'_> {
     /// Fold only additions of fixed text whose bindings were already
     /// resolved by the checker. The original expression remains in the
     /// initializer so binding order, exceptions and allocation are visible.
-    fn regex_spelling(&self, syntax: &ast::Expr, value: &Expr, out: &mut String) -> Option<()> {
+    fn regex_spelling(&self, syntax: ast::Expr<'_>, value: &Expr, out: &mut String) -> Option<()> {
         if value.ty == Type::Str
-            && let ast::Expr::BinOp(add) = syntax
-            && add.op == ast::Operator::Add
+            && let ast::ExprKind::BinOp(add) = syntax.classify()
+            && add.op() == ast::Operator::Add
             && let ExprKind::Binary(Binary::Add, left, right, ..) = &value.kind
         {
-            self.regex_spelling(&add.left, left, out)?;
-            self.regex_spelling(&add.right, right, out)
+            self.regex_spelling(add.left(), left, out)?;
+            self.regex_spelling(add.right(), right, out)
         } else {
             if let Some(text) = self.globals.string_constant(self.types, value) {
                 out.push_str(&text);
-            } else if let ast::Expr::StringLiteral(text) =
-                self.local_pattern_literal(syntax, value)?
+            } else if let ast::ExprKind::StringLiteral(text) =
+                self.local_pattern_literal(syntax, value)?.node().classify()
             {
-                out.push_str(text.value.to_str());
+                out.push_str(text.value().to_str());
             } else {
                 return None;
             }
@@ -662,14 +681,14 @@ impl Checker<'_> {
         }
     }
 
-    pub(super) fn compile_regex(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn compile_regex(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         let bits = self.regex_flags(call, 1)?;
-        let Some(pattern) = call.arguments.args.first() else {
-            return Err(error(self.source, call, "re.compile requires a pattern"));
+        let Some(pattern) = call.arguments().args().first() else {
+            return Err(error(self.source, &call, "re.compile requires a pattern"));
         };
         if matches!(
-            pattern,
-            ast::Expr::StringLiteral(_) | ast::Expr::BytesLiteral(_)
+            pattern.classify(),
+            ast::ExprKind::StringLiteral(_) | ast::ExprKind::BytesLiteral(_)
         ) {
             return self.fixed_regex(pattern, bits);
         }
@@ -699,7 +718,7 @@ impl Checker<'_> {
         if pattern.is_name_expr()
             && let Some(literal) = self.local_pattern_literal(pattern, &value)
         {
-            return self.fixed_regex(&literal, bits);
+            return self.fixed_regex(literal.node(), bits);
         }
         self.compile_pattern_value(value, pattern, bits)
     }
@@ -707,7 +726,7 @@ impl Checker<'_> {
     fn compile_pattern_value(
         &mut self,
         value: Expr,
-        pattern: &ast::Expr,
+        pattern: ast::Expr<'_>,
         bits: i64,
     ) -> Result<Expr, String> {
         if matches!(value.ty, Type::RegexPattern | Type::RegexBytesPattern) {
@@ -732,7 +751,7 @@ impl Checker<'_> {
             });
         }
         if let Some(result) =
-            self.map_protocol_arms(&value, pattern, "re.compile", |checker, arm| {
+            self.map_protocol_arms(&value, &pattern, "re.compile", |checker, arm| {
                 checker.compile_pattern_value(arm, pattern, bits)
             })?
         {
@@ -741,17 +760,17 @@ impl Checker<'_> {
         let ty = match value.ty {
             Type::Str | Type::StrLiteral(_) => Type::RegexPattern,
             Type::Bytes if bits & IGNORECASE_FLAG != 0 => {
-                return Err(self.unsupported_builtin("bytes regex with re.IGNORECASE", pattern));
+                return Err(self.unsupported_builtin("bytes regex with re.IGNORECASE", &pattern));
             }
             Type::Bytes if bits & UNICODE_FLAG != 0 => {
                 return Err(error(
                     self.source,
-                    pattern,
+                    &pattern,
                     "cannot use UNICODE flag with a bytes pattern",
                 ));
             }
             Type::Bytes => Type::RegexBytesPattern,
-            _ => return Err(self.unsupported_builtin("re.compile", pattern)),
+            _ => return Err(self.unsupported_builtin("re.compile", &pattern)),
         };
         Ok(Expr {
             ty,
@@ -765,21 +784,25 @@ impl Checker<'_> {
     }
 
     /// Only fixed patterns with a native collector and known result shape are accepted.
-    pub(super) fn regex_runs(&mut self, call: &ast::ExprCall, split: bool) -> Result<Expr, String> {
+    pub(super) fn regex_runs(
+        &mut self,
+        call: ast::ExprCall<'_>,
+        split: bool,
+    ) -> Result<Expr, String> {
         let name = if split { "re.split" } else { "re.findall" };
-        let ([pattern, text], []) = (
-            call.arguments.args.as_ref(),
-            call.arguments.keywords.as_ref(),
+        let (Some([pattern, text]), Some([])) = (
+            call.arguments().args().as_array(),
+            call.arguments().keywords().as_array(),
         ) else {
-            return Err(self.unsupported_builtin(name, call));
+            return Err(self.unsupported_builtin(name, &call));
         };
         if !matches!(
-            pattern,
-            ast::Expr::StringLiteral(_) | ast::Expr::BytesLiteral(_)
+            pattern.classify(),
+            ast::ExprKind::StringLiteral(_) | ast::ExprKind::BytesLiteral(_)
         ) {
             return Err(error(
                 self.source,
-                pattern,
+                &pattern,
                 &format!("{name} requires a literal pattern to determine the result type"),
             ));
         }
@@ -789,31 +812,31 @@ impl Checker<'_> {
 
     pub(super) fn compiled_regex_collection(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         split: bool,
         method: &'static str,
     ) -> Result<Expr, String> {
         let attribute = call
-            .func
+            .func()
             .as_attribute_expr()
             .expect("resolved Pattern method");
-        let ([subject], []) = (
-            call.arguments.args.as_ref(),
-            call.arguments.keywords.as_ref(),
+        let (Some([subject]), Some([])) = (
+            call.arguments().args().as_array(),
+            call.arguments().keywords().as_array(),
         ) else {
-            return Err(self.unsupported_builtin(method, call));
+            return Err(self.unsupported_builtin(method, &call));
         };
         let receiver = self
-            .expr(&attribute.value)
-            .map_err(|_| self.unsupported_builtin(method, call))?;
+            .expr(attribute.value())
+            .map_err(|_| self.unsupported_builtin(method, &call))?;
         self.collect_regex(call, receiver, subject, split, method, true)
     }
 
     fn collect_regex(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         receiver: Expr,
-        subject: &ast::Expr,
+        subject: ast::Expr<'_>,
         split: bool,
         method: &'static str,
         bound: bool,
@@ -821,17 +844,17 @@ impl Checker<'_> {
         let kind = match receiver.ty {
             Type::RegexPattern => Type::Str,
             Type::RegexBytesPattern => Type::Bytes,
-            _ => return Err(self.unsupported_builtin(method, call)),
+            _ => return Err(self.unsupported_builtin(method, &call)),
         };
         let layout = self
             .capture_layout(&receiver)
-            .ok_or_else(|| self.unsupported_builtin(method, call))?;
+            .ok_or_else(|| self.unsupported_builtin(method, &call))?;
         if let Some(program) =
             crate::fixed_regex::collection(&layout.0, !split, kind == Type::Bytes)
         {
             let text = Self::string_value(self.expr(subject)?);
             if text.ty != kind {
-                return Err(self.unsupported_builtin(method, call));
+                return Err(self.unsupported_builtin(method, &call));
             }
             let value = self.regex_collection_expr(program, split, kind, text);
             // Bound collectors must still evaluate the receiver before the subject.
@@ -847,16 +870,16 @@ impl Checker<'_> {
         if !split && kind == Type::Str && layout.len() > 2 && layout.iter().all(|g| g.required) {
             let iterable = self.pattern_finditer(call, receiver, subject)?;
             let input = Iteration::Prepared(self.prepare_cursor(iterable, Type::RegexMatch));
-            return self.collect_list_with(input, None, call, |checker, row| {
+            return self.collect_list_with(input, None, &call, |checker, row| {
                 Ok(checker.capture_tuple(&layout, kind, row))
             });
         }
         if bound {
-            Err(self.unsupported_builtin(method, call))
+            Err(self.unsupported_builtin(method, &call))
         } else {
             Err(error(
                 self.source,
-                call,
+                &call,
                 &format!("{method} has no native collector for this pattern"),
             ))
         }
@@ -879,12 +902,12 @@ impl Checker<'_> {
         }
     }
 
-    pub(super) fn escape_regex(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn escape_regex(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         self.reject_builtin_keywords(call)?;
-        let [arg] = call.arguments.args.as_ref() else {
+        let Some([arg]) = call.arguments().args().as_array() else {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "re.escape expects one str or bytes argument",
             ));
         };
@@ -892,10 +915,14 @@ impl Checker<'_> {
         self.escape_regex_value(value, arg)
     }
 
-    pub(super) fn escape_regex_value(&self, value: Expr, arg: &ast::Expr) -> Result<Expr, String> {
+    pub(super) fn escape_regex_value(
+        &self,
+        value: Expr,
+        arg: ast::Expr<'_>,
+    ) -> Result<Expr, String> {
         let value = Self::string_value(value);
         if !matches!(value.ty, Type::Str | Type::Bytes) {
-            return Err(error(self.source, arg, "re.escape expects str or bytes"));
+            return Err(error(self.source, &arg, "re.escape expects str or bytes"));
         }
         Ok(Expr {
             ty: value.ty,
@@ -905,26 +932,26 @@ impl Checker<'_> {
 
     fn literal_substitution(
         &mut self,
-        pattern: &ast::Expr,
-        call: &ast::ExprCall,
+        pattern: ast::Expr<'_>,
+        call: ast::ExprCall<'_>,
     ) -> Result<Option<(imre_regex::LiteralEdges, Expr)>, String> {
-        if let ast::Expr::StringLiteral(s) = pattern {
+        if let ast::ExprKind::StringLiteral(s) = pattern.classify() {
             check_string(s, self.source)?;
-            return Ok(asserted_literal(s.value.to_str()));
+            return Ok(asserted_literal(s.value().to_str()));
         }
         let pattern = self.expr(pattern)?;
         escaped_literal(&pattern).map(Some).ok_or_else(|| {
-            error(self.source, call, "a dynamic substitution pattern requires an escaped string with supported word assertions")
+            error(self.source, &call, "a dynamic substitution pattern requires an escaped string with supported word assertions")
         })
     }
 
     pub(super) fn sub_regex(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         counted: bool,
     ) -> Result<Expr, String> {
-        if let [pattern, replacement, text] = call.arguments.args.as_ref()
-            && call.arguments.keywords.is_empty()
+        if let Some([pattern, replacement, text]) = call.arguments().args().as_array()
+            && call.arguments().keywords().is_empty()
             && let Some((edges, needle)) = self.literal_substitution(pattern, call)?
         {
             let replacement_value = self.expr_expected(replacement, Type::Str)?;
@@ -934,7 +961,7 @@ impl Checker<'_> {
                 .ok_or_else(|| {
                     error(
                         self.source,
-                        replacement,
+                        &replacement,
                         "an escaped pattern requires a fixed replacement template",
                     )
                 })?;
@@ -943,7 +970,7 @@ impl Checker<'_> {
                 required: true,
             }];
             let template = crate::fixed_regex::replacement(&spelling, &groups)
-                .map_err(|msg| error(self.source, replacement, msg))?;
+                .map_err(|msg| error(self.source, &replacement, msg))?;
             let mut scope = calls::ArgumentScope::default();
             // Keep the module read, including a possible initialization error,
             // after the escaped argument and before the subject.
@@ -969,15 +996,19 @@ impl Checker<'_> {
         }
         // The fourth positional operand in Python is count. Accept flags
         // only by keyword so an unsupported limit cannot become a flag.
-        let [
-            pattern @ ast::Expr::StringLiteral(_),
-            ast::Expr::StringLiteral(replacement),
+        let Some((
+            pattern @ ast::ExprKind::StringLiteral(_),
+            ast::ExprKind::StringLiteral(replacement),
             text,
-        ] = call.arguments.args.as_ref()
+        )) = call
+            .arguments()
+            .args()
+            .as_array()
+            .map(|[node0, node1, node2]| (node0.classify(), node1.classify(), node2))
         else {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 if counted {
                     "re.subn expects a literal str pattern, a literal str replacement, and a str input"
                 } else {
@@ -985,16 +1016,16 @@ impl Checker<'_> {
                 },
             ));
         };
-        let pattern = self.parse_regex_literal(pattern, self.regex_flags(call, 3)?, true)?;
+        let pattern = self.parse_regex_literal(pattern.view(), self.regex_flags(call, 3)?, true)?;
         self.pattern_sub(call, pattern, replacement, text, counted)
     }
 
     fn pattern_sub(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         pattern: Expr,
-        replacement: &ast::ExprStringLiteral,
-        text: &ast::Expr,
+        replacement: ast::ExprStringLiteral<'_>,
+        text: ast::Expr<'_>,
         counted: bool,
     ) -> Result<Expr, String> {
         check_string(replacement, self.source)?;
@@ -1004,12 +1035,12 @@ impl Checker<'_> {
             .ok_or_else(|| {
                 error(
                     self.source,
-                    call,
+                    &call,
                     "regex substitution requires a fixed pattern that cannot match an empty string",
                 )
             })?;
-        let template = crate::fixed_regex::replacement(replacement.value.to_str(), &groups)
-            .map_err(|msg| error(self.source, replacement, msg))?;
+        let template = crate::fixed_regex::replacement(replacement.value().to_str(), &groups)
+            .map_err(|msg| error(self.source, &replacement, msg))?;
         Ok(Expr {
             ty: if counted {
                 self.types.tuple(vec![Type::Str, Type::Int])
@@ -1023,31 +1054,35 @@ impl Checker<'_> {
         })
     }
 
-    fn local_pattern_literal(&self, pattern: &ast::Expr, value: &Expr) -> Option<ast::Expr> {
+    fn local_pattern_literal(
+        &self,
+        pattern: ast::Expr<'_>,
+        value: &Expr,
+    ) -> Option<syntax::Expression> {
         if value.ty != Type::Str || !matches!(value.kind, ExprKind::Local(_)) {
             return None;
         }
         self.graph
             .session
-            .bound_string_literal(self.module, pattern)
+            .bound_string_literal(self.module, &pattern)
     }
 
     pub(super) fn search_regex(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         operation: Builtin,
     ) -> Result<Expr, String> {
         let flags = self.regex_flags(call, 2)?;
-        let pattern = &call.arguments.args[0];
+        let pattern = &call.arguments().args().at(0);
         let pattern = if matches!(
-            pattern,
-            ast::Expr::StringLiteral(_) | ast::Expr::BytesLiteral(_)
+            pattern.classify(),
+            ast::ExprKind::StringLiteral(_) | ast::ExprKind::BytesLiteral(_)
         ) {
-            self.fixed_regex(pattern, flags)?
+            self.fixed_regex(*pattern, flags)?
         } else {
-            let value = self.expr(pattern)?;
-            if let Some(literal) = self.local_pattern_literal(pattern, &value)
-                && let Ok(fixed) = self.fixed_regex(&literal, flags)
+            let value = self.expr(*pattern)?;
+            if let Some(literal) = self.local_pattern_literal(*pattern, &value)
+                && let Ok(fixed) = self.fixed_regex(literal.node(), flags)
             {
                 fixed
             } else if value.ty == Type::Str {
@@ -1072,11 +1107,11 @@ impl Checker<'_> {
                 if flags & (ASCII_FLAG | IGNORECASE_FLAG | DOTALL_FLAG) != 0 {
                     return Err(self.unsupported_builtin(
                         if anchored { "re.match" } else { "re.search" },
-                        call,
+                        &call,
                     ));
                 }
                 // Evaluate both arguments before compiling the runtime pattern.
-                let text = self.expr_expected(&call.arguments.args[1], Type::Str)?;
+                let text = self.expr_expected(call.arguments().args().at(1), Type::Str)?;
                 return Ok(Expr {
                     ty: self.types.optional(Type::RegexMatch),
                     kind: ExprKind::Builtin(
@@ -1101,18 +1136,18 @@ impl Checker<'_> {
                 value
             }
         };
-        let text = &call.arguments.args[1];
+        let text = &call.arguments().args().at(1);
         if matches!(operation, Builtin::RegexFindIter) {
-            self.pattern_finditer(call, pattern, text)
+            self.pattern_finditer(call, pattern, *text)
         } else {
-            self.pattern_search(pattern, text, operation)
+            self.pattern_search(pattern, *text, operation)
         }
     }
 
     fn pattern_search(
         &mut self,
         pattern: Expr,
-        text: &ast::Expr,
+        text: ast::Expr<'_>,
         operation: Builtin,
     ) -> Result<Expr, String> {
         let bytes_pattern = matches!(pattern.ty, Type::RegexBytesPattern | Type::Bytes);
@@ -1133,7 +1168,7 @@ impl Checker<'_> {
                 result,
                 ir::CallArgs::positional(vec![pattern, value]),
                 1,
-                text,
+                &text,
             );
         }
         // Preserve the supplied argument's kind. The pattern's matcher owns
@@ -1141,7 +1176,7 @@ impl Checker<'_> {
         let value = if matches!(value.ty, Type::Str | Type::Bytes) {
             value
         } else {
-            self.coerce(value, subject_type, text)?
+            self.coerce(value, subject_type, &text)?
         };
         Ok(Expr {
             ty: result,
@@ -1151,12 +1186,12 @@ impl Checker<'_> {
 
     fn pattern_finditer(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         receiver: Expr,
-        text: &ast::Expr,
+        text: ast::Expr<'_>,
     ) -> Result<Expr, String> {
         if receiver.ty != Type::RegexPattern {
-            return Err(error(self.source, call, "finditer requires a str pattern"));
+            return Err(error(self.source, &call, "finditer requires a str pattern"));
         }
         if !self
             .capture_layout(&receiver)
@@ -1164,7 +1199,7 @@ impl Checker<'_> {
         {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "finditer requires a known fixed pattern that cannot match an empty string",
             ));
         }
@@ -1181,7 +1216,7 @@ impl Checker<'_> {
     /// type, ownership and positions even for a nonzero start offset.
     fn pattern_region(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         receiver: Expr,
         operation: Builtin,
     ) -> Result<Expr, String> {
@@ -1199,7 +1234,7 @@ impl Checker<'_> {
             self.arguments_with(call, &params, Some(receiver), |checker, index, node| {
                 let value = checker.expr(node)?;
                 if index != 0 {
-                    return checker.coerce(powers::integer(value), Type::Int, node);
+                    return checker.coerce(powers::integer(value), Type::Int, &node);
                 }
                 let value = Self::string_value(value);
                 if matches!(value.ty, Type::Str | Type::Bytes)
@@ -1207,7 +1242,7 @@ impl Checker<'_> {
                 {
                     Ok(value)
                 } else {
-                    checker.coerce(value, subject, node)
+                    checker.coerce(value, subject, &node)
                 }
             })?;
         let actual = arguments.values[arguments.order[1]].ty;
@@ -1217,7 +1252,7 @@ impl Checker<'_> {
                 self.types.optional(result),
                 arguments,
                 1,
-                call,
+                &call,
             );
         }
         if actual != subject {
@@ -1235,28 +1270,28 @@ impl Checker<'_> {
     pub(super) fn regex_union_method(
         &mut self,
         receiver: Expr,
-        attribute: &ast::ExprAttribute,
-        call: &ast::ExprCall,
+        attribute: ast::ExprAttribute<'_>,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
         let (slot, test, text, binary) = self
             .split_protocol_union(receiver.ty)
             .expect("non-null regex pair");
-        let method = attribute.attr.as_str();
+        let method = attribute.attr().as_str();
         if !matches!(
             (text.ty, method),
             (Type::RegexPattern, "match" | "fullmatch" | "search")
                 | (Type::RegexMatch, "group" | "start" | "end" | "span")
         ) {
-            return Err(self.unsupported_builtin("an operation on a text or bytes regex", call));
+            return Err(self.unsupported_builtin("an operation on a text or bytes regex", &call));
         }
         let yes = self.regex_method(text, attribute, call)?;
         let no = self.regex_method(binary, attribute, call)?;
         let ty = self
             .types
             .declared_union(&[yes.ty, no.ty])
-            .ok_or_else(|| self.unsupported_builtin("a mixed regex return layout", call))?;
-        let yes = self.coerce(yes, ty, call)?;
-        let no = self.coerce(no, ty, call)?;
+            .ok_or_else(|| self.unsupported_builtin("a mixed regex return layout", &call))?;
+        let yes = self.coerce(yes, ty, &call)?;
+        let no = self.coerce(no, ty, &call)?;
         Ok(Expr {
             ty,
             kind: ExprKind::Scope {
@@ -1273,16 +1308,16 @@ impl Checker<'_> {
     pub(super) fn regex_method(
         &mut self,
         receiver: Expr,
-        attribute: &ast::ExprAttribute,
-        call: &ast::ExprCall,
+        attribute: ast::ExprAttribute<'_>,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
-        if receiver.ty == Type::RegexPattern && attribute.attr.as_str() == "findall" {
-            return Err(self.unsupported_builtin("re.Pattern.findall", call));
+        if receiver.ty == Type::RegexPattern && attribute.attr().as_str() == "findall" {
+            return Err(self.unsupported_builtin("re.Pattern.findall", &call));
         }
-        let method = attribute.attr.as_str();
-        let args = call.arguments.args.as_ref();
+        let method = attribute.attr().as_str();
+        let args = call.arguments().args();
         let pattern = matches!(receiver.ty, Type::RegexPattern | Type::RegexBytesPattern);
-        if pattern && (args.len() > 1 || !call.arguments.keywords.is_empty()) {
+        if pattern && (args.len() > 1 || !call.arguments().keywords().is_empty()) {
             let operation = match method {
                 "search" => Some(Builtin::RegexSearch(None)),
                 "match" => Some(Builtin::RegexMatchStart(None)),
@@ -1296,29 +1331,39 @@ impl Checker<'_> {
         self.reject_builtin_keywords(call)?;
         if pattern {
             return match (method, args) {
-                ("finditer", [text]) => self.pattern_finditer(call, receiver, text),
-                ("fullmatch", [text]) => {
+                ("finditer", items0) if let Some([text]) = items0.as_array() => {
+                    self.pattern_finditer(call, receiver, text)
+                }
+                ("fullmatch", items0) if let Some([text]) = items0.as_array() => {
                     self.pattern_search(receiver, text, Builtin::RegexFullMatch)
                 }
-                ("sub" | "subn", [ast::Expr::StringLiteral(replacement), text])
-                    if receiver.ty == Type::RegexPattern =>
+                ("sub" | "subn", items0)
+                    if let Some((ast::ExprKind::StringLiteral(replacement), text)) = items0
+                        .as_array()
+                        .map(|[node0, node1]| (node0.classify(), node1))
+                        && receiver.ty == Type::RegexPattern =>
                 {
                     self.pattern_sub(call, receiver, replacement, text, method == "subn")
                 }
-                ("search", [text]) => {
+                ("search", items0) if let Some([text]) = items0.as_array() => {
                     self.pattern_search(receiver, text, Builtin::RegexSearch(None))
                 }
-                ("match", [text]) => {
+                ("match", items0) if let Some([text]) = items0.as_array() => {
                     self.pattern_search(receiver, text, Builtin::RegexMatchStart(None))
                 }
                 _ => Err(error(
                     self.source,
-                    call,
+                    &call,
                     "a regex pattern supports search, match, fullmatch, finditer, and sub or subn with a literal replacement",
                 )),
             };
         }
-        self.regex_capture(receiver, method, args, call)
+        self.regex_capture(
+            receiver,
+            method,
+            imre_ast::ExpressionSequence::Multiple(args),
+            &call,
+        )
     }
 
     fn capture_tuple(&mut self, groups: &CaptureLayout, group_type: Type, receiver: Expr) -> Expr {
@@ -1357,12 +1402,12 @@ impl Checker<'_> {
         &mut self,
         receiver: Expr,
         method: &str,
-        args: &[ast::Expr],
+        args: imre_ast::ExpressionSequence<'_>,
         call: &impl Ranged,
     ) -> Result<Expr, String> {
         // The implicit group zero exists for every match, independently of the pattern.
-        let layout = match (method, args) {
-            ("groups", []) | (_, [_]) => self.capture_layout(&receiver),
+        let layout = match (method, args.len()) {
+            ("groups", 0) | (_, 1) => self.capture_layout(&receiver),
             _ => None,
         };
         let match_type = self.types.payload(receiver.ty).unwrap_or(receiver.ty);
@@ -1402,14 +1447,14 @@ impl Checker<'_> {
                 "a regex match supports group(), start(), end(), span(), groups(), and groupdict()",
             ));
         }
-        let (selector, index) = if let [arg] = args {
+        let (selector, index) = if let Some([arg]) = args.as_array() {
             let mut selector = calls::scalar_literal(arg, self.source)
                 .ok()
                 .filter(|value| matches!(value.ty, Type::Int | Type::Str))
                 .ok_or_else(|| {
                     error(
                         self.source,
-                        arg,
+                        &arg,
                         "regex groups require a literal integer index or string name",
                     )
                 })?;
@@ -1486,17 +1531,17 @@ struct GroupdictReads {
     keys: Option<HashSet<String>>,
 }
 
-fn groupdict_reads(body: &[ast::Stmt], name: &str) -> GroupdictReads {
+fn groupdict_reads(body: ast::Suite<'_>, name: &str) -> GroupdictReads {
     use ruff_python_ast::visitor::{Visitor, walk_expr, walk_stmt};
     struct Reads<'a> {
         name: &'a str,
         uses: GroupdictReads,
     }
     impl Reads<'_> {
-        fn key(&mut self, expr: &ast::Expr) {
-            if let ast::Expr::StringLiteral(text) = expr {
+        fn key(&mut self, expr: ast::Expr<'_>) {
+            if let ast::ExprKind::StringLiteral(text) = expr.classify() {
                 if let Some(keys) = &mut self.uses.keys {
-                    keys.insert(text.value.to_str().to_owned());
+                    keys.insert(text.value().to_str().to_owned());
                 }
             } else {
                 self.uses.keys = None;
@@ -1504,43 +1549,46 @@ fn groupdict_reads(body: &[ast::Stmt], name: &str) -> GroupdictReads {
         }
     }
     impl<'ast> Visitor<'ast> for Reads<'_> {
-        fn visit_stmt(&mut self, stmt: &'ast ast::Stmt) {
-            if matches!(stmt, ast::Stmt::FunctionDef(_) | ast::Stmt::ClassDef(_)) {
+        fn visit_stmt(&mut self, stmt: ast::Stmt<'ast>) {
+            if matches!(
+                stmt.classify(),
+                ast::StmtKind::FunctionDef(_) | ast::StmtKind::ClassDef(_)
+            ) {
                 self.uses.keys = None;
             }
-            walk_stmt(self, stmt);
+            walk_stmt(self, stmt.classify());
         }
-        fn visit_expr(&mut self, value: &'ast ast::Expr) {
-            let local = |expr: &ast::Expr| matches!(expr, ast::Expr::Name(n) if n.id == self.name);
-            match value {
-                ast::Expr::Subscript(sub)
-                    if sub.ctx == ast::ExprContext::Load && local(&sub.value) =>
+        fn visit_expr(&mut self, value: ast::Expr<'ast>) {
+            let local = |expr: ast::Expr<'_>| matches!(expr.classify(), ast::ExprKind::Name(n) if n.id() == self.name);
+            match value.classify() {
+                ast::ExprKind::Subscript(sub)
+                    if sub.ctx() == ast::ExprContext::Load && local(sub.value()) =>
                 {
-                    self.key(&sub.slice);
-                    self.visit_expr(&sub.slice)
+                    self.key(sub.slice());
+                    self.visit_expr(sub.slice())
                 }
-                ast::Expr::Call(call) if matches!(&*call.func, ast::Expr::Attribute(attr) if attr.attr.as_str() == "get" && local(&attr.value)) =>
+                ast::ExprKind::Call(call) if matches!(call.func().classify(), ast::ExprKind::Attribute(attr) if attr.attr().as_str() == "get" && local(attr.value())) =>
                 {
-                    if let [key] = call.arguments.args.as_ref()
-                        && call.arguments.keywords.is_empty()
+                    if let Some([key]) = call.arguments().args().as_array()
+                        && call.arguments().keywords().is_empty()
                     {
                         self.key(key);
                     } else {
                         self.uses.keys = None;
                     }
-                    self.visit_arguments(&call.arguments)
+                    self.visit_arguments(call.arguments())
                 }
-                ast::Expr::ListComp(_)
-                | ast::Expr::DictComp(_)
-                | ast::Expr::SetComp(_)
-                | ast::Expr::Generator(_)
-                | ast::Expr::Lambda(_) => {
+                ast::ExprKind::ListComp(_)
+                | ast::ExprKind::DictComp(_)
+                | ast::ExprKind::SetComp(_)
+                | ast::ExprKind::Generator(_)
+                | ast::ExprKind::Lambda(_) => {
                     // Comprehensions and closures can move reads into another function.
                     self.uses.keys = None;
-                    walk_expr(self, value);
+                    walk_expr(self, value.classify());
                 }
                 _ if local(value) => self.uses.escapes = true,
-                _ => walk_expr(self, value),
+                _ => walk_expr(self, value.classify()),
             }
         }
     }

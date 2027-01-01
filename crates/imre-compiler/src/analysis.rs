@@ -32,7 +32,7 @@ use ruff_db::system::{InMemorySystem, MemoryFileSystem, System, SystemPath, Syst
 use ruff_db::vendored::VendoredFileSystem;
 use ruff_python_ast::token::{TokenKind, Tokens};
 use ruff_python_ast::visitor::{Visitor, walk_stmt};
-use ruff_python_ast::{Expr, ExprCall, ExprRef, Stmt};
+use ruff_python_ast::{AstNode, Expr, ExprCall, Stmt};
 use ruff_python_parser::{Mode, lexer::lex};
 use ruff_text_size::{Ranged, TextRange, TextSize};
 use salsa::Setter;
@@ -78,7 +78,7 @@ thread_local! {
 #[derive(Clone)]
 struct Database {
     storage: salsa::Storage<Self>,
-    files: Files,
+    files: Arc<Files>,
     system: InMemorySystem,
     vendored: VendoredFileSystem,
     analysis: Arc<AnalysisSettings>,
@@ -116,8 +116,8 @@ pub(crate) struct Session {
 /// The value at a read with one reaching store.
 pub(crate) enum StoredValue<'a> {
     Parameter,
-    Expression(&'a Expr),
-    IterationItem(&'a Expr),
+    Expression(Expr<'a>),
+    IterationItem(Expr<'a>),
 }
 
 /// Diagnostic inputs from lowering. Only a selected graph can consume these
@@ -223,13 +223,13 @@ impl<'session> OperandTypes<'session> {
         self.session.parsed(self.session.files[self.module])
     }
 
-    pub(crate) fn scalar_type(self, operand: &Expr) -> Option<crate::ir::Type> {
-        self.checked_scalar(operand.into(), ScalarMatch::Assignable)
+    pub(crate) fn scalar_type(self, operand: Expr<'_>) -> Option<crate::ir::Type> {
+        self.checked_scalar(operand, ScalarMatch::Assignable)
     }
 
     /// Comprehension and deferred scopes can share their initializer's native
     /// checker. Only an actual module operand can witness an unconditional call.
-    pub(crate) fn unconditional_module_call(self, call: &ExprCall) -> bool {
+    pub(crate) fn unconditional_module_call(self, call: ExprCall<'_>) -> bool {
         self.original_operand(&self.parsed(), call.into())
             .is_some_and(|(_, scope, _)| {
                 scope.is_global()
@@ -240,15 +240,15 @@ impl<'session> OperandTypes<'session> {
     }
 
     /// A read of the original formal on the regular function's unconditional path.
-    pub(crate) fn unconditional_parameter(self, operand: &Expr) -> Option<TextRange> {
+    pub(crate) fn unconditional_parameter(self, operand: Expr<'_>) -> Option<TextRange> {
         let parsed = self.parsed();
-        let (original, scope, file) = self.original_operand(&parsed, operand.into())?;
+        let (original, scope, file) = self.original_operand(&parsed, operand)?;
         let index = ty_python_core::semantic_index(&self.session.db, file);
         let function = index.scope(scope).node().as_function()?.node(&parsed);
         let parameter =
             self.session
-                .parameter_read(self.session.files[self.module], &parsed, original)?;
-        (function.parameters.range().contains_range(parameter)
+                .parameter_read(self.session.files[self.module], &parsed, &original)?;
+        (function.parameters().range().contains_range(parameter)
             && self
                 .session
                 .unconditional_function_operand(self.module, function, operand.range()))
@@ -259,7 +259,7 @@ impl<'session> OperandTypes<'session> {
     /// A shared callable layout alone does not identify a source declaration.
     pub(crate) fn function_declaration(
         self,
-        operand: &Expr,
+        operand: Expr<'_>,
     ) -> Option<crate::modules::DefinitionId> {
         self.linked_declaration(operand, |ty| {
             matches!(ty, ty_python_semantic::types::Type::FunctionLiteral(_))
@@ -270,20 +270,20 @@ impl<'session> OperandTypes<'session> {
     /// This also handles deferred reads and imported aliases.
     pub(crate) fn class_literal_declaration(
         self,
-        operand: &Expr,
+        operand: Expr<'_>,
     ) -> Option<crate::modules::DefinitionId> {
         self.linked_declaration(operand, |ty| ty.is_class_literal())
     }
 
     fn linked_declaration(
         self,
-        operand: &Expr,
+        operand: Expr<'_>,
         accepts: impl FnOnce(ty_python_semantic::types::Type<'session>) -> bool,
     ) -> Option<crate::modules::DefinitionId> {
         use ty_python_semantic::types::Type;
 
         let parsed = self.parsed();
-        let (original, _, owner) = self.original_operand(&parsed, operand.into())?;
+        let (original, _, owner) = self.original_operand(&parsed, operand)?;
         let session = self.session;
         let model = SemanticModel::new(&session.db, owner);
         let ty = original.inferred_type(&model)?;
@@ -297,9 +297,12 @@ impl<'session> OperandTypes<'session> {
         let parsed = session.parsed(name.file());
         let body = parsed.suite();
         let statement = body.partition_point(|stmt| stmt.end() <= name.range().start());
-        let declared = match (ty, body.get(statement)?) {
-            (Type::NominalInstance(_) | Type::ClassLiteral(_), Stmt::ClassDef(c)) => &c.name,
-            (Type::FunctionLiteral(_), Stmt::FunctionDef(f)) => &f.name,
+        let declared = match (ty, (body.get(statement)?).classify()) {
+            (
+                Type::NominalInstance(_) | Type::ClassLiteral(_),
+                ruff_python_ast::StmtKind::ClassDef(c),
+            ) => &c.name(),
+            (Type::FunctionLiteral(_), ruff_python_ast::StmtKind::FunctionDef(f)) => &f.name(),
             _ => return None,
         };
         (declared.range() == name.range())
@@ -320,17 +323,20 @@ impl<'session> OperandTypes<'session> {
     }
 
     /// The shared operand check validates its types at the original locations.
-    pub(crate) fn binds_saved_spread(self, call: &ExprCall) -> bool {
+    pub(crate) fn binds_saved_spread(self, call: ExprCall<'_>) -> bool {
         use ty_python_semantic::types::{Type, TypeDefinition};
 
         let parsed = self.parsed();
-        let Some((Expr::Call(call), _, file)) = self.original_operand(&parsed, call.into()) else {
+        let Some((call, _, file)) = self
+            .original_operand(&parsed, call.into())
+            .and_then(|(node, scope, file)| Some((node.as_call_expr()?, scope, file)))
+        else {
             return false;
         };
         let db = &self.session.db;
         let model = SemanticModel::new(db, file);
         let Some(ty @ (Type::FunctionLiteral(_) | Type::BoundMethod(_))) =
-            call.func.inferred_type(&model)
+            call.func().inferred_type(&model)
         else {
             return false;
         };
@@ -347,26 +353,26 @@ impl<'session> OperandTypes<'session> {
         }
         let ast = self.session.parsed(owner);
         let function = f.node(&ast);
-        if !function.decorator_list.is_empty() || function.type_params.is_some() {
+        if !function.decorator_list().is_empty() || function.type_params().is_some() {
             return false;
         }
         let bound = matches!(ty, Type::BoundMethod(_));
         // With a full positional prefix only empty ** displays could bind.
         // Ordinary keyword lowering already handles that case.
-        if !call.arguments.args.iter().any(Expr::is_starred_expr)
-            && call.arguments.args.len() + usize::from(bound) == function.parameters.len()
+        if !call.arguments().args().iter().any(Expr::is_starred_expr)
+            && call.arguments().args().len() + usize::from(bound) == function.parameters().len()
         {
             return false;
         }
-        crate::frontend::fixed_display_call_arguments(call, &function.parameters, bound).is_some()
+        crate::frontend::fixed_display_call_arguments(call, function.parameters(), bound).is_some()
     }
 
     /// The untaken continuation needs the exact result of the original call.
-    pub(crate) fn stopped_call_result(self, call: &ExprCall) -> Option<crate::ir::Type> {
+    pub(crate) fn stopped_call_result(self, call: ExprCall<'_>) -> Option<crate::ir::Type> {
         self.checked_scalar(call.into(), ScalarMatch::Exact)
     }
 
-    fn checked_scalar(self, operand: ExprRef<'_>, rule: ScalarMatch) -> Option<crate::ir::Type> {
+    fn checked_scalar(self, operand: Expr<'_>, rule: ScalarMatch) -> Option<crate::ir::Type> {
         let parsed = self.parsed();
         let (original, _, _) = self.original_operand(&parsed, operand)?;
         self.session
@@ -376,23 +382,17 @@ impl<'session> OperandTypes<'session> {
     fn original_operand<'p>(
         self,
         parsed: &'p ParsedModuleRef,
-        operand: ExprRef<'_>,
-    ) -> Option<(&'p Expr, FileScopeId, ProgramFile<'session>)> {
-        use ruff_python_ast::{AnyRootNodeRef, ExprContext, HasNodeIndex};
+        operand: Expr<'_>,
+    ) -> Option<(Expr<'p>, FileScopeId, ProgramFile<'session>)> {
+        use ruff_python_ast::ExprContext;
         let session = self.session;
         let file = session.db.program_file(session.files[self.module]);
         let index = ty_python_core::semantic_index(&session.db, file);
-        // Forwarding may preserve a node index while changing the expression it evaluates.
-        let scope = index.try_expression_scope_id(&operand)?;
-        let AnyRootNodeRef::Expr(original) = parsed.get_by_index(operand.node_index().load())
-        else {
-            return None;
-        };
-        if !ruff_python_ast::AnyNodeRef::from(original).ptr_eq(operand.into())
-            && ExprRef::from(original) != operand
-            || original
-                .as_name_expr()
-                .is_some_and(|name| name.ctx != ExprContext::Load)
+        let original = crate::syntax::source_expression(parsed, operand)?;
+        let scope = index.try_expression_scope_id(&original)?;
+        if original
+            .as_name_expr()
+            .is_some_and(|name| name.ctx() != ExprContext::Load)
         {
             return None;
         }
@@ -402,15 +402,15 @@ impl<'session> OperandTypes<'session> {
 
 impl Session {
     /// A parser option can use the module's binding when its own source scope leaves the name free.
-    pub(crate) fn reads_module_binding(&self, module: usize, expression: &Expr) -> bool {
+    pub(crate) fn reads_module_binding(&self, module: usize, expression: Expr<'_>) -> bool {
         let Some(name) = expression.as_name_expr() else {
             return false;
         };
         let file = self.db.program_file(self.files[module]);
         let index = ty_python_core::semantic_index(&self.db, file);
         index
-            .try_expression_scope_id(expression)
-            .and_then(|scope| index.place_table(scope).symbol_by_name(name.id.as_str()))
+            .try_expression_scope_id(&expression)
+            .and_then(|scope| index.place_table(scope).symbol_by_name(name.id()))
             .is_some_and(|symbol| {
                 !symbol.is_bound() && !symbol.is_declared() && !symbol.is_nonlocal()
             })
@@ -418,22 +418,22 @@ impl Session {
 
     /// Resolve a store in its binding scope. A function's `global` statement
     /// refers to the module's declaration, even when this write has none.
-    pub(crate) fn inferred_name_store(&self, module: usize, target: &Expr) -> bool {
+    pub(crate) fn inferred_name_store(&self, module: usize, target: Expr<'_>) -> bool {
         let Some(name) = target.as_name_expr() else {
             return false;
         };
         let index =
             ty_python_core::semantic_index(&self.db, self.db.program_file(self.files[module]));
-        let Some(scope) = index.try_expression_scope_id(target) else {
+        let Some(scope) = index.try_expression_scope_id(&target) else {
             return false;
         };
-        let Some(symbol) = index.place_table(scope).symbol_by_name(name.id.as_str()) else {
+        let Some(symbol) = index.place_table(scope).symbol_by_name(name.id()) else {
             return false;
         };
         if scope.is_global() || symbol.is_global() {
             index
                 .place_table(FileScopeId::global())
-                .symbol_by_name(name.id.as_str())
+                .symbol_by_name(name.id())
                 .is_some_and(|global| global.is_bound() && !global.is_declared())
         } else {
             self.inferred_local_definitions(module, target).is_some()
@@ -444,7 +444,7 @@ impl Session {
     pub(crate) fn inferred_local_definitions(
         &self,
         module: usize,
-        target: &Expr,
+        target: Expr<'_>,
     ) -> Option<impl Iterator<Item = ty_python_core::definition::Definition<'_>>> {
         self.inferred_definitions(module, target, false)
     }
@@ -452,11 +452,11 @@ impl Session {
     /// Only an undeclared local with one ordinary initializer and subsequent
     /// augmented updates can acquire an accumulator layout this way. The
     /// semantic index distinguishes shadowed names and loop header entries.
-    pub(crate) fn accumulator_site(&self, module: usize, target: &Expr) -> Option<u32> {
+    pub(crate) fn accumulator_site(&self, module: usize, target: Expr<'_>) -> Option<u32> {
         use ty_python_core::definition::DefinitionKind;
 
         let parsed = self.parsed(self.files[module]);
-        let update = target.as_name_expr()?.range.start().to_u32();
+        let update = target.as_name_expr()?.range().start().to_u32();
         let mut first = None;
         let mut updated = false;
         for definition in self.inferred_local_definitions(module, target)? {
@@ -466,7 +466,14 @@ impl Session {
                 DefinitionKind::Assignment(store)
                     if store.unpack().is_none() && first.is_none() =>
                 {
-                    first = Some(store.target(&parsed).as_name_expr()?.range.start().to_u32());
+                    first = Some(
+                        store
+                            .target(&parsed)
+                            .as_name_expr()?
+                            .range()
+                            .start()
+                            .to_u32(),
+                    );
                 }
                 _ => return None,
             }
@@ -474,7 +481,7 @@ impl Session {
         first.filter(|&site| updated && site < update)
     }
 
-    pub(crate) fn assigned_none(&self, module: usize, target: &Expr) -> bool {
+    pub(crate) fn assigned_none(&self, module: usize, target: Expr<'_>) -> bool {
         let Some(mut definitions) = self.inferred_local_definitions(module, target) else {
             return false;
         };
@@ -485,7 +492,7 @@ impl Session {
         })
     }
 
-    pub(crate) fn assigned_text_list(&self, module: usize, target: &Expr) -> bool {
+    pub(crate) fn assigned_text_list(&self, module: usize, target: Expr<'_>) -> bool {
         let Some(mut definitions) = self.inferred_definitions(module, target, true) else {
             return false;
         };
@@ -499,15 +506,15 @@ impl Session {
     fn inferred_definitions(
         &self,
         module: usize,
-        target: &Expr,
+        target: Expr<'_>,
         loop_target: bool,
     ) -> Option<impl Iterator<Item = ty_python_core::definition::Definition<'_>>> {
         let name = target.as_name_expr()?;
         let file = self.files[module];
         let index = ty_python_core::semantic_index(&self.db, self.db.program_file(file));
-        let scope = index.try_expression_scope_id(target)?;
+        let scope = index.try_expression_scope_id(&target)?;
         let table = index.place_table(scope);
-        let id = table.symbol_id(name.id.as_str())?;
+        let id = table.symbol_id(name.id())?;
         let symbol = table.symbol(id);
         // Only loop targets need mixed line/field storage. Querying arbitrary
         // string assignments would introduce a semantic dependency in callers
@@ -544,7 +551,7 @@ impl Session {
     pub(crate) fn inferred_optional_payload(
         &self,
         module: usize,
-        target: &Expr,
+        target: Expr<'_>,
     ) -> Option<crate::ir::Type> {
         use ty_python_core::definition::DefinitionKind;
         use ty_python_semantic::types::{ProgramEnvironment, Type as Ty};
@@ -587,12 +594,12 @@ impl Session {
     }
 
     /// The class namespace supplies a name before Python falls back to its module.
-    pub(crate) fn reads_outer_name(&self, module: usize, expression: &Expr) -> bool {
+    pub(crate) fn reads_outer_name(&self, module: usize, expression: Expr<'_>) -> bool {
         let file = self.db.program_file(self.files[module]);
         let index = ty_python_core::semantic_index(&self.db, file);
         index
-            .try_expression_scope_id(expression)
-            .zip(index.try_expression_use_id(expression.into()))
+            .try_expression_scope_id(&expression)
+            .zip(index.try_expression_use_id(expression))
             .is_some_and(|(scope, use_id)| {
                 !index
                     .use_def_map(&self.db, scope)
@@ -602,12 +609,10 @@ impl Session {
     }
 
     /// A plain store can still initialize a name declared by an earlier annotation.
-    pub(crate) fn unannotated_module_store(&self, module: usize, target: &Expr) -> bool {
+    pub(crate) fn unannotated_module_store(&self, module: usize, target: Expr<'_>) -> bool {
         let file = self.db.program_file(self.files[module]);
         let index = ty_python_core::semantic_index(&self.db, file);
-        let Some([definition]) =
-            index.try_definitions(&self.db, ruff_python_ast::AnyNodeRef::from(target))
-        else {
+        let Some([definition]) = index.try_definitions(&self.db, target.syntax_node()) else {
             return false;
         };
         !index
@@ -622,7 +627,7 @@ impl Session {
     pub(crate) fn stable_enclosing_binding(
         &self,
         module: usize,
-        function: &ruff_python_ast::StmtFunctionDef,
+        function: ruff_python_ast::StmtFunctionDef<'_>,
         name: &str,
         initialized: bool,
     ) -> bool {
@@ -657,15 +662,15 @@ impl Session {
                 return false;
             };
             let parsed = self.parsed(self.files[module]);
-            let body = &parent.node(&parsed).body;
+            let body = &parent.node(&parsed).body();
             let Some(site) = body.iter().position(
-                |stmt| matches!(stmt, Stmt::FunctionDef(def) if def.range() == function.range()),
+                |stmt| matches!(stmt.classify(), ruff_python_ast::StmtKind::FunctionDef(def) if def.range() == function.range()),
             ) else {
                 return false;
             };
             let mut written = false;
             let may_delete =
-                crate::narrowing::visit_assignments(&body[site + 1..], &mut |target, _| {
+                crate::narrowing::visit_assignments(body.slice(site + 1..), &mut |target, _| {
                     written |= target == name
                 });
             if written
@@ -695,7 +700,7 @@ impl Session {
         &self,
         module: usize,
         names: &std::collections::HashSet<&str>,
-        mut accepts: impl FnMut(&ruff_python_ast::StmtFunctionDef) -> bool,
+        mut accepts: impl FnMut(ruff_python_ast::StmtFunctionDef<'_>) -> bool,
     ) -> Option<()> {
         let file = self.files[module];
         let index = ty_python_core::semantic_index(&self.db, self.db.program_file(file));
@@ -731,7 +736,7 @@ impl Session {
     pub(crate) fn function_uses_fixed_names(
         &self,
         module: usize,
-        function: &ruff_python_ast::StmtFunctionDef,
+        function: ruff_python_ast::StmtFunctionDef<'_>,
         eager_displays: bool,
         fixed_global: impl Fn(&str) -> bool,
     ) -> bool {
@@ -755,7 +760,7 @@ impl Session {
     pub(crate) fn function_reads_only(
         &self,
         module: usize,
-        function: &ruff_python_ast::StmtFunctionDef,
+        function: ruff_python_ast::StmtFunctionDef<'_>,
         displays: EagerDisplays,
         allowed_local_read: impl Fn(&str) -> bool,
         fixed_global: impl Fn(&str) -> bool,
@@ -786,7 +791,7 @@ impl Session {
                     .any(|(_, definition, _)| definition.kind(&self.db).is_import())
         };
         let mut children = index.child_scopes(scope).peekable();
-        !function.is_async
+        !function.is_async()
             && !scope.is_generator_function(index)
             && (displays != EagerDisplays::Required || children.peek().is_some())
             && fixed(scope)
@@ -807,8 +812,8 @@ impl Session {
     pub(crate) fn has_annotated_display(
         &self,
         module: usize,
-        function: Option<&ruff_python_ast::StmtFunctionDef>,
-        matches_display: impl Fn(&Expr, &Expr) -> bool,
+        function: Option<ruff_python_ast::StmtFunctionDef<'_>>,
+        matches_display: impl Fn(Expr<'_>, Expr<'_>) -> bool,
     ) -> bool {
         use ty_python_core::definition::DefinitionKind;
         use ty_python_core::scope::NodeWithScopeRef;
@@ -857,7 +862,7 @@ impl Session {
     pub(crate) fn call_may_return_implicitly(
         &self,
         module: usize,
-        function: &ruff_python_ast::StmtFunctionDef,
+        function: ruff_python_ast::StmtFunctionDef<'_>,
     ) -> bool {
         use ty_python_core::reachability_constraints::ScopedReachabilityConstraintId;
 
@@ -868,7 +873,7 @@ impl Session {
         else {
             return true;
         };
-        function.is_async
+        function.is_async()
             || scope.is_generator_function(index)
             || index
                 .use_def_map(&self.db, scope)
@@ -880,11 +885,11 @@ impl Session {
     pub(crate) fn nonreturning_function(
         &self,
         module: usize,
-        function: &ruff_python_ast::StmtFunctionDef,
+        function: ruff_python_ast::StmtFunctionDef<'_>,
     ) -> bool {
-        function.decorator_list.is_empty()
+        function.decorator_list().is_empty()
             && function
-                .body
+                .body()
                 .iter()
                 .any(ruff_python_ast::Stmt::is_raise_stmt)
             && !self.call_may_return_implicitly(module, function)
@@ -894,7 +899,7 @@ impl Session {
     pub(crate) fn has_reachable_return(
         &self,
         module: usize,
-        returns: &[&ruff_python_ast::StmtReturn],
+        returns: &[ruff_python_ast::StmtReturn<'_>],
     ) -> bool {
         let file = self.db.program_file(self.files[module]);
         let excluded = ty_python_semantic::types::ide_support::unreachable_ranges(&self.db, file);
@@ -906,7 +911,7 @@ impl Session {
     pub(crate) fn unconditional_function_operand(
         &self,
         module: usize,
-        function: &ruff_python_ast::StmtFunctionDef,
+        function: ruff_python_ast::StmtFunctionDef<'_>,
         operand: TextRange,
     ) -> bool {
         let file = self.db.program_file(self.files[module]);
@@ -1146,7 +1151,7 @@ impl Session {
         }
         let db = Database {
             storage,
-            files: Files::default(),
+            files: Arc::default(),
             system,
             vendored,
             analysis: Arc::new(AnalysisSettings {
@@ -1270,24 +1275,24 @@ impl Session {
             active_managers: 0,
             error: None,
         };
-        limits.visit_body(&parsed.syntax().body);
+        limits.visit_body(parsed.syntax().body());
         if let Some(error) = limits.error {
             return Err(format!("{path}: {error}"));
         }
         let spreads = if tokens.iter().any(|token| token.kind() == TokenKind::Star) {
-            tuple_displays::check(&parsed.syntax().body).map_err(|(node, reason)| {
+            tuple_displays::check(parsed.syntax().body()).map_err(|(node, reason)| {
                 format!(
                     "{path}:{}",
-                    crate::frontend::diagnostic_message(source, node, reason)
+                    crate::frontend::diagnostic_message(source, &node, reason)
                 )
             })?
         } else {
             HashMap::new()
         };
-        inferred_shapes::check(&parsed.syntax().body, tokens).map_err(|(node, reason)| {
+        inferred_shapes::check(parsed.syntax().body(), tokens).map_err(|(node, reason)| {
             format!(
                 "{path}:{}",
-                crate::frontend::diagnostic_message(source, node, reason)
+                crate::frontend::diagnostic_message(source, &node, reason)
             )
         })?;
         Ok((parsed, spreads))
@@ -1466,8 +1471,8 @@ impl Session {
     pub(crate) fn plain_function_stores(
         &self,
         module: usize,
-        function: &ruff_python_ast::StmtFunctionDef,
-        mut store: impl FnMut(&str, &Expr) -> Option<()>,
+        function: ruff_python_ast::StmtFunctionDef<'_>,
+        mut store: impl FnMut(&str, Expr<'_>) -> Option<()>,
     ) -> Option<()> {
         use ty_python_core::definition::{BindingsOwner, DefinitionKind};
         use ty_python_core::scope::{NodeWithScopeKind, NodeWithScopeRef};
@@ -1479,16 +1484,13 @@ impl Session {
             return None;
         };
         let parsed = self.parsed(file);
-        if !std::ptr::eq(owner.node(&parsed), function) {
+        if owner.node(&parsed) != function {
             return None;
         }
         for (_, definition, _) in index.use_def_map(&self.db, scope).definitions_with_usage() {
             match definition.kind(&self.db) {
                 DefinitionKind::Assignment(a) if a.owner() == BindingsOwner::Definition => {
-                    store(
-                        a.target(&parsed).as_name_expr()?.id.as_str(),
-                        a.value(&parsed),
-                    )?;
+                    store(a.target(&parsed).as_name_expr()?.id(), a.value(&parsed))?;
                 }
                 DefinitionKind::AnnotatedAssignment(a) if a.has_value() => return None,
                 _ => {}
@@ -1500,7 +1502,7 @@ impl Session {
     pub(crate) fn is_generator_definition(
         &self,
         module: usize,
-        function: &ruff_python_ast::StmtFunctionDef,
+        function: ruff_python_ast::StmtFunctionDef<'_>,
     ) -> bool {
         self.indexed_generator(self.files[module], function) == Some(true)
     }
@@ -1508,7 +1510,7 @@ impl Session {
     fn indexed_generator(
         &self,
         file: File,
-        function: &ruff_python_ast::StmtFunctionDef,
+        function: ruff_python_ast::StmtFunctionDef<'_>,
     ) -> Option<bool> {
         let index = ty_python_core::semantic_index(&self.db, self.db.program_file(file));
         index
@@ -1537,15 +1539,14 @@ impl Session {
                     };
                     let f = def.node(&parsed);
                     crate::frontend::fixed_frame_entry(f)
-                        && f.parameters.kwonlyargs.is_empty()
-                        && f.parameters
-                            .iter_non_variadic_params()
-                            .all(|p| p.default.is_none())
+                        && f.parameters().iter_keyword_only().next().is_none()
+                        && f.parameters()
+                            .iter_non_variadic()
+                            .all(|p| p.default().is_none())
                         && parsed
-                            .syntax()
-                            .body
-                            .binary_search_by_key(&f.start(), Ranged::start)
-                            .is_ok()
+                            .suite()
+                            .get(parsed.suite().partition_point(|s| s.start() < f.start()))
+                            .is_some_and(|s| s.start() == f.start())
                 })
             })
     }
@@ -1555,42 +1556,40 @@ impl Session {
         &self,
         module: usize,
         parsed: &ParsedModuleRef,
-        selected: impl Fn(&Expr) -> bool,
+        selected: impl Fn(Expr<'_>) -> bool,
     ) -> std::collections::HashSet<TextSize> {
         use ty_python_core::scope::{NodeWithScopeKind, ScopeKind};
         let index =
             ty_python_core::semantic_index(&self.db, self.db.program_file(self.files[module]));
-        let applies = |decorator: &ruff_python_ast::Decorator| {
-            let target = match &decorator.expression {
-                Expr::Call(call) => &*call.func,
-                expression => expression,
+        let applies = |decorator: ruff_python_ast::Decorator<'_>| {
+            let target = match decorator.expression().classify() {
+                ruff_python_ast::ExprKind::Call(call) => call.func(),
+                expression => expression.view(),
             };
             if !selected(target) {
                 return false;
             }
             let mut root = target;
-            while let Expr::Attribute(attribute) = root {
-                root = &attribute.value;
+            while let ruff_python_ast::ExprKind::Attribute(attribute) = root.classify() {
+                root = attribute.value();
             }
             let Some(name) = root.as_name_expr() else {
                 return false;
             };
-            let scope = index.expression_scope_id(root);
+            let scope = index.expression_scope_id(&root);
             let table = index.place_table(scope);
-            let Some(symbol) = table.symbol_id(name.id.as_str()) else {
+            let Some(symbol) = table.symbol_id(name.id()) else {
                 return false;
             };
             index.symbol_resolves_to_global_scope(symbol, scope)
                 || index.scope(scope).kind() == ScopeKind::Class
                     && table.symbol(symbol).is_local()
-                    && index
-                        .try_expression_use_id(root.into())
-                        .is_some_and(|use_id| {
-                            index
-                                .use_def_map(&self.db, scope)
-                                .bindings_at_use(use_id)
-                                .any(|binding| binding.binding.definition().is_none())
-                        })
+                    && index.try_expression_use_id(root).is_some_and(|use_id| {
+                        index
+                            .use_def_map(&self.db, scope)
+                            .bindings_at_use(use_id)
+                            .any(|binding| binding.binding.definition().is_none())
+                    })
         };
         index
             .scope_ids()
@@ -1600,7 +1599,7 @@ impl Session {
                 };
                 let class = class.node(parsed);
                 class
-                    .decorator_list
+                    .decorator_list()
                     .iter()
                     .any(applies)
                     .then_some(class.start())
@@ -1613,29 +1612,30 @@ impl Session {
     pub(crate) fn unread_imports(
         &self,
         module: usize,
-        suite: &[Stmt],
+        suite: ruff_python_ast::Suite<'_>,
         entry: bool,
     ) -> HashSet<TextRange> {
         let mut candidates = Vec::new();
         for stmt in suite {
-            match stmt {
-                Stmt::Import(import) => candidates.extend(
+            match stmt.classify() {
+                ruff_python_ast::StmtKind::Import(import) => candidates.extend(
                     import
-                        .names
+                        .names()
                         .iter()
-                        .map(|alias| (std::slice::from_ref(alias), alias.range())),
+                        .enumerate()
+                        .map(|(i, alias)| (import.names().slice(i..i + 1), alias.range())),
                 ),
                 // IMPORT_FROM reads the complete fromlist. Imported modules
                 // can re-export these names even without a local reader.
-                Stmt::ImportFrom(import)
+                ruff_python_ast::StmtKind::ImportFrom(import)
                     if entry
                         && import
-                            .module
+                            .module()
                             .as_ref()
                             .is_none_or(|m| m.as_str() != "__future__")
-                        && import.names.iter().all(|a| a.name.as_str() != "*") =>
+                        && import.names().iter().all(|a| a.name().as_str() != "*") =>
                 {
-                    candidates.push((import.names.as_slice(), stmt.range()));
+                    candidates.push((import.names(), stmt.range()));
                 }
                 _ => {}
             }
@@ -1649,7 +1649,7 @@ impl Session {
             let table = index.place_table(scope.file_scope_id(&self.db));
             candidates.retain(|(aliases, _)| {
                 aliases.iter().all(|a| {
-                    let name = a.asname.as_ref().unwrap_or(&a.name).as_str();
+                    let name = a.asname().unwrap_or(a.name()).as_str();
                     table
                         .symbol_id(name.split('.').next().unwrap())
                         .is_none_or(|id| !table.symbol(id).is_used())
@@ -1666,11 +1666,11 @@ impl Session {
     pub(crate) fn unused_global_declaration(
         &self,
         module: usize,
-        name: &ruff_python_ast::Identifier,
+        name: ruff_python_ast::Identifier<'_>,
     ) -> bool {
         let index =
             ty_python_core::semantic_index(&self.db, self.db.program_file(self.files[module]));
-        index.try_expression_scope_id(name).is_some_and(|scope| {
+        index.try_expression_scope_id(&name).is_some_and(|scope| {
             index
                 .parent_scope_id(scope)
                 .is_some_and(FileScopeId::is_global)
@@ -1683,16 +1683,16 @@ impl Session {
         })
     }
 
-    pub(crate) fn explicitly_global(&self, module: usize, target: &Expr) -> bool {
-        let Expr::Name(name) = target else {
+    pub(crate) fn explicitly_global(&self, module: usize, target: Expr<'_>) -> bool {
+        let ruff_python_ast::ExprKind::Name(name) = target.classify() else {
             return false;
         };
         let index =
             ty_python_core::semantic_index(&self.db, self.db.program_file(self.files[module]));
-        index.try_expression_scope_id(target).is_some_and(|scope| {
+        index.try_expression_scope_id(&target).is_some_and(|scope| {
             let table = index.place_table(scope);
             table
-                .symbol_id(name.id.as_str())
+                .symbol_id(name.id())
                 .is_some_and(|id| table.symbol(id).is_global())
         })
     }
@@ -1700,7 +1700,7 @@ impl Session {
     fn sole_binding(
         &self,
         module: usize,
-        expression: &Expr,
+        expression: Expr<'_>,
     ) -> Option<ty_python_core::definition::Definition<'_>> {
         self.hint_reads.set(self.hint_reads.get() + 1);
         self.reaching_binding(module, expression)
@@ -1709,7 +1709,7 @@ impl Session {
     fn reaching_binding(
         &self,
         module: usize,
-        expression: &Expr,
+        expression: Expr<'_>,
     ) -> Option<ty_python_core::definition::Definition<'_>> {
         self.file_binding(self.files[module], expression)
     }
@@ -1717,21 +1717,21 @@ impl Session {
     fn file_binding(
         &self,
         file: File,
-        expression: &Expr,
+        expression: Expr<'_>,
     ) -> Option<ty_python_core::definition::Definition<'_>> {
-        bindings::binding_at_use(&self.db, file, expression)
+        bindings::binding_at_use(&self.db, file, &expression)
     }
 
-    pub(crate) fn reads_parameter(&self, module: usize, expr: &Expr) -> bool {
+    pub(crate) fn reads_parameter(&self, module: usize, expr: Expr<'_>) -> bool {
         let file = self.files[module];
-        self.parameter_read(file, &self.parsed(file), expr)
+        self.parameter_read(file, &self.parsed(file), &expr)
             .is_some()
     }
 
     pub(crate) fn stored_value<'a>(
         &self,
         module: usize,
-        name: &Expr,
+        name: Expr<'_>,
         parsed: &'a ParsedModuleRef,
     ) -> Option<StoredValue<'a>> {
         use ty_python_core::definition::{DefinitionKind, TargetKind};
@@ -1757,16 +1757,13 @@ impl Session {
     pub(crate) fn class_assignment_value<'a>(
         &self,
         class: crate::modules::DefinitionId,
-        expression: &Expr,
+        expression: Expr<'_>,
         parsed: &'a ParsedModuleRef,
-    ) -> Option<&'a Expr> {
+    ) -> Option<Expr<'a>> {
         expression.as_name_expr()?;
         let def = self.reaching_binding(class.module, expression)?;
         let owner = def.scope(&self.db).node(&self.db).as_class()?.node(parsed);
-        if !std::ptr::eq(
-            owner,
-            parsed.suite().get(class.statement)?.as_class_def_stmt()?,
-        ) {
+        if !owner.is_same_node(parsed.suite().get(class.statement)?.as_class_def_stmt()?) {
             return None;
         }
         let ty_python_core::definition::DefinitionKind::Assignment(assign) = def.kind(&self.db)
@@ -1780,7 +1777,7 @@ impl Session {
     pub(crate) fn has_binding_at(
         &self,
         module: usize,
-        expression: &Expr,
+        expression: Expr<'_>,
         target: TextRange,
         parsed: &ParsedModuleRef,
     ) -> bool {
@@ -1793,37 +1790,32 @@ impl Session {
     pub(crate) fn original_callee_is_annotated_parameter(
         &self,
         module: usize,
-        call: &ruff_python_ast::ExprCall,
+        call: ruff_python_ast::ExprCall<'_>,
         operand: TextRange,
         parsed: &ParsedModuleRef,
     ) -> Option<bool> {
         let index =
             ty_python_core::semantic_index(&self.db, self.db.program_file(self.files[module]));
-        index.try_expression_scope_id(&ruff_python_ast::ExprRef::Call(call))?;
-        let ruff_python_ast::AnyRootNodeRef::Expr(Expr::Call(original)) =
-            parsed.get_by_index(call.node_index.load())
-        else {
-            return None;
-        };
-        (original.range() == call.range()
-            && original.func == call.func
-            && original.arguments.range().contains_range(operand))
-            .then(|| self.sole_binding(module, &original.func).is_some_and(|def| {
+        let source = crate::syntax::source_expression(parsed, call.into())?;
+        index.try_expression_scope_id(&source)?;
+        let original = source.as_call_expr()?;
+        original.arguments().range().contains_range(operand)
+            .then(|| self.sole_binding(module, original.func()).is_some_and(|def| {
                 matches!(def.kind(&self.db), ty_python_core::definition::DefinitionKind::Parameter(p)
-                    if p.annotation(parsed).is_some())
+                    if p.node(parsed).annotation().is_some())
             }))
     }
 
     /// Only eager global reads with no reaching definition can fall back to a builtin here.
-    pub(crate) fn is_unbound_module_read(&self, module: usize, expression: &Expr) -> bool {
+    pub(crate) fn is_unbound_module_read(&self, module: usize, expression: Expr<'_>) -> bool {
         self.hint_reads.set(self.hint_reads.get() + 1);
         let index =
             ty_python_core::semantic_index(&self.db, self.db.program_file(self.files[module]));
         let global = ty_python_core::FileScopeId::global();
-        if index.try_expression_scope_id(expression) != Some(global) {
+        if index.try_expression_scope_id(&expression) != Some(global) {
             return false;
         }
-        let Some(use_id) = index.try_expression_use_id(expression.into()) else {
+        let Some(use_id) = index.try_expression_use_id(expression) else {
             return false;
         };
         index
@@ -1833,12 +1825,12 @@ impl Session {
     }
 
     /// Resolve a module alias at the expression that reads it.
-    pub(crate) fn module_name_at(&self, module: usize, expression: &Expr) -> Option<&str> {
+    pub(crate) fn module_name_at(&self, module: usize, expression: Expr<'_>) -> Option<&str> {
         self.module_name_in_file(self.files[module], expression)
     }
 
     /// Resolve the module type at a use in an indexed file.
-    fn module_name_in_file(&self, file: File, expression: &Expr) -> Option<&str> {
+    fn module_name_in_file(&self, file: File, expression: Expr<'_>) -> Option<&str> {
         let model = SemanticModel::new(&self.db, self.db.program_file(file));
         let ty_python_semantic::types::Type::ModuleLiteral(owner) =
             expression.inferred_type(&model)?
@@ -1848,7 +1840,7 @@ impl Session {
         Some(owner.module(&self.db).name(&self.db).as_str())
     }
 
-    pub(crate) fn is_stdlib_module(&self, module: usize, expression: &Expr, name: &str) -> bool {
+    pub(crate) fn is_stdlib_module(&self, module: usize, expression: Expr<'_>, name: &str) -> bool {
         self.hint_reads.set(self.hint_reads.get() + 1);
         self.module_name_at(module, expression) == Some(name)
     }
@@ -1857,7 +1849,7 @@ impl Session {
     pub(crate) fn is_stdlib_function(
         &self,
         module: usize,
-        expression: &Expr,
+        expression: Expr<'_>,
         owner: &str,
         name: &str,
     ) -> bool {
@@ -1867,7 +1859,7 @@ impl Session {
     }
 
     /// Recognize the sealed regex receiver even when its pattern cannot be lowered statically.
-    pub(crate) fn is_regex_pattern(&self, module: usize, expression: &Expr) -> bool {
+    pub(crate) fn is_regex_pattern(&self, module: usize, expression: Expr<'_>) -> bool {
         use ty_python_semantic::types::{Type, TypeDefinition};
         self.hint_reads.set(self.hint_reads.get() + 1);
         let model = SemanticModel::new(&self.db, self.db.program_file(self.files[module]));
@@ -1887,7 +1879,11 @@ impl Session {
                 == Some(class.file(&self.db))
     }
 
-    pub(crate) fn data_attribute(&self, module: usize, expression: &ruff_python_ast::Expr) -> bool {
+    pub(crate) fn data_attribute(
+        &self,
+        module: usize,
+        expression: ruff_python_ast::Expr<'_>,
+    ) -> bool {
         use ty_python_semantic::types::Type as Ty;
         self.hint_reads.set(self.hint_reads.get() + 1);
         let model = SemanticModel::new(&self.db, self.db.program_file(self.files[module]));
@@ -1900,15 +1896,15 @@ impl Session {
     pub(crate) fn missing_module_member(
         &self,
         module: usize,
-        expression: &Expr,
-        attribute: &ruff_python_ast::ExprAttribute,
+        expression: Expr<'_>,
+        attribute: ruff_python_ast::ExprAttribute<'_>,
     ) -> bool {
         use ty_python_semantic::types::{
             Type as Ty, ide_support::static_member_type_for_attribute,
         };
         let model = SemanticModel::new(&self.db, self.db.program_file(self.files[module]));
         matches!(
-            attribute.value.inferred_type(&model),
+            attribute.value().inferred_type(&model),
             Some(Ty::ModuleLiteral(_))
         ) && expression
             .inferred_type(&model)
@@ -1920,25 +1916,25 @@ impl Session {
     pub(crate) fn missing_literal_attribute(
         &self,
         module: usize,
-        attribute: &ruff_python_ast::ExprAttribute,
+        attribute: ruff_python_ast::ExprAttribute<'_>,
     ) -> bool {
         use ty_python_semantic::types::{
             Type as Ty, ide_support::static_member_type_for_attribute,
         };
         // Some protocol slots have no declaration in typeshed, even on exact builtins.
-        if ruff_python_ast::helpers::is_dunder(attribute.attr.as_str()) {
+        if ruff_python_ast::helpers::is_dunder(attribute.attr().as_str()) {
             return false;
         }
         self.hint_reads.set(self.hint_reads.get() + 1);
         let model = SemanticModel::new(&self.db, self.db.program_file(self.files[module]));
-        matches!(attribute.value.inferred_type(&model), Some(Ty::LiteralValue(value)) if !value.is_enum())
+        matches!(attribute.value().inferred_type(&model), Some(Ty::LiteralValue(value)) if !value.is_enum())
             && static_member_type_for_attribute(&model, attribute).is_none()
     }
 
     pub(crate) fn is_special_form(
         &self,
         module: usize,
-        expression: &Expr,
+        expression: Expr<'_>,
         form: ty_python_semantic::types::SpecialFormType,
     ) -> bool {
         use ty_python_semantic::types::Type as Ty;
@@ -1954,21 +1950,21 @@ impl Session {
     pub(crate) fn annotation_class(
         &self,
         module: usize,
-        annotation: &Expr,
+        annotation: Expr<'_>,
     ) -> Option<AnnotationClass> {
-        use ruff_python_ast::HasNodeIndex;
         use ty_python_semantic::types::{Type, TypeDefinition};
 
         // Recursively parsed string contents have no node in the indexed module.
-        annotation.node_index().load().as_u32()?;
-        let spelling = match annotation {
-            Expr::StringLiteral(s)
-                if ruff_python_stdlib::identifiers::is_identifier(s.value.to_str()) =>
+        let parsed = self.parsed(self.files[module]);
+        let annotation = crate::syntax::source_expression(&parsed, annotation)?;
+        let spelling = match annotation.classify() {
+            ruff_python_ast::ExprKind::StringLiteral(s)
+                if ruff_python_stdlib::identifiers::is_identifier(s.value().to_str()) =>
             {
-                Some(s.value.to_str())
+                Some(s.value().to_str())
             }
-            Expr::Name(n) if !self.declarations.is_empty() => Some(n.id.as_str()),
-            Expr::Attribute(_) if !self.declarations.is_empty() => None,
+            ruff_python_ast::ExprKind::Name(n) if !self.declarations.is_empty() => Some(n.id()),
+            ruff_python_ast::ExprKind::Attribute(_) if !self.declarations.is_empty() => None,
             _ => return None,
         };
         let spelled_layout = spelling.and_then(crate::frontend::builtin_annotation);
@@ -2036,13 +2032,14 @@ impl Session {
     }
 
     /// Resolve a bare `object` base at the point where the class is defined.
-    pub(crate) fn builtin_object_base(&self, module: usize, base: &Expr) -> bool {
-        base.as_name_expr().is_some_and(|name| name.id == "object")
+    pub(crate) fn builtin_object_base(&self, module: usize, base: Expr<'_>) -> bool {
+        base.as_name_expr()
+            .is_some_and(|name| name.id() == "object")
             && self.is_known_class(module, base, ty_python_semantic::types::KnownClass::Object)
     }
 
     /// The native list and tuple storage belongs to the exact builtins, even through an alias.
-    pub(crate) fn is_builtin_sequence_class(&self, module: usize, expression: &Expr) -> bool {
+    pub(crate) fn is_builtin_sequence_class(&self, module: usize, expression: Expr<'_>) -> bool {
         use ty_python_semantic::types::{KnownClass, ProgramEnvironment, Type as Ty};
         self.hint_reads.set(self.hint_reads.get() + 1);
         let file = self.db.program_file(self.files[module]);
@@ -2068,7 +2065,7 @@ impl Session {
     pub(crate) fn captures_class(
         &self,
         module: usize,
-        expression: &Expr,
+        expression: Expr<'_>,
         class: crate::modules::DefinitionId,
     ) -> bool {
         use ty_python_semantic::types::Type;
@@ -2095,7 +2092,7 @@ impl Session {
     }
 
     /// A constructor binding can also denote a factory. An instance test needs the class object.
-    pub(crate) fn is_class_object(&self, module: usize, expr: &Expr) -> bool {
+    pub(crate) fn is_class_object(&self, module: usize, expr: Expr<'_>) -> bool {
         self.hint_reads.set(self.hint_reads.get() + 1);
         let model = SemanticModel::new(&self.db, self.db.program_file(self.files[module]));
         expr.inferred_type(&model)
@@ -2106,7 +2103,7 @@ impl Session {
     pub(crate) fn is_stdlib_class(
         &self,
         module: usize,
-        expr: &Expr,
+        expr: Expr<'_>,
         owner: &str,
         name: &str,
     ) -> bool {
@@ -2131,7 +2128,7 @@ impl Session {
     }
 
     /// Resolve a storage-owning base at the class header, including imported aliases.
-    pub(crate) fn is_collections_storage_base(&self, module: usize, base: &Expr) -> bool {
+    pub(crate) fn is_collections_storage_base(&self, module: usize, base: Expr<'_>) -> bool {
         use ty_python_semantic::types::{KnownClass, ProgramEnvironment, Type as Ty};
         self.hint_reads.set(self.hint_reads.get() + 1);
         let file = self.db.program_file(self.files[module]);
@@ -2162,7 +2159,7 @@ impl Session {
     pub(crate) fn is_known_class(
         &self,
         module: usize,
-        expression: &Expr,
+        expression: Expr<'_>,
         class: ty_python_semantic::types::KnownClass,
     ) -> bool {
         use ty_python_semantic::types::{ProgramEnvironment, Type as Ty};
@@ -2190,7 +2187,7 @@ impl Session {
     pub(crate) fn sealed_native_method(
         &self,
         module: usize,
-        attr: &ruff_python_ast::ExprAttribute,
+        attr: ruff_python_ast::ExprAttribute<'_>,
     ) -> bool {
         use ty_python_semantic::types::{ProgramEnvironment, Type as Ty};
         self.hint_reads.set(self.hint_reads.get() + 1);
@@ -2199,7 +2196,7 @@ impl Session {
         if !matches!(attr.inferred_type(&model), Some(Ty::BoundMethod(_))) {
             return false;
         }
-        let Some(receiver @ Ty::NominalInstance(_)) = attr.value.inferred_type(&model) else {
+        let Some(receiver @ Ty::NominalInstance(_)) = attr.value().inferred_type(&model) else {
             return false;
         };
         let Some(class) = receiver.definition(&self.db, &ProgramEnvironment::from_file(program))
@@ -2227,11 +2224,14 @@ impl Session {
     fn inferred_layout_type(
         &self,
         module: usize,
-        value: &Expr,
+        value: Expr<'_>,
     ) -> Option<ty_python_semantic::types::Type<'_>> {
         if matches!(
-            value,
-            Expr::Tuple(_) | Expr::List(_) | Expr::Set(_) | Expr::Dict(_)
+            value.classify(),
+            ruff_python_ast::ExprKind::Tuple(_)
+                | ruff_python_ast::ExprKind::List(_)
+                | ruff_python_ast::ExprKind::Set(_)
+                | ruff_python_ast::ExprKind::Dict(_)
         ) {
             return None;
         }
@@ -2241,7 +2241,7 @@ impl Session {
     fn inferred_operand_type<'db>(
         &'db self,
         file: ProgramFile<'db>,
-        value: &Expr,
+        value: Expr<'_>,
     ) -> Option<ty_python_semantic::types::Type<'db>> {
         self.hint_reads.set(self.hint_reads.get() + 1);
         // Inferring one expression visits its scope. An unrelated loop can grow a
@@ -2281,14 +2281,14 @@ impl Session {
     }
 
     /// Get a scalar layout hint for an operand in its own lexical scope.
-    pub(crate) fn scalar_type(&self, module: usize, value: &Expr) -> Option<crate::ir::Type> {
+    pub(crate) fn scalar_type(&self, module: usize, value: Expr<'_>) -> Option<crate::ir::Type> {
         self.inferred_scalar_layout(module, value, ScalarMatch::Assignable)
     }
 
     fn inferred_scalar_layout(
         &self,
         module: usize,
-        value: &Expr,
+        value: Expr<'_>,
         rule: ScalarMatch,
     ) -> Option<crate::ir::Type> {
         use ty_python_semantic::types::ProgramEnvironment;
@@ -2351,7 +2351,7 @@ impl Session {
     pub(crate) fn keyword_store_layout(
         &self,
         module: usize,
-        writes: &[&Expr],
+        writes: &[Expr<'_>],
     ) -> Option<(crate::ir::Type, bool)> {
         use crate::ir::Type;
         use ty_python_semantic::types::{ProgramEnvironment, Type as Ty};
@@ -2360,7 +2360,7 @@ impl Session {
         let mut payload = None;
         let mut nullable = false;
         for value in writes {
-            let inferred = self.inferred_layout_type(module, value)?;
+            let inferred = self.inferred_layout_type(module, *value)?;
             let arms = match inferred {
                 Ty::Union(union) => union.elements(db),
                 _ => std::slice::from_ref(&inferred),
@@ -2388,7 +2388,11 @@ impl Session {
         Some((payload?, nullable))
     }
 
-    pub(crate) fn insertion_scalar(&self, module: usize, value: &Expr) -> Option<crate::ir::Type> {
+    pub(crate) fn insertion_scalar(
+        &self,
+        module: usize,
+        value: Expr<'_>,
+    ) -> Option<crate::ir::Type> {
         use ty_python_semantic::types::{KnownClass, ProgramEnvironment, Type as Ty, UnionType};
         let ty = self.inferred_layout_type(module, value)?;
         if matches!(ty, Ty::Never | Ty::Divergent(_)) {
@@ -2405,7 +2409,7 @@ impl Session {
     }
 
     /// Recognize the canonical tuple[str, ...] type across calls, attributes and names.
-    pub(crate) fn is_string_tuple(&self, module: usize, value: &Expr) -> bool {
+    pub(crate) fn is_string_tuple(&self, module: usize, value: Expr<'_>) -> bool {
         use ty_python_semantic::types::{KnownClass, ProgramEnvironment, Type as Ty};
         self.hint_reads.set(self.hint_reads.get() + 1);
         let file = self.db.program_file(self.files[module]);
@@ -2418,7 +2422,7 @@ impl Session {
     /// Compare an argv expression to the canonical built-in list[str] instance,
     /// as declared for sys.argv in ty's vendored standard library. Equality
     /// (not assignability) rules out Any and lists with a different field ABI.
-    pub(crate) fn is_string_list(&self, module: usize, value: &Expr) -> bool {
+    pub(crate) fn is_string_list(&self, module: usize, value: Expr<'_>) -> bool {
         self.hint_reads.set(self.hint_reads.get() + 1);
         let model = SemanticModel::new(&self.db, self.db.program_file(self.files[module]));
         let Some(actual) = value.inferred_type(&model) else {
@@ -2429,17 +2433,16 @@ impl Session {
             return false;
         };
         let sys_model = SemanticModel::new(&self.db, self.db.program_file(sys));
-        self.parsed(sys).syntax().body.iter().any(|stmt| {
-            matches!(stmt, Stmt::AnnAssign(a) if a.target.as_name_expr().is_some_and(|name| name.id == "argv") && a.target.inferred_type(&sys_model) == Some(actual))
+        self.parsed(sys).syntax().body().iter().any(|stmt| {
+            matches!(stmt.classify(), ruff_python_ast::StmtKind::AnnAssign(a) if a.target().as_name_expr().is_some_and(|name| name.id() == "argv") && a.target().inferred_type(&sys_model) == Some(actual))
         })
     }
 
-    pub(crate) fn bottom_return_annotation(&self, module: usize, value: &Expr) -> bool {
-        use ruff_python_ast::HasNodeIndex;
-
-        if value.node_index().load().as_u32().is_none() {
+    pub(crate) fn bottom_return_annotation(&self, module: usize, value: Expr<'_>) -> bool {
+        let parsed = self.parsed(self.files[module]);
+        let Some(value) = crate::syntax::source_expression(&parsed, value) else {
             return false;
-        }
+        };
         let model = SemanticModel::new(&self.db, self.db.program_file(self.files[module]));
         matches!(
             annotation_type(&self.db, &model, value),
@@ -2447,7 +2450,7 @@ impl Session {
         )
     }
 
-    pub(crate) fn is_never(&self, module: usize, value: &ruff_python_ast::Expr) -> bool {
+    pub(crate) fn is_never(&self, module: usize, value: ruff_python_ast::Expr<'_>) -> bool {
         self.hint_reads.set(self.hint_reads.get() + 1);
         let model = SemanticModel::new(&self.db, self.db.program_file(self.files[module]));
         matches!(
@@ -2559,10 +2562,10 @@ impl Session {
         }
         let parsed = self.parsed(file);
         let model = SemanticModel::new(db, source);
-        let mut check = |call: &ruff_python_ast::ExprCall| -> Option<()> {
-            let name = call.func.as_name_expr()?;
+        let mut check = |call: ruff_python_ast::ExprCall<'_>| -> Option<()> {
+            let name = call.func().as_name_expr()?;
             if !ranges.iter().any(|r| r.range.contains_range(call.range()))
-                || call.func.inferred_type(&model)? != ty_python_semantic::types::Type::Never
+                || call.func().inferred_type(&model)? != ty_python_semantic::types::Type::Never
             {
                 return None;
             }
@@ -2577,25 +2580,25 @@ impl Session {
             let body = self.parsed(owner);
             let function = function.node(&body);
             // Decorators can replace the callable and its Python binding convention.
-            if !function.decorator_list.is_empty() || function.type_params.is_some() {
+            if !function.decorator_list().is_empty() || function.type_params().is_some() {
                 return None;
             }
             let owner_model = SemanticModel::new(db, db.program_file(owner));
-            for (index, declared) in function.parameters.iter_non_variadic_params().enumerate() {
-                let param = &declared.parameter;
+            for (index, declared) in function.parameters().iter_non_variadic().enumerate() {
+                let param = &declared;
                 if declarations
                     .parameters(db)
                     .contains(&(owner, declared.range()))
                     && let Some(value) = crate::frontend::known_declared_argument(
-                        &call.arguments,
-                        &function.parameters,
+                        call.arguments(),
+                        function.parameters(),
                         index,
-                        param.name.as_str(),
+                        param.name().as_str(),
                     )
                     && let Some(expected) = param.inferred_type(&owner_model)
                     && let Some(actual) = value.inferred_type(&model)
                     && let Some(mut error) =
-                        Self::scalar_contract_error(&model, expected, value, actual, || false)
+                        Self::scalar_contract_error(&model, expected, &value, actual, || false)
                 {
                     if let Some(annotation) = param.annotation() {
                         error.annotate(type_declaration(
@@ -2609,13 +2612,13 @@ impl Session {
             }
             Some(())
         };
-        let mut body: &[Stmt] = parsed.suite();
+        let mut body: ruff_python_ast::Suite<'_> = parsed.suite();
         for dead in ranges {
-            body = &body[body.partition_point(|stmt| stmt.end() <= dead.range.start())..];
+            body = body.slice(body.partition_point(|stmt| stmt.end() <= dead.range.start())..);
             let (affected, remaining) =
                 body.split_at(body.partition_point(|stmt| stmt.start() < dead.range.end()));
             ruff_python_ast::helpers::any_over_body(affected, |expr| {
-                if let Expr::Call(call) = expr {
+                if let ruff_python_ast::ExprKind::Call(call) = expr.classify() {
                     check(call);
                 }
                 false
@@ -2699,7 +2702,7 @@ impl Session {
                     // A generator's annotation describes the iterator, including a separate
                     // completion value. Leave that contract with the generator checker.
                     if root.role.first_party
-                        && let Some(annotation) = function.returns.as_deref()
+                        && let Some(annotation) = function.returns()
                         && !scope.file_scope_id(&self.db).is_generator_function(index)
                     {
                         let scope = scope.file_scope_id(&self.db);
@@ -2719,7 +2722,7 @@ impl Session {
                         }
                     }
                     let parameter_start = parameters.len();
-                    for parameter in function.parameters.iter() {
+                    for parameter in function.parameters().iter() {
                         let Some(annotation) = parameter.annotation() else {
                             continue;
                         };
@@ -2738,10 +2741,13 @@ impl Session {
                                 &model.program_environment(),
                                 expected,
                             )
-                            && let Some(mut error) =
-                                Self::scalar_contract_error(&model, expected, value, actual, || {
-                                    true
-                                })
+                            && let Some(mut error) = Self::scalar_contract_error(
+                                &model,
+                                expected,
+                                &value,
+                                actual,
+                                || true,
+                            )
                             && !Self::written_scalar_union_accepts(&model, annotation, actual)
                             && !index.is_in_type_checking_block(
                                 scope.file_scope_id(&self.db),
@@ -2763,9 +2769,9 @@ impl Session {
                         }
                     }
                     if root.role.program
-                        && function.decorator_list.is_empty()
-                        && function.type_params.is_none()
-                        && (function.returns.is_some() || parameters.len() != parameter_start)
+                        && function.decorator_list().is_empty()
+                        && function.type_params().is_none()
+                        && (function.returns().is_some() || parameters.len() != parameter_start)
                         && let Some(definition) = index.try_definition(&self.db, function)
                     {
                         call_shapes.push(definition);
@@ -3013,25 +3019,25 @@ fn first_global_item_write(
     for stmt in parsed.suite() {
         if let Some(assignment) = stmt.as_assign_stmt() {
             for item in assignment
-                .targets
+                .targets()
                 .iter()
                 .filter_map(Expr::as_subscript_expr)
             {
-                let Some(literal) = item.slice.as_string_literal_expr() else {
+                let Some(literal) = item.slice().as_string_literal_expr() else {
                     continue;
                 };
-                let name = literal.value.to_str();
+                let name = literal.value().to_str();
                 if item.start() < bound || name != key {
                     continue;
                 }
                 let Some(call) =
-                    bindings::assigned_value(db, file, &parsed, &item.value, Expr::is_name_expr)
+                    bindings::assigned_value(db, file, &parsed, item.value(), |x| x.is_name_expr())
                         .and_then(Expr::as_call_expr)
                 else {
                     continue;
                 };
-                if call.arguments.is_empty()
-                    && resolves_to_stdlib_function(&model, &call.func, "builtins", "globals")
+                if call.arguments().is_empty()
+                    && resolves_to_stdlib_function(&model, call.func(), "builtins", "globals")
                 {
                     return Some(item.start());
                 }
@@ -3044,11 +3050,11 @@ fn first_global_item_write(
 /// Return the single global binding of a name read by a deferred function.
 fn sole_global_name<'db>(
     model: &SemanticModel<'db>,
-    name: &ruff_python_ast::ExprName,
+    name: ruff_python_ast::ExprName<'_>,
 ) -> Option<ty_python_core::definition::Definition<'db>> {
     let index = ty_python_core::semantic_index(model.db(), model.program_file());
     let scope = FileScopeId::global();
-    let symbol = index.place_table(scope).symbol_id(name.id.as_str())?;
+    let symbol = index.place_table(scope).symbol_id(name.id())?;
     let mut definitions = index
         .use_def_map(model.db(), scope)
         .end_of_scope_symbol_bindings(symbol);
@@ -3060,12 +3066,12 @@ fn sole_global_name<'db>(
 fn changed_module_binding<'db>(
     db: &'db dyn Db,
     model: &SemanticModel<'db>,
-    value: &Expr,
+    value: Expr<'_>,
     definition: ty_python_core::definition::Definition<'db>,
 ) -> bool {
     let caller = model.file();
     let index = ty_python_core::semantic_index(db, model.program_file());
-    let scope = index.try_expression_scope_id(value);
+    let scope = index.try_expression_scope_id(&value);
     let written = |binding: ty_python_core::definition::Definition<'db>, key: String| {
         let file = binding.file(db);
         let parsed =
@@ -3086,13 +3092,13 @@ fn changed_module_binding<'db>(
     let Some((scope, name)) = scope.zip(value.as_name_expr()) else {
         return false;
     };
-    let Some(symbol) = index.place_table(scope).symbol_id(name.id.as_str()) else {
+    let Some(symbol) = index.place_table(scope).symbol_id(name.id()) else {
         return false;
     };
     index.symbol_resolves_to_global_scope(symbol, scope)
-        && bindings::binding_at_use(db, caller, value)
+        && bindings::binding_at_use(db, caller, &value)
             .or_else(|| sole_global_name(model, name))
-            .is_some_and(|binding| written(binding, name.id.to_string()))
+            .is_some_and(|binding| written(binding, name.id().to_string()))
 }
 
 /// Replacing the code or defaults of the selected function can change the
@@ -3122,9 +3128,9 @@ fn function_layout_writes<'db>(
                 continue;
             };
             if matches!(
-                attr.attr.as_str(),
+                attr.attr().as_str(),
                 "__code__" | "__defaults__" | "__kwdefaults__"
-            ) && let Some(ty @ Type::FunctionLiteral(_)) = attr.value.inferred_type(&model)
+            ) && let Some(ty @ Type::FunctionLiteral(_)) = attr.value().inferred_type(&model)
                 && let Some(TypeDefinition::Function(function)) =
                     ty.definition(db, &model.program_environment())
             {
@@ -3138,11 +3144,11 @@ fn function_layout_writes<'db>(
 /// Follow an imported name only when it has one source definition.
 fn resolved_name_definition<'db>(
     model: &SemanticModel<'db>,
-    name: &ruff_python_ast::ExprName,
+    name: ruff_python_ast::ExprName<'_>,
     aliases: ImportAliasResolution,
 ) -> Option<ty_python_core::definition::Definition<'db>> {
     use ty_python_semantic::types::ide_support::{ResolvedDefinition, definitions_for_name};
-    let bindings = definitions_for_name(model, name.id.as_str(), name.into(), aliases);
+    let bindings = definitions_for_name(model, name.id(), name.into(), aliases);
     let [ResolvedDefinition::Definition(definition)] = bindings.as_slice() else {
         return None;
     };
@@ -3403,7 +3409,7 @@ fn dormant_returns(
         if dead.is_empty() {
             return None;
         }
-        let annotation = function.returns.as_deref()?;
+        let annotation = function.returns()?;
         let expected = annotation_type(db, &model, annotation);
         explicit_returns(function).into_iter().find_map(|ret| {
             let site = ret.range();
@@ -3413,8 +3419,8 @@ fn dormant_returns(
             {
                 return None;
             }
-            let value = ret.value.as_deref();
-            let operand = value.map_or(site, Ranged::range);
+            let value = ret.value();
+            let operand = value.map_or(site, |node| node.range());
             // The nominal second operand can make a checked NotImplemented
             // branch unreachable. Use the same expression proof as exact
             // return checking. Other dormant returns still own their errors.
@@ -3445,33 +3451,33 @@ fn dormant_returns(
 fn infer_constructor_scopes(db: &dyn Db, file: File, start: usize, end: usize) {
     struct Constructors<'db>(SemanticModel<'db>);
     impl<'a> Visitor<'a> for Constructors<'_> {
-        fn visit_stmt(&mut self, stmt: &'a Stmt) {
-            if let Stmt::FunctionDef(function) = stmt {
-                if function.name.as_str() == "__init__"
-                    && let Some(store) =
-                        function
-                            .body
-                            .iter()
-                            .filter_map(Stmt::as_assign_stmt)
-                            .find(|store| {
-                                ruff_python_ast::helpers::any_over_expr(
-                                    &store.value,
-                                    &Expr::is_attribute_expr,
-                                )
-                            })
+        fn visit_stmt(&mut self, stmt: Stmt<'a>) {
+            if let ruff_python_ast::StmtKind::FunctionDef(function) = stmt.classify() {
+                if function.name().as_str() == "__init__"
+                    && let Some(store) = function
+                        .body()
+                        .iter()
+                        .filter_map(Stmt::as_assign_stmt)
+                        .find(|store| {
+                            ruff_python_ast::helpers::any_over_expr(
+                                store.value(),
+                                &Expr::is_attribute_expr,
+                            )
+                        })
                 {
                     // An expression type query checks its entire enclosing scope.
-                    store.value.inferred_type(&self.0);
+                    store.value().inferred_type(&self.0);
                 }
                 return;
             }
-            walk_stmt(self, stmt);
+            walk_stmt(self, stmt.classify());
         }
-        fn visit_expr(&mut self, _: &'a Expr) {}
+        fn visit_expr(&mut self, _: Expr<'a>) {}
     }
     let source = db.program_file(file);
     let parsed = ruff_db::parsed::parsed_module(db, source.python_file(db)).load(db);
-    Constructors(SemanticModel::new(db, source)).visit_body(&parsed.syntax().body[start..end]);
+    Constructors(SemanticModel::new(db, source))
+        .visit_body(parsed.syntax().body().slice(start..end));
 }
 
 /// Fixed diagnostics and declaration diagnostics share one ty query and
@@ -3624,15 +3630,15 @@ fn file_errors<'db>(db: &'db dyn Db, checked: CheckedFile<'db>) -> Vec<CheckedEr
                 None if is_legacy_rule(diagnostic.id().as_str(), "invalid-argument-type") =>
                 {
                     parameter_labels(diagnostic).find_map(|(owner, range)| {
-                        use ruff_python_ast::{AnyNodeRef, find_node::covering_node};
+                        use ruff_python_ast::{AnyNode, find_node::covering_node};
                         let parsed = ruff_db::parsed::parsed_module(
                             db,
                             db.program_file(owner).python_file(db),
                         )
                         .load(db);
                         let nodes = covering_node(parsed.syntax().into(), range);
-                        nodes.ancestors().find_map(|node| match node {
-                            AnyNodeRef::Parameter(parameter) if parameter.annotation.is_some() => {
+                        nodes.ancestors().find_map(|node| match node.classify() {
+                            AnyNode::Parameter(parameter) if parameter.annotation().is_some() => {
                                 Some((owner, parameter.range()))
                             }
                             _ => None,
@@ -3676,21 +3682,22 @@ fn signature_uses_guarded_import(
     range: TextRange,
     selected: impl Fn(TextRange) -> bool,
 ) -> bool {
-    use ruff_python_ast::{AnyNodeRef, find_node::covering_node};
+    use ruff_python_ast::find_node::covering_node;
     use ty_python_semantic::types::ide_support::{ImportAliasResolution, definitions_for_name};
 
     let source = db.program_file(file);
     let parsed = ruff_db::parsed::parsed_module(db, source.python_file(db)).load(db);
     let nodes = covering_node(parsed.syntax().into(), range);
-    let Some(from) = nodes.ancestors().find_map(AnyNodeRef::stmt_import_from) else {
+    let Some(from) = nodes
+        .ancestors()
+        .find_map(ruff_python_ast::SyntaxNode::as_stmt_import_from)
+    else {
         return false;
     };
     let index = ty_python_core::semantic_index(db, source);
     let model = SemanticModel::new(db, source);
-    from.names.iter().any(|alias| {
-        if range != alias.range()
-            && range != from.module.as_ref().map_or(from.range(), Ranged::range)
-        {
+    from.names().iter().any(|alias| {
+        if range != alias.range() && range != from.module().map_or(from.range(), |m| m.range()) {
             return false;
         }
         let Some(import) = index.try_definition(db, alias) else {
@@ -3700,12 +3707,12 @@ fn signature_uses_guarded_import(
         if !index.is_in_type_checking_block(scope, alias.range()) {
             return false;
         }
-        let local = alias.asname.as_ref().unwrap_or(&alias.name);
-        let mut uses = |model: &SemanticModel<'_>, operand: &Expr| {
-            let Some(name) = operand.as_name_expr().filter(|n| n.id == local.id) else {
+        let local = alias.asname().unwrap_or(alias.name());
+        let mut uses = |model: &SemanticModel<'_>, operand: Expr<'_>| {
+            let Some(name) = operand.as_name_expr().filter(|n| n.id() == local.id()) else {
                 return false;
             };
-            if let Some(def) = bindings::binding_at_use(db, file, operand) {
+            if let Some(def) = bindings::binding_at_use(db, file, &operand) {
                 return def == import;
             }
             // Postponed names may have no use ID. Navigation includes earlier
@@ -3716,7 +3723,7 @@ fn signature_uses_guarded_import(
                 .any(|b| b.binding.definition() == Some(import))
                 && definitions_for_name(
                     model,
-                    name.id.as_str(),
+                    name.id(),
                     name.into(),
                     ImportAliasResolution::PreserveAliases,
                 )
@@ -3730,10 +3737,10 @@ fn signature_uses_guarded_import(
             let f = owner.node(&parsed);
             selected(f.range())
                 && !index.is_in_type_checking_block(scope.file_scope_id(db), f.range())
-                && f.parameters
+                && f.parameters()
                     .iter()
                     .filter_map(|p| p.annotation())
-                    .chain(f.returns.as_deref())
+                    .chain(f.returns())
                     .any(|annotation| any_annotation_operand(&model, annotation, &mut uses))
         })
     })
@@ -3747,25 +3754,25 @@ fn contract_initializer(
     parsed: &ParsedModuleRef,
     range: TextRange,
 ) -> Option<TextRange> {
-    use ruff_python_ast::{AnyNodeRef, find_node::covering_node};
+    use ruff_python_ast::{AnyNode, find_node::covering_node};
 
     let nodes = covering_node(parsed.syntax().into(), range);
     let mut ancestors = nodes.ancestors();
-    let assignment = ancestors.find_map(|node| match node {
-        AnyNodeRef::StmtAnnAssign(assignment) => Some(assignment),
+    let assignment = ancestors.find_map(|node| match node.classify() {
+        AnyNode::StmtAnnAssign(assignment) => Some(assignment),
         _ => None,
     })?;
-    let value = assignment.value.as_deref()?;
-    let comprehension = matches!(value, Expr::ListComp(_));
-    if !assignment.target.is_name_expr()
+    let value = assignment.value()?;
+    let comprehension = matches!(value.classify(), ruff_python_ast::ExprKind::ListComp(_));
+    if !assignment.target().is_name_expr()
         || value.range() != range
         || !(comprehension
             || matches!(
-                value,
-                Expr::NumberLiteral(_)
-                    | Expr::BooleanLiteral(_)
-                    | Expr::StringLiteral(_)
-                    | Expr::BytesLiteral(_)
+                value.classify(),
+                ruff_python_ast::ExprKind::NumberLiteral(_)
+                    | ruff_python_ast::ExprKind::BooleanLiteral(_)
+                    | ruff_python_ast::ExprKind::StringLiteral(_)
+                    | ruff_python_ast::ExprKind::BytesLiteral(_)
             ))
     {
         return None;
@@ -3774,24 +3781,24 @@ fn contract_initializer(
     if ancestors
         .find(|node| {
             matches!(
-                node,
-                AnyNodeRef::StmtFunctionDef(_) | AnyNodeRef::StmtClassDef(_)
+                node.classify(),
+                AnyNode::StmtFunctionDef(_) | AnyNode::StmtClassDef(_)
             )
         })
-        .is_some_and(|node| matches!(node, AnyNodeRef::StmtClassDef(_)))
+        .is_some_and(|node| matches!(node.classify(), AnyNode::StmtClassDef(_)))
     {
         return None;
     }
     let model = SemanticModel::new(db, db.program_file(file));
-    let declared = annotation_type(db, &model, &assignment.annotation)?;
+    let declared = annotation_type(db, &model, assignment.annotation())?;
     (comprehension || concrete_scalar(db, &model.program_environment(), declared))
-        .then(|| assignment.annotation.range())
+        .then(|| assignment.annotation().range())
 }
 
 fn annotation_type<'db>(
     db: &'db dyn Db,
     model: &SemanticModel<'db>,
-    annotation: &Expr,
+    annotation: Expr<'_>,
 ) -> Option<ty_python_semantic::types::Type<'db>> {
     use ty_python_semantic::types::Type;
 
@@ -3817,7 +3824,7 @@ fn with_alias_value<'db, T>(
     visit: impl FnOnce(
         ty_python_core::definition::Definition<'db>,
         &SemanticModel<'db>,
-        &Expr,
+        Expr<'_>,
         ty_python_semantic::types::Type<'db>,
     ) -> T,
 ) -> Option<T> {
@@ -3833,7 +3840,7 @@ fn with_alias_value<'db, T>(
     };
     let parsed = ruff_db::parsed::parsed_module(db, definition.python_file(db)).load(db);
     let model = SemanticModel::new(db, definition.program_file(db));
-    let expression = node.node(&parsed).value.as_ref();
+    let expression = node.node(&parsed).value();
     let value = expression.inferred_type(&model)?;
     // A malformed cycle may recover a scalar during expansion. Keep its declared RHS authoritative.
     if !matches!(value, Type::TypeAlias(_)) && value != alias.value_type(db) {
@@ -3844,16 +3851,16 @@ fn with_alias_value<'db, T>(
 
 /// Storage equality cannot prove a nominal brand or a literal value.
 fn native_annotation(db: &dyn Db, file: File, range: TextRange, result: bool) -> bool {
-    use ruff_python_ast::{AnyNodeRef, find_node::covering_node};
+    use ruff_python_ast::{AnyNode, find_node::covering_node};
     use ty_python_semantic::types::Type;
 
     let program = db.program_file(file);
     let parsed = ruff_db::parsed::parsed_module(db, program.python_file(db)).load(db);
     let nodes = covering_node(parsed.syntax().into(), range);
-    let annotation = nodes.ancestors().find_map(|node| match node {
-        AnyNodeRef::StmtFunctionDef(function) if result => function.returns.as_deref(),
-        AnyNodeRef::Parameter(parameter) if !result => parameter.annotation.as_deref(),
-        AnyNodeRef::StmtAnnAssign(stmt) if !result => Some(stmt.annotation.as_ref()),
+    let annotation = nodes.ancestors().find_map(|node| match node.classify() {
+        AnyNode::StmtFunctionDef(function) if result => function.returns(),
+        AnyNode::Parameter(parameter) if !result => parameter.annotation(),
+        AnyNode::StmtAnnAssign(stmt) if !result => Some(stmt.annotation()),
         _ => None,
     });
     annotation.is_some_and(|annotation| {
@@ -3876,14 +3883,14 @@ fn source_class_annotation(
     range: TextRange,
     class_files: &[File],
 ) -> bool {
-    use ruff_python_ast::{AnyNodeRef, find_node::covering_node};
+    use ruff_python_ast::{AnyNode, find_node::covering_node};
 
     let program = db.program_file(file);
     let parsed = ruff_db::parsed::parsed_module(db, program.python_file(db)).load(db);
     let nodes = covering_node(parsed.syntax().into(), range);
-    let Some(annotation) = nodes.ancestors().find_map(|node| match node {
-        AnyNodeRef::Parameter(parameter) => parameter.annotation.as_deref(),
-        AnyNodeRef::StmtAnnAssign(assignment) => Some(assignment.annotation.as_ref()),
+    let Some(annotation) = nodes.ancestors().find_map(|node| match node.classify() {
+        AnyNode::Parameter(parameter) => parameter.annotation(),
+        AnyNode::StmtAnnAssign(assignment) => Some(assignment.annotation()),
         _ => None,
     }) else {
         return false;
@@ -3902,15 +3909,15 @@ fn source_class_annotation(
 
 fn any_annotation_operand<'db>(
     model: &SemanticModel<'db>,
-    annotation: &Expr,
-    visit: &mut dyn FnMut(&SemanticModel<'db>, &Expr) -> bool,
+    annotation: Expr<'_>,
+    visit: &mut dyn FnMut(&SemanticModel<'db>, Expr<'_>) -> bool,
 ) -> bool {
     ruff_python_ast::helpers::any_over_expr(annotation, |operand| {
-        if let Expr::StringLiteral(text) = operand {
+        if let ruff_python_ast::ExprKind::StringLiteral(text) = operand.classify() {
             return model
                 .enter_string_annotation(text)
                 .is_some_and(|(parsed, inner)| {
-                    any_annotation_operand(&inner, &parsed.syntax().body, visit)
+                    any_annotation_operand(&inner, parsed.syntax().body(), visit)
                 });
         }
         visit(model, operand)
@@ -3920,7 +3927,7 @@ fn any_annotation_operand<'db>(
 fn contains_source_class<'db>(
     db: &'db dyn Db,
     model: &SemanticModel<'db>,
-    annotation: &Expr,
+    annotation: Expr<'_>,
     class_files: &[File],
     aliases: &mut std::collections::HashSet<ty_python_core::definition::Definition<'db>>,
 ) -> bool {
@@ -3932,7 +3939,10 @@ fn contains_source_class<'db>(
             if class_files.binary_search(&class.file(db)).is_ok())
     };
     any_annotation_operand(model, annotation, &mut |model, operand| {
-        if !matches!(operand, Expr::Name(_) | Expr::Attribute(_)) {
+        if !matches!(
+            operand.classify(),
+            ruff_python_ast::ExprKind::Name(_) | ruff_python_ast::ExprKind::Attribute(_)
+        ) {
             return false;
         }
         match operand.inferred_type(model) {
@@ -3957,7 +3967,7 @@ fn has_declared_nominal_target(
     diagnostic: &Diagnostic,
     class_files: &[File],
 ) -> bool {
-    use ruff_python_ast::{AnyNodeRef, find_node::covering_node};
+    use ruff_python_ast::{AnyNode, find_node::covering_node};
 
     if class_files.is_empty() {
         return false;
@@ -3988,28 +3998,28 @@ fn has_declared_nominal_target(
     let model = SemanticModel::new(db, program);
     nodes
         .ancestors()
-        .find_map(|node| match node {
-            AnyNodeRef::StmtAssign(statement) if assignment => {
-                Some(statement.targets.iter().any(|target| {
+        .find_map(|node| match node.classify() {
+            AnyNode::StmtAssign(statement) if assignment => {
+                Some(statement.targets().iter().any(|target| {
                     if range != target.range()
                         && range != statement.range()
-                        && range != statement.value.range()
+                        && range != statement.value().range()
                     {
                         return false;
                     }
-                    let place = match target {
-                        Expr::Attribute(_) => target,
-                        Expr::Subscript(item) => item.value.as_ref(),
+                    let place = match target.classify() {
+                        ruff_python_ast::ExprKind::Attribute(_) => target,
+                        ruff_python_ast::ExprKind::Subscript(item) => item.value(),
                         _ => return false,
                     };
                     declared_nominal_place(db, &model, place, class_files)
                 }))
             }
-            AnyNodeRef::ExprCall(call)
-                if !assignment && call.arguments.range().contains_range(range) =>
+            AnyNode::ExprCall(call)
+                if !assignment && call.arguments().range().contains_range(range) =>
             {
-                Some(call.func.as_attribute_expr().is_some_and(|method| {
-                    declared_nominal_place(db, &model, &method.value, class_files)
+                Some(call.func().as_attribute_expr().is_some_and(|method| {
+                    declared_nominal_place(db, &model, method.value(), class_files)
                 }))
             }
             _ => None,
@@ -4054,10 +4064,10 @@ fn property_accessor<'db>(
 fn declared_nominal_place<'db>(
     db: &'db dyn Db,
     model: &SemanticModel<'db>,
-    receiver: &Expr,
+    receiver: Expr<'_>,
     class_files: &[File],
 ) -> bool {
-    let source_class = |file, annotation: &Expr| {
+    let source_class = |file, annotation: Expr<'_>| {
         contains_source_class(
             db,
             &SemanticModel::new(db, file),
@@ -4073,12 +4083,12 @@ fn declared_nominal_place<'db>(
         let parsed = ruff_db::parsed::parsed_module(db, source.python_file(db)).load(db);
         let annotation = match definition.kind(db) {
             DefinitionKind::AnnotatedAssignment(field) => Some(field.annotation(&parsed)),
-            DefinitionKind::Parameter(parameter) => parameter.annotation(&parsed),
+            DefinitionKind::Parameter(parameter) => parameter.node(&parsed).annotation(),
             _ => None,
         };
         annotation.is_some_and(|annotation| source_class(source, annotation))
     };
-    if let Expr::Attribute(attribute) = receiver {
+    if let ruff_python_ast::ExprKind::Attribute(attribute) = receiver.classify() {
         return ty_python_semantic::definitions_for_attribute(model, attribute)
             .iter()
             .any(|declaration| {
@@ -4086,7 +4096,7 @@ fn declared_nominal_place<'db>(
                 else {
                     return false;
                 };
-                if let Some(accessor) = property_accessor(db, *definition, attribute.ctx)
+                if let Some(accessor) = property_accessor(db, *definition, attribute.ctx())
                     && let ty_python_core::definition::DefinitionKind::Function(function) =
                         accessor.kind(db)
                 {
@@ -4094,17 +4104,16 @@ fn declared_nominal_place<'db>(
                     let parsed =
                         ruff_db::parsed::parsed_module(db, source.python_file(db)).load(db);
                     let function = function.node(&parsed);
-                    let annotation = match attribute.ctx {
-                        ruff_python_ast::ExprContext::Load => function.returns.as_deref(),
+                    let annotation = match attribute.ctx() {
+                        ruff_python_ast::ExprContext::Load => function.returns(),
                         ruff_python_ast::ExprContext::Store => function
-                            .parameters
-                            .posonlyargs
-                            .iter()
-                            .chain(&function.parameters.args)
+                            .parameters()
+                            .iter_positionals()
+                            .take_while(|p| p.is_positional_only())
+                            .chain(function.parameters().iter_positional_or_keyword())
                             .nth(1)
-                            .map(|parameter| &parameter.parameter)
-                            .or(function.parameters.vararg.as_deref())
-                            .and_then(|parameter| parameter.annotation.as_deref()),
+                            .or(function.parameters().first_vararg())
+                            .and_then(|parameter| parameter.annotation()),
                         _ => None,
                     };
                     return annotation.is_some_and(|annotation| source_class(source, annotation));
@@ -4114,10 +4123,10 @@ fn declared_nominal_place<'db>(
     }
     let program = model.program_file();
     let index = ty_python_core::semantic_index(db, program);
-    let Some(scope) = index.try_expression_scope_id(receiver) else {
+    let Some(scope) = index.try_expression_scope_id(&receiver) else {
         return false;
     };
-    let Some(use_id) = index.try_expression_use_id(receiver.into()) else {
+    let Some(use_id) = index.try_expression_use_id(receiver) else {
         return false;
     };
     let map = index.use_def_map(db, scope);
@@ -4149,17 +4158,17 @@ fn primary_range(diagnostic: &Diagnostic, file: File) -> Option<TextRange> {
 }
 
 pub(crate) fn explicit_returns(
-    function: &ruff_python_ast::StmtFunctionDef,
-) -> Vec<&ruff_python_ast::StmtReturn> {
+    function: ruff_python_ast::StmtFunctionDef<'_>,
+) -> Vec<ruff_python_ast::StmtReturn<'_>> {
     use ruff_python_ast::statement_visitor::StatementVisitor;
     let mut exits = ruff_python_ast::helpers::ReturnStatementVisitor::default();
-    exits.visit_body(&function.body);
+    exits.visit_body(function.body());
     exits.returns
 }
 
 /// A typed constructor field can hold a weak proxy to its declared record.
 fn weak_proxy_field(db: &dyn Db, file: File, range: TextRange) -> bool {
-    use ruff_python_ast::{AnyNodeRef, find_node::covering_node};
+    use ruff_python_ast::{AnyNode, find_node::covering_node};
     use ty_python_semantic::types::Type;
     let program = db.program_file(file);
     let parsed = ruff_db::parsed::parsed_module(db, program.python_file(db)).load(db);
@@ -4168,30 +4177,31 @@ fn weak_proxy_field(db: &dyn Db, file: File, range: TextRange) -> bool {
     }
     let nodes = covering_node(parsed.syntax().into(), range);
     let mut parents = nodes.ancestors();
-    let Some(field) = parents.find_map(|node| match node {
-        AnyNodeRef::StmtAnnAssign(field) => Some(field),
+    let Some(field) = parents.find_map(|node| match node.classify() {
+        AnyNode::StmtAnnAssign(field) => Some(field),
         _ => None,
     }) else {
         return false;
     };
-    let Some(Expr::Call(call)) = field.value.as_deref() else {
+    let Some(ruff_python_ast::ExprKind::Call(call)) = field.value().map(|node| node.classify())
+    else {
         return false;
     };
     let model = SemanticModel::new(db, program);
-    let Some(expected @ Type::NominalInstance(_)) = annotation_type(db, &model, &field.annotation)
+    let Some(expected @ Type::NominalInstance(_)) = annotation_type(db, &model, field.annotation())
     else {
         return false;
     };
     call.range() == range
-        && field.target.is_attribute_expr()
-        && parents.find_map(|node| match node {
-            AnyNodeRef::StmtFunctionDef(f) => Some(f.name.as_str()),
+        && field.target().is_attribute_expr()
+        && parents.find_map(|node| match node.classify() {
+            AnyNode::StmtFunctionDef(f) => Some(f.name().as_str()),
             _ => None,
         }) == Some("__init__")
-        && resolves_to_stdlib_function(&model, &call.func, "_weakref", "proxy")
+        && resolves_to_stdlib_function(&model, call.func(), "_weakref", "proxy")
         && call
-            .arguments
-            .args
+            .arguments()
+            .args()
             .first()
             .and_then(|arg| arg.inferred_type(&model))
             == Some(expected)
@@ -4200,7 +4210,7 @@ fn weak_proxy_field(db: &dyn Db, file: File, range: TextRange) -> bool {
 /// Typeshed describes sys.builtin_module_names as Sequence[str]. The sealed
 /// provider supplies a tuple. Narrow only a diagnostic on that exact export.
 fn returns_builtin_module_names(db: &dyn Db, file: File, range: TextRange) -> bool {
-    use ruff_python_ast::{AnyNodeRef, find_node::covering_node};
+    use ruff_python_ast::{AnyNode, find_node::covering_node};
     use ty_python_semantic::types::{KnownClass, Type};
     let program = db.program_file(file);
     let parsed = ruff_db::parsed::parsed_module(db, program.python_file(db)).load(db);
@@ -4209,21 +4219,21 @@ fn returns_builtin_module_names(db: &dyn Db, file: File, range: TextRange) -> bo
     }
     let nodes = covering_node(parsed.syntax().into(), range);
     let mut parents = nodes.ancestors();
-    let Some(value) = parents.find_map(|node| match node {
-        AnyNodeRef::StmtReturn(ret) => ret.value.as_deref().filter(|v| v.range() == range),
+    let Some(value) = parents.find_map(|node| match node.classify() {
+        AnyNode::StmtReturn(ret) => ret.value().filter(|v| v.range() == range),
         _ => None,
     }) else {
         return false;
     };
     let model = SemanticModel::new(db, program);
-    let provider = match value {
-        Expr::Attribute(a) if a.attr.as_str() == "builtin_module_names" => {
-            match a.value.inferred_type(&model) {
+    let provider = match value.classify() {
+        ruff_python_ast::ExprKind::Attribute(a) if a.attr().as_str() == "builtin_module_names" => {
+            match a.value().inferred_type(&model) {
                 Some(Type::ModuleLiteral(m)) => m.module(db).file(db),
                 _ => None,
             }
         }
-        Expr::Name(name) => {
+        ruff_python_ast::ExprKind::Name(name) => {
             resolved_name_definition(&model, name, ImportAliasResolution::ResolveAliases)
                 .filter(|d| {
                     let scope = d.file_scope(db);
@@ -4243,8 +4253,8 @@ fn returns_builtin_module_names(db: &dyn Db, file: File, range: TextRange) -> bo
     {
         return false;
     }
-    let Some(function) = parents.find_map(|node| match node {
-        AnyNodeRef::StmtFunctionDef(f) => Some(f),
+    let Some(function) = parents.find_map(|node| match node.classify() {
+        AnyNode::StmtFunctionDef(f) => Some(f),
         _ => None,
     }) else {
         return false;
@@ -4252,8 +4262,7 @@ fn returns_builtin_module_names(db: &dyn Db, file: File, range: TextRange) -> bo
     let env = model.program_environment();
     let tuple = Type::homogeneous_tuple(db, &env, KnownClass::Str.to_instance(db, &env));
     function
-        .returns
-        .as_deref()
+        .returns()
         .and_then(|annotation| annotation_type(db, &model, annotation))
         == Some(tuple)
 }
@@ -4261,7 +4270,7 @@ fn returns_builtin_module_names(db: &dyn Db, file: File, range: TextRange) -> bo
 /// Resolve an explicit return, or the annotation where ty reports a bottom
 /// function's implicit return, to its original scope.
 fn return_scope(db: &dyn Db, file: File, range: TextRange) -> Option<FileScopeId> {
-    use ruff_python_ast::{AnyNodeRef, find_node::covering_node};
+    use ruff_python_ast::{AnyNode, find_node::covering_node};
     use ty_python_core::scope::NodeWithScopeRef;
 
     let program = db.program_file(file);
@@ -4271,18 +4280,18 @@ fn return_scope(db: &dyn Db, file: File, range: TextRange) -> Option<FileScopeId
     if !stmt.range().contains_range(range) {
         return None;
     }
-    let nodes = covering_node(AnyNodeRef::from(stmt), range);
+    let nodes = covering_node(stmt.into(), range);
     let mut explicit = false;
-    let function = nodes.ancestors().find_map(|node| match node {
-        AnyNodeRef::StmtReturn(_) => {
+    let function = nodes.ancestors().find_map(|node| match node.classify() {
+        AnyNode::StmtReturn(_) => {
             explicit = true;
             None
         }
-        AnyNodeRef::StmtFunctionDef(function) => Some(function),
+        AnyNode::StmtFunctionDef(function) => Some(function),
         _ => None,
     })?;
     if !explicit {
-        let annotation = function.returns.as_deref()?;
+        let annotation = function.returns()?;
         if annotation.range() != range
             || !matches!(
                 annotation_type(db, &SemanticModel::new(db, program), annotation),
@@ -4329,27 +4338,27 @@ fn parameter_labels(diagnostic: &Diagnostic) -> impl Iterator<Item = (File, Text
 
 /// Leave argument conversion on vendored callables to Python.
 fn runtime_argument(db: &dyn Db, checked: CheckedFile<'_>, range: TextRange, rule: &str) -> bool {
-    use ruff_python_ast::{AnyNodeRef, find_node::covering_node};
+    use ruff_python_ast::{AnyNode, find_node::covering_node};
     let checks = checked.checks(db);
     let file = db.program_file(checked.file(db));
     let parsed = ruff_db::parsed::parsed_module(db, file.python_file(db)).load(db);
-    let root = AnyNodeRef::from(parsed.syntax());
+    let root = parsed.syntax();
     let local_calls = checks == FileChecks::DeclaredSignatures;
     if !root.range().contains_range(range) {
         return local_calls;
     }
-    let nodes = covering_node(root, range);
+    let nodes = covering_node(root.into(), range);
     // ty points to the entire call for missing arguments and overload mismatches.
     // An excess argument can itself be a call, in which case its parent owns the error.
     let whole_call = matches!(rule, "missing-argument" | "no-matching-overload");
     let Some(call) = nodes.ancestors().find_map(|node| {
-        let AnyNodeRef::ExprCall(call) = node else {
+        let AnyNode::ExprCall(call) = node.classify() else {
             return None;
         };
         let owns_range = if whole_call {
             call.range() == range
         } else {
-            call.arguments.range().contains_range(range)
+            call.arguments().range().contains_range(range)
         };
         owns_range.then_some(call)
     }) else {
@@ -4362,7 +4371,7 @@ fn runtime_argument(db: &dyn Db, checked: CheckedFile<'_>, range: TextRange, rul
         return false;
     }
     let model = SemanticModel::new(db, file);
-    let callee = std::cell::LazyCell::new(|| call.func.inferred_type(&model));
+    let callee = std::cell::LazyCell::new(|| call.func().inferred_type(&model));
     if matches!(rule, "too-many-positional-arguments" | "missing-argument")
         && callee.is_some_and(|callee| native_partial_call(&model, call, callee, range, rule))
     {
@@ -4373,7 +4382,7 @@ fn runtime_argument(db: &dyn Db, checked: CheckedFile<'_>, range: TextRange, rul
     }
     let declarations = checked.declarations(db);
     let named = if declarations.is_some() || is_call_shape_rule(rule) {
-        call.func.as_name_expr().and_then(|name| {
+        call.func().as_name_expr().and_then(|name| {
             let definition =
                 resolved_name_definition(&model, name, ImportAliasResolution::ResolveAliases)?;
             Some((name, definition))
@@ -4386,17 +4395,17 @@ fn runtime_argument(db: &dyn Db, checked: CheckedFile<'_>, range: TextRange, rul
             definition.kind(db),
             ty_python_core::definition::DefinitionKind::Function(_)
         )
-        && changed_module_binding(db, &model, &call.func, definition)
+        && changed_module_binding(db, &model, call.func(), definition)
     {
         return true;
     }
     if let Some(declarations) = declarations {
-        if call.arguments.args.iter().any(Expr::is_starred_expr)
+        if call.arguments().args().iter().any(Expr::is_starred_expr)
             || call
-                .arguments
-                .keywords
+                .arguments()
+                .keywords()
                 .iter()
-                .any(|keyword| keyword.arg.is_none())
+                .any(|keyword| keyword.arg().is_none())
         {
             return true;
         }
@@ -4416,7 +4425,7 @@ fn runtime_argument(db: &dyn Db, checked: CheckedFile<'_>, range: TextRange, rul
 
 fn resolves_to_stdlib_function(
     model: &SemanticModel<'_>,
-    expression: &Expr,
+    expression: Expr<'_>,
     owner: &str,
     name: &str,
 ) -> bool {
@@ -4432,7 +4441,7 @@ fn is_stdlib_function_type<'db>(
     name: &str,
 ) -> bool {
     select_stdlib_function(model, ty, owner, |f| {
-        (f.name.as_str() == name).then_some(())
+        (f.name().as_str() == name).then_some(())
     })
     .is_some()
 }
@@ -4441,7 +4450,7 @@ fn select_stdlib_function<'db, T>(
     model: &SemanticModel<'db>,
     ty: ty_python_semantic::types::Type<'db>,
     owner: &str,
-    select: impl FnOnce(&ruff_python_ast::StmtFunctionDef) -> Option<T>,
+    select: impl FnOnce(ruff_python_ast::StmtFunctionDef<'_>) -> Option<T>,
 ) -> Option<T> {
     use ty_python_core::definition::DefinitionKind;
     use ty_python_semantic::types::{Type, TypeDefinition};
@@ -4467,30 +4476,25 @@ fn select_stdlib_function<'db, T>(
 /// A context manager wraps a suspended generator. Its preserved annotation
 /// does not describe the generator object constructed by the raw call.
 fn contextmanager_annotation(db: &dyn Db, file: File, range: TextRange) -> bool {
-    use ruff_python_ast::{AnyNodeRef, find_node::covering_node};
+    use ruff_python_ast::{AnyNode, find_node::covering_node};
     use ty_python_core::scope::NodeWithScopeRef;
     let program = db.program_file(file);
     let parsed = ruff_db::parsed::parsed_module(db, program.python_file(db)).load(db);
-    let root = AnyNodeRef::from(parsed.syntax());
+    let root = parsed.syntax();
     if !root.range().contains_range(range) {
         return false;
     }
-    let nodes = covering_node(root, range);
-    let Some(function) = nodes.ancestors().find_map(|node| match node {
-        AnyNodeRef::StmtFunctionDef(f) => Some(f),
+    let nodes = covering_node(root.into(), range);
+    let Some(function) = nodes.ancestors().find_map(|node| match node.classify() {
+        AnyNode::StmtFunctionDef(f) => Some(f),
         _ => None,
     }) else {
         return false;
     };
-    if function.is_async
-        || !function
-            .returns
-            .as_deref()
-            .is_some_and(|a| a.range() == range)
-    {
+    if function.is_async() || !function.returns().is_some_and(|a| a.range() == range) {
         return false;
     }
-    let Some(decorator) = function.decorator_list.last() else {
+    let Some(decorator) = function.decorator_list().last() else {
         return false;
     };
     let index = ty_python_core::semantic_index(db, program);
@@ -4499,7 +4503,7 @@ fn contextmanager_annotation(db: &dyn Db, file: File, range: TextRange) -> bool 
         .is_generator_function(index)
         && resolves_to_stdlib_function(
             &SemanticModel::new(db, program),
-            &decorator.expression,
+            decorator.expression(),
             "contextlib",
             "contextmanager",
         )
@@ -4511,7 +4515,7 @@ fn contextmanager_annotation(db: &dyn Db, file: File, range: TextRange) -> bool 
 /// only the diagnosed invocation; unrelated binding errors remain diagnostics.
 fn native_partial_call<'db>(
     model: &SemanticModel<'db>,
-    call: &ExprCall,
+    call: ExprCall<'_>,
     callee: ty_python_semantic::types::Type<'db>,
     range: TextRange,
     rule: &str,
@@ -4519,7 +4523,11 @@ fn native_partial_call<'db>(
     use ty_python_semantic::types::{KnownClass, KnownInstanceType, Type};
     // An excess positional argument can itself be a call. Only its recipient binds it.
     if rule == "too-many-positional-arguments"
-        && !call.arguments.args.iter().any(|arg| arg.range() == range)
+        && !call
+            .arguments()
+            .args()
+            .iter()
+            .any(|arg| arg.range() == range)
     {
         return false;
     }
@@ -4541,10 +4549,10 @@ fn native_partial_call<'db>(
         return false;
     }
     let checked_constructor = match rule {
-        "missing-argument" => call.arguments.args.is_empty() && call.range() == range,
+        "missing-argument" => call.arguments().args().is_empty() && call.range() == range,
         "too-many-positional-arguments" => call
-            .arguments
-            .args
+            .arguments()
+            .args()
             .first()
             .and_then(|target| target.inferred_type(model))
             .is_some_and(is_partial),
@@ -4704,30 +4712,30 @@ struct LoopTransfers {
 }
 
 impl<'a> Visitor<'a> for LoopTransfers {
-    fn visit_stmt(&mut self, stmt: &'a Stmt) {
-        match stmt {
-            Stmt::Break(_) | Stmt::Continue(_) => {
+    fn visit_stmt(&mut self, stmt: Stmt<'a>) {
+        match stmt.classify() {
+            ruff_python_ast::StmtKind::Break(_) | ruff_python_ast::StmtKind::Continue(_) => {
                 self.count += 1;
                 self.last = self.last.max(stmt.end());
             }
             // A transfer in a nested loop's else belongs to the outer loop.
-            Stmt::For(node) => self.visit_body(&node.orelse),
-            Stmt::While(node) => self.visit_body(&node.orelse),
-            Stmt::FunctionDef(_) | Stmt::ClassDef(_) => {}
-            _ => walk_stmt(self, stmt),
+            ruff_python_ast::StmtKind::For(node) => self.visit_body(node.orelse()),
+            ruff_python_ast::StmtKind::While(node) => self.visit_body(node.orelse()),
+            ruff_python_ast::StmtKind::FunctionDef(_) | ruff_python_ast::StmtKind::ClassDef(_) => {}
+            _ => walk_stmt(self, stmt.classify()),
         }
     }
 
-    fn visit_expr(&mut self, _expr: &'a Expr) {}
+    fn visit_expr(&mut self, _expr: Expr<'a>) {}
 }
 
 /// Check code-scope restrictions shared by typed and object compilation.
 pub(crate) fn check_scope_syntax(
     source: &str,
-    module: &ruff_python_ast::ModModule,
+    module: ruff_python_ast::ModModule<'_>,
     bindings: Option<&mut std::collections::BTreeSet<String>>,
 ) -> Result<(), String> {
-    if let Some(range) = imre_ast::check_import_scopes(&module.body, bindings) {
+    if let Some(range) = imre_ast::check_import_scopes(module.body(), bindings) {
         return Err(crate::frontend::diagnostic_message(
             source,
             &range,
@@ -4763,55 +4771,58 @@ impl SuiteLimits<'_> {
 }
 
 impl<'a> Visitor<'a> for SuiteLimits<'_> {
-    fn visit_stmt(&mut self, stmt: &'a Stmt) {
+    fn visit_stmt(&mut self, stmt: Stmt<'a>) {
         if self.error.is_some() {
             return;
         }
         // ty saves a copy of the current scope's flow state for each case.
         // Tokens through the last case conservatively bound prior places,
         // including bindings introduced inside the match.
-        if let Stmt::Match(node) = stmt
-            && self.exceeds_flow_work(node.end(), node.cases.len(), MAX_MATCH_FLOW_WORK)
+        if let ruff_python_ast::StmtKind::Match(node) = stmt.classify()
+            && self.exceeds_flow_work(node.end(), node.cases().len(), MAX_MATCH_FLOW_WORK)
         {
             self.error = Some("Imre: match statement exceeds the flow analysis limit".into());
             return;
         }
-        let loop_body = match stmt {
-            Stmt::For(node) => Some(&node.body),
-            Stmt::While(node) => Some(&node.body),
+        let loop_body = match stmt.classify() {
+            ruff_python_ast::StmtKind::For(node) => Some(&node.body()),
+            ruff_python_ast::StmtKind::While(node) => Some(&node.body()),
             _ => None,
         };
         if let Some(body) = loop_body {
             let mut transfers = LoopTransfers::default();
-            transfers.visit_body(body);
+            transfers.visit_body(*body);
             if self.exceeds_flow_work(transfers.last, transfers.count, MAX_LOOP_FLOW_WORK) {
                 self.error = Some("Imre: loop transfers exceed the flow analysis limit".into());
                 return;
             }
         }
         let outer = self.scope_start;
-        if matches!(stmt, Stmt::FunctionDef(_) | Stmt::ClassDef(_)) {
+        if matches!(
+            stmt.classify(),
+            ruff_python_ast::StmtKind::FunctionDef(_) | ruff_python_ast::StmtKind::ClassDef(_)
+        ) {
             self.scope_start = stmt.start();
         }
-        if let Stmt::With(scope) = stmt {
+        if let ruff_python_ast::StmtKind::With(scope) = stmt.classify() {
             // Each manager contributes a protected scope, including managers
             // that share one statement.
-            self.active_managers += scope.items.len();
+            self.active_managers += scope.items().len();
             if self.active_managers > MAX_WITH_DEPTH {
                 self.error = Some(format!(
                     "Imre: context manager nesting exceeds {MAX_WITH_DEPTH} levels"
                 ));
             } else {
-                self.visit_body(&scope.body);
+                self.visit_body(scope.body());
             }
-            self.active_managers -= scope.items.len();
+            self.active_managers -= scope.items().len();
         } else {
-            walk_stmt(self, stmt);
+            walk_stmt(self, stmt.classify());
         }
         self.scope_start = outer;
     }
 
-    fn visit_expr(&mut self, _expr: &'a Expr) {}
+    fn visit_expr(&mut self, _expr: Expr<'a>) {}
 }
 
 /// Ruff indexes the AST recursively as soon as the database parses a module.

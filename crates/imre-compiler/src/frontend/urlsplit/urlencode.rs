@@ -12,7 +12,7 @@ struct FormEncoder {
 
 impl Checker<'_> {
     /// Evaluate call arguments before iterating the query, including keyword arguments in source order.
-    pub(in super::super) fn url_encode(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(in super::super) fn url_encode(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         let params = [
             slot("query", None),
             slot("doseq", Some(Expr::boolean(false))),
@@ -23,10 +23,10 @@ impl Checker<'_> {
         ];
         let args = self.arguments_with(call, &params, None, |checker, index, arg| {
             let value = match index {
-                0 if matches!(arg, ast::Expr::Dict(d) if d.items.is_empty()) => {
+                0 if matches!(arg.classify(), ast::ExprKind::Dict(d) if d.items().is_empty()) => {
                     checker.expr_expected(arg, checker.types.dict(Type::Str, Type::Str))?
                 }
-                0 if matches!(arg, ast::Expr::List(l) if l.elts.is_empty()) => {
+                0 if matches!(arg.classify(), ast::ExprKind::List(l) if l.elts().is_empty()) => {
                     let pair = checker.types.tuple(vec![Type::Str, Type::Str]);
                     checker.expr_expected(arg, checker.types.list(pair))?
                 }
@@ -40,7 +40,7 @@ impl Checker<'_> {
                     _ => {
                         return Err(error(
                             checker.source,
-                            arg,
+                            &arg,
                             "urlencode supports quote or quote_plus for quote_via",
                         ));
                     }
@@ -65,7 +65,7 @@ impl Checker<'_> {
         if !matches!(safe.ty, Type::Str | Type::StrLiteral(_) | Type::Bytes) {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "urlencode safe requires str or bytes",
             ));
         }
@@ -77,7 +77,7 @@ impl Checker<'_> {
             ) {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "urlencode encoding and errors require str or None",
                 ));
             }
@@ -90,7 +90,7 @@ impl Checker<'_> {
         {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "urlencode requires a mapping or a sequence of pairs",
             ));
         }
@@ -121,8 +121,8 @@ impl Checker<'_> {
                 kind: ExprKind::List(vec![]),
             },
         )];
-        let input = self.iteration_value(query, items, call)?;
-        body.extend(self.expand_items(input, call, |checker, pair| {
+        let input = self.iteration_value(query, items, &call)?;
+        body.extend(self.expand_items(input, &call, |checker, pair| {
             encoder.pair(checker, pair, call)
         })?);
         Ok(scope.finish(Expr {
@@ -147,7 +147,7 @@ impl FormEncoder {
         &self,
         checker: &Checker<'_>,
         value: Expr,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
         let value = Checker::enum_integer(Checker::enum_text(value));
         let binary = value.ty == Type::Bytes;
@@ -160,7 +160,7 @@ impl FormEncoder {
             _ => {
                 return Err(error(
                     checker.source,
-                    call,
+                    &call,
                     "urlencode requires a known string conversion for each field",
                 ));
             }
@@ -191,13 +191,13 @@ impl FormEncoder {
         &self,
         checker: &mut Checker<'_>,
         pair: Expr,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Vec<Statement>, String> {
         let fields = checker.types.fields(pair.ty).unwrap_or_default();
         let [key_ty, value_ty] = fields.as_slice() else {
             return Err(error(
                 checker.source,
-                call,
+                &call,
                 "urlencode requires two-element key/value pairs",
             ));
         };
@@ -229,8 +229,8 @@ impl FormEncoder {
             || checker.types.var_tuple_element(*value_ty).is_some()
             || checker.types.mapping(*value_ty).is_some();
         if sequence && !matches!(self.doseq.kind, ExprKind::Bool(false)) {
-            let iter = checker.iteration_value(value.clone(), false, call)?;
-            let many = checker.expand_items(iter, call, append)?;
+            let iter = checker.iteration_value(value.clone(), false, &call)?;
+            let many = checker.expand_items(iter, &call, append)?;
             if matches!(self.doseq.kind, ExprKind::Bool(true)) {
                 body.extend(many);
             } else {

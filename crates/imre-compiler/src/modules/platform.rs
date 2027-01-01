@@ -27,10 +27,12 @@ struct Guard<'a> {
 impl Guard<'_> {
     /// Require the exact preceding, eager import to be the unique
     /// reaching binding. A local object called sys proves nothing.
-    fn reads_platform(&self, expr: &ast::Expr) -> bool {
-        let (root, member) = match expr {
-            ast::Expr::Attribute(attr) if attr.attr.as_str() == "platform" => (&*attr.value, false),
-            ast::Expr::Name(_) => (expr, true),
+    fn reads_platform(&self, expr: ast::Expr<'_>) -> bool {
+        let (root, member) = match expr.classify() {
+            ast::ExprKind::Attribute(attr) if attr.attr().as_str() == "platform" => {
+                (attr.value(), false)
+            }
+            ast::ExprKind::Name(_) => (expr, true),
             _ => return false,
         };
         let Some(root_name) = root.as_name_expr() else {
@@ -42,24 +44,24 @@ impl Guard<'_> {
             .iter()
             .take_while(|stmt| stmt.start() < expr.start())
             .any(|stmt| {
-                let (aliases, symbol) = match stmt {
-                    ast::Stmt::Import(import) if !member && !import.is_lazy => {
-                        (&import.names, "sys")
+                let (aliases, symbol) = match stmt.classify() {
+                    ast::StmtKind::Import(import) if !member && !import.is_lazy() => {
+                        (&import.names(), "sys")
                     }
-                    ast::Stmt::ImportFrom(import)
+                    ast::StmtKind::ImportFrom(import)
                         if member
-                            && !import.is_lazy
-                            && import.level == 0
-                            && import.module.as_deref() == Some("sys") =>
+                            && !import.is_lazy()
+                            && import.level() == 0
+                            && import.module().as_deref() == Some("sys") =>
                     {
-                        (&import.names, "platform")
+                        (&import.names(), "platform")
                     }
                     _ => return false,
                 };
                 aliases.iter().any(|alias| {
-                    alias.name.as_str() == symbol
-                        && alias.asname.as_ref().unwrap_or(&alias.name).as_str()
-                            == root_name.id.as_str()
+                    alias.name().as_str() == symbol
+                        && alias.asname().as_ref().unwrap_or(&alias.name()).as_str()
+                            == root_name.id()
                         && self.session.has_binding_at(
                             self.id,
                             root,
@@ -72,43 +74,39 @@ impl Guard<'_> {
 
     /// An unknown operand in an evaluated position forbids selection,
     /// even if a later operand would decide the result unconditionally.
-    fn truth(&self, expr: &ast::Expr) -> Option<bool> {
-        fn literal(expr: &ast::Expr) -> Option<&str> {
-            Some(expr.as_string_literal_expr()?.value.to_str())
+    fn truth(&self, expr: ast::Expr<'_>) -> Option<bool> {
+        fn literal(expr: ast::Expr<'_>) -> Option<&str> {
+            Some(expr.as_string_literal_expr()?.value().to_str())
         }
-        match expr {
-            ast::Expr::BoolOp(op) => {
-                let and = op.op == ast::BoolOp::And;
-                for operand in &op.values {
+        match expr.classify() {
+            ast::ExprKind::BoolOp(op) => {
+                let and = op.op() == ast::BoolOp::And;
+                for operand in op.values() {
                     if self.truth(operand)? != and {
                         return Some(!and);
                     }
                 }
                 Some(and)
             }
-            ast::Expr::UnaryOp(op) if op.op == ast::UnaryOp::Not => Some(!self.truth(&op.operand)?),
-            ast::Expr::Call(call) if call.arguments.keywords.is_empty() => {
-                let method = call.func.as_attribute_expr()?;
-                let [arg] = call.arguments.args.as_ref() else {
-                    return None;
-                };
+            ast::ExprKind::UnaryOp(op) if op.op() == ast::UnaryOp::Not => {
+                Some(!self.truth(op.operand())?)
+            }
+            ast::ExprKind::Call(call) if call.arguments().keywords().is_empty() => {
+                let method = call.func().as_attribute_expr()?;
+                let [arg] = call.arguments().args().as_array()?;
                 let value = literal(arg)?;
-                if !self.reads_platform(&method.value) {
+                if !self.reads_platform(method.value()) {
                     return None;
                 }
-                match method.attr.as_str() {
+                match method.attr().as_str() {
                     "startswith" => Some(self.platform.starts_with(value)),
                     "endswith" => Some(self.platform.ends_with(value)),
                     _ => None,
                 }
             }
-            ast::Expr::Compare(test) => {
-                let [left, right] = test.operands.as_ref() else {
-                    return None;
-                };
-                let [op] = test.ops.as_ref() else {
-                    return None;
-                };
+            ast::ExprKind::Compare(test) => {
+                let [left, right] = test.operands().as_array()?;
+                let [op] = test.ops().as_array()?;
                 let text = literal(right)?;
                 if !self.reads_platform(left) {
                     return None;
@@ -123,19 +121,19 @@ impl Guard<'_> {
         }
     }
 
-    fn selected<'a>(&self, guard: &'a ast::StmtIf) -> Option<&'a [ast::Stmt]> {
-        if self.truth(&guard.test)? {
-            return Some(&guard.body);
+    fn selected<'a>(&self, guard: ast::StmtIf<'a>) -> Option<ast::Suite<'a>> {
+        if self.truth(guard.test())? {
+            return Some(guard.body());
         }
-        for clause in &guard.elif_else_clauses {
-            if let Some(test) = &clause.test
-                && !self.truth(test)?
+        for clause in guard.elif_else_clauses() {
+            if let Some(test) = &clause.test()
+                && !self.truth(*test)?
             {
                 continue;
             }
-            return Some(&clause.body);
+            return Some(clause.body());
         }
-        Some(&[])
+        Some(Default::default())
     }
 }
 
@@ -198,12 +196,22 @@ pub(super) fn select(
     let mut parser = None;
     let mut expected = Vec::new();
     for stmt in module.parsed.suite() {
-        if let ast::Stmt::If(branch) = stmt
+        if let ast::StmtKind::If(branch) = stmt.classify()
             && branch
-                .body
+                .body()
                 .iter()
-                .chain(branch.elif_else_clauses.iter().flat_map(|part| &part.body))
-                .any(|item| matches!(item, ast::Stmt::FunctionDef(_) | ast::Stmt::ClassDef(_)))
+                .chain(
+                    branch
+                        .elif_else_clauses()
+                        .iter()
+                        .flat_map(|part| part.body()),
+                )
+                .any(|item| {
+                    matches!(
+                        item.classify(),
+                        ast::StmtKind::FunctionDef(_) | ast::StmtKind::ClassDef(_)
+                    )
+                })
             && let Some(selected) = guard.selected(branch)
         {
             let bytes = parser.get_or_insert_with(|| module.source.as_bytes().to_vec());
@@ -214,7 +222,7 @@ pub(super) fn select(
                 erase(&mut bytes[begin..range.start().to_usize()]);
                 erase(&mut bytes[range.end().to_usize()..end]);
                 promote(session, module, bytes, range)?;
-                expected.extend(selected.iter().map(Ranged::range));
+                expected.extend(selected.iter().map(|node| node.range()));
             } else {
                 erase(&mut bytes[begin..end]);
             }
@@ -225,7 +233,7 @@ pub(super) fn select(
     let parser = parser?;
     if ast::helpers::any_over_body(
         module.parsed.suite(),
-        |e| matches!(e, ast::Expr::Attribute(attr) if attr.attr.as_str() == "platform" && attr.ctx != ast::ExprContext::Load),
+        |e| matches!(e.classify(), ast::ExprKind::Attribute(attr) if attr.attr().as_str() == "platform" && attr.ctx() != ast::ExprContext::Load),
     ) {
         return None;
     }
@@ -235,7 +243,7 @@ pub(super) fn select(
     parsed
         .suite()
         .iter()
-        .map(Ranged::range)
+        .map(|node| node.range())
         .eq(expected)
         .then_some(text)
 }
@@ -259,13 +267,16 @@ mod tests {
                 super::super::SourceGraph::single_for_target(text, true, Some(target)).unwrap();
             let module = &graph.modules[graph.entry];
             assert_eq!(&*module.source, text);
-            let [ast::Stmt::Import(_), ast::Stmt::FunctionDef(def)] =
-                module.parsed.suite().as_slice()
+            let Some([ast::StmtKind::Import(_), ast::StmtKind::FunctionDef(def)]) = module
+                .parsed
+                .suite()
+                .as_array()
+                .map(|nodes| nodes.map(|n| n.classify()))
             else {
                 panic!("unselected module declarations on {target}");
             };
-            assert_eq!(def.name.as_str(), function);
-            assert_eq!(&module.source[def.name.range()], function);
+            assert_eq!(def.name().as_str(), function);
+            assert_eq!(&module.source[def.name().range()], function);
         }
         assert_eq!(name(Some("unknown")), None);
     }

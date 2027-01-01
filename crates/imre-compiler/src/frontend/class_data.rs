@@ -180,7 +180,7 @@ impl Checker<'_> {
                     .ok_or_else(|| {
                         error(
                             self.source,
-                            def.node.as_ref(),
+                            &def.node(),
                             "inherited class data is not initialized",
                         )
                     })?;
@@ -233,7 +233,7 @@ impl Checker<'_> {
         }
         let decl = &self.classes.declarations.definitions[class];
         self.graph.modules[decl.definition.module].is_python_source()
-            && decl.node.decorator_list.is_empty()
+            && decl.node().decorator_list().is_empty()
             && decl.enum_members.is_none()
             && decl.dataclass.is_none()
             && !self.classes.declarations.tuples.contains_key(&class)
@@ -263,7 +263,7 @@ impl Checker<'_> {
             );
         }
         let doc = (self.graph.python_optimization() < 2)
-            .then(|| docstring(&decl.node.body))
+            .then(|| docstring(decl.node().body()))
             .flatten()
             .map_or_else(Expr::none, unpacking::string);
         self.coerce(doc, self.types.optional(Type::Str), at)
@@ -315,11 +315,11 @@ impl Checker<'_> {
     pub(super) fn data_attribute(
         &mut self,
         class: usize,
-        attr: &ast::ExprAttribute,
+        attr: ast::ExprAttribute<'_>,
         receiver: Option<Expr>,
         original: Expr,
     ) -> Result<Expr, String> {
-        let name = attr.attr.as_str();
+        let name = attr.attr().as_str();
         if self.implicit_documentation(class, name)
             && !self
                 .classes
@@ -338,7 +338,7 @@ impl Checker<'_> {
             {
                 return Err(error(
                     self.source,
-                    attr,
+                    &attr,
                     "class value is read before its declaration",
                 ));
             }
@@ -357,7 +357,11 @@ impl Checker<'_> {
             let item = self.cell_item(cell);
             value = Some(if cell.inherited {
                 let base = value.ok_or_else(|| {
-                    error(self.source, attr, "inherited class data is not initialized")
+                    error(
+                        self.source,
+                        &attr,
+                        "inherited class data is not initialized",
+                    )
                 })?;
                 choose(self.nonempty(cell), item, base)
             } else {
@@ -369,11 +373,11 @@ impl Checker<'_> {
     fn read_shadow(
         &mut self,
         class: usize,
-        attr: &ast::ExprAttribute,
+        attr: ast::ExprAttribute<'_>,
         receiver: Option<Expr>,
         value: Expr,
     ) -> Result<Expr, String> {
-        let name = attr.attr.as_str();
+        let name = attr.attr().as_str();
         if !self
             .classes
             .declarations
@@ -391,7 +395,7 @@ impl Checker<'_> {
         }
         let s = self
             .shadow(class, name)
-            .ok_or_else(|| error(self.source, attr, "class data layout is not initialized"))?;
+            .ok_or_else(|| error(self.source, &attr, "class data layout is not initialized"))?;
         let slot = self.hidden(receiver.ty);
         let local = self.local(slot);
         let payload = s.payload(&local);
@@ -404,16 +408,16 @@ impl Checker<'_> {
     pub(super) fn store_class_data(
         &mut self,
         class: usize,
-        attr: &ast::ExprAttribute,
+        attr: ast::ExprAttribute<'_>,
         value: Expr,
     ) -> Result<Statement, String> {
         let c = self
-            .cell(class, attr.attr.as_str())
-            .ok_or_else(|| error(self.source, attr, "class data is not initialized"))?;
+            .cell(class, attr.attr().as_str())
+            .ok_or_else(|| error(self.source, &attr, "class data is not initialized"))?;
         self.binding_reads
             .borrow_mut()
             .insert(self.classes.declarations.definitions[class].definition);
-        let value = self.coerce(value, c.ty, attr)?;
+        let value = self.coerce(value, c.ty, &attr)?;
         let slot = self.hidden(value.ty);
         let cell = self.globals.slot_value(c.slot);
         let set = Statement::assign_item(cell.clone(), Expr::integer(0), self.local(slot));
@@ -456,43 +460,47 @@ impl Checker<'_> {
             unpacking::string(format!("'{cls}' object attribute '{name}' is read-only")),
         )
     }
-    fn writable_shadow(&self, class: usize, attr: &ast::ExprAttribute) -> Result<Shadow, String> {
+    fn writable_shadow(
+        &self,
+        class: usize,
+        attr: ast::ExprAttribute<'_>,
+    ) -> Result<Shadow, String> {
         if self.classes.declarations.definitions[class]
             .dataclass
             .is_some_and(|options| options.frozen)
         {
             return Err(error(
                 self.source,
-                attr,
+                &attr,
                 "frozen dataclass attributes cannot be reassigned",
             ));
         }
-        self.shadow(class, attr.attr.as_str())
-            .ok_or_else(|| error(self.source, attr, "class data layout is not initialized"))
+        self.shadow(class, attr.attr().as_str())
+            .ok_or_else(|| error(self.source, &attr, "class data layout is not initialized"))
     }
     /// Assignment evaluates its right hand side before its target, including on failure.
     pub(super) fn store_instance_data(
         &mut self,
         class: usize,
-        attr: &ast::ExprAttribute,
+        attr: ast::ExprAttribute<'_>,
         receiver: Expr,
         value: Expr,
     ) -> Result<Statement, String> {
         let slot = self.hidden(value.ty);
-        let branch = self.dispatch_record(class, receiver, attr, |me, concrete, view| {
-            let name = attr.attr.as_str();
+        let branch = self.dispatch_record(class, receiver, &attr, |me, concrete, view| {
+            let name = attr.attr().as_str();
             let property = me.has_property(concrete, name);
             if !property && me.read_only_cell(concrete, name) {
                 return Ok(me.read_only_failure(concrete, name));
             }
             if property || me.shadow(concrete, name).is_none() {
-                let setter = me.classes.setters[concrete].get(attr.attr.as_str());
+                let setter = me.classes.setters[concrete].get(attr.attr().as_str());
                 let put = me.direct_setter(concrete, setter, attr, view, me.local(slot))?;
                 return Ok(Expr::scope(vec![put], Expr::none(), Vec::new()));
             }
             let s = me.writable_shadow(concrete, attr)?;
-            let v = me.coerce(me.local(slot), s.ty, attr)?;
-            let v = me.coerce(v, s.stored, attr)?;
+            let v = me.coerce(me.local(slot), s.ty, &attr)?;
+            let v = me.coerce(v, s.stored, &attr)?;
             Ok(Expr::scope(
                 vec![
                     Statement::set_field(view.clone(), s.value, v),
@@ -511,16 +519,16 @@ impl Checker<'_> {
     pub(super) fn delete_instance_data(
         &mut self,
         class: usize,
-        attr: &ast::ExprAttribute,
+        attr: ast::ExprAttribute<'_>,
         receiver: Expr,
     ) -> Result<Statement, String> {
-        let name = attr.attr.as_str();
-        self.dispatch_record(class, receiver, attr, |me, concrete, view| {
+        let name = attr.attr().as_str();
+        self.dispatch_record(class, receiver, &attr, |me, concrete, view| {
             if me.read_only_cell(concrete, name) && !me.has_property(concrete, name) {
                 return Ok(me.read_only_failure(concrete, name));
             }
             let s = me.writable_shadow(concrete, attr)?;
-            let release = me.coerce(Expr::none(), s.stored, attr)?;
+            let release = me.coerce(Expr::none(), s.stored, &attr)?;
             let cls = &me.classes.declarations.definitions[concrete].name;
             let exc = Expr {
                 ty: Type::Exception,

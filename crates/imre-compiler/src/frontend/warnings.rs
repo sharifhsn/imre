@@ -18,7 +18,7 @@ impl Checker<'_> {
     pub(super) fn warn_forwarded_call(
         &mut self,
         signature: &Signature,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         args: ir::CallArgs,
         scope: &mut calls::ArgumentScope,
     ) -> ir::CallArgs {
@@ -39,7 +39,7 @@ impl Checker<'_> {
     pub(super) fn accessor_call(
         &mut self,
         signature: &Signature,
-        attribute: &ast::ExprAttribute,
+        attribute: ast::ExprAttribute<'_>,
         args: ir::CallArgs,
     ) -> Expr {
         let call = |args| Expr {
@@ -52,7 +52,8 @@ impl Checker<'_> {
         let class = &self.classes.declarations.definitions[context.class];
         let method = &class.methods[context.index];
         let module = class.method_origins[context.index].module;
-        let Some((_, message)) = crate::classes::property_deprecation(self.graph, module, method)
+        let Some((_, message)) =
+            crate::classes::property_deprecation(self.graph, module, method.node())
         else {
             return call(args);
         };
@@ -87,7 +88,7 @@ impl Checker<'_> {
     /// Bind a warning at its written call. Resolving a static category
     /// does not evaluate a user expression. Root every other operand in
     /// Python source order before inspecting the stack or filter table.
-    pub(super) fn emit_warning(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn emit_warning(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         let fields = ["message", "category", "stacklevel", "source"];
         let params = fields
             .iter()
@@ -114,7 +115,7 @@ impl Checker<'_> {
                     if text.ty != Type::Str {
                         return Err(error(
                             checker.source,
-                            node,
+                            &node,
                             "warning messages require a string",
                         ));
                     }
@@ -125,7 +126,7 @@ impl Checker<'_> {
                     category = checker.warning_category(node).ok_or_else(|| {
                         error(
                             checker.source,
-                            node,
+                            &node,
                             "warning category requires a known warning class",
                         )
                     })?;
@@ -136,7 +137,7 @@ impl Checker<'_> {
                     if !matches!(value.ty, Type::Int | Type::Bool) {
                         return Err(error(
                             checker.source,
-                            node,
+                            &node,
                             "warning stacklevel requires an integer",
                         ));
                     }
@@ -146,7 +147,7 @@ impl Checker<'_> {
                 "source" => {
                     return Err(error(
                         checker.source,
-                        node,
+                        &node,
                         "warning source objects require allocation traces",
                     ));
                 }
@@ -187,7 +188,7 @@ impl Checker<'_> {
         }))
     }
 
-    fn warning_category(&self, node: &ast::Expr) -> Option<u32> {
+    fn warning_category(&self, node: ast::Expr<'_>) -> Option<u32> {
         WARNING_CATEGORIES
             .iter()
             .position(|&kind| {
@@ -204,7 +205,7 @@ impl Checker<'_> {
     /// from the expression that the native regular expression engine consumes.
     fn warning_pattern(
         &mut self,
-        node: &ast::Expr,
+        node: ast::Expr<'_>,
         message: bool,
         compiled: &mut String,
     ) -> Result<Expr, String> {
@@ -212,14 +213,14 @@ impl Checker<'_> {
         if value.ty != Type::Str {
             return Ok(value);
         }
-        let ast::Expr::StringLiteral(literal) = node else {
+        let ast::ExprKind::StringLiteral(literal) = node.classify() else {
             return Err(error(
                 self.source,
-                node,
+                &node,
                 "warning filter regex requires a fixed string pattern",
             ));
         };
-        let original = literal.value.to_str();
+        let original = literal.value().to_str();
         if !original.is_empty() {
             // The resource emitter's message is ASCII. Python has extra
             // ignore-case pairs across ASCII/Unicode (dotted and dotless I).
@@ -228,7 +229,7 @@ impl Checker<'_> {
             {
                 return Err(error(
                     self.source,
-                    node,
+                    &node,
                     "case-insensitive warning message patterns require ASCII literals",
                 ));
             }
@@ -236,7 +237,7 @@ impl Checker<'_> {
                 .map_err(|reason| {
                     error(
                         self.source,
-                        node,
+                        &node,
                         &format!("unsupported warning filter regex: {reason}"),
                     )
                 })?
@@ -249,7 +250,7 @@ impl Checker<'_> {
     /// after all supplied expressions, including invalid ones, are evaluated.
     pub(super) fn warning_filter(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         simple: bool,
     ) -> Result<Expr, String> {
         let fields: &[&str] = if simple {
@@ -300,7 +301,7 @@ impl Checker<'_> {
                         if !matches!(value.ty, Type::Int | Type::Bool | Type::Str | Type::None) {
                             return Err(error(
                                 checker.source,
-                                arg,
+                                &arg,
                                 "warning category must be a statically known builtin class",
                             ));
                         }
@@ -309,7 +310,7 @@ impl Checker<'_> {
                     } else {
                         return Err(error(
                             checker.source,
-                            arg,
+                            &arg,
                             "warning category must be a statically known builtin class",
                         ));
                     }
@@ -357,7 +358,7 @@ impl Checker<'_> {
         if !matches!(append.ty, Type::Bool | Type::Int) {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "warning filter append requires a native bool or int",
             ));
         }
@@ -483,7 +484,7 @@ pub(super) fn warn_factory_invocations(
                 let class = cases[0].2;
                 error.get_or_insert_with(|| {
                     graph.modules[class.definition.module].diagnostic(
-                        class.node.as_ref(),
+                        &class.node(),
                         "a deprecated factory callback needs a positioned call site",
                     )
                 });

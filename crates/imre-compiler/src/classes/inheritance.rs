@@ -5,14 +5,14 @@ use ruff_text_size::Ranged;
 
 pub(super) fn resolve<'syntax>(
     graph: &SourceGraph,
-    nodes: &[(DefinitionId, Cow<'syntax, ast::StmtClassDef>)],
+    nodes: &[(DefinitionId, ClassSource<'syntax>)],
     ids: &HashMap<DefinitionId, usize>,
     exceptions: &exceptions::Declarations,
 ) -> Result<Vec<Class<'syntax>>, Report> {
     fn build<'syntax>(
         id: usize,
         graph: &SourceGraph,
-        nodes: &[(DefinitionId, Cow<'syntax, ast::StmtClassDef>)],
+        nodes: &[(DefinitionId, ClassSource<'syntax>)],
         ids: &HashMap<DefinitionId, usize>,
         exceptions: &exceptions::Declarations,
         layouts: &mut [Option<Class<'syntax>>],
@@ -22,33 +22,33 @@ pub(super) fn resolve<'syntax>(
             return Ok(());
         }
         let (definition, ref source) = nodes[id];
-        let node = source.as_ref();
+        let node = source.node();
         let module = &graph.modules[definition.module];
         if path.contains(&id) || path.len() >= 64 {
-            return Err(module.diagnostic(node, "cyclic or too deeply nested class lineage"));
+            return Err(module.diagnostic(&node, "cyclic or too deeply nested class lineage"));
         }
         path.push(id);
         let mut base: Option<usize> = None;
         let mut mixin = None;
         let mut leading_mixin = false;
-        if let Some(args) = &node.arguments {
-            for argument in &args.args {
+        if let Some(args) = &node.arguments() {
+            for argument in args.args() {
                 if graph.is_protocol_base(definition.module, argument) {
                     return Err(module.diagnostic(
-                        argument,
+                        &argument,
                         "Protocol inheritance is unsupported. Use a concrete base class",
                     ));
                 }
                 if context_base(graph, definition.module, argument) {
-                    if args.args.len() != 1 || !args.keywords.is_empty() {
+                    if args.args().len() != 1 || !args.keywords().is_empty() {
                         return Err(
-                            module.diagnostic(argument, "context managers require a single base")
+                            module.diagnostic(&argument, "context managers require a single base")
                         );
                     }
                     continue;
                 }
                 if mapping_base(graph, definition.module, argument)
-                    || (args.args.len() == 1
+                    || (args.args().len() == 1
                         && graph
                             .session
                             .builtin_object_base(definition.module, argument))
@@ -60,38 +60,37 @@ pub(super) fn resolve<'syntax>(
                     // calls still require a concrete visit method or handler.
                     Some(Binding::Intrinsic(Intrinsic::Named(
                         "io.TextIOWrapper" | "ast.NodeVisitor",
-                    ))) if args.args.len() == 1 && args.keywords.is_empty() => {}
+                    ))) if args.args().len() == 1 && args.keywords().is_empty() => {}
                     Some(Binding::Intrinsic(
                         Intrinsic::StrEnum | Intrinsic::StandardEnum | Intrinsic::IntEnum,
-                    )) if args.args.len() == 1 && args.keywords.is_empty() => {}
+                    )) if args.args().len() == 1 && args.keywords().is_empty() => {}
                     Some(Binding::Intrinsic(Intrinsic::Abc)) => {}
                     Some(Binding::Definition(source)) if ids.contains_key(&source) => {
                         if source.module != definition.module
                             && let Some(name) = graph.modules[source.module].python_subclasses()
                         {
                             return Err(module.diagnostic(
-                                argument,
+                                &argument,
                                 &format!("unsupported native base ({name})"),
                             ));
                         }
                         if source.module == definition.module
                             && source.statement >= definition.statement
                         {
-                            return Err(
-                                module.diagnostic(argument, "a base class must already be defined")
-                            );
+                            return Err(module
+                                .diagnostic(&argument, "a base class must already be defined"));
                         }
                         let next = ids[&source];
                         build(next, graph, nodes, ids, exceptions, layouts, path)?;
                         if layouts[next].as_ref().unwrap().attribute_delegate.is_some() {
                             return Err(module.diagnostic(
-                                argument,
+                                &argument,
                                 "overriding inherited __getattr__ delegation is unsupported",
                             ));
                         }
                         if layouts[next].as_ref().unwrap().text_wrapper() {
                             return Err(module.diagnostic(
-                                argument,
+                                &argument,
                                 "native text streams require a direct TextIOWrapper base",
                             ));
                         }
@@ -100,7 +99,7 @@ pub(super) fn resolve<'syntax>(
                             if parent.bases.contains(&next) {
                                 continue;
                             }
-                            if args.args.len() == 2 && first != next {
+                            if args.args().len() == 2 && first != next {
                                 let second = layouts[next].as_ref().unwrap();
                                 if method_only_mixin(graph, second)
                                     || fieldless_sibling(parent, second)
@@ -119,7 +118,7 @@ pub(super) fn resolve<'syntax>(
                                 }
                             }
                             return Err(module.diagnostic(
-                                argument,
+                                &argument,
                                 "multiple independent base classes are unsupported",
                             ));
                         } else {
@@ -127,16 +126,16 @@ pub(super) fn resolve<'syntax>(
                         }
                     }
                     _ if argument.is_call_expr() => {
-                        return Err(module.diagnostic(argument, "computed base classes are unsupported. Name a fixed-layout class directly"));
+                        return Err(module.diagnostic(&argument, "computed base classes are unsupported. Name a fixed-layout class directly"));
                     }
                     _ => {
-                        let origin = match argument {
-                            ast::Expr::Subscript(subscript) => &*subscript.value,
-                            other => other,
+                        let origin = match argument.classify() {
+                            ast::ExprKind::Subscript(subscript) => &subscript.value(),
+                            other => &other.view(),
                         };
                         if graph
                             .session
-                            .is_builtin_sequence_class(definition.module, origin)
+                            .is_builtin_sequence_class(definition.module, *origin)
                             || graph
                                 .session
                                 .is_collections_storage_base(definition.module, argument)
@@ -147,11 +146,11 @@ pub(super) fn resolve<'syntax>(
                             )
                         {
                             let error = module
-                                .diagnostic(argument, "subclassing this built-in type is unsupported. Store it as a field instead");
+                                .diagnostic(&argument, "subclassing this built-in type is unsupported. Store it as a field instead");
                             return Err(error);
                         }
                         return Err(module
-                            .diagnostic(argument, "the base must be a known fixed-layout class"));
+                            .diagnostic(&argument, "the base must be a known fixed-layout class"));
                     }
                 }
             }
@@ -177,7 +176,7 @@ pub(super) fn resolve<'syntax>(
                 .find(|field| exceptions::inherited_descriptor(&field.name, mro))
             {
                 return Err(module.diagnostic(
-                    node,
+                    &node,
                     &format!(
                         "a record field cannot store the inherited exception descriptor '{}'",
                         field.name
@@ -189,7 +188,7 @@ pub(super) fn resolve<'syntax>(
                     && exceptions::inherited_descriptor(name, mro)
             }) {
                 return Err(module.diagnostic(
-                    node,
+                    &node,
                     "an integer class variable cannot replace an inherited exception descriptor",
                 ));
             }
@@ -225,9 +224,9 @@ fn fieldless_sibling(left: &Class, right: &Class) -> bool {
                 || class.enum_members.is_some()
                 || class.context_manager
                 || class.mapping
-                || !class.node.decorator_list.is_empty()
-                || !matches!(&class.node.arguments,
-                    Some(args) if args.args.len() == 1 && args.keywords.is_empty())
+                || !class.node().decorator_list().is_empty()
+                || !matches!(&class.node().arguments(),
+                    Some(args) if args.args().len() == 1 && args.keywords().is_empty())
         })
     {
         return false;
@@ -238,42 +237,42 @@ fn fieldless_sibling(left: &Class, right: &Class) -> bool {
             && !left.exception_aliases.contains_key(name)
             && !left.abstract_methods.contains(name)
     };
-    right.node.body.iter().all(|stmt| match stmt {
-        ast::Stmt::FunctionDef(method) => {
-            let name = method.name.as_str();
+    right.node().body().iter().all(|stmt| match stmt.classify() {
+        ast::StmtKind::FunctionDef(method) => {
+            let name = method.name().as_str();
             name != "__init__"
-                && method.decorator_list.is_empty()
+                && method.decorator_list().is_empty()
                 && available(name)
                 && left.methods.iter().enumerate().all(|(index, earlier)| {
                     earlier.name.as_str() != name || left.method_origins[index] == left.definition
                 })
-                && !ast::helpers::any_over_body(&left.node.body, |expr| {
-                    matches!(expr, ast::Expr::Attribute(attr)
-                    if attr.attr.as_str() == name
-                    && attr.value.as_call_expr().is_some_and(|call| {
-                        call.func.as_name_expr().is_some_and(|n| n.id == "super")
+                && !ast::helpers::any_over_body(left.node().body(), |expr| {
+                    matches!(expr.classify(), ast::ExprKind::Attribute(attr)
+                    if attr.attr().as_str() == name
+                    && attr.value().as_call_expr().is_some_and(|call| {
+                        call.func().as_name_expr().is_some_and(|n| n.id() == "super")
                     }))
                 })
         }
-        ast::Stmt::Assign(assign) => matches!(assign.targets.as_slice(), [ast::Expr::Name(n)]
-            if !n.id.starts_with("__")
-                && right.static_bindings.contains_key(n.id.as_str())
-                && !left.concrete_methods.contains(n.id.as_str())
-                && available(n.id.as_str())),
-        ast::Stmt::Expr(expr) => expr.value.is_string_literal_expr(),
-        ast::Stmt::Pass(_) => true,
+        ast::StmtKind::Assign(assign) => matches!(assign.targets().as_array().map(|nodes|nodes.map(|node|node.classify())), Some([ast::ExprKind::Name(n)])
+            if !n.id().starts_with("__")
+                && right.static_bindings.contains_key(n.id())
+                && !left.concrete_methods.contains(n.id())
+                && available(n.id())),
+        ast::StmtKind::Expr(expr) => expr.value().is_string_literal_expr(),
+        ast::StmtKind::Pass(_) => true,
         _ => false,
     })
 }
 
 fn plain_mixin_root(graph: &SourceGraph, class: &Class) -> bool {
-    let node = &class.node;
-    node.decorator_list.is_empty()
-        && node.type_params.is_none()
-        && node.arguments.as_ref().is_none_or(|args| {
-            args.keywords.is_empty()
-                && (args.args.is_empty()
-                    || matches!(&*args.args, [base]
+    let node = class.node();
+    node.decorator_list().is_empty()
+        && node.type_params().is_none()
+        && node.arguments().as_ref().is_none_or(|args| {
+            args.keywords().is_empty()
+                && (args.args().is_empty()
+                    || matches!(args.args().as_array(), Some([base])
                 if graph.session.builtin_object_base(class.definition.module, base)))
         })
 }
@@ -281,12 +280,20 @@ fn plain_mixin_root(graph: &SourceGraph, class: &Class) -> bool {
 /// A root mixin supplies ordinary methods without declaring receiver storage.
 fn method_only_mixin(graph: &SourceGraph, class: &Class) -> bool {
     plain_mixin_root(graph, class)
-        && class.node.body.iter().all(|stmt| match stmt {
-            ast::Stmt::FunctionDef(f) => !f.name.starts_with("__") && f.decorator_list.is_empty(),
-            ast::Stmt::Expr(expr) => matches!(&*expr.value, ast::Expr::StringLiteral(_)),
-            ast::Stmt::Pass(_) => true,
-            _ => false,
-        })
+        && class
+            .node()
+            .body()
+            .iter()
+            .all(|stmt| match stmt.classify() {
+                ast::StmtKind::FunctionDef(f) => {
+                    !f.name().starts_with("__") && f.decorator_list().is_empty()
+                }
+                ast::StmtKind::Expr(expr) => {
+                    matches!(expr.value().classify(), ast::ExprKind::StringLiteral(_))
+                }
+                ast::StmtKind::Pass(_) => true,
+                _ => false,
+            })
 }
 
 /// A second root may share class data without contributing an instance
@@ -294,7 +301,7 @@ fn method_only_mixin(graph: &SourceGraph, class: &Class) -> bool {
 /// binding. Restrict this to disjoint names and ordinary or static methods,
 /// with no constructor, descriptor or cooperative super() dispatch.
 fn class_data_mixin(graph: &SourceGraph, left: &Class, right: &Class) -> bool {
-    let node = &right.node;
+    let node = right.node();
     if !right.fields.is_empty()
         || !right.bases.is_empty()
         || right.abc
@@ -305,8 +312,8 @@ fn class_data_mixin(graph: &SourceGraph, left: &Class, right: &Class) -> bool {
         || !right.exception_aliases.is_empty()
         || !plain_mixin_root(graph, right)
         || ast::helpers::any_over_body(
-            &node.body,
-            |expr| matches!(expr, ast::Expr::Name(name) if name.id == "super"),
+            node.body(),
+            |expr| matches!(expr.classify(), ast::ExprKind::Name(name) if name.id() == "super"),
         )
     {
         return false;
@@ -323,30 +330,30 @@ fn class_data_mixin(graph: &SourceGraph, left: &Class, right: &Class) -> bool {
                 .iter()
                 .any(|method| method.name.as_str() == name)
     };
-    node.body.iter().all(|stmt| match stmt {
-        ast::Stmt::FunctionDef(method) => {
-            available(method.name.as_str())
+    node.body().iter().all(|stmt| match stmt.classify() {
+        ast::StmtKind::FunctionDef(method) => {
+            available(method.name().as_str())
                 // Reachability can remove the method from the lowering table.
                 // Its decorator still ran when Python built the class.
-                && match method.decorator_list.as_slice() {
-                    [] => true,
-                    [d] => {
-                        graph.reads_builtin(right.definition.module, &d.expression, "staticmethod")
+                && match method.decorator_list() {
+                    items0 if let Some([]) = items0.as_array() => true,
+                    items0 if let Some([d]) = items0.as_array() => {
+                        graph.reads_builtin(right.definition.module, d.expression(), "staticmethod")
                             && !right.static_bindings.contains_key("staticmethod")
-                            && !node.body.iter().any(|stmt| {
-                                matches!(stmt, ast::Stmt::FunctionDef(f) if f.name.as_str() == "staticmethod")
+                            && !node.body().iter().any(|stmt| {
+                                matches!(stmt.classify(), ast::StmtKind::FunctionDef(f) if f.name().as_str() == "staticmethod")
                             })
                     }
                     _ => false,
                 }
         }
         // ClassVar annotations have already been normalized into assignments.
-        ast::Stmt::Assign(assign) => matches!(assign.targets.as_slice(), [ast::Expr::Name(n)]
-            if available(n.id.as_str())
-                && matches!(right.static_bindings.get(n.id.as_str()),
+        ast::StmtKind::Assign(assign) => matches!(assign.targets().as_array().map(|nodes|nodes.map(|node|node.classify())), Some([ast::ExprKind::Name(n)])
+            if available(n.id())
+                && matches!(right.static_bindings.get(n.id()),
                     Some(ClassValue::Runtime { owner, .. }) if *owner == right.definition)),
-        ast::Stmt::Expr(expr) => expr.value.is_string_literal_expr(),
-        ast::Stmt::Pass(_) => true,
+        ast::StmtKind::Expr(expr) => expr.value().is_string_literal_expr(),
+        ast::StmtKind::Pass(_) => true,
         _ => false,
     })
 }
@@ -356,8 +363,8 @@ fn class_data_mixin(graph: &SourceGraph, left: &Class, right: &Class) -> bool {
 fn independent_leading_mixin(graph: &SourceGraph, mixin: &Class, storage: &Class) -> bool {
     method_only_mixin(graph, mixin)
         && !ast::helpers::any_over_body(
-            &mixin.node.body,
-            |expr| matches!(expr, ast::Expr::Name(name) if name.id == "super"),
+            mixin.node().body(),
+            |expr| matches!(expr.classify(), ast::ExprKind::Name(name) if name.id() == "super"),
         )
         && mixin
             .methods
@@ -381,67 +388,79 @@ fn independent_leading_mixin(graph: &SourceGraph, mixin: &Class, storage: &Class
 pub(super) fn allocation_guard(
     graph: &SourceGraph,
     definition: DefinitionId,
-    owner: &ast::StmtClassDef,
-    method: &ast::StmtFunctionDef,
+    owner: ast::StmtClassDef<'_>,
+    method: ast::StmtFunctionDef<'_>,
 ) -> Option<AllocationGuard> {
     let module = definition.module;
-    let params = &method.parameters;
-    let [cls] = params.args.as_slice() else {
-        return None;
-    };
+    let params = method.parameters();
+    let [cls] = imre_ast::positional_or_keyword(params).as_array()?;
     if graph.python_optimization() > 0
-        || !owner.decorator_list.is_empty()
-        || owner.type_params.is_some()
-        || method.is_async
-        || !method.decorator_list.is_empty()
-        || method.type_params.is_some()
-        || method.returns.is_some()
+        || !owner.decorator_list().is_empty()
+        || owner.type_params().is_some()
+        || method.is_async()
+        || !method.decorator_list().is_empty()
+        || method.type_params().is_some()
+        || method.returns().is_some()
         || cls.annotation().is_some()
-        || !params.posonlyargs.is_empty()
-        || !params.kwonlyargs.is_empty()
-        || cls.default.is_some()
+        || params.any_positional_only()
+        || !params.iter_keyword_only().next().is_none()
+        || cls.default().is_some()
         || cls.name().starts_with("__")
-        || params.vararg.as_ref()?.annotation.is_some()
-        || params.kwarg.as_ref()?.annotation.is_some()
+        || params.first_vararg()?.annotation().is_some()
+        || params.last_kwarg()?.annotation().is_some()
         || graph
             .session
-            .needs_mutable_slot(module, owner.name.as_str())
+            .needs_mutable_slot(module, owner.name().as_str())
         || owner
-            .body
+            .body()
             .iter()
-            .any(|s| matches!(s, ast::Stmt::FunctionDef(f) if f.name.as_str() == "__init__"))
+            .any(|s| matches!(s.classify(), ast::StmtKind::FunctionDef(f) if f.name().as_str() == "__init__"))
     {
         return None;
     }
-    let body = match method.body.as_slice() {
-        [ast::Stmt::Expr(doc), body @ ..] if doc.value.is_string_literal_expr() => body,
+    let body = match method.body() {
+        items0
+            if let Some(((ast::StmtKind::Expr(doc),), body)) = items0
+                .split_first_chunk()
+                .map(|([node0], tail)| ((node0.classify(),), tail))
+                && doc.value().is_string_literal_expr() =>
+        {
+            body
+        }
         body => body,
     };
-    let [ast::Stmt::Assert(guard), ast::Stmt::Return(result)] = body else {
+    let Some([ast::StmtKind::Assert(guard), ast::StmtKind::Return(result)]) = body
+        .as_array()
+        .map(|nodes| nodes.map(|node| node.classify()))
+    else {
         return None;
     };
-    let ast::Expr::Compare(test) = guard.test.as_ref() else {
+    let ast::ExprKind::Compare(test) = guard.test().classify() else {
         return None;
     };
-    let [ast::Expr::Name(left), root] = test.operands.as_ref() else {
+    let Some((ast::ExprKind::Name(left), root)) = test
+        .operands()
+        .as_array()
+        .map(|[node0, node1]| (node0.classify(), node1))
+    else {
         return None;
     };
-    let ast::Expr::StringLiteral(text) = guard.msg.as_deref()? else {
+    let ast::ExprKind::StringLiteral(text) = (guard.msg()?).classify() else {
         return None;
     };
-    let message = text.value.to_str();
-    let call = result.value.as_deref()?.as_call_expr()?;
-    let allocator = call.func.as_attribute_expr()?;
-    if !matches!(test.ops.as_ref(), [ast::CmpOp::IsNot])
-        || left.id != cls.name().as_str()
-        || root.as_name_expr()?.id != owner.name.as_str()
+    let message = text.value().to_str();
+    let call = result.value()?.as_call_expr()?;
+    let allocator = call.func().as_attribute_expr()?;
+    if !matches!(test.ops().as_array(), Some([ast::CmpOp::IsNot]))
+        || left.id() != cls.name().as_str()
+        || root.as_name_expr()?.id() != owner.name().as_str()
         || graph.resolve(module, root) != Some(Binding::Definition(definition))
         || message.contains(char::REPLACEMENT_CHARACTER)
-        || allocator.attr.as_str() != "__new__"
-        || !graph.reads_builtin(module, &allocator.value, "object")
-        || !call.arguments.keywords.is_empty()
-        || !matches!(call.arguments.args.as_ref(), [ast::Expr::Name(arg)]
-            if arg.id == cls.name().as_str())
+        || allocator.attr().as_str() != "__new__"
+        || !graph.reads_builtin(module, allocator.value(), "object")
+        || !call.arguments().keywords().is_empty()
+        || !matches!(call.arguments().args().as_array().map(|nodes|nodes.map(|node|node.classify())), Some([ast::ExprKind::Name(arg)])
+            if arg.id() == cls.name().as_str())
     {
         return None;
     }
@@ -456,44 +475,53 @@ pub(super) fn allocation_guard(
 pub(crate) fn attribute_delegate<'a>(
     graph: &SourceGraph,
     module: usize,
-    method: &'a ast::StmtFunctionDef,
+    method: ast::StmtFunctionDef<'a>,
 ) -> Option<AttributeDelegate<&'a str>> {
-    let params = &method.parameters;
-    let mut positional = params.posonlyargs.iter().chain(&params.args);
+    let params = method.parameters();
+    let mut positional = params.iter_positionals();
     let receiver = positional.next()?;
     let key = positional.next()?;
-    let [ast::Stmt::Return(ret)] = method.body.as_slice() else {
+    let Some([ast::StmtKind::Return(ret)]) = method
+        .body()
+        .as_array()
+        .map(|nodes| nodes.map(|node| node.classify()))
+    else {
         return None;
     };
-    let call = ret.value.as_deref()?.as_call_expr()?;
-    let [target, ast::Expr::Name(name)] = call.arguments.args.as_ref() else {
+    let call = ret.value()?.as_call_expr()?;
+    let Some((target, ast::ExprKind::Name(name))) = call
+        .arguments()
+        .args()
+        .as_array()
+        .map(|[node0, node1]| (node0, node1.classify()))
+    else {
         return None;
     };
     if params.len() != 2
-        || receiver.default.is_some()
-        || key.default.is_some()
+        || receiver.default().is_some()
+        || key.default().is_some()
         || receiver.annotation().is_some()
         || key
             .annotation()
             .is_some_and(|annotation| !graph.reads_builtin(module, annotation, "str"))
-        || method.returns.as_deref().is_some_and(|ret| {
+        || method.returns().is_some_and(|ret| {
             graph.resolve_type(module, ret) != Some(Binding::Intrinsic(Intrinsic::Any))
         })
-        || method.type_params.is_some()
-        || method.is_async
-        || !method.decorator_list.is_empty()
-        || !call.arguments.keywords.is_empty()
-        || name.id != key.name().as_str()
-        || !graph.reads_builtin(module, &call.func, "getattr")
+        || method.type_params().is_some()
+        || method.is_async()
+        || !method.decorator_list().is_empty()
+        || !call.arguments().keywords().is_empty()
+        || name.id() != key.name().as_str()
+        || !graph.reads_builtin(module, call.func(), "getattr")
     {
         return None;
     }
     let receiver = receiver.name().as_str();
     if let Some(factory) = target.as_call_expr() {
-        if !factory.arguments.is_empty() {
+        if !factory.arguments().is_empty() {
             return None;
         }
-        let name = receiver_field(&factory.func, receiver)?;
+        let name = receiver_field(factory.func(), receiver)?;
         Some(AttributeDelegate::Method(name.to_owned()))
     } else {
         receiver_field(target, receiver).map(AttributeDelegate::Field)
@@ -506,26 +534,24 @@ pub(crate) fn attribute_delegate<'a>(
 pub(super) fn deprecated_forward(
     graph: &SourceGraph,
     module: usize,
-    class: &ast::StmtClassDef,
+    class: ast::StmtClassDef<'_>,
     bindings: &HashSet<String>,
-    method: &ast::StmtFunctionDef,
+    method: ast::StmtFunctionDef<'_>,
     base: &Class<'_>,
 ) -> Option<String> {
-    let name = method.name.as_str();
+    let name = method.name().as_str();
     let init = name == "__init__";
-    let params = &method.parameters;
-    let [receiver] = params.args.as_slice() else {
-        return None;
-    };
-    let args = params.vararg.as_ref()?;
-    let kwargs = params.kwarg.as_ref()?;
-    if method.is_async
-        || method.type_params.is_some()
-        || !params.posonlyargs.is_empty()
-        || !params.kwonlyargs.is_empty()
-        || receiver.default.is_some()
-        || args.annotation.is_some()
-        || kwargs.annotation.is_some()
+    let params = method.parameters();
+    let [receiver] = imre_ast::positional_or_keyword(params).as_array()?;
+    let args = params.first_vararg()?;
+    let kwargs = params.last_kwarg()?;
+    if method.is_async()
+        || method.type_params().is_some()
+        || params.any_positional_only()
+        || !params.iter_keyword_only().next().is_none()
+        || receiver.default().is_some()
+        || args.annotation().is_some()
+        || kwargs.annotation().is_some()
         || base.deprecated_forwards.contains_key(name)
         || base.abstract_methods.contains(name)
         || (!init && name.starts_with("__"))
@@ -538,72 +564,111 @@ pub(super) fn deprecated_forward(
     } else {
         MethodKind::Class
     };
-    let original = &base.methods[parent].parameters;
+    let original = &base.methods[parent].node().parameters();
     if base.method_kinds[parent] != kind
-        || !original.posonlyargs.is_empty()
-        || original.args.first()?.name().as_str() != receiver.name().as_str()
+        || original.any_positional_only()
+        || original
+            .iter_positional_or_keyword()
+            .next()?
+            .name()
+            .as_str()
+            != receiver.name().as_str()
     {
         return None;
     }
-    let eager = |expr: &ast::Expr| {
+    let eager = |expr: ast::Expr<'_>| {
         expr.as_name_expr()
-            .is_some_and(|n| !bindings.contains(n.id.as_str()))
+            .is_some_and(|n| !bindings.contains(n.id()))
     };
-    let (deprecated, outer) = method.decorator_list.split_last()?;
+    let (deprecated, outer) = method.decorator_list().split_last()?;
     match outer {
-        [] if init => {}
-        [d] if !init
-            && eager(&d.expression)
-            && graph.reads_builtin(module, &d.expression, "classmethod") => {}
-        [o, d]
-            if !init
-                && eager(&o.expression)
-                && graph.resolve(module, &o.expression)
+        items0
+            if let Some([]) = items0.as_array()
+                && init => {}
+        items0
+            if let Some([d]) = items0.as_array()
+                && !init
+                && eager(d.expression())
+                && graph.reads_builtin(module, d.expression(), "classmethod") => {}
+        items0
+            if let Some([o, d]) = items0.as_array()
+                && !init
+                && eager(o.expression())
+                && graph.resolve(module, o.expression())
                     == Some(Binding::Intrinsic(Intrinsic::Override))
-                && eager(&d.expression)
-                && graph.reads_builtin(module, &d.expression, "classmethod") => {}
+                && eager(d.expression())
+                && graph.reads_builtin(module, d.expression(), "classmethod") => {}
         _ => return None,
     }
-    let factory = deprecated.expression.as_call_expr()?;
-    let [ast::Expr::StringLiteral(message)] = factory.arguments.args.as_ref() else {
+    let factory = deprecated.expression().as_call_expr()?;
+    let Some([ast::ExprKind::StringLiteral(message)]) = factory
+        .arguments()
+        .args()
+        .as_array()
+        .map(|nodes| nodes.map(|node| node.classify()))
+    else {
         return None;
     };
-    if !factory.arguments.keywords.is_empty()
-        || !eager(&factory.func)
-        || graph.resolve(module, &factory.func)
+    if !factory.arguments().keywords().is_empty()
+        || !eager(factory.func())
+        || graph.resolve(module, factory.func())
             != Some(Binding::Intrinsic(Intrinsic::Declaration(
                 "warnings.deprecated",
             )))
     {
         return None;
     }
-    let body = match method.body.as_slice() {
-        [ast::Stmt::Expr(doc), rest @ ..] if doc.value.is_string_literal_expr() => rest,
+    let body = match method.body() {
+        items0
+            if let Some(((ast::StmtKind::Expr(doc),), rest)) = items0
+                .split_first_chunk()
+                .map(|([node0], tail)| ((node0.classify(),), tail))
+                && doc.value().is_string_literal_expr() =>
+        {
+            rest
+        }
         body => body,
     };
     let call = match body {
-        [ast::Stmt::Expr(e)] if init => e.value.as_call_expr()?,
-        [ast::Stmt::Return(ret)] if !init => ret.value.as_deref()?.as_call_expr()?,
+        items0
+            if let Some([ast::StmtKind::Expr(e)]) = items0
+                .as_array()
+                .map(|nodes| nodes.map(|node| node.classify()))
+                && init =>
+        {
+            e.value().as_call_expr()?
+        }
+        items0
+            if let Some([ast::StmtKind::Return(ret)]) = items0
+                .as_array()
+                .map(|nodes| nodes.map(|node| node.classify()))
+                && !init =>
+        {
+            ret.value()?.as_call_expr()?
+        }
         _ => return None,
     };
     let (member, proxy) = super_method(call)?;
-    let [ast::Expr::Starred(pos)] = call.arguments.args.as_ref() else {
+    let Some([ast::ExprKind::Starred(pos)]) = call
+        .arguments()
+        .args()
+        .as_array()
+        .map(|nodes| nodes.map(|node| node.classify()))
+    else {
         return None;
     };
-    let [kw] = call.arguments.keywords.as_ref() else {
-        return None;
-    };
-    if member.attr.as_str() != name
+    let [kw] = call.arguments().keywords().as_array()?;
+    if member.attr().as_str() != name
         || !graph.reads_builtin(module, proxy, "super")
-        || graph.session.class_cell(module, proxy) != Some(class.range())
-        || pos.value.as_name_expr()?.id != args.name.id
-        || kw.arg.is_some()
-        || kw.value.as_name_expr()?.id != kwargs.name.id
+        || graph.session.class_cell(module, &proxy) != Some(class.range())
+        || pos.value().as_name_expr()?.id() != args.name().id()
+        || kw.arg().is_some()
+        || kw.value().as_name_expr()?.id() != kwargs.name().id()
     {
         return None;
     }
     crate::frontend::check_string(message, &graph.modules[module].source).ok()?;
-    Some(message.value.to_str().to_owned())
+    Some(message.value().to_str().to_owned())
 }
 
 /// A dependency snapshot can prove that construction stops before the
@@ -614,21 +679,23 @@ pub(super) fn trim_failed_init(graph: &SourceGraph, module: usize, init: &mut Me
     use crate::analysis::NameLookup;
     use crate::modules::{AbsentValue, ModuleSnapshot};
 
-    if !graph.reachable_only() || init.is_async || !init.decorator_list.is_empty() {
+    if !graph.reachable_only() || init.node().is_async() || !init.node().decorator_list().is_empty()
+    {
         return;
     }
     let start = usize::from(
-        matches!(init.body.first(), Some(ast::Stmt::Expr(s)) if s.value.is_string_literal_expr()),
+        matches!(init.node().body().first().map(|s|s.classify()), Some(ast::StmtKind::Expr(s)) if s.value().is_string_literal_expr()),
     );
-    let Some(ast::Stmt::If(branch)) = init.body.get(start) else {
+    let Some(ast::StmtKind::If(branch)) = init.node().body().get(start).map(|s| s.classify())
+    else {
         return;
     };
-    if init.body.len() <= start + 1 || !branch.elif_else_clauses.is_empty() {
+    if init.node().body().len() <= start + 1 || !branch.elif_else_clauses().is_empty() {
         return;
     }
-    let absent = |expr: &ast::Expr| {
+    let absent = |expr: ast::Expr<'_>| {
         let name = expr.as_name_expr()?;
-        if graph.name_lookup(module, expr, name.id.as_str()) != Some(NameLookup::Global) {
+        if graph.name_lookup(module, expr, name.id()) != Some(NameLookup::Global) {
             return None;
         }
         let Binding::MemberValue(id, member) = graph.resolve(module, expr)? else {
@@ -643,7 +710,7 @@ pub(super) fn trim_failed_init(graph: &SourceGraph, module: usize, init: &mut Me
         }
         values.get(member)
     };
-    let holds = |expr: &ast::Expr| {
+    let holds = |expr: ast::Expr<'_>| {
         let Some((value, present)) = expr
             .as_compare_expr()
             .and_then(|c| crate::narrowing::none_identity(c, true))
@@ -655,30 +722,67 @@ pub(super) fn trim_failed_init(graph: &SourceGraph, module: usize, init: &mut Me
             (Some(AbsentValue::None), false) | (Some(AbsentValue::Error(_)), true)
         )
     };
-    let raise = match branch.body.as_slice() {
-        [ast::Stmt::Raise(raise)] => raise,
-        [ast::Stmt::Assert(check), ast::Stmt::Raise(raise)] if holds(&check.test) => raise,
+    let raise = match branch.body() {
+        items0
+            if let Some([ast::StmtKind::Raise(raise)]) = items0
+                .as_array()
+                .map(|nodes| nodes.map(|node| node.classify())) =>
+        {
+            raise
+        }
+        items0
+            if let Some([ast::StmtKind::Assert(check), ast::StmtKind::Raise(raise)]) = items0
+                .as_array()
+                .map(|nodes| nodes.map(|node| node.classify()))
+                && holds(check.test()) =>
+        {
+            raise
+        }
         _ => return,
     };
-    if holds(&branch.test)
-        && raise.cause.is_none()
-        && matches!(
-            raise.exc.as_deref().and_then(absent),
-            Some(AbsentValue::Error(_))
-        )
-        && !imre_ast::code_flags::is_generator(&init.body)
+    if holds(branch.test())
+        && raise.cause().is_none()
+        && matches!(raise.exc().and_then(absent), Some(AbsentValue::Error(_)))
+        && !imre_ast::code_flags::is_generator(init.node().body())
     {
-        let body = &mut init.make_mut().body;
-        body.truncate(start + 1);
-        // The diagnostic expression is lazy. The proven assertion cannot
-        // read a diagnostic tuple, and these loads introduce no bindings.
-        if let ast::Stmt::If(guard) = &mut body[start]
-            && let ast::Stmt::Assert(check) = &mut guard.body[0]
-            && let Some(ast::Expr::Tuple(items)) = check.msg.as_deref()
-            && items.elts.iter().all(|item| absent(item).is_some())
-        {
-            check.msg = None;
+        // The diagnostic expression is lazy and cannot run on this path.
+        // Preserve every other assertion, including nested ones.
+        use ast::AstNode;
+        let discard = branch.body().first().and_then(|s| {
+            let check = s.as_assert_stmt()?;
+            let items = check.msg()?.as_tuple_expr()?;
+            items
+                .elts()
+                .iter()
+                .all(|item| absent(item).is_some())
+                .then_some(s.node_id())
+        });
+        struct Trim(Option<ast::AstNodeId<ast::kind::Stmt>>);
+        impl ast::Rewriter for Trim {
+            fn replace_stmt(
+                &mut self,
+                b: &mut ast::Builder,
+                s: ast::Stmt<'_>,
+            ) -> Option<ast::BuildId<ast::kind::Stmt>> {
+                if self.0 != Some(s.node_id()) {
+                    return None;
+                }
+                let assertion = s.as_assert_stmt()?;
+                let test = b.copy_node(assertion.test());
+                Some(
+                    b.add(ast::build::StmtAssert {
+                        range: s.range(),
+                        test,
+                        msg: None,
+                    })
+                    .into(),
+                )
+            }
         }
+        let mut trim = Trim(discard);
+        init.rewrite_body(|b, body| {
+            b.map_list(body.slice(..=start), |b, s| b.rewrite_node(s, &mut trim))
+        });
     }
 }
 
@@ -688,77 +792,113 @@ pub(super) fn trim_failed_init(graph: &SourceGraph, module: usize, init: &mut Me
 pub(super) fn normalize_super(
     graph: &SourceGraph,
     definition: DefinitionId,
-    class: &ast::StmtClassDef,
+    class: ast::StmtClassDef<'_>,
     init: &mut MethodSource,
 ) {
     let module = definition.module;
-    let Some(receiver) = init.parameters.iter_non_variadic_params().next() else {
+    let Some(receiver) = init.node().parameters().first_non_variadic() else {
         return;
     };
-    let Some(index) = init.body.iter().position(|stmt| {
-        let ast::Stmt::Expr(expr) = stmt else {
+    let Some(index) = init.node().body().iter().position(|stmt| {
+        let ast::StmtKind::Expr(expr) = stmt.classify() else {
             return false;
         };
         let Some(method) = expr
-            .value
+            .value()
             .as_call_expr()
-            .and_then(|call| call.func.as_attribute_expr())
+            .and_then(|call| call.func().as_attribute_expr())
         else {
             return false;
         };
-        let Some(proxy) = method.value.as_call_expr() else {
+        let Some(proxy) = method.value().as_call_expr() else {
             return false;
         };
-        let [owner, this] = proxy.arguments.args.as_ref() else {
+        let Some([owner, this]) = proxy.arguments().args().as_array() else {
             return false;
         };
-        method.attr.as_str() == "__init__"
-            && proxy.arguments.keywords.is_empty()
+        method.attr().as_str() == "__init__"
+            && proxy.arguments().keywords().is_empty()
             && owner
                 .as_name_expr()
-                .is_some_and(|n| n.id.as_str() == class.name.as_str())
+                .is_some_and(|n| n.id() == class.name().as_str())
             && this
                 .as_name_expr()
-                .is_some_and(|n| n.id.as_str() == receiver.name().as_str())
-            && graph.reads_builtin(module, &proxy.func, "super")
-            && graph.session.class_cell(module, &proxy.func) == Some(class.range())
+                .is_some_and(|n| n.id() == receiver.name().as_str())
+            && graph.reads_builtin(module, proxy.func(), "super")
+            && graph.session.class_cell(module, &proxy.func()) == Some(class.range())
             && graph.resolve(module, owner) == Some(Binding::Definition(definition))
             && graph.session.reads_parameter(module, this)
     }) else {
         return;
     };
-    if let ast::Stmt::Expr(expr) = &mut init.make_mut().body[index]
-        && let ast::Expr::Call(call) = &mut *expr.value
-        && let ast::Expr::Attribute(method) = &mut *call.func
-        && let ast::Expr::Call(proxy) = &mut *method.value
-    {
-        proxy.arguments.args.clear();
+    use ast::AstNode;
+    let Some(proxy) = init
+        .node()
+        .body()
+        .at(index)
+        .as_expr_stmt()
+        .and_then(|stmt| stmt.value().as_call_expr())
+        .and_then(|call| call.func().as_attribute_expr())
+        .map(|attr| attr.value().node_id())
+    else {
+        return;
+    };
+    struct ZeroArgs(ast::AstNodeId<ast::kind::Expr>);
+    impl ast::Rewriter for ZeroArgs {
+        fn replace_expr(
+            &mut self,
+            b: &mut ast::Builder,
+            expr: ast::Expr<'_>,
+        ) -> Option<ast::BuildId<ast::kind::Expr>> {
+            if expr.node_id() != self.0 {
+                return None;
+            }
+            let call = expr.as_call_expr()?;
+            let func = b.copy_node(call.func());
+            let arguments = b.add(ast::build::Arguments {
+                range: call.arguments().range(),
+                args: Default::default(),
+                keywords: Default::default(),
+            });
+            Some(
+                b.add(ast::build::ExprCall {
+                    range: expr.range(),
+                    func,
+                    arguments,
+                })
+                .into(),
+            )
+        }
     }
+    let mut rewrite = ZeroArgs(proxy);
+    init.rewrite_body(|b, body| b.map_list(body, |b, s| b.rewrite_node(s, &mut rewrite)));
 }
 
 /// Return the member and the name whose binding must be the builtin `super`.
-pub(crate) fn super_method(call: &ast::ExprCall) -> Option<(&ast::ExprAttribute, &ast::Expr)> {
-    let method = call.func.as_attribute_expr()?;
-    let proxy = method.value.as_call_expr()?;
-    (proxy.arguments.is_empty() && proxy.func.as_name_expr()?.id == "super")
-        .then_some((method, &proxy.func))
+pub(crate) fn super_method(
+    call: ast::ExprCall<'_>,
+) -> Option<(ast::ExprAttribute<'_>, ast::Expr<'_>)> {
+    let method = call.func().as_attribute_expr()?;
+    let proxy = method.value().as_call_expr()?;
+    (proxy.arguments().is_empty() && proxy.func().as_name_expr()?.id() == "super")
+        .then_some((method, proxy.func()))
 }
 
 /// Forwarding plans can replace this call before ordinary method lowering.
 pub(crate) fn resolved_super_init(
     graph: &SourceGraph,
     module: usize,
-    call: &ast::ExprCall,
+    call: ast::ExprCall<'_>,
 ) -> bool {
     super_method(call).is_some_and(|(method, name)| {
-        method.attr.as_str() == "__init__"
+        method.attr().as_str() == "__init__"
             && graph.reads_builtin(module, name, "super")
-            && graph.session.class_cell(module, name).is_some()
+            && graph.session.class_cell(module, &name).is_some()
     })
 }
 
-pub(crate) fn super_init(call: &ast::ExprCall) -> bool {
-    super_method(call).is_some_and(|(method, _)| method.attr.as_str() == "__init__")
+pub(crate) fn super_init(call: ast::ExprCall<'_>) -> bool {
+    super_method(call).is_some_and(|(method, _)| method.attr().as_str() == "__init__")
 }
 
 /// Resolve an explicit initializer on the lexical parent and the current receiver.
@@ -766,39 +906,39 @@ pub(crate) fn direct_base_init(
     graph: &SourceGraph,
     module: usize,
     parent: DefinitionId,
-    initializer: &ast::StmtFunctionDef,
-    call: &ast::ExprCall,
+    initializer: ast::StmtFunctionDef<'_>,
+    call: ast::ExprCall<'_>,
 ) -> bool {
-    let Some(method) = call.func.as_attribute_expr() else {
+    let Some(method) = call.func().as_attribute_expr() else {
         return false;
     };
-    let Some(receiver) = initializer.parameters.iter_non_variadic_params().next() else {
+    let Some(receiver) = initializer.parameters().iter_non_variadic().next() else {
         return false;
     };
-    if method.attr.as_str() != "__init__"
-        || !matches!(call.arguments.args.first(), Some(ast::Expr::Name(n)) if n.id.as_str() == receiver.name().as_str())
-        || graph.resolve(module, &method.value) != Some(Binding::Definition(parent))
+    if method.attr().as_str() != "__init__"
+        || !matches!(call.arguments().args().first().map(|node|node.classify()), Some(ast::ExprKind::Name(n)) if n.id() == receiver.name().as_str())
+        || graph.resolve(module, method.value()) != Some(Binding::Definition(parent))
     {
         return false;
     }
-    let mut root = &*method.value;
-    while let ast::Expr::Attribute(attr) = root {
-        root = &attr.value;
+    let mut root = method.value();
+    while let ast::ExprKind::Attribute(attr) = root.classify() {
+        root = attr.value();
     }
     let Some(root) = root.as_name_expr() else {
         return false;
     };
     // A parameter or local variable with the same spelling takes precedence over the module binding.
     !initializer
-        .parameters
+        .parameters()
         .iter()
-        .any(|p| p.name() == root.id.as_str())
-        && !initializer.body.iter().any(|stmt| {
-            let rebinds = |expr: &ast::Expr| matches!(expr, ast::Expr::Name(n) if n.id == root.id && n.ctx != ast::ExprContext::Load);
+        .any(|p| p.name() == root.id())
+        && !initializer.body().iter().any(|stmt| {
+            let rebinds = |expr: ast::Expr<'_>| matches!(expr.classify(), ast::ExprKind::Name(n) if n.id() == root.id() && n.ctx() != ast::ExprContext::Load);
             if let Some((targets, rhs)) = initializer_assignment(initializer, stmt) {
                 targets.iter().chain([rhs]).any(|expr| ast::helpers::any_over_expr(expr, rebinds))
             } else {
-                ast::helpers::any_over_body(std::slice::from_ref(stmt), rebinds)
+                ast::helpers::any_over_stmt(stmt, rebinds)
             }
         })
 }
@@ -809,30 +949,34 @@ pub(crate) fn direct_base_init(
 fn describes_items(
     graph: &SourceGraph,
     parent: usize,
-    before: &ast::Expr,
+    before: ast::Expr<'_>,
     child: usize,
-    after: &ast::Expr,
+    after: ast::Expr<'_>,
     depth: usize,
 ) -> bool {
     if depth >= 16 {
         return false;
     }
     let nested =
-        |a: &ast::Expr, b: &ast::Expr| describes_items(graph, parent, a, child, b, depth + 1);
-    if let (ast::Expr::Subscript(a), ast::Expr::Subscript(b)) = (before, after) {
-        if graph.reads_builtin(parent, &a.value, "list")
-            && graph.reads_builtin(child, &b.value, "list")
+        |a: ast::Expr<'_>, b: ast::Expr<'_>| describes_items(graph, parent, a, child, b, depth + 1);
+    if let (ast::ExprKind::Subscript(a), ast::ExprKind::Subscript(b)) =
+        (before.classify(), after.classify())
+    {
+        if graph.reads_builtin(parent, a.value(), "list")
+            && graph.reads_builtin(child, b.value(), "list")
         {
-            return nested(&a.slice, &b.slice);
+            return nested(a.slice(), b.slice());
         }
-        if graph.reads_builtin(parent, &a.value, "tuple")
-            && graph.reads_builtin(child, &b.value, "tuple")
+        if graph.reads_builtin(parent, a.value(), "tuple")
+            && graph.reads_builtin(child, b.value(), "tuple")
         {
-            if let (ast::Expr::Tuple(x), ast::Expr::Tuple(y)) = (&*a.slice, &*b.slice) {
-                return x.elts.len() == y.elts.len()
-                    && x.elts.iter().zip(&y.elts).all(|(a, b)| nested(a, b));
+            if let (ast::ExprKind::Tuple(x), ast::ExprKind::Tuple(y)) =
+                (a.slice().classify(), b.slice().classify())
+            {
+                return x.elts().len() == y.elts().len()
+                    && x.elts().iter().zip(y.elts()).all(|(a, b)| nested(a, b));
             }
-            return nested(&a.slice, &b.slice);
+            return nested(a.slice(), b.slice());
         }
         return false;
     }
@@ -850,27 +994,30 @@ fn describes_items(
         return false;
     };
     for _ in 0..64 {
-        let ast::Stmt::ClassDef(class) =
-            &graph.modules[current.module].parsed.suite()[current.statement]
+        let ast::StmtKind::ClassDef(class) = graph.modules[current.module]
+            .parsed
+            .suite()
+            .at(current.statement)
+            .classify()
         else {
             return false;
         };
-        if !class.decorator_list.is_empty() || class.type_params.is_some() {
+        if !class.decorator_list().is_empty() || class.type_params().is_some() {
             return false;
         }
         if current == expected {
             return true;
         }
-        let Some(args) = &class.arguments else {
+        let Some(args) = &class.arguments() else {
             return false;
         };
-        let [base] = args.args.as_ref() else {
+        let Some([base]) = args.args().as_array() else {
             return false;
         };
         let Some(Binding::Definition(next)) = graph.resolve(current.module, base) else {
             return false;
         };
-        if !args.keywords.is_empty() || !base.is_name_expr() {
+        if !args.keywords().is_empty() || !base.is_name_expr() {
             return false;
         }
         current = next;
@@ -885,56 +1032,62 @@ pub(super) fn same_annotation(
     graph: &SourceGraph,
     owner: usize,
     old: &Field,
-    new: &ast::StmtAnnAssign,
+    new: ast::StmtAnnAssign<'_>,
 ) -> bool {
     let FieldType::Annotation(previous) = &old.ty else {
         return false;
     };
-    if old.weak_proxy || old.default.is_some() || !new.simple || new.value.is_some() {
+    let previous = previous.node();
+    if old.weak_proxy || old.default.is_some() || !new.simple() || new.value().is_some() {
         return false;
     }
     let source = &graph.modules[owner].source;
     if previous.range().is_empty() {
         return false;
     }
-    if describes_items(graph, old.module, previous, owner, &new.annotation, 0) {
+    if describes_items(graph, old.module, previous, owner, new.annotation(), 0) {
         return true;
     }
     if old.module != owner {
         return false;
     }
-    if source[previous.range()] != source[new.annotation.range()] {
-        let ast::Expr::BinOp(union) = previous.as_ref() else {
+    if source[previous.range()] != source[new.annotation().range()] {
+        let ast::ExprKind::BinOp(union) = previous.classify() else {
             return false;
         };
-        let member = match (&*union.left, &*union.right) {
-            (ast::Expr::NoneLiteral(_), value) | (value, ast::Expr::NoneLiteral(_)) => value,
+        let member = match (union.left().classify(), union.right().classify()) {
+            (ast::ExprKind::NoneLiteral(_), value) | (value, ast::ExprKind::NoneLiteral(_)) => {
+                value
+            }
             _ => return false,
         };
-        let child = &*new.annotation;
-        if union.op != ast::Operator::BitOr
+        let child = &new.annotation();
+        if union.op() != ast::Operator::BitOr
             || source[member.range()] != source[child.range()]
-            || !matches!(child, ast::Expr::Name(_) | ast::Expr::Attribute(_))
+            || !matches!(
+                child.classify(),
+                ast::ExprKind::Name(_) | ast::ExprKind::Attribute(_)
+            )
         {
             return false;
         }
         // A postponed name may be bound only under TYPE_CHECKING.
         if let Some(name) = child.as_name_expr()
-            && graph.reads_builtin(owner, member, name.id.as_str())
-            && graph.reads_builtin(owner, child, name.id.as_str())
+            && graph.reads_builtin(owner, member.view(), name.id())
+            && graph.reads_builtin(owner, *child, name.id())
         {
             return true;
         }
-        let binding = graph.resolve_type(owner, member);
+        let binding = graph.resolve_type(owner, member.view());
         return matches!(
             binding,
             Some(Binding::Definition(_) | Binding::Intrinsic(_))
-        ) && graph.resolve_type(owner, child) == binding;
+        ) && graph.resolve_type(owner, *child) == binding;
     }
-    let stable = |annotation: &ast::Expr| {
-        !ast::helpers::any_over_expr(annotation, |expr| match expr {
-            ast::Expr::Name(n) => {
-                !graph.reads_builtin(owner, expr, n.id.as_str())
+    let stable = |annotation: ast::Expr<'_>| {
+        !ast::helpers::any_over_expr(annotation, |expr| match expr.classify() {
+            ast::ExprKind::Name(n) => {
+                !graph.reads_builtin(owner, expr, n.id())
                     && !matches!(
                         graph.resolve(owner, expr),
                         Some(
@@ -945,17 +1098,17 @@ pub(super) fn same_annotation(
                         )
                     )
             }
-            ast::Expr::Attribute(_)
-            | ast::Expr::Subscript(_)
-            | ast::Expr::List(_)
-            | ast::Expr::Tuple(_)
-            | ast::Expr::NoneLiteral(_)
-            | ast::Expr::EllipsisLiteral(_) => false,
-            ast::Expr::BinOp(b) => b.op != ast::Operator::BitOr,
+            ast::ExprKind::Attribute(_)
+            | ast::ExprKind::Subscript(_)
+            | ast::ExprKind::List(_)
+            | ast::ExprKind::Tuple(_)
+            | ast::ExprKind::NoneLiteral(_)
+            | ast::ExprKind::EllipsisLiteral(_) => false,
+            ast::ExprKind::BinOp(b) => b.op() != ast::Operator::BitOr,
             _ => true,
         })
     };
-    stable(previous) && stable(&new.annotation)
+    stable(previous) && stable(new.annotation())
 }
 
 /// Fold a constructor attribute annotation into the fixed layout. Python does not
@@ -963,51 +1116,49 @@ pub(super) fn same_annotation(
 pub(super) fn annotated_fields(
     graph: &SourceGraph,
     module: usize,
-    init: &ast::StmtFunctionDef,
+    init: ast::StmtFunctionDef<'_>,
     fields: &mut Vec<Field>,
 ) {
-    let Some(receiver) = init.parameters.iter_non_variadic_params().next() else {
+    let Some(receiver) = init.parameters().iter_non_variadic().next() else {
         return;
     };
     let params = init
-        .parameters
-        .iter_non_variadic_params()
+        .parameters()
+        .iter_non_variadic()
         .map(|p| (p.name().as_str(), p.annotation()))
         .collect::<HashMap<_, _>>();
-    let locals = crate::narrowing::assigned_names(&init.body);
-    for statement in &init.body {
-        let Some(([target], value)) = imre_ast::assignment_parts(statement) else {
+    let locals = crate::narrowing::assigned_names(init.body());
+    for statement in init.body() {
+        let Some((target, value)) = imre_ast::single_assignment(statement) else {
             continue;
         };
         let Some(name) = receiver_field(target, receiver.name().as_str()) else {
             continue;
         };
-        let annotation = statement
-            .as_ann_assign_stmt()
-            .map(|a| a.annotation.as_ref());
-        let proxy_arg = if let ast::Expr::Call(call) = value
-            && graph.resolve(module, &call.func) == Some(Binding::Intrinsic(Intrinsic::WeakProxy))
+        let annotation = statement.as_ann_assign_stmt().map(|a| a.annotation());
+        let proxy_arg = if let ast::ExprKind::Call(call) = value.classify()
+            && graph.resolve(module, call.func()) == Some(Binding::Intrinsic(Intrinsic::WeakProxy))
         {
-            let mut root = &*call.func;
-            while let ast::Expr::Attribute(attr) = root {
-                root = &attr.value;
+            let mut root = call.func();
+            while let ast::ExprKind::Attribute(attr) = root.classify() {
+                root = attr.value();
             }
             root.as_name_expr()
-                .filter(|n| !params.contains_key(n.id.as_str()) && !locals.contains(n.id.as_str()))
-                .and_then(|_| call.arguments.args.first())
+                .filter(|n| !params.contains_key(n.id()) && !locals.contains(n.id()))
+                .and_then(|_| call.arguments().args().first())
         } else {
             None
         };
         if let Some(field) = fields.iter_mut().find(|f| f.name == name) {
             field.weak_proxy |= proxy_arg.is_some();
         } else if let Some(annotation) = annotation.or_else(|| {
-            let name = proxy_arg?.as_name_expr()?.id.as_str();
+            let name = proxy_arg?.as_name_expr()?.id();
             params.get(name).copied().flatten()
         }) {
             fields.push(Field {
                 module,
                 name: name.to_owned(),
-                ty: annotation.clone().into(),
+                ty: FieldType::capture(&graph.modules[module], annotation),
                 weak_proxy: proxy_arg.is_some(),
                 default: None,
                 kw_only: false,
@@ -1022,36 +1173,39 @@ pub(super) fn annotated_fields(
 /// This supplies a layout only. The initializer checker still has to prove
 /// that the hook initializes the slot exactly once, including in overrides.
 pub(super) fn hook_annotations(
+    graph: &SourceGraph,
     module: usize,
-    init: &ast::StmtFunctionDef,
+    init: ast::StmtFunctionDef<'_>,
     methods: &[ClassMethod],
     fields: &mut Vec<Field>,
 ) {
-    let Some(receiver) = init.parameters.iter_non_variadic_params().next() else {
+    let Some(receiver) = init.parameters().iter_non_variadic().next() else {
         return;
     };
     let receiver = receiver.name().as_str();
-    for (index, stmt) in init.body.iter().enumerate() {
-        let ast::Stmt::AnnAssign(field) = stmt else {
+    for (index, stmt) in init.body().iter().enumerate() {
+        let ast::StmtKind::AnnAssign(field) = stmt.classify() else {
             continue;
         };
-        let Some(name) = receiver_field(&field.target, receiver) else {
+        let Some(name) = receiver_field(field.target(), receiver) else {
             continue;
         };
-        if field.value.is_some() || fields.iter().any(|f| f.name == name) {
+        if field.value().is_some() || fields.iter().any(|f| f.name == name) {
             continue;
         }
-        let assigned = init.body[index + 1..]
+        let assigned = init
+            .body()
+            .slice(index + 1..)
             .iter()
             .filter_map(|s| init_hooks::called_method(s, receiver))
             .filter(|&method| method != "__init__")
             .filter_map(|method| methods.iter().find(|m| m.name.as_str() == method))
             .any(|method| {
-                let Some(this) = method.parameters.iter_non_variadic_params().next() else {
+                let Some(this) = method.node().parameters().iter_non_variadic().next() else {
                     return false;
                 };
-                method.body.iter().any(|s| {
-                    matches!(imre_ast::assignment_parts(s), Some(([target], _))
+                method.node().body().iter().any(|s| {
+                    matches!(imre_ast::single_assignment(s), Some((target, _))
                         if receiver_field(target, this.name().as_str()) == Some(name))
                 })
             });
@@ -1059,7 +1213,7 @@ pub(super) fn hook_annotations(
             fields.push(Field {
                 module,
                 name: name.to_owned(),
-                ty: field.annotation.as_ref().clone().into(),
+                ty: FieldType::capture(&graph.modules[module], field.annotation()),
                 weak_proxy: false,
                 default: None,
                 kw_only: false,
@@ -1074,16 +1228,19 @@ pub(super) fn hook_annotations(
 /// declarations without a default or any matching attribute target.
 /// Match conservatively by attribute name so a receiver alias or an
 /// unselected method cannot hide a write from the initializer proof.
-pub(super) fn unwritten_annotations(node: &ast::StmtClassDef, fields: &[Field]) -> HashSet<String> {
+pub(super) fn unwritten_annotations(
+    node: ast::StmtClassDef<'_>,
+    fields: &[Field],
+) -> HashSet<String> {
     let mut candidates: HashSet<_> = node
-        .body
+        .body()
         .iter()
         .filter_map(|stmt| {
-            let ast::Stmt::AnnAssign(field) = stmt else {
+            let ast::StmtKind::AnnAssign(field) = stmt.classify() else {
                 return None;
             };
-            let name = field.target.as_name_expr()?.id.as_str();
-            (field.simple && field.value.is_none() && !name.starts_with("__")).then_some(name)
+            let name = field.target().as_name_expr()?.id();
+            (field.simple() && field.value().is_none() && !name.starts_with("__")).then_some(name)
         })
         .collect();
     if candidates.is_empty() {
@@ -1091,18 +1248,18 @@ pub(super) fn unwritten_annotations(node: &ast::StmtClassDef, fields: &[Field]) 
     }
     struct Stores<'b, 'n>(&'b mut HashSet<&'n str>);
     impl<'a> Visitor<'a> for Stores<'_, '_> {
-        fn visit_expr(&mut self, e: &'a ast::Expr) {
-            if let ast::Expr::Attribute(a) = e
-                && a.ctx != ast::ExprContext::Load
+        fn visit_expr(&mut self, e: ast::Expr<'a>) {
+            if let ast::ExprKind::Attribute(a) = e.classify()
+                && a.ctx() != ast::ExprContext::Load
             {
-                self.0.remove(a.attr.as_str());
+                self.0.remove(a.attr().as_str());
             }
             if !self.0.is_empty() {
-                walk_expr(self, e);
+                walk_expr(self, e.classify());
             }
         }
     }
-    Stores(&mut candidates).visit_body(&node.body);
+    Stores(&mut candidates).visit_body(node.body());
     fields
         .iter()
         .filter(|f| {
@@ -1122,24 +1279,27 @@ pub(super) fn unwritten_annotations(node: &ast::StmtClassDef, fields: &[Field]) 
 /// has to prove the call, the write set and initialization on every exit.
 pub(super) fn unpacked_fields(
     module: usize,
-    init: &ast::StmtFunctionDef,
+    init: ast::StmtFunctionDef<'_>,
     methods: &[ClassMethod],
     bindings: &HashSet<String>,
     fields: &mut Vec<Field>,
 ) {
-    let Some(receiver) = init.parameters.iter_non_variadic_params().next() else {
+    let Some(receiver) = init.parameters().iter_non_variadic().next() else {
         return;
     };
-    let mut reserve = |method: &ast::StmtFunctionDef, stmt: &ast::Stmt| {
-        let Some(owner) = method.parameters.iter_non_variadic_params().next() else {
+    let mut reserve = |method: ast::StmtFunctionDef<'_>, stmt: ast::Stmt<'_>| {
+        let Some(owner) = method.parameters().iter_non_variadic().next() else {
             return;
         };
-        let Some(([target], _)) = initializer_assignment(method, stmt) else {
+        let Some((target, _)) = initializer_slot(method, stmt) else {
             return;
         };
-        if !matches!(target, ast::Expr::Tuple(_) | ast::Expr::List(_))
-            || ast::helpers::any_over_expr(target, |e| matches!(e, ast::Expr::Starred(_)))
-        {
+        if !matches!(
+            target.classify(),
+            ast::ExprKind::Tuple(_) | ast::ExprKind::List(_)
+        ) || ast::helpers::any_over_expr(target, |e| {
+            matches!(e.classify(), ast::ExprKind::Starred(_))
+        }) {
             return;
         }
         let mut targets = Vec::new();
@@ -1166,18 +1326,18 @@ pub(super) fn unpacked_fields(
             });
         }
     };
-    for stmt in &init.body {
+    for stmt in init.body() {
         reserve(init, stmt);
         if let Some(name) = init_hooks::called_method(stmt, receiver.name().as_str())
             && !name.starts_with("__")
             && let Some(method) = methods.iter().find(|m| m.name.as_str() == name)
-            && method.decorator_list.is_empty()
-            && !method.is_async
-            && method.parameters.len() == 1
-            && !imre_ast::code_flags::is_generator(&method.body)
+            && method.node().decorator_list().is_empty()
+            && !method.node().is_async()
+            && method.node().parameters().len() == 1
+            && !imre_ast::code_flags::is_generator(method.node().body())
         {
-            for step in &method.body {
-                reserve(method, step);
+            for step in method.node().body() {
+                reserve(method.node(), step);
             }
         }
     }
@@ -1187,29 +1347,31 @@ pub(super) fn unpacked_fields(
 /// branch. This introduces a type constraint, never a presence fact. The
 /// initializer checker still joins all continuing arms and validates reads.
 pub(super) fn branch_slots(
+    graph: &SourceGraph,
     module: usize,
-    init: &ast::StmtFunctionDef,
+    init: ast::StmtFunctionDef<'_>,
     slots: &[String],
     fields: &mut Vec<Field>,
 ) {
     fn visit(
+        graph: &SourceGraph,
         module: usize,
         receiver: &str,
         slots: &[String],
         fields: &mut Vec<Field>,
-        branch: &ast::StmtIf,
+        branch: ast::StmtIf<'_>,
     ) {
-        for stmt in branch.body.iter().chain(
+        for stmt in branch.body().iter().chain(
             branch
-                .elif_else_clauses
+                .elif_else_clauses()
                 .iter()
-                .flat_map(|arm| arm.body.iter()),
+                .flat_map(|arm| arm.body().iter()),
         ) {
-            if let ast::Stmt::If(nested) = stmt {
-                visit(module, receiver, slots, fields, nested);
+            if let ast::StmtKind::If(nested) = stmt.classify() {
+                visit(graph, module, receiver, slots, fields, nested);
                 continue;
             }
-            let Some(([target], _)) = imre_ast::assignment_parts(stmt) else {
+            let Some((target, _)) = imre_ast::single_assignment(stmt) else {
                 continue;
             };
             let Some(name) = receiver_field(target, receiver) else {
@@ -1220,7 +1382,7 @@ pub(super) fn branch_slots(
             }
             let ty = stmt
                 .as_ann_assign_stmt()
-                .map(|a| FieldType::from(a.annotation.as_ref().clone()))
+                .map(|a| FieldType::capture(&graph.modules[module], a.annotation()))
                 .unwrap_or(FieldType::InitialStore(target.range()));
             fields.push(Field {
                 module,
@@ -1234,59 +1396,75 @@ pub(super) fn branch_slots(
             });
         }
     }
-    let Some(first) = init.parameters.iter_non_variadic_params().next() else {
+    let Some(first) = init.parameters().iter_non_variadic().next() else {
         return;
     };
-    for stmt in &init.body {
-        if let ast::Stmt::If(branch) = stmt {
-            visit(module, first.name().as_str(), slots, fields, branch);
+    for stmt in init.body() {
+        if let ast::StmtKind::If(branch) = stmt.classify() {
+            visit(graph, module, first.name().as_str(), slots, fields, branch);
         }
     }
 }
 
 /// Reserve straight-line stores before checking bodies. Known annotations supply
 /// literal context, while other slots wait for their exact initializer operand.
-pub(super) fn reserve_fields(module: usize, init: &ast::StmtFunctionDef, fields: &mut Vec<Field>) {
-    let Some(receiver) = init.parameters.iter_non_variadic_params().next() else {
+pub(super) fn reserve_fields(
+    graph: &SourceGraph,
+    module: usize,
+    init: ast::StmtFunctionDef<'_>,
+    fields: &mut Vec<Field>,
+) {
+    let Some(receiver) = init.parameters().iter_non_variadic().next() else {
         return;
     };
     let receiver = receiver.name().as_str();
     let params = init
-        .parameters
-        .iter_non_variadic_params()
+        .parameters()
+        .iter_non_variadic()
         .filter_map(|p| Some((p.name().as_str(), p.annotation()?)))
         .collect::<HashMap<_, _>>();
-    for stmt in &init.body {
-        let ast::Stmt::Assign(assign) = stmt else {
+    for stmt in init.body() {
+        let ast::StmtKind::Assign(assign) = stmt.classify() else {
             continue;
         };
-        let target = match assign.targets.as_slice() {
-            [ast::Expr::Attribute(target)] => target,
+        let target = match assign.targets() {
+            items0
+                if let Some([ast::ExprKind::Attribute(target)]) = items0
+                    .as_array()
+                    .map(|nodes| nodes.map(|node| node.classify())) =>
+            {
+                target
+            }
             // Python evaluates one RHS and then stores the field and local in
             // order. The initializer validator already checks both targets.
-            [ast::Expr::Attribute(target), ast::Expr::Name(local)] if local.id != receiver => {
+            items0
+                if let Some([ast::ExprKind::Attribute(target), ast::ExprKind::Name(local)]) =
+                    items0
+                        .as_array()
+                        .map(|nodes| nodes.map(|node| node.classify()))
+                    && local.id() != receiver =>
+            {
                 target
             }
             _ => continue,
         };
-        if !matches!(&*target.value, ast::Expr::Name(name) if name.id == receiver)
+        if !matches!(target.value().classify(), ast::ExprKind::Name(name) if name.id() == receiver)
             || fields
                 .iter()
-                .any(|field| field.name == target.attr.as_str())
+                .any(|field| field.name == target.attr().as_str())
         {
             continue;
         }
         let ty = assign
-            .value
+            .value()
             .as_name_expr()
-            .and_then(|name| params.get(name.id.as_str()))
+            .and_then(|name| params.get(name.id()))
             .copied()
-            .cloned()
-            .map(FieldType::from)
+            .map(|ty| FieldType::capture(&graph.modules[module], ty))
             .unwrap_or(FieldType::InitialStore(target.range()));
         fields.push(Field {
             module,
-            name: target.attr.to_string(),
+            name: target.attr().to_string(),
             ty,
             weak_proxy: false,
             default: None,
@@ -1414,15 +1592,31 @@ class Child(Fixed):
         let get = &fixed.methods[method(fixed, "get")].function;
         let property = &fixed.methods[method(fixed, "item")].function;
         let inherited = &child.methods[method(child, "item")].function;
-        let source = &graph.modules[fixed.definition.module].parsed.syntax().body
-            [fixed.definition.statement];
-        let original = source.as_class_def_stmt().unwrap().body[1]
+        let source = &graph.modules[fixed.definition.module]
+            .parsed
+            .syntax()
+            .body()
+            .at(fixed.definition.statement);
+        let original = source
+            .as_class_def_stmt()
+            .unwrap()
+            .body()
+            .at(1)
             .as_function_def_stmt()
             .unwrap();
-        assert!(std::ptr::eq(&**get, original));
-        assert!(std::ptr::eq(&**property, original));
-        assert!(std::ptr::eq(&**inherited, original));
+        assert!(ruff_python_ast::AstNode::is_same_node(get.node(), original));
+        assert!(ruff_python_ast::AstNode::is_same_node(
+            property.node(),
+            original
+        ));
+        assert!(ruff_python_ast::AstNode::is_same_node(
+            inherited.node(),
+            original
+        ));
         let overriding = &child.methods[method(child, "get")].function;
-        assert!(!std::ptr::eq(&**overriding, original));
+        assert!(!ruff_python_ast::AstNode::is_same_node(
+            overriding.node(),
+            original
+        ));
     }
 }

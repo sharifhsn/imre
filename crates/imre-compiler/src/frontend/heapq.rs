@@ -4,12 +4,12 @@ use ir::Heap;
 impl Checker<'_> {
     pub(super) fn heap_call(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         op: Heap,
         max: bool,
     ) -> Result<Expr, String> {
         let mut args = Vec::new();
-        let positional = call.arguments.args.as_ref();
+        let positional = call.arguments().args();
         if let Heap::Merge = op {
             let mut element = None;
             for node in positional {
@@ -18,21 +18,22 @@ impl Checker<'_> {
                 if *element.get_or_insert(item) != item {
                     return Err(error(
                         self.source,
-                        node,
+                        &node,
                         "heapq.merge requires matching list types",
                     ));
                 }
                 args.push(value);
             }
             let mut reverse = Expr::boolean(false);
-            for kw in &call.arguments.keywords {
-                match kw.arg.as_ref().map(|a| a.as_str()) {
-                    Some("reverse") => reverse = self.expr_expected(&kw.value, Type::Bool)?,
-                    Some("key") if matches!(kw.value, ast::Expr::NoneLiteral(_)) => {}
+            for kw in call.arguments().keywords() {
+                match kw.arg().as_ref().map(|a| a.as_str()) {
+                    Some("reverse") => reverse = self.expr_expected(kw.value(), Type::Bool)?,
+                    Some("key")
+                        if matches!(kw.value().classify(), ast::ExprKind::NoneLiteral(_)) => {}
                     _ => {
                         return Err(error(
                             self.source,
-                            kw,
+                            &kw,
                             "heapq.merge supports only reverse and key=None",
                         ));
                     }
@@ -57,10 +58,10 @@ impl Checker<'_> {
                     checker.heap_element(list.ty, expr)?;
                     Ok(list)
                 }
-                _ if matches!(expr, ast::Expr::NoneLiteral(_)) => Ok(Expr::none()),
+                _ if matches!(expr.classify(), ast::ExprKind::NoneLiteral(_)) => Ok(Expr::none()),
                 _ => Err(error(
                     checker.source,
-                    expr,
+                    &expr,
                     "native heapq selection requires key=None",
                 )),
             })?;
@@ -77,11 +78,11 @@ impl Checker<'_> {
         if positional.len() != arity {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 &format!("heapq operation expects {arity} positional arguments"),
             ));
         }
-        let list = self.expr(&positional[0])?;
+        let list = self.expr(positional.at(0))?;
         // The in-place heap operations use bare less-than, including for NaNs.
         // Stable top-k and merge additionally require a total order.
         let item = if let Some(item) = self.types.element(list.ty)
@@ -89,12 +90,12 @@ impl Checker<'_> {
         {
             item
         } else {
-            self.heap_element(list.ty, &positional[0])?
+            self.heap_element(list.ty, positional.at(0))?
         };
         args.push(list);
         if let Some(node) = positional.get(1) {
             let value = self.expr(node)?;
-            self.expect(item, value.ty, node)?;
+            self.expect(item, value.ty, &node)?;
             args.push(value);
         }
         Ok(Expr {
@@ -107,7 +108,7 @@ impl Checker<'_> {
         })
     }
 
-    fn heap_element(&self, list: Type, node: &ast::Expr) -> Result<Type, String> {
+    fn heap_element(&self, list: Type, node: ast::Expr<'_>) -> Result<Type, String> {
         self.types
             .element(list)
             .filter(|&item| {
@@ -120,7 +121,7 @@ impl Checker<'_> {
             .ok_or_else(|| {
                 error(
                     self.source,
-                    node,
+                    &node,
                     "heapq requires an exact list of ordered scalar or flat tuple elements. Float elements or fields are supported only by in-place heap operations",
                 )
             })

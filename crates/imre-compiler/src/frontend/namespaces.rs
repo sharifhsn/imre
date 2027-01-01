@@ -38,24 +38,24 @@ fn storable(types: &Types, item: Type) -> bool {
 }
 
 impl Checker<'_> {
-    pub(super) fn namespace_attr_name(&self, attr: &ast::ExprAttribute) -> Result<Expr, String> {
-        if attr.attr.starts_with("__") {
+    pub(super) fn namespace_attr_name(&self, attr: ast::ExprAttribute<'_>) -> Result<Expr, String> {
+        if attr.attr().starts_with("__") {
             return Err(error(
                 self.source,
-                attr,
+                &attr,
                 "this SimpleNamespace class descriptor is unsupported",
             ));
         }
-        Ok(unpacking::string(attr.attr.as_str()))
+        Ok(unpacking::string(attr.attr().as_str()))
     }
 
     pub(super) fn namespace_attribute(
         &self,
         receiver: Expr,
         id: usize,
-        attr: &ast::ExprAttribute,
+        attr: ast::ExprAttribute<'_>,
     ) -> Result<Expr, String> {
-        if attr.attr.as_str() == "__dict__" {
+        if attr.attr().as_str() == "__dict__" {
             return Ok(backing(receiver, id));
         }
         Ok(Expr {
@@ -67,14 +67,14 @@ impl Checker<'_> {
         })
     }
 
-    pub(super) fn simple_namespace(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
-        let positional = match call.arguments.args.as_ref() {
-            [] => None,
-            [arg] => Some(arg),
+    pub(super) fn simple_namespace(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
+        let positional = match call.arguments().args() {
+            items0 if let Some([]) = items0.as_array() => None,
+            items0 if let Some([arg]) = items0.as_array() => Some(arg),
             _ => {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "SimpleNamespace requires at most one positional mapping",
                 ));
             }
@@ -84,42 +84,42 @@ impl Checker<'_> {
         let mut entries = Vec::new();
         let mut value_ty = None;
         let spreads = call
-            .arguments
-            .keywords
+            .arguments()
+            .keywords()
             .iter()
-            .filter(|kw| kw.arg.is_none())
+            .filter(|kw| kw.arg().is_none())
             .count();
-        if spreads != 0 && (positional.is_some() || call.arguments.keywords.len() != 1) {
+        if spreads != 0 && (positional.is_some() || call.arguments().keywords().len() != 1) {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "combine explicit keywords with a positional dictionary; mixed dynamic keyword expansions are unsupported",
             ));
         }
         let map = positional.or_else(|| {
-            call.arguments
-                .keywords
+            call.arguments()
+                .keywords()
                 .first()
-                .filter(|kw| kw.arg.is_none())
-                .map(|kw| &kw.value)
+                .filter(|kw| kw.arg().is_none())
+                .map(|kw| kw.value())
         });
         if let Some(input) = map {
-            let value = match input {
-                ast::Expr::Dict(dict) if dict.items.is_empty() => None,
-                input => Some(self.expr(input)?),
+            let value = match input.classify() {
+                ast::ExprKind::Dict(dict) if dict.items().is_empty() => None,
+                input => Some(self.expr(input.view())?),
             };
             if let Some(value) = value {
                 let Some((Type::Str, item)) = self.types.mapping(value.ty) else {
                     return Err(error(
                         self.source,
-                        input,
+                        &input,
                         "SimpleNamespace requires an exact string-keyed dictionary",
                     ));
                 };
                 if value.ty != self.types.dict(Type::Str, item) {
                     return Err(error(
                         self.source,
-                        input,
+                        &input,
                         "SimpleNamespace requires a plain dictionary",
                     ));
                 }
@@ -127,11 +127,11 @@ impl Checker<'_> {
                 source = Some(scope.hold(self, value));
             }
         }
-        for kw in &call.arguments.keywords {
-            if let Some(name) = &kw.arg {
-                let value = self.expr(&kw.value)?;
+        for kw in call.arguments().keywords() {
+            if let Some(name) = &kw.arg() {
+                let value = self.expr(kw.value())?;
                 let value = if let Some(item) = value_ty {
-                    self.coerce(value, item, &kw.value)?
+                    self.coerce(value, item, &kw.value())?
                 } else {
                     value
                 };
@@ -143,7 +143,7 @@ impl Checker<'_> {
         if !storable(self.types, item) {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "this SimpleNamespace value cannot preserve Python identity, equality, and representation",
             ));
         }

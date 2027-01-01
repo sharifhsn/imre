@@ -9,9 +9,9 @@ impl Checker<'_> {
     /// must not convert the remainder after finding that extra item.
     pub(super) fn mapped_unpack(
         &mut self,
-        expression: &ast::Expr,
+        expression: ast::Expr<'_>,
         limit: Option<usize>,
-        target: &ast::Expr,
+        target: ast::Expr<'_>,
     ) -> Result<Option<(Expr, unpacking::Row)>, String> {
         let Some(call) = expression.as_call_expr() else {
             return Ok(None);
@@ -19,7 +19,7 @@ impl Checker<'_> {
         if !matches!(
             self.bound_callback_pipeline(call),
             Some(pipelines::CallbackPipeline::MapBuiltin { converter, .. })
-                if converter.id == "int"
+                if converter.id() == "int"
         ) {
             return Ok(None);
         }
@@ -30,13 +30,13 @@ impl Checker<'_> {
                 iterable: value,
                 items: false,
             }) => value,
-            _ => return Err(self.unsupported_builtin("map", call)),
+            _ => return Err(self.unsupported_builtin("map", &call)),
         };
         if !matches!(
             source.ty,
             Type::ListInt | Type::List(_) | Type::Str | Type::Bytes
         ) {
-            return Err(self.unsupported_builtin("map", call));
+            return Err(self.unsupported_builtin("map", &call));
         }
         if !self.graph.plain_native
             && matches!(limit, Some(1..=8))
@@ -44,13 +44,14 @@ impl Checker<'_> {
         {
             return Ok(Some((source, unpacking::Row::MappedSplit)));
         }
-        let input = self.iteration_value(source, false, mapped.unwrap_or(expression))?;
+        let input = self.iteration_value(source, false, &mapped.unwrap_or(expression))?;
         let (body, result) =
-            self.collect_list_body(input, Type::Int, call, |checker, result, item| {
+            self.collect_list_body(input, Type::Int, &call, |checker, result, item| {
                 let site = checker.fixed_origin(target.range(), None);
-                let item = checker.consumer_int(item, call, Some(Box::new(site)))?;
+                let item = checker.consumer_int(item, &call, Some(Box::new(site)))?;
                 let mut element = Some(Type::Int);
-                let mut body = checker.expansion_insert(result, &mut element, item, false, call)?;
+                let mut body =
+                    checker.expansion_insert(result, &mut element, item, false, &call)?;
                 if let Some(limit) = limit {
                     let length = Expr {
                         ty: Type::Int,
@@ -78,7 +79,7 @@ impl Checker<'_> {
 
     pub(super) fn list_call(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         element: Option<Type>,
     ) -> Result<Expr, String> {
         if self
@@ -89,8 +90,8 @@ impl Checker<'_> {
             return Ok(*self.group_list.take().unwrap().1);
         }
         self.reject_builtin_keywords(call)?;
-        let [source] = call.arguments.args.as_ref() else {
-            if call.arguments.args.is_empty() {
+        let Some([source]) = call.arguments().args().as_array() else {
+            if call.arguments().args().is_empty() {
                 return Ok(Expr {
                     ty: self.types.list(element.unwrap_or(Type::Int)),
                     kind: ExprKind::List(Vec::new()),
@@ -98,29 +99,29 @@ impl Checker<'_> {
             }
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "list accepts zero or one positional iterable",
             ));
         };
         let call_input = source.as_call_expr();
-        let binding = call_input.and_then(|call| self.resolve(&call.func));
+        let binding = call_input.and_then(|call| self.resolve(call.func()));
         if let Some(view) = call_input
-            && let ast::Expr::Attribute(method) = &*view.func
-            && method.attr.as_str() == "keys"
+            && let ast::ExprKind::Attribute(method) = view.func().classify()
+            && method.attr().as_str() == "keys"
             && binding.is_none()
         {
             // The same non-escaping view as a key union, exhausted immediately.
             let (value, _) = self.union_operand(source)?;
-            let input = self.iteration_value(value, false, source)?;
-            return self.collect_list(input, false, element, call);
+            let input = self.iteration_value(value, false, &source)?;
+            return self.collect_list(input, false, element, &call);
         }
         if let Some(scan) = call_input
             && self.is_accumulate(scan, binding)
         {
             let args = self.accumulate_args(scan)?;
             if let Some(expected) = element {
-                self.expect(expected, args.element, source)
-                    .map_err(|_| self.unsupported_builtin("itertools.accumulate", scan))?;
+                self.expect(expected, args.element, &source)
+                    .map_err(|_| self.unsupported_builtin("itertools.accumulate", &scan))?;
             }
             if !self.graph.plain_native
                 && args.source.ty == Type::ListInt
@@ -134,12 +135,12 @@ impl Checker<'_> {
                 }));
             }
             let input = self.prepare_accumulate(scan, args)?;
-            return self.collect_list(Iteration::Prepared(input), false, element, call);
+            return self.collect_list(Iteration::Prepared(input), false, element, &call);
         }
         if !self.graph.plain_native
             && element.is_none_or(|ty| ty == Type::Int)
-            && let ast::Expr::Name(name) = source
-            && let Some(&slot) = self.names.get(name.id.as_str())
+            && let ast::ExprKind::Name(name) = source.classify()
+            && let Some(&slot) = self.names.get(name.id())
             && self.types.cursor_element(self.locals[slot]) == Some(Type::Int)
         {
             let cursor = self.expr(source)?;
@@ -181,7 +182,7 @@ impl Checker<'_> {
             }
             input => {
                 let input = input.into_iteration(self, mapped.unwrap_or(source))?;
-                self.collect_list(input, mapped.is_some(), element, call)
+                self.collect_list(input, mapped.is_some(), element, &call)
             }
         }
     }
@@ -247,10 +248,10 @@ impl Checker<'_> {
     /// Both `list(source)` and `[*source]` immediately exhaust the iterable.
     pub(super) fn collect_lazy_list(
         &mut self,
-        source: &ast::Expr,
+        source: ast::Expr<'_>,
         element: Option<Type>,
     ) -> Result<Option<Expr>, String> {
-        if let ast::Expr::Generator(generator) = source
+        if let ast::ExprKind::Generator(generator) = source.classify()
             && !self.graph.plain_native
         {
             return self.string_list_filter(
@@ -261,20 +262,20 @@ impl Checker<'_> {
         }
         let Some(call) = source
             .as_call_expr()
-            .filter(|call| self.resolve(&call.func) == Some(Binding::Intrinsic(Intrinsic::Ndiff)))
+            .filter(|call| self.resolve(call.func()) == Some(Binding::Intrinsic(Intrinsic::Ndiff)))
         else {
             return Ok(None);
         };
         self.reject_builtin_keywords(call)?;
-        let [before, after] = call.arguments.args.as_ref() else {
+        let Some([before, after]) = call.arguments().args().as_array() else {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "ndiff requires two string sequences",
             ));
         };
         let ty = self.types.list(Type::Str);
-        let mut lines = |source: &ast::Expr| -> Result<Expr, String> {
+        let mut lines = |source: ast::Expr<'_>| -> Result<Expr, String> {
             let mut value = self.expr_expected(source, Type::StringIterable)?;
             if let ExprKind::Builtin(Builtin::UnionInject, args) = &mut value.kind
                 && args[0].ty == ty
@@ -289,7 +290,7 @@ impl Checker<'_> {
         let before = lines(before)?;
         let after = lines(after)?;
         if let Some(element) = element {
-            self.expect(element, Type::Str, source)?;
+            self.expect(element, Type::Str, &source)?;
         }
         Ok(Some(Expr {
             ty,
@@ -299,15 +300,15 @@ impl Checker<'_> {
 
     /// `map` acquires its source iterator before `start` is evaluated, but
     /// conversion is lazy. Ordinary `sum` acquires its iterator afterward.
-    pub(super) fn sum_call(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn sum_call(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         self.native_sum(call).map_err(|error| {
             // Only explain a type mismatch owned by sum. Errors in a nested
             // expression such as sum([f(wrong)]) keep their original context.
-            let item = match call.arguments.args.first() {
-                Some(ast::Expr::List(list)) => list.elts.iter().any(|item| error.is_storage_mismatch(item)),
+            let item = match call.arguments().args().first() {
+                items0 if let Some(ast::ExprKind::List(list)) = items0.map(|node|node.classify()) => list.elts().iter().any(|item| error.is_storage_mismatch(&item)),
                 _ => false,
             };
-            if item || error.is_storage_mismatch(call) {
+            if item || error.is_storage_mismatch(&call) {
                 error.map_message(|message| format!("{message}. This form of sum requires integers. Use a loop for other element types"))
             } else {
                 error
@@ -315,43 +316,43 @@ impl Checker<'_> {
         })
     }
 
-    fn native_sum(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
-        if !(1..=2).contains(&call.arguments.args.len())
-            || call.arguments.keywords.len() > 1
+    fn native_sum(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
+        if !(1..=2).contains(&call.arguments().args().len())
+            || call.arguments().keywords().len() > 1
             || call
-                .arguments
-                .keywords
+                .arguments()
+                .keywords()
                 .iter()
-                .any(|keyword| keyword.arg.as_ref().map(|name| name.as_str()) != Some("start"))
-            || (call.arguments.args.len() == 2 && !call.arguments.keywords.is_empty())
+                .any(|keyword| keyword.arg().as_ref().map(|name| name.as_str()) != Some("start"))
+            || (call.arguments().args().len() == 2 && !call.arguments().keywords().is_empty())
         {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "sum accepts one iterable and an optional start",
             ));
         }
-        let source = &call.arguments.args[0];
+        let source = &call.arguments().args().at(0);
         if !self.graph.plain_native
-            && call.arguments.args.len() == 1
-            && call.arguments.keywords.is_empty()
-            && let ast::Expr::Generator(generator) = source
+            && call.arguments().args().len() == 1
+            && call.arguments().keywords().is_empty()
+            && let ast::ExprKind::Generator(generator) = source.classify()
             && let Some(sum) = self.ascii_character_sum(generator)?
         {
             return Ok(sum);
         }
         let mut method_input = None;
-        if let ast::Expr::Call(view) = source
-            && self.resolve(&view.func).is_none()
-            && let ast::Expr::Attribute(method) = &*view.func
-            && method.attr.as_str() == "values"
-            && self.class_reference(&method.value).is_none()
+        if let ast::ExprKind::Call(view) = source.classify()
+            && self.resolve(view.func()).is_none()
+            && let ast::ExprKind::Attribute(method) = view.func().classify()
+            && method.attr().as_str() == "values"
+            && self.class_reference(method.value()).is_none()
         {
-            let receiver = self.expr(&method.value)?;
+            let receiver = self.expr(method.value())?;
             if receiver.ty == Type::Unrepresented {
                 return Err(self.unsupported_call(call));
             }
-            if view.arguments.is_empty()
+            if view.arguments().is_empty()
                 && self
                     .types
                     .mapping(receiver.ty)
@@ -367,45 +368,47 @@ impl Checker<'_> {
             }
             // A first-party values method still produces its usual iterable.
             // Use the already checked receiver, including any walrus bindings.
-            method_input = Some(if view.arguments.is_empty() {
+            method_input = Some(if view.arguments().is_empty() {
                 let (Type::Class(class) | Type::StrEnum(class)) = receiver.ty else {
                     return Err(error(
                         self.source,
-                        view,
+                        &view,
                         "sum of values requires an integer-valued mapping or method returning an integer iterable",
                     ));
                 };
                 let iterable = self.iteration_method_call(view, method, class, receiver)?;
-                self.iteration_value(iterable, false, view)?
+                self.iteration_value(iterable, false, &view)?
             } else {
                 self.mapping_values_iteration(view, method, receiver)?
             });
         }
         if !self.graph.plain_native
-            && let ast::Expr::ListComp(display) = source
+            && let ast::ExprKind::ListComp(display) = source.classify()
         {
             // The exact integer reduction preserves the order of the eager comprehension.
             let plan = imre_ast::comprehension::Plan::new(
-                &display.generators,
-                imre_ast::comprehension::Output::List(&display.elt),
+                display.generators(),
+                imre_ast::comprehension::Output::List(display.elt()),
             );
             let subtotal =
                 self.comprehension_display(&plan, comprehensions::Collector::IntegerSum, None)?;
             let start = self.integer_fold_start(call)?;
             return Ok(add_start(subtotal, start));
         }
-        let infer_elements = matches!(source, ast::Expr::Generator(_) | ast::Expr::Tuple(_))
-            || matches!(source, ast::Expr::List(items) if !items.elts.is_empty());
+        let infer_elements = matches!(
+            source.classify(),
+            ast::ExprKind::Generator(_) | ast::ExprKind::Tuple(_)
+        ) || matches!(source.classify(), ast::ExprKind::List(items) if !items.elts().is_empty());
         let mut zip_sum = None;
         let (input, convert) = if let Some(input) = method_input {
             (input, false)
-        } else if let ast::Expr::Generator(generator) = source
+        } else if let ast::ExprKind::Generator(generator) = source.classify()
             && self.zip_sum_rhs == Some(call.range())
         {
             let input = self.generator_input(generator, None, Some(&mut zip_sum), None)?;
             (Iteration::Prepared(input), false)
         } else {
-            self.consumer_input(source, (!infer_elements).then_some(Type::Int))?
+            self.consumer_input(*source, (!infer_elements).then_some(Type::Int))?
         };
         let start = self.integer_fold_start(call)?;
         let iterable = match input {
@@ -472,7 +475,7 @@ impl Checker<'_> {
 
     /// An immediate reducer can consume the checked fields of a homogeneous
     /// tuple literal as a private list. Evaluation order stays unchanged.
-    pub(super) fn reduction_operand(&mut self, operand: &ast::Expr) -> Result<Expr, String> {
+    pub(super) fn reduction_operand(&mut self, operand: ast::Expr<'_>) -> Result<Expr, String> {
         let mut value = self.expr(operand)?;
         if let ExprKind::Tuple(items) = &mut value.kind {
             let element = items.first().map_or(Type::Int, |v| v.ty);
@@ -487,14 +490,14 @@ impl Checker<'_> {
     }
 
     /// Call the shared reducer when the operand storage and successful return type are known.
-    pub(super) fn sumprod_call(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
-        let ([left, right], []) = (
-            call.arguments.args.as_ref(),
-            call.arguments.keywords.as_ref(),
+    pub(super) fn sumprod_call(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
+        let (Some([left, right]), Some([])) = (
+            call.arguments().args().as_array(),
+            call.arguments().keywords().as_array(),
         ) else {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "checked math.sumprod requires two positional arguments",
             ));
         };
@@ -513,7 +516,7 @@ impl Checker<'_> {
                 if value.ty != floats {
                     return Err(error(
                         self.source,
-                        call,
+                        &call,
                         "checked math.sumprod requires matching integer or float elements in lists or tuple literals",
                     ));
                 }
@@ -533,28 +536,28 @@ impl Checker<'_> {
     }
 
     /// Multiply in iteration order, preserving the starting type on empty input.
-    pub(super) fn math_product(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
-        let [source] = call.arguments.args.as_ref() else {
+    pub(super) fn math_product(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
+        let Some([source]) = call.arguments().args().as_array() else {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "math.prod requires one positional iterable",
             ));
         };
-        if call.arguments.keywords.len() > 1
-            || call.arguments.keywords.first().is_some_and(|keyword| {
-                keyword.arg.as_ref().map(|name| name.as_str()) != Some("start")
+        if call.arguments().keywords().len() > 1
+            || call.arguments().keywords().first().is_some_and(|keyword| {
+                keyword.arg().as_ref().map(|name| name.as_str()) != Some("start")
             })
         {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "math.prod accepts only the keyword argument start",
             ));
         }
         let (input, convert) = self.consumer_input(source, None)?;
-        let start = match call.arguments.keywords.first() {
-            Some(kw) => self.expr(&kw.value)?,
+        let start = match call.arguments().keywords().first() {
+            Some(kw) => self.expr(kw.value())?,
             None => Expr::integer("1"),
         };
         let floats = !convert
@@ -572,7 +575,7 @@ impl Checker<'_> {
         if start.ty == Type::Float || floats {
             return self.float_product(call, input, start, convert);
         }
-        self.expect(Type::Int, start.ty, call)?;
+        self.expect(Type::Int, start.ty, &call)?;
         let result = self.hidden(Type::Int);
         self.integer_fold(call, input, start, result, convert, Binary::Multiply)
     }
@@ -580,7 +583,7 @@ impl Checker<'_> {
     /// Evaluates the iterable and start in order, then folds each yielded value.
     fn integer_fold(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         input: Iteration,
         start: Expr,
         result: usize,
@@ -595,8 +598,13 @@ impl Checker<'_> {
             _ => None,
         };
         let accept_bool = matches!(operation, Binary::Multiply)
-            || matches!(call.arguments.args[0], ast::Expr::Generator(_))
-            || self.named_generators.contains(&call.arguments.args[0])
+            || matches!(
+                call.arguments().args().at(0).classify(),
+                ast::ExprKind::Generator(_)
+            )
+            || self
+                .named_generators
+                .contains(call.arguments().args().at(0))
             || tuple.and_then(|ty| self.types.homogeneous_tuple_element(ty)) == Some(Type::Bool);
         let mut body = Vec::new();
         let mut clear = vec![result];
@@ -616,10 +624,10 @@ impl Checker<'_> {
             Vec::new()
         };
         body.extend(
-            self.expand_items_after(input, call, after, |checker, value| {
+            self.expand_items_after(input, &call, after, |checker, value| {
                 let as_int = convert || (accept_bool && value.ty == Type::Bool);
-                let value = checker.consumer_value(value, as_int, call)?;
-                checker.expect(Type::Int, value.ty, call)?;
+                let value = checker.consumer_value(value, as_int, &call)?;
+                checker.expect(Type::Int, value.ty, &call)?;
                 Ok(vec![Statement::Assign(
                     result,
                     Expr {
@@ -645,15 +653,15 @@ impl Checker<'_> {
     }
 
     /// Checks the optional starting value after checking the eager first argument.
-    fn integer_fold_start(&mut self, call: &ast::ExprCall) -> Result<Option<Expr>, String> {
-        call.arguments
-            .args
+    fn integer_fold_start(&mut self, call: ast::ExprCall<'_>) -> Result<Option<Expr>, String> {
+        call.arguments()
+            .args()
             .get(1)
             .or_else(|| {
-                call.arguments
-                    .keywords
+                call.arguments()
+                    .keywords()
                     .first()
-                    .map(|keyword| &keyword.value)
+                    .map(|keyword| keyword.value())
             })
             .map(|start| self.expr_expected(start, Type::Int))
             .transpose()
@@ -663,7 +671,7 @@ impl Checker<'_> {
     /// Its input is evaluated now; each conversion stays inside the consumer.
     pub(super) fn consumer_input(
         &mut self,
-        expression: &ast::Expr,
+        expression: ast::Expr<'_>,
         element: Option<Type>,
     ) -> Result<(Iteration, bool), String> {
         let (input, mapped) = self.consumer_source(expression, element)?;
@@ -675,15 +683,15 @@ impl Checker<'_> {
 
     fn consumer_source<'e>(
         &mut self,
-        expression: &'e ast::Expr,
+        expression: ast::Expr<'e>,
         element: Option<Type>,
-    ) -> Result<(ExpansionSource, Option<&'e ast::Expr>), String> {
-        if let ast::Expr::Call(call) = expression
+    ) -> Result<(ExpansionSource, Option<ast::Expr<'e>>), String> {
+        if let ast::ExprKind::Call(call) = expression.classify()
             && let Some(mapped) = self.bound_callback_pipeline(call)
         {
             let source = match mapped {
                 pipelines::CallbackPipeline::MapBuiltin { converter, source }
-                    if converter.id == "int" =>
+                    if converter.id() == "int" =>
                 {
                     source
                 }
@@ -699,10 +707,10 @@ impl Checker<'_> {
                     return Ok((ExpansionSource::Iteration(Iteration::Prepared(input)), None));
                 }
             };
-            if !call.arguments.keywords.is_empty() {
+            if !call.arguments().keywords().is_empty() {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "map requires the builtin int converter and one concrete iterable",
                 ));
             }

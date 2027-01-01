@@ -60,7 +60,7 @@ impl Checker<'_> {
         &mut self,
         op: Intrinsic,
         expected: Option<Type>,
-        site: &ast::Expr,
+        site: ast::Expr<'_>,
     ) -> Result<Expr, String> {
         let params = expected
             .and_then(|ty| self.types.signature(ty))
@@ -113,7 +113,7 @@ impl Checker<'_> {
             _ => {
                 return Err(error(
                     self.source,
-                    site,
+                    &site,
                     "shutil callback requires its positional path arguments and optional rmtree ignore_errors flag",
                 ));
             }
@@ -121,12 +121,15 @@ impl Checker<'_> {
         Ok(self.shutil_helper(params, result, op, args, None))
     }
 
-    pub(super) fn shutil_ignore_patterns(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn shutil_ignore_patterns(
+        &mut self,
+        call: ast::ExprCall<'_>,
+    ) -> Result<Expr, String> {
         self.reject_builtin_keywords(call)?;
         calls::reject_unpacking(call, self.source)?;
         let values = call
-            .arguments
-            .args
+            .arguments()
+            .args()
             .iter()
             .map(|pattern| self.expr(pattern))
             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -134,7 +137,7 @@ impl Checker<'_> {
         if !matches!(ty, Type::Str | Type::Bytes) || values.iter().any(|v| v.ty != ty) {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "ignore_patterns requires string or bytes patterns of the same type",
             ));
         }
@@ -162,21 +165,21 @@ impl Checker<'_> {
         ))
     }
 
-    fn shutil_path_arg(&mut self, expr: &ast::Expr) -> Result<Expr, String> {
+    fn shutil_path_arg(&mut self, expr: ast::Expr<'_>) -> Result<Expr, String> {
         let value = self.expr(expr)?;
         if matches!(value.ty, Type::Str | Type::Bytes | Type::Path) {
             Ok(value)
         } else {
             Err(error(
                 self.source,
-                expr,
+                &expr,
                 "expected str, bytes or pathlib.Path",
             ))
         }
     }
 
     /// A builtin copier needs only the metadata flag; a custom copier keeps its callable owner.
-    fn shutil_copy_function(&mut self, expr: &ast::Expr) -> Result<Expr, String> {
+    fn shutil_copy_function(&mut self, expr: ast::Expr<'_>) -> Result<Expr, String> {
         let stat = match self.resolve(expr) {
             Some(Binding::Intrinsic(Intrinsic::Copy(ir::CopyOperation::Copy))) => false,
             Some(Binding::Intrinsic(Intrinsic::Copy(ir::CopyOperation::Copy2))) => true,
@@ -208,7 +211,7 @@ impl Checker<'_> {
                 if self.types.signature(value.ty).is_none() {
                     return Err(error(
                         self.source,
-                        expr,
+                        &expr,
                         "copy_function must accept source and destination paths",
                     ));
                 }
@@ -236,7 +239,7 @@ impl Checker<'_> {
 
     pub(super) fn shutil_move(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         inside: bool,
     ) -> Result<Expr, String> {
         calls::reject_unpacking(call, self.source)?;
@@ -282,7 +285,7 @@ impl Checker<'_> {
                 {
                     return Err(error(
                         self.source,
-                        call,
+                        &call,
                         "move copy_function must accept both original and joined paths",
                     ));
                 }
@@ -293,7 +296,7 @@ impl Checker<'_> {
         Ok(self.ordered_builtin(Builtin::process(op), result, args))
     }
 
-    pub(super) fn shutil_copytree(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn shutil_copytree(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         calls::reject_unpacking(call, self.source)?;
         let none = Expr::none();
         let params = [
@@ -333,7 +336,7 @@ impl Checker<'_> {
             let Some((params, result)) = self.types.signature(filter.ty) else {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "ignore must accept a directory and its entry names",
                 ));
             };
@@ -346,7 +349,7 @@ impl Checker<'_> {
             {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "ignore must accept a path and a list of names and return a list or set of the same names",
                 ));
             }
@@ -357,7 +360,7 @@ impl Checker<'_> {
         {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "copy_function parameters must match the two filesystem path types",
             ));
         }
@@ -370,7 +373,7 @@ impl Checker<'_> {
         ))
     }
 
-    pub(super) fn shutil_rmtree(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn shutil_rmtree(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         calls::reject_unpacking(call, self.source)?;
         let none = Expr::none();
         let params = [
@@ -407,12 +410,12 @@ impl Checker<'_> {
                 (4, _) if checker.types.payload(v.ty) == Some(Type::Int) => Ok(v),
                 (4, _) => Err(error(
                     checker.source,
-                    expr,
+                    &expr,
                     "rmtree dir_fd requires an integer or None",
                 )),
                 _ => Err(error(
                     checker.source,
-                    expr,
+                    &expr,
                     "rmtree error callbacks require a supported callable",
                 )),
             }
@@ -427,7 +430,7 @@ impl Checker<'_> {
     pub(super) fn shutil_copy(
         &mut self,
         op: ir::CopyOperation,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
         calls::reject_unpacking(call, self.source)?;
         let params = [
@@ -436,7 +439,7 @@ impl Checker<'_> {
             ParameterKind::KeywordOnly.parameter("follow_symlinks", Type::Bool, None),
         ];
         // The native copy ABI supplies its flag when Python supplied only the two paths.
-        let params = if call.arguments.find_keyword("follow_symlinks").is_some() {
+        let params = if call.arguments().find_keyword("follow_symlinks").is_some() {
             &params[..]
         } else {
             &params[..2]
@@ -451,7 +454,7 @@ impl Checker<'_> {
             } else {
                 Err(error(
                     checker.source,
-                    expr,
+                    &expr,
                     "expected str, bytes or pathlib.Path",
                 ))
             }

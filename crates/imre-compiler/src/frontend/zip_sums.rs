@@ -14,61 +14,81 @@ pub(super) struct Sum {
 }
 
 /// Only neighboring direct assignments can fuse. Other consumers need no saved iterator state.
-pub(super) fn rhs(statement: &ast::Stmt) -> Option<TextRange> {
-    let value = match statement {
-        ast::Stmt::Assign(assign) if matches!(assign.targets.as_slice(), [ast::Expr::Name(_)]) => {
-            &*assign.value
+pub(super) fn rhs(statement: ast::Stmt<'_>) -> Option<TextRange> {
+    let value = match statement.classify() {
+        ast::StmtKind::Assign(assign)
+            if matches!(
+                assign
+                    .targets()
+                    .as_array()
+                    .map(|nodes| nodes.map(|node| node.classify())),
+                Some([ast::ExprKind::Name(_)])
+            ) =>
+        {
+            &assign.value()
         }
-        ast::Stmt::AnnAssign(assign) if matches!(&*assign.target, ast::Expr::Name(_)) => {
-            assign.value.as_deref()?
+        ast::StmtKind::AnnAssign(assign)
+            if matches!(assign.target().classify(), ast::ExprKind::Name(_)) =>
+        {
+            &assign.value()?
         }
         _ => return None,
     };
-    let ast::Expr::Call(call) = value else {
+    let ast::ExprKind::Call(call) = value.classify() else {
         return None;
     };
-    (matches!(&*call.func, ast::Expr::Name(name) if name.id == "sum")
-        && matches!(call.arguments.args.as_slice(), [ast::Expr::Generator(_)])
-        && call.arguments.keywords.is_empty())
+    (matches!(call.func().classify(), ast::ExprKind::Name(name) if name.id() == "sum")
+        && matches!(
+            call.arguments()
+                .args()
+                .as_array()
+                .map(|nodes| nodes.map(|node| node.classify())),
+            Some([ast::ExprKind::Generator(_)])
+        )
+        && call.arguments().keywords().is_empty())
     .then_some(call.range())
 }
 
 /// Both inputs are stable rooted lists. The generator binds two fresh locals and pulls every row.
 pub(super) fn lists<'a>(
     checker: &Checker<'_>,
-    generator: &'a ast::ExprGenerator,
+    generator: ast::ExprGenerator<'a>,
 ) -> Option<([usize; 2], [&'a str; 2])> {
-    let [clause] = generator.generators.as_slice() else {
+    let [clause] = generator.generators().as_array()?;
+    let ast::ExprKind::Call(zip) = clause.iter().classify() else {
         return None;
     };
-    let ast::Expr::Call(zip) = &clause.iter else {
+    let [strict] = zip.arguments().keywords().as_array()?;
+    let Some([ast::ExprKind::Name(left), ast::ExprKind::Name(right)]) = zip
+        .arguments()
+        .args()
+        .as_array()
+        .map(|nodes| nodes.map(|node| node.classify()))
+    else {
         return None;
     };
-    let [strict] = zip.arguments.keywords.as_slice() else {
+    let Some([ast::ExprKind::Name(a), ast::ExprKind::Name(b)]) = pattern_elements(clause.target())?
+        .as_array()
+        .map(|nodes| nodes.map(|node| node.classify()))
+    else {
         return None;
     };
-    let [ast::Expr::Name(left), ast::Expr::Name(right)] = zip.arguments.args.as_slice() else {
-        return None;
-    };
-    let [ast::Expr::Name(a), ast::Expr::Name(b)] = pattern_elements(&clause.target)? else {
-        return None;
-    };
-    if !clause.ifs.is_empty()
-        || a.id == b.id
-        || !checker.unshadowed_builtin(&zip.func, "zip")
-        || strict.arg.as_deref() != Some("strict")
-        || !matches!(&strict.value, ast::Expr::BooleanLiteral(value) if value.value)
+    if !clause.ifs().is_empty()
+        || a.id() == b.id()
+        || !checker.unshadowed_builtin(zip.func(), "zip")
+        || strict.arg().as_deref() != Some("strict")
+        || !matches!(strict.value().classify(), ast::ExprKind::BooleanLiteral(value) if value.value())
     {
         return None;
     }
     let lists = [
-        *checker.names.get(left.id.as_str())?,
-        *checker.names.get(right.id.as_str())?,
+        *checker.names.get(left.id())?,
+        *checker.names.get(right.id())?,
     ];
     lists
         .iter()
         .all(|&slot| matches!(checker.locals[slot], Type::ListInt | Type::List(_)))
-        .then_some((lists, [a.id.as_str(), b.id.as_str()]))
+        .then_some((lists, [a.id(), b.id()]))
 }
 
 pub(super) fn fuse(functions: &mut [ir::Function], id: usize, sums: &HashMap<usize, Sum>) {

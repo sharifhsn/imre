@@ -38,36 +38,35 @@ fn type_error(message: &str) -> Statement {
 
 /// Expand exactly the same bounded attribute path during reachability and lowering.
 pub(crate) fn attrgetter_lookup(
-    factory: &ast::ExprCall,
-    call: &ast::ExprCall,
-) -> Option<ast::Expr> {
-    let ([ast::Expr::StringLiteral(path)], [operand]) = (
-        factory.arguments.args.as_ref(),
-        call.arguments.args.as_ref(),
+    factory: ast::ExprCall<'_>,
+    call: ast::ExprCall<'_>,
+) -> Option<ast::Tree<ast::kind::Expr>> {
+    let (Some([ast::ExprKind::StringLiteral(path)]), Some([operand])) = (
+        factory
+            .arguments()
+            .args()
+            .as_array()
+            .map(|nodes| nodes.map(|node| node.classify())),
+        call.arguments().args().as_array(),
     ) else {
         return None;
     };
-    let parts = path.value.to_str().split('.');
+    let parts = path.value().to_str().split('.');
     // A long runtime string must not manufacture unbounded recursive compiler nodes.
-    if !factory.arguments.keywords.is_empty()
-        || !call.arguments.keywords.is_empty()
+    if !factory.arguments().keywords().is_empty()
+        || !call.arguments().keywords().is_empty()
         || operand.is_starred_expr()
         || parts.clone().nth(8).is_some()
     {
         return None;
     }
     let range = call.range();
-    let mut lookup = operand.clone();
+    let mut builder = ast::Builder::for_rewrite();
+    let mut lookup = builder.copy_node(operand);
     for part in parts {
-        lookup = ast::Expr::Attribute(ast::ExprAttribute {
-            node_index: ast::AtomicNodeIndex::NONE,
-            range,
-            value: Box::new(lookup),
-            attr: ast::Identifier::new(part, range),
-            ctx: ast::ExprContext::Load,
-        });
+        lookup = syntax::member(&mut builder, range, lookup, part).into();
     }
-    Some(lookup)
+    Some(builder.finish_tree(lookup))
 }
 
 impl Checker<'_> {
@@ -82,32 +81,37 @@ impl Checker<'_> {
     /// A literal, single-path getter can use the receiver's ordinary native attribute loads.
     pub(super) fn literal_attrgetter_call(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Option<Expr>, String> {
-        let ast::Expr::Call(factory) = call.func.as_ref() else {
+        let ast::ExprKind::Call(factory) = call.func().classify() else {
             return Ok(None);
         };
-        if self.resolve(&factory.func) != Some(Binding::Intrinsic(Intrinsic::AttrGetter)) {
+        if self.resolve(factory.func()) != Some(Binding::Intrinsic(Intrinsic::AttrGetter)) {
             return Ok(None);
         }
         let lookup =
-            attrgetter_lookup(factory, call).ok_or_else(|| self.runtime_attrgetter(call))?;
-        self.expr(&lookup).map(Some)
+            attrgetter_lookup(factory, call).ok_or_else(|| self.runtime_attrgetter(&call))?;
+        self.expr(lookup.root()).map(Some)
     }
 
     /// Check each argument in source order and hold it across the later calls.
     fn wrapper_arguments<const N: usize>(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         names: [&str; N],
     ) -> Result<(calls::ArgumentScope, [Expr; N], [bool; 2]), String> {
-        let mut supplied = call.arguments.args.iter().enumerate().collect::<Vec<_>>();
-        for keyword in &call.arguments.keywords {
+        let mut supplied = call
+            .arguments()
+            .args()
+            .iter()
+            .enumerate()
+            .collect::<Vec<_>>();
+        for keyword in call.arguments().keywords() {
             let index = names
                 .iter()
-                .position(|name| keyword.arg.as_deref() == Some(*name))
-                .ok_or_else(|| error(self.source, keyword, "unsupported wrapper keyword"))?;
-            supplied.push((index, &keyword.value));
+                .position(|name| keyword.arg().as_deref() == Some(*name))
+                .ok_or_else(|| error(self.source, &keyword, "unsupported wrapper keyword"))?;
+            supplied.push((index, keyword.value()));
         }
         let mut fields: [Option<Expr>; N] = std::array::from_fn(|_| None);
         let mut scope = calls::ArgumentScope::default();
@@ -115,14 +119,14 @@ impl Checker<'_> {
             let slot = fields
                 .get_mut(index)
                 .filter(|slot| slot.is_none())
-                .ok_or_else(|| error(self.source, node, "invalid wrapper argument binding"))?;
+                .ok_or_else(|| error(self.source, &node, "invalid wrapper argument binding"))?;
             let value = self.expr(node)?;
             *slot = Some(scope.hold(self, value));
         }
         if fields[..N - 2].iter().any(Option::is_none) {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "native wrapper updates require a wrapped function",
             ));
         }
@@ -134,7 +138,7 @@ impl Checker<'_> {
             .iter()
             .any(|field| field.as_ref().is_some_and(|value| value.ty != empty))
         {
-            return Err(self.unsupported_builtin("copying wrapper metadata", call));
+            return Err(self.unsupported_builtin("copying wrapper metadata", &call));
         }
         let copy = [fields[N - 2].is_none(), fields[N - 1].is_none()];
         Ok((
@@ -178,15 +182,15 @@ impl Checker<'_> {
         })
     }
 
-    pub(super) fn update_wrapper(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn update_wrapper(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         let (scope, [wrapper, wrapped, _, _], copy) =
             self.wrapper_arguments(call, ["wrapper", "wrapped", "assigned", "updated"])?;
-        Ok(scope.finish(self.attach_wrapped(wrapper, wrapped, copy, call)?))
+        Ok(scope.finish(self.attach_wrapped(wrapper, wrapped, copy, &call)?))
     }
 
     pub(super) fn wraps_config(
         &mut self,
-        config: &ast::ExprCall,
+        config: ast::ExprCall<'_>,
     ) -> Result<(calls::ArgumentScope, Expr, [bool; 2]), String> {
         let (scope, [wrapped, _, _], copy) =
             self.wrapper_arguments(config, ["wrapped", "assigned", "updated"])?;
@@ -196,27 +200,35 @@ impl Checker<'_> {
     /// An immediate decorator application can consume the partial without exposing it.
     pub(super) fn apply_wraps(
         &mut self,
-        config: &ast::ExprCall,
-        call: &ast::ExprCall,
+        config: ast::ExprCall<'_>,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
         let (scope, wrapped, copy) = self.wraps_config(config)?;
-        let node = match (
-            call.arguments.args.as_ref(),
-            call.arguments.keywords.as_ref(),
-        ) {
-            ([node], []) => node,
-            ([], [key]) if key.arg.as_deref() == Some("wrapper") => &key.value,
+        let node = match (call.arguments().args(), call.arguments().keywords()) {
+            (items0, items1)
+                if let Some([node]) = items0.as_array()
+                    && let Some([]) = items1.as_array() =>
+            {
+                node
+            }
+            (items0, items1)
+                if let Some([]) = items0.as_array()
+                    && let Some([key]) = items1.as_array()
+                    && key.arg().as_deref() == Some("wrapper") =>
+            {
+                key.value()
+            }
             _ => {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "an immediate wraps decorator needs a single wrapper",
                 ));
             }
         };
         let wrapper = self.expr(node)?;
-        let result = self.attach_wrapped(wrapper, wrapped, copy, call)?;
-        if let [keyword] = call.arguments.keywords.as_ref() {
+        let result = self.attach_wrapped(wrapper, wrapped, copy, &call)?;
+        if let Some([keyword]) = call.arguments().keywords().as_array() {
             // The stub calls this parameter `f`; the actual partial calls
             // update_wrapper, whose first parameter is named `wrapper`.
             self.graph
@@ -229,23 +241,39 @@ impl Checker<'_> {
 
     /// Evaluate the callable, iterable and optional seed before acquiring the iterator.
     /// Without a seed, the first item becomes the accumulator without a callback.
-    pub(super) fn reduce_call(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
-        let args = &call.arguments;
-        let [function, source, rest @ ..] = args.args.as_ref() else {
+    pub(super) fn reduce_call(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
+        let args = &call.arguments();
+        let Some(([function, source], rest)) = args.args().split_first_chunk() else {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "reduce requires a function and an iterable",
             ));
         };
-        let initial = match (rest, args.keywords.as_ref()) {
-            ([], []) => None,
-            ([initial], []) => Some(initial),
-            ([], [kw]) if kw.arg.as_deref() == Some("initial") => Some(&kw.value),
+        let initial = match (rest, args.keywords()) {
+            (items0, items1)
+                if let Some([]) = items0.as_array()
+                    && let Some([]) = items1.as_array() =>
+            {
+                None
+            }
+            (items0, items1)
+                if let Some([initial]) = items0.as_array()
+                    && let Some([]) = items1.as_array() =>
+            {
+                Some(initial)
+            }
+            (items0, items1)
+                if let Some([]) = items0.as_array()
+                    && let Some([kw]) = items1.as_array()
+                    && kw.arg().as_deref() == Some("initial") =>
+            {
+                Some(kw.value())
+            }
             _ => {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "reduce accepts one optional initial value",
                 ));
             }
@@ -260,7 +288,10 @@ impl Checker<'_> {
         };
         let add = self.collection_binding(function)
             == Some(Binding::Intrinsic(Intrinsic::Named("operator.add")));
-        let checked = if add || definition.is_some() || matches!(function, ast::Expr::Lambda(_)) {
+        let checked = if add
+            || definition.is_some()
+            || matches!(function.classify(), ast::ExprKind::Lambda(_))
+        {
             None
         } else if let Some(binding) = self.local_function_binding(function) {
             Some(self.local_callback(binding, function)?)
@@ -284,7 +315,7 @@ impl Checker<'_> {
         let mut body = Vec::new();
         let mut clear = Vec::new();
         let input = self.expansion_input(source, item_hint)?;
-        let mut input = self.prepare_iteration(input, source, false)?;
+        let mut input = self.prepare_iteration(input, &source, false)?;
         self.hint_empty_iteration(&input, item_hint.or(acc_hint));
         let item = self.locals[input.value];
         body.append(&mut input.evaluate);
@@ -298,12 +329,12 @@ impl Checker<'_> {
         } else {
             let callback = if let Some(checked) = checked {
                 checked
-            } else if let ast::Expr::Lambda(lambda) = function {
+            } else if let ast::ExprKind::Lambda(lambda) = function.classify() {
                 self.lambda_value(lambda, Some(vec![accumulator, item]), None)?
             } else {
                 let signature = definition.unwrap();
                 let expected = self.types.callable(vec![accumulator, item], accumulator);
-                self.callable_value(&signature, None, Some(expected), function)?
+                self.callable_value(&signature, None, Some(expected), &function)?
             };
             let slot = self.hidden(callback.ty);
             body.insert(0, Statement::Assign(slot, callback));
@@ -322,7 +353,7 @@ impl Checker<'_> {
             Some(slot)
         };
         body.extend(
-            self.expand_items(Iteration::Prepared(input), call, |checker, item| {
+            self.expand_items(Iteration::Prepared(input), &call, |checker, item| {
                 let step = if let Some(callback_slot) = callback_slot
                     && let Some((params, returns)) =
                         checker.types.signature(checker.locals[callback_slot])
@@ -330,13 +361,13 @@ impl Checker<'_> {
                     let [left, right] = params.as_slice() else {
                         return Err(error(
                             checker.source,
-                            function,
+                            &function,
                             "reduce requires a binary callable",
                         ));
                     };
                     let args = ir::CallArgs::positional(vec![
-                        checker.coerce(checker.local(result), *left, function)?,
-                        checker.coerce(item.clone(), *right, function)?,
+                        checker.coerce(checker.local(result), *left, &function)?,
+                        checker.coerce(item.clone(), *right, &function)?,
                     ]);
                     let value = Expr {
                         ty: returns,
@@ -345,12 +376,16 @@ impl Checker<'_> {
                             args,
                         },
                     };
-                    Statement::Assign(result, checker.coerce(value, accumulator, function)?)
+                    Statement::Assign(result, checker.coerce(value, accumulator, &function)?)
                 } else if let Some(callback_slot) = callback_slot {
                     // Exact noncallable values are valid until a step actually calls one.
                     let name =
                         noncallable_type(checker.locals[callback_slot]).ok_or_else(|| {
-                            error(checker.source, function, "unsupported reduce callback type")
+                            error(
+                                checker.source,
+                                &function,
+                                "unsupported reduce callback type",
+                            )
                         })?;
                     type_error(&format!("'{name}' object is not callable"))
                 } else {
@@ -360,7 +395,7 @@ impl Checker<'_> {
                         item.clone(),
                         function,
                     )?;
-                    Statement::Assign(result, checker.coerce(value, accumulator, function)?)
+                    Statement::Assign(result, checker.coerce(value, accumulator, &function)?)
                 };
                 Ok(vec![if let Some(slot) = missing {
                     Statement::If(

@@ -4,14 +4,18 @@ use super::*;
 use crate::types::TupleOrigin;
 
 impl Checker<'_> {
-    pub(super) fn clock_parts(&mut self, call: &ast::ExprCall, utc: bool) -> Result<Expr, String> {
+    pub(super) fn clock_parts(
+        &mut self,
+        call: ast::ExprCall<'_>,
+        utc: bool,
+    ) -> Result<Expr, String> {
         self.reject_builtin_keywords(call)?;
-        let stamp = match call.arguments.args.as_ref() {
-            [] => Expr {
+        let stamp = match call.arguments().args() {
+            items0 if let Some([]) = items0.as_array() => Expr {
                 ty: Type::Float,
                 kind: ExprKind::Builtin(Builtin::WallTime, vec![]),
             },
-            [arg] => {
+            items0 if let Some([arg]) = items0.as_array() => {
                 let val = self.expr(arg)?;
                 match val.ty {
                     Type::Float => val,
@@ -28,7 +32,7 @@ impl Checker<'_> {
                     _ => {
                         return Err(error(
                             self.source,
-                            arg,
+                            &arg,
                             "a clock timestamp must be an integer or float",
                         ));
                     }
@@ -37,7 +41,7 @@ impl Checker<'_> {
             _ => {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "a clock conversion takes at most one timestamp",
                 ));
             }
@@ -64,12 +68,12 @@ fn op(builtin: Builtin, ty: Type, args: Vec<Expr>) -> Expr {
 }
 
 impl Checker<'_> {
-    pub(super) fn mktime(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn mktime(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         self.reject_builtin_keywords(call)?;
-        let [arg] = call.arguments.args.as_ref() else {
+        let Some([arg]) = call.arguments().args().as_array() else {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "mktime takes one positional argument",
             ));
         };
@@ -134,15 +138,15 @@ impl Checker<'_> {
         Ok(scope.finish(op(Builtin::Mktime, Type::Float, args)))
     }
 
-    pub(super) fn struct_time_new(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn struct_time_new(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         self.reject_builtin_keywords(call)?;
-        let [arg] = call.arguments.args.as_ref() else {
-            return Err(error(self.source, call, "struct_time takes a sequence"));
+        let Some([arg]) = call.arguments().args().as_array() else {
+            return Err(error(self.source, &call, "struct_time takes a sequence"));
         };
         let mut scope = calls::ArgumentScope::default();
-        let fields = if let ast::Expr::List(list) = arg {
+        let fields = if let ast::ExprKind::List(list) = arg.classify() {
             let mut fields = Vec::new();
-            for item in &list.elts {
+            for item in list.elts() {
                 let value = self.expr(item)?;
                 fields.push(scope.hold(self, value));
             }
@@ -163,8 +167,8 @@ impl Checker<'_> {
                 };
                 let extra_ty = self.types.optional(element);
                 let extra = |n| -> Result<Expr, String> {
-                    let present = self.coerce(item(n), extra_ty, arg)?;
-                    let absent = self.coerce(Expr::none(), extra_ty, arg)?;
+                    let present = self.coerce(item(n), extra_ty, &arg)?;
+                    let absent = self.coerce(Expr::none(), extra_ty, &arg)?;
                     let test =
                         pipelines::compare(Compare::Greater, count.clone(), Expr::integer(n));
                     Ok(Expr {
@@ -204,7 +208,7 @@ impl Checker<'_> {
                 }
                 return Err(error(
                     self.source,
-                    arg,
+                    &arg,
                     "struct_time needs a concrete sequence",
                 ));
             }
@@ -249,8 +253,8 @@ impl Checker<'_> {
             return Ok(scope.finish(result));
         }
         let empty = Expr::none();
-        let zone = self.coerce(fields[9].clone(), attrs[0], arg)?;
-        let offset = self.coerce(fields.get(10).cloned().unwrap_or(empty), attrs[1], arg)?;
+        let zone = self.coerce(fields[9].clone(), attrs[0], &arg)?;
+        let offset = self.coerce(fields.get(10).cloned().unwrap_or(empty), attrs[1], &arg)?;
         let result = scope.hold(self, result);
         let attach = op(
             Builtin::TimeExtras,
@@ -263,12 +267,12 @@ impl Checker<'_> {
     pub(super) fn struct_time_field(
         &self,
         value: Expr,
-        node: &ast::ExprAttribute,
+        node: ast::ExprAttribute<'_>,
         declaration: &crate::types::NamedTuple,
     ) -> Result<Expr, String> {
-        match node.attr.as_str() {
+        match node.attr().as_str() {
             "tm_zone" | "tm_gmtoff" => {
-                let zone = node.attr.as_str() == "tm_zone";
+                let zone = node.attr().as_str() == "tm_zone";
                 Ok(op(
                     Builtin::TimeExtra(zone),
                     self.types.time_attributes(value.ty).unwrap()[usize::from(!zone)],
@@ -285,9 +289,9 @@ impl Checker<'_> {
 
     pub(super) fn struct_time_class_field(
         &self,
-        node: &ast::ExprAttribute,
+        node: ast::ExprAttribute<'_>,
     ) -> Result<Expr, String> {
-        let n = match node.attr.as_str() {
+        let n = match node.attr().as_str() {
             "n_fields" => 11,
             "n_sequence_fields" => 9,
             "n_unnamed_fields" => 0,
@@ -302,7 +306,7 @@ impl Checker<'_> {
             _ => {
                 return Err(error(
                     self.source,
-                    node,
+                    &node,
                     "unsupported time.struct_time class attribute",
                 ));
             }

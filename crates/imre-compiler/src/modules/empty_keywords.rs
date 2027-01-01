@@ -23,8 +23,8 @@ impl EmptyKeywords {
             if !source.source.contains("**") {
                 continue;
             }
-            for stmt in &source.parsed.syntax().body {
-                let ast::Stmt::FunctionDef(f) = stmt else {
+            for stmt in source.parsed.syntax().body() {
+                let ast::StmtKind::FunctionDef(f) = stmt.classify() else {
                     continue;
                 };
                 let mut scan = Uses {
@@ -35,10 +35,10 @@ impl EmptyKeywords {
                 };
                 // All parameters, including *args and **kwargs, are bound
                 // on entry even when a branch also stores an empty display.
-                for p in f.parameters.iter() {
+                for p in f.parameters().iter() {
                     scan.escaped.insert(p.name().to_string());
                 }
-                for statement in &f.body {
+                for statement in f.body() {
                     scan.visit_stmt(statement);
                 }
                 for (name, (displays, expansions)) in scan.names {
@@ -66,17 +66,19 @@ struct Uses<'a> {
 }
 
 impl<'a> Uses<'_> {
-    fn assignment(&mut self, target: &'a ast::Expr, value: &'a ast::Expr) {
-        match (target, value) {
-            (ast::Expr::Name(n), ast::Expr::Dict(d)) if d.items.is_empty() => {
+    fn assignment(&mut self, target: ast::Expr<'a>, value: ast::Expr<'a>) {
+        match (target.classify(), value.classify()) {
+            (ast::ExprKind::Name(n), ast::ExprKind::Dict(d)) if d.items().is_empty() => {
                 self.names
-                    .entry(n.id.to_string())
+                    .entry(n.id().to_string())
                     .or_default()
                     .0
                     .push(d.start());
             }
-            (ast::Expr::Tuple(t), ast::Expr::Tuple(v)) if t.elts.len() == v.elts.len() => {
-                for (target, value) in t.elts.iter().zip(&v.elts) {
+            (ast::ExprKind::Tuple(t), ast::ExprKind::Tuple(v))
+                if t.elts().len() == v.elts().len() =>
+            {
+                for (target, value) in t.elts().iter().zip(v.elts()) {
                     self.assignment(target, value);
                 }
             }
@@ -89,7 +91,7 @@ impl<'a> Uses<'_> {
 }
 
 impl<'a> Visitor<'a> for Uses<'_> {
-    fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
+    fn visit_stmt(&mut self, stmt: ast::Stmt<'a>) {
         if self
             .graph
             .entry_profile
@@ -98,39 +100,42 @@ impl<'a> Visitor<'a> for Uses<'_> {
         {
             return;
         }
-        if matches!(stmt, ast::Stmt::FunctionDef(_) | ast::Stmt::ClassDef(_)) {
+        if matches!(
+            stmt.classify(),
+            ast::StmtKind::FunctionDef(_) | ast::StmtKind::ClassDef(_)
+        ) {
             struct Captures<'b>(&'b mut HashSet<String>);
             impl<'a> Visitor<'a> for Captures<'_> {
-                fn visit_expr(&mut self, expr: &'a ast::Expr) {
-                    if let ast::Expr::Name(n) = expr {
-                        self.0.insert(n.id.to_string());
+                fn visit_expr(&mut self, expr: ast::Expr<'a>) {
+                    if let ast::ExprKind::Name(n) = expr.classify() {
+                        self.0.insert(n.id().to_string());
                     }
-                    walk_expr(self, expr);
+                    walk_expr(self, expr.classify());
                 }
             }
             Captures(&mut self.escaped).visit_stmt(stmt);
             return;
         }
-        if let ast::Stmt::Assign(a) = stmt
-            && let [target] = a.targets.as_slice()
+        if let ast::StmtKind::Assign(a) = stmt.classify()
+            && let Some([target]) = a.targets().as_array()
         {
-            self.assignment(target, &a.value);
+            self.assignment(target, a.value());
         } else {
-            walk_stmt(self, stmt);
+            walk_stmt(self, stmt.classify());
         }
     }
-    fn visit_expr(&mut self, expr: &'a ast::Expr) {
-        if let ast::Expr::Name(n) = expr {
-            self.escaped.insert(n.id.to_string());
+    fn visit_expr(&mut self, expr: ast::Expr<'a>) {
+        if let ast::ExprKind::Name(n) = expr.classify() {
+            self.escaped.insert(n.id().to_string());
         }
-        walk_expr(self, expr);
+        walk_expr(self, expr.classify());
     }
-    fn visit_keyword(&mut self, keyword: &'a ast::Keyword) {
-        if keyword.arg.is_none()
-            && let ast::Expr::Name(n) = &keyword.value
+    fn visit_keyword(&mut self, keyword: ast::Keyword<'a>) {
+        if keyword.arg().is_none()
+            && let ast::ExprKind::Name(n) = keyword.value().classify()
         {
             self.names
-                .entry(n.id.to_string())
+                .entry(n.id().to_string())
                 .or_default()
                 .1
                 .push(n.start());

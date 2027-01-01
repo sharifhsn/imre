@@ -3,7 +3,7 @@ use super::calls::parameter;
 use super::*;
 use ir::{CalendarOp as Op, CalendarType as C};
 pub(super) enum ParserBinding<'a> {
-    Local(&'a [ast::Stmt]),
+    Local(ast::Suite<'a>),
     Global(DefinitionId),
 }
 pub(super) fn op(operation: Op, ty: Type, args: Vec<Expr>) -> Expr {
@@ -60,19 +60,19 @@ pub(super) fn binary(
     b: C,
     left: Expr,
     right: Expr,
-    node: &ast::ExprBinOp,
+    node: ast::ExprBinOp<'_>,
     source: &str,
 ) -> std::result::Result<Expr, String> {
     use ast::Operator::{Add, Sub};
-    let (kind, reverse, subtract) = match (a, b, node.op) {
+    let (kind, reverse, subtract) = match (a, b, node.op()) {
         (kind @ (C::Date | C::DateTime | C::Delta), C::Delta, Add | Sub) => {
-            (kind, false, node.op == Sub)
+            (kind, false, node.op() == Sub)
         }
         (C::Delta, date @ (C::Date | C::DateTime), Add) => (date, true, false),
         _ => {
             return Err(diagnostic_message(
                 source,
-                node,
+                &node,
                 "unsupported arithmetic between these datetime values",
             ));
         }
@@ -144,7 +144,7 @@ impl Checker<'_> {
     pub(super) fn month_grid_call(
         &mut self,
         name: &str,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
         let (op, names, returns): (_, &[&str], _) = match name {
             "imre._calendar.month_grid" => (
@@ -168,17 +168,17 @@ impl Checker<'_> {
             .arguments_with(call, &params, None, |checker, _, source| {
                 let value = checker.expr(source)?;
                 if value.ty != Type::Int {
-                    return Err(checker.unsupported_builtin(name, source));
+                    return Err(checker.unsupported_builtin(name, &source));
                 }
                 Ok(value)
             })
-            .map_err(|_| self.unsupported_builtin(name, call))?;
+            .map_err(|_| self.unsupported_builtin(name, &call))?;
         Ok(self.ordered_builtin(Builtin::Calendar(op), returns, args))
     }
 
     pub(super) fn calendar_class_attribute(
         &self,
-        a: &ast::ExprAttribute,
+        a: ast::ExprAttribute<'_>,
         base: Option<Binding>,
     ) -> Result<Option<Expr>, String> {
         let kind = match base {
@@ -186,23 +186,25 @@ impl Checker<'_> {
             Some(Binding::Intrinsic(Intrinsic::ClockTime)) => Type::ClockTime,
             _ => return Ok(None),
         };
-        if matches!(a.attr.as_str(), "__module__" | "__name__" | "__qualname__")
-            || (kind == Type::Calendar(C::Zone) && fixed_zone_method(a.attr.as_str()))
-            || (kind == Type::Calendar(C::DateTime) && a.attr.as_str() == "astimezone")
-            || date_isoformat(kind, a.attr.as_str())
-            || unsupported_member(kind, a.attr.as_str())
+        if matches!(
+            a.attr().as_str(),
+            "__module__" | "__name__" | "__qualname__"
+        ) || (kind == Type::Calendar(C::Zone) && fixed_zone_method(a.attr().as_str()))
+            || (kind == Type::Calendar(C::DateTime) && a.attr().as_str() == "astimezone")
+            || date_isoformat(kind, a.attr().as_str())
+            || unsupported_member(kind, a.attr().as_str())
         {
-            return Err(self.unsupported_builtin("datetime class member", a));
+            return Err(self.unsupported_builtin("datetime class member", &a));
         }
         if base != Some(Binding::Intrinsic(Intrinsic::Calendar(C::Zone))) {
             return Ok(None);
         }
-        Ok(match a.attr.as_str() {
+        Ok(match a.attr().as_str() {
             "utc" => Some(utc()),
             "min" | "max" => Some(op(
                 Op::ZoneLimit,
                 Type::Calendar(C::Zone),
-                vec![Expr::boolean(a.attr.as_str() == "max")],
+                vec![Expr::boolean(a.attr().as_str() == "max")],
             )),
             _ => None,
         })
@@ -210,17 +212,17 @@ impl Checker<'_> {
     /// A packed calendar state is the first positional argument to an alternate constructor.
     pub(super) fn packed_calendar_error(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         max_positional: usize,
         error: Failure,
     ) -> Failure {
-        if let [state, ..] = call.arguments.args.as_ref()
-            && call.arguments.args.len() <= max_positional
+        if let Some(([state], _)) = call.arguments().args().split_first_chunk()
+            && call.arguments().args().len() <= max_positional
             && self.expr(state).is_ok_and(|value| {
                 matches!(value.ty, Type::Bytes | Type::Str | Type::StrLiteral(_))
             })
         {
-            self.unsupported_builtin("packed datetime constructor", call)
+            self.unsupported_builtin("packed datetime constructor", &call)
         } else {
             error
         }
@@ -229,7 +231,7 @@ impl Checker<'_> {
     pub(super) fn calendar_constructor(
         &mut self,
         kind: C,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
         let int = |name: &str, optional: bool| {
             parameter(name, Type::Int, optional.then(|| Expr::integer(0)))
@@ -260,7 +262,7 @@ impl Checker<'_> {
                     } else {
                         Err(error(
                             c.source,
-                            e,
+                            &e,
                             "timedelta components currently require int, bool, or float",
                         ))
                     }
@@ -301,7 +303,7 @@ impl Checker<'_> {
                 let args = self.arguments_with(call, &pars, None, |c, i, e| {
                     if i == 1 {
                         let string = c.expr(e)?;
-                        c.expect(Type::Str, string.ty, e)?;
+                        c.expect(Type::Str, string.ty, &e)?;
                         Ok(Expr {
                             ty: optname,
                             kind: ExprKind::Present(Box::new(string)),
@@ -319,7 +321,7 @@ impl Checker<'_> {
     pub(super) fn email_date(
         &mut self,
         which: Intrinsic,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
         let dt = Type::Calendar(C::DateTime);
         let flag = |name| parameter(name, Type::Bool, Some(Expr::boolean(false)));
@@ -352,7 +354,7 @@ impl Checker<'_> {
                     ) {
                         return Err(error(
                             c.source,
-                            node,
+                            &node,
                             "formatdate requires an integer, float, or None timestamp",
                         ));
                     }
@@ -367,28 +369,32 @@ impl Checker<'_> {
     /// Recognize a saved built-in parser only when every reference calls it directly.
     pub(super) fn saved_datetime_parser<'a>(
         &mut self,
-        statement: &'a ast::Stmt,
+        statement: ast::Stmt<'a>,
         binding: ParserBinding<'_>,
-    ) -> Option<(&'a ast::Expr, Expr)> {
+    ) -> Option<(ast::Expr<'a>, Expr)> {
         let assignment = statement.as_assign_stmt()?;
-        let [target @ ast::Expr::Name(name)] = assignment.targets.as_slice() else {
+        let Some([target @ ast::ExprKind::Name(name)]) = assignment
+            .targets()
+            .as_array()
+            .map(|nodes| nodes.map(|node| node.classify()))
+        else {
             return None;
         };
-        let attr = assignment.value.as_attribute_expr()?;
-        if attr.attr.as_str() != "fromisoformat"
-            || self.resolve(&attr.value)
+        let attr = assignment.value().as_attribute_expr()?;
+        if attr.attr().as_str() != "fromisoformat"
+            || self.resolve(attr.value())
                 != Some(Binding::Intrinsic(Intrinsic::Calendar(C::DateTime)))
         {
             return None;
         }
-        let positional = |call: &ast::ExprCall| {
-            call.arguments.keywords.is_empty()
-                && matches!(call.arguments.args.as_slice(), [arg] if !arg.is_starred_expr())
+        let positional = |call: ast::ExprCall<'_>| {
+            call.arguments().keywords().is_empty()
+                && matches!(call.arguments().args().as_array(), Some([arg]) if !arg.is_starred_expr())
         };
         let observed = match binding {
             ParserBinding::Local(suite) => local_functions::reads_function_value(
                 suite,
-                |expr| matches!(expr, ast::Expr::Name(n) if n.id == name.id),
+                |expr| matches!(expr.classify(), ast::ExprKind::Name(n) if n.id() == name.id()),
                 Some(target.range()),
                 positional,
             ),
@@ -399,11 +405,13 @@ impl Checker<'_> {
                     .enumerate()
                     .any(|(module, source)| {
                         local_functions::reads_function_value(
-                            &source.parsed.syntax().body,
+                            source.parsed.syntax().body(),
                             |expr| {
-                                matches!(expr, ast::Expr::Name(_) | ast::Expr::Attribute(_))
-                                    && self.graph.resolve(module, expr)
-                                        == Some(Binding::Value(definition))
+                                matches!(
+                                    expr.classify(),
+                                    ast::ExprKind::Name(_) | ast::ExprKind::Attribute(_)
+                                ) && self.graph.resolve(module, expr)
+                                    == Some(Binding::Value(definition))
                             },
                             (module == definition.module).then_some(target.range()),
                             positional,
@@ -421,14 +429,17 @@ impl Checker<'_> {
             vec![Type::Str],
             Type::Calendar(C::DateTime),
         );
-        Some((target, parser))
+        Some((target.view(), parser))
     }
-    pub(super) fn datetime_fromisoformat(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn datetime_fromisoformat(
+        &mut self,
+        call: ast::ExprCall<'_>,
+    ) -> Result<Expr, String> {
         // A later operation on the result may need the full datetime protocol.
 
-        if let [arg] = call.arguments.args.as_slice()
+        if let Some([arg]) = call.arguments().args().as_array()
             && !arg.is_starred_expr()
-            && call.arguments.keywords.is_empty()
+            && call.arguments().keywords().is_empty()
         {
             let text = self.expr(arg)?;
             if matches!(text.ty, Type::Str | Type::StrLiteral(_)) {
@@ -439,10 +450,10 @@ impl Checker<'_> {
                 ));
             }
         }
-        Err(self.unsupported_builtin("datetime.fromisoformat", call))
+        Err(self.unsupported_builtin("datetime.fromisoformat", &call))
     }
 
-    pub(super) fn calendar_now(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn calendar_now(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         let zone = self.types.optional(Type::Calendar(C::Zone));
         let args = self.arguments(
             call,
@@ -456,7 +467,7 @@ impl Checker<'_> {
         ))
     }
 
-    pub(super) fn calendar_combine(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn calendar_combine(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         let tz = self.types.optional(Type::Calendar(C::Zone));
         let pars = [
             parameter("date", Type::Calendar(C::Date), None),
@@ -474,13 +485,13 @@ impl Checker<'_> {
         &mut self,
         kind: C,
         recv: Expr,
-        a: &ast::ExprAttribute,
+        a: ast::ExprAttribute<'_>,
     ) -> Result<Expr, String> {
-        let name = a.attr.as_str();
+        let name = a.attr().as_str();
         if (kind == C::Zone && (fixed_zone_method(name) || matches!(name, "min" | "max" | "utc")))
             || (kind == C::DateTime && name == "astimezone")
         {
-            return Err(self.unsupported_builtin("timezone member", a));
+            return Err(self.unsupported_builtin("timezone member", &a));
         }
         if kind == C::DateTime && name == "tzinfo" {
             let ty = self.types.optional(Type::Calendar(C::Zone));
@@ -504,17 +515,17 @@ impl Checker<'_> {
         let i = names
             .iter()
             .position(|&field| field == name)
-            .ok_or_else(|| error(self.source, a, "unsupported datetime value attribute"))?;
+            .ok_or_else(|| error(self.source, &a, "unsupported datetime value attribute"))?;
         Ok(op(Op::Field, Type::Int, vec![recv, Expr::integer(i as u8)]))
     }
     pub(super) fn calendar_method(
         &mut self,
         kind: C,
         recv: Expr,
-        attr: &ast::ExprAttribute,
-        call: &ast::ExprCall,
+        attr: ast::ExprAttribute<'_>,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
-        let name = attr.attr.as_str();
+        let name = attr.attr().as_str();
         if kind == C::DateTime && name == "replace" {
             let integer = self.types.optional(Type::Int);
             let zone = self.types.optional(Type::Calendar(C::Zone));
@@ -549,8 +560,8 @@ impl Checker<'_> {
             ));
         }
         if kind == C::DateTime && name == "astimezone" {
-            if call.arguments.is_empty() {
-                return Err(self.unsupported_builtin("system local timezone", call));
+            if call.arguments().is_empty() {
+                return Err(self.unsupported_builtin("system local timezone", &call));
             }
             let zone = Type::Calendar(C::Zone);
             let args = self.arguments_with(
@@ -562,7 +573,7 @@ impl Checker<'_> {
                     if value.ty == zone {
                         Ok(value)
                     } else {
-                        Err(c.unsupported_builtin("datetime.astimezone timezone argument", e))
+                        Err(c.unsupported_builtin("datetime.astimezone timezone argument", &e))
                     }
                 },
             )?;
@@ -574,8 +585,8 @@ impl Checker<'_> {
         }
         if kind == C::Zone && fixed_zone_method(name) {
             if name != "dst"
-                && let [value] = call.arguments.args.as_ref()
-                && call.arguments.keywords.is_empty()
+                && let Some([value]) = call.arguments().args().as_array()
+                && call.arguments().keywords().is_empty()
             {
                 let arg = self.expr(value)?;
                 if matches!(arg.ty, Type::None | Type::Calendar(C::DateTime)) {
@@ -587,15 +598,15 @@ impl Checker<'_> {
                     return Ok(op(operation, ty, vec![recv, arg]));
                 }
             }
-            return Err(self.unsupported_builtin("timezone method call", call));
+            return Err(self.unsupported_builtin("timezone method call", &call));
         }
-        if !call.arguments.is_empty() {
+        if !call.arguments().is_empty() {
             if date_isoformat(Type::Calendar(kind), name) {
-                return Err(self.unsupported_builtin("date.isoformat call", call));
+                return Err(self.unsupported_builtin("date.isoformat call", &call));
             }
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "this datetime method currently takes no arguments",
             ));
         }
@@ -605,7 +616,7 @@ impl Checker<'_> {
                 (Op::Offset, self.types.optional(Type::Calendar(C::Delta)))
             }
             (C::Delta, "total_seconds") => (Op::TotalSeconds, Type::Float),
-            _ => return Err(error(self.source, attr, "unsupported datetime method")),
+            _ => return Err(error(self.source, &attr, "unsupported datetime method")),
         };
         Ok(op(operation, ty, vec![recv]))
     }

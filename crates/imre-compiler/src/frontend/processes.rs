@@ -28,11 +28,11 @@ enum LaunchApi {
 }
 
 /// The native launcher cannot evaluate arbitrary hooks in child processes.
-pub(super) fn unsupported_launch_keywords(call: &ast::ExprCall) -> bool {
-    call.arguments.args.len() >= 7
-        || call.arguments.keywords.iter().any(|kw| {
+pub(super) fn unsupported_launch_keywords(call: ast::ExprCall<'_>) -> bool {
+    call.arguments().args().len() >= 7
+        || call.arguments().keywords().iter().any(|kw| {
             matches!(
-                kw.arg.as_deref(),
+                kw.arg().as_deref(),
                 None | Some(
                     "preexec_fn"
                         | "startupinfo"
@@ -45,25 +45,26 @@ pub(super) fn unsupported_launch_keywords(call: &ast::ExprCall) -> bool {
         })
 }
 
-fn integer_deadline(value: &ast::Expr) -> bool {
-    let value = match value {
-        ast::Expr::UnaryOp(unary)
-            if matches!(unary.op, ast::UnaryOp::USub | ast::UnaryOp::UAdd) =>
+fn integer_deadline(value: ast::Expr<'_>) -> bool {
+    let value = match value.classify() {
+        ast::ExprKind::UnaryOp(unary)
+            if matches!(unary.op(), ast::UnaryOp::USub | ast::UnaryOp::UAdd) =>
         {
-            &*unary.operand
+            &unary.operand()
         }
-        other => other,
+        other => &other.view(),
     };
-    matches!(value, ast::Expr::NumberLiteral(number) if matches!(number.value, ast::Number::Int(_)))
+    matches!(value.classify(), ast::ExprKind::NumberLiteral(number) if matches!(number.value(), ast::Number::Int(_)))
 }
 
-fn timeout_argument(call: &ast::ExprCall) -> Option<&ast::Expr> {
+fn timeout_argument(call: ast::ExprCall<'_>) -> Option<ast::Expr<'_>> {
     let keyword = call
-        .arguments
-        .keywords
+        .arguments()
+        .keywords()
         .iter()
-        .find(|kw| kw.arg.as_ref().is_some_and(|name| name == "timeout"))?;
-    (!matches!(keyword.value, ast::Expr::NoneLiteral(_))).then_some(&keyword.value)
+        .find(|kw| kw.arg().as_ref().is_some_and(|name| name == "timeout"))?;
+    (!matches!(keyword.value().classify(), ast::ExprKind::NoneLiteral(_)))
+        .then_some(keyword.value())
 }
 
 /// A caught timeout can outlive the function that raised it. Its seconds
@@ -76,24 +77,24 @@ fn timeout_field_type(graph: &SourceGraph) -> Option<Type> {
         float: bool,
     }
     impl<'ast> Visitor<'ast> for Deadlines<'_> {
-        fn visit_expr(&mut self, expr: &'ast ast::Expr) {
-            if let ast::Expr::Call(call) = expr
-                && let Some(deadline) = match self.graph.resolve(self.module, &call.func) {
+        fn visit_expr(&mut self, expr: ast::Expr<'ast>) {
+            if let ast::ExprKind::Call(call) = expr.classify()
+                && let Some(deadline) = match self.graph.resolve(self.module, call.func()) {
                     Some(Binding::Intrinsic(
                         Intrinsic::SubprocessRun
                         | Intrinsic::SubprocessCall
                         | Intrinsic::SubprocessCheckCall
                         | Intrinsic::CheckOutput,
                     )) => timeout_argument(call),
-                    _ if matches!(&*call.func, ast::Expr::Attribute(a) if a.attr.as_str() == "wait") => {
+                    _ if matches!(call.func().classify(), ast::ExprKind::Attribute(a) if a.attr().as_str() == "wait") => {
                         timeout_argument(call)
-                            .or_else(|| call.arguments.args.first())
-                            .filter(|d| !matches!(d, ast::Expr::NoneLiteral(_)))
+                            .or_else(|| call.arguments().args().first())
+                            .filter(|d| !matches!(d.classify(), ast::ExprKind::NoneLiteral(_)))
                     }
-                    _ if matches!(&*call.func, ast::Expr::Attribute(a) if a.attr.as_str() == "communicate") => {
+                    _ if matches!(call.func().classify(), ast::ExprKind::Attribute(a) if a.attr().as_str() == "communicate") => {
                         timeout_argument(call)
-                            .or_else(|| call.arguments.args.get(1))
-                            .filter(|d| !matches!(d, ast::Expr::NoneLiteral(_)))
+                            .or_else(|| call.arguments().args().get(1))
+                            .filter(|d| !matches!(d.classify(), ast::ExprKind::NoneLiteral(_)))
                     }
                     _ => None,
                 }
@@ -104,7 +105,7 @@ fn timeout_field_type(graph: &SourceGraph) -> Option<Type> {
                     self.float = true;
                 }
             }
-            walk_expr(self, expr);
+            walk_expr(self, expr.classify());
         }
     }
     let mut deadlines = Deadlines {
@@ -115,7 +116,7 @@ fn timeout_field_type(graph: &SourceGraph) -> Option<Type> {
     };
     for (id, module) in graph.modules.iter().enumerate() {
         deadlines.module = id;
-        deadlines.visit_body(&module.parsed.syntax().body);
+        deadlines.visit_body(module.parsed.syntax().body());
     }
     match (deadlines.int, deadlines.float) {
         (true, true) => None,
@@ -276,14 +277,14 @@ pub(super) fn process_error_view(
 
 /// Modes 6 and 7 borrow an integer descriptor or file object. The final choice
 /// between them is made after checking the argument's type.
-fn stream_mode(graph: &SourceGraph, module: ModuleId, value: &ast::Expr) -> u32 {
-    if matches!(value, ast::Expr::NoneLiteral(_)) {
+fn stream_mode(graph: &SourceGraph, module: ModuleId, value: ast::Expr<'_>) -> u32 {
+    if matches!(value.classify(), ast::ExprKind::NoneLiteral(_)) {
         return 0;
     }
-    if let ast::Expr::UnaryOp(unary) = value
-        && unary.op == ast::UnaryOp::USub
-        && let ast::Expr::NumberLiteral(number) = &*unary.operand
-        && let ast::Number::Int(number) = &number.value
+    if let ast::ExprKind::UnaryOp(unary) = value.classify()
+        && unary.op() == ast::UnaryOp::USub
+        && let ast::ExprKind::NumberLiteral(number) = unary.operand().classify()
+        && let ast::Number::Int(number) = &number.value()
     {
         return match number.to_string().as_str() {
             "1" => 1, // PIPE
@@ -304,17 +305,17 @@ fn stream_mode(graph: &SourceGraph, module: ModuleId, value: &ast::Expr) -> u32 
 }
 
 /// Typed process pipes accept the default encoding or an explicit UTF-8 spelling.
-fn typed_pipe_encoding(value: &ast::Expr) -> bool {
-    matches!(value, ast::Expr::NoneLiteral(_))
-        || matches!(value, ast::Expr::StringLiteral(s)
-            if matches!(s.value.to_str().to_ascii_lowercase().as_str(), "utf8" | "utf-8" | "utf_8"))
+fn typed_pipe_encoding(value: ast::Expr<'_>) -> bool {
+    matches!(value.classify(), ast::ExprKind::NoneLiteral(_))
+        || matches!(value.classify(), ast::ExprKind::StringLiteral(s)
+            if matches!(s.value().to_str().to_ascii_lowercase().as_str(), "utf8" | "utf-8" | "utf_8"))
 }
 
 /// Error handlers represented by the typed subprocess stream flags.
-fn typed_pipe_errors(value: &ast::Expr) -> bool {
-    matches!(value, ast::Expr::NoneLiteral(_))
-        || matches!(value, ast::Expr::StringLiteral(s)
-            if matches!(s.value.to_str(), "strict" | "ignore" | "replace"))
+fn typed_pipe_errors(value: ast::Expr<'_>) -> bool {
+    matches!(value.classify(), ast::ExprKind::NoneLiteral(_))
+        || matches!(value.classify(), ast::ExprKind::StringLiteral(s)
+            if matches!(s.value().to_str(), "strict" | "ignore" | "replace"))
 }
 
 /// Capture determines the returned layout. Ordinary stream expressions are
@@ -323,28 +324,28 @@ fn stream_plan(
     graph: &SourceGraph,
     module: ModuleId,
     api: LaunchApi,
-    call: &ast::ExprCall,
+    call: ast::ExprCall<'_>,
 ) -> std::result::Result<(u32, ProcessCapture), &'static str> {
     let checked_output = api == LaunchApi::CheckOutput;
     let run = matches!(api, LaunchApi::Run);
     let mut streams = [u32::from(checked_output), 0];
     let mut capture = false;
     let mut text = false;
-    for keyword in &call.arguments.keywords {
-        let value = &keyword.value;
-        match keyword.arg.as_ref().map(|name| name.as_str()) {
+    for keyword in call.arguments().keywords() {
+        let value = &keyword.value();
+        match keyword.arg().as_ref().map(|name| name.as_str()) {
             Some(name @ ("stdout" | "stderr")) => {
                 if checked_output && name == "stdout" {
                     // This keyword always raises, whatever value it evaluates to.
                     continue;
                 }
                 let index = usize::from(name == "stderr");
-                streams[index] = stream_mode(graph, module, value);
+                streams[index] = stream_mode(graph, module, *value);
             }
             Some(name @ ("capture_output" | "text" | "universal_newlines")) => {
-                let flag = match value {
-                    ast::Expr::BooleanLiteral(flag) => flag.value,
-                    ast::Expr::NoneLiteral(_) => false,
+                let flag = match value.classify() {
+                    ast::ExprKind::BooleanLiteral(flag) => flag.value(),
+                    ast::ExprKind::NoneLiteral(_) => false,
                     _ => {
                         return Err("process capture_output and text require literal bool or None");
                     }
@@ -356,15 +357,16 @@ fn stream_plan(
                 }
             }
             Some("errors")
-                if (checked_output || run) && !matches!(value, ast::Expr::NoneLiteral(_)) =>
+                if (checked_output || run)
+                    && !matches!(value.classify(), ast::ExprKind::NoneLiteral(_)) =>
             {
-                if !typed_pipe_errors(value) {
+                if !typed_pipe_errors(*value) {
                     return Err("check_output errors requires strict, ignore, replace, or None");
                 }
                 text = true;
             }
-            Some("encoding") if !matches!(value, ast::Expr::NoneLiteral(_)) => {
-                if !typed_pipe_encoding(value) {
+            Some("encoding") if !matches!(value.classify(), ast::ExprKind::NoneLiteral(_)) => {
+                if !typed_pipe_encoding(*value) {
                     return Err("process encoding requires literal 'utf-8'");
                 }
                 text = true;
@@ -405,9 +407,9 @@ fn error_field_type(graph: &SourceGraph, types: &Types, field: u32, timeout: boo
         found: Vec<Type>,
     }
     impl<'ast> Visitor<'ast> for Outputs<'_> {
-        fn visit_expr(&mut self, expression: &'ast ast::Expr) {
-            if let ast::Expr::Call(call) = expression {
-                let ty = match self.graph.resolve(self.module, &call.func) {
+        fn visit_expr(&mut self, expression: ast::Expr<'ast>) {
+            if let ast::ExprKind::Call(call) = expression.classify() {
+                let ty = match self.graph.resolve(self.module, call.func()) {
                     Some(Binding::Intrinsic(
                         Intrinsic::SubprocessCall | Intrinsic::SubprocessCheckCall,
                     )) => {
@@ -433,15 +435,15 @@ fn error_field_type(graph: &SourceGraph, types: &Types, field: u32, timeout: boo
                     }
                     Some(Binding::Intrinsic(Intrinsic::SubprocessRun)) => {
                         if self.check_command && !self.variable_command {
-                            let arg = call.arguments.args.first().or_else(|| {
-                                call.arguments
-                                    .keywords
+                            let arg = call.arguments().args().first().or_else(|| {
+                                call.arguments()
+                                    .keywords()
                                     .iter()
-                                    .find(|k| k.arg.as_deref() == Some("args"))
-                                    .map(|k| &k.value)
+                                    .find(|k| k.arg().as_deref() == Some("args"))
+                                    .map(|k| k.value())
                             });
                             self.variable_command = !arg.is_some_and(|arg|
-                                matches!(arg, ast::Expr::List(list) if list.elts.iter().all(|e| matches!(e, ast::Expr::StringLiteral(_))))
+                                matches!(arg.classify(), ast::ExprKind::List(list) if list.elts().iter().all(|e| matches!(e.classify(), ast::ExprKind::StringLiteral(_))))
                                 || self.graph.session.is_string_list(self.module, arg)
                             );
                         }
@@ -465,7 +467,7 @@ fn error_field_type(graph: &SourceGraph, types: &Types, field: u32, timeout: boo
                     self.found.push(ty);
                 }
             }
-            walk_expr(self, expression);
+            walk_expr(self, expression.classify());
         }
     }
     let mut visitor = Outputs {
@@ -480,7 +482,7 @@ fn error_field_type(graph: &SourceGraph, types: &Types, field: u32, timeout: boo
     };
     for (id, module) in graph.modules.iter().enumerate() {
         visitor.module = id;
-        visitor.visit_body(&module.parsed.syntax().body);
+        visitor.visit_body(module.parsed.syntax().body());
     }
     if field == 0 {
         // Popen and checked launches may retain a tuple, path or other command object.
@@ -495,9 +497,9 @@ impl Checker<'_> {
     /// directly for captured streams and None for inherited or discarded streams.
     pub(super) fn async_process_await(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Option<Expr>, String> {
-        if self.resolve(&call.func) == Some(Binding::Intrinsic(Intrinsic::CreateSubprocessExec)) {
+        if self.resolve(call.func()) == Some(Binding::Intrinsic(Intrinsic::CreateSubprocessExec)) {
             let strings = self.types.list(Type::Str);
             let argv = self.hidden(strings);
             let mut body = vec![Statement::Assign(
@@ -509,11 +511,11 @@ impl Checker<'_> {
             )];
             let mut clear = vec![argv];
             let mut element = Some(Type::Str);
-            for argument in &call.arguments.args {
-                if let ast::Expr::Starred(starred) = argument {
-                    let items = self.expansion_input(&starred.value, element)?;
-                    body.extend(self.expand_items(items, starred, |checker, item| {
-                        checker.expansion_insert(argv, &mut element, item, false, starred)
+            for argument in call.arguments().args() {
+                if let ast::ExprKind::Starred(starred) = argument.classify() {
+                    let items = self.expansion_input(starred.value(), element)?;
+                    body.extend(self.expand_items(items, &starred, |checker, item| {
+                        checker.expansion_insert(argv, &mut element, item, false, &starred)
                     })?);
                 } else {
                     let path = self.path_argument(argument)?;
@@ -522,24 +524,30 @@ impl Checker<'_> {
                         &mut element,
                         path,
                         false,
-                        argument,
+                        &argument,
                     )?);
                 }
             }
             let mut cwd = Expr::absent(self.types.optional(Type::Str));
             let mut env = Expr::absent(self.types.optional(self.types.dict(Type::Str, Type::Str)));
             let mut pipes = [0, 0];
-            for keyword in &call.arguments.keywords {
-                match keyword.arg.as_deref() {
+            for keyword in call.arguments().keywords() {
+                match keyword.arg().as_deref() {
                     Some(name @ ("stdout" | "stderr")) => {
-                        pipes[usize::from(name == "stderr")] = match self.resolve(&keyword.value) {
+                        pipes[usize::from(name == "stderr")] = match self.resolve(keyword.value()) {
                             Some(Binding::Intrinsic(Intrinsic::Pipe)) => 1,
                             Some(Binding::Intrinsic(Intrinsic::Devnull)) => 2,
-                            _ if matches!(keyword.value, ast::Expr::NoneLiteral(_)) => 0,
+                            _ if matches!(
+                                keyword.value().classify(),
+                                ast::ExprKind::NoneLiteral(_)
+                            ) =>
+                            {
+                                0
+                            }
                             _ => {
                                 return Err(error(
                                     self.source,
-                                    keyword,
+                                    &keyword,
                                     "async process streams require PIPE, DEVNULL, or None",
                                 ));
                             }
@@ -547,9 +555,9 @@ impl Checker<'_> {
                     }
                     Some(name @ ("cwd" | "env")) => {
                         let value = if name == "cwd" {
-                            self.optional_path_argument(&keyword.value)?
+                            self.optional_path_argument(keyword.value())?
                         } else {
-                            self.expr_expected(&keyword.value, env.ty)?
+                            self.expr_expected(keyword.value(), env.ty)?
                         };
                         let slot = self.hidden(value.ty);
                         body.push(Statement::Assign(slot, value));
@@ -563,7 +571,7 @@ impl Checker<'_> {
                     _ => {
                         return Err(error(
                             self.source,
-                            keyword,
+                            &keyword,
                             "unsupported async subprocess option",
                         ));
                     }
@@ -584,26 +592,26 @@ impl Checker<'_> {
                 },
             }));
         }
-        let ast::Expr::Attribute(attr) = &*call.func else {
+        let ast::ExprKind::Attribute(attr) = call.func().classify() else {
             return Ok(None);
         };
-        if !matches!(attr.attr.as_str(), "wait" | "communicate")
-            || self.class_reference(&attr.value).is_some()
+        if !matches!(attr.attr().as_str(), "wait" | "communicate")
+            || self.class_reference(attr.value()).is_some()
         {
             return Ok(None);
         }
-        let receiver = self.expr(&attr.value)?;
+        let receiver = self.expr(attr.value())?;
         let Type::AsyncProcess(pipes) = receiver.ty else {
             return Ok(None);
         };
-        if !call.arguments.is_empty() {
+        if !call.arguments().is_empty() {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "async process methods accept no arguments",
             ));
         }
-        Ok(Some(if attr.attr.as_str() == "wait" {
+        Ok(Some(if attr.attr().as_str() == "wait" {
             operation(
                 ProcessOperation::AsyncStatus { wait: true },
                 Type::Int,
@@ -628,12 +636,12 @@ impl Checker<'_> {
     pub(super) fn async_returncode(
         &self,
         receiver: Expr,
-        attr: &ast::ExprAttribute,
+        attr: ast::ExprAttribute<'_>,
     ) -> Result<Expr, String> {
-        if attr.attr.as_str() != "returncode" {
+        if attr.attr().as_str() != "returncode" {
             return Err(error(
                 self.source,
-                attr,
+                &attr,
                 "unsupported asyncio.subprocess.Process attribute",
             ));
         }
@@ -645,7 +653,7 @@ impl Checker<'_> {
     }
 
     /// Keywords capture their values in source order before applying the filesystem ABI.
-    pub(super) fn shutil_which(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn shutil_which(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         calls::reject_unpacking(call, self.source)?;
         let path = self.types.optional(Type::Str);
         let params = [
@@ -666,7 +674,7 @@ impl Checker<'_> {
             _ => {
                 let raw = checker.expr(arg)?;
                 if raw.ty == Type::None {
-                    return checker.coerce(raw, path, arg);
+                    return checker.coerce(raw, path, &arg);
                 }
                 if checker
                     .types
@@ -677,7 +685,7 @@ impl Checker<'_> {
                 }
                 let value = checker.fspath_value(raw, arg)?;
                 let ty = checker.types.optional(value.ty);
-                checker.coerce(value, ty, arg)
+                checker.coerce(value, ty, &arg)
             }
         })?;
         let returns = self.types.optional(args.values[args.order[0]].ty);
@@ -685,29 +693,44 @@ impl Checker<'_> {
     }
 
     /// Consume the original iterable and quote each fsdecoded path as a Windows argument.
-    pub(super) fn subprocess_list2cmdline(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn subprocess_list2cmdline(
+        &mut self,
+        call: ast::ExprCall<'_>,
+    ) -> Result<Expr, String> {
         calls::reject_unpacking(call, self.source)?;
-        let args = call.arguments.args.as_ref();
-        let keywords = call.arguments.keywords.as_ref();
+        let args = call.arguments().args();
+        let keywords = call.arguments().keywords();
         let source = match (args, keywords) {
-            ([arg], []) => arg,
-            ([], [kw]) if kw.arg.as_deref() == Some("seq") => &kw.value,
+            (items0, items1)
+                if let Some([arg]) = items0.as_array()
+                    && let Some([]) = items1.as_array() =>
+            {
+                arg
+            }
+            (items0, items1)
+                if let Some([]) = items0.as_array()
+                    && let Some([kw]) = items1.as_array()
+                    && kw.arg().as_deref() == Some("seq") =>
+            {
+                kw.value()
+            }
             _ => {
                 self.graph.checked_keywords(
                     self.module,
                     keywords
                         .iter()
-                        .filter(|kw| kw.arg.as_deref() != Some("seq"))
-                        .map(Ranged::range),
+                        .filter(|kw| kw.arg().as_deref() != Some("seq"))
+                        .map(|node| node.range()),
                 );
-                if args.is_empty() && !keywords.iter().any(|kw| kw.arg.as_deref() == Some("seq")) {
+                if args.is_empty() && !keywords.iter().any(|kw| kw.arg().as_deref() == Some("seq"))
+                {
                     self.graph
                         .checked_missing_argument(self.module, call.range());
                 }
                 if !args.is_empty() {
                     for kw in keywords
                         .iter()
-                        .filter(|kw| kw.arg.as_deref() == Some("seq"))
+                        .filter(|kw| kw.arg().as_deref() == Some("seq"))
                     {
                         self.graph.checked_repeated_keyword(self.module, kw.range());
                     }
@@ -718,7 +741,7 @@ impl Checker<'_> {
                 }
                 let message = if let Some(name) = keywords
                     .iter()
-                    .filter_map(|kw| kw.arg.as_deref())
+                    .filter_map(|kw| kw.arg().map(|id| id.as_str()))
                     .find(|name| *name != "seq" || !args.is_empty())
                 {
                     if name == "seq" {
@@ -746,20 +769,20 @@ impl Checker<'_> {
     }
 
     /// A command display keeps its physical list site around the checked path operands.
-    pub(super) fn command_list(&mut self, source: &ast::Expr) -> Result<Option<Expr>, String> {
+    pub(super) fn command_list(&mut self, source: ast::Expr<'_>) -> Result<Option<Expr>, String> {
         let Some(list) = source.as_list_expr() else {
             return Ok(None);
         };
-        if list.elts.iter().any(ast::Expr::is_starred_expr) {
+        if list.elts().iter().any(ast::Expr::is_starred_expr) {
             return Ok(None);
         }
         self.process_argument_list(list).map(Some)
     }
 
     /// Evaluate a fresh command list in source order, including mixed path representations.
-    fn process_argument_list(&mut self, display: &ast::ExprList) -> Result<Expr, String> {
+    fn process_argument_list(&mut self, display: ast::ExprList<'_>) -> Result<Expr, String> {
         let items = display
-            .elts
+            .elts()
             .iter()
             .map(|item| self.expr(item))
             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -781,14 +804,14 @@ impl Checker<'_> {
         .ok_or_else(|| {
             error(
                 self.source,
-                display,
+                &display,
                 "command list elements need a representable union",
             )
         })?;
         let items = items
             .into_iter()
-            .zip(&display.elts)
-            .map(|(value, source)| self.coerce(value, ty, source))
+            .zip(display.elts())
+            .map(|(value, source)| self.coerce(value, ty, &source))
             .collect::<std::result::Result<_, _>>()?;
         Ok(Expr {
             ty: self.types.list(ty),
@@ -797,7 +820,7 @@ impl Checker<'_> {
     }
 
     /// Keep the caller's argument object; only the OS launch converts each entry to bytes.
-    fn command_argument(&mut self, arg: &ast::Expr) -> Result<Expr, String> {
+    fn command_argument(&mut self, arg: ast::Expr<'_>) -> Result<Expr, String> {
         let value = match self.command_list(arg)? {
             Some(list) => list,
             None => self.expr(arg)?,
@@ -818,7 +841,7 @@ impl Checker<'_> {
         {
             return Err(error(
                 self.source,
-                arg,
+                &arg,
                 "command requires str, bytes, Path, or a list or tuple of these",
             ));
         }
@@ -827,10 +850,10 @@ impl Checker<'_> {
 
     /// Keep the original bytes or path owner until the native launch. An absent
     /// path has a null word; every present value has its own exact storage kind.
-    fn optional_exec_path(&mut self, expression: &ast::Expr) -> Result<Expr, String> {
+    fn optional_exec_path(&mut self, expression: ast::Expr<'_>) -> Result<Expr, String> {
         let value = self.expr(expression)?;
         if value.ty == Type::Unrepresented {
-            self.defer_layout_error(expression);
+            self.defer_layout_error(&expression);
             return Ok(value);
         }
         let ty = self.types.payload(value.ty).unwrap_or(value.ty);
@@ -840,7 +863,7 @@ impl Checker<'_> {
             _ => {
                 return Err(error(
                     self.source,
-                    expression,
+                    &expression,
                     "an executable or cwd requires str, bytes, Path or None",
                 ));
             }
@@ -849,13 +872,13 @@ impl Checker<'_> {
         if value.ty == ty {
             return Ok(value);
         }
-        self.coerce(value, self.types.optional(ty), expression)
+        self.coerce(value, self.types.optional(ty), &expression)
     }
 
     /// call and check_call accept the same Popen arguments with an extra wait deadline.
     pub(super) fn popen(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         check_call: Option<bool>,
     ) -> Result<Expr, String> {
         self.launch_process(call, check_call.map_or(LaunchApi::Popen, LaunchApi::Call))
@@ -864,7 +887,7 @@ impl Checker<'_> {
     /// Shell output accepts the same command representations as a shell-mode Popen.
     pub(super) fn shell_output(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         status: bool,
     ) -> Result<Expr, String> {
         let text = self.types.optional(Type::Str);
@@ -898,50 +921,67 @@ impl Checker<'_> {
         ))
     }
 
-    pub(super) fn process_check_output(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn process_check_output(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         self.launch_process(call, LaunchApi::CheckOutput)
     }
 
-    fn launch_process(&mut self, call: &ast::ExprCall, api: LaunchApi) -> Result<Expr, String> {
+    fn launch_process(&mut self, call: ast::ExprCall<'_>, api: LaunchApi) -> Result<Expr, String> {
         if self.graph.command_startup.is_some()
             && matches!(api, LaunchApi::Run | LaunchApi::CheckOutput)
             && call
-                .arguments
-                .keywords
+                .arguments()
+                .keywords()
                 .iter()
-                .any(|kw| match kw.arg.as_deref() {
-                    Some("encoding") => !typed_pipe_encoding(&kw.value),
-                    Some("errors") => !typed_pipe_errors(&kw.value),
+                .any(|kw| match kw.arg().as_deref() {
+                    Some("encoding") => !typed_pipe_encoding(kw.value()),
+                    Some("errors") => !typed_pipe_errors(kw.value()),
                     _ => false,
                 })
         {
             // A discarded call still supplies the streams inspected in its exception handler.
-            return Err(self.unsupported_builtin("subprocess pipe encoding", call));
+            return Err(self.unsupported_builtin("subprocess pipe encoding", &call));
         }
         let directory = self.types.optional(Type::Str);
         let environment = self.types.optional(self.types.dict(Type::Str, Type::Str));
         let (streams, capture) = stream_plan(self.graph, self.module, api, call)
-            .map_err(|message| error(self.source, call, message))?;
+            .map_err(|message| error(self.source, &call, message))?;
         let stdin = call
-            .arguments
-            .keywords
+            .arguments()
+            .keywords()
             .iter()
-            .find(|kw| kw.arg.as_deref() == Some("stdin"))
-            .map_or(0, |kw| stream_mode(self.graph, self.module, &kw.value));
+            .find(|kw| kw.arg().as_deref() == Some("stdin"))
+            .map_or(0, |kw| stream_mode(self.graph, self.module, kw.value()));
         let keyword = |name: &str| {
-            call.arguments
-                .keywords
+            call.arguments()
+                .keywords()
                 .iter()
-                .find(|kw| kw.arg.as_deref() == Some(name))
-                .map(|kw| &kw.value)
+                .find(|kw| kw.arg().as_deref() == Some(name))
+                .map(|kw| kw.value())
         };
         let text_flag = |name| match keyword(name) {
-            Some(ast::Expr::BooleanLiteral(flag)) => Some(flag.value),
+            items0
+                if let Some(ast::ExprKind::BooleanLiteral(flag)) =
+                    items0.map(|node| node.classify()) =>
+            {
+                Some(flag.value())
+            }
             _ => None,
         };
         let errors = match keyword("errors") {
-            Some(ast::Expr::StringLiteral(v)) if v.value.to_str() == "ignore" => 1,
-            Some(ast::Expr::StringLiteral(v)) if v.value.to_str() == "replace" => 2,
+            items0
+                if let Some(ast::ExprKind::StringLiteral(v)) =
+                    items0.map(|node| node.classify())
+                    && v.value().to_str() == "ignore" =>
+            {
+                1
+            }
+            items0
+                if let Some(ast::ExprKind::StringLiteral(v)) =
+                    items0.map(|node| node.classify())
+                    && v.value().to_str() == "replace" =>
+            {
+                2
+            }
             _ => 0,
         };
         let input_given = api == LaunchApi::CheckOutput && keyword("input").is_some();
@@ -1092,7 +1132,7 @@ impl Checker<'_> {
                     {
                         return Ok(value);
                     }
-                    return Err(error(checker.source, arg,
+                    return Err(error(checker.source, &arg,
                         "pass_fds requires a native list, tuple, or set of integer descriptors"));
                 }
                 if matches!(name, "start_new_session" | "restore_signals") {
@@ -1103,9 +1143,9 @@ impl Checker<'_> {
                     return Ok(Expr { ty: Type::Int, kind: ExprKind::Builtin(Builtin::Int(None), vec![value]) });
                 }
                 return if name == "process_group" {
-                    checker.coerce(value, checker.types.optional(Type::Int), arg)
+                    checker.coerce(value, checker.types.optional(Type::Int), &arg)
                 } else {
-                    checker.coerce(value, Type::Int, arg)
+                    checker.coerce(value, Type::Int, &arg)
                 };
             }
             if matches!(params[index].name.as_str(), "text" | "universal_newlines" | "capture_output") {
@@ -1114,11 +1154,11 @@ impl Checker<'_> {
             }
             match index {
                 0 => checker.command_argument(arg),
-                1 if matches!(arg, ast::Expr::NoneLiteral(_)) => Ok(default_bufsize()),
+                1 if matches!(arg.classify(), ast::ExprKind::NoneLiteral(_)) => Ok(default_bufsize()),
                 2 | 10 => checker.optional_exec_path(arg),
                 4..=6 if stream_mode(checker.graph, checker.module, arg) == 6 => {
-                    if let ast::Expr::BooleanLiteral(flag) = arg {
-                        return Ok(Expr::integer(u8::from(flag.value)));
+                    if let ast::ExprKind::BooleanLiteral(flag) = arg.classify() {
+                        return Ok(Expr::integer(u8::from(flag.value())));
                     }
                     let value = checker.expr(arg)?;
                     // Keep arbitrary integers out of the fixed stream layout: a
@@ -1131,7 +1171,7 @@ impl Checker<'_> {
                     {
                         Ok(value)
                     } else {
-                        Err(error(checker.source, arg,
+                        Err(error(checker.source, &arg,
                             "process redirection requires a file, a literal descriptor, or file.fileno()"))
                     }
                 }
@@ -1200,10 +1240,10 @@ impl Checker<'_> {
     pub(super) fn popen_attribute(
         &self,
         receiver: Expr,
-        attr: &ast::ExprAttribute,
+        attr: ast::ExprAttribute<'_>,
     ) -> Result<Expr, String> {
         if receiver.ty == Type::ActivePopen {
-            let (op, ty) = match attr.attr.as_str() {
+            let (op, ty) = match attr.attr().as_str() {
                 "pid" => (ProcessOperation::PopenPid, Type::Int),
                 "returncode" => (
                     ProcessOperation::PopenStatus { poll: false },
@@ -1212,7 +1252,7 @@ impl Checker<'_> {
                 _ => {
                     return Err(error(
                         self.source,
-                        attr,
+                        &attr,
                         "this Popen has unknown stream and argument types",
                     ));
                 }
@@ -1222,7 +1262,7 @@ impl Checker<'_> {
         let Type::Popen(capture, stdin, cmd) = receiver.ty else {
             unreachable!()
         };
-        let (op, ty) = match attr.attr.as_str() {
+        let (op, ty) = match attr.attr().as_str() {
             name @ ("stdin" | "stdout" | "stderr") => {
                 let (index, piped) = match name {
                     "stdin" => (0, stdin),
@@ -1246,7 +1286,7 @@ impl Checker<'_> {
                 ProcessOperation::PopenStatus { poll: false },
                 self.types.optional(Type::Int),
             ),
-            _ => return Err(error(self.source, attr, "unsupported Popen attribute")),
+            _ => return Err(error(self.source, &attr, "unsupported Popen attribute")),
         };
         Ok(operation(op, ty, vec![receiver]))
     }
@@ -1254,12 +1294,12 @@ impl Checker<'_> {
     pub(super) fn popen_method(
         &mut self,
         receiver: Expr,
-        attr: &ast::ExprAttribute,
-        call: &ast::ExprCall,
+        attr: ast::ExprAttribute<'_>,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
         let mut args = vec![receiver];
-        let (op, ty) = match attr.attr.as_str() {
-            "poll" if call.arguments.is_empty() => (
+        let (op, ty) = match attr.attr().as_str() {
+            "poll" if call.arguments().is_empty() => (
                 ProcessOperation::PopenStatus { poll: true },
                 self.types.optional(Type::Int),
             ),
@@ -1267,7 +1307,7 @@ impl Checker<'_> {
                 let Type::Popen(capture, ..) = args[0].ty else {
                     return Err(error(
                         self.source,
-                        call,
+                        &call,
                         "cannot infer capture modes for an active child",
                     ));
                 };
@@ -1321,14 +1361,14 @@ impl Checker<'_> {
                     values,
                 ));
             }
-            name @ ("kill" | "terminate") if call.arguments.is_empty() => {
+            name @ ("kill" | "terminate") if call.arguments().is_empty() => {
                 args.push(Expr::integer(if name == "kill" { 9 } else { 15 }));
                 (ProcessOperation::PopenSignal, Type::None)
             }
             _ => {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "unsupported Popen method or arguments",
                 ));
             }
@@ -1336,7 +1376,7 @@ impl Checker<'_> {
         Ok(operation(op, ty, args))
     }
 
-    fn deadline_value(&mut self, argument: &ast::Expr) -> Result<Expr, String> {
+    fn deadline_value(&mut self, argument: ast::Expr<'_>) -> Result<Expr, String> {
         let value = self.expr(argument)?;
         if integer_deadline(argument) && value.ty == Type::Int {
             return Ok(value);
@@ -1345,21 +1385,21 @@ impl Checker<'_> {
         if !matches!(value.ty, Type::Float | Type::None) && value.ty != timeout {
             return Err(error(
                 self.source,
-                argument,
+                &argument,
                 "process timeout requires an integer literal or float | None seconds",
             ));
         }
-        self.coerce(value, timeout, argument)
+        self.coerce(value, timeout, &argument)
     }
 
-    pub(super) fn process_run(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn process_run(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         self.launch_process(call, LaunchApi::Run)
     }
 
     /// Path conversion is sealed and pure; optional paths retain their absence.
     pub(super) fn optional_path_argument(
         &mut self,
-        expression: &ast::Expr,
+        expression: ast::Expr<'_>,
     ) -> Result<Expr, String> {
         let value = self.expr(expression)?;
         let expected = self.types.optional(Type::Str);
@@ -1370,7 +1410,7 @@ impl Checker<'_> {
                     kind: ExprKind::Builtin(Builtin::Path(PathOperation::Text), vec![value]),
                 },
                 expected,
-                expression,
+                &expression,
             );
         }
         if self.types.payload(value.ty) == Some(Type::Path) {
@@ -1399,33 +1439,33 @@ impl Checker<'_> {
                         kind: ExprKind::Conditional(
                             Box::new(test),
                             Box::new(Expr::absent(expected)),
-                            Box::new(self.coerce(text, expected, expression)?),
+                            Box::new(self.coerce(text, expected, &expression)?),
                         ),
                     }),
                     clear: vec![slot],
                 },
             });
         }
-        self.coerce(value, expected, expression)
+        self.coerce(value, expected, &expression)
     }
 
     pub(super) fn gettext_call(
         &mut self,
         name: &str,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
         self.reject_builtin_keywords(call)?;
-        let (symbol, prefix) = match (name, call.arguments.args.len()) {
+        let (symbol, prefix) = match (name, call.arguments().args().len()) {
             ("gettext.ngettext", 3) => ("imre_ngettext", true),
             ("gettext.gettext", 1) => ("imre_gettext", true),
             ("gettext.textdomain", 0) => ("imre_gettext_domain", false),
             ("gettext.textdomain", 1) => ("imre_gettext_select", false),
             ("gettext.bindtextdomain", 1) => ("imre_gettext_directory", true),
             ("gettext.bindtextdomain", 2) => ("imre_gettext_bind", false),
-            _ => return Err(self.unsupported_builtin(name, call)),
+            _ => return Err(self.unsupported_builtin(name, &call)),
         };
         let mut args = Vec::new();
-        for (index, arg) in call.arguments.args.iter().enumerate() {
+        for (index, arg) in call.arguments().args().iter().enumerate() {
             let value = self.expr(arg)?;
             let allowed = if index == 2 {
                 value.ty == Type::Int
@@ -1433,13 +1473,13 @@ impl Checker<'_> {
                 matches!(value.ty, Type::Str | Type::StrLiteral(_))
             };
             if !allowed {
-                return Err(self.unsupported_builtin(name, call));
+                return Err(self.unsupported_builtin(name, &call));
             }
             args.push(value);
         }
         if prefix {
             args.push(if self.graph.python_layout.is_some() {
-                self.installation_path(Intrinsic::SysBasePrefix, call)?
+                self.installation_path(Intrinsic::SysBasePrefix, &call)?
             } else {
                 unpacking::string("")
             });
@@ -1453,7 +1493,7 @@ impl Checker<'_> {
 
     /// A string default keeps a precise string result, while None uses the
     /// zero word of Imre's existing optional-string representation.
-    pub(super) fn environ_get(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn environ_get(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         let optional = self.types.optional(Type::Str);
         let params = [
             parameter("key", Type::Str, None),
@@ -1467,7 +1507,7 @@ impl Checker<'_> {
             if value.ty == Type::Str {
                 Ok(value)
             } else {
-                checker.coerce(value, optional, argument)
+                checker.coerce(value, optional, &argument)
             }
         })?;
         let returns = args.values[args.order[1]].ty;
@@ -1478,7 +1518,7 @@ impl Checker<'_> {
         ))
     }
 
-    pub(super) fn environ_item_type(&self, receiver: &ast::Expr) -> Option<Type> {
+    pub(super) fn environ_item_type(&self, receiver: ast::Expr<'_>) -> Option<Type> {
         match self.resolve(receiver) {
             Some(Binding::Intrinsic(Intrinsic::Environ)) => Some(Type::Str),
             Some(Binding::Intrinsic(Intrinsic::EnvironBytes)) => Some(Type::Bytes),
@@ -1490,24 +1530,24 @@ impl Checker<'_> {
     /// current key and looks up its value in the live process mapping.
     pub(super) fn environ_items_loop(
         &mut self,
-        expression: &ast::Expr,
+        expression: ast::Expr<'_>,
     ) -> Result<Option<Iteration>, String> {
         let Some(call) = expression.as_call_expr() else {
             return Ok(None);
         };
-        let Some(method) = call.func.as_attribute_expr() else {
+        let Some(method) = call.func().as_attribute_expr() else {
             return Ok(None);
         };
-        if method.attr.as_str() != "items" {
+        if method.attr().as_str() != "items" {
             return Ok(None);
         }
-        let Some(ty) = self.environ_item_type(&method.value) else {
+        let Some(ty) = self.environ_item_type(method.value()) else {
             return Ok(None);
         };
-        if !call.arguments.is_empty() {
+        if !call.arguments().is_empty() {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "environment items() takes no arguments",
             ));
         }
@@ -1516,7 +1556,7 @@ impl Checker<'_> {
             self.types.list(Type::Bytes),
             vec![],
         );
-        let mut input = self.prepare_container(keys, false, call, false)?;
+        let mut input = self.prepare_container(keys, false, &call, false)?;
         let raw = input.value;
         let key = self.hidden(ty);
         let decoded = self.filesystem_codec(self.local(raw), expression, ty)?;
@@ -1552,13 +1592,13 @@ impl Checker<'_> {
 
     pub(super) fn environ_method(
         &mut self,
-        attribute: &ast::ExprAttribute,
-        call: &ast::ExprCall,
+        attribute: ast::ExprAttribute<'_>,
+        call: ast::ExprCall<'_>,
         bytes: bool,
     ) -> Result<Expr, String> {
-        let name = attribute.attr.as_str();
+        let name = attribute.attr().as_str();
         if name == "keys" {
-            return Err(self.unsupported_builtin("environment keys view", call));
+            return Err(self.unsupported_builtin("environment keys view", &call));
         }
         if name == "get" && !bytes {
             return self.environ_get(call);
@@ -1574,16 +1614,16 @@ impl Checker<'_> {
             ));
         }
         self.reject_builtin_keywords(call)?;
-        match (name, call.arguments.args.as_slice()) {
-            ("copy", []) => Ok(self.environ_copy(bytes)),
-            ("clear", []) => Ok(operation(
+        match (name, call.arguments().args()) {
+            ("copy", items0) if let Some([]) = items0.as_array() => Ok(self.environ_copy(bytes)),
+            ("clear", items0) if let Some([]) = items0.as_array() => Ok(operation(
                 ProcessOperation::EnvironClear,
                 Type::None,
                 vec![],
             )),
             _ => Err(error(
                 self.source,
-                call,
+                &call,
                 "unsupported environment mapping method or arguments",
             )),
         }
@@ -1601,12 +1641,12 @@ impl Checker<'_> {
     pub(super) fn process_attribute(
         &mut self,
         receiver: Expr,
-        attribute: &ast::ExprAttribute,
+        attribute: ast::ExprAttribute<'_>,
     ) -> Result<Expr, String> {
         let Type::CompletedProcess(capture, cmd) = receiver.ty else {
             unreachable!()
         };
-        let (field, ty) = match attribute.attr.as_str() {
+        let (field, ty) = match attribute.attr().as_str() {
             "args" => (0, self.types.completed_command(cmd)),
             "returncode" => (1, Type::Int),
             "stdout" => (2, capture.stream(true)),
@@ -1614,7 +1654,7 @@ impl Checker<'_> {
             _ => {
                 return Err(error(
                     self.source,
-                    attribute,
+                    &attribute,
                     "unsupported CompletedProcess attribute",
                 ));
             }
@@ -1630,14 +1670,14 @@ impl Checker<'_> {
     pub(super) fn process_method(
         &self,
         receiver: Expr,
-        attribute: &ast::ExprAttribute,
-        call: &ast::ExprCall,
+        attribute: ast::ExprAttribute<'_>,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
         self.reject_builtin_keywords(call)?;
-        if attribute.attr.as_str() != "check_returncode" || !call.arguments.args.is_empty() {
+        if attribute.attr().as_str() != "check_returncode" || !call.arguments().args().is_empty() {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "CompletedProcess supports only check_returncode() without arguments",
             ));
         }
@@ -1653,14 +1693,14 @@ impl Checker<'_> {
     pub(super) fn process_error_field(
         &self,
         receiver: &Expr,
-        attribute: &ast::ExprAttribute,
+        attribute: ast::ExprAttribute<'_>,
     ) -> Option<(Type, Builtin)> {
         let local = if let ExprKind::Local(slot) = receiver.kind {
             self.caught_exception(slot).map(|caught| &caught.fields)
         } else {
             None
         };
-        let field = match attribute.attr.as_str() {
+        let field = match attribute.attr().as_str() {
             "cmd" => 0,
             "returncode" => 1,
             "stdout" => 2,
@@ -1693,15 +1733,15 @@ impl Checker<'_> {
     /// A proved timeout exposes bytes snapshots without reusing text projections.
     pub(super) fn timeout_error_field(
         &self,
-        attribute: &ast::ExprAttribute,
+        attribute: ast::ExprAttribute<'_>,
     ) -> Result<Option<(Type, Builtin)>, String> {
-        let (field, ty) = match attribute.attr.as_str() {
+        let (field, ty) = match attribute.attr().as_str() {
             "cmd" => {
                 // The narrowed exception local may be wrapped in a view.
                 let local = attribute
-                    .value
+                    .value()
                     .as_name_expr()
-                    .and_then(|name| self.names.get(name.id.as_str()))
+                    .and_then(|name| self.names.get(name.id()))
                     .and_then(|slot| self.caught_exception(*slot))
                     .and_then(|caught| caught.fields.argv);
                 let ty = local
@@ -1709,7 +1749,7 @@ impl Checker<'_> {
                     .ok_or_else(|| {
                         error(
                             self.source,
-                            attribute,
+                            &attribute,
                             "the original timeout command has no single known type",
                         )
                     })?;
@@ -1720,7 +1760,7 @@ impl Checker<'_> {
                 timeout_field_type(self.graph).ok_or_else(|| {
                     error(
                         self.source,
-                        attribute,
+                        &attribute,
                         "TimeoutExpired.timeout has both int and float deadlines in this program",
                     )
                 })?,

@@ -8,6 +8,7 @@ use ruff_text_size::Ranged;
 use super::{Field, FieldType};
 use crate::frontend::phase::Report;
 use crate::modules::{Binding, DefinitionId, Intrinsic, SourceGraph, SourceModule};
+use crate::syntax::{self, Expression, Syntax};
 
 #[derive(Clone, Copy)]
 pub(crate) struct DataclassOptions {
@@ -22,11 +23,11 @@ pub(crate) struct DataclassOptions {
 
 #[derive(Clone)]
 pub(crate) enum FieldDefault {
-    Scalar(ast::Expr),
+    Scalar(Expression),
     Factory(ContainerFactory),
     Record {
         target: DefinitionId,
-        lambda: Option<ast::ExprLambda>,
+        lambda: Option<Syntax<ast::kind::ExprLambda>>,
     },
 }
 
@@ -42,19 +43,19 @@ pub(crate) enum ContainerFactory {
 pub(crate) fn options(
     graph: &SourceGraph,
     module_id: usize,
-    node: &ast::StmtClassDef,
+    node: ast::StmtClassDef<'_>,
 ) -> Result<Option<DataclassOptions>, String> {
     let module = &graph.modules[module_id];
-    let [decorator] = node.decorator_list.as_slice() else {
-        return Err(module.error(node, "class decorators cannot be stacked"));
+    let Some([decorator]) = node.decorator_list().as_array() else {
+        return Err(module.error(&node, "class decorators cannot be stacked"));
     };
-    let (target, arguments) = match &decorator.expression {
-        ast::Expr::Call(call) => (&*call.func, Some(&call.arguments)),
-        expression => (expression, None),
+    let (target, arguments) = match decorator.expression().classify() {
+        ast::ExprKind::Call(call) => (call.func(), Some(call.arguments())),
+        _ => (decorator.expression(), None),
     };
     let value_struct = module.value_structs.contains(&node.start());
     if value_struct && arguments.is_some() {
-        return Err(module.error(decorator, "use bare @imre.struct without options"));
+        return Err(module.error(&decorator, "use bare @imre.struct without options"));
     }
     if !value_struct
         && graph.resolve(module_id, target) != Some(Binding::Intrinsic(Intrinsic::Dataclass))
@@ -71,16 +72,16 @@ pub(crate) fn options(
         slots: value_struct,
     };
     if let Some(arguments) = arguments {
-        if !arguments.args.is_empty() {
+        if !arguments.args().is_empty() {
             return Err(module.error(
-                arguments,
+                &arguments,
                 "dataclass decorator options must be keyword arguments",
             ));
         }
         let mut names = HashSet::new();
-        for keyword in &arguments.keywords {
+        for keyword in arguments.keywords() {
             let name = keyword_name(module, keyword, &mut names)?;
-            let value = boolean(module, &keyword.value)?;
+            let value = boolean(module, keyword.value())?;
             match name {
                 "init" => options.init = value,
                 "eq" => options.eq = value,
@@ -94,7 +95,7 @@ pub(crate) fn options(
                 "order" | "unsafe_hash" | "weakref_slot" if !value => {}
                 _ => {
                     return Err(
-                        module.error(keyword, &format!("unsupported dataclass option {name:?}"))
+                        module.error(&keyword, &format!("unsupported dataclass option {name:?}"))
                     );
                 }
             }
@@ -107,7 +108,7 @@ pub(crate) fn options(
 pub(super) fn field(
     graph: &SourceGraph,
     module_id: usize,
-    node: &ast::StmtAnnAssign,
+    node: ast::StmtAnnAssign<'_>,
     name: &str,
     options: Option<&DataclassOptions>,
     class_names: &HashSet<String>,
@@ -116,17 +117,17 @@ pub(super) fn field(
     let mut field = Field {
         module: module_id,
         name: name.to_owned(),
-        ty: FieldType::Annotation(node.annotation.clone()),
+        ty: FieldType::capture(module, node.annotation()),
         default: None,
         weak_proxy: false,
         kw_only: options.is_some_and(|options| options.kw_only),
         repr: true,
         compare: true,
     };
-    let Some(value) = node.value.as_deref() else {
+    let Some(value) = node.value() else {
         return Ok(field);
     };
-    let default = |expr: &ast::Expr| -> Result<FieldDefault, String> {
+    let default = |expr: ast::Expr<'_>| -> Result<FieldDefault, String> {
         if options.is_some()
             && expr.is_name_expr()
             && !shadowed(expr, class_names)
@@ -135,48 +136,48 @@ pub(super) fn field(
             return Ok(FieldDefault::Scalar(number));
         }
         scalar(module, expr)?;
-        Ok(FieldDefault::Scalar(expr.clone()))
+        Ok(FieldDefault::Scalar(Expression::capture(module, expr)))
     };
-    if let ast::Expr::Call(call) = value
-        && graph.resolve(module_id, &call.func)
+    if let ast::ExprKind::Call(call) = value.classify()
+        && graph.resolve(module_id, call.func())
             == Some(Binding::Intrinsic(Intrinsic::DATACLASS_FIELD))
-        && !shadowed(&call.func, class_names)
+        && !shadowed(call.func(), class_names)
     {
-        if !call.arguments.args.is_empty() {
+        if !call.arguments().args().is_empty() {
             return Err(
-                module.diagnostic(call, "dataclass field options must be keyword arguments")
+                module.diagnostic(&call, "dataclass field options must be keyword arguments")
             );
         }
         let mut names = HashSet::new();
-        for keyword in &call.arguments.keywords {
+        for keyword in call.arguments().keywords() {
             let name = keyword_name(module, keyword, &mut names)?;
             match name {
                 "default" => {
                     if field.default.is_some() {
                         return Err(module.diagnostic(
-                            keyword,
+                            &keyword,
                             "field cannot specify both default and default_factory",
                         ));
                     }
-                    field.default = Some(default(&keyword.value)?);
+                    field.default = Some(default(keyword.value())?);
                 }
                 "default_factory" => {
                     if field.default.is_some() {
                         return Err(module.diagnostic(
-                            keyword,
+                            &keyword,
                             "field cannot specify both default and default_factory",
                         ));
                     }
-                    field.default = Some(factory(graph, module_id, &keyword.value, class_names)?);
+                    field.default = Some(factory(graph, module_id, keyword.value(), class_names)?);
                 }
-                "kw_only" => field.kw_only = boolean(module, &keyword.value)?,
-                "repr" => field.repr = boolean(module, &keyword.value)?,
-                "compare" => field.compare = boolean(module, &keyword.value)?,
-                "init" if boolean(module, &keyword.value)? => {}
-                "hash" if matches!(keyword.value, ast::Expr::NoneLiteral(_)) => {}
+                "kw_only" => field.kw_only = boolean(module, keyword.value())?,
+                "repr" => field.repr = boolean(module, keyword.value())?,
+                "compare" => field.compare = boolean(module, keyword.value())?,
+                "init" if boolean(module, keyword.value())? => {}
+                "hash" if matches!(keyword.value().classify(), ast::ExprKind::NoneLiteral(_)) => {}
                 _ => {
                     return Err(module.diagnostic(
-                        keyword,
+                        &keyword,
                         &format!("unsupported dataclass field option {name:?}"),
                     ));
                 }
@@ -190,33 +191,33 @@ pub(super) fn field(
 
 fn keyword_name<'a>(
     module: &SourceModule,
-    keyword: &'a ast::Keyword,
+    keyword: ast::Keyword<'a>,
     names: &mut HashSet<&'a str>,
 ) -> Result<&'a str, String> {
     let name = keyword
-        .arg
+        .arg()
         .as_ref()
-        .ok_or_else(|| module.error(keyword, "dataclass option expansion is unsupported"))?
+        .ok_or_else(|| module.error(&keyword, "dataclass option expansion is unsupported"))?
         .as_str();
     if !names.insert(name) {
-        return Err(module.error(keyword, &format!("duplicate dataclass option {name:?}")));
+        return Err(module.error(&keyword, &format!("duplicate dataclass option {name:?}")));
     }
     Ok(name)
 }
 
-fn boolean(module: &SourceModule, value: &ast::Expr) -> Result<bool, String> {
-    if let ast::Expr::BooleanLiteral(value) = value {
-        Ok(value.value)
+fn boolean(module: &SourceModule, value: ast::Expr<'_>) -> Result<bool, String> {
+    if let ast::ExprKind::BooleanLiteral(value) = value.classify() {
+        Ok(value.value())
     } else {
-        Err(module.error(value, "dataclass flags require literal True or False"))
+        Err(module.error(&value, "dataclass flags require literal True or False"))
     }
 }
 
 /// Class-body assignments can shadow imported decorators and container builtins.
-fn shadowed(expression: &ast::Expr, names: &HashSet<String>) -> bool {
-    match expression {
-        ast::Expr::Name(name) => names.contains(name.id.as_str()),
-        ast::Expr::Attribute(attribute) => shadowed(&attribute.value, names),
+fn shadowed(expression: ast::Expr<'_>, names: &HashSet<String>) -> bool {
+    match expression.classify() {
+        ast::ExprKind::Name(name) => names.contains(name.id()),
+        ast::ExprKind::Attribute(attribute) => shadowed(attribute.value(), names),
         _ => false,
     }
 }
@@ -224,38 +225,51 @@ fn shadowed(expression: &ast::Expr, names: &HashSet<String>) -> bool {
 fn factory(
     graph: &SourceGraph,
     module_id: usize,
-    value: &ast::Expr,
+    value: ast::Expr<'_>,
     class_names: &HashSet<String>,
 ) -> Result<FieldDefault, Report> {
-    let constructor = if let ast::Expr::Lambda(lambda) = value
+    let constructor = if let ast::ExprKind::Lambda(lambda) = value.classify()
         && lambda
-            .parameters
+            .parameters()
             .as_ref()
             .is_none_or(|params| params.is_empty())
-        && let ast::Expr::Call(call) = &*lambda.body
-        && call.arguments.is_empty()
+        && let ast::ExprKind::Call(call) = lambda.body().classify()
+        && call.arguments().is_empty()
     {
-        Some(&*call.func)
+        Some(call.func())
     } else {
         (!shadowed(value, class_names)).then_some(value)
     };
     if let Some(constructor) = constructor
         && let Some(Binding::Definition(id)) = graph.resolve(module_id, constructor)
         && matches!(
-            graph.modules[id.module].parsed.syntax().body[id.statement],
-            ast::Stmt::ClassDef(_)
+            graph.modules[id.module]
+                .parsed
+                .syntax()
+                .body()
+                .at(id.statement)
+                .classify(),
+            ast::StmtKind::ClassDef(_)
         )
     {
         if id.module == module_id
-            && !matches!(value, ast::Expr::Lambda(_))
-            && graph.modules[id.module].parsed.syntax().body[id.statement].start() >= value.start()
+            && !matches!(value.classify(), ast::ExprKind::Lambda(_))
+            && graph.modules[id.module]
+                .parsed
+                .syntax()
+                .body()
+                .at(id.statement)
+                .start()
+                >= value.start()
         {
             return Err(graph.modules[module_id]
-                .diagnostic(value, "a direct default factory must already be defined"));
+                .diagnostic(&value, "a direct default factory must already be defined"));
         }
         return Ok(FieldDefault::Record {
             target: id,
-            lambda: value.as_lambda_expr().cloned(),
+            lambda: value
+                .as_lambda_expr()
+                .map(|node| Syntax::capture(&graph.modules[module_id], node)),
         });
     }
     if !shadowed(value, class_names)
@@ -265,9 +279,9 @@ fn factory(
     }
     if graph.resolve(module_id, value).is_none()
         && !shadowed(value, class_names)
-        && let ast::Expr::Name(name) = value
+        && let ast::ExprKind::Name(name) = value.classify()
     {
-        match name.id.as_str() {
+        match name.id() {
             "list" => return Ok(FieldDefault::Factory(ContainerFactory::List)),
             "dict" => return Ok(FieldDefault::Factory(ContainerFactory::Dict)),
             "set" => return Ok(FieldDefault::Factory(ContainerFactory::Set)),
@@ -275,33 +289,33 @@ fn factory(
         }
     }
     Err(graph.modules[module_id].diagnostic(
-        value,
+        &value,
         "default_factory requires a supported container or a zero-argument record constructor",
     ))
 }
 
 /// Validate even defaults hidden behind an explicit initializer; later type
 /// checking verifies that the literal exactly matches the declared field type.
-fn scalar(module: &SourceModule, value: &ast::Expr) -> Result<(), String> {
-    let valid = match value {
-        ast::Expr::NumberLiteral(value) => {
-            matches!(value.value, ast::Number::Int(_) | ast::Number::Float(_))
+fn scalar(module: &SourceModule, value: ast::Expr<'_>) -> Result<(), String> {
+    let valid = match value.classify() {
+        ast::ExprKind::NumberLiteral(value) => {
+            matches!(value.value(), ast::Number::Int(_) | ast::Number::Float(_))
         }
-        ast::Expr::BooleanLiteral(_)
-        | ast::Expr::StringLiteral(_)
-        | ast::Expr::BytesLiteral(_)
-        | ast::Expr::NoneLiteral(_) => true,
-        ast::Expr::UnaryOp(value)
-            if matches!(value.op, ast::UnaryOp::UAdd | ast::UnaryOp::USub) =>
+        ast::ExprKind::BooleanLiteral(_)
+        | ast::ExprKind::StringLiteral(_)
+        | ast::ExprKind::BytesLiteral(_)
+        | ast::ExprKind::NoneLiteral(_) => true,
+        ast::ExprKind::UnaryOp(value)
+            if matches!(value.op(), ast::UnaryOp::UAdd | ast::UnaryOp::USub) =>
         {
-            matches!(&*value.operand, ast::Expr::NumberLiteral(value) if matches!(value.value, ast::Number::Int(_) | ast::Number::Float(_)))
+            matches!(value.operand().classify(), ast::ExprKind::NumberLiteral(value) if matches!(value.value(), ast::Number::Int(_) | ast::Number::Float(_)))
         }
         _ => false,
     };
     if valid {
         Ok(())
     } else {
-        Err(module.error(value, "dataclass defaults must be scalar literals; use field(default_factory=list, dict, or set) for fresh containers"))
+        Err(module.error(&value, "dataclass defaults must be scalar literals; use field(default_factory=list, dict, or set) for fresh containers"))
     }
 }
 
@@ -310,35 +324,32 @@ fn scalar(module: &SourceModule, value: &ast::Expr) -> Result<(), String> {
 /// positional parameters without changing field initialization order.
 pub(super) fn initializer(
     module: &SourceModule,
-    node: &ast::StmtClassDef,
+    node: ast::StmtClassDef<'_>,
     fields: &[Field],
-) -> Result<ast::StmtFunctionDef, String> {
-    let range = node.range;
+) -> Result<super::ClassMethod, String> {
+    let range = node.range();
     // Match dataclasses' collision avoidance for a user field named self.
     let receiver = if fields.iter().any(|field| field.name == "self") {
         "__dataclass_self__"
     } else {
         "self"
     };
-    let mut parameters = ast::Parameters {
+    let mut b = ast::Builder::for_rewrite();
+    let receiver_name = syntax::ident(&mut b, range, receiver);
+    let mut parameters = Vec::with_capacity(fields.len() + 1);
+    parameters.push(b.add(ast::build::Parameter {
         range,
-        ..Default::default()
-    };
-    parameters.args.push(ast::ParameterWithDefault {
-        range,
-        node_index: ast::AtomicNodeIndex::NONE,
-        parameter: ast::Parameter {
-            range,
-            node_index: ast::AtomicNodeIndex::NONE,
-            name: ast::Identifier::new(receiver, range),
-            annotation: None,
-        },
+        kind: ast::ParameterKind::PositionalOrKeyword,
+        name: receiver_name,
+        annotation: None,
         default: None,
-    });
+    }));
+    let mut keyword_only = Vec::new();
+    let mut statements = Vec::with_capacity(fields.len());
     let mut default_seen = false;
     for field in fields {
         let FieldType::Annotation(annotation) = &field.ty else {
-            return Err(module.error(node, "dataclass fields require an explicit annotation"));
+            return Err(module.error(&node, "dataclass fields require an explicit annotation"));
         };
         if !field.kw_only {
             if default_seen && field.default.is_none() {
@@ -350,66 +361,61 @@ pub(super) fn initializer(
             default_seen |= field.default.is_some();
         }
         let range = field.ty.range();
-        let parameter = ast::ParameterWithDefault {
-            range,
-            node_index: ast::AtomicNodeIndex::NONE,
-            parameter: ast::Parameter {
-                range,
-                node_index: ast::AtomicNodeIndex::NONE,
-                name: ast::Identifier::new(field.name.as_str(), range),
-                annotation: Some(annotation.clone()),
-            },
-            // Factories become fresh-container defaults in the closed signature.
-            default: match &field.default {
-                Some(FieldDefault::Scalar(value)) => Some(Box::new(value.clone())),
-                _ => None,
-            },
+        let name = syntax::ident(&mut b, range, &field.name);
+        let annotation = Some(b.copy_node(annotation.node()));
+        // Factories become fresh-container defaults in the closed signature.
+        let default = match &field.default {
+            Some(FieldDefault::Scalar(value)) => Some(b.copy_node(value.node())),
+            _ => None,
         };
-        if field.kw_only {
-            parameters.kwonlyargs.push(parameter);
+        let kind = if field.kw_only {
+            ast::ParameterKind::KeywordOnly
         } else {
-            parameters.args.push(parameter);
+            ast::ParameterKind::PositionalOrKeyword
+        };
+        let parameter = b.add(ast::build::Parameter {
+            range,
+            kind,
+            name,
+            annotation,
+            default,
+        });
+        if field.kw_only {
+            keyword_only.push(parameter);
+        } else {
+            parameters.push(parameter);
         }
-    }
-    let body = fields
-        .iter()
-        .map(|field| {
-            let range = field.ty.range();
-            let name = |value: &str| {
-                ast::Expr::Name(ast::ExprName {
-                    node_index: ast::AtomicNodeIndex::NONE,
-                    range,
-                    id: value.into(),
-                    ctx: ast::ExprContext::Load,
-                })
-            };
-            ast::Stmt::Assign(ast::StmtAssign {
-                node_index: ast::AtomicNodeIndex::NONE,
+        let value = syntax::load(&mut b, range, receiver);
+        let attr = syntax::ident(&mut b, range, &field.name);
+        let target = b
+            .add(ast::build::ExprAttribute {
                 range,
-                targets: vec![ast::Expr::Attribute(ast::ExprAttribute {
-                    node_index: ast::AtomicNodeIndex::NONE,
-                    range,
-                    value: Box::new(name(receiver)),
-                    attr: ast::Identifier::new(field.name.as_str(), range),
-                    ctx: ast::ExprContext::Store,
-                })],
-                value: Box::new(name(&field.name)),
+                value,
+                attr,
+                ctx: ast::ExprContext::Store,
             })
-        })
-        .collect();
-    Ok(ast::StmtFunctionDef {
-        node_index: ast::AtomicNodeIndex::NONE,
+            .into();
+        let value = syntax::load(&mut b, range, &field.name);
+        statements.push(syntax::assign(&mut b, range, target, value));
+    }
+    let items = b.list(parameters.into_iter().chain(keyword_only));
+    let parameters = b.add(ast::build::Parameters { range, items });
+    let name = syntax::ident(&mut b, range, "__init__");
+    let returns = Some(b.add(ast::build::ExprNoneLiteral { range }).into());
+    let body = b.list(statements);
+    let root = b.add(ast::build::StmtFunctionDef {
         range,
         is_async: false,
         decorator_list: Default::default(),
-        name: ast::Identifier::new("__init__", range),
+        name,
         type_params: None,
-        parameters: Box::new(parameters),
-        returns: Some(Box::new(ast::Expr::NoneLiteral(ast::ExprNoneLiteral {
-            node_index: ast::AtomicNodeIndex::NONE,
-            range,
-        }))),
+        parameters,
+        returns,
         body,
+    });
+    Ok(super::ClassMethod {
+        name: ast::name::Name::new("__init__"),
+        function: Syntax::finish(b, root),
     })
 }
 
@@ -439,11 +445,37 @@ class Item:
         ));
         assert!(!class.fields[2].repr);
         assert!(!class.fields[2].compare);
-        let parameters = &class.methods[class.initializer.unwrap()].parameters;
-        assert_eq!(parameters.args.len(), 2);
-        assert_eq!(parameters.args[1].name().as_str(), "count");
-        assert_eq!(parameters.kwonlyargs[0].name().as_str(), "title");
-        assert_eq!(parameters.kwonlyargs[1].name().as_str(), "values");
+        let parameters = &class.methods[class.initializer.unwrap()]
+            .node()
+            .parameters();
+        assert_eq!(parameters.iter_positional_or_keyword().count(), 2);
+        assert_eq!(
+            parameters
+                .iter_positional_or_keyword()
+                .nth(1)
+                .unwrap()
+                .name()
+                .as_str(),
+            "count"
+        );
+        assert_eq!(
+            parameters
+                .iter_keyword_only()
+                .next()
+                .unwrap()
+                .name()
+                .as_str(),
+            "title"
+        );
+        assert_eq!(
+            parameters
+                .iter_keyword_only()
+                .nth(1)
+                .unwrap()
+                .name()
+                .as_str(),
+            "values"
+        );
     }
 
     #[test]
@@ -454,9 +486,27 @@ class Item:
         .unwrap();
         let classes = Classes::collect(&graph).unwrap();
         let class = &classes.definitions[0];
-        let parameters = &class.methods[class.initializer.unwrap()].parameters;
-        assert_eq!(parameters.args[0].name().as_str(), "__dataclass_self__");
-        assert_eq!(parameters.args[1].name().as_str(), "self");
+        let parameters = &class.methods[class.initializer.unwrap()]
+            .node()
+            .parameters();
+        assert_eq!(
+            parameters
+                .iter_positional_or_keyword()
+                .next()
+                .unwrap()
+                .name()
+                .as_str(),
+            "__dataclass_self__"
+        );
+        assert_eq!(
+            parameters
+                .iter_positional_or_keyword()
+                .nth(1)
+                .unwrap()
+                .name()
+                .as_str(),
+            "self"
+        );
     }
 
     #[test]
@@ -502,6 +552,6 @@ class Item:
                 MethodKind::Instance,
             ]
         );
-        assert_eq!(class.methods[0].decorator_list.len(), 1);
+        assert_eq!(class.methods[0].node().decorator_list().len(), 1);
     }
 }

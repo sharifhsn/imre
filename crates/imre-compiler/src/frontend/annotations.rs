@@ -6,11 +6,11 @@ use imre_ast::annotations::symbolic;
 
 /// A declaration consisting of docstrings, pass and ellipses always returns None.
 /// Its Python return annotation remains visible to reflection.
-pub(super) fn inert_body(function: &ast::StmtFunctionDef) -> bool {
-    function.body.iter().all(|stmt| {
-        matches!(stmt, ast::Stmt::Pass(_))
-            || matches!(stmt, ast::Stmt::Expr(e) if matches!(&*e.value,
-            ast::Expr::EllipsisLiteral(_) | ast::Expr::StringLiteral(_)))
+pub(super) fn inert_body(function: ast::StmtFunctionDef<'_>) -> bool {
+    function.body().iter().all(|stmt| {
+        matches!(stmt.classify(), ast::StmtKind::Pass(_))
+            || matches!(stmt.classify(), ast::StmtKind::Expr(e) if matches!(&e.value().classify(),
+            ast::ExprKind::EllipsisLiteral(_) | ast::ExprKind::StringLiteral(_)))
     })
 }
 
@@ -87,9 +87,9 @@ pub(super) fn path_record(graph: &SourceGraph, classes: &Classes, result: &str) 
             let method = &class.methods[index];
             (class.can_instantiate()
                 && class.method_kinds[index] == crate::classes::MethodKind::Instance
-                && method.parameters.len() == 1
-                && !method.is_async
-                && method.returns.as_deref().is_some_and(|ret| {
+                && method.node().parameters().len() == 1
+                && !method.node().is_async()
+                && method.node().returns().is_some_and(|ret| {
                     graph.reads_builtin(class.method_origins[index].module, ret, result)
                 })
                 && classes.concrete_layouts(id).all(|layout| layout == id))
@@ -102,12 +102,12 @@ pub(super) fn path_record(graph: &SourceGraph, classes: &Classes, result: &str) 
 pub(super) fn path_parameter<'a>(
     graph: &SourceGraph,
     module: ModuleId,
-    expression: &'a ast::Expr,
-) -> Option<&'a ast::Expr> {
+    expression: ast::Expr<'a>,
+) -> Option<ast::Expr<'a>> {
     let sub = expression.as_subscript_expr()?;
-    (graph.resolve_type(module, &sub.value)
+    (graph.resolve_type(module, sub.value())
         == Some(Binding::Intrinsic(Intrinsic::NominalClass("os.PathLike"))))
-    .then_some(&sub.slice)
+    .then_some(sub.slice())
 }
 
 pub(super) fn collection_annotation(binding: Option<Binding>) -> bool {
@@ -170,17 +170,17 @@ impl Checker<'_> {
         }
     }
 
-    pub(super) fn local_collection_root(&self, expression: &ast::Expr) -> bool {
+    pub(super) fn local_collection_root(&self, expression: ast::Expr<'_>) -> bool {
         let mut root = expression;
-        while let ast::Expr::Attribute(attribute) = root {
-            root = &attribute.value;
+        while let ast::ExprKind::Attribute(attribute) = root.classify() {
+            root = attribute.value();
         }
         root.as_name_expr()
-            .is_some_and(|name| self.names.contains_key(name.id.as_str()))
+            .is_some_and(|name| self.names.contains_key(name.id()))
     }
 
     /// Resolve an imported collections class only when no local shadows its root.
-    pub(super) fn collection_binding(&self, expression: &ast::Expr) -> Option<Binding> {
+    pub(super) fn collection_binding(&self, expression: ast::Expr<'_>) -> Option<Binding> {
         if self.local_collection_root(expression) {
             return None;
         }
@@ -195,23 +195,21 @@ pub(super) fn type_name(value: Expr) -> Expr {
     }
 }
 
-fn function_entries(function: &ast::StmtFunctionDef) -> Vec<(&str, &ast::Expr)> {
-    parameter_annotations(&function.parameters, function.returns.as_deref()).collect()
+fn function_entries(function: ast::StmtFunctionDef<'_>) -> Vec<(&str, ast::Expr<'_>)> {
+    parameter_annotations(function.parameters(), function.returns()).collect()
 }
 
 pub(crate) fn parameter_annotations<'a>(
-    p: &'a ast::Parameters,
-    returns: Option<&'a ast::Expr>,
-) -> impl Iterator<Item = (&'a str, &'a ast::Expr)> {
+    p: ast::Parameters<'a>,
+    returns: Option<ast::Expr<'a>>,
+) -> impl Iterator<Item = (&'a str, ast::Expr<'a>)> {
     // CPython emits ordinary arguments before the separate positional-only group.
-    p.args
-        .iter()
-        .chain(&p.posonlyargs)
-        .map(|p| &p.parameter)
-        .chain(p.vararg.as_deref())
-        .chain(p.kwonlyargs.iter().map(|p| &p.parameter))
-        .chain(p.kwarg.as_deref())
-        .filter_map(|p| p.annotation.as_deref().map(|a| (p.name.as_str(), a)))
+    p.iter_positional_or_keyword()
+        .chain(p.iter_positionals().take_while(|p| p.is_positional_only()))
+        .chain(p.first_vararg())
+        .chain(p.iter_keyword_only())
+        .chain(p.last_kwarg())
+        .filter_map(|p| p.annotation().map(|a| (p.name().as_str(), a)))
         .chain(returns.map(|a| ("return", a)))
 }
 
@@ -221,14 +219,14 @@ fn potential_forward_name(name: &str) -> bool {
         && !ruff_python_stdlib::builtins::python_magic_globals(14).any(|n| n == name)
 }
 
-fn field_entries(body: &[ast::Stmt]) -> Vec<(&str, &ast::Expr)> {
+fn field_entries(body: ast::Suite<'_>) -> Vec<(&str, ast::Expr<'_>)> {
     body.iter()
         .filter_map(|s| {
-            if let ast::Stmt::AnnAssign(a) = s
-                && a.simple
-                && let ast::Expr::Name(n) = &*a.target
+            if let ast::StmtKind::AnnAssign(a) = s.classify()
+                && a.simple()
+                && let ast::ExprKind::Name(n) = a.target().classify()
             {
-                Some((n.id.as_str(), &*a.annotation))
+                Some((n.id(), a.annotation()))
             } else {
                 None
             }
@@ -245,21 +243,30 @@ enum AnnotationScope {
 }
 
 impl Checker<'_> {
-    pub(super) fn annotation_type_repr(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
-        let arg = match (
-            call.arguments.args.as_ref(),
-            call.arguments.keywords.as_ref(),
-        ) {
-            ([arg], []) if !matches!(arg, ast::Expr::Starred(_)) => arg,
-            ([], [kw]) if kw.arg.as_deref() == Some("value") => &kw.value,
-            _ => return Err(self.unsupported_builtin("annotationlib.type_repr", call)),
+    pub(super) fn annotation_type_repr(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
+        let arg = match (call.arguments().args(), call.arguments().keywords()) {
+            (items0, items1)
+                if let Some([arg]) = items0.as_array()
+                    && let Some([]) = items1.as_array()
+                    && !matches!(arg.classify(), ast::ExprKind::Starred(_)) =>
+            {
+                arg
+            }
+            (items0, items1)
+                if let Some([]) = items0.as_array()
+                    && let Some([kw]) = items1.as_array()
+                    && kw.arg().as_deref() == Some("value") =>
+            {
+                kw.value()
+            }
+            _ => return Err(self.unsupported_builtin("annotationlib.type_repr", &call)),
         };
         // Function names include the defining module; the spelling at the import site is irrelevant.
         if let Some(Binding::Definition(id)) = self.resolve(arg) {
             let module = &self.graph.modules[id.module];
-            let name = match &module.parsed.syntax().body[id.statement] {
-                ast::Stmt::FunctionDef(f) => Some(&f.name),
-                ast::Stmt::ClassDef(c) => Some(&c.name),
+            let name = match module.parsed.syntax().body().at(id.statement).classify() {
+                ast::StmtKind::FunctionDef(f) => Some(&f.name()),
+                ast::StmtKind::ClassDef(c) => Some(&c.name()),
                 _ => None,
             };
             if let Some(name) = name {
@@ -282,63 +289,68 @@ impl Checker<'_> {
         } else {
             Err(error(
                 self.source,
-                arg,
+                &arg,
                 "type_repr needs a native representation for this object",
             ))
         }
     }
 
-    pub(super) fn get_annotations(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
-        let mut obj = match call.arguments.args.as_ref() {
-            [] => None,
-            [obj] => Some(obj),
+    pub(super) fn get_annotations(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
+        let mut obj = match call.arguments().args() {
+            items0 if let Some([]) = items0.as_array() => None,
+            items0 if let Some([obj]) = items0.as_array() => Some(obj),
             _ => {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "get_annotations expects one object",
                 ));
             }
         };
         let mut format = 1;
         let mut eval_str = false;
-        for kw in &call.arguments.keywords {
-            match kw.arg.as_ref().map(|a| a.as_str()) {
-                Some("obj") if obj.is_none() => obj = Some(&kw.value),
+        for kw in call.arguments().keywords() {
+            match kw.arg().as_ref().map(|a| a.as_str()) {
+                Some("obj") if obj.is_none() => obj = Some(kw.value()),
                 Some("format") => {
-                    format = match self.resolve(&kw.value) {
+                    format = match self.resolve(kw.value()) {
                         Some(Binding::Intrinsic(Intrinsic::AnnotationFormat(f))) => f,
-                        _ => match &kw.value {
-                            ast::Expr::NumberLiteral(n) if let ast::Number::Int(i) = &n.value => {
+                        _ => match kw.value().classify() {
+                            ast::ExprKind::NumberLiteral(n)
+                                if let ast::Number::Int(i) = &n.value() =>
+                            {
                                 i.to_string().parse().map_err(|_| {
-                                    error(self.source, n, "annotation format is out of range")
+                                    error(self.source, &n, "annotation format is out of range")
                                 })?
                             }
                             _ => {
                                 return Err(error(
                                     self.source,
-                                    kw,
+                                    &kw,
                                     "get_annotations requires a statically known format",
                                 ));
                             }
                         },
                     }
                 }
-                Some("eval_str") if let ast::Expr::BooleanLiteral(b) = &kw.value => {
-                    eval_str = b.value
+                Some("eval_str")
+                    if let ast::ExprKind::BooleanLiteral(b) = kw.value().classify() =>
+                {
+                    eval_str = b.value()
                 }
-                Some("globals" | "locals") if matches!(kw.value, ast::Expr::NoneLiteral(_)) => {}
+                Some("globals" | "locals")
+                    if matches!(kw.value().classify(), ast::ExprKind::NoneLiteral(_)) => {}
                 _ => {
                     return Err(error(
                         self.source,
-                        kw,
+                        &kw,
                         "unsupported get_annotations keyword or dynamic evaluation namespace",
                     ));
                 }
             }
         }
         let obj =
-            obj.ok_or_else(|| error(self.source, call, "get_annotations requires an object"))?;
+            obj.ok_or_else(|| error(self.source, &call, "get_annotations requires an object"))?;
         // Source references below are ordinary loads; do not elide an effectful
         // object expression just because the selected format will raise.
         let binding = self.resolve(obj);
@@ -347,12 +359,12 @@ impl Checker<'_> {
                 || self.local_cached_value(obj).is_some())
         {
             let target = self.expr(obj)?;
-            let layout = self.types.cached_function(target.ty).ok_or_else(|| error(self.source, obj,
+            let layout = self.types.cached_function(target.ty).ok_or_else(|| error(self.source, &obj,
                 "get_annotations requires a known native function, class, module, or cache wrapper"))?;
             let origin = layout.annotations.ok_or_else(|| {
                 error(
                     self.source,
-                    obj,
+                    &obj,
                     "the cached callback's annotation declaration is not statically known",
                 )
             })?;
@@ -377,8 +389,8 @@ impl Checker<'_> {
         let scope = if let Some((_, _, crate::types::AnnotationOrigin::Local(id))) = &wrapped {
             if wrapped_local.as_ref().is_some_and(|(_, f)| {
                 self.local_functions
-                    .get(f.name.as_str())
-                    .and_then(|b| b.target(self.source, obj).ok())
+                    .get(f.node().name().as_str())
+                    .and_then(|b| b.target(self.source, &obj).ok())
                     .is_some_and(|f| f.signature.id == *id)
             }) {
                 AnnotationScope::LocalFunction
@@ -396,9 +408,9 @@ impl Checker<'_> {
             Some(self.local(*slot))
         } else if let Some(d) = named_function
             && format == 3
-            && let ast::Stmt::FunctionDef(f) = &self.graph.modules[d.module].parsed.syntax().body[d.statement]
-            && function_entries(f).into_iter().any(|(_, a)| matches!(a, ast::Expr::Name(n)
-                if potential_forward_name(n.id.as_str()) && !self.graph.modules[d.module].bindings.contains_key(n.id.as_str()))) {
+            && let ast::StmtKind::FunctionDef(f) = self.graph.modules[d.module].parsed.syntax().body().at(d.statement).classify()
+            && function_entries(f).into_iter().any(|(_, a)| matches!(a.classify(), ast::ExprKind::Name(n)
+                if potential_forward_name(n.id()) && !self.graph.modules[d.module].bindings.contains_key(n.id()))) {
             Some(self.expr(obj)?)
         } else {
             local_owner
@@ -412,13 +424,13 @@ impl Checker<'_> {
         let (id, entries) = match declaration {
             Some(Binding::Definition(d)) => {
                 let m = &self.graph.modules[d.module];
-                let entries = match &m.parsed.syntax().body[d.statement] {
-                    ast::Stmt::FunctionDef(f) => function_entries(f),
-                    ast::Stmt::ClassDef(c) => field_entries(&c.body),
+                let entries = match m.parsed.syntax().body().at(d.statement).classify() {
+                    ast::StmtKind::FunctionDef(f) => function_entries(f),
+                    ast::StmtKind::ClassDef(c) => field_entries(c.body()),
                     _ => {
                         return Err(error(
                             self.source,
-                            obj,
+                            &obj,
                             "object has no static annotation declaration",
                         ));
                     }
@@ -427,34 +439,36 @@ impl Checker<'_> {
             }
             Some(Binding::Module(id)) => (
                 id,
-                field_entries(&self.graph.modules[id].parsed.syntax().body),
+                field_entries(self.graph.modules[id].parsed.syntax().body()),
             ),
-            _ if let Some((id, function)) = &wrapped_local => (*id, function_entries(function)),
+            _ if let Some((id, function)) = &wrapped_local => {
+                (*id, function_entries(function.node()))
+            }
             _ => {
                 let binding = self.local_function_binding(obj).ok_or_else(|| {
                     error(
                         self.source,
-                        obj,
+                        &obj,
                         "get_annotations requires a known native function, class, or module",
                     )
                 })?;
                 let f = binding
                     .generic
-                    .as_deref()
+                    .as_ref()
                     .or_else(|| {
                         binding
-                            .target(self.source, obj)
+                            .target(self.source, &obj)
                             .ok()
-                            .map(|f| &*f.definition)
+                            .map(|f| &f.definition)
                     })
                     .ok_or_else(|| {
                         error(
                             self.source,
-                            obj,
+                            &obj,
                             "local annotation declaration is unavailable",
                         )
                     })?;
-                (self.module, function_entries(f))
+                (self.module, function_entries(f.node()))
             }
         };
         let result =
@@ -475,9 +489,9 @@ impl Checker<'_> {
 
     fn declared_annotations(
         &self,
-        obj: &ast::Expr,
+        obj: ast::Expr<'_>,
         id: ModuleId,
-        entries: Vec<(&str, &ast::Expr)>,
+        entries: Vec<(&str, ast::Expr<'_>)>,
         options: (i64, bool),
         scope: AnnotationScope,
         owner: Option<Expr>,
@@ -528,56 +542,56 @@ impl Checker<'_> {
             let value = if postponed && !eval_str {
                 unpacking::string(spelling(a))
             } else if format == 4 {
-                match a {
-                    ast::Expr::StringLiteral(s) => unpacking::string(s.value.to_str()),
+                match a.classify() {
+                    ast::ExprKind::StringLiteral(s) => unpacking::string(s.value().to_str()),
                     _ if symbolic(a) => unpacking::string(spelling(a)),
                     _ => {
                         return Err(error(
                             &module.source,
-                            a,
+                            &a,
                             "STRING format needs to evaluate this annotation expression",
                         ));
                     }
                 }
             } else {
-                match a {
-                    ast::Expr::Name(n)
-                        if !module.bindings.contains_key(n.id.as_str())
-                            && let Some(ty) = builtin_type(n.id.as_str()) =>
+                match a.classify() {
+                    ast::ExprKind::Name(n)
+                        if !module.bindings.contains_key(n.id())
+                            && let Some(ty) = builtin_type(n.id()) =>
                     {
                         ty
                     }
-                    ast::Expr::StringLiteral(s) if !eval_str || postponed => {
-                        unpacking::string(s.value.to_str())
+                    ast::ExprKind::StringLiteral(s) if !eval_str || postponed => {
+                        unpacking::string(s.value().to_str())
                     }
-                    ast::Expr::StringLiteral(s)
-                        if !module.bindings.contains_key(s.value.to_str())
-                            && let Some(ty) = builtin_type(s.value.to_str()) =>
+                    ast::ExprKind::StringLiteral(s)
+                        if !module.bindings.contains_key(s.value().to_str())
+                            && let Some(ty) = builtin_type(s.value().to_str()) =>
                     {
                         ty
                     }
-                    ast::Expr::NoneLiteral(_) => Expr::none(),
-                    ast::Expr::Name(n)
-                        if !module.bindings.contains_key(n.id.as_str())
-                            && potential_forward_name(n.id.as_str())
+                    ast::ExprKind::NoneLiteral(_) => Expr::none(),
+                    ast::ExprKind::Name(n)
+                        if !module.bindings.contains_key(n.id())
+                            && potential_forward_name(n.id())
                             && scope != AnnotationScope::Namespace =>
                     {
                         if scope == AnnotationScope::UnavailableLocal {
                             return Err(error(
                                 &module.source,
-                                a,
+                                &a,
                                 "deferred annotation requires the original enclosing scope",
                             ));
                         }
                         if scope == AnnotationScope::LocalFunction
-                            && let Some(&slot) = self.names.get(n.id.as_str())
+                            && let Some(&slot) = self.names.get(n.id())
                             && self.assigned.contains(&slot)
                         {
                             self.local(slot)
                         } else if format == 1 {
                             return Ok(raise(
                                 "NameError",
-                                format!("name '{}' is not defined", n.id),
+                                format!("name '{}' is not defined", n.id()),
                             ));
                         } else {
                             let owner = owner
@@ -585,7 +599,7 @@ impl Checker<'_> {
                                 .ok_or_else(|| {
                                     error(
                                         self.source,
-                                        obj,
+                                        &obj,
                                         "unresolved annotation needs its native function owner",
                                     )
                                 })?
@@ -596,7 +610,7 @@ impl Checker<'_> {
                                 kind: ExprKind::Builtin(
                                     Builtin::NewForwardRef,
                                     vec![
-                                        unpacking::string(n.id.as_str()),
+                                        unpacking::string(n.id()),
                                         Expr {
                                             ty: module_type,
                                             kind: ExprKind::Absent(Box::new(Expr::none())),
@@ -612,7 +626,7 @@ impl Checker<'_> {
                     _ => {
                         return Err(error(
                             &module.source,
-                            a,
+                            &a,
                             "annotation needs a native evaluator for this expression",
                         ));
                     }
@@ -652,7 +666,7 @@ impl Checker<'_> {
             _ => {
                 return Err(error(
                     self.source,
-                    obj,
+                    &obj,
                     "annotation dictionary values need a common native representation",
                 ));
             }
@@ -676,7 +690,7 @@ impl Checker<'_> {
     pub(super) fn annotation_attribute(
         &self,
         value: Expr,
-        attr: &ast::ExprAttribute,
+        attr: ast::ExprAttribute<'_>,
     ) -> Result<Expr, String> {
         let Some(layout) = self
             .types
@@ -689,7 +703,7 @@ impl Checker<'_> {
         else {
             return Err(error(
                 self.source,
-                attr,
+                &attr,
                 "annotation has no known ForwardRef member",
             ));
         };
@@ -697,7 +711,7 @@ impl Checker<'_> {
             ty: Type::ForwardRef(layout),
             kind: ExprKind::Builtin(
                 Builtin::AnnotationRef,
-                vec![value, unpacking::string(attr.attr.as_str())],
+                vec![value, unpacking::string(attr.attr().as_str())],
             ),
         };
         self.forward_ref_attribute(layout, reference, attr)
@@ -706,7 +720,7 @@ impl Checker<'_> {
 
 impl Checker<'_> {
     /// Bind the real constructor signature before building the immutable owned record.
-    pub(super) fn forward_ref(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn forward_ref(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         let module = self.types.optional(Type::Str);
         let params = [
             ("arg", Type::Str, None, ParameterKind::PositionalOrKeyword),
@@ -767,7 +781,7 @@ impl Checker<'_> {
             if !dataclass_values::can_format(val.ty, self.types, self.classes) {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "ForwardRef requires a string or a representable argument for its TypeError",
                 ));
             }
@@ -805,15 +819,21 @@ impl Checker<'_> {
         &self,
         layout: usize,
         receiver: Expr,
-        attr: &ast::ExprAttribute,
+        attr: ast::ExprAttribute<'_>,
     ) -> Result<Expr, String> {
-        let index = match attr.attr.as_str() {
+        let index = match attr.attr().as_str() {
             "__forward_arg__" => 0,
             "__forward_module__" => 1,
             "__owner__" => 2,
             "__forward_is_argument__" => 3,
             "__forward_is_class__" => 4,
-            _ => return Err(error(self.source, attr, "unsupported ForwardRef attribute")),
+            _ => {
+                return Err(error(
+                    self.source,
+                    &attr,
+                    "unsupported ForwardRef attribute",
+                ));
+            }
         };
         let record = Type::Tuple(layout);
         let ty = self.types.fields(record).unwrap()[index];

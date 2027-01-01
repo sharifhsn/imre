@@ -26,9 +26,9 @@ impl Checker<'_> {
                 .any(|name| special_name(name) && !(decl.fixed_slots && name == "__slots__"))
             && decl.bases.is_empty()
             && !all.iter().any(|child| child.bases.contains(&class))
-            && !decl.node.body.iter().any(|stmt| {
-                matches!(stmt,
-                ast::Stmt::FunctionDef(f) if special_name(&f.name))
+            && !decl.node().body().iter().any(|stmt| {
+                matches!(stmt.classify(),
+                ast::StmtKind::FunctionDef(f) if special_name(&f.name()))
             })
             && self.classes.fields[class]
                 .iter()
@@ -73,9 +73,9 @@ impl Checker<'_> {
                     || (decl.dataclass.is_none()
                         && decl.bases.is_empty()
                         && !self.classes.has_concrete_subclasses(class)
-                        && decl.node.body.iter().all(|stmt| match stmt {
-                            ast::Stmt::FunctionDef(f) if special(f.name.as_str()) => {
-                                f.name.as_str() == "__init__"
+                        && decl.node().body().iter().all(|stmt| match stmt.classify() {
+                            ast::StmtKind::FunctionDef(f) if special(f.name().as_str()) => {
+                                f.name().as_str() == "__init__"
                                     && decl.can_instantiate()
                                     && self.classes.uses_object_equality(class)
                                     && decl.static_bindings.keys().all(|name| {
@@ -273,11 +273,11 @@ pub(super) fn validate(
         let Some(options) = &declaration.dataclass else {
             continue;
         };
-        if let Some(method) = declaration.custom_eq.as_deref()
+        if let Some(method) = declaration.custom_eq.as_ref().map(|method| method.node())
             && !field_equality(classes, graph, types, class, method)
         {
             return Err(graph.modules[declaration.definition.module].error(
-                method,
+                &method,
                 "unsupported __eq__ on a fixed-layout class: expected generated dataclass equality",
             ));
         }
@@ -342,31 +342,41 @@ fn field_equality(
     graph: &SourceGraph,
     types: &Types,
     class: usize,
-    method: &ast::StmtFunctionDef,
+    method: ast::StmtFunctionDef<'_>,
 ) -> bool {
     let decl = &classes.declarations.definitions[class];
-    let [left, right] = method.parameters.args.as_slice() else {
+    let Some([left, right]) = imre_ast::positional_or_keyword(method.parameters()).as_array()
+    else {
         return false;
     };
-    let [ast::Stmt::If(guard), ast::Stmt::Return(ret)] = method.body.as_slice() else {
+    let Some([ast::StmtKind::If(guard), ast::StmtKind::Return(ret)]) = method
+        .body()
+        .as_array()
+        .map(|nodes| nodes.map(|node| node.classify()))
+    else {
         return false;
     };
     let (lhs, rhs) = (left.name().as_str(), right.name().as_str());
     if !decl.generated_initializer
         || !decl.bases.is_empty()
         || classes.has_concrete_subclasses(class)
-        || method.is_async
-        || !method.decorator_list.is_empty()
-        || method.parameters.len() != 2
-        || left.default.is_some()
-        || right.default.is_some()
+        || method.is_async()
+        || !method.decorator_list().is_empty()
+        || method.parameters().len() != 2
+        || left.default().is_some()
+        || right.default().is_some()
         || !equality_guard(graph, decl, guard, rhs)
     {
         return false;
     }
-    let tests: &[ast::Expr] = match ret.value.as_deref() {
-        Some(ast::Expr::BoolOp(op)) if op.op == ast::BoolOp::And => &op.values,
-        Some(test) => std::slice::from_ref(test),
+    let tests = match ret.value() {
+        items0
+            if let Some(ast::ExprKind::BoolOp(op)) = items0.map(|node| node.classify())
+                && op.op() == ast::BoolOp::And =>
+        {
+            imre_ast::ExpressionSequence::Multiple(op.values())
+        }
+        Some(test) => imre_ast::ExpressionSequence::Single(test),
         None => return false,
     };
     let mut tests = tests.iter();
@@ -388,48 +398,55 @@ fn field_equality(
 fn equality_guard(
     graph: &SourceGraph,
     decl: &crate::classes::Class,
-    guard: &ast::StmtIf,
+    guard: ast::StmtIf<'_>,
     other: &str,
 ) -> bool {
-    let [ast::Stmt::Return(ret)] = guard.body.as_slice() else {
+    let Some([ast::StmtKind::Return(ret)]) = guard
+        .body()
+        .as_array()
+        .map(|nodes| nodes.map(|node| node.classify()))
+    else {
         return false;
     };
-    let ast::Expr::UnaryOp(test) = &*guard.test else {
+    let ast::ExprKind::UnaryOp(test) = guard.test().classify() else {
         return false;
     };
-    let ast::Expr::Call(check) = &*test.operand else {
+    let ast::ExprKind::Call(check) = test.operand().classify() else {
         return false;
     };
-    let [ast::Expr::Name(arg), target @ ast::Expr::Name(name)] = check.arguments.args.as_slice()
+    let Some([ast::ExprKind::Name(arg), target @ ast::ExprKind::Name(name)]) = check
+        .arguments()
+        .args()
+        .as_array()
+        .map(|nodes| nodes.map(|node| node.classify()))
     else {
         return false;
     };
     let class = decl.definition;
-    guard.elif_else_clauses.is_empty()
-        && test.op == ast::UnaryOp::Not
-        && graph.reads_builtin(class.module, &check.func, "isinstance")
-        && check.arguments.keywords.is_empty()
-        && arg.id == other
-        && name.id == decl.node.name.as_str()
-        && !name.id.starts_with("__")
-        && graph.resolve(class.module, target) == Some(Binding::Definition(class))
+    guard.elif_else_clauses().is_empty()
+        && test.op() == ast::UnaryOp::Not
+        && graph.reads_builtin(class.module, check.func(), "isinstance")
+        && check.arguments().keywords().is_empty()
+        && arg.id() == other
+        && name.id() == decl.node().name().as_str()
+        && !name.id().starts_with("__")
+        && graph.resolve(class.module, target.view()) == Some(Binding::Definition(class))
         && ret
-            .value
-            .as_deref()
+            .value()
             .is_some_and(|v| graph.reads_builtin(class.module, v, "NotImplemented"))
 }
 
-fn compares_field(test: &ast::Expr, field: &str, lhs: &str, rhs: &str) -> bool {
-    let ast::Expr::Compare(cmp) = test else {
+fn compares_field(test: ast::Expr<'_>, field: &str, lhs: &str, rhs: &str) -> bool {
+    let ast::ExprKind::Compare(cmp) = test.classify() else {
         return false;
     };
-    let member = |expr: &ast::Expr, receiver: &str| {
-        matches!(expr,
-        ast::Expr::Attribute(attr) if attr.attr.as_str() == field
-            && attr.value.as_name_expr().is_some_and(|n| n.id == receiver))
+    let member = |expr: ast::Expr<'_>, receiver: &str| {
+        matches!(expr.classify(),
+        ast::ExprKind::Attribute(attr) if attr.attr().as_str() == field
+            && attr.value().as_name_expr().is_some_and(|n| n.id() == receiver))
     };
-    matches!(cmp.ops.as_ref(), [ast::CmpOp::Eq])
-        && matches!(cmp.operands.as_ref(), [a,b] if member(a,lhs) && member(b,rhs))
+    matches!(cmp.ops().as_array(), Some([ast::CmpOp::Eq]))
+        && matches!(cmp.operands().as_array(), Some([a,b]) if member(a,lhs) && member(b,rhs))
 }
 
 /// Generated equality short-circuits on identity. A scalar NaN would change

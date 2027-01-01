@@ -8,7 +8,7 @@ impl Checker<'_> {
         mut needle: Expr,
         haystack: Expr,
         op: ast::CmpOp,
-        at: &ast::Expr,
+        at: ast::Expr<'_>,
     ) -> Result<Expr, String> {
         let builtin = match needle.ty {
             Type::Bytes => Builtin::BytesContains,
@@ -44,7 +44,7 @@ impl Checker<'_> {
                     _ => {
                         return Err(error(
                             self.source,
-                            at,
+                            &at,
                             "bytes membership requires a concrete bytes or integer needle",
                         ));
                     }

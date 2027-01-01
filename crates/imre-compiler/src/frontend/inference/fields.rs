@@ -206,7 +206,7 @@ impl Inference {
                             && context.kind(classes.declarations)
                                 == crate::classes::MethodKind::Instance
                             && let Some(method) = declaration.methods.get(context.index)
-                            && returns_field(method, &source.name)
+                            && returns_field(method.node(), &source.name)
                         {
                             let mut pending = self.pending.borrow_mut();
                             let slot = &mut pending[signature.id];
@@ -226,11 +226,11 @@ impl Inference {
                             && context.kind(classes.declarations)
                                 == crate::classes::MethodKind::Instance
                             && let Some(method) = declaration.methods.get(context.index)
-                            && method.decorator_list.is_empty()
+                            && method.node().decorator_list().is_empty()
                             && !signature.asynchronous
                             && !self.generics.borrow().contains_key(&signature.id)
                             && returns_stream_field(
-                                method,
+                                method.node(),
                                 &source.name,
                                 graph,
                                 declaration.method_origins[context.index].module,
@@ -265,38 +265,38 @@ impl Inference {
 /// one of a method's return paths. Builtin iter also returns the original
 /// stream on success. Never forward through a rebound self or a shadowed iter.
 fn returns_stream_field(
-    function: &ast::StmtFunctionDef,
+    function: ast::StmtFunctionDef<'_>,
     name: &str,
     graph: &SourceGraph,
     module: ModuleId,
 ) -> bool {
-    let Some(first) = function.parameters.iter_non_variadic_params().next() else {
+    let Some(first) = function.parameters().iter_non_variadic().next() else {
         return false;
     };
     let receiver = first.name().as_str();
-    !crate::narrowing::assigned_names(&function.body).contains(receiver)
+    !crate::narrowing::assigned_names(function.body()).contains(receiver)
         && crate::analysis::explicit_returns(function)
             .iter()
             .any(|ret| {
-                let value = match ret.value.as_deref() {
-                    Some(ast::Expr::Call(call))
-                        if call.arguments.keywords.is_empty()
-                            && call.arguments.args.len() == 1
-                            && graph.reads_builtin(module, &call.func, "iter") =>
+                let value = match ret.value() {
+                    items0
+                        if let Some(ast::ExprKind::Call(call)) = items0.map(|node|node.classify()) && call.arguments().keywords().is_empty()
+                            && call.arguments().args().len() == 1
+                            && graph.reads_builtin(module, call.func(), "iter") =>
                     {
-                        call.arguments.args.first()
+                        call.arguments().args().first()
                     }
                     other => other,
                 };
-                matches!(value, Some(ast::Expr::Attribute(field))
-                if field.attr.as_str() == name
-                    && matches!(&*field.value, ast::Expr::Name(n) if n.id.as_str() == receiver))
+                matches!(value.map(|node|node.classify()), Some(ast::ExprKind::Attribute(field))
+                if field.attr().as_str() == name
+                    && matches!(&field.value().classify(), ast::ExprKind::Name(n) if n.id() == receiver))
             })
 }
 
 /// Only a direct projection of this receiver field (or absence) can
 /// inherit its storage result. Never change unrelated method contracts.
-fn returns_field(function: &ast::StmtFunctionDef, name: &str) -> bool {
+fn returns_field(function: ast::StmtFunctionDef<'_>, name: &str) -> bool {
     struct Returns<'a> {
         receiver: &'a str,
         name: &'a str,
@@ -304,28 +304,31 @@ fn returns_field(function: &ast::StmtFunctionDef, name: &str) -> bool {
         other: bool,
     }
     impl<'ast> Visitor<'ast> for Returns<'_> {
-        fn visit_stmt(&mut self, stmt: &'ast ast::Stmt) {
-            match stmt {
-                ast::Stmt::ClassDef(_) | ast::Stmt::FunctionDef(_) => {}
-                ast::Stmt::Return(ret) => match ret.value.as_deref() {
-                    None | Some(ast::Expr::NoneLiteral(_)) => {}
-                    Some(ast::Expr::Attribute(field))
-                        if field.attr.as_str() == self.name
-                            && matches!(&*field.value,ast::Expr::Name(n) if n.id.as_str()==self.receiver) =>
+        fn visit_stmt(&mut self, stmt: ast::Stmt<'ast>) {
+            match stmt.classify() {
+                ast::StmtKind::ClassDef(_) | ast::StmtKind::FunctionDef(_) => {}
+                ast::StmtKind::Return(ret) => match ret.value() {
+                    None => {}
+                    Some(v) if v.is_none_literal_expr() => {}
+                    items0
+                        if let Some(ast::ExprKind::Attribute(field)) =
+                            items0.map(|node| node.classify())
+                            && field.attr().as_str() == self.name
+                            && matches!(field.value().classify(),ast::ExprKind::Name(n) if n.id()==self.receiver) =>
                     {
                         self.seen = true
                     }
                     _ => self.other = true,
                 },
-                _ => walk_stmt(self, stmt),
+                _ => walk_stmt(self, stmt.classify()),
             }
         }
     }
-    let Some(first) = function.parameters.iter_non_variadic_params().next() else {
+    let Some(first) = function.parameters().iter_non_variadic().next() else {
         return false;
     };
     let receiver = first.name().as_str();
-    if crate::narrowing::assigned_names(&function.body).contains(receiver) {
+    if crate::narrowing::assigned_names(function.body()).contains(receiver) {
         return false;
     }
     let mut returns = Returns {
@@ -334,7 +337,7 @@ fn returns_field(function: &ast::StmtFunctionDef, name: &str) -> bool {
         seen: false,
         other: false,
     };
-    returns.visit_body(&function.body);
+    returns.visit_body(function.body());
     returns.seen && !returns.other
 }
 
@@ -345,13 +348,13 @@ impl Checker<'_> {
     pub(in crate::frontend) fn infer_late_attribute(
         &self,
         receiver: Type,
-        attribute: &ast::ExprAttribute,
+        attribute: ast::ExprAttribute<'_>,
         ty: Type,
     ) -> Result<(), String> {
         let (Some(inference), Type::Class(id)) = (self.inference, receiver) else {
             return Ok(());
         };
-        let name = attribute.attr.as_str();
+        let name = attribute.attr().as_str();
         let class = &self.classes.declarations.definitions[id];
         if class.fixed_slots
             || !class.pending_slots.contains(name)
@@ -416,24 +419,24 @@ impl Checker<'_> {
     /// every access and store in Python evaluation order.
     pub(in crate::frontend) fn initial_container(
         &self,
-        target: &ast::Expr,
-        rhs: &ast::Expr,
+        target: ast::Expr<'_>,
+        rhs: ast::Expr<'_>,
     ) -> Option<Type> {
         let attr = target.as_attribute_expr()?;
         if rhs.is_none_literal_expr()
-            || matches!(rhs, ast::Expr::ListComp(c) if c.elt.is_none_literal_expr())
+            || matches!(rhs.classify(), ast::ExprKind::ListComp(c) if c.elt().is_none_literal_expr())
         {
             return self.sparse_context(attr, rhs);
         }
         let list = rhs
             .as_list_expr()
-            .is_some_and(|items| items.elts.is_empty());
+            .is_some_and(|items| items.elts().is_empty());
         if !list && !self.empty_constructor(rhs, "set") {
             return None;
         }
         let id = self.class?;
         let record = &self.classes.declarations.definitions[id];
-        let name = attr.attr.as_str();
+        let name = attr.attr().as_str();
         let index = record.fields.iter().position(|f| f.name == name)?;
         if self.classes.fields[id][index] != Type::Unrepresented
             || !self.field_defining_store(id, index, attr)
@@ -442,8 +445,9 @@ impl Checker<'_> {
         }
         let init = &record.methods[record.initializer?];
         let receiver = init
-            .parameters
-            .iter_non_variadic_params()
+            .node()
+            .parameters()
+            .iter_non_variadic()
             .next()?
             .name()
             .as_str();
@@ -451,39 +455,37 @@ impl Checker<'_> {
         if field(target, receiver)? != name {
             return None;
         }
-        let hint = |item: &ast::Expr| literals::scalar_hint(self.graph, self.module, item);
-        for stmt in &init.body {
-            let ast::Stmt::Expr(statement) = stmt else {
+        let hint = |item: ast::Expr<'_>| literals::scalar_hint(self.graph, self.module, item);
+        for stmt in init.node().body() {
+            let ast::StmtKind::Expr(statement) = stmt.classify() else {
                 continue;
             };
-            let Some(call) = statement.value.as_call_expr() else {
+            let Some(call) = statement.value().as_call_expr() else {
                 continue;
             };
-            let Some(method) = call.func.as_attribute_expr() else {
+            let Some(method) = call.func().as_attribute_expr() else {
                 continue;
             };
-            if method.attr.as_str() != if list { "append" } else { "add" }
-                || field(&method.value, receiver) != Some(name)
-                || !call.arguments.keywords.is_empty()
+            if method.attr().as_str() != if list { "append" } else { "add" }
+                || field(method.value(), receiver) != Some(name)
+                || !call.arguments().keywords().is_empty()
                 || stmt.start() <= target.start()
             {
                 continue;
             }
-            let [arg] = call.arguments.args.as_ref() else {
+            let Some([arg]) = call.arguments().args().as_array() else {
                 continue;
             };
             let ty = if let Some(from) = field(arg, receiver) {
-                init.body.iter().find_map(|s| {
-                    let ast::Stmt::Assign(store) = s else {
+                init.node().body().iter().find_map(|s| {
+                    let ast::StmtKind::Assign(store) = s.classify() else {
                         return None;
                     };
-                    let [dest] = store.targets.as_slice() else {
-                        return None;
-                    };
+                    let [dest] = store.targets().as_array()?;
                     if store.start() >= stmt.start() || field(dest, receiver) != Some(from) {
                         return None;
                     }
-                    hint(&store.value)
+                    hint(store.value())
                 })
             } else {
                 hint(arg)
@@ -503,7 +505,7 @@ impl Checker<'_> {
         &self,
         class: usize,
         field: usize,
-        target: &ast::ExprAttribute,
+        target: ast::ExprAttribute<'_>,
     ) -> bool {
         let declaration = &self.classes.declarations.definitions[class].fields[field];
         declaration.module == self.module
@@ -515,7 +517,7 @@ impl Checker<'_> {
         &self,
         class: usize,
         field: usize,
-        target: &ast::ExprAttribute,
+        target: ast::ExprAttribute<'_>,
         value: Type,
     ) -> Result<Type, String> {
         let current = self.classes.fields[class][field];

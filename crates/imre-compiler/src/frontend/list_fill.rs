@@ -10,8 +10,8 @@ impl Checker<'_> {
     /// neither a handler nor a suspended closure can observe that prefix.
     pub(super) fn list_fill(
         &self,
-        statement: &ast::Stmt,
-        next: Option<&ast::Stmt>,
+        statement: ast::Stmt<'_>,
+        next: Option<ast::Stmt<'_>>,
     ) -> Option<(TextRange, Expr)> {
         if self.module_scope
             || self.block_depth != 1
@@ -21,78 +21,97 @@ impl Checker<'_> {
         {
             return None;
         }
-        let ast::Stmt::Assign(init) = statement else {
+        let ast::StmtKind::Assign(init) = statement.classify() else {
             return None;
         };
-        let [ast::Expr::Name(output)] = init.targets.as_slice() else {
+        let Some([ast::ExprKind::Name(output)]) = init
+            .targets()
+            .as_array()
+            .map(|nodes| nodes.map(|node| node.classify()))
+        else {
             return None;
         };
-        let ast::Expr::BinOp(repeat) = &*init.value else {
+        let ast::ExprKind::BinOp(repeat) = init.value().classify() else {
             return None;
         };
-        if repeat.op != ast::Operator::Mult || self.names.contains_key(output.id.as_str()) {
+        if repeat.op() != ast::Operator::Mult || self.names.contains_key(output.id()) {
             return None;
         }
-        let (items, count) = match (&*repeat.left, &*repeat.right) {
-            (ast::Expr::List(items), ast::Expr::Name(n))
-            | (ast::Expr::Name(n), ast::Expr::List(items)) => (items, n),
+        let (items, count) = match (repeat.left().classify(), repeat.right().classify()) {
+            (ast::ExprKind::List(items), ast::ExprKind::Name(n))
+            | (ast::ExprKind::Name(n), ast::ExprKind::List(items)) => (items, n),
             _ => return None,
         };
-        let &size = self.names.get(count.id.as_str())?;
-        if !matches!(items.elts.as_slice(), [ast::Expr::NoneLiteral(_)])
-            || self.locals[size] != Type::Int
+        let &size = self.names.get(count.id())?;
+        if !matches!(
+            items
+                .elts()
+                .as_array()
+                .map(|nodes| nodes.map(|node| node.classify())),
+            Some([ast::ExprKind::NoneLiteral(_)])
+        ) || self.locals[size] != Type::Int
             || !self.assigned.contains(&size)
         {
             return None;
         }
 
-        let ast::Stmt::For(fill) = next? else {
+        let ast::StmtKind::For(fill) = (next?).classify() else {
             return None;
         };
-        let index = fill.target.as_name_expr()?;
-        let range = fill.iter.as_call_expr()?;
-        if fill.is_async
-            || !fill.orelse.is_empty()
-            || index.id == output.id
-            || !self.unshadowed_builtin(&range.func, "range")
-            || !range.arguments.keywords.is_empty()
-            || !matches!(range.arguments.args.as_ref(), [ast::Expr::Name(stop)] if stop.id == count.id)
+        let index = fill.target().as_name_expr()?;
+        let range = fill.iter().as_call_expr()?;
+        if fill.is_async()
+            || !fill.orelse().is_empty()
+            || index.id() == output.id()
+            || !self.unshadowed_builtin(range.func(), "range")
+            || !range.arguments().keywords().is_empty()
+            || !matches!(range.arguments().args().as_array().map(|nodes|nodes.map(|node|node.classify())), Some([ast::ExprKind::Name(stop)]) if stop.id() == count.id())
         {
             return None;
         }
-        let [ast::Stmt::Assign(write)] = fill.body.as_slice() else {
+        let Some([ast::StmtKind::Assign(write)]) = fill
+            .body()
+            .as_array()
+            .map(|nodes| nodes.map(|node| node.classify()))
+        else {
             return None;
         };
-        let [ast::Expr::Subscript(at)] = write.targets.as_slice() else {
+        let Some([ast::ExprKind::Subscript(at)]) = write
+            .targets()
+            .as_array()
+            .map(|nodes| nodes.map(|node| node.classify()))
+        else {
             return None;
         };
-        if at.value.as_name_expr()?.id != output.id || at.slice.as_name_expr()?.id != index.id {
+        if at.value().as_name_expr()?.id() != output.id()
+            || at.slice().as_name_expr()?.id() != index.id()
+        {
             return None;
         }
 
         // A direct native constructor cannot see the private list through
         // its arguments. Validate the constructor normally when lowering
         // the assignment, including keywords and argument evaluation order.
-        let call = write.value.as_call_expr()?;
-        let class = self.class_reference(&call.func)?;
+        let call = write.value().as_call_expr()?;
+        let class = self.class_reference(call.func())?;
         let element = Type::Class(class);
         if self.types.is_value_struct(element) {
             return None;
         }
-        let simple = |value: &ast::Expr| match value {
-            ast::Expr::Name(n) => n.id != output.id,
-            ast::Expr::NumberLiteral(_)
-            | ast::Expr::BooleanLiteral(_)
-            | ast::Expr::StringLiteral(_)
-            | ast::Expr::NoneLiteral(_) => true,
+        let simple = |value: ast::Expr<'_>| match value.classify() {
+            ast::ExprKind::Name(n) => n.id() != output.id(),
+            ast::ExprKind::NumberLiteral(_)
+            | ast::ExprKind::BooleanLiteral(_)
+            | ast::ExprKind::StringLiteral(_)
+            | ast::ExprKind::NoneLiteral(_) => true,
             _ => false,
         };
-        if !call.arguments.args.iter().all(simple)
+        if !call.arguments().args().iter().all(simple)
             || !call
-                .arguments
-                .keywords
+                .arguments()
+                .keywords()
                 .iter()
-                .all(|kw| kw.arg.is_some() && simple(&kw.value))
+                .all(|kw| kw.arg().is_some() && simple(kw.value()))
         {
             return None;
         }

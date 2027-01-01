@@ -13,21 +13,21 @@ pub(super) fn append_block(output: &mut Vec<Statement>, block: Vec<Statement>) {
     }
 }
 
-pub(super) fn loop_transfer(stmt: &ast::Stmt) -> Option<Statement> {
-    match stmt {
-        ast::Stmt::Break(_) => Some(Statement::Break),
-        ast::Stmt::Continue(_) => Some(Statement::Continue),
+pub(super) fn loop_transfer(stmt: ast::Stmt<'_>) -> Option<Statement> {
+    match stmt.classify() {
+        ast::StmtKind::Break(_) => Some(Statement::Break),
+        ast::StmtKind::Continue(_) => Some(Statement::Continue),
         _ => None,
     }
 }
 
 /// A bare raise reuses the active exception without evaluating an operand.
 pub(super) fn raised<E>(
-    raise: &ast::StmtRaise,
-    prepare: impl FnOnce(&ast::Expr) -> StdResult<Statement, E>,
+    raise: ast::StmtRaise<'_>,
+    prepare: impl FnOnce(ast::Expr<'_>) -> StdResult<Statement, E>,
 ) -> StdResult<Statement, E> {
-    match &raise.exc {
-        Some(value) => prepare(value),
+    match &raise.exc() {
+        Some(value) => prepare(*value),
         None => Ok(Statement::Raise(None)),
     }
 }
@@ -83,23 +83,27 @@ fn yield_item(item: Expr, cleanup: bool) -> Statement {
 }
 
 impl Checker<'_> {
-    fn delegate_producer(&mut self, source: &ast::Expr, element: Type) -> Result<Vec<Statement>> {
+    fn delegate_producer(
+        &mut self,
+        source: ast::Expr<'_>,
+        element: Type,
+    ) -> Result<Vec<Statement>> {
         let site = self.source;
         let unsupported = || {
             error(
                 site,
-                source,
+                &source,
                 "yield from requires a native container or a fresh generator with the same item type",
             )
         };
         // Delegation acquires an iterator once, at the suspension site.
         // Keep the container live across yields, including mutations by
         // the caller. Never delegate to a cursor owned by another frame.
-        let call = match source {
-            ast::Expr::Call(call) if self.builtin_name(&call.func) != Some("iter") => call,
+        let call = match source.classify() {
+            ast::ExprKind::Call(call) if self.builtin_name(call.func()) != Some("iter") => call,
             _ => {
-                let input = if let ast::Expr::Call(call) = source {
-                    let [arg] = call.arguments.args.as_ref() else {
+                let input = if let ast::ExprKind::Call(call) = source.classify() {
+                    let Some([arg]) = call.arguments().args().as_array() else {
                         return Err(unsupported());
                     };
                     self.reject_builtin_keywords(call)?;
@@ -108,7 +112,7 @@ impl Checker<'_> {
                     source
                 };
                 let value = self.expr(input)?;
-                let cursor = self.builtin_container_cursor(value, source)?;
+                let cursor = self.builtin_container_cursor(value, &source)?;
                 if self.types.cursor_element(cursor.ty) != Some(element) {
                     return Err(unsupported());
                 }
@@ -116,7 +120,7 @@ impl Checker<'_> {
                 return Ok(self.forward_producer(input));
             }
         };
-        if self.class.is_some() && call.func.is_attribute_expr() {
+        if self.class.is_some() && call.func().is_attribute_expr() {
             // This scope must be the sole owner of the nested generator.
             // A returned alias might also be resumed by another consumer.
             let cursor = self.expr(source)?;
@@ -134,22 +138,26 @@ impl Checker<'_> {
         }
         // The ordinary Iterator annotation alone does not establish ownership.
         // Require a registered loop producer, excluding aliases and delegation cycles.
-        let binding = self.resolve(&call.func);
-        if let ast::Expr::Name(name) = &*call.func
-            && !self.names.contains_key(name.id.as_str())
+        let binding = self.resolve(call.func());
+        if let ast::ExprKind::Name(name) = call.func().classify()
+            && !self.names.contains_key(name.id())
             && let Some(Binding::Definition(id)) = binding
             && id.module == self.module
             && let Some(signature) = self.functions.get(&id)
             && self.classes.producer_items.get(&signature.id)
                 == Some(&native_generators::Item::Known(element))
-            && let Some(ast::Stmt::FunctionDef(child)) = self.graph.modules[id.module]
+            && let Some(ast::StmtKind::FunctionDef(child)) = self.graph.modules[id.module]
                 .parsed
                 .suite()
                 .get(id.statement)
-            && child.name.id == name.id
-            && child.decorator_list.is_empty()
-            && (child.returns.is_some()
-                || matches!(child.body.last(), Some(ast::Stmt::For(_)))
+                .map(|node| node.classify())
+            && child.name().id() == name.id()
+            && child.decorator_list().is_empty()
+            && (child.returns().is_some()
+                || matches!(
+                    child.body().last().map(|node| node.classify()),
+                    Some(ast::StmtKind::For(_))
+                )
                 || namedtuples::tokenizer_row_owner(self.graph, self.module, child).is_some())
             && let Some(Iteration::Prepared(input)) =
                 self.pipeline_input(source, Some(element), None, None)?
@@ -175,46 +183,50 @@ impl Checker<'_> {
     /// Return the single completed operation. Compound lowerings write their block into `body`.
     pub(super) fn source_statement(
         &mut self,
-        stmt: &ast::Stmt,
+        stmt: ast::Stmt<'_>,
         body: &mut Vec<Statement>,
     ) -> Result<(Option<Statement>, bool)> {
-        Ok(match stmt {
+        Ok(match stmt.classify() {
             // An unsubscripted Final asks the checker to infer storage
             // from the assigned object, as in an imported module initializer.
-            _ if !matches!(stmt, ast::Stmt::AnnAssign(a) if a.target.is_name_expr()
-                    && self.resolve(&a.annotation) != Some(Binding::Intrinsic(Intrinsic::Final)))
+            _ if !matches!(stmt.classify(), ast::StmtKind::AnnAssign(a) if a.target().is_name_expr()
+                    && self.resolve(a.annotation()) != Some(Binding::Intrinsic(Intrinsic::Final)))
                 && let Some((targets, rhs)) = imre_ast::assignment_parts(stmt) =>
             {
                 (None, self.assignment_statement(targets, rhs, body)?)
             }
-            ast::Stmt::If(branch) => (None, self.branch(branch, body)?),
-            ast::Stmt::FunctionDef(def) => (self.define_local_function(def)?, true),
-            ast::Stmt::Expr(expr)
+            ast::StmtKind::If(branch) => (None, self.branch(branch, body)?),
+            ast::StmtKind::FunctionDef(def) => (self.define_local_function(def)?, true),
+            ast::StmtKind::Expr(expr)
                 if let Some(native_generators::Item::Known(element)) = self.generator_item
-                    && let ast::Expr::YieldFrom(delegate) = &*expr.value =>
+                    && let ast::ExprKind::YieldFrom(delegate) = expr.value().classify() =>
             {
-                append_block(body, self.delegate_producer(&delegate.value, element)?);
+                append_block(body, self.delegate_producer(delegate.value(), element)?);
                 (None, true)
             }
-            ast::Stmt::Expr(expr) => self.effect(&expr.value)?,
-            ast::Stmt::Return(ret) if !self.module_scope => (Some(self.returned(ret)?), false),
-            ast::Stmt::For(loop_) => {
+            ast::StmtKind::Expr(expr) => self.effect(expr.value())?,
+            ast::StmtKind::Return(ret) if !self.module_scope => (Some(self.returned(ret)?), false),
+            ast::StmtKind::For(loop_) => {
                 let (statements, continues) = self.iteration(loop_, true)?;
                 append_block(body, statements);
                 (None, continues)
             }
-            ast::Stmt::Raise(raise) => (
+            ast::StmtKind::Raise(raise) => (
                 Some(raised(raise, |value| self.raised_value(raise, value))?),
                 false,
             ),
-            ast::Stmt::Pass(_) => (None, true),
+            ast::StmtKind::Pass(_) => (None, true),
             _ => match loop_transfer(stmt) {
                 Some(transfer) if self.record_loop_transfer(&transfer) => (Some(transfer), false),
                 _ => (None, self.other_statement(stmt, body)?),
             },
         })
     }
-    fn branch(&mut self, branch: &ast::StmtIf, body: &mut Vec<Statement>) -> Result<bool, String> {
+    fn branch(
+        &mut self,
+        branch: ast::StmtIf<'_>,
+        body: &mut Vec<Statement>,
+    ) -> Result<bool, String> {
         let start = body.len();
         let result = self.if_chain(branch, Some(body));
         if result.is_err() {
@@ -223,21 +235,24 @@ impl Checker<'_> {
         result
     }
 
-    pub(super) fn effect(&mut self, expr: &ast::Expr) -> Result<(Option<Statement>, bool), String> {
+    pub(super) fn effect(
+        &mut self,
+        expr: ast::Expr<'_>,
+    ) -> Result<(Option<Statement>, bool), String> {
         if expr.is_string_literal_expr() || expr.is_ellipsis_literal_expr() {
             return Ok((None, true));
         }
         if self.module_scope
-            && let ast::Expr::Name(name) = expr
-            && !self.names.contains_key(name.id.as_str())
+            && let ast::ExprKind::Name(name) = expr.classify()
+            && !self.names.contains_key(name.id())
             && self.graph.closed_missing_module_probe(self.module, expr)
         {
-            let failure = unbound_locals::module_name_failure(name.id.as_str());
+            let failure = unbound_locals::module_name_failure(name.id());
             return Ok((Some(failure), false));
         }
-        if let ast::Expr::Yield(yielded) = expr
+        if let ast::ExprKind::Yield(yielded) = expr.classify()
             && let Some(element) = self.generator_item
-            && let Some(value) = yielded.value.as_deref()
+            && let Some(value) = yielded.value()
         {
             let item = match element {
                 native_generators::Item::Known(ty) => self.expr_expected(value, ty)?,
@@ -249,14 +264,14 @@ impl Checker<'_> {
                     if self.inference.is_none() || item.ty == Type::Unrepresented {
                         return Err(error(
                             self.source,
-                            value,
+                            &value,
                             "cannot infer generator item. Add an Iterator annotation",
                         ));
                     }
                     if self.types.may_own_file(item.ty, &self.classes.fields, true) {
                         return Err(error(
                             self.source,
-                            value,
+                            &value,
                             "a yielded element cannot own a finalizable resource",
                         ));
                     }
@@ -266,18 +281,18 @@ impl Checker<'_> {
             };
             return Ok((Some(yield_item(item, self.generator_cleanup)), true));
         }
-        if let ast::Expr::Yield(yielded) = expr
+        if let ast::ExprKind::Yield(yielded) = expr.classify()
             && let Some(handle) = self.context_handle
         {
             if let Type::YieldingContext { item, .. } = handle {
                 let element = self.types.fields(Type::Tuple(item)).unwrap()[0];
-                let value = match yielded.value.as_deref() {
+                let value = match yielded.value() {
                     Some(value) => self.expr_expected(value, element)?,
-                    None => self.coerce(Expr::none(), element, expr)?,
+                    None => self.coerce(Expr::none(), element, &expr)?,
                 };
                 return Ok((Some(yield_item(value, false)), true));
             }
-            debug_assert!(yielded.value.is_none());
+            debug_assert!(yielded.value().is_none());
             return Ok((
                 Some(Statement::Expr(contexts::op(
                     ir::ProcessOperation::ContextYield,
@@ -287,8 +302,8 @@ impl Checker<'_> {
                 true,
             ));
         }
-        if let ast::Expr::Call(call) = expr {
-            match self.resolve(&call.func) {
+        if let ast::ExprKind::Call(call) = expr.classify() {
+            match self.resolve(call.func()) {
                 Some(Binding::Intrinsic(Intrinsic::AssertNever)) => {
                     return Ok((Some(self.assert_never(call, false)?), false));
                 }
@@ -317,12 +332,12 @@ impl Checker<'_> {
             args,
         ) = &mut result.kind
             && args[0].ty == self.types.list(Type::Str)
-            && let ast::Expr::Call(call) = expr
+            && let ast::ExprKind::Call(call) = expr.classify()
             && call
-                .arguments
-                .keywords
+                .arguments()
+                .keywords()
                 .iter()
-                .all(|kw| matches!(kw.arg.as_deref(), Some("stdout" | "check")))
+                .all(|kw| matches!(kw.arg().as_deref(), Some("stdout" | "check")))
         {
             *op = ir::ProcessOperation::Call {
                 streams: 4,
@@ -334,11 +349,11 @@ impl Checker<'_> {
         Ok((Some(Statement::Expr(value)), continues))
     }
 
-    fn returned(&mut self, ret: &ast::StmtReturn) -> Result<Statement, String> {
+    fn returned(&mut self, ret: ast::StmtReturn<'_>) -> Result<Statement, String> {
         let mut origin = ret.range();
-        let mut value = if let Some(value) = &ret.value {
+        let mut value = if let Some(value) = &ret.value() {
             if let Some(repr) = self.exception_formatter {
-                let value = self.expr(value)?;
+                let value = self.expr(*value)?;
                 if value.ty == Type::ObjectValue {
                     Expr {
                         ty: Type::Str,
@@ -348,23 +363,23 @@ impl Checker<'_> {
                         ),
                     }
                 } else {
-                    self.coerce(value, Type::Str, ret)?
+                    self.coerce(value, Type::Str, &ret)?
                 }
             } else if let Some(document) = self.discover_document_return {
                 let writable = self.returns == Type::JsonObject
                     && self.writable_map_site(self.return_declaration);
-                if documents::fresh_display(value, document)
+                if documents::fresh_display(*value, document)
                     && !(self.returns == Type::JsonObject
-                        && documents::plain_display(value)
+                        && documents::plain_display(*value)
                         && (writable
-                            || matches!(value.as_ref(), ast::Expr::Dict(d) if d.items.is_empty())))
+                            || matches!(value.classify(), ast::ExprKind::Dict(d) if d.items().is_empty())))
                 {
                     // This checked literal can take either layout during final lowering.
                     // Only an already existing mutable owner selects the document ABI.
                     self.explicit_return = true;
-                    return self.expr_expected(value, document).map(Statement::Return);
+                    return self.expr_expected(*value, document).map(Statement::Return);
                 }
-                let operand = self.document_annotation_value(value, self.returns, document)?;
+                let operand = self.document_annotation_value(*value, self.returns, document)?;
                 if writable {
                     self.require_writable_map(&operand);
                 }
@@ -372,7 +387,7 @@ impl Checker<'_> {
             } else if self.inferred_returns.is_some() {
                 if let Some(context) = self.inferred_return_context {
                     self.expr_in_context(
-                        value,
+                        *value,
                         context,
                         |_, _| false,
                         |checker, operand, expected, site| {
@@ -383,26 +398,26 @@ impl Checker<'_> {
                                 // An existing mutable owner cannot change representation.
                                 return Err(checker.classified_error(
                                     Kind::UnsupportedRepresentation,
-                                    site,
+                                    &site,
                                     "the inferred return retains its original mutable storage",
                                 ));
                             }
-                            checker.coerce(operand, expected, site)
+                            checker.coerce(operand, expected, &site)
                         },
                         None,
                     )?
                 } else {
-                    self.expr(value)?
+                    self.expr(*value)?
                 }
             } else {
                 origin = value.range();
                 if self.refine_local_result && !self.explicit_return {
-                    self.returns = self.local_numeric_result(value);
+                    self.returns = self.local_numeric_result(*value);
                 }
                 let expected = self.returns;
                 self.with_declared_operand(|checker| {
                     checker.expr_in_context(
-                        value,
+                        *value,
                         expected,
                         |_, _| false,
                         |_, value, _, _| Ok(value),
@@ -420,7 +435,7 @@ impl Checker<'_> {
             if !terminates {
                 types.push((
                     value.ty,
-                    ret.value.as_deref().map_or(ret.range(), Ranged::range),
+                    ret.value().map_or(ret.range(), |node| node.range()),
                 ));
             }
         } else {
@@ -468,15 +483,15 @@ impl Checker<'_> {
 
     fn raised_value(
         &mut self,
-        raise: &ast::StmtRaise,
-        value: &ast::Expr,
+        raise: ast::StmtRaise<'_>,
+        value: ast::Expr<'_>,
     ) -> Result<Statement, String> {
         let raised = match self.raised_class(value)? {
             Some(exception) => exception,
             None => self.expr_expected(value, Type::Exception)?,
         };
-        let (raised, cause) = match &raise.cause {
-            Some(cause) => self.exception_with_cause(raise, raised, cause)?,
+        let (raised, cause) = match &raise.cause() {
+            Some(cause) => self.exception_with_cause(raise, raised, *cause)?,
             None => (raised, None),
         };
         let origin = self.fixed_origin(raise.range(), None);
@@ -497,12 +512,16 @@ impl Checker<'_> {
 
     fn other_statement(
         &mut self,
-        stmt: &ast::Stmt,
+        stmt: ast::Stmt<'_>,
         output: &mut Vec<Statement>,
     ) -> Result<bool, String> {
         // A nested try keeps this frame live while its protected and cleanup suites are checked.
-        match stmt {
-            ast::Stmt::Try(try_) if !try_.is_star => self.try_statement(try_, output),
+        match stmt.classify() {
+            ast::StmtKind::Try(try_)
+                if !try_.handlers().iter().any(|handler| handler.is_star()) =>
+            {
+                self.try_statement(try_, output)
+            }
             _ => {
                 let (statements, continues) = self.specialized_statement(stmt)?;
                 append_block(output, statements);

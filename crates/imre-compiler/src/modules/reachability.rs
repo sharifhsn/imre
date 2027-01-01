@@ -45,16 +45,19 @@ struct References<'a> {
 }
 
 impl<'a> Visitor<'a> for References<'_> {
-    fn visit_body(&mut self, body: &'a [ast::Stmt]) {
+    fn visit_body(&mut self, body: ast::Suite<'a>) {
         for (index, statement) in body.iter().enumerate() {
             self.visit_stmt(statement);
             // An unavailable extension can make the remainder of this
             // suite unreachable. Still visit the guard and exception
             // construction. A containing try's handlers run separately.
-            if let ast::Stmt::If(branch) = statement
-                && branch.elif_else_clauses.is_empty()
-                && matches!(branch.body.last(), Some(ast::Stmt::Raise(_)))
-                && self.graph.absent_condition(self.module, &branch.test) == Some(true)
+            if let ast::StmtKind::If(branch) = statement.classify()
+                && branch.elif_else_clauses().is_empty()
+                && matches!(
+                    branch.body().last().map(|node| node.classify()),
+                    Some(ast::StmtKind::Raise(_))
+                )
+                && self.graph.absent_condition(self.module, branch.test()) == Some(true)
             {
                 if let (Some(first), Some(last)) = (body.get(index + 1), body.last()) {
                     self.found.skipped[self.module].push(TextRange::new(first.start(), last.end()));
@@ -64,7 +67,7 @@ impl<'a> Visitor<'a> for References<'_> {
         }
     }
 
-    fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
+    fn visit_stmt(&mut self, stmt: ast::Stmt<'a>) {
         if self
             .graph
             .entry_profile
@@ -73,8 +76,8 @@ impl<'a> Visitor<'a> for References<'_> {
         {
             return;
         }
-        self.found.uses_with |= matches!(stmt, ast::Stmt::With(_));
-        if let ast::Stmt::If(branch) = stmt {
+        self.found.uses_with |= matches!(stmt.classify(), ast::StmtKind::With(_));
+        if let ast::StmtKind::If(branch) = stmt.classify() {
             for (test, body, taken) in self.graph.if_clauses(self.module, branch, true) {
                 if let Some(test) = test {
                     if taken.is_some() {
@@ -94,16 +97,16 @@ impl<'a> Visitor<'a> for References<'_> {
             }
             return;
         }
-        walk_stmt(self, stmt);
+        walk_stmt(self, stmt.classify());
     }
 
-    fn visit_decorator(&mut self, decorator: &'a ast::Decorator) {
+    fn visit_decorator(&mut self, decorator: ast::Decorator<'a>) {
         if !self.graph.identity_decorator(self.module, decorator) {
-            self.visit_expr(&decorator.expression);
+            self.visit_expr(decorator.expression());
         }
     }
 
-    fn visit_annotation(&mut self, annotation: &'a ast::Expr) {
+    fn visit_annotation(&mut self, annotation: ast::Expr<'a>) {
         // A postponed reference to a TypedDict describes dictionary
         // storage. It does not evaluate or instantiate the declaration.
         // Ordinary expression reads must still root the runtime class.
@@ -118,11 +121,11 @@ impl<'a> Visitor<'a> for References<'_> {
         self.visit_expr(annotation);
     }
 
-    fn visit_f_string(&mut self, string: &'a ast::FString) {
+    fn visit_f_string(&mut self, string: ast::FString<'a>) {
         if string
-            .elements
+            .elements()
             .iter()
-            .any(|element| matches!(element, ast::InterpolatedStringElement::Interpolation(field) if !literal(&field.expression)))
+            .any(|element| matches!(element.classify(), ast::InterpolatedStringElementKind::Interpolation(field) if !literal(field.expression())))
         {
             self.found.attributes.insert("__repr__".into());
             self.found.instance_attributes.insert("__repr__".into());
@@ -130,20 +133,20 @@ impl<'a> Visitor<'a> for References<'_> {
         ruff_python_ast::visitor::walk_f_string(self, string);
     }
 
-    fn visit_expr(&mut self, expr: &'a ast::Expr) {
-        if let ast::Expr::Call(call) = expr
-            && let ast::Expr::Call(factory) = call.func.as_ref()
-            && self.graph.resolve(self.module, &factory.func)
+    fn visit_expr(&mut self, expr: ast::Expr<'a>) {
+        if let ast::ExprKind::Call(call) = expr.classify()
+            && let ast::ExprKind::Call(factory) = call.func().classify()
+            && self.graph.resolve(self.module, factory.func())
                 == Some(Binding::Intrinsic(Intrinsic::AttrGetter))
             && let Some(lookup) = crate::frontend::attrgetter_lookup(factory, call)
         {
-            self.visit_expr(&call.func);
-            self.visit_expr(&lookup);
+            self.visit_expr(call.func());
+            self.visit_expr(lookup.root());
             return;
         }
         if let Some(owner) = self.class
-            && let ast::Expr::Call(call) = expr
-            && let Some(name) = self.graph.class_local_name(self.module, &call.func)
+            && let ast::ExprKind::Call(call) = expr.classify()
+            && let Some(name) = self.graph.class_local_name(self.module, call.func())
         {
             self.found
                 .class_attributes
@@ -151,40 +154,43 @@ impl<'a> Visitor<'a> for References<'_> {
                 .or_default()
                 .insert(name.to_owned());
         }
-        if let ast::Expr::Call(call) = expr
-            && self.graph.resolve(self.module, &call.func).is_none()
-            && call.func.as_name_expr().is_some_and(|n| n.id == "getattr")
-            && call.arguments.keywords.is_empty()
-            && let [_, key] = call.arguments.args.as_slice()
+        if let ast::ExprKind::Call(call) = expr.classify()
+            && self.graph.resolve(self.module, call.func()).is_none()
+            && call
+                .func()
+                .as_name_expr()
+                .is_some_and(|n| n.id() == "getattr")
+            && call.arguments().keywords().is_empty()
+            && let Some([_, key]) = call.arguments().args().as_array()
             && http_command_key(key)
         {
             self.found.http_commands = true;
         }
-        if let ast::Expr::Call(call) = expr
-            && (self.graph.resolve(self.module, &call.func)
+        if let ast::ExprKind::Call(call) = expr.classify()
+            && (self.graph.resolve(self.module, call.func())
                 == Some(Binding::Intrinsic(Intrinsic::BuiltinsAscii))
-                || (matches!(call.func.as_ref(), ast::Expr::Name(name) if matches!(name.id.as_str(), "ascii" | "repr" | "str" | "print"))
-                    && self.graph.resolve(self.module, &call.func).is_none()))
-            && let [argument] = call.arguments.args.as_ref()
+                || (matches!(call.func().classify(), ast::ExprKind::Name(name) if matches!(name.id(), "ascii" | "repr" | "str" | "print"))
+                    && self.graph.resolve(self.module, call.func()).is_none()))
+            && let Some([argument]) = call.arguments().args().as_array()
             && !literal(argument)
-            && call.arguments.keywords.is_empty()
+            && call.arguments().keywords().is_empty()
         {
             self.found.attributes.insert("__repr__".into());
             self.found.instance_attributes.insert("__repr__".into());
         }
-        if let ast::Expr::Call(call) = expr
-            && self.graph.resolve(self.module, &call.func)
+        if let ast::ExprKind::Call(call) = expr.classify()
+            && self.graph.resolve(self.module, call.func())
                 == Some(Binding::Intrinsic(Intrinsic::CountElements))
-            && call.arguments.args.len() == 2
-            && call.arguments.keywords.is_empty()
+            && call.arguments().args().len() == 2
+            && call.arguments().keywords().is_empty()
         {
             for method in ["get", "__setitem__"] {
                 self.found.attributes.insert(method.to_owned());
                 self.found.instance_attributes.insert(method.to_owned());
             }
         }
-        if let ast::Expr::Subscript(sub) = expr {
-            let method = match sub.ctx {
+        if let ast::ExprKind::Subscript(sub) = expr.classify() {
+            let method = match sub.ctx() {
                 ast::ExprContext::Store => Some("__setitem__"),
                 ast::ExprContext::Load => Some("__getitem__"),
                 _ => None,
@@ -194,7 +200,7 @@ impl<'a> Visitor<'a> for References<'_> {
                 self.found.instance_attributes.insert(method.to_owned());
             }
         }
-        if !matches!(expr, ast::Expr::Name(n) if n.ctx == ast::ExprContext::Store)
+        if !matches!(expr.classify(), ast::ExprKind::Name(n) if n.ctx() == ast::ExprContext::Store)
             && let Some(Binding::Value(id)) = self.graph.resolve(self.module, expr)
         {
             self.found.value_reads.insert(id);
@@ -221,19 +227,19 @@ impl<'a> Visitor<'a> for References<'_> {
                     );
             }
         }
-        if let ast::Expr::Call(call) = expr
-            && let Some(method) = call.func.as_attribute_expr()
-            && matches!(method.attr.as_str(), "visit" | "generic_visit")
+        if let ast::ExprKind::Call(call) = expr.classify()
+            && let Some(method) = call.func().as_attribute_expr()
+            && matches!(method.attr().as_str(), "visit" | "generic_visit")
             && let Some(def) = self
                 .graph
                 .bundled_definition(super::AST_TRAVERSAL, "generic_visit")
         {
             self.found.definitions.insert(def);
         }
-        if let ast::Expr::Call(call) = expr
-            && let Some(method) = call.func.as_attribute_expr()
+        if let ast::ExprKind::Call(call) = expr.classify()
+            && let Some(method) = call.func().as_attribute_expr()
             && matches!(
-                method.attr.as_str(),
+                method.attr().as_str(),
                 "loadTestsFromModule" | "loadTestsFromTestCase"
             )
             && let Some(unit) = self
@@ -257,15 +263,15 @@ impl<'a> Visitor<'a> for References<'_> {
             if let Some(Binding::Definition(suite)) = unit.bindings.get("TestSuite") {
                 self.found.definitions.insert(*suite);
             }
-            let argument = call.arguments.args.first().or_else(|| {
-                call.arguments
-                    .keywords
+            let argument = call.arguments().args().first().or_else(|| {
+                call.arguments()
+                    .keywords()
                     .iter()
-                    .find(|kw| matches!(kw.arg.as_deref(), Some("module" | "testCaseClass")))
-                    .map(|kw| &kw.value)
+                    .find(|kw| matches!(kw.arg().as_deref(), Some("module" | "testCaseClass")))
+                    .map(|kw| kw.value())
             });
             let target = argument.and_then(|arg| self.graph.resolve(self.module, arg));
-            if method.attr.as_str() == "loadTestsFromTestCase" {
+            if method.attr().as_str() == "loadTestsFromTestCase" {
                 if let Some(Binding::Definition(id)) = target {
                     self.found.root_unittest_class(self.graph, *base, id);
                 }
@@ -276,13 +282,13 @@ impl<'a> Visitor<'a> for References<'_> {
         }
         // Literal text has its exact builtin class, even if a source class defines
         // the same method name. Checked lowering resolves implicit index calls.
-        if let ast::Expr::Attribute(attr) = expr
+        if let ast::ExprKind::Attribute(attr) = expr.classify()
             && !matches!(
-                attr.value.as_ref(),
-                ast::Expr::StringLiteral(_) | ast::Expr::BytesLiteral(_)
+                attr.value().classify(),
+                ast::ExprKind::StringLiteral(_) | ast::ExprKind::BytesLiteral(_)
             )
         {
-            let name = attr.attr.to_string();
+            let name = attr.attr().to_string();
             if name == "_runRegistered" {
                 for method in ["_missingMethod", "_unsupportedCase", "_run", "_skip"] {
                     self.found.instance_attributes.insert(method.into());
@@ -375,8 +381,10 @@ impl<'a> Visitor<'a> for References<'_> {
                 );
             }
             // Expanded getter nodes have no inferred type in the source AST.
-            let synthetic = attr.node_index.load().as_u32().is_none();
-            if let Some(Binding::Definition(owner)) = self.graph.resolve(self.module, &attr.value) {
+            use ruff_python_ast::AstNode as _;
+            let synthetic = attr.node_index().as_u32().is_none();
+            if let Some(Binding::Definition(owner)) = self.graph.resolve(self.module, attr.value())
+            {
                 self.found
                     .class_attributes
                     .entry(owner)
@@ -426,35 +434,34 @@ impl<'a> Visitor<'a> for References<'_> {
             }
             _ => {}
         }
-        walk_expr(self, expr);
+        walk_expr(self, expr.classify());
     }
 }
 
 pub(super) fn version_condition(
-    expr: &ast::Expr,
-    resolve: impl Fn(&ast::Expr) -> Option<Binding>,
+    expr: ast::Expr<'_>,
+    resolve: impl Fn(ast::Expr<'_>) -> Option<Binding>,
 ) -> Option<bool> {
     let test = expr.as_compare_expr()?;
-    let [op @ (ast::CmpOp::Eq | ast::CmpOp::NotEq)] = test.ops.as_ref() else {
+    let Some([op @ (ast::CmpOp::Eq | ast::CmpOp::NotEq)]) = test.ops().as_array() else {
         return None;
     };
-    let (version, expected) = match test.operands.as_ref() {
-        [ast::Expr::Subscript(version), expected] | [expected, ast::Expr::Subscript(version)] => {
-            (version, expected)
-        }
+    let (version, expected) = match imre_ast::expr_pair(test.operands())? {
+        [ast::ExprKind::Subscript(version), expected]
+        | [expected, ast::ExprKind::Subscript(version)] => (version, expected.view()),
         _ => return None,
     };
-    if resolve(&version.value) != Some(Binding::Intrinsic(Intrinsic::SysVersionInfo)) {
+    if resolve(version.value()) != Some(Binding::Intrinsic(Intrinsic::SysVersionInfo)) {
         return None;
     }
-    let integer = |value: &ast::Expr| match &value.as_number_literal_expr()?.value {
+    let integer = |value: ast::Expr<'_>| match &value.as_number_literal_expr()?.value() {
         ast::Number::Int(n) => n.as_i64(),
         _ => None,
     };
-    let index = usize::try_from(integer(&version.slice)?).ok()?;
+    let index = usize::try_from(integer(version.slice())?).ok()?;
     let actual = *crate::version::components(false).get(index)?;
     let equal = i64::from(actual) == integer(expected)?;
-    Some(equal == (*op == ast::CmpOp::Eq))
+    Some(equal == (op == ast::CmpOp::Eq))
 }
 
 impl SourceGraph {
@@ -462,20 +469,22 @@ impl SourceGraph {
     /// closed module graph rules out a successful import, and name
     /// resolution rules out local shadowing or a later global write.
     /// The load must still run (e.g. during cyclic initialization).
-    pub(crate) fn absent_condition(&self, module: ModuleId, expr: &ast::Expr) -> Option<bool> {
+    pub(crate) fn absent_condition(&self, module: ModuleId, expr: ast::Expr<'_>) -> Option<bool> {
         let test = expr.as_compare_expr()?;
-        let [op @ (ast::CmpOp::Is | ast::CmpOp::IsNot)] = test.ops.as_ref() else {
+        let Some([op @ (ast::CmpOp::Is | ast::CmpOp::IsNot)]) = test.ops().as_array() else {
             return None;
         };
-        let operand = match test.operands.as_ref() {
-            [value, ast::Expr::NoneLiteral(_)] | [ast::Expr::NoneLiteral(_), value] => value,
+        let operand = match imre_ast::expr_pair(test.operands())? {
+            [value, ast::ExprKind::NoneLiteral(_)] | [ast::ExprKind::NoneLiteral(_), value] => {
+                value.view()
+            }
             _ => return None,
         };
         let absent = matches!(
             self.absent_value(module, operand)?,
             super::AbsentValue::None
         );
-        Some(absent == (*op == ast::CmpOp::Is))
+        Some(absent == (op == ast::CmpOp::Is))
     }
 
     /// A stable, checked result of a failed optional import. Require both
@@ -483,9 +492,9 @@ impl SourceGraph {
     pub(crate) fn absent_value(
         &self,
         module: ModuleId,
-        operand: &ast::Expr,
+        operand: ast::Expr<'_>,
     ) -> Option<&super::AbsentValue> {
-        let name = operand.as_name_expr()?.id.as_str();
+        let name = operand.as_name_expr()?.id();
         let source = &self.modules[module];
         let &Binding::MemberValue(def, member) = source.bindings.get(name)? else {
             return None;
@@ -518,43 +527,51 @@ impl SourceGraph {
     }
 
     /// Only fold tests whose operands are fixed by the resolved native modules.
-    fn target_condition(&self, module: ModuleId, expr: &ast::Expr) -> Option<bool> {
-        match expr {
-            ast::Expr::Call(call) if self.reads_builtin(module, &call.func, "getattr") => {
+    fn target_condition(&self, module: ModuleId, expr: ast::Expr<'_>) -> Option<bool> {
+        match expr.classify() {
+            ast::ExprKind::Call(call) if self.reads_builtin(module, call.func(), "getattr") => {
                 super::frozen_default(call, |expr| self.resolve(module, expr))
             }
-            ast::Expr::Call(call)
-                if self.reads_builtin(module, &call.func, "hasattr")
-                    && call.arguments.keywords.is_empty()
+            ast::ExprKind::Call(call)
+                if self.reads_builtin(module, call.func(), "hasattr")
+                    && call.arguments().keywords().is_empty()
                     && super::has_sys_attribute(call, |expr| self.resolve(module, expr)) =>
             {
                 Some(true)
             }
-            ast::Expr::UnaryOp(op) if op.op == ast::UnaryOp::Not => {
-                Some(!self.target_condition(module, &op.operand)?)
+            ast::ExprKind::UnaryOp(op) if op.op() == ast::UnaryOp::Not => {
+                Some(!self.target_condition(module, op.operand())?)
             }
-            ast::Expr::BoolOp(op) => {
-                let and = op.op == ast::BoolOp::And;
-                for value in &op.values {
+            ast::ExprKind::BoolOp(op) => {
+                let and = op.op() == ast::BoolOp::And;
+                for value in op.values() {
                     if self.target_condition(module, value)? != and {
                         return Some(!and);
                     }
                 }
                 Some(and)
             }
-            ast::Expr::Compare(test)
-                if let [op @ (ast::CmpOp::Eq | ast::CmpOp::NotEq)] = test.ops.as_ref()
-                    && let [ast::Expr::Attribute(attr), ast::Expr::StringLiteral(text)]
-                    | [ast::Expr::StringLiteral(text), ast::Expr::Attribute(attr)] =
-                        test.operands.as_ref()
-                    && attr.attr.as_str() == "name"
-                    && self.resolve(module, &attr.value)
+            ast::ExprKind::Compare(test)
+                if let Some([op @ (ast::CmpOp::Eq | ast::CmpOp::NotEq)]) =
+                    test.ops().as_array()
+                    && let Some(
+                        [
+                            ast::ExprKind::Attribute(attr),
+                            ast::ExprKind::StringLiteral(text),
+                        ]
+                        | [
+                            ast::ExprKind::StringLiteral(text),
+                            ast::ExprKind::Attribute(attr),
+                        ],
+                    ) = imre_ast::expr_pair(test.operands())
+                    && attr.attr().as_str() == "name"
+                    && self.resolve(module, attr.value())
                         == Some(Binding::Intrinsic(Intrinsic::SysImplementation)) =>
             {
-                let equal = text.value.to_str() == crate::version::IMPLEMENTATION_NAME;
-                Some(equal == (*op == ast::CmpOp::Eq))
+                let equal = text.value().to_str() == crate::version::IMPLEMENTATION_NAME;
+                Some(equal == (op == ast::CmpOp::Eq))
             }
-            ast::Expr::Compare(_) => version_condition(expr, |v| self.resolve(module, v)),
+            ast::ExprKind::Compare(_) => version_condition(expr, |v| self.resolve(module, v)),
             _ => None,
         }
     }
@@ -563,16 +580,16 @@ impl SourceGraph {
     pub(crate) fn if_clauses<'a>(
         &self,
         module: ModuleId,
-        branch: &'a ast::StmtIf,
+        branch: ast::StmtIf<'a>,
         fold: bool,
-    ) -> impl Iterator<Item = (Option<&'a ast::Expr>, &'a [ast::Stmt], Option<bool>)> {
+    ) -> impl Iterator<Item = (Option<ast::Expr<'a>>, ast::Suite<'a>, Option<bool>)> {
         let mut done = false;
-        std::iter::once((Some(branch.test.as_ref()), branch.body.as_slice()))
+        std::iter::once((Some(branch.test()), branch.body()))
             .chain(
                 branch
-                    .elif_else_clauses
+                    .elif_else_clauses()
                     .iter()
-                    .map(|clause| (clause.test.as_ref(), clause.body.as_slice())),
+                    .map(|clause| (clause.test(), clause.body())),
             )
             .map(move |(test, body)| {
                 if done {
@@ -589,33 +606,33 @@ impl SourceGraph {
     }
 
     /// A direct comparison of the module name with the main namespace.
-    pub(crate) fn imported_main_guard(&self, module: ModuleId, stmt: &ast::Stmt) -> bool {
+    pub(crate) fn imported_main_guard(&self, module: ModuleId, stmt: ast::Stmt<'_>) -> bool {
         module != self.entry && self.main_guard(module, stmt)
     }
 
-    pub(crate) fn main_guard(&self, module: ModuleId, stmt: &ast::Stmt) -> bool {
+    pub(crate) fn main_guard(&self, module: ModuleId, stmt: ast::Stmt<'_>) -> bool {
         if self.modules[module].bindings.contains_key("__name__") {
             return false;
         }
-        let ast::Stmt::If(branch) = stmt else {
+        let ast::StmtKind::If(branch) = stmt.classify() else {
             return false;
         };
-        let ast::Expr::Compare(test) = branch.test.as_ref() else {
+        let ast::ExprKind::Compare(test) = branch.test().classify() else {
             return false;
         };
-        branch.elif_else_clauses.is_empty()
-            && matches!(test.ops.as_ref(), [ast::CmpOp::Eq])
-            && matches!(test.operands.as_ref(),
-            [ast::Expr::Name(name), ast::Expr::StringLiteral(text)]
-            | [ast::Expr::StringLiteral(text), ast::Expr::Name(name)]
-            if name.id == "__name__" && text.value.to_str() == "__main__")
+        branch.elif_else_clauses().is_empty()
+            && matches!(test.ops().as_array(), Some([ast::CmpOp::Eq]))
+            && matches!(test.operands().as_array().map(|nodes|nodes.map(|node|node.classify())),
+            Some([ast::ExprKind::Name(name), ast::ExprKind::StringLiteral(text)])
+            | Some([ast::ExprKind::StringLiteral(text), ast::ExprKind::Name(name)])
+            if name.id() == "__name__" && text.value().to_str() == "__main__")
     }
 
     /// Class suites run immediately. The final module namespace alone does not
     /// establish a binding at this point, and an earlier class write wins.
-    fn class_typing_guard(&self, module: ModuleId, test: &ast::Expr) -> bool {
+    fn class_typing_guard(&self, module: ModuleId, test: ast::Expr<'_>) -> bool {
         let root = super::namespace_root(test);
-        let Some(name) = root.as_name_expr().map(|n| n.id.as_str()) else {
+        let Some(name) = root.as_name_expr().map(|n| n.id()) else {
             return false;
         };
         if name.starts_with("__") && !name.ends_with("__")
@@ -631,24 +648,24 @@ impl SourceGraph {
             .iter()
             .take_while(|item| item.end() <= root.start())
             .any(|item| {
-                let aliases = match item {
-                    ast::Stmt::Import(import) if !import.is_lazy => &import.names,
-                    ast::Stmt::ImportFrom(import) if !import.is_lazy => &import.names,
+                let aliases = match item.classify() {
+                    ast::StmtKind::Import(import) if !import.is_lazy() => &import.names(),
+                    ast::StmtKind::ImportFrom(import) if !import.is_lazy() => &import.names(),
                     _ => return false,
                 };
                 aliases
                     .iter()
-                    .any(|alias| alias.asname.as_ref().unwrap_or(&alias.name).as_str() == name)
+                    .any(|alias| alias.asname().as_ref().unwrap_or(&alias.name()).as_str() == name)
             })
     }
 
-    pub(crate) fn type_only_class_item(&self, module: ModuleId, item: &ast::Stmt) -> bool {
-        matches!(item, ast::Stmt::If(guard)
-        if guard.elif_else_clauses.is_empty()
-            && self.class_typing_guard(module, &guard.test)
-            && guard.body.iter().all(|member| match member {
-                ast::Stmt::FunctionDef(_) | ast::Stmt::Pass(_) => true,
-                ast::Stmt::AnnAssign(field) => field.value.is_none(),
+    pub(crate) fn type_only_class_item(&self, module: ModuleId, item: ast::Stmt<'_>) -> bool {
+        matches!(item.classify(), ast::StmtKind::If(guard)
+        if guard.elif_else_clauses().is_empty()
+            && self.class_typing_guard(module, guard.test())
+            && guard.body().iter().all(|member| match member.classify() {
+                ast::StmtKind::FunctionDef(_) | ast::StmtKind::Pass(_) => true,
+                ast::StmtKind::AnnAssign(field) => field.value().is_none(),
                 _ => false,
             }))
     }
@@ -657,23 +674,29 @@ impl SourceGraph {
     pub(crate) fn runtime_class_item<'a>(
         &self,
         module: ModuleId,
-        item: &'a ast::Stmt,
-    ) -> &'a ast::Stmt {
-        if let ast::Stmt::If(guard) = item
-            && self.class_typing_guard(module, &guard.test)
-            && let [otherwise] = guard.elif_else_clauses.as_slice()
-            && otherwise.test.is_none()
-            && let [method @ ast::Stmt::FunctionDef(_)] = otherwise.body.as_slice()
+        item: ast::Stmt<'a>,
+    ) -> ast::Stmt<'a> {
+        if let ast::StmtKind::If(guard) = item.classify()
+            && self.class_typing_guard(module, guard.test())
+            && let Some([otherwise]) = guard.elif_else_clauses().as_array()
+            && otherwise.test().is_none()
+            && let Some([method @ ast::StmtKind::FunctionDef(_)]) = otherwise
+                .body()
+                .as_array()
+                .map(|nodes| nodes.map(|node| node.classify()))
         {
-            method
-        } else if let ast::Stmt::If(guard) = item
-            && let ast::Expr::UnaryOp(negation) = &*guard.test
-            && negation.op == ast::UnaryOp::Not
-            && self.class_typing_guard(module, &negation.operand)
-            && guard.elif_else_clauses.is_empty()
-            && let [method @ ast::Stmt::FunctionDef(_)] = guard.body.as_slice()
+            method.view()
+        } else if let ast::StmtKind::If(guard) = item.classify()
+            && let ast::ExprKind::UnaryOp(negation) = guard.test().classify()
+            && negation.op() == ast::UnaryOp::Not
+            && self.class_typing_guard(module, negation.operand())
+            && guard.elif_else_clauses().is_empty()
+            && let Some([method @ ast::StmtKind::FunctionDef(_)]) = guard
+                .body()
+                .as_array()
+                .map(|nodes| nodes.map(|node| node.classify()))
         {
-            method
+            method.view()
         } else {
             item
         }
@@ -686,16 +709,18 @@ impl Reachable {
     /// as executable statements. Follow their type positions in the module
     /// defining each alias, without treating arbitrary string data or
     /// Literal parameters as class references.
-    fn union_layouts(&mut self, graph: &SourceGraph, module: ModuleId, annotation: &ast::Expr) {
+    fn union_layouts(&mut self, graph: &SourceGraph, module: ModuleId, annotation: ast::Expr<'_>) {
         let mut pending = vec![(module, annotation, false)];
         while let Some((module, value, arm)) = pending.pop() {
             let source = &graph.modules[module];
-            let binding = match value {
-                ast::Expr::Name(_) | ast::Expr::Attribute(_) => graph.resolve_type(module, value),
-                ast::Expr::StringLiteral(text) => {
+            let binding = match value.classify() {
+                ast::ExprKind::Name(_) | ast::ExprKind::Attribute(_) => {
+                    graph.resolve_type(module, value)
+                }
+                ast::ExprKind::StringLiteral(text) => {
                     // A quoted alias name is itself a type expression.
                     // Direct class references only count as union arms.
-                    let name = text.value.to_str();
+                    let name = text.value().to_str();
                     if ruff_python_stdlib::identifiers::is_identifier(name) {
                         source
                             .type_bindings
@@ -713,20 +738,20 @@ impl Reachable {
                         continue;
                     }
                 }
-                ast::Expr::Tuple(items) => {
-                    pending.extend(items.elts.iter().map(|item| (module, item, arm)));
+                ast::ExprKind::Tuple(items) => {
+                    pending.extend(items.elts().iter().map(|item| (module, item, arm)));
                     continue;
                 }
-                ast::Expr::List(items) => {
-                    pending.extend(items.elts.iter().map(|item| (module, item, false)));
+                ast::ExprKind::List(items) => {
+                    pending.extend(items.elts().iter().map(|item| (module, item, false)));
                     continue;
                 }
-                ast::Expr::BinOp(op) if op.op == ast::Operator::BitOr => {
-                    pending.push((module, &op.left, true));
-                    pending.push((module, &op.right, true));
+                ast::ExprKind::BinOp(op) if op.op() == ast::Operator::BitOr => {
+                    pending.push((module, op.left(), true));
+                    pending.push((module, op.right(), true));
                     continue;
                 }
-                ast::Expr::Subscript(sub) => {
+                ast::ExprKind::Subscript(sub) => {
                     if let Some(arms) = graph.record_application(module, sub) {
                         for arm in arms {
                             self.initialization_only.remove(&arm.record);
@@ -735,7 +760,7 @@ impl Reachable {
                         }
                         continue;
                     }
-                    let arm = match graph.resolve_type(module, &sub.value) {
+                    let arm = match graph.resolve_type(module, sub.value()) {
                         Some(Binding::Intrinsic(Intrinsic::Union)) => true,
                         Some(Binding::Intrinsic(
                             Intrinsic::Optional
@@ -743,9 +768,9 @@ impl Reachable {
                             | Intrinsic::Mapping
                             | Intrinsic::TYPING_MAPPING,
                         )) => false,
-                        None if sub.value.as_name_expr().is_some_and(|n| {
+                        None if sub.value().as_name_expr().is_some_and(|n| {
                             matches!(
-                                n.id.as_str(),
+                                n.id(),
                                 "list" | "dict" | "tuple" | "set" | "frozenset" | "type"
                             )
                         }) =>
@@ -754,7 +779,7 @@ impl Reachable {
                         }
                         _ => continue,
                     };
-                    pending.push((module, &sub.slice, arm));
+                    pending.push((module, sub.slice(), arm));
                     continue;
                 }
                 _ => continue,
@@ -771,7 +796,11 @@ impl Reachable {
                 Some(Binding::Definition(id))
                     if arm
                         && !self.typed_dicts.contains(&id)
-                        && graph.modules[id.module].parsed.syntax().body[id.statement]
+                        && graph.modules[id.module]
+                            .parsed
+                            .syntax()
+                            .body()
+                            .at(id.statement)
                             .is_class_def_stmt() =>
                 {
                     self.initialization_only.remove(&id);
@@ -850,11 +879,15 @@ impl Reachable {
             if !chain.insert(def) {
                 continue;
             }
-            if let ast::Stmt::ClassDef(c) =
-                &graph.modules[def.module].parsed.syntax().body[def.statement]
-                && let Some(args) = &c.arguments
+            if let ast::StmtKind::ClassDef(c) = graph.modules[def.module]
+                .parsed
+                .syntax()
+                .body()
+                .at(def.statement)
+                .classify()
+                && let Some(args) = &c.arguments()
             {
-                for arg in &args.args {
+                for arg in args.args() {
                     if let Some(Binding::Definition(parent)) = graph.resolve_type(def.module, arg) {
                         pending.push(parent);
                     }
@@ -900,7 +933,7 @@ impl Reachable {
             if postponed {
                 found.postponed.insert(module);
                 for (statement, node) in source.parsed.suite().iter().enumerate() {
-                    if let ast::Stmt::ClassDef(class) = node
+                    if let ast::StmtKind::ClassDef(class) = node.classify()
                         && inert_typed_dict(graph, module, class, &found.typed_dicts)
                     {
                         found.typed_dicts.insert(DefinitionId { module, statement });
@@ -915,7 +948,7 @@ impl Reachable {
             let postponed = found.postponed.contains(&module);
             let mut plain_bases = HashSet::new();
             let mut deferred_end = 0;
-            for (statement, node) in source.parsed.syntax().body.iter().enumerate() {
+            for (statement, node) in source.parsed.syntax().body().iter().enumerate() {
                 if statement < deferred_end {
                     continue;
                 }
@@ -927,24 +960,24 @@ impl Reachable {
                     declarations.push(group);
                     continue;
                 }
-                match node {
+                match node.classify() {
                     // A run of ordinary overload dummies immediately replaced by
                     // an implementation has no observable registration when the
                     // linked program cannot read the overload registry.
-                    ast::Stmt::FunctionDef(_)
+                    ast::StmtKind::FunctionDef(_)
                         if source.overloads.contains(&statement)
                             && !*reads_overloads
                             && crate::classes::overwritten_overload(
                                 graph,
                                 module,
-                                &source.parsed.suite()[statement..],
+                                source.parsed.suite().slice(statement..),
                                 false,
                             ) =>
                     {
                         found.unused_globals.insert(id);
                         found.skipped[module].push(node.range());
                     }
-                    ast::Stmt::FunctionDef(f) => {
+                    ast::StmtKind::FunctionDef(f) => {
                         if let Some(dispatcher) = dispatch_registration(graph, id, f) {
                             registrations.insert(dispatcher, id);
                         } else if source.function_binding(module, f).is_some()
@@ -953,7 +986,7 @@ impl Reachable {
                             found.definitions.insert(id);
                         }
                     }
-                    ast::Stmt::ClassDef(c) => {
+                    ast::StmtKind::ClassDef(c) => {
                         // These are safe to leave unrooted, but must never become
                         // ordinary bases or plain instances. A live use still pulls
                         // in the full declaration through References.
@@ -974,8 +1007,8 @@ impl Reachable {
                             if found.definitions.insert(id) && !source.bundled {
                                 found.initialization_only.insert(id);
                             }
-                        } else if c.decorator_list.is_empty()
-                            && c.type_params.is_none()
+                        } else if c.decorator_list().is_empty()
+                            && c.type_params().is_none()
                             && c.bases().iter().all(|base| {
                                 matches!(graph.resolve(module, base),
                                 Some(Binding::Definition(parent)) if plain_bases.contains(&parent))
@@ -985,24 +1018,25 @@ impl Reachable {
                             plain_bases.insert(id);
                         }
                     }
-                    ast::Stmt::Try(_)
+                    ast::StmtKind::Try(_)
                         if matches!(
                             source.snapshots.get(&statement),
                             Some(super::ModuleSnapshot::Absent { .. })
                         ) => {}
                     // The only erased try statement is a verified declaration
                     // import. Its fallback has no reachable references.
-                    ast::Stmt::Try(_) if source.type_guards.binary_search(&statement).is_ok() => {}
+                    ast::StmtKind::Try(_)
+                        if source.type_guards.binary_search(&statement).is_ok() => {}
                     // The runtime arm defines one inert class. Its conditional
                     // binding stays a RuntimeClass, so a live read still fails.
-                    ast::Stmt::If(branch)
+                    ast::StmtKind::If(branch)
                         if postponed
-                            && graph.resolve(module, &branch.test)
+                            && graph.resolve(module, branch.test())
                                 == Some(Binding::Intrinsic(Intrinsic::TypeChecking))
-                            && matches!(branch.elif_else_clauses.as_slice(), [other]
-                                if other.test.is_none()
-                                    && matches!(other.body.as_slice(), [ast::Stmt::ClassDef(class)]
-                                        if source.bindings.get(class.name.as_str())
+                            && matches!(branch.elif_else_clauses().as_array(), Some([other])
+                                if other.test().is_none()
+                                    && matches!(other.body().as_array().map(|nodes|nodes.map(|node|node.classify())), Some([ast::StmtKind::ClassDef(class)])
+                                        if source.bindings.get(class.name().as_str())
                                             == Some(&Binding::RuntimeClass)
                                         && inert_typed_dict(graph, module, class, &found.typed_dicts))) =>
                     {
@@ -1010,12 +1044,12 @@ impl Reachable {
                         found.skipped[module].push(node.range());
                     }
                     _ if graph.imported_main_guard(module, node) => {}
-                    ast::Stmt::Assign(assign)
+                    ast::StmtKind::Assign(assign)
                         if let Some(input) = tuple_extension(graph, id, assign, &tuples) =>
                     {
                         tuples.insert(id, input);
                     }
-                    ast::Stmt::Assign(assign)
+                    ast::StmtKind::Assign(assign)
                         if let Some(class) = plain_instance(graph, id, assign, &plain_bases) =>
                     {
                         instances.insert(id, class);
@@ -1023,7 +1057,7 @@ impl Reachable {
                     _ if graph.erased_parameter(id) => {}
                     // The loader validates eager type alias expressions at the
                     // assignment. Their arguments do not instantiate classes.
-                    ast::Stmt::Assign(_)
+                    ast::StmtKind::Assign(_)
                         if super::value_name(node).is_some_and(|name| {
                             matches!(source.bindings.get(name), Some(Binding::TypeAlias(..)))
                         }) => {}
@@ -1081,7 +1115,7 @@ impl Reachable {
             }
             for id in found.definitions.iter().copied().collect::<Vec<_>>() {
                 let source = &graph.modules[id.module];
-                let node = &source.parsed.syntax().body[id.statement];
+                let node = &source.parsed.syntax().body().at(id.statement);
                 // Explicitly constructed cases have no loader call to mark their
                 // callbacks. A reachable suite run must also retain these methods.
                 if found.attributes.contains("_runRegistered")
@@ -1097,30 +1131,30 @@ impl Reachable {
                     class: node.is_class_def_stmt().then_some(id),
                     found: &mut found,
                 };
-                if let ast::Stmt::ClassDef(class) = node {
+                if let ast::StmtKind::ClassDef(class) = node.classify() {
                     let items = || {
                         class
-                            .body
+                            .body()
                             .iter()
-                            .filter(|item| !graph.type_only_class_item(id.module, item))
+                            .filter(|item| !graph.type_only_class_item(id.module, *item))
                             .map(|item| graph.runtime_class_item(id.module, item))
                     };
                     if expanded.insert(id) {
                         if source.is_bundled(super::LOGGING_CLASSES)
-                            && class.name.as_str() == "Handler"
+                            && class.name().as_str() == "Handler"
                             && let Some(Binding::Definition(shutdown)) =
                                 source.bindings.get("_shutdown_handler")
                         {
                             refs.found.definitions.insert(*shutdown);
                         }
-                        if let Some(args) = &class.arguments {
-                            refs.visit_arguments(args);
+                        if let Some(args) = &class.arguments() {
+                            refs.visit_arguments(*args);
                         }
-                        for decorator in &class.decorator_list {
+                        for decorator in class.decorator_list() {
                             refs.visit_decorator(decorator);
                         }
                         for field in items() {
-                            if !matches!(field, ast::Stmt::FunctionDef(_)) {
+                            if !matches!(field.classify(), ast::StmtKind::FunctionDef(_)) {
                                 refs.visit_stmt(field);
                             }
                         }
@@ -1132,8 +1166,8 @@ impl Reachable {
                     for item in items() {
                         // An attribute miss can call a factory without spelling its
                         // name at the use site. Keep its actual body and imports.
-                        if let ast::Stmt::FunctionDef(method) = item
-                            && method.name.as_str() == "__getattr__"
+                        if let ast::StmtKind::FunctionDef(method) = item.classify()
+                            && method.name().as_str() == "__getattr__"
                             && !refs.found.initialization_only.contains(&id)
                             && refs
                                 .found
@@ -1147,27 +1181,27 @@ impl Reachable {
                         }
                         // Binding a setter reads the preceding property, even when
                         // no later code reads the descriptor through an instance.
-                        if let ast::Stmt::FunctionDef(method) = item
-                            && method.decorator_list.iter().any(|d| {
-                                matches!(&d.expression,
-                                ast::Expr::Attribute(a) if a.attr.as_str() == "setter" &&
-                                a.value.as_name_expr().is_some_and(|n| n.id == method.name.id))
+                        if let ast::StmtKind::FunctionDef(method) = item.classify()
+                            && method.decorator_list().iter().any(|d| {
+                                matches!(d.expression().classify(),
+                                ast::ExprKind::Attribute(a) if a.attr().as_str() == "setter" &&
+                                a.value().as_name_expr().is_some_and(|n| n.id() == method.name().id()))
                             })
                         {
-                            accessors.insert(method.name.as_str());
+                            accessors.insert(method.name().as_str());
                         }
-                        if let ast::Stmt::Assign(assign) = item
+                        if let ast::StmtKind::Assign(assign) = item.classify()
                             && let Some(operands) =
-                                crate::classes::property_accessors(graph, id.module, &assign.value)
+                                crate::classes::property_accessors(graph, id.module, assign.value())
                         {
                             accessors.extend(operands.iter().filter_map(|operand| {
-                                operand.as_name_expr().map(|name| name.id.as_str())
+                                operand.as_name_expr().map(|name| name.id())
                             }));
                         }
                     }
                     for item in items() {
-                        if let ast::Stmt::FunctionDef(method) = item {
-                            let name = method.name.as_str();
+                        if let ast::StmtKind::FunctionDef(method) = item.classify() {
+                            let name = method.name().as_str();
                             let implicit = implicit_methods.contains(&(id.module, method.start()));
                             // Resolve state and replacement hooks from the actual
                             // receiver. A spelling used for one layout is not a
@@ -1188,18 +1222,18 @@ impl Reachable {
                                 refs.found.instance_attributes.insert(name.to_owned());
                             }
                             let runtime_name =
-                                crate::classes::private_field(class.name.as_str(), name);
+                                crate::classes::private_field(class.name().as_str(), name);
                             // These protocols have implicit call sites in the supported language.
                             // An unsupported operator still fails when checking its expression.
                             let property = accessors.contains(name) || (refs.found.properties.contains(name)
-                                && method.decorator_list.iter().any(|d|
-                                    matches!(&d.expression, ast::Expr::Name(n) if n.id == "property")
-                                    || matches!(&d.expression, ast::Expr::Attribute(a) if a.attr.as_str() == "setter"
-                                        && matches!(&*a.value, ast::Expr::Name(n) if n.id.as_str() == name))
-                                    || graph.resolve(id.module, &d.expression) == Some(Binding::Intrinsic(Intrinsic::CachedProperty))));
+                                && method.decorator_list().iter().any(|d|
+                                    matches!(d.expression().classify(), ast::ExprKind::Name(n) if n.id() == "property")
+                                    || matches!(d.expression().classify(), ast::ExprKind::Attribute(a) if a.attr().as_str() == "setter"
+                                        && matches!(&a.value().classify(), ast::ExprKind::Name(n) if n.id() == name))
+                                    || graph.resolve(id.module, d.expression()) == Some(Binding::Intrinsic(Intrinsic::CachedProperty))));
                             let assertion_helper = source.bundled
                                 && source.name == "unittest"
-                                && match class.name.as_str() {
+                                && match class.name().as_str() {
                                     "_AssertRaisesContext" => {
                                         matches!(name, "_missing" | "_check_regex")
                                     }
@@ -1225,11 +1259,11 @@ impl Reachable {
                                             | "defaultTestResult"
                                     )
                                     || (source.bundled
-                                        && class.name.as_str() == "_MainRunner"
+                                        && class.name().as_str() == "_MainRunner"
                                         && matches!(name, "_start" | "_run" | "_finish")));
                             let mock_dispatch = source.bundled
                                 && source.name == "unittest.mock"
-                                && match class.name.as_str() {
+                                && match class.name().as_str() {
                                     "Mock" => matches!(name, "_child" | "_record"),
                                     "_PatchFactory" => name == "_dictionary",
                                     "_DictionaryPatch" => matches!(name, "__enter__" | "_exit"),
@@ -1239,7 +1273,7 @@ impl Reachable {
                             if (property
                                 || stream_factory.as_deref() == Some(name)
                                 || (name == "__eq__" && !source.bundled && items().any(|item|
-                                    matches!(item, ast::Stmt::FunctionDef(f) if f.name.as_str() == "__hash__")))
+                                    matches!(item.classify(), ast::StmtKind::FunctionDef(f) if f.name().as_str() == "__hash__")))
                                 || refs.found.reads_class_attribute(id, name)
                                 // A skipped private override would expose the base method.
                                 || runtime_name.as_ref().is_some_and(|key| refs.found.reads_class_attribute(id, key) || refs.found.attributes.contains(key.as_str()))
@@ -1254,7 +1288,7 @@ impl Reachable {
                                     && has_base(graph, id, |module, base| {
                                         crate::classes::context_base(graph, module, base)
                                     }))
-                                || (source.closes_context(class.name.as_str())
+                                || (source.closes_context(class.name().as_str())
                                     && matches!(name, "__enter__" | "close"))
                                 || (refs.found.http_commands
                                     && (name.starts_with("do_") || name == "__getattr__")
@@ -1285,21 +1319,21 @@ impl Reachable {
                                 // eager and retain all definition effects below.
                                 || (name == "__call__"
                                     && (!source.is_python_source()
-                                        || method.is_async
-                                        || !method.decorator_list.is_empty()
-                                        || method.type_params.is_some()
-                                        || !inert_defaults(&method.parameters)))
+                                        || method.is_async()
+                                        || !method.decorator_list().is_empty()
+                                        || method.type_params().is_some()
+                                        || !inert_defaults(method.parameters())))
                                 // Mutable dataclasses with a user hash need
                                 // the implementation when hash() selects it.
                                 || (name == "__hash__" && !is_dataclass(graph, id.module, class))
                                 // A class retained solely to run its definition
                                 // cannot receive an implicit length or truth call.
                                 || (matches!(name, "__mul__" | "__add__" | "__sub__")
-                                    && class.body.iter().any(|statement| {
-                                        matches!(statement, ast::Stmt::Assign(a)
-                                            if matches!(a.targets.as_slice(), [ast::Expr::Name(target)]
-                                                if matches!(target.id.as_str(), "__rmul__" | "__radd__" | "__rsub__"))
-                                            && matches!(&*a.value, ast::Expr::Name(source) if source.id.as_str() == name))
+                                    && class.body().iter().any(|statement| {
+                                        matches!(statement.classify(), ast::StmtKind::Assign(a)
+                                            if matches!(a.targets().as_array().map(|nodes|nodes.map(|node|node.classify())), Some([ast::ExprKind::Name(target)])
+                                                if matches!(target.id(), "__rmul__" | "__radd__" | "__rsub__"))
+                                            && matches!(&a.value().classify(), ast::ExprKind::Name(source) if source.id() == name))
                                     }))
                                 || (name == "__len__" && !refs.found.initialization_only.contains(&id))
                                 || (matches!(name, "__getitem__" | "__contains__")
@@ -1319,7 +1353,7 @@ impl Reachable {
                     if let Some(registration) = registrations.get(&id) {
                         refs.found.definitions.insert(*registration);
                     }
-                    refs.visit_stmt(node);
+                    refs.visit_stmt(*node);
                 }
             }
             // Reading a singleton retains its class, whose methods can in
@@ -1342,7 +1376,12 @@ impl Reachable {
                     class: None,
                     found: &mut found,
                 }
-                .visit_body(&graph.modules[group.module].parsed.suite()[group.statements.clone()]);
+                .visit_body(
+                    graph.modules[group.module]
+                        .parsed
+                        .suite()
+                        .slice(group.statements.clone()),
+                );
                 false
             });
             if pending == declarations.len()
@@ -1368,7 +1407,8 @@ impl Reachable {
                 found
                     .unused_globals
                     .insert(DefinitionId { module, statement });
-                found.skipped[module].push(graph.modules[module].parsed.suite()[statement].range());
+                found.skipped[module]
+                    .push(graph.modules[module].parsed.suite().at(statement).range());
             }
         }
         // An unused concatenation needn't keep its operands alive. Inputs
@@ -1381,7 +1421,7 @@ impl Reachable {
         for (module, source) in graph.modules.iter().enumerate() {
             let skipped = &mut found.skipped[module];
             skipped.extend(graph.entry_profile.ranges(module));
-            for (statement, node) in source.parsed.syntax().body.iter().enumerate() {
+            for (statement, node) in source.parsed.syntax().body().iter().enumerate() {
                 let id = DefinitionId { module, statement };
                 if graph.imported_main_guard(module, node) {
                     skipped.push(node.range());
@@ -1400,23 +1440,23 @@ impl Reachable {
                     }) || instances
                         .get(&id)
                         .is_some_and(|class| !found.definitions.contains(class)))
-                    && (!matches!(node, ast::Stmt::AnnAssign(a) if
-                        !super::type_aliases::static_type(&graph.modules, module, &a.annotation)))
+                    && (!matches!(node.classify(), ast::StmtKind::AnnAssign(a) if
+                        !super::type_aliases::static_type(&graph.modules, module, a.annotation())))
                 {
                     found.unused_globals.insert(id);
                     skipped.push(node.range());
                     continue;
                 }
-                match node {
-                    ast::Stmt::FunctionDef(_) | ast::Stmt::ClassDef(_)
+                match node.classify() {
+                    ast::StmtKind::FunctionDef(_) | ast::StmtKind::ClassDef(_)
                         if !found.definitions.contains(&id) =>
                     {
                         skipped.push(node.range())
                     }
-                    ast::Stmt::ClassDef(class) => {
-                        for node in &class.body {
+                    ast::StmtKind::ClassDef(class) => {
+                        for node in class.body() {
                             let item = graph.runtime_class_item(module, node);
-                            if let ast::Stmt::FunctionDef(method) = item
+                            if let ast::StmtKind::FunctionDef(method) = item.classify()
                                 && !found.methods.contains(&(module, method.start()))
                             {
                                 skipped.push(item.range());
@@ -1436,35 +1476,39 @@ impl Reachable {
 fn plain_instance(
     graph: &SourceGraph,
     id: DefinitionId,
-    assign: &ast::StmtAssign,
+    assign: ast::StmtAssign<'_>,
     plain_bases: &HashSet<DefinitionId>,
 ) -> Option<DefinitionId> {
-    let call = assign.value.as_call_expr()?;
-    let name = call.func.as_name_expr()?;
+    let call = assign.value().as_call_expr()?;
+    let name = call.func().as_name_expr()?;
     let source = &graph.modules[id.module];
     if id.module == graph.entry
-        || !call.arguments.is_empty()
+        || !call.arguments().is_empty()
         || source.rebound_values.contains(&id.statement)
-        || !matches!(assign.targets.as_slice(), [ast::Expr::Name(target)]
-            if source.bindings.get(target.id.as_str()) == Some(&Binding::Value(id)))
+        || !matches!(assign.targets().as_array().map(|nodes|nodes.map(|node|node.classify())), Some([ast::ExprKind::Name(target)])
+            if source.bindings.get(target.id()) == Some(&Binding::Value(id)))
     {
         return None;
     }
-    let Binding::Definition(owner) = graph.resolve(id.module, &call.func)? else {
+    let Binding::Definition(owner) = graph.resolve(id.module, call.func())? else {
         return None;
     };
     if !plain_bases.contains(&owner) {
         return None;
     }
-    let class = source.parsed.suite()[owner.statement].as_class_def_stmt()?;
-    (class.name.id == name.id
-        && class.arguments.is_none()
-        && class.body.iter().all(|item| match item {
-            ast::Stmt::Pass(_) => true,
-            ast::Stmt::Expr(s) => s.value.is_string_literal_expr(),
-            ast::Stmt::FunctionDef(f) => {
-                !matches!(f.name.as_str(), "__new__" | "__init__" | "__del__")
-                    && f.decorator_list.is_empty()
+    let class = source
+        .parsed
+        .suite()
+        .at(owner.statement)
+        .as_class_def_stmt()?;
+    (class.name().id() == name.id()
+        && class.arguments().is_none()
+        && class.body().iter().all(|item| match item.classify() {
+            ast::StmtKind::Pass(_) => true,
+            ast::StmtKind::Expr(s) => s.value().is_string_literal_expr(),
+            ast::StmtKind::FunctionDef(f) => {
+                !matches!(f.name().as_str(), "__new__" | "__init__" | "__del__")
+                    && f.decorator_list().is_empty()
             }
             _ => false,
         }))
@@ -1473,25 +1517,23 @@ fn plain_instance(
 
 /// Building these literals only allocates builtin storage. A dict or set still
 /// hashes every key at import time: a nested list/dict/set there must not be elided.
-pub(crate) fn inert_literal(expr: &ast::Expr) -> bool {
-    match expr {
-        ast::Expr::Tuple(t) => t.elts.iter().all(inert_literal),
-        ast::Expr::List(l) => l.elts.iter().all(inert_literal),
-        ast::Expr::Set(s) => s.elts.iter().all(literal),
-        ast::Expr::Dict(d) => d
-            .items
+pub(crate) fn inert_literal(expr: ast::Expr<'_>) -> bool {
+    match expr.classify() {
+        ast::ExprKind::Tuple(t) => t.elts().iter().all(inert_literal),
+        ast::ExprKind::List(l) => l.elts().iter().all(inert_literal),
+        ast::ExprKind::Set(s) => s.elts().iter().all(literal),
+        ast::ExprKind::Dict(d) => d
+            .items()
             .iter()
-            .all(|i| i.key.as_ref().is_some_and(literal) && inert_literal(&i.value)),
+            .all(|i| i.key.is_some_and(literal) && inert_literal(i.value)),
         _ => literal(expr),
     }
 }
 
-fn builtin_descriptor(graph: &SourceGraph, module: ModuleId, expr: &ast::Expr) -> bool {
+fn builtin_descriptor(graph: &SourceGraph, module: ModuleId, expr: ast::Expr<'_>) -> bool {
     expr.as_name_expr().is_some_and(|name| {
-        matches!(
-            name.id.as_str(),
-            "property" | "classmethod" | "staticmethod"
-        ) && graph.reads_builtin(module, expr, name.id.as_str())
+        matches!(name.id(), "property" | "classmethod" | "staticmethod")
+            && graph.reads_builtin(module, expr, name.id())
     })
 }
 
@@ -1499,12 +1541,16 @@ impl SourceGraph {
     /// An import has no runtime global slot. Dropping its name is inert
     /// only if the binding existed, cannot be read again, and cannot escape
     /// via an importing module. Keep the original import and all its effects.
-    pub(crate) fn private_import_end(&self, module: ModuleId, delete: &ast::StmtDelete) -> bool {
-        let [ast::Expr::Name(target)] = delete.targets.as_slice() else {
+    pub(crate) fn private_import_end(&self, module: ModuleId, delete: ast::StmtDelete<'_>) -> bool {
+        let Some([ast::ExprKind::Name(target)]) = delete
+            .targets()
+            .as_array()
+            .map(|nodes| nodes.map(|node| node.classify()))
+        else {
             return false;
         };
         let source = &self.modules[module];
-        let name = target.id.as_str();
+        let name = target.id();
         if source.is_package
             || name.starts_with("__")
             || !matches!(
@@ -1515,10 +1561,11 @@ impl SourceGraph {
             return false;
         }
         let suite = source.parsed.suite();
-        let Ok(end) = suite.binary_search_by_key(&delete.start(), Ranged::start) else {
+        let Some(end) = imre_ast::statement_at(suite, delete.start()) else {
             return false;
         };
-        if !matches!(&suite[end], ast::Stmt::Delete(node) if node.range() == delete.range()) {
+        if !matches!(suite.at(end).classify(), ast::StmtKind::Delete(node) if node.range() == delete.range())
+        {
             return false;
         }
         let mut imported = false;
@@ -1526,14 +1573,14 @@ impl SourceGraph {
             if index == end {
                 continue;
             }
-            let aliases = match statement {
-                ast::Stmt::Import(import) => import.names.as_slice(),
-                ast::Stmt::ImportFrom(import) => import.names.as_slice(),
-                _ => &[],
+            let aliases = match statement.classify() {
+                ast::StmtKind::Import(import) => import.names(),
+                ast::StmtKind::ImportFrom(import) => import.names(),
+                _ => Default::default(),
             };
-            if let [alias] = aliases
-                && (!alias.name.contains('.') || alias.asname.is_some())
-                && alias.asname.as_ref().unwrap_or(&alias.name).as_str() == name
+            if let Some([alias]) = aliases.as_array()
+                && (!alias.name().contains('.') || alias.asname().is_some())
+                && alias.asname().unwrap_or_else(|| alias.name()).as_str() == name
             {
                 if imported || index >= end {
                     return false;
@@ -1541,7 +1588,7 @@ impl SourceGraph {
                 imported = true;
                 continue;
             }
-            let one = std::slice::from_ref(statement);
+            let one = suite.slice(index..=index);
             if crate::narrowing::assigned_names(one).contains(name) {
                 return false;
             }
@@ -1549,38 +1596,38 @@ impl SourceGraph {
             // it is bound. Never rely on where a deferred body is written.
             let eager = imported
                 && index < end
-                && matches!(statement, ast::Stmt::Assign(a)
-                if !ast::helpers::any_over_expr(&a.value, |e| matches!(e,
-                    ast::Expr::Lambda(_) | ast::Expr::Generator(_))));
+                && matches!(statement.classify(), ast::StmtKind::Assign(a)
+                if !ast::helpers::any_over_expr(a.value(), |e| matches!(e.classify(),
+                    ast::ExprKind::Lambda(_) | ast::ExprKind::Generator(_))));
             // dir(other_module) observes the other module. dir() and
             // namespace escapes must still keep the local binding visible.
             let mut foreign_dirs = HashSet::new();
             ast::helpers::any_over_body(one, |e| {
-                if let ast::Expr::Call(call) = e
-                    && let [target] = call.arguments.args.as_ref()
-                    && call.arguments.keywords.is_empty()
-                    && self.reads_builtin(module, &call.func, "dir")
+                if let ast::ExprKind::Call(call) = e.classify()
+                    && let Some([target]) = call.arguments().args().as_array()
+                    && call.arguments().keywords().is_empty()
+                    && self.reads_builtin(module, call.func(), "dir")
                     && matches!(self.resolve(module, target), Some(Binding::Module(other)) if other != module)
                 {
-                    foreign_dirs.insert(call.func.range());
+                    foreign_dirs.insert(call.func().range());
                 }
                 false
             });
             if ast::helpers::any_over_body(one, |e| {
-                let ast::Expr::Name(n) = e else {
+                let ast::ExprKind::Name(n) = e.classify() else {
                     return false;
                 };
                 if foreign_dirs.contains(&n.range()) {
                     return false;
                 }
-                (n.id.as_str() == name && n.ctx == ast::ExprContext::Del)
+                (n.id() == name && n.ctx() == ast::ExprContext::Del)
                     || matches!(
-                        n.id.as_str(),
+                        n.id(),
                         "globals" | "locals" | "vars" | "dir" | "eval" | "exec"
                     )
                     || (!eager
-                        && n.id.as_str() == name
-                        && n.ctx == ast::ExprContext::Load
+                        && n.id() == name
+                        && n.ctx() == ast::ExprContext::Load
                         && self.name_lookup(module, e, name) != Some(super::NameLookup::Slot))
             }) {
                 return false;
@@ -1598,46 +1645,48 @@ impl SourceGraph {
             observed: bool,
         }
         impl<'a> Visitor<'a> for External<'_> {
-            fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
+            fn visit_stmt(&mut self, stmt: ast::Stmt<'a>) {
                 if self.observed {
                     return;
                 }
-                if let ast::Stmt::ImportFrom(from) = stmt
-                    && from.module.as_deref().is_some_and(|path| {
+                if let ast::StmtKind::ImportFrom(from) = stmt.classify()
+                    && from.module().as_deref().is_some_and(|path| {
                         let owner = &self.graph.modules[self.owner].name;
                         owner == path || owner.strip_suffix(path).is_some_and(|p| p.ends_with('.'))
                     })
                     && from
-                        .names
+                        .names()
                         .iter()
-                        .any(|a| a.name.as_str() == self.name || a.name.as_str() == "*")
+                        .any(|a| a.name().as_str() == self.name || a.name().as_str() == "*")
                 {
                     self.observed = true;
                     return;
                 }
-                walk_stmt(self, stmt);
+                walk_stmt(self, stmt.classify());
             }
 
-            fn visit_expr(&mut self, expr: &'a ast::Expr) {
+            fn visit_expr(&mut self, expr: ast::Expr<'a>) {
                 if self.observed {
                     return;
                 }
                 let owner = Some(Binding::Module(self.owner));
-                if let ast::Expr::Attribute(a) = expr
-                    && self.graph.resolve(self.id, &a.value) == owner
+                if let ast::ExprKind::Attribute(a) = expr.classify()
+                    && self.graph.resolve(self.id, a.value()) == owner
                 {
-                    self.observed = a.attr.as_str() == self.name
-                        || a.attr.starts_with("__")
-                        || a.ctx != ast::ExprContext::Load;
+                    self.observed = a.attr().as_str() == self.name
+                        || a.attr().starts_with("__")
+                        || a.ctx() != ast::ExprContext::Load;
                     return;
                 }
-                if matches!(expr, ast::Expr::Name(_) | ast::Expr::Attribute(_))
-                    && self.graph.resolve(self.id, expr) == owner
+                if matches!(
+                    expr.classify(),
+                    ast::ExprKind::Name(_) | ast::ExprKind::Attribute(_)
+                ) && self.graph.resolve(self.id, expr) == owner
                 {
                     self.observed = true;
                     return;
                 }
-                walk_expr(self, expr);
+                walk_expr(self, expr.classify());
             }
         }
         self.modules.iter().enumerate().all(|(id, other)| {
@@ -1659,12 +1708,16 @@ impl SourceGraph {
     /// The sealed ABCMeta uses a normal namespace and consults its final
     /// attributes after all definitions have run. Both semantic origin and
     /// the source binding must agree before we rely on those semantics.
-    pub(crate) fn abc_metaclass(&self, module: ModuleId, keywords: &[ast::Keyword]) -> bool {
-        matches!(keywords, [key]
-            if key.arg.as_deref() == Some("metaclass")
-                && self.resolve(module, &key.value) == Some(Binding::Intrinsic(Intrinsic::AbcMeta))
+    pub(crate) fn abc_metaclass(
+        &self,
+        module: ModuleId,
+        keywords: ast::NodeList<'_, ast::kind::Keyword>,
+    ) -> bool {
+        matches!(keywords.as_array(), Some([key])
+            if key.arg().as_deref() == Some("metaclass")
+                && self.resolve(module, key.value()) == Some(Binding::Intrinsic(Intrinsic::AbcMeta))
                 && self.session.is_known_class(
-                    module, &key.value, ty_python_semantic::types::KnownClass::ABCMeta))
+                    module, key.value(), ty_python_semantic::types::KnownClass::ABCMeta))
     }
 
     /// Registration by an overload decorator can be observed by a different
@@ -1672,13 +1725,15 @@ impl SourceGraph {
     pub(crate) fn observes_overloads(&self) -> bool {
         self.modules.iter().enumerate().any(|(id, source)| {
             ast::helpers::any_over_body(source.parsed.suite(), |expr| {
-                matches!(expr, ast::Expr::Name(_) | ast::Expr::Attribute(_))
-                    && matches!(
-                        self.resolve(id, expr),
-                        Some(Binding::Intrinsic(
-                            Intrinsic::OverloadRegistry | Intrinsic::GetOverloads
-                        ))
-                    )
+                matches!(
+                    expr.classify(),
+                    ast::ExprKind::Name(_) | ast::ExprKind::Attribute(_)
+                ) && matches!(
+                    self.resolve(id, expr),
+                    Some(Binding::Intrinsic(
+                        Intrinsic::OverloadRegistry | Intrinsic::GetOverloads
+                    ))
+                )
             })
         })
     }
@@ -1686,22 +1741,22 @@ impl SourceGraph {
     pub(crate) fn fixed_branch_initializer<'a>(
         &self,
         module: ModuleId,
-        statement: &'a ast::Stmt,
-    ) -> Option<&'a ast::Expr> {
-        let ast::Stmt::If(guard) = statement else {
+        statement: ast::Stmt<'a>,
+    ) -> Option<ast::Expr<'a>> {
+        let ast::StmtKind::If(guard) = statement.classify() else {
             return None;
         };
         super::branch_initializer(statement)?;
-        if self.target_condition(module, &guard.test)? {
-            return super::module_value(&guard.body[0]);
+        if self.target_condition(module, guard.test())? {
+            return super::module_value(guard.body().at(0));
         }
-        for clause in &guard.elif_else_clauses {
-            if let Some(test) = &clause.test
-                && !self.target_condition(module, test)?
+        for clause in guard.elif_else_clauses() {
+            if let Some(test) = &clause.test()
+                && !self.target_condition(module, *test)?
             {
                 continue;
             }
-            return super::module_value(&clause.body[0]);
+            return super::module_value(clause.body().at(0));
         }
         None
     }
@@ -1713,25 +1768,27 @@ impl SourceGraph {
         if !self.reachable_only() || source.rebound_values.contains(&id.statement) {
             return false;
         }
-        let statement = &source.parsed.syntax().body[id.statement];
-        let value = match statement {
-            ast::Stmt::Assign(_) => super::module_value(statement),
-            ast::Stmt::If(_) => self.fixed_branch_initializer(id.module, statement),
+        let statement = &source.parsed.syntax().body().at(id.statement);
+        let value = match statement.classify() {
+            ast::StmtKind::Assign(_) => super::module_value(*statement),
+            ast::StmtKind::If(_) => self.fixed_branch_initializer(id.module, *statement),
             _ => None,
         };
-        let Some(ast::Expr::Lambda(lambda)) = value else {
+        let Some(ast::ExprKind::Lambda(lambda)) = value.map(|node| node.classify()) else {
             return false;
         };
-        let Some(params) = lambda.parameters.as_deref() else {
+        let Some(params) = lambda.parameters() else {
             return false;
         };
-        let (Some(parameter), Some(name)) = (params.args.first(), lambda.body.as_name_expr())
-        else {
+        let (Some(parameter), Some(name)) = (
+            params.iter_positional_or_keyword().next(),
+            lambda.body().as_name_expr(),
+        ) else {
             return false;
         };
         params.len() == 1
-            && parameter.default.is_none()
-            && name.id == parameter.name().as_str()
+            && parameter.default().is_none()
+            && name.id() == parameter.name().as_str()
             && source
                 .value_name_at(id)
                 .is_some_and(|name| source.bindings.get(name) == Some(&Binding::Value(id)))
@@ -1743,8 +1800,8 @@ impl SourceGraph {
     pub(crate) fn captured_initializer(
         &self,
         module: ModuleId,
-        expr: &ast::Expr,
-    ) -> Option<(ModuleId, &ast::Expr)> {
+        expr: ast::Expr<'_>,
+    ) -> Option<(ModuleId, ast::Expr<'_>)> {
         let Binding::Value(id) = self.resolve(module, expr)? else {
             return None;
         };
@@ -1752,7 +1809,7 @@ impl SourceGraph {
         let value = if id.module == module {
             if self
                 .session
-                .needs_mutable_slot(module, expr.as_name_expr()?.id.as_str())
+                .needs_mutable_slot(module, expr.as_name_expr()?.id())
             {
                 return None;
             }
@@ -1761,7 +1818,7 @@ impl SourceGraph {
             let name = source.value_name_at(id)?;
             // The class body reads a global from the parent scope. It
             // doesn't have a local reaching definition for that import.
-            let local = expr.as_name_expr()?.id.as_str();
+            let local = expr.as_name_expr()?.id();
             if self.name_lookup(module, expr, local) != Some(super::NameLookup::Global)
                 || !self.earlier_from_import(module, local, name, expr)
                 || source.bindings.get(name) != Some(&Binding::Value(id))
@@ -1775,31 +1832,36 @@ impl SourceGraph {
         Some((id.module, value))
     }
 
-    pub(crate) fn captured_integer(&self, module: ModuleId, expr: &ast::Expr) -> Option<ast::Expr> {
+    pub(crate) fn captured_integer(
+        &self,
+        module: ModuleId,
+        expr: ast::Expr<'_>,
+    ) -> Option<crate::syntax::Expression> {
         let (_, value) = self.captured_initializer(module, expr)?;
-        let ast::Expr::NumberLiteral(number) = value else {
+        let ast::ExprKind::NumberLiteral(number) = value.classify() else {
             return None;
         };
-        if !matches!(number.value, ast::Number::Int(_)) {
+        if !matches!(number.value(), ast::Number::Int(_)) {
             return None;
         }
         // The original range belongs to a different file. Keep errors on
         // the expression which supplied the default, never the other AST.
-        Some(ast::Expr::NumberLiteral(ast::ExprNumberLiteral {
-            node_index: ast::AtomicNodeIndex::NONE,
+        let mut builder = ast::Builder::for_rewrite();
+        let root = builder.add(ast::build::ExprNumberLiteral {
             range: expr.range(),
-            value: number.value.clone(),
-        }))
+            value: number.value(),
+        });
+        Some(crate::syntax::Expression::finish(builder, root.into()))
     }
 
     /// Look up an earlier, unconditional module assignment that cannot be replaced.
     pub(crate) fn earlier_initializer(
         &self,
         module: ModuleId,
-        expr: &ast::Expr,
-    ) -> Option<&ast::Expr> {
+        expr: ast::Expr<'_>,
+    ) -> Option<ast::Expr<'_>> {
         let name = expr.as_name_expr()?;
-        if self.name_lookup(module, expr, name.id.as_str()) != Some(super::NameLookup::Global) {
+        if self.name_lookup(module, expr, name.id()) != Some(super::NameLookup::Global) {
             return None;
         }
         self.modules[module].earlier_initializer(module, expr)
@@ -1811,31 +1873,31 @@ impl SourceGraph {
 fn tuple_extension(
     graph: &SourceGraph,
     id: DefinitionId,
-    assign: &ast::StmtAssign,
+    assign: ast::StmtAssign<'_>,
     tuples: &indexmap::IndexMap<DefinitionId, DefinitionId>,
 ) -> Option<DefinitionId> {
-    let ast::Expr::BinOp(add) = assign.value.as_ref() else {
+    let ast::ExprKind::BinOp(add) = assign.value().classify() else {
         return None;
     };
     let source = &graph.modules[id.module];
-    if add.op != ast::Operator::Add
+    if add.op() != ast::Operator::Add
         || id.module == graph.entry
         || source.rebound_values.contains(&id.statement)
-        || !matches!(assign.targets.as_slice(), [ast::Expr::Name(target)]
-            if source.bindings.get(target.id.as_str()) == Some(&Binding::Value(id)))
+        || !matches!(assign.targets().as_array().map(|nodes|nodes.map(|node|node.classify())), Some([ast::ExprKind::Name(target)])
+            if source.bindings.get(target.id()) == Some(&Binding::Value(id)))
     {
         return None;
     }
-    let (name, literal) = if add.left.is_name_expr() {
-        (&*add.left, &*add.right)
+    let (name, literal) = if add.left().is_name_expr() {
+        (&add.left(), &add.right())
     } else {
-        (&*add.right, &*add.left)
+        (&add.right(), &add.left())
     };
-    if !literal.is_tuple_expr() || !inert_literal(literal) {
+    if !literal.is_tuple_expr() || !inert_literal(*literal) {
         return None;
     }
-    let prior = graph.earlier_initializer(id.module, name)?;
-    let Binding::Value(input) = graph.resolve(id.module, name)? else {
+    let prior = graph.earlier_initializer(id.module, *name)?;
+    let Binding::Value(input) = graph.resolve(id.module, *name)? else {
         return None;
     };
     (tuples.contains_key(&input) || prior.is_tuple_expr() && inert_literal(prior)).then_some(input)
@@ -1843,27 +1905,34 @@ fn tuple_extension(
 
 /// The constructor stores the factory without invoking it. A literal
 /// initializer must still have hashable keys and effect-free values.
-fn inert_default_dict(graph: &SourceGraph, module: ModuleId, value: &ast::Expr) -> bool {
-    let ast::Expr::Call(call) = value else {
+fn inert_default_dict(graph: &SourceGraph, module: ModuleId, value: ast::Expr<'_>) -> bool {
+    let ast::ExprKind::Call(call) = value.classify() else {
         return false;
     };
-    if graph.resolve(module, &call.func) != Some(Binding::Intrinsic(Intrinsic::DefaultDict))
-        || !call.arguments.keywords.is_empty()
+    if graph.resolve(module, call.func()) != Some(Binding::Intrinsic(Intrinsic::DefaultDict))
+        || !call.arguments().keywords().is_empty()
     {
         return false;
     }
-    let factory = match call.arguments.args.as_slice() {
-        [factory] => factory,
-        [factory, initial @ ast::Expr::Dict(_)] if inert_literal(initial) => factory,
+    let factory = match call.arguments().args() {
+        items0 if let Some([factory]) = items0.as_array() => factory,
+        items0
+            if let Some((factory, initial @ ast::ExprKind::Dict(_))) = items0
+                .as_array()
+                .map(|[node0, node1]| (node0, node1.classify()))
+                && inert_literal(initial.view()) =>
+        {
+            factory
+        }
         _ => return false,
     };
-    match factory {
-        ast::Expr::Lambda(_) => inert_default(factory),
-        ast::Expr::Name(name) => {
+    match factory.classify() {
+        ast::ExprKind::Lambda(_) => inert_default(factory),
+        ast::ExprKind::Name(name) => {
             matches!(
-                name.id.as_str(),
+                name.id(),
                 "bool" | "int" | "str" | "list" | "dict" | "set" | "tuple"
-            ) && graph.reads_builtin(module, factory, name.id.as_str())
+            ) && graph.reads_builtin(module, factory, name.id())
         }
         _ => false,
     }
@@ -1871,54 +1940,54 @@ fn inert_default_dict(graph: &SourceGraph, module: ModuleId, value: &ast::Expr) 
 
 /// An unused pattern still has to be valid at import time. Only fold strings
 /// from earlier unconditional bindings. Bound the work for repeated aliases.
-fn inert_pattern(graph: &SourceGraph, module: ModuleId, value: &ast::Expr) -> bool {
+fn inert_pattern(graph: &SourceGraph, module: ModuleId, value: ast::Expr<'_>) -> bool {
     fn string(
         graph: &SourceGraph,
         module: ModuleId,
-        expr: &ast::Expr,
+        expr: ast::Expr<'_>,
         depth: u8,
     ) -> Option<String> {
         let depth = depth.checked_sub(1)?;
-        match expr {
-            ast::Expr::StringLiteral(s) => {
+        match expr.classify() {
+            ast::ExprKind::StringLiteral(s) => {
                 crate::frontend::check_string(s, &graph.modules[module].source).ok()?;
-                Some(s.value.to_str().to_owned())
+                Some(s.value().to_str().to_owned())
             }
-            ast::Expr::Name(_) => string(
+            ast::ExprKind::Name(_) => string(
                 graph,
                 module,
                 graph.earlier_initializer(module, expr)?,
                 depth,
             ),
-            ast::Expr::BinOp(op) if op.op == ast::Operator::Add => {
-                let mut result = string(graph, module, &op.left, depth)?;
-                result.push_str(&string(graph, module, &op.right, depth)?);
+            ast::ExprKind::BinOp(op) if op.op() == ast::Operator::Add => {
+                let mut result = string(graph, module, op.left(), depth)?;
+                result.push_str(&string(graph, module, op.right(), depth)?);
                 Some(result)
             }
             _ => None,
         }
     }
-    let ast::Expr::Call(call) = value else {
+    let ast::ExprKind::Call(call) = value.classify() else {
         return false;
     };
-    if graph.resolve(module, &call.func) != Some(Binding::Intrinsic(Intrinsic::RegexCompile))
-        || !call.arguments.keywords.is_empty()
+    if graph.resolve(module, call.func()) != Some(Binding::Intrinsic(Intrinsic::RegexCompile))
+        || !call.arguments().keywords().is_empty()
     {
         return false;
     }
-    let (pattern, flags) = match call.arguments.args.as_slice() {
-        [pattern] => (pattern, None),
-        [pattern, flags] => (pattern, Some(flags)),
+    let (pattern, flags) = match call.arguments().args() {
+        items0 if let Some([pattern]) = items0.as_array() => (pattern, None),
+        items0 if let Some([pattern, flags]) = items0.as_array() => (pattern, Some(flags)),
         _ => return false,
     };
     let mut verbose = false;
     let mut alphabet = imre_regex::Alphabet::Unicode;
     let mut pending = Vec::from_iter(flags);
     while let Some(flag) = pending.pop() {
-        if let ast::Expr::BinOp(op) = flag
-            && op.op == ast::Operator::BitOr
+        if let ast::ExprKind::BinOp(op) = flag.classify()
+            && op.op() == ast::Operator::BitOr
         {
-            pending.extend([&*op.left, &*op.right]);
+            pending.extend([&op.left(), &op.right()]);
             continue;
         }
         match graph.resolve(module, flag) {
@@ -1938,44 +2007,47 @@ fn inert_pattern(graph: &SourceGraph, module: ModuleId, value: &ast::Expr) -> bo
 fn dispatch_registration(
     graph: &SourceGraph,
     id: DefinitionId,
-    func: &ast::StmtFunctionDef,
+    func: ast::StmtFunctionDef<'_>,
 ) -> Option<DefinitionId> {
-    let [decorator] = func.decorator_list.as_slice() else {
-        return None;
-    };
-    let attr = decorator.expression.as_attribute_expr()?;
-    if attr.attr.as_str() != "register" || !attr.value.is_name_expr() {
+    let [decorator] = func.decorator_list().as_array()?;
+    let attr = decorator.expression().as_attribute_expr()?;
+    if attr.attr().as_str() != "register" || !attr.value().is_name_expr() {
         return None;
     }
-    let Binding::Definition(owner) = graph.resolve(id.module, &attr.value)? else {
+    let Binding::Definition(owner) = graph.resolve(id.module, attr.value())? else {
         return None;
     };
     let source = &graph.modules[id.module];
     if owner.module != id.module
         || owner.statement + 1 != id.statement
         || source.function_binding(id.module, func).is_some()
-        || !inert_defaults(&func.parameters)
-        || func.type_params.is_some()
+        || !inert_defaults(func.parameters())
+        || func.type_params().is_some()
     {
         return None;
     }
-    let dispatch = source.parsed.syntax().body[owner.statement].as_function_def_stmt()?;
-    if !matches!(dispatch.decorator_list.as_slice(), [d] if
-        graph.resolve(id.module, &d.expression) == Some(Binding::Intrinsic(Intrinsic::SingleDispatch)))
+    let dispatch = source
+        .parsed
+        .syntax()
+        .body()
+        .at(owner.statement)
+        .as_function_def_stmt()?;
+    if !matches!(dispatch.decorator_list().as_array(), Some([d]) if
+        graph.resolve(id.module, d.expression()) == Some(Binding::Intrinsic(Intrinsic::SingleDispatch)))
     {
         return None;
     }
-    func.parameters.iter().next()?.annotation()?;
-    func.parameters
+    func.parameters().iter().next()?.annotation()?;
+    func.parameters()
         .iter()
         .filter_map(|p| p.annotation())
-        .chain(func.returns.as_deref())
+        .chain(func.returns())
         .all(|a| {
             a.as_name_expr().is_some_and(|n| {
                 matches!(
-                    n.id.as_str(),
+                    n.id(),
                     "int" | "str" | "bool" | "float" | "bytes" | "object"
-                ) && !source.bindings.contains_key(n.id.as_str())
+                ) && !source.bindings.contains_key(n.id())
             })
         })
         .then_some(owner)
@@ -1984,7 +2056,7 @@ fn dispatch_registration(
 /// A default can read a name supplied by an earlier unconditional import.
 /// It still runs if the definition is retained. Do not conflate a type-only
 /// binding, a delayed import or a later global with the actual eager read.
-fn imported_default(graph: &SourceGraph, module: ModuleId, default: &ast::Expr) -> bool {
+fn imported_default(graph: &SourceGraph, module: ModuleId, default: ast::Expr<'_>) -> bool {
     let Some(name) = default.as_name_expr() else {
         return false;
     };
@@ -1993,34 +2065,51 @@ fn imported_default(graph: &SourceGraph, module: ModuleId, default: &ast::Expr) 
     }
     let source = &graph.modules[module];
     source.parsed.suite().iter().take_while(|s| s.end() <= default.start()).any(|s|
-        matches!(s, ast::Stmt::ImportFrom(import) if !import.is_lazy
-            && import.names.iter().any(|a| a.asname.as_ref().unwrap_or(&a.name).as_str() == name.id.as_str()
+        matches!(s.classify(), ast::StmtKind::ImportFrom(import) if !import.is_lazy()
+            && import.names().iter().any(|a| a.asname().as_ref().unwrap_or(&a.name()).as_str() == name.id()
                 && graph.session.has_binding_at(module, default, a.range(), &source.parsed))))
 }
 
 /// A plain @override method is still an ordinary instance method.
 /// A same-named call on another class does not use its body. Definition
 /// effects and explicit descriptor reads are handled separately above.
-fn direct_override(graph: &SourceGraph, module: ModuleId, method: &ast::StmtFunctionDef) -> bool {
-    !method.is_async
-        && method.type_params.is_none()
-        && !(method.parameters.posonlyargs.is_empty() && method.parameters.args.is_empty())
-        && matches!(method.decorator_list.as_slice(), [d]
-            if graph.resolve(module, &d.expression) == Some(Binding::Intrinsic(Intrinsic::Override)))
+fn direct_override(
+    graph: &SourceGraph,
+    module: ModuleId,
+    method: ast::StmtFunctionDef<'_>,
+) -> bool {
+    !method.is_async()
+        && method.type_params().is_none()
+        && !(!method.parameters().any_positional_only()
+            && method
+                .parameters()
+                .iter_positional_or_keyword()
+                .next()
+                .is_none())
+        && matches!(method.decorator_list().as_array(), Some([d])
+            if graph.resolve(module, d.expression()) == Some(Binding::Intrinsic(Intrinsic::Override)))
 }
 
-fn literal_deprecation(graph: &SourceGraph, module: ModuleId, func: &ast::StmtFunctionDef) -> bool {
-    !func.is_async
-        && func.type_params.is_none()
-        && matches!(func.decorator_list.as_slice(), [d]
-            if matches!(&d.expression, ast::Expr::Call(c)
-                if c.arguments.keywords.is_empty()
-                    && matches!(c.arguments.args.as_ref(), [ast::Expr::StringLiteral(_)])
-                    && graph.resolve(module, &c.func) == Some(Binding::Intrinsic(Intrinsic::Declaration("warnings.deprecated")))))
+fn literal_deprecation(
+    graph: &SourceGraph,
+    module: ModuleId,
+    func: ast::StmtFunctionDef<'_>,
+) -> bool {
+    !func.is_async()
+        && func.type_params().is_none()
+        && matches!(func.decorator_list().as_array(), Some([d])
+            if matches!(d.expression().classify(), ast::ExprKind::Call(c)
+                if c.arguments().keywords().is_empty()
+                    && matches!(c.arguments().args().as_array().map(|nodes|nodes.map(|node|node.classify())), Some([ast::ExprKind::StringLiteral(_)]))
+                    && graph.resolve(module, c.func()) == Some(Binding::Intrinsic(Intrinsic::Declaration("warnings.deprecated")))))
 }
 
-fn definition_effect(graph: &SourceGraph, module: ModuleId, func: &ast::StmtFunctionDef) -> bool {
-    if !imre_ast::parameter_defaults(&func.parameters).all(|default| {
+fn definition_effect(
+    graph: &SourceGraph,
+    module: ModuleId,
+    func: ast::StmtFunctionDef<'_>,
+) -> bool {
+    if !imre_ast::parameter_defaults(func.parameters()).all(|default| {
         // The initializer still runs. Looking up its result again when
         // creating an unused function cannot execute user code.
         inert_default(default)
@@ -2029,9 +2118,9 @@ fn definition_effect(graph: &SourceGraph, module: ModuleId, func: &ast::StmtFunc
     }) {
         return true;
     }
-    if !func.decorator_list.is_empty()
+    if !func.decorator_list().is_empty()
         && func
-            .decorator_list
+            .decorator_list()
             .iter()
             .all(|d| graph.identity_decorator(module, d))
     {
@@ -2039,47 +2128,58 @@ fn definition_effect(graph: &SourceGraph, module: ModuleId, func: &ast::StmtFunc
     }
     // Decorators apply from the inside out. A descriptor can wrap a function
     // decorator, but e.g. @abstractmethod over @classmethod raises immediately.
-    let decorator = match func.decorator_list.as_slice() {
-        [] => return false,
-        [one] if builtin_descriptor(graph, module, &one.expression) => return false,
-        [one] => one,
-        // typing.override sets metadata on the fresh builtin descriptor.
-        // Reading that descriptor still roots the definition. An arbitrary
-        // decorator or a call in either position may have other effects.
-        [outer, inner]
-            if builtin_descriptor(graph, module, &inner.expression)
-                && matches!(
-                    outer.expression,
-                    ast::Expr::Name(_) | ast::Expr::Attribute(_)
-                )
-                && graph.resolve(module, &outer.expression)
-                    == Some(Binding::Intrinsic(Intrinsic::Override))
-                && !func.is_async
-                && func.type_params.is_none() =>
+    let decorator = match func.decorator_list() {
+        items0 if let Some([]) = items0.as_array() => return false,
+        items0
+            if let Some([one]) = items0.as_array()
+                && builtin_descriptor(graph, module, one.expression()) =>
         {
             return false;
         }
-        [outer, inner] if builtin_descriptor(graph, module, &outer.expression) => inner,
+        items0 if let Some([one]) = items0.as_array() => one,
+        // typing.override sets metadata on the fresh builtin descriptor.
+        // Reading that descriptor still roots the definition. An arbitrary
+        // decorator or a call in either position may have other effects.
+        items0
+            if let Some([outer, inner]) = items0.as_array()
+                && builtin_descriptor(graph, module, inner.expression())
+                && matches!(
+                    outer.expression().classify(),
+                    ast::ExprKind::Name(_) | ast::ExprKind::Attribute(_)
+                )
+                && graph.resolve(module, outer.expression())
+                    == Some(Binding::Intrinsic(Intrinsic::Override))
+                && !func.is_async()
+                && func.type_params().is_none() =>
+        {
+            return false;
+        }
+        items0
+            if let Some([outer, inner]) = items0.as_array()
+                && builtin_descriptor(graph, module, outer.expression()) =>
+        {
+            inner
+        }
         _ => return true,
     };
-    let expr = &decorator.expression;
-    let callee = expr.as_call_expr().map_or(expr, |call| &*call.func);
+    let expr = decorator.expression();
+    let callee = expr.as_call_expr().map_or(expr, |call| call.func());
     let binding = graph.resolve(module, callee);
     // The standard factories below only change the decorated function
     // (or wrap it). A read still roots the real definition, including any
     // warning it might emit on invocation. Validate the entire application
     // here, with no stacking, user option evaluation or dynamic messages.
-    if func.decorator_list.len() == 1 && !func.is_async && func.type_params.is_none() {
-        match (binding, expr) {
+    if func.decorator_list().len() == 1 && !func.is_async() && func.type_params().is_none() {
+        match (binding, expr.classify()) {
             _ if literal_deprecation(graph, module, func) => return false,
             (
                 Some(Binding::Intrinsic(Intrinsic::Override)),
-                ast::Expr::Name(_) | ast::Expr::Attribute(_),
+                ast::ExprKind::Name(_) | ast::ExprKind::Attribute(_),
             ) => return false,
             _ => {}
         }
     }
-    if let ast::Expr::Call(call) = expr {
+    if let ast::ExprKind::Call(call) = expr.classify() {
         // Recognizing the factory alone says nothing about evaluation of its
         // arguments or whether it accepts them. Share the native option checks.
         return binding != Some(Binding::Intrinsic(Intrinsic::LruCache))
@@ -2100,13 +2200,13 @@ fn definition_effect(graph: &SourceGraph, module: ModuleId, func: &ast::StmtFunc
 
 /// Creating a lambda does not execute its body, but its own parameter defaults
 /// still run immediately, even on a function that is never called.
-pub(crate) fn inert_defaults(parameters: &ast::Parameters) -> bool {
+pub(crate) fn inert_defaults(parameters: ast::Parameters<'_>) -> bool {
     imre_ast::parameter_defaults(parameters).all(inert_default)
 }
 
-fn inert_default(default: &ast::Expr) -> bool {
-    match default {
-        ast::Expr::Lambda(lambda) => lambda.parameters.as_deref().is_none_or(inert_defaults),
+fn inert_default(default: ast::Expr<'_>) -> bool {
+    match default.classify() {
+        ast::ExprKind::Lambda(lambda) => lambda.parameters().is_none_or(inert_defaults),
         _ => literal(default),
     }
 }
@@ -2117,21 +2217,22 @@ fn inert_default(default: &ast::Expr) -> bool {
 fn simple_dataclass(
     graph: &SourceGraph,
     module: ModuleId,
-    class: &ast::StmtClassDef,
-    base: Option<&ast::StmtClassDef>,
+    class: ast::StmtClassDef<'_>,
+    base: Option<ast::StmtClassDef<'_>>,
 ) -> bool {
-    if !matches!(class.decorator_list.as_slice(), [d] if graph.resolve(module, &d.expression) == Some(Binding::Intrinsic(Intrinsic::Dataclass)))
+    if !matches!(class.decorator_list().as_array(), Some([d]) if graph.resolve(module, d.expression()) == Some(Binding::Intrinsic(Intrinsic::Dataclass)))
     {
         return false;
     }
     let mut inherited_names = HashSet::new();
     if let Some(base) = base {
-        for stmt in &base.body {
-            match stmt {
-                ast::Stmt::Pass(_) => {}
-                ast::Stmt::Expr(expr) if matches!(&*expr.value, ast::Expr::StringLiteral(_)) => {}
-                ast::Stmt::FunctionDef(f) => {
-                    inherited_names.insert(f.name.as_str());
+        for stmt in base.body() {
+            match stmt.classify() {
+                ast::StmtKind::Pass(_) => {}
+                ast::StmtKind::Expr(expr)
+                    if matches!(expr.value().classify(), ast::ExprKind::StringLiteral(_)) => {}
+                ast::StmtKind::FunctionDef(f) => {
+                    inherited_names.insert(f.name().as_str());
                 }
                 _ => return false,
             }
@@ -2139,28 +2240,28 @@ fn simple_dataclass(
     }
     let mut had_default = false;
     let mut names = HashSet::new();
-    for stmt in &class.body {
-        match stmt {
-            ast::Stmt::FunctionDef(f) => {
-                if !names.insert(f.name.as_str()) {
+    for stmt in class.body() {
+        match stmt.classify() {
+            ast::StmtKind::FunctionDef(f) => {
+                if !names.insert(f.name().as_str()) {
                     return false;
                 }
             }
-            ast::Stmt::Assign(_) => return false,
+            ast::StmtKind::Assign(_) => return false,
             _ => {}
         }
-        if let ast::Stmt::AnnAssign(field) = stmt {
-            let ast::Expr::Name(name) = &*field.target else {
+        if let ast::StmtKind::AnnAssign(field) = stmt.classify() {
+            let ast::ExprKind::Name(name) = field.target().classify() else {
                 return false;
             };
-            if !names.insert(name.id.as_str())
-                || inherited_names.contains(name.id.as_str())
-                || crate::classes::inherited_dataclass_default(name.id.as_str(), field)
-                || !field.simple
+            if !names.insert(name.id())
+                || inherited_names.contains(name.id())
+                || crate::classes::inherited_dataclass_default(name.id(), field)
+                || !field.simple()
             {
                 return false;
             }
-            let has_default = match field.value.as_deref() {
+            let has_default = match field.value() {
                 None => false,
                 Some(value) if literal(value) => true,
                 Some(value) if empty_field(graph, module, value, &names) => false,
@@ -2174,12 +2275,11 @@ fn simple_dataclass(
     }
     // Dataclass reads the finished class namespace. Even a later class
     // binding can shadow a builtin or imported type in a field annotation.
-    class.body.iter().all(|stmt| match stmt {
-        ast::Stmt::AnnAssign(field) => {
-            !ast::helpers::any_over_expr(&field.annotation, |expr| {
-                expr.as_name_expr()
-                    .is_some_and(|n| names.contains(n.id.as_str()))
-            }) && inert_annotation(graph, module, &field.annotation)
+    class.body().iter().all(|stmt| match stmt.classify() {
+        ast::StmtKind::AnnAssign(field) => {
+            !ast::helpers::any_over_expr(field.annotation(), |expr| {
+                expr.as_name_expr().is_some_and(|n| names.contains(n.id()))
+            }) && inert_annotation(graph, module, field.annotation())
         }
         _ => true,
     })
@@ -2187,25 +2287,25 @@ fn simple_dataclass(
 
 /// Dataclass construction reads field annotations. Even subscripting a
 /// user-defined type can call Python code via __class_getitem__.
-fn inert_annotation(graph: &SourceGraph, module: ModuleId, expr: &ast::Expr) -> bool {
-    let builtin = |ty: &ast::Expr| {
+fn inert_annotation(graph: &SourceGraph, module: ModuleId, expr: ast::Expr<'_>) -> bool {
+    let builtin = |ty: ast::Expr<'_>| {
         ty.as_name_expr()
-            .is_some_and(|n| graph.reads_builtin(module, ty, n.id.as_str()))
+            .is_some_and(|n| graph.reads_builtin(module, ty, n.id()))
             && super::type_aliases::static_type(&graph.modules, module, ty)
     };
-    match expr {
+    match expr.classify() {
         // Dataclasses interpret quoted markers such as "dataclasses.KW_ONLY".
         // A plain forward reference or static type alias cannot supply one.
-        ast::Expr::StringLiteral(s) => {
-            let name = s.value.to_str();
+        ast::ExprKind::StringLiteral(s) => {
+            let name = s.value().to_str();
             ruff_python_stdlib::identifiers::is_identifier(name)
                 && matches!(
                     graph.modules[module].bindings.get(name),
                     None | Some(Binding::TypeAlias(..))
                 )
         }
-        ast::Expr::BinOp(op) if op.op == ast::Operator::BitOr => {
-            builtin(&op.left) && (builtin(&op.right) || op.right.is_none_literal_expr())
+        ast::ExprKind::BinOp(op) if op.op() == ast::Operator::BitOr => {
+            builtin(op.left()) && (builtin(op.right()) || op.right().is_none_literal_expr())
         }
         _ => super::type_aliases::static_type(&graph.modules, module, expr),
     }
@@ -2216,74 +2316,73 @@ fn inert_annotation(graph: &SourceGraph, module: ModuleId, expr: &ast::Expr) -> 
 fn empty_field(
     graph: &SourceGraph,
     module: ModuleId,
-    expr: &ast::Expr,
+    expr: ast::Expr<'_>,
     shadowed: &HashSet<&str>,
 ) -> bool {
-    let ast::Expr::Call(call) = expr else {
+    let ast::ExprKind::Call(call) = expr.classify() else {
         return false;
     };
-    let root = match &*call.func {
-        ast::Expr::Name(n) => Some(n.id.as_str()),
-        ast::Expr::Attribute(a) => a.value.as_name_expr().map(|n| n.id.as_str()),
+    let root = match call.func().classify() {
+        ast::ExprKind::Name(n) => Some(n.id()),
+        ast::ExprKind::Attribute(a) => a.value().as_name_expr().map(|n| n.id()),
         _ => None,
     };
     let mut options = HashSet::new();
     root.is_some_and(|name| !shadowed.contains(name))
-        && graph.resolve(module, &call.func) == Some(Binding::Intrinsic(Intrinsic::DATACLASS_FIELD))
-        && call.arguments.args.is_empty()
-        && call.arguments.keywords.iter().all(|kw| {
-            kw.arg.as_ref().is_some_and(|arg| {
+        && graph.resolve(module, call.func())
+            == Some(Binding::Intrinsic(Intrinsic::DATACLASS_FIELD))
+        && call.arguments().args().is_empty()
+        && call.arguments().keywords().iter().all(|kw| {
+            kw.arg().as_ref().is_some_and(|arg| {
                 matches!(arg.as_str(), "repr" | "compare") && options.insert(arg.as_str())
-            }) && matches!(kw.value, ast::Expr::BooleanLiteral(_))
+            }) && matches!(kw.value().classify(), ast::ExprKind::BooleanLiteral(_))
         })
 }
 
-fn is_dataclass(graph: &SourceGraph, module: ModuleId, class: &ast::StmtClassDef) -> bool {
-    class.decorator_list.iter().any(|d| {
-        let expr = if let ast::Expr::Call(call) = &d.expression {
-            &*call.func
+fn is_dataclass(graph: &SourceGraph, module: ModuleId, class: ast::StmtClassDef<'_>) -> bool {
+    class.decorator_list().iter().any(|d| {
+        let expr = if let ast::ExprKind::Call(call) = d.expression().classify() {
+            &call.func()
         } else {
-            &d.expression
+            &d.expression()
         };
-        graph.resolve(module, expr) == Some(Binding::Intrinsic(Intrinsic::Dataclass))
+        graph.resolve(module, *expr) == Some(Binding::Intrinsic(Intrinsic::Dataclass))
     })
 }
 
-fn method_effect(graph: &SourceGraph, module: ModuleId, method: &ast::StmtFunctionDef) -> bool {
+fn method_effect(graph: &SourceGraph, module: ModuleId, method: ast::StmtFunctionDef<'_>) -> bool {
     // type.__new__ consumes these namespace entries even on unused classes.
     // Subclass creation can also invoke a hook without any explicit reference.
     matches!(
-        method.name.as_str(),
+        method.name().as_str(),
         "__slots__" | "__qualname__" | "__classcell__" | "__classdictcell__" | "__init_subclass__"
     ) || definition_effect(graph, module, method)
 }
 
-fn empty_class_item(stmt: &ast::Stmt) -> bool {
-    matches!(stmt, ast::Stmt::Pass(_))
-        || matches!(stmt, ast::Stmt::Expr(s) if matches!(&*s.value, ast::Expr::StringLiteral(_)))
+fn empty_class_item(stmt: ast::Stmt<'_>) -> bool {
+    matches!(stmt.classify(), ast::StmtKind::Pass(_))
+        || matches!(stmt.classify(), ast::StmtKind::Expr(s) if matches!(&s.value().classify(), ast::ExprKind::StringLiteral(_)))
 }
 
 fn postponed_annotations(source: &super::SourceModule) -> bool {
     source.parsed.suite().iter().any(|stmt| {
-        matches!(stmt, ast::Stmt::ImportFrom(import) if import.level == 0
-            && import.module.as_ref().is_some_and(|m| m.as_str() == "__future__")
-            && import.names.iter().any(|n| n.name.as_str() == "annotations"))
+        matches!(stmt.classify(), ast::StmtKind::ImportFrom(import) if import.level() == 0
+            && import.module().as_ref().is_some_and(|m| m.as_str() == "__future__")
+            && import.names().iter().any(|n| n.name().as_str() == "annotations"))
     })
 }
 
 impl SourceGraph {
     /// An annotation can use an inert, direct TypedDict without materializing
     /// its Python class. An executed reference still requires that class.
-    pub(crate) fn dictionary_declaration(&self, id: DefinitionId) -> Option<&ast::StmtClassDef> {
+    pub(crate) fn dictionary_declaration(&self, id: DefinitionId) -> Option<ast::StmtClassDef<'_>> {
         let source = &self.modules[id.module];
         let class = source
             .parsed
             .suite()
             .get(id.statement)?
             .as_class_def_stmt()?;
-        let [base] = class.arguments.as_ref()?.args.as_ref() else {
-            return None;
-        };
+        let [base] = class.arguments().as_ref()?.args().as_array()?;
         if self.resolve(id.module, base)
             != Some(Binding::Intrinsic(Intrinsic::Declaration(
                 "typing.TypedDict",
@@ -2307,21 +2406,21 @@ impl SourceGraph {
 fn inert_typed_dict(
     graph: &SourceGraph,
     module: ModuleId,
-    class: &ast::StmtClassDef,
+    class: ast::StmtClassDef<'_>,
     earlier: &HashSet<DefinitionId>,
 ) -> bool {
-    let Some(args) = &class.arguments else {
+    let Some(args) = &class.arguments() else {
         return false;
     };
-    let [base] = args.args.as_ref() else {
+    let Some([base]) = args.args().as_array() else {
         return false;
     };
-    let total = matches!(args.keywords.as_ref(), [kw]
-        if kw.arg.as_deref() == Some("total")
-        && matches!(kw.value, ast::Expr::BooleanLiteral(_)));
-    if !class.decorator_list.is_empty()
-        || class.type_params.is_some()
-        || (!args.keywords.is_empty() && !total)
+    let total = matches!(args.keywords().as_array(), Some([kw])
+        if kw.arg().as_deref() == Some("total")
+        && kw.value().is_boolean_literal_expr());
+    if !class.decorator_list().is_empty()
+        || class.type_params().is_some()
+        || (!args.keywords().is_empty() && !total)
     {
         return false;
     }
@@ -2332,62 +2431,62 @@ fn inert_typed_dict(
         _ => return false,
     }
     let mut names = HashSet::new();
-    class.body.iter().all(|stmt| {
+    class.body().iter().all(|stmt| {
         empty_class_item(stmt)
-            || matches!(stmt, ast::Stmt::AnnAssign(a) if a.simple && a.value.is_none()
-                && matches!(&*a.target, ast::Expr::Name(n)
-                    if !n.id.starts_with("__") && names.insert(&n.id)))
+            || matches!(stmt.classify(), ast::StmtKind::AnnAssign(a) if a.simple() && a.value().is_none()
+                && matches!(&a.target().classify(), ast::ExprKind::Name(n)
+                    if !n.id().starts_with("__") && names.insert(n.id())))
     })
 }
 
 /// Creating a direct subclass of type does not invoke its instance or
 /// subclass checks. Exclude all hooks that could change class construction.
-fn inert_check_metaclass(graph: &SourceGraph, module: ModuleId, c: &ast::StmtClassDef) -> bool {
-    c.decorator_list.is_empty()
-        && c.type_params.is_none()
-        && c.arguments.as_ref().is_some_and(|args| {
-            args.keywords.is_empty()
-                && matches!(args.args.as_ref(), [base]
+fn inert_check_metaclass(graph: &SourceGraph, module: ModuleId, c: ast::StmtClassDef<'_>) -> bool {
+    c.decorator_list().is_empty()
+        && c.type_params().is_none()
+        && c.arguments().as_ref().is_some_and(|args| {
+            args.keywords().is_empty()
+                && matches!(args.args().as_array(), Some([base])
                     if graph.reads_builtin(module, base, "type")
                     && graph.session.is_known_class(module, base, ty_python_semantic::types::KnownClass::Type))
         })
-        && c.body.iter().all(|stmt| {
+        && c.body().iter().all(|stmt| {
             empty_class_item(stmt)
-                || matches!(stmt, ast::Stmt::FunctionDef(f)
-                    if matches!(f.name.as_str(), "__instancecheck__" | "__subclasscheck__")
-                    && f.decorator_list.is_empty() && f.type_params.is_none()
-                    && inert_defaults(&f.parameters))
+                || matches!(stmt.classify(), ast::StmtKind::FunctionDef(f)
+                    if matches!(f.name().as_str(), "__instancecheck__" | "__subclasscheck__")
+                    && f.decorator_list().is_empty() && f.type_params().is_none()
+                    && inert_defaults(f.parameters()))
         })
 }
 
 /// Prove a marker's class construction is inert, independently of
 /// effects of constructing its bases. Those keep their own initialization
 /// roots. Only walk earlier local declarations, never arbitrary expressions.
-fn inert_marker_subclass(graph: &SourceGraph, module: ModuleId, c: &ast::StmtClassDef) -> bool {
-    let Some(args) = &c.arguments else {
+fn inert_marker_subclass(graph: &SourceGraph, module: ModuleId, c: ast::StmtClassDef<'_>) -> bool {
+    let Some(args) = &c.arguments() else {
         return false;
     };
-    let [kw] = args.keywords.as_ref() else {
+    let Some([kw]) = args.keywords().as_array() else {
         return false;
     };
-    if kw.arg.as_deref() != Some("metaclass")
-        || !c.decorator_list.is_empty()
-        || c.type_params.is_some()
-        || !earlier_class(graph, module, &kw.value, c)
+    if kw.arg().as_deref() != Some("metaclass")
+        || !c.decorator_list().is_empty()
+        || c.type_params().is_some()
+        || !earlier_class(graph, module, kw.value(), c)
             .is_some_and(|meta| inert_check_metaclass(graph, module, meta))
     {
         return false;
     }
-    match args.args.as_ref() {
-        [base] => {
-            c.body.iter().all(empty_class_item) && plain_lineage(graph, module, c, base, false)
+    match args.args() {
+        items0 if let Some([base]) = items0.as_array() => {
+            c.body().iter().all(empty_class_item) && plain_lineage(graph, module, c, base, false)
         }
         // Defining a constructor does not call it. Only defaults run here.
-        [] => c.body.iter().all(|stmt| {
+        items0 if let Some([]) = items0.as_array() => c.body().iter().all(|stmt| {
             empty_class_item(stmt)
-                || matches!(stmt, ast::Stmt::FunctionDef(f)
-                if f.name.as_str() == "__new__" && f.type_params.is_none()
-                    && f.decorator_list.is_empty() && !definition_effect(graph, module, f))
+                || matches!(stmt.classify(), ast::StmtKind::FunctionDef(f)
+                if f.name().as_str() == "__new__" && f.type_params().is_none()
+                    && f.decorator_list().is_empty() && !definition_effect(graph, module, f))
         }),
         _ => false,
     }
@@ -2396,9 +2495,9 @@ fn inert_marker_subclass(graph: &SourceGraph, module: ModuleId, c: &ast::StmtCla
 fn earlier_class<'a>(
     graph: &'a SourceGraph,
     module: ModuleId,
-    expr: &ast::Expr,
-    child: &ast::StmtClassDef,
-) -> Option<&'a ast::StmtClassDef> {
+    expr: ast::Expr<'_>,
+    child: ast::StmtClassDef<'_>,
+) -> Option<ast::StmtClassDef<'a>> {
     let name = expr.as_name_expr()?;
     let Binding::Definition(id) = graph.resolve(module, expr)? else {
         return None;
@@ -2406,8 +2505,13 @@ fn earlier_class<'a>(
     if id.module != module {
         return None;
     }
-    let parent = graph.modules[module].parsed.syntax().body[id.statement].as_class_def_stmt()?;
-    (parent.name.id == name.id && parent.start() < child.start()).then_some(parent)
+    let parent = graph.modules[module]
+        .parsed
+        .syntax()
+        .body()
+        .at(id.statement)
+        .as_class_def_stmt()?;
+    (parent.name().id() == name.id() && parent.start() < child.start()).then_some(parent)
 }
 
 /// An ordinary class namespace cannot expose overwritten overload dummies
@@ -2415,9 +2519,9 @@ fn earlier_class<'a>(
 pub(crate) fn plain_class_namespace(
     graph: &SourceGraph,
     module: ModuleId,
-    c: &ast::StmtClassDef,
+    c: ast::StmtClassDef<'_>,
 ) -> bool {
-    if c.type_params.is_some() {
+    if c.type_params().is_some() {
         return false;
     }
     // Generic ancestry has already been checked for metaclasses, custom
@@ -2427,13 +2531,15 @@ pub(crate) fn plain_class_namespace(
     {
         return true;
     }
-    let Some(args) = &c.arguments else {
+    let Some(args) = &c.arguments() else {
         return true;
     };
-    (args.keywords.is_empty() || graph.abc_metaclass(module, &args.keywords))
-        && match args.args.as_ref() {
-            [] => true,
-            [base] => plain_lineage(graph, module, c, base, true),
+    (args.keywords().is_empty() || graph.abc_metaclass(module, args.keywords()))
+        && match args.args() {
+            items0 if let Some([]) = items0.as_array() => true,
+            items0 if let Some([base]) = items0.as_array() => {
+                plain_lineage(graph, module, c, base, true)
+            }
             _ => false,
         }
 }
@@ -2441,14 +2547,14 @@ pub(crate) fn plain_class_namespace(
 fn plain_lineage(
     graph: &SourceGraph,
     module: ModuleId,
-    c: &ast::StmtClassDef,
-    base: &ast::Expr,
+    c: ast::StmtClassDef<'_>,
+    base: ast::Expr<'_>,
     overload_namespace: bool,
 ) -> bool {
     // ABCMeta inspects the final namespace, after the concrete method
     // replaces its overloads. A separate explicit metaclass could conflict
     // with ABCMeta, so never use this exception for a marker subclass.
-    let abc = |base: &ast::Expr| {
+    let abc = |base: ast::Expr<'_>| {
         overload_namespace
             && graph.resolve(module, base) == Some(Binding::Intrinsic(Intrinsic::Abc))
     };
@@ -2457,42 +2563,49 @@ fn plain_lineage(
     }
     let mut next = earlier_class(graph, module, base, c);
     while let Some(parent) = next {
-        if !parent.decorator_list.is_empty()
-            || parent.type_params.is_some()
-            || !parent.body.iter().all(|stmt| match stmt {
-                ast::Stmt::FunctionDef(f) => f.name.as_str() != "__init_subclass__",
+        if !parent.decorator_list().is_empty()
+            || parent.type_params().is_some()
+            || !parent.body().iter().all(|stmt| match stmt.classify() {
+                ast::StmtKind::FunctionDef(f) => f.name().as_str() != "__init_subclass__",
                 // This proves only that the final class namespace hides
                 // overload dummies. Do not widen the class effect check.
-                ast::Stmt::Assign(a)
+                ast::StmtKind::Assign(a)
                     if overload_namespace && crate::classes::literal_class_metadata(a) =>
                 {
                     true
                 }
-                ast::Stmt::Assign(a) => a
-                    .targets
+                ast::StmtKind::Assign(a) => a
+                    .targets()
                     .iter()
-                    .all(|t| t.as_name_expr().is_some_and(|n| !n.id.starts_with("__"))),
-                ast::Stmt::AnnAssign(a) => a
-                    .target
+                    .all(|t| t.as_name_expr().is_some_and(|n| !n.id().starts_with("__"))),
+                ast::StmtKind::AnnAssign(a) => a
+                    .target()
                     .as_name_expr()
-                    .is_some_and(|n| !n.id.starts_with("__")),
+                    .is_some_and(|n| !n.id().starts_with("__")),
                 _ => empty_class_item(stmt),
             })
         {
             return false;
         }
-        let Some(args) = &parent.arguments else {
+        let Some(args) = &parent.arguments() else {
             return true;
         };
-        if !(args.keywords.is_empty()
-            || (overload_namespace && graph.abc_metaclass(module, &args.keywords)))
+        if !(args.keywords().is_empty()
+            || (overload_namespace && graph.abc_metaclass(module, args.keywords())))
         {
             return false;
         }
-        match args.args.as_ref() {
-            [] => return true,
-            [base] if abc(base) => return true,
-            [base] => next = earlier_class(graph, module, base, parent),
+        match args.args() {
+            items0 if let Some([]) = items0.as_array() => return true,
+            items0
+                if let Some([base]) = items0.as_array()
+                    && abc(base) =>
+            {
+                return true;
+            }
+            items0 if let Some([base]) = items0.as_array() => {
+                next = earlier_class(graph, module, base, parent)
+            }
             _ => return false,
         }
     }
@@ -2502,68 +2615,72 @@ fn plain_lineage(
 fn class_effect(
     graph: &SourceGraph,
     module: ModuleId,
-    class: &ast::StmtClassDef,
+    class: ast::StmtClassDef<'_>,
     plain_bases: &HashSet<DefinitionId>,
     reads_overloads: impl Fn() -> bool,
 ) -> bool {
     // Only prune a single ordinary base known to exist at class creation.
     // Keywords, dynamic bases and multiple inheritance need full validation.
     let mut parent = None;
-    if let Some(args) = &class.arguments {
-        if !args.keywords.is_empty() || args.args.len() > 1 {
+    if let Some(args) = &class.arguments() {
+        if !args.keywords().is_empty() || args.args().len() > 1 {
             return true;
         }
-        if let Some(base) = args.args.first()
+        if let Some(base) = args.args().first()
             && !graph.session.builtin_object_base(module, base)
         {
             // NamedTuple normally evaluates the field types at class creation.
             // With postponed annotations only the field names need validation.
             if graph.resolve(module, base) == Some(Binding::Intrinsic(Intrinsic::TypedNamedTuple))
-                && class.decorator_list.is_empty()
-                && class.type_params.is_none()
+                && class.decorator_list().is_empty()
+                && class.type_params().is_none()
                 && graph.modules[module].parsed.suite().iter().any(|stmt| {
-                    matches!(stmt, ast::Stmt::ImportFrom(import) if import.level == 0
-                        && import.module.as_ref().is_some_and(|m| m.as_str() == "__future__")
-                        && import.names.iter().any(|n| n.name.as_str() == "annotations"))
+                    matches!(stmt.classify(), ast::StmtKind::ImportFrom(import) if import.level() == 0
+                        && import.module().as_ref().is_some_and(|m| m.as_str() == "__future__")
+                        && import.names().iter().any(|n| n.name().as_str() == "annotations"))
                 })
             {
                 let mut names = HashSet::new();
-                return !class.body.iter().all(|stmt| {
-                    matches!(stmt, ast::Stmt::AnnAssign(a) if a.simple && a.value.is_none()
-                        && matches!(&*a.target, ast::Expr::Name(n) if !n.id.starts_with('_') && names.insert(&n.id)))
+                return !class.body().iter().all(|stmt| {
+                    matches!(stmt.classify(), ast::StmtKind::AnnAssign(a) if a.simple() && a.value().is_none()
+                        && matches!(&a.target().classify(), ast::ExprKind::Name(n) if !n.id().starts_with('_') && names.insert(n.id())))
                 });
             }
             // IntEnum consumes each assignment at class creation. Restrict
             // elision to distinct ordinary member names and integer literals.
             if graph.resolve(module, base) == Some(Binding::Intrinsic(Intrinsic::IntEnum))
-                && class.decorator_list.is_empty()
-                && class.type_params.is_none()
+                && class.decorator_list().is_empty()
+                && class.type_params().is_none()
             {
                 let mut names = HashSet::new();
-                return !class.body.iter().all(|stmt| {
-                    matches!(stmt, ast::Stmt::Assign(a)
-                        if matches!(a.targets.as_slice(), [ast::Expr::Name(n)]
-                            if !n.id.starts_with('_') && n.id != "mro" && names.insert(&n.id))
-                        && matches!(&*a.value, ast::Expr::NumberLiteral(lit)
-                            if matches!(lit.value, ast::Number::Int(_))))
+                return !class.body().iter().all(|stmt| {
+                    matches!(stmt.classify(), ast::StmtKind::Assign(a)
+                        if matches!(a.targets().as_array().map(|nodes|nodes.map(|node|node.classify())), Some([ast::ExprKind::Name(n)])
+                            if !n.id().starts_with('_') && n.id() != "mro" && names.insert(n.id()))
+                        && matches!(&a.value().classify(), ast::ExprKind::NumberLiteral(lit)
+                            if matches!(lit.value(), ast::Number::Int(_))))
                 });
             }
             let Some(Binding::Definition(id)) = graph.resolve(module, base) else {
                 return true;
             };
-            let ast::Stmt::ClassDef(parent_class) =
-                &graph.modules[id.module].parsed.syntax().body[id.statement]
+            let ast::StmtKind::ClassDef(parent_class) = graph.modules[id.module]
+                .parsed
+                .syntax()
+                .body()
+                .at(id.statement)
+                .classify()
             else {
                 return true;
             };
             // A base's class data can require its own initialization without
             // making subclass creation observable. Check the complete local
             // ancestry for construction hooks before dropping the child.
-            if (parent_class.arguments.is_some()
-                && (!class.decorator_list.is_empty()
+            if (parent_class.arguments().is_some()
+                && (!class.decorator_list().is_empty()
                     || (!plain_bases.contains(&id)
                         && !plain_lineage(graph, module, class, base, false))))
-                || !parent_class.decorator_list.is_empty()
+                || !parent_class.decorator_list().is_empty()
                 || (id.module == module && parent_class.start() >= class.start())
             {
                 return true;
@@ -2571,62 +2688,73 @@ fn class_effect(
             parent = Some(parent_class);
         }
     }
-    let decorated = !class.decorator_list.is_empty();
-    let plain_name = |e: &ast::Expr| e.as_name_expr().is_some_and(|n| !n.id.starts_with("__"));
+    let decorated = !class.decorator_list().is_empty();
+    let plain_name = |e: ast::Expr<'_>| e.as_name_expr().is_some_and(|n| !n.id().starts_with("__"));
     (decorated && !simple_dataclass(graph, module, class, parent))
         || class
-            .body
+            .body()
             .iter()
-            .any(|s| match graph.runtime_class_item(module, s) {
-                ast::Stmt::Pass(_) => false,
-                ast::Stmt::Expr(s) => !matches!(&*s.value, ast::Expr::StringLiteral(_)),
-                ast::Stmt::Assign(s) => {
-                    !(s.targets.iter().all(plain_name) && (literal(&s.value) || inert_pattern(graph, module, &s.value))
+            .any(|s| match graph.runtime_class_item(module, s).classify() {
+                ast::StmtKind::Pass(_) => false,
+                ast::StmtKind::Expr(s) => !matches!(s.value().classify(), ast::ExprKind::StringLiteral(_)),
+                ast::StmtKind::Assign(s) => {
+                    !(s.targets().iter().all(plain_name) && (literal(s.value()) || inert_pattern(graph, module, s.value()))
                         || crate::classes::inert_slots(class, s))
                 }
                 // simple_dataclass already checked all field defaults.
-                ast::Stmt::AnnAssign(s) => {
-                    !plain_name(&s.target)
-                        || (!decorated && s.value.as_deref().is_some_and(|v| !literal(v)))
+                ast::StmtKind::AnnAssign(s) => {
+                    !plain_name(s.target())
+                        || (!decorated && s.value().is_some_and(|v| !literal(v)))
                 }
-                ast::Stmt::FunctionDef(f)
-                    if !decorated && !f.name.starts_with("__")
-                        && matches!(f.decorator_list.as_slice(), [d] if
-                            graph.resolve(module, &d.expression) == Some(Binding::Intrinsic(Intrinsic::Overload)))
-                        && inert_defaults(&f.parameters)
+                ast::StmtKind::FunctionDef(f)
+                    if !decorated && !f.name().starts_with("__")
+                        && matches!(f.decorator_list().as_array(), Some([d]) if
+                            graph.resolve(module, d.expression()) == Some(Binding::Intrinsic(Intrinsic::Overload)))
+                        && inert_defaults(f.parameters())
                         && !reads_overloads() => false,
-                ast::Stmt::FunctionDef(f) => method_effect(graph, module, f),
-                ast::Stmt::If(branch) => !inert_platform_methods(graph, module, branch),
+                ast::StmtKind::FunctionDef(f) => method_effect(graph, module, f),
+                ast::StmtKind::If(branch) => !inert_platform_methods(graph, module, branch),
                 _ => true,
             })
 }
 
 /// An unused class can choose methods using sys.platform without running either
 /// method body. Keep the class whenever the guard or a definition can run user code.
-fn inert_platform_methods(graph: &SourceGraph, module: ModuleId, branch: &ast::StmtIf) -> bool {
-    let ast::Expr::Compare(test) = branch.test.as_ref() else {
+fn inert_platform_methods(graph: &SourceGraph, module: ModuleId, branch: ast::StmtIf<'_>) -> bool {
+    let ast::ExprKind::Compare(test) = branch.test().classify() else {
         return false;
     };
-    let [ast::Expr::Attribute(attr), ast::Expr::StringLiteral(_)] = test.operands.as_ref() else {
+    let Some(
+        [
+            ast::ExprKind::Attribute(attr),
+            ast::ExprKind::StringLiteral(_),
+        ],
+    ) = test
+        .operands()
+        .as_array()
+        .map(|nodes| nodes.map(|node| node.classify()))
+    else {
         return false;
     };
-    let methods_only = |body: &[ast::Stmt]| {
+    let methods_only = |body: ast::Suite<'_>| {
         body.iter().all(|stmt| {
-            matches!(stmt, ast::Stmt::FunctionDef(f)
-                if f.decorator_list.is_empty() && !method_effect(graph, module, f))
+            matches!(stmt.classify(), ast::StmtKind::FunctionDef(f)
+                if f.decorator_list().is_empty() && !method_effect(graph, module, f))
         })
     };
-    matches!(test.ops.as_ref(), [ast::CmpOp::Eq | ast::CmpOp::NotEq])
-        && attr.attr.as_str() == "platform"
-        && matches!(attr.value.as_ref(), ast::Expr::Name(_))
-        && graph.resolve(module, &test.operands[0])
+    matches!(
+        test.ops().as_array(),
+        Some([ast::CmpOp::Eq | ast::CmpOp::NotEq])
+    ) && attr.attr().as_str() == "platform"
+        && matches!(attr.value().classify(), ast::ExprKind::Name(_))
+        && graph.resolve(module, test.operands().at(0))
             == Some(Binding::Intrinsic(Intrinsic::SysPlatform))
-        && graph.session.is_stdlib_module(module, &attr.value, "sys")
-        && methods_only(&branch.body)
+        && graph.session.is_stdlib_module(module, attr.value(), "sys")
+        && methods_only(branch.body())
         && branch
-            .elif_else_clauses
+            .elif_else_clauses()
             .iter()
-            .all(|clause| clause.test.is_none() && methods_only(&clause.body))
+            .all(|clause| clause.test().is_none() && methods_only(clause.body()))
 }
 
 /// Rich exception display overrides are reachable through base-class catches.
@@ -2635,15 +2763,15 @@ pub(crate) fn exception_base(graph: &SourceGraph, id: DefinitionId) -> bool {
         graph.resolve(module, base).is_none()
             && base
                 .as_name_expr()
-                .and_then(|n| crate::frontend::exception_kind(n.id.as_str()))
+                .and_then(|n| crate::frontend::exception_kind(n.id()))
                 .is_some()
     })
 }
 
 /// The HTTP dispatcher constructs a method name from a fixed prefix and the request command.
-pub(crate) fn http_command_key(key: &ast::Expr) -> bool {
-    matches!(key, ast::Expr::BinOp(add) if add.op == ast::Operator::Add &&
-        matches!(&*add.left, ast::Expr::StringLiteral(lit) if lit.value.to_str() == "do_"))
+pub(crate) fn http_command_key(key: ast::Expr<'_>) -> bool {
+    matches!(key.classify(), ast::ExprKind::BinOp(add) if add.op() == ast::Operator::Add &&
+        matches!(&add.left().classify(), ast::ExprKind::StringLiteral(lit) if lit.value().to_str() == "do_"))
 }
 
 impl SourceGraph {
@@ -2651,8 +2779,8 @@ impl SourceGraph {
         let is_base = |id: DefinitionId| {
             let module = &self.modules[id.module];
             module.is_bundled("http.server")
-                && matches!(&module.parsed.syntax().body[id.statement],
-                ast::Stmt::ClassDef(c) if c.name.as_str() == "BaseHTTPRequestHandler")
+                && matches!(module.parsed.syntax().body().at(id.statement).classify(),
+                ast::StmtKind::ClassDef(c) if c.name().as_str() == "BaseHTTPRequestHandler")
         };
         is_base(class)
             || has_base(
@@ -2667,7 +2795,7 @@ impl SourceGraph {
 fn has_base(
     graph: &SourceGraph,
     id: DefinitionId,
-    matches: impl Fn(ModuleId, &ast::Expr) -> bool,
+    matches: impl Fn(ModuleId, ast::Expr<'_>) -> bool,
 ) -> bool {
     let mut pending = vec![id];
     let mut seen = HashSet::new();
@@ -2675,14 +2803,19 @@ fn has_base(
         if !seen.insert(def) {
             continue;
         }
-        let ast::Stmt::ClassDef(c) = &graph.modules[def.module].parsed.syntax().body[def.statement]
+        let ast::StmtKind::ClassDef(c) = graph.modules[def.module]
+            .parsed
+            .syntax()
+            .body()
+            .at(def.statement)
+            .classify()
         else {
             continue;
         };
-        let Some(args) = &c.arguments else {
+        let Some(args) = &c.arguments() else {
             continue;
         };
-        for base in &args.args {
+        for base in args.args() {
             if matches(def.module, base) {
                 return true;
             }
@@ -3213,11 +3346,11 @@ print(left.{method}())
         let class = graph.modules[graph.entry]
             .parsed
             .syntax()
-            .body
+            .body()
             .iter()
             .find_map(super::ast::Stmt::as_class_def_stmt)
             .expect("expected an indexable class");
-        let super::ast::Stmt::FunctionDef(index) = &class.body[0] else {
+        let Some(index) = class.body().at(0).as_function_def_stmt() else {
             panic!("expected __index__")
         };
         assert_eq!(
@@ -3353,14 +3486,18 @@ print(Token().clean())
 "#;
         let assert_rooted = |source: &str, expected: Option<&str>| {
             let graph = super::SourceGraph::single_with_mode(source, true).unwrap();
-            let super::ast::Stmt::ClassDef(token) =
-                &graph.modules[graph.entry].parsed.syntax().body[0]
+            let Some(token) = graph.modules[graph.entry]
+                .parsed
+                .syntax()
+                .body()
+                .at(0)
+                .as_class_def_stmt()
             else {
                 panic!("expected the Token class");
             };
-            for statement in &token.body {
-                if let super::ast::Stmt::FunctionDef(method) = statement {
-                    let name = method.name.as_str();
+            for statement in token.body() {
+                if let Some(method) = statement.as_function_def_stmt() {
+                    let name = method.name().as_str();
                     if matches!(name, "strip" | "decode" | "expandtabs") {
                         assert_eq!(
                             graph.includes_method(graph.entry, method),
@@ -3474,10 +3611,10 @@ owner = Owner()
             let graph =
                 super::SourceGraph::single_with_mode(&format!("{source}{call}\n"), true).unwrap();
             let module = graph.entry;
-            let body = &graph.modules[module].parsed.syntax().body;
-            let class = body[2].as_class_def_stmt().unwrap();
+            let body = &graph.modules[module].parsed.syntax().body();
+            let class = body.at(2).as_class_def_stmt().unwrap();
             let method = graph
-                .runtime_class_item(module, &class.body[0])
+                .runtime_class_item(module, class.body().at(0))
                 .as_function_def_stmt()
                 .unwrap();
             assert_eq!(

@@ -14,33 +14,34 @@ pub(super) struct Captures {
 }
 
 impl Captures {
-    pub(super) fn binds(&self, method: usize, value: &ast::Expr) -> bool {
+    pub(super) fn binds(&self, method: usize, value: ast::Expr<'_>) -> bool {
         self.hook == Some(method) && self.bound.contains(&value.range())
     }
 
     pub(super) fn discover(
         graph: &SourceGraph,
         owner: DefinitionId,
-        init: &ast::StmtFunctionDef,
+        init: ast::StmtFunctionDef<'_>,
         methods: &[ClassMethod],
         kinds: &[MethodKind],
         origins: &[DefinitionId],
     ) -> Option<Self> {
         let receiver = init
-            .parameters
-            .iter_non_variadic_params()
+            .parameters()
+            .iter_non_variadic()
             .next()?
             .name()
             .as_str();
-        let hook = init_hooks::called_method(init.body.last()?, receiver)?;
+        let hook = init_hooks::called_method(init.body().last()?, receiver)?;
         let index = methods.iter().position(|m| m.name.as_str() == hook)?;
         let method = &methods[index];
         if hook == "__init__" || origins[index] != owner || kinds[index] != MethodKind::Instance {
             return None;
         }
         let this = method
-            .parameters
-            .iter_non_variadic_params()
+            .node()
+            .parameters()
+            .iter_non_variadic()
             .next()?
             .name()
             .as_str();
@@ -50,19 +51,19 @@ impl Captures {
         };
         let mut aliases = HashSet::new();
         let mut allowed = HashSet::new();
-        let assigned = crate::narrowing::assigned_names(&method.body);
-        for stmt in &method.body {
-            let Some(([target], value)) = initializer_assignment(method, stmt) else {
+        let assigned = crate::narrowing::assigned_names(method.node().body());
+        for stmt in method.node().body() {
+            let Some((target, value)) = initializer_slot(method.node(), stmt) else {
                 continue;
             };
             if let Some(name) = receiver_field(value, this)
                 && let Some(i) = methods.iter().position(|m| m.name.as_str() == name)
                 && kinds[i] == MethodKind::Instance
-                && methods[i].decorator_list.is_empty()
+                && methods[i].node().decorator_list().is_empty()
                 && !name.starts_with("__")
             {
-                if let ast::Expr::Name(local) = target {
-                    if local.id == this || !aliases.insert(local.id.as_str()) {
+                if let ast::ExprKind::Name(local) = target.classify() {
+                    if local.id() == this || !aliases.insert(local.id()) {
                         return None;
                     }
                     allowed.insert(local.range());
@@ -71,15 +72,23 @@ impl Captures {
                     result.slots.insert(field.to_owned(), target.range());
                 }
                 result.bound.insert(value.range());
-            } else if let ast::Expr::Call(call) = value
-                && let [ast::Expr::Name(local)] = call.arguments.args.as_ref()
-                && aliases.contains(local.id.as_str())
-                && let ast::Expr::Name(function) = call.func.as_ref()
-                && !assigned.contains(function.id.as_str())
-                && function.id != this
-                && graph.resolve(owner.module, &call.func)
+            } else if let ast::ExprKind::Call(call) = value.classify()
+                && let Some([ast::ExprKind::Name(local)]) = call
+                    .arguments()
+                    .args()
+                    .as_array()
+                    .map(|nodes| nodes.map(|node| node.classify()))
+                && aliases.contains(local.id())
+                && let ast::ExprKind::Name(function) = call.func().classify()
+                && !assigned.contains(function.id())
+                && function.id() != this
+                && graph.resolve(owner.module, call.func())
                     == Some(Binding::Intrinsic(Intrinsic::Partial))
-                && call.arguments.keywords.iter().all(|kw| kw.arg.is_some())
+                && call
+                    .arguments()
+                    .keywords()
+                    .iter()
+                    .all(|kw| kw.arg().is_some())
             {
                 let field = receiver_field(target, this)?;
                 result.slots.insert(field.to_owned(), target.range());
@@ -90,19 +99,17 @@ impl Captures {
         // the last store. Locals may only supply partial's target. A callback
         // field cannot be read back inside the hook or its constructor.
         if result.slots.is_empty()
-            || ast::helpers::any_over_body(&method.body, |expr| match expr {
-                ast::Expr::Name(n) => {
-                    aliases.contains(n.id.as_str()) && !allowed.contains(&n.range())
-                }
-                ast::Expr::Attribute(a) => result
+            || ast::helpers::any_over_body(method.node().body(), |expr| match expr.classify() {
+                ast::ExprKind::Name(n) => aliases.contains(n.id()) && !allowed.contains(&n.range()),
+                ast::ExprKind::Attribute(a) => result
                     .slots
-                    .get(a.attr.as_str())
+                    .get(a.attr().as_str())
                     .is_some_and(|&range| range != a.range()),
                 _ => false,
             })
             || ast::helpers::any_over_body(
-                &init.body,
-                |expr| matches!(expr, ast::Expr::Attribute(a) if result.slots.contains_key(a.attr.as_str())),
+                init.body(),
+                |expr| matches!(expr.classify(), ast::ExprKind::Attribute(a) if result.slots.contains_key(a.attr().as_str())),
             )
         {
             return None;

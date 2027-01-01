@@ -14,16 +14,18 @@ struct KeywordUses {
 }
 
 impl KeywordUses {
-    fn assign(&mut self, target: &ast::Expr, value: &ast::Expr) {
-        match (target, value) {
-            (ast::Expr::Name(n), ast::Expr::Dict(d)) if let Some(keys) = keys(d) => {
-                if self.assigned.insert(n.id.to_string(), keys).is_some() {
-                    self.escaped.insert(n.id.to_string());
+    fn assign(&mut self, target: ast::Expr<'_>, value: ast::Expr<'_>) {
+        match (target.classify(), value.classify()) {
+            (ast::ExprKind::Name(n), ast::ExprKind::Dict(d)) if let Some(keys) = keys(d) => {
+                if self.assigned.insert(n.id().to_string(), keys).is_some() {
+                    self.escaped.insert(n.id().to_string());
                 }
                 self.visit_expr(value);
             }
-            (ast::Expr::Tuple(t), ast::Expr::Tuple(v)) if t.elts.len() == v.elts.len() => {
-                for (t, v) in t.elts.iter().zip(&v.elts) {
+            (ast::ExprKind::Tuple(t), ast::ExprKind::Tuple(v))
+                if t.elts().len() == v.elts().len() =>
+            {
+                for (t, v) in t.elts().iter().zip(v.elts()) {
                     self.assign(t, v);
                 }
             }
@@ -36,73 +38,76 @@ impl KeywordUses {
 }
 
 impl<'a> Visitor<'a> for KeywordUses {
-    fn visit_expr(&mut self, expr: &'a ast::Expr) {
+    fn visit_expr(&mut self, expr: ast::Expr<'a>) {
         if matches!(
-            expr,
-            ast::Expr::Lambda(_)
-                | ast::Expr::ListComp(_)
-                | ast::Expr::SetComp(_)
-                | ast::Expr::DictComp(_)
-                | ast::Expr::Generator(_)
+            expr.classify(),
+            ast::ExprKind::Lambda(_)
+                | ast::ExprKind::ListComp(_)
+                | ast::ExprKind::SetComp(_)
+                | ast::ExprKind::DictComp(_)
+                | ast::ExprKind::Generator(_)
         ) {
             let mut names = Mentions::default();
             names.visit_expr(expr);
             self.escaped.extend(names.0);
             return;
         }
-        if let ast::Expr::Name(n) = expr {
-            self.escaped.insert(n.id.to_string());
+        if let ast::ExprKind::Name(n) = expr.classify() {
+            self.escaped.insert(n.id().to_string());
         }
-        walk_expr(self, expr);
+        walk_expr(self, expr.classify());
     }
-    fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
+    fn visit_stmt(&mut self, stmt: ast::Stmt<'a>) {
         if self.excluded.iter().any(|r| r.contains_range(stmt.range())) {
             return;
         }
-        if let ast::Stmt::ClassDef(class) = stmt {
-            self.escaped.insert(class.name.to_string());
+        if let ast::StmtKind::ClassDef(class) = stmt.classify() {
+            self.escaped.insert(class.name().to_string());
         }
-        if let ast::Stmt::FunctionDef(function) = stmt {
-            self.escaped.insert(function.name.to_string());
+        if let ast::StmtKind::FunctionDef(function) = stmt.classify() {
+            self.escaped.insert(function.name().to_string());
         }
-        if matches!(stmt, ast::Stmt::FunctionDef(_) | ast::Stmt::ClassDef(_)) {
+        if matches!(
+            stmt.classify(),
+            ast::StmtKind::FunctionDef(_) | ast::StmtKind::ClassDef(_)
+        ) {
             let mut names = Mentions::default();
             names.visit_stmt(stmt);
             self.escaped.extend(names.0);
             return;
         }
-        if let ast::Stmt::Assign(a) = stmt
-            && let [target] = a.targets.as_slice()
+        if let ast::StmtKind::Assign(a) = stmt.classify()
+            && let Some([target]) = a.targets().as_array()
         {
-            self.assign(target, &a.value);
+            self.assign(target, a.value());
         } else {
-            walk_stmt(self, stmt);
+            walk_stmt(self, stmt.classify());
         }
     }
-    fn visit_except_handler(&mut self, handler: &'a ast::ExceptHandler) {
-        let ast::ExceptHandler::ExceptHandler(h) = handler;
-        if let Some(n) = &h.name {
+    fn visit_except_handler(&mut self, handler: ast::ExceptHandler<'a>) {
+        let h = handler;
+        if let Some(n) = &h.name() {
             self.escaped.insert(n.to_string());
         }
         walk_except_handler(self, handler);
     }
-    fn visit_pattern(&mut self, pattern: &'a ast::Pattern) {
-        let binding = match pattern {
-            ast::Pattern::MatchAs(p) => p.name.as_ref(),
-            ast::Pattern::MatchStar(p) => p.name.as_ref(),
-            ast::Pattern::MatchMapping(p) => p.rest.as_ref(),
+    fn visit_pattern(&mut self, pattern: ast::Pattern<'a>) {
+        let binding = match pattern.classify() {
+            ast::PatternKind::MatchAs(p) => p.name(),
+            ast::PatternKind::MatchStar(p) => p.name(),
+            ast::PatternKind::MatchMapping(p) => p.rest(),
             _ => None,
         };
         if let Some(n) = binding {
             self.escaped.insert(n.to_string());
         }
-        walk_pattern(self, pattern);
+        walk_pattern(self, pattern.classify());
     }
-    fn visit_keyword(&mut self, kw: &'a ast::Keyword) {
-        if kw.arg.is_none()
-            && let ast::Expr::Name(n) = &kw.value
+    fn visit_keyword(&mut self, kw: ast::Keyword<'a>) {
+        if kw.arg().is_none()
+            && let ast::ExprKind::Name(n) = kw.value().classify()
         {
-            self.expanded.insert(n.id.to_string());
+            self.expanded.insert(n.id().to_string());
         } else {
             walk_keyword(self, kw);
         }
@@ -111,84 +116,133 @@ impl<'a> Visitor<'a> for KeywordUses {
 
 struct KeywordTuples(HashMap<String, Vec<String>>);
 impl KeywordTuples {
-    fn assign(&self, target: &mut ast::Expr, value: &mut ast::Expr) {
-        match (target, &mut *value) {
-            (ast::Expr::Name(n), ast::Expr::Dict(d)) if self.0.contains_key(n.id.as_str()) => {
-                packed_name(n);
-                *value = ast::Expr::Tuple(ast::ExprTuple {
-                    node_index: ast::AtomicNodeIndex::NONE,
-                    range: d.range(),
-                    ctx: ast::ExprContext::Load,
-                    parenthesized: true,
-                    elts: std::mem::take(&mut d.items)
-                        .into_iter()
-                        .map(|item| item.value)
-                        .collect(),
-                });
+    fn assign(
+        &mut self,
+        b: &mut ast::Builder,
+        target: ast::Expr<'_>,
+        value: ast::Expr<'_>,
+    ) -> (syntax::ExprId, syntax::ExprId) {
+        match (target.classify(), value.classify()) {
+            (ast::ExprKind::Name(n), ast::ExprKind::Dict(d)) if self.0.contains_key(n.id()) => {
+                let target = packed_name(b, n);
+                let elts = b.map_list(d.items(), |b, item| b.rewrite_node(item.value, self));
+                let value = b
+                    .add(ast::build::ExprTuple {
+                        range: d.range(),
+                        ctx: ast::ExprContext::Load,
+                        parenthesized: true,
+                        elts,
+                    })
+                    .into();
+                (target, value)
             }
-            (ast::Expr::Tuple(t), ast::Expr::Tuple(v)) => {
-                for (t, v) in t.elts.iter_mut().zip(&mut v.elts) {
-                    self.assign(t, v);
-                }
+            (ast::ExprKind::Tuple(t), ast::ExprKind::Tuple(v))
+                if t.elts().len() == v.elts().len() =>
+            {
+                let (targets, values): (Vec<_>, Vec<_>) = t
+                    .elts()
+                    .iter()
+                    .zip(v.elts())
+                    .map(|(a, c)| self.assign(b, a, c))
+                    .unzip();
+                let mut tuple = |source: ast::ExprTuple<'_>, elements: Vec<syntax::ExprId>| {
+                    let elts = b.list(elements);
+                    b.add(ast::build::ExprTuple {
+                        range: source.range(),
+                        ctx: source.ctx(),
+                        parenthesized: source.parenthesized(),
+                        elts,
+                    })
+                    .into()
+                };
+                (tuple(t, targets), tuple(v, values))
             }
-            _ => {}
+            _ => (b.rewrite_node(target, self), b.rewrite_node(value, self)),
         }
     }
 }
-impl Transformer for KeywordTuples {
-    fn visit_stmt(&self, stmt: &mut ast::Stmt) {
-        if matches!(stmt, ast::Stmt::FunctionDef(_) | ast::Stmt::ClassDef(_)) {
-            return;
-        }
-        if let ast::Stmt::Assign(a) = stmt
-            && let [target] = a.targets.as_mut_slice()
-        {
-            self.assign(target, &mut a.value);
-        }
-        transformer::walk_stmt(self, stmt);
-    }
-    fn visit_expr(&self, expr: &mut ast::Expr) {
-        if let ast::Expr::Call(call) = expr
-            && call.arguments.keywords.iter().any(|k| k.arg.is_none())
-        {
-            let mut result = Vec::new();
-            for kw in std::mem::take(&mut call.arguments.keywords) {
-                if kw.arg.is_none()
-                    && let ast::Expr::Name(n) = &kw.value
-                    && let Some(names) = self.0.get(n.id.as_str())
-                {
-                    let mut n = n.clone();
-                    packed_name(&mut n);
-                    let reference = ast::Expr::Name(n);
-                    if names.is_empty() {
-                        // Keep a real use of the empty pack: if its assignment did
-                        // not dominate this call, ordinary definite-assignment
-                        // checks must still reject the uninitialized read.
-                        call.arguments
-                            .args
-                            .push(ast::Expr::Starred(ast::ExprStarred {
-                                node_index: ast::AtomicNodeIndex::NONE,
-                                range: kw.range,
-                                value: Box::new(reference),
-                                ctx: ast::ExprContext::Load,
-                            }));
-                    } else {
-                        result.extend(names.iter().enumerate().map(|(i, name)| {
-                            keyword(name, project(reference.clone(), i), kw.range)
-                        }));
-                    }
-                } else {
-                    result.push(kw);
-                }
+
+impl ast::Rewriter for KeywordTuples {
+    fn replace_stmt(
+        &mut self,
+        b: &mut ast::Builder,
+        stmt: ast::Stmt<'_>,
+    ) -> Option<syntax::StmtId> {
+        match stmt.classify() {
+            ast::StmtKind::FunctionDef(_) | ast::StmtKind::ClassDef(_) => Some(b.copy_node(stmt)),
+            ast::StmtKind::Assign(a) if let Some([target]) = a.targets().as_array() => {
+                let (target, value) = self.assign(b, target, a.value());
+                Some(syntax::assign(b, a.range(), target, value))
             }
-            call.arguments.keywords = result.into();
+            _ => None,
         }
-        transformer::walk_expr(self, expr);
+    }
+
+    fn replace_expr(
+        &mut self,
+        b: &mut ast::Builder,
+        expr: ast::Expr<'_>,
+    ) -> Option<syntax::ExprId> {
+        let call = expr.as_call_expr()?;
+        if !call
+            .arguments()
+            .keywords()
+            .iter()
+            .any(|k| k.arg().is_none())
+        {
+            return None;
+        }
+        let func = b.rewrite_node(call.func(), self);
+        let mut args: Vec<_> = call
+            .arguments()
+            .args()
+            .iter()
+            .map(|a| b.rewrite_node(a, self))
+            .collect();
+        let mut keywords = Vec::new();
+        for kw in call.arguments().keywords() {
+            if kw.arg().is_none()
+                && let Some(n) = kw.value().as_name_expr()
+                && let Some(names) = self.0.get(n.id())
+            {
+                if names.is_empty() {
+                    // Keep an actual use so definite assignment is still checked.
+                    let value = packed_name(b, n);
+                    args.push(
+                        b.add(ast::build::ExprStarred {
+                            range: kw.range(),
+                            value,
+                            ctx: ast::ExprContext::Load,
+                        })
+                        .into(),
+                    );
+                } else {
+                    for (i, name) in names.iter().enumerate() {
+                        let reference = packed_name(b, n);
+                        let value = project(b, reference, n.range(), i, ast::ExprContext::Load);
+                        keywords.push(keyword(b, name, value, n.range(), kw.range()));
+                    }
+                }
+            } else {
+                keywords.push(b.rewrite_node(kw, self));
+            }
+        }
+        Some(
+            syntax::call(
+                b,
+                call.range(),
+                func,
+                call.arguments().range(),
+                args,
+                keywords,
+            )
+            .into(),
+        )
     }
 }
 
 pub(super) fn scalarize(
-    function: &mut Cow<'_, ast::StmtFunctionDef>,
+    function: &mut Declaration<'_>,
     graph: &SourceGraph,
     module: ModuleId,
 ) -> bool {
@@ -199,15 +253,15 @@ pub(super) fn scalarize(
     // This scan is about Python bindings, not native ABI order. Both
     // *args and **kwargs already have a value on entry. A later display
     // cannot replace reads before or on a path around that assignment.
-    for p in function.parameters.iter() {
+    for p in function.node().parameters().items() {
         scan.escaped.insert(p.name().to_string());
     }
-    scan.visit_body(&function.body);
+    scan.visit_body(function.node().body());
     scan.assigned
         .retain(|name, _| scan.expanded.contains(name) && !scan.escaped.contains(name));
     if scan.assigned.is_empty() {
         return false;
     }
-    KeywordTuples(scan.assigned).visit_body(&mut function.to_mut().body);
+    function.rewrite_body(&mut KeywordTuples(scan.assigned));
     true
 }

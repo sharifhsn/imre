@@ -6,13 +6,13 @@ use super::*;
 impl Checker<'_> {
     pub(super) fn bound_unittest_assertion(
         &mut self,
-        attr: &ast::ExprAttribute,
+        attr: ast::ExprAttribute<'_>,
         receiver: &Expr,
     ) -> Option<Expr> {
         let Type::Class(class) = receiver.ty else {
             return None;
         };
-        let name = attr.attr.as_str();
+        let name = attr.attr().as_str();
         if !matches!(
             name,
             "assertListEqual" | "assertRaises" | "assertIs" | "assertIsNot"
@@ -47,7 +47,7 @@ impl Checker<'_> {
 
     pub(super) fn invoke_bound_unittest(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         callable: &Expr,
     ) -> Result<Option<Expr>, String> {
         let (class, name) = match (callable.ty, self.stored_assertion_name(callable.ty)) {
@@ -59,12 +59,12 @@ impl Checker<'_> {
             .fields
             .iter()
             .position(|f| f.name == "_receiver")
-            .ok_or_else(|| error(self.source, call, "missing native assertion receiver"))?;
+            .ok_or_else(|| error(self.source, &call, "missing native assertion receiver"))?;
         let ty = self.classes.fields[class][field];
         let Type::Class(case) = ty else {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "invalid native assertion receiver",
             ));
         };
@@ -79,14 +79,15 @@ impl Checker<'_> {
                 .unittest_identity(call, &receiver, name == "assertIsNot")
                 .map(Some);
         }
-        let attribute = ast::ExprAttribute {
-            node_index: ast::AtomicNodeIndex::NONE,
-            range: call.range(),
-            value: call.func.clone(),
-            attr: ast::Identifier::new(name, call.range()),
-            ctx: ast::ExprContext::Load,
-        };
-        self.class_method_call(call, &attribute, case, Some(receiver))
-            .map(Some)
+        let mut builder = ast::Builder::for_rewrite();
+        let value = builder.copy_node(call.func());
+        let member = syntax::member(&mut builder, call.range(), value, name);
+        self.class_method_call(
+            call,
+            builder.finish_tree(member).root(),
+            case,
+            Some(receiver),
+        )
+        .map(Some)
     }
 }

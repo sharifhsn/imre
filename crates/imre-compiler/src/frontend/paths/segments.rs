@@ -32,22 +32,22 @@ impl Checker<'_> {
     /// A method first evaluates its receiver; joinpath also includes it as the first segment.
     pub(super) fn path_segments(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         ty: Type,
         receiver: Option<(Expr, bool)>,
     ) -> Result<Expr, String> {
         calls::reject_unpacking(call, self.source)?;
-        if let Some(first) = call.arguments.keywords.first() {
+        if let Some(first) = call.arguments().keywords().first() {
             let method = match &receiver {
                 None => "__init__",
                 Some((_, true)) => "joinpath",
                 Some((_, false)) => "with_segments",
             };
-            for keyword in &call.arguments.keywords {
+            for keyword in call.arguments().keywords() {
                 self.graph
                     .checked_keywords(self.module, std::iter::once(keyword.range()));
                 if keyword
-                    .arg
+                    .arg()
                     .as_ref()
                     .is_some_and(|key| key.as_str() == "self")
                 {
@@ -55,7 +55,7 @@ impl Checker<'_> {
                         .checked_repeated_keyword(self.module, keyword.range());
                 }
             }
-            let key = first.arg.as_ref().unwrap().as_str();
+            let key = first.arg().as_ref().unwrap().as_str();
             let message = if key == "self" {
                 format!("PurePath.{method}() got multiple values for argument 'self'")
             } else {
@@ -68,8 +68,8 @@ impl Checker<'_> {
             return Ok(scope.finish(self.sys_type_error(call, ty, message)?));
         }
         let mut inputs = call
-            .arguments
-            .args
+            .arguments()
+            .args()
             .iter()
             .map(|arg| self.expr(arg))
             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -89,7 +89,7 @@ impl Checker<'_> {
                 .map(|part| scope.hold(self, part))
                 .collect();
         }
-        for (input, at) in inputs.iter_mut().zip(&call.arguments.args) {
+        for (input, at) in inputs.iter_mut().zip(call.arguments().args()) {
             let value = self.constructor_part(std::mem::replace(input, Expr::none()), at, ty)?;
             *input = if check {
                 scope.hold(self, value)
@@ -97,11 +97,11 @@ impl Checker<'_> {
                 value
             };
         }
-        let mut parts = inputs.into_iter().zip(&call.arguments.args);
+        let mut parts = inputs.into_iter().zip(call.arguments().args());
         let mut path = if let Some(base) = base {
             if parts.len() == 0 {
                 // joinpath() still returns a fresh path.
-                self.path_join(base, unpacking::string(""), call)?
+                self.path_join(base, unpacking::string(""), &call)?
             } else {
                 base
             }
@@ -113,24 +113,24 @@ impl Checker<'_> {
             operation(PathOperation::New, Type::Path, vec![unpacking::string("")])
         };
         for (part, at) in parts {
-            path = self.path_join(path, part, at)?;
+            path = self.path_join(path, part, &at)?;
         }
         Ok(scope.finish(path))
     }
 
     /// A foreign pure Windows path contributes its portable spelling to a POSIX constructor.
-    pub(super) fn concrete_from_part(&self, part: Expr, at: &ast::Expr) -> Result<Expr, String> {
+    pub(super) fn concrete_from_part(&self, part: Expr, at: ast::Expr<'_>) -> Result<Expr, String> {
         let text = self.segment_text(part, Type::Path, at)?;
         Ok(operation(PathOperation::New, Type::Path, vec![text]))
     }
 
-    fn segment_text(&self, part: Expr, dest: Type, at: &ast::Expr) -> Result<Expr, String> {
+    fn segment_text(&self, part: Expr, dest: Type, at: ast::Expr<'_>) -> Result<Expr, String> {
         if matches!(part.ty, Type::PurePath(ir::PathFlavor::Windows))
             && !matches!(dest, Type::PurePath(ir::PathFlavor::Windows))
         {
             Ok(operation(PathOperation::AsPosix, Type::Str, vec![part]))
         } else {
-            self.path_text(part, at)
+            self.path_text(part, &at)
         }
     }
 
@@ -138,7 +138,7 @@ impl Checker<'_> {
     pub(super) fn constructor_part(
         &mut self,
         value: Expr,
-        at: &ast::Expr,
+        at: ast::Expr<'_>,
         dest: Type,
     ) -> Result<Expr, String> {
         if value.ty.is_path() || value.ty == Type::Str {
@@ -148,7 +148,7 @@ impl Checker<'_> {
             return Ok(Self::enum_text(value));
         }
         if matches!(value.ty, Type::StrLiteral(_)) {
-            return self.coerce(value, Type::Str, at);
+            return self.coerce(value, Type::Str, &at);
         }
         if let Some((slot, test, first, second)) = self.protocol_alternatives(value.ty) {
             let mut a = self.constructor_part(first, at, dest)?;
@@ -177,14 +177,14 @@ impl Checker<'_> {
         }
         if let Type::Class(id) = value.ty {
             if self.classes.has_concrete_subclasses(id) {
-                return self.dispatch_record(id, value, at, |checker, class, receiver| {
+                return self.dispatch_record(id, value, &at, |checker, class, receiver| {
                     checker.class_segment(class, receiver, at, dest)
                 });
             }
             return self.class_segment(id, value, at, dest);
         }
         if matches!(value.ty, Type::JsonRoot | Type::JsonValue) {
-            return self.path_text(value, at);
+            return self.path_text(value, &at);
         }
         let actual = self.path_argument_type_name(value.ty);
         Ok(bad_segment(value, &actual))
@@ -194,7 +194,7 @@ impl Checker<'_> {
         &mut self,
         class: usize,
         value: Expr,
-        at: &ast::Expr,
+        at: ast::Expr<'_>,
         dest: Type,
     ) -> Result<Expr, String> {
         let name = self.classes.declarations.definitions[class].name.clone();

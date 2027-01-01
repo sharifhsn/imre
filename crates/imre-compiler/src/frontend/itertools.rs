@@ -6,37 +6,50 @@ impl Checker<'_> {
     /// A pair of equivalent constructors may differ only by a tested
     /// optional encoding. Every operand is an assigned local and neither
     /// arm has other effects. Retain the callback's real ABI in both arms.
-    pub(super) fn guarded_tokenizer(&self, branch: &ast::StmtIf) -> Option<Expr> {
-        let ast::Expr::Compare(test) = branch.test.as_ref() else {
+    pub(super) fn guarded_tokenizer(&self, branch: ast::StmtIf<'_>) -> Option<Expr> {
+        let ast::ExprKind::Compare(test) = branch.test().classify() else {
             return None;
         };
-        let [CmpOp::Is] = test.ops.as_ref() else {
+        let Some([CmpOp::Is]) = test.ops().as_array() else {
             return None;
         };
-        let [ast::Expr::Name(encoding), ast::Expr::NoneLiteral(_)] = test.operands.as_ref() else {
-            return None;
-        };
-        let [other] = branch.elif_else_clauses.as_slice() else {
-            return None;
-        };
-        let ([ast::Stmt::Assign(yes)], [ast::Stmt::Assign(no)]) =
-            (branch.body.as_slice(), other.body.as_slice())
+        let Some([ast::ExprKind::Name(encoding), ast::ExprKind::NoneLiteral(_)]) = test
+            .operands()
+            .as_array()
+            .map(|nodes| nodes.map(|node| node.classify()))
         else {
             return None;
         };
-        let ([ast::Expr::Name(left)], [ast::Expr::Name(right)]) =
-            (yes.targets.as_slice(), no.targets.as_slice())
-        else {
+        let [other] = branch.elif_else_clauses().as_array()?;
+        let (Some([ast::StmtKind::Assign(yes)]), Some([ast::StmtKind::Assign(no)])) = (
+            branch
+                .body()
+                .as_array()
+                .map(|nodes| nodes.map(|node| node.classify())),
+            other
+                .body()
+                .as_array()
+                .map(|nodes| nodes.map(|node| node.classify())),
+        ) else {
             return None;
         };
-        if other.test.is_some() || left.id != right.id || self.names.contains_key(left.id.as_str())
-        {
+        let (Some([ast::ExprKind::Name(left)]), Some([ast::ExprKind::Name(right)])) = (
+            yes.targets()
+                .as_array()
+                .map(|nodes| nodes.map(|node| node.classify())),
+            no.targets()
+                .as_array()
+                .map(|nodes| nodes.map(|node| node.classify())),
+        ) else {
+            return None;
+        };
+        if other.test().is_some() || left.id() != right.id() || self.names.contains_key(left.id()) {
             return None;
         }
-        let a = yes.value.as_call_expr()?;
-        let b = no.value.as_call_expr()?;
+        let a = yes.value().as_call_expr()?;
+        let b = no.value().as_call_expr()?;
         for call in [a, b] {
-            if self.resolve(&call.func)
+            if self.resolve(call.func())
                 != Some(Binding::Intrinsic(Intrinsic::Declaration(
                     "_tokenize.TokenizerIter",
                 )))
@@ -44,31 +57,39 @@ impl Checker<'_> {
                 return None;
             }
         }
-        let ([ast::Expr::Name(reader)], [ast::Expr::Name(also)]) =
-            (a.arguments.args.as_ref(), b.arguments.args.as_ref())
-        else {
+        let (Some([ast::ExprKind::Name(reader)]), Some([ast::ExprKind::Name(also)])) = (
+            a.arguments()
+                .args()
+                .as_array()
+                .map(|nodes| nodes.map(|node| node.classify())),
+            b.arguments()
+                .args()
+                .as_array()
+                .map(|nodes| nodes.map(|node| node.classify())),
+        ) else {
             return None;
         };
-        let ([extra], [codec, flag]) =
-            (a.arguments.keywords.as_ref(), b.arguments.keywords.as_ref())
-        else {
+        let (Some([extra]), Some([codec, flag])) = (
+            a.arguments().keywords().as_array(),
+            b.arguments().keywords().as_array(),
+        ) else {
             return None;
         };
-        if reader.id != also.id
-            || extra.arg.as_deref() != Some("extra_tokens")
-            || flag.arg.as_deref() != extra.arg.as_deref()
-            || codec.arg.as_deref() != Some("encoding")
-            || codec.value.as_name_expr()?.id != encoding.id
-            || flag.value.as_name_expr()?.id != extra.value.as_name_expr()?.id
+        if reader.id() != also.id()
+            || extra.arg().as_deref() != Some("extra_tokens")
+            || flag.arg().as_deref() != extra.arg().as_deref()
+            || codec.arg().as_deref() != Some("encoding")
+            || codec.value().as_name_expr()?.id() != encoding.id()
+            || flag.value().as_name_expr()?.id() != extra.value().as_name_expr()?.id()
         {
             return None;
         }
-        let operand = |name: &ast::ExprName| {
-            let &slot = self.names.get(name.id.as_str())?;
+        let operand = |name: ast::ExprName<'_>| {
+            let &slot = self.names.get(name.id())?;
             self.assigned.contains(&slot).then(|| self.local(slot))
         };
         let reader = operand(reader)?;
-        let extra = operand(extra.value.as_name_expr()?)?;
+        let extra = operand(extra.value().as_name_expr()?)?;
         let encoding = operand(encoding)?;
         if ![Type::Str, Type::Bytes]
             .into_iter()
@@ -85,14 +106,14 @@ impl Checker<'_> {
         })
     }
 
-    pub(super) fn tokenizer_iter(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn tokenizer_iter(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         // Presence of encoding changes the callback ABI. Never select the ABI
         // by inspecting a runtime result or accepting an opaque callable.
         let encoded = call
-            .arguments
-            .keywords
+            .arguments()
+            .keywords()
             .iter()
-            .any(|kw| kw.arg.as_deref() == Some("encoding"));
+            .any(|kw| kw.arg().as_deref() == Some("encoding"));
         let returns = if encoded { Type::Bytes } else { Type::Str };
         let mut params = vec![
             ParameterKind::PositionalOnly.parameter(
@@ -110,7 +131,7 @@ impl Checker<'_> {
         Ok(self.ordered_builtin(Builtin::Tokenizer, self.types.cursor(row), args))
     }
 
-    pub(super) fn batched_cursor(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn batched_cursor(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         let params = [
             ParameterKind::PositionalOrKeyword.parameter("iterable", Type::Int, None),
             ParameterKind::PositionalOrKeyword.parameter("n", Type::Int, None),
@@ -132,25 +153,25 @@ impl Checker<'_> {
         Ok(self.ordered_builtin(Builtin::Batched, self.types.cursor(row), args))
     }
 
-    pub(super) fn repeat_cursor(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn repeat_cursor(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         let mut args = ir::CallArgs::positional(Vec::new());
         let mut positions = [None; 2];
-        let positional = call.arguments.args.iter().enumerate();
-        let keywords = call.arguments.keywords.iter().map(|kw| {
+        let positional = call.arguments().args().iter().enumerate();
+        let keywords = call.arguments().keywords().iter().map(|kw| {
             (
-                match kw.arg.as_ref().map(|name| name.as_str()) {
+                match kw.arg().as_ref().map(|name| name.as_str()) {
                     Some("object") => 0,
                     Some("times") => 1,
                     _ => 2,
                 },
-                &kw.value,
+                kw.value(),
             )
         });
         for (index, expression) in positional.chain(keywords) {
             if index >= positions.len() || positions[index].replace(args.values.len()).is_some() {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "repeat takes an object and optional times",
                 ));
             }
@@ -161,14 +182,14 @@ impl Checker<'_> {
             });
         }
         let object =
-            positions[0].ok_or_else(|| error(self.source, call, "repeat requires an object"))?;
+            positions[0].ok_or_else(|| error(self.source, &call, "repeat requires an object"))?;
         let ty = self.types.cursor(args.values[object].ty);
         args.order = positions.into_iter().flatten().collect();
         Ok(self.ordered_builtin(Builtin::Repeat, ty, args))
     }
 
     /// Construct a stored range without materializing its elements.
-    pub(super) fn range_value(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn range_value(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         // Keep the established error result accepted by iterator consumers. A binding
         // error raises before the constructed value could reach the outer operation.
         if let Some(failure) = self.range_argument_error(call, self.types.cursor(Type::Int))? {
@@ -178,7 +199,7 @@ impl Checker<'_> {
             ty: Type::Range,
             kind: ExprKind::Builtin(Builtin::RecordFromFields, self.range_bounds(call)?),
         };
-        if call.arguments.args.len() < 3 {
+        if call.arguments().args().len() < 3 {
             return Ok(range);
         }
         let slot = self.hidden(Type::Range);
@@ -202,11 +223,11 @@ impl Checker<'_> {
         }
     }
 
-    fn range_bounds(&mut self, call: &ast::ExprCall) -> Result<Vec<Expr>, String> {
+    fn range_bounds(&mut self, call: ast::ExprCall<'_>) -> Result<Vec<Expr>, String> {
         self.reject_builtin_keywords(call)?;
         let args = call
-            .arguments
-            .args
+            .arguments()
+            .args()
             .iter()
             .map(|node| self.integer_index(node))
             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -216,7 +237,7 @@ impl Checker<'_> {
             [_, _, _] => Ok(args),
             _ => Err(error(
                 self.source,
-                call,
+                &call,
                 "range takes one to three integers",
             )),
         }
@@ -256,9 +277,9 @@ impl Checker<'_> {
         }
     }
 
-    pub(super) fn cursor_source_value(&mut self, node: &ast::Expr) -> Result<Expr, String> {
-        if let ast::Expr::Call(call) = node
-            && self.unshadowed_builtin(&call.func, "range")
+    pub(super) fn cursor_source_value(&mut self, node: ast::Expr<'_>) -> Result<Expr, String> {
+        if let ast::ExprKind::Call(call) = node.classify()
+            && self.unshadowed_builtin(call.func(), "range")
         {
             if let Some(failure) = self.range_argument_error(call, self.types.cursor(Type::Int))? {
                 return Ok(failure);
@@ -277,12 +298,12 @@ impl Checker<'_> {
         })
     }
 
-    fn cursor_source(&mut self, node: &ast::Expr) -> Result<(Expr, Type), String> {
+    fn cursor_source(&mut self, node: ast::Expr<'_>) -> Result<(Expr, Type), String> {
         let source = self.cursor_source_value(node)?;
         let element = self.cursor_source_element(source.ty).ok_or_else(|| {
             error(
                 self.source,
-                node,
+                &node,
                 "iterator source requires one concrete element type",
             )
         })?;
@@ -345,16 +366,20 @@ impl Checker<'_> {
 
     /// Stored chain cursors may retain a live list and an existing iterator.
     /// Direct iteration uses the broader pipeline lowering in chain_input.
-    pub(super) fn list_chain(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn list_chain(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         self.reject_builtin_keywords(call)?;
-        let [first, second] = call.arguments.args.as_ref() else {
-            return Err(error(self.source, call, "stored chain requires two inputs"));
+        let Some([first, second]) = call.arguments().args().as_array() else {
+            return Err(error(
+                self.source,
+                &call,
+                "stored chain requires two inputs",
+            ));
         };
         let prefix = self.expr(first)?;
         let Some(element) = self.types.element(prefix.ty) else {
             return Err(error(
                 self.source,
-                first,
+                &first,
                 "stored chain requires a list prefix",
             ));
         };
@@ -362,7 +387,7 @@ impl Checker<'_> {
         if self.types.cursor_element(tail.ty) != Some(element) {
             return Err(error(
                 self.source,
-                second,
+                &second,
                 "stored chain requires an iterator with the same element type",
             ));
         }
@@ -373,24 +398,29 @@ impl Checker<'_> {
     }
 
     /// Constructors consume each input once, but return an independently pullable cursor.
-    pub(super) fn starred_product(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
-        let [ast::Expr::Starred(star)] = call.arguments.args.as_ref() else {
+    pub(super) fn starred_product(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
+        let Some([ast::ExprKind::Starred(star)]) = call
+            .arguments()
+            .args()
+            .as_array()
+            .map(|nodes| nodes.map(|node| node.classify()))
+        else {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "starred product requires one unpacked argument",
             ));
         };
-        if !call.arguments.keywords.is_empty() {
+        if !call.arguments().keywords().is_empty() {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "starred product does not support keywords",
             ));
         }
         // Evaluate the entire list before snapshotting any pool. Its length
         // determines the row width at runtime, independently of pool size.
-        let source = self.expr(&star.value)?;
+        let source = self.expr(star.value())?;
         let element = self
             .types
             .element(source.ty)
@@ -399,7 +429,7 @@ impl Checker<'_> {
             .ok_or_else(|| {
                 error(
                     self.source,
-                    star,
+                    &star,
                     "starred product requires a list of homogeneous plain tuples",
                 )
             })?;
@@ -411,7 +441,7 @@ impl Checker<'_> {
 
     pub(super) fn combinatorial_cursor(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         op: ir::Combinatorial,
     ) -> Result<Expr, String> {
         use ir::Combinatorial::{Permutations, Product};
@@ -419,24 +449,26 @@ impl Checker<'_> {
         let mut elements = Vec::new();
         let args = if op == Product {
             let mut values = Vec::new();
-            for source in &call.arguments.args {
+            for source in call.arguments().args() {
                 let (value, element) = self.cursor_source(source)?;
                 elements.push(element);
                 values.push(value);
             }
-            let repeat = match call.arguments.keywords.as_ref() {
-                [] => Expr::integer(1),
-                [kw] if kw
-                    .arg
-                    .as_ref()
-                    .is_some_and(|name| name.as_str() == "repeat") =>
+            let repeat = match call.arguments().keywords() {
+                items0 if let Some([]) = items0.as_array() => Expr::integer(1),
+                items0
+                    if let Some([kw]) = items0.as_array()
+                        && kw
+                            .arg()
+                            .as_ref()
+                            .is_some_and(|name| name.as_str() == "repeat") =>
                 {
-                    self.integer_index(&kw.value)?
+                    self.integer_index(kw.value())?
                 }
                 _ => {
                     return Err(error(
                         self.source,
-                        call,
+                        &call,
                         "product accepts only the repeat keyword",
                     ));
                 }
@@ -469,7 +501,7 @@ impl Checker<'_> {
                     {
                         Ok(value)
                     } else {
-                        checker.index_value(value, node)
+                        checker.index_value(value, &node)
                     }
                 }
             })?
@@ -494,14 +526,14 @@ impl Checker<'_> {
         } else {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "product of different element types requires a fixed result shape",
             ));
         };
         Ok(self.ordered_builtin(Builtin::Combinatorial(op), self.types.cursor(row), args))
     }
 
-    pub(super) fn count_cursor(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn count_cursor(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         let params = [("start", 0), ("step", 1)].map(|(name, value)| Parameter {
             name: name.to_owned(),
             ty: Type::Int,
@@ -516,7 +548,7 @@ impl Checker<'_> {
             } else {
                 Err(error(
                     checker.source,
-                    node,
+                    &node,
                     "count requires exact int or float arguments",
                 ))
             }
@@ -526,7 +558,7 @@ impl Checker<'_> {
         if start == Type::Int && step == Type::Float {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "count(int, float) changes its yielded type after the first pull",
             ));
         }
@@ -537,13 +569,13 @@ impl Checker<'_> {
         ))
     }
 
-    pub(super) fn tee_cursor(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn tee_cursor(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         self.reject_builtin_keywords(call)?;
-        let (source, n) = match call.arguments.args.as_ref() {
-            [source] => (source, 2),
-            [source, n] => {
-                let n = if let ast::Expr::NumberLiteral(number) = n
-                    && let ast::Number::Int(n) = &number.value
+        let (source, n) = match call.arguments().args() {
+            items0 if let Some([source]) = items0.as_array() => (source, 2),
+            items0 if let Some([source, n]) = items0.as_array() => {
+                let n = if let ast::ExprKind::NumberLiteral(number) = n.classify()
+                    && let ast::Number::Int(n) = &number.value()
                 {
                     n.to_string().parse::<usize>().ok()
                 } else {
@@ -554,7 +586,7 @@ impl Checker<'_> {
                     n.filter(|&n| n <= 256).ok_or_else(|| {
                         error(
                             self.source,
-                            call,
+                            &call,
                             "tee needs a nonnegative fixed tuple size of at most 256",
                         )
                     })?,
@@ -563,7 +595,7 @@ impl Checker<'_> {
             _ => {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "tee takes an iterable and optional fork count",
                 ));
             }
@@ -571,7 +603,7 @@ impl Checker<'_> {
         if n == 0 {
             // Do evaluate the supplied expression, but do not call iter on it.
             // range is represented by a private cursor even in this discarded position.
-            let value = if matches!(source, ast::Expr::Call(call) if self.unshadowed_builtin(&call.func, "range"))
+            let value = if matches!(source.classify(), ast::ExprKind::Call(call) if self.unshadowed_builtin(call.func(), "range"))
             {
                 self.cursor_source(source)?.0
             } else {
@@ -598,27 +630,31 @@ impl Checker<'_> {
         })
     }
 
-    pub(super) fn source_adapter(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn source_adapter(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         self.reject_builtin_keywords(call)?;
-        let [source, bounds @ ..] = call.arguments.args.as_ref() else {
-            return Err(error(self.source, call, "missing iterator source"));
+        let Some(([source], bounds)) = call.arguments().args().split_first_chunk() else {
+            return Err(error(self.source, &call, "missing iterator source"));
         };
         let (source, element) = self.cursor_source(source)?;
         let mut args = vec![source];
-        let op = if self.resolve(&call.func) == Some(Binding::Intrinsic(Intrinsic::Cycle)) {
+        let op = if self.resolve(call.func()) == Some(Binding::Intrinsic(Intrinsic::Cycle)) {
             if !bounds.is_empty() {
-                return Err(error(self.source, call, "cycle takes one iterable"));
+                return Err(error(self.source, &call, "cycle takes one iterable"));
             }
             Builtin::Cycle
         } else {
             let (start, stop, step) = match bounds {
-                [stop] => (None, Some(stop), None),
-                [start, stop] => (Some(start), Some(stop), None),
-                [start, stop, step] => (Some(start), Some(stop), Some(step)),
+                items0 if let Some([stop]) = items0.as_array() => (None, Some(stop), None),
+                items0 if let Some([start, stop]) = items0.as_array() => {
+                    (Some(start), Some(stop), None)
+                }
+                items0 if let Some([start, stop, step]) = items0.as_array() => {
+                    (Some(start), Some(stop), Some(step))
+                }
                 _ => {
                     return Err(error(
                         self.source,
-                        call,
+                        &call,
                         "islice takes two to four arguments",
                     ));
                 }
@@ -642,7 +678,7 @@ impl Checker<'_> {
                             _ => {
                                 return Err(error(
                                     self.source,
-                                    node,
+                                    &node,
                                     "islice bounds require a supported index",
                                 ));
                             }
@@ -660,15 +696,15 @@ impl Checker<'_> {
         })
     }
 
-    pub(super) fn cursor_length_hint(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn cursor_length_hint(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         self.reject_builtin_keywords(call)?;
-        let (source, default) = match call.arguments.args.as_ref() {
-            [source] => (source, None),
-            [source, default] => (source, Some(default)),
+        let (source, default) = match call.arguments().args() {
+            items0 if let Some([source]) = items0.as_array() => (source, None),
+            items0 if let Some([source, default]) = items0.as_array() => (source, Some(default)),
             _ => {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "length_hint requires an object and an optional integer default",
                 ));
             }
@@ -677,7 +713,7 @@ impl Checker<'_> {
         if !matches!(source.ty, Type::Cursor(_)) {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "length_hint requires a supported iterator",
             ));
         }
@@ -692,9 +728,9 @@ impl Checker<'_> {
         })
     }
 
-    pub(super) fn integer_index(&mut self, node: &ast::Expr) -> Result<Expr, String> {
+    pub(super) fn integer_index(&mut self, node: ast::Expr<'_>) -> Result<Expr, String> {
         let value = self.expr(node)?;
-        self.index_value(value, node)
+        self.index_value(value, &node)
     }
 
     pub(super) fn index_value(&self, value: Expr, node: &impl Ranged) -> Result<Expr, String> {
@@ -784,15 +820,19 @@ impl Checker<'_> {
         let Some((_, iter)) = self.classes.source_method(class, "__iter__") else {
             return Ok(value);
         };
-        let Some(receiver) = iter.parameters.iter_non_variadic_params().next() else {
+        let Some(receiver) = iter.parameters().iter_non_variadic().next() else {
             return Ok(value);
         };
-        let [ast::Stmt::Return(ret)] = iter.body.as_slice() else {
+        let Some([ast::StmtKind::Return(ret)]) = iter
+            .body()
+            .as_array()
+            .map(|nodes| nodes.map(|node| node.classify()))
+        else {
             return Ok(value);
         };
-        if iter.is_async
-            || !iter.decorator_list.is_empty()
-            || !matches!(ret.value.as_deref(), Some(ast::Expr::Name(n)) if n.id.as_str() == receiver.name().as_str())
+        if iter.is_async()
+            || !iter.decorator_list().is_empty()
+            || !matches!(ret.value().map(|node|node.classify()), Some(ast::ExprKind::Name(n)) if n.id() == receiver.name().as_str())
         {
             return Ok(value);
         }
@@ -816,9 +856,9 @@ impl Checker<'_> {
         })
     }
 
-    pub(super) fn iter_cursor(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn iter_cursor(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         self.reject_builtin_keywords(call)?;
-        let cursor = self.cursor_source_value(&call.arguments.args[0])?;
+        let cursor = self.cursor_source_value(call.arguments().args().at(0))?;
         if cursor.ty == Type::ObjectValue
             || self.types.cursor_element(cursor.ty) == Some(Type::ObjectValue)
         {
@@ -827,7 +867,7 @@ impl Checker<'_> {
         if let Type::Class(class) = cursor.ty
             && self.classes.has_record_iterator(class)
         {
-            let iterator = self.record_primitive(cursor, "__iter__", &[], call)?;
+            let iterator = self.record_primitive(cursor, "__iter__", &[], &call)?;
             if self.types.cursor_element(iterator.ty).is_some()
                 || self.can_iterate_stream(iterator.ty)
                 || self.is_record_iterator(iterator.ty)
@@ -836,7 +876,7 @@ impl Checker<'_> {
             }
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "iter requires a first-class iterator result",
             ));
         }
@@ -849,7 +889,7 @@ impl Checker<'_> {
         {
             return Ok(cursor);
         }
-        self.builtin_container_cursor(cursor, call)
+        self.builtin_container_cursor(cursor, &call)
     }
 
     /// Acquire an independent native iterator; no user-defined close,
@@ -887,19 +927,19 @@ impl Checker<'_> {
         ))
     }
 
-    pub(super) fn next_cursor(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    pub(super) fn next_cursor(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         self.reject_builtin_keywords(call)?;
-        let [source, rest @ ..] = call.arguments.args.as_ref() else {
-            return Err(error(self.source, call, "next requires an iterator"));
+        let Some(([source], rest)) = call.arguments().args().split_first_chunk() else {
+            return Err(error(self.source, &call, "next requires an iterator"));
         };
         if rest.len() > 1 {
-            return Err(error(self.source, call, "next takes at most one default"));
+            return Err(error(self.source, &call, "next takes at most one default"));
         }
-        if let ast::Expr::Generator(generator) = source {
+        if let ast::ExprKind::Generator(generator) = source.classify() {
             let input = self.generator_input(generator, None, None, None)?;
             return self.next_prepared(input, rest, call);
         }
-        if let ast::Expr::Call(inner) = source
+        if let ast::ExprKind::Call(inner) = source.classify()
             && let Some(pipeline) = self.bound_callback_pipeline(inner)
         {
             let consumption = if rest.is_empty() {
@@ -913,10 +953,10 @@ impl Checker<'_> {
         let source = self.expr(source)?;
         if source.ty == Type::Unrepresented {
             let mut args = vec![source];
-            if let [default] = rest {
+            if let Some([default]) = rest.as_array() {
                 args.push(self.expr(default)?);
             }
-            return Err(self.unsupported_builtin("next", call));
+            return Err(self.unsupported_builtin("next", &call));
         }
         self.next_value(source, rest, call)
     }
@@ -924,15 +964,15 @@ impl Checker<'_> {
     pub(super) fn next_value(
         &mut self,
         source: Expr,
-        rest: &[ast::Expr],
-        call: &ast::ExprCall,
+        rest: ast::NodeList<'_, ast::kind::Expr>,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
         let prepared = if self.is_record_iterator(source.ty) {
             if rest.is_empty() {
                 // Preserve the original StopIteration, including its payload.
-                return self.record_primitive(source, "__next__", &[], call);
+                return self.record_primitive(source, "__next__", &[], &call);
             }
-            self.prepare_record_next(source, call)?
+            self.prepare_record_next(source, &call)?
         } else if matches!(source.ty, Type::CsvReader(_)) {
             if rest.is_empty() {
                 return Ok(Expr {
@@ -951,7 +991,7 @@ impl Checker<'_> {
             let element = self
                 .types
                 .cursor_element(source.ty)
-                .ok_or_else(|| error(self.source, call, "next requires a supported iterator"))?;
+                .ok_or_else(|| error(self.source, &call, "next requires a supported iterator"))?;
             if rest.is_empty() {
                 // A record adapter must propagate the original StopIteration
                 // (including its arguments) to a required next() call.
@@ -968,8 +1008,8 @@ impl Checker<'_> {
     fn next_prepared(
         &mut self,
         prepared: pipelines::Prepared,
-        rest: &[ast::Expr],
-        call: &ast::ExprCall,
+        rest: ast::NodeList<'_, ast::kind::Expr>,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
         let item = prepared.value;
         let element = self.locals[item];
@@ -992,7 +1032,7 @@ impl Checker<'_> {
             let ty = self.types.join(element, default.ty).ok_or_else(|| {
                 error(
                     self.source,
-                    call,
+                    &call,
                     "next item and default need a common type",
                 )
             })?;
@@ -1000,8 +1040,8 @@ impl Checker<'_> {
                 ty,
                 kind: ExprKind::Conditional(
                     Box::new(self.local(ready)),
-                    Box::new(self.coerce(self.local(item), ty, call)?),
-                    Box::new(self.coerce(default, ty, call)?),
+                    Box::new(self.coerce(self.local(item), ty, &call)?),
+                    Box::new(self.coerce(default, ty, &call)?),
                 ),
             }
         } else {

@@ -3,24 +3,24 @@
 
 use super::*;
 
-pub(super) fn entry_key(expr: &ast::Expr) -> Option<&ast::Expr> {
+pub(super) fn entry_key(expr: ast::Expr<'_>) -> Option<ast::Expr<'_>> {
     let item = expr.as_subscript_expr()?;
-    let name = item.slice.as_string_literal_expr()?.value.to_str();
-    (name == "__main__" && item.ctx == ast::ExprContext::Load).then_some(&item.value)
+    let name = item.slice().as_string_literal_expr()?.value().to_str();
+    (name == "__main__" && item.ctx() == ast::ExprContext::Load).then_some(item.value())
 }
 
 impl Checker<'_> {
     pub(super) fn source_module_value(
         &self,
         id: ModuleId,
-        site: &ast::Expr,
+        site: ast::Expr<'_>,
     ) -> Result<Expr, String> {
         let source = &self.graph.modules[id];
         if source.is_namespace() {
-            return Err(self.unsupported_builtin("a namespace package value", site));
+            return Err(self.unsupported_builtin("a namespace package value", &site));
         }
         if id == self.graph.entry && self.graph.virtual_command {
-            return Err(self.unsupported_builtin("a command module without a file", site));
+            return Err(self.unsupported_builtin("a command module without a file", &site));
         }
         // The registry retains immutable metadata. A Python rebinding must
         // never turn into a stale cached value, including through an alias.
@@ -33,7 +33,7 @@ impl Checker<'_> {
                     &source.type_guards,
                 )
             {
-                return Err(self.unsupported_builtin("a module with rebound metadata", site));
+                return Err(self.unsupported_builtin("a module with rebound metadata", &site));
             }
         }
         let name = if id == self.graph.entry {
@@ -69,7 +69,7 @@ impl Checker<'_> {
     pub(super) fn source_getattr(
         &mut self,
         args: &[Expr],
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         field_names: Option<Type>,
     ) -> Result<Option<Expr>, String> {
         let [receiver, key, rest @ ..] = args else {
@@ -77,17 +77,17 @@ impl Checker<'_> {
         };
         if receiver.ty != Type::SourceModule
             || rest.len() > 1
-            || !call.arguments.keywords.is_empty()
+            || !call.arguments().keywords().is_empty()
             || !matches!(key.ty, Type::Str | Type::StrLiteral(_))
         {
             return Ok(None);
         }
-        let owner = &call.arguments.args[0];
-        let Some(Binding::Module(id)) = self.resolve(owner) else {
+        let owner = &call.arguments().args().at(0);
+        let Some(Binding::Module(id)) = self.resolve(*owner) else {
             return Ok(None);
         };
         let source = &self.graph.modules[id];
-        if !self.has_static_namespace_root(owner) || !source.is_python_source() {
+        if !self.has_static_namespace_root(*owner) || !source.is_python_source() {
             return Ok(None);
         }
         let names = match &key.kind {
@@ -115,7 +115,7 @@ impl Checker<'_> {
             {
                 return Ok(None);
             }
-            let value = self.read_module_value(definition, None, call)?;
+            let value = self.read_module_value(definition, None, &call)?;
             if !matches!(
                 value.ty,
                 Type::Int | Type::Float | Type::Bool | Type::Bytes | Type::Str
@@ -128,7 +128,7 @@ impl Checker<'_> {
         }
         let mut scope = calls::ArgumentScope::default();
         scope.hold(self, receiver.clone());
-        let key = self.coerce(key.clone(), Type::Str, call)?;
+        let key = self.coerce(key.clone(), Type::Str, &call)?;
         let key = scope.hold(self, key);
         if let [default] = rest {
             scope.hold(self, default.clone());

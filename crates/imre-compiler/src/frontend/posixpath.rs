@@ -6,19 +6,19 @@ use std::result::Result;
 impl Checker<'_> {
     /// Consume a concrete path sequence once. Display elements use the closed
     /// str/bytes union when needed, so mixed types reach Python's runtime error.
-    fn posix_commonpath(&mut self, expression: &ast::Expr) -> phase::Result<Expr, String> {
-        let expression = if let ast::Expr::Call(call) = expression
-            && self.unshadowed_builtin(&call.func, "iter")
-            && call.arguments.keywords.is_empty()
-            && let [sequence] = call.arguments.args.as_ref()
+    fn posix_commonpath(&mut self, expression: ast::Expr<'_>) -> phase::Result<Expr, String> {
+        let expression = if let ast::ExprKind::Call(call) = expression.classify()
+            && self.unshadowed_builtin(call.func(), "iter")
+            && call.arguments().keywords().is_empty()
+            && let Some([sequence]) = call.arguments().args().as_array()
         {
             sequence
         } else {
             expression
         };
-        let elements = match expression {
-            ast::Expr::List(s) => Some(s.elts.as_slice()),
-            ast::Expr::Tuple(s) => Some(s.elts.as_slice()),
+        let elements = match expression.classify() {
+            ast::ExprKind::List(s) => Some(s.elts()),
+            ast::ExprKind::Tuple(s) => Some(s.elts()),
             _ => None,
         };
         let value = if let Some(elements) = elements {
@@ -36,7 +36,7 @@ impl Checker<'_> {
             let values = values
                 .into_iter()
                 .zip(elements)
-                .map(|(v, e)| self.coerce(v, ty, e))
+                .map(|(v, e)| self.coerce(v, ty, &e))
                 .collect::<Result<Vec<_>, _>>()?;
             Expr {
                 ty: self.types.list(ty),
@@ -62,7 +62,7 @@ impl Checker<'_> {
                 _ => {
                     return Err(error(
                         self.source,
-                        expression,
+                        &expression,
                         "commonpath requires a list of str, bytes or pathlib.Path",
                     ));
                 }
@@ -79,7 +79,7 @@ impl Checker<'_> {
 
     pub(super) fn posix_path(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         operation: PosixPathOperation,
     ) -> phase::Result<Expr, String> {
         calls::reject_unpacking(call, self.source)?;
@@ -116,23 +116,26 @@ impl Checker<'_> {
             PosixPathOperation::IsDir => "s",
             _ => "p",
         };
-        let written = match (
-            call.arguments.args.as_ref(),
-            call.arguments.keywords.as_ref(),
-        ) {
-            (args @ [_, ..], []) if join || args.len() == 1 => args,
-            ([], [keyword])
-                if keyword
-                    .arg
-                    .as_ref()
-                    .is_some_and(|name| name.as_str() == param) =>
+        let written = match (call.arguments().args(), call.arguments().keywords()) {
+            (args, keywords)
+                if !args.is_empty() && keywords.is_empty() && (join || args.len() == 1) =>
             {
-                std::slice::from_ref(&keyword.value)
+                args.at(0)
+            }
+            (items0, items1)
+                if let Some([]) = items0.as_array()
+                    && let Some([keyword]) = items1.as_array()
+                    && keyword
+                        .arg()
+                        .as_ref()
+                        .is_some_and(|name| name.as_str() == param) =>
+            {
+                keyword.value()
             }
             _ => {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     if join {
                         "os.path.join requires a path and fixed positional components"
                     } else {
@@ -142,7 +145,7 @@ impl Checker<'_> {
             }
         };
         if operation == PosixPathOperation::Commonpath {
-            return self.posix_commonpath(&written[0]);
+            return self.posix_commonpath(written);
         }
         let mut operands = call_arguments(call, |arg| self.expr(arg))?;
         if matches!(
@@ -156,7 +159,7 @@ impl Checker<'_> {
         ) {
             // Resolve __fspath__ once, before selecting the native text or
             // bytes operation. Each component has its input spelling type.
-            let at = &written[0];
+            let at = written;
             let path = Self::string_value(self.fspath(operands.remove(0), at)?);
             // Typeshed's homogeneous PathLike overloads do not describe a
             // user method whose checked result can be either str or bytes.
@@ -190,7 +193,7 @@ impl Checker<'_> {
                             ty: spelling,
                             kind: ExprKind::Field(Box::new(local.clone()), i),
                         };
-                        fields.push(checker.coerce(field, path.ty, at)?);
+                        fields.push(checker.coerce(field, path.ty, &at)?);
                     }
                     Ok(scope.finish(Expr {
                         ty: checker.types.tuple(vec![path.ty; 2]),
@@ -203,7 +206,7 @@ impl Checker<'_> {
             if !matches!(path.ty, Type::Str | Type::Bytes) {
                 return Err(error(
                     self.source,
-                    at,
+                    &at,
                     "path component requires a text or bytes spelling",
                 ));
             }
@@ -221,7 +224,7 @@ impl Checker<'_> {
             } else {
                 ir::FdOperation::PathIsFile
             };
-            return self.filename_test(operands.remove(0), &written[0], op);
+            return self.filename_test(operands.remove(0), written, op);
         }
         if (join || operation == PosixPathOperation::Abspath)
             && operands.iter().any(|value| value.ty == Type::Unrepresented)
@@ -237,7 +240,11 @@ impl Checker<'_> {
         // when the component that first failed appears earlier in the call.
         let path_in_tail = operands[1..].iter().any(|value| value.ty == Type::Path);
         let mut args = Vec::with_capacity(operands.len());
-        for (index, (value, expression)) in operands.into_iter().zip(written).enumerate() {
+        for (index, (value, expression)) in operands
+            .into_iter()
+            .zip(imre_ast::argument_values(call.arguments()))
+            .enumerate()
+        {
             let value = if mixed
                 && index > 0
                 && self
@@ -248,7 +255,7 @@ impl Checker<'_> {
                 value
             } else if join && matches!(value.ty, Type::Union(_) | Type::JsonRoot | Type::JsonValue)
             {
-                self.path_text(value, expression)?
+                self.path_text(value, &expression)?
             } else {
                 let value = if !join && operation != PosixPathOperation::Normpath {
                     self.require_text_path(value)
@@ -264,7 +271,7 @@ impl Checker<'_> {
         }
         let ty = args[0].ty;
         if operation == PosixPathOperation::Realpath && ty != Type::Str {
-            return Err(error(self.source, call, "realpath requires a text path"));
+            return Err(error(self.source, &call, "realpath requires a text path"));
         }
         let operation = if mixed {
             PosixPathOperation::MixedJoin { path_in_tail }

@@ -87,17 +87,29 @@ fn stopped_layout_belongs_to_the_original_call_and_arguments() {
     let graph = crate::modules::SourceGraph::load(&entry, None, &[]).unwrap();
     let types = graph.session.operand_types(graph.entry);
     let parsed = types.parsed();
-    let value = &parsed.syntax().body[1].as_expr_stmt().unwrap().value;
+    let value = parsed.syntax().body().at(1).as_expr_stmt().unwrap().value();
     let original = value.as_call_expr().unwrap();
     assert_eq!(types.stopped_call_result(original), Some(Type::None));
     assert_eq!(types.scalar_type(value), None);
 
-    let mut forwarded = original.clone();
-    forwarded.func.as_name_expr_mut().unwrap().id = "repr".into();
-    assert_eq!(types.stopped_call_result(&forwarded), None);
-    let mut forwarded = original.clone();
-    forwarded.arguments.keywords[0].arg.as_mut().unwrap().id = "sep".into();
-    assert_eq!(types.stopped_call_result(&forwarded), None);
+    // Keep every source offset fixed while changing one token at a time.
+    for replacement in ["repr('x', end='')", "emit('x', sep='')"] {
+        let source = format!("from builtins import print as emit\n{replacement}\n");
+        let rewritten = ruff_python_parser::parse_module(&source).unwrap();
+        let forwarded = rewritten
+            .suite()
+            .at(1)
+            .as_expr_stmt()
+            .unwrap()
+            .value()
+            .as_call_expr()
+            .unwrap();
+        assert_eq!(
+            ruff_text_size::Ranged::range(&forwarded),
+            ruff_text_size::Ranged::range(&original)
+        );
+        assert_eq!(types.stopped_call_result(forwarded), None);
+    }
 }
 
 #[test]

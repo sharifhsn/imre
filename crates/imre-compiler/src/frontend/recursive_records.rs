@@ -29,41 +29,52 @@ impl ClassInfo<'_> {
         let [init] = class.methods.as_slice() else {
             return false;
         };
-        let parameters = &init.parameters;
+        let parameters = &init.node().parameters();
         if class.initializer != Some(0)
-            || !class.node.decorator_list.is_empty()
+            || !class.node().decorator_list().is_empty()
             || class.generated_initializer
             || class.dataclass.is_some()
-            || class.node.body.len() != 1
+            || class.node().body().len() != 1
             || !class.bases.is_empty()
             || !self.types.concrete_subclasses(owner).is_empty()
-            || !init.decorator_list.is_empty()
-            || !parameters.posonlyargs.is_empty()
-            || parameters.vararg.is_some()
-            || parameters.kwarg.is_some()
-            || !parameters.kwonlyargs.is_empty()
-            || parameters.args.len() != class.fields.len() + 1
-            || init.body.len() != class.fields.len()
+            || !init.node().decorator_list().is_empty()
+            || parameters.any_positional_only()
+            || parameters.first_vararg().is_some()
+            || parameters.last_kwarg().is_some()
+            || !parameters.iter_keyword_only().next().is_none()
+            || parameters.iter_positional_or_keyword().count() != class.fields.len() + 1
+            || init.node().body().len() != class.fields.len()
         {
             return false;
         }
         let mut stores = HashMap::new();
-        let receiver = parameters.args[0].name();
-        for (i, statement) in init.body.iter().enumerate() {
-            let ast::Stmt::Assign(a) = statement else {
+        let receiver = parameters
+            .iter_positional_or_keyword()
+            .nth(0)
+            .expect("checked parameter position")
+            .name();
+        for (i, statement) in init.node().body().iter().enumerate() {
+            let ast::StmtKind::Assign(a) = statement.classify() else {
                 return false;
             };
-            let [ast::Expr::Attribute(attr)] = a.targets.as_slice() else {
+            let Some([ast::ExprKind::Attribute(attr)]) = a
+                .targets()
+                .as_array()
+                .map(|nodes| nodes.map(|node| node.classify()))
+            else {
                 return false;
             };
-            let parameter = &parameters.args[i + 1];
-            if !matches!(attr.value.as_ref(), ast::Expr::Name(n) if n.id.as_str() == receiver.as_str())
-                || !matches!(a.value.as_ref(), ast::Expr::Name(n) if n.id.as_str() == parameter.name().as_str())
+            let parameter = &parameters
+                .iter_positional_or_keyword()
+                .nth(i + 1)
+                .expect("checked parameter position");
+            if !matches!(attr.value().classify(), ast::ExprKind::Name(n) if n.id() == receiver.as_str())
+                || !matches!(a.value().classify(), ast::ExprKind::Name(n) if n.id() == parameter.name().as_str())
                 || !matches!(
-                    parameter.default.as_deref(),
-                    Some(ast::Expr::NoneLiteral(_))
+                    parameter.default().map(|node| node.classify()),
+                    Some(ast::ExprKind::NoneLiteral(_))
                 )
-                || stores.insert(attr.attr.as_str(), attr.range()).is_some()
+                || stores.insert(attr.attr().as_str(), attr.range()).is_some()
             {
                 return false;
             }
@@ -84,7 +95,7 @@ impl ClassInfo<'_> {
                 local: module == class.definition.module,
                 found: false,
             };
-            scan.visit_body(&unit.parsed.syntax().body);
+            scan.visit_body(unit.parsed.syntax().body());
             if scan.found {
                 return false;
             }
@@ -100,20 +111,20 @@ struct Writers<'a> {
 }
 
 impl<'a> Visitor<'a> for Writers<'_> {
-    fn visit_expr(&mut self, expr: &'a ast::Expr) {
-        match expr {
-            ast::Expr::Attribute(attr) => {
-                let id = attr.attr.as_str();
+    fn visit_expr(&mut self, expr: ast::Expr<'a>) {
+        match expr.classify() {
+            ast::ExprKind::Attribute(attr) => {
+                let id = attr.attr().as_str();
                 self.found |= matches!(id, "__init__" | "__setattr__" | "__delattr__" | "__dict__")
-                    || (attr.ctx != ast::ExprContext::Load
+                    || (attr.ctx() != ast::ExprContext::Load
                         && self
                             .stores
                             .get(id)
                             .is_some_and(|&range| !self.local || range != attr.range()));
             }
-            ast::Expr::Name(name)
+            ast::ExprKind::Name(name)
                 if matches!(
-                    name.id.as_str(),
+                    name.id(),
                     "setattr" | "delattr" | "getattr" | "vars" | "exec" | "eval"
                 ) =>
             {
@@ -122,7 +133,7 @@ impl<'a> Visitor<'a> for Writers<'_> {
             _ => {}
         }
         if !self.found {
-            walk_expr(self, expr);
+            walk_expr(self, expr.classify());
         }
     }
 }
@@ -132,52 +143,52 @@ impl<'a> Visitor<'a> for Writers<'_> {
 /// no value returns, or following a typed link until reaching its owner.
 /// The ordinary checker still verifies each call, assignment and exit.
 pub(super) fn method_result(
-    function: &ast::StmtFunctionDef,
+    function: ast::StmtFunctionDef<'_>,
     classes: &ClassInfo,
     owner: usize,
 ) -> Option<Type> {
     use ruff_python_ast::visitor::walk_stmt;
 
-    if function.is_async
-        || function.returns.is_some()
-        || !function.decorator_list.is_empty()
-        || imre_ast::code_flags::is_generator(&function.body)
+    if function.is_async()
+        || function.returns().is_some()
+        || !function.decorator_list().is_empty()
+        || imre_ast::code_flags::is_generator(function.body())
     {
         return None;
     }
     struct Flow<'a> {
         method: &'a str,
         calls: bool,
-        returns: Vec<Option<&'a ast::Expr>>,
+        returns: Vec<Option<ast::Expr<'a>>>,
     }
     impl<'a> Visitor<'a> for Flow<'a> {
-        fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
-            match stmt {
-                ast::Stmt::ClassDef(_) | ast::Stmt::FunctionDef(_) => return,
-                ast::Stmt::Return(ret) => self.returns.push(ret.value.as_deref()),
+        fn visit_stmt(&mut self, stmt: ast::Stmt<'a>) {
+            match stmt.classify() {
+                ast::StmtKind::ClassDef(_) | ast::StmtKind::FunctionDef(_) => return,
+                ast::StmtKind::Return(ret) => self.returns.push(ret.value()),
                 _ => {}
             }
-            walk_stmt(self, stmt);
+            walk_stmt(self, stmt.classify());
         }
 
-        fn visit_expr(&mut self, expr: &'a ast::Expr) {
+        fn visit_expr(&mut self, expr: ast::Expr<'a>) {
             if let Some(call) = expr.as_call_expr()
                 && call
-                    .func
+                    .func()
                     .as_attribute_expr()
-                    .is_some_and(|a| a.attr.as_str() == self.method)
+                    .is_some_and(|a| a.attr().as_str() == self.method)
             {
                 self.calls = true;
             }
-            walk_expr(self, expr);
+            walk_expr(self, expr.classify());
         }
     }
     let mut flow = Flow {
-        method: function.name.as_str(),
+        method: function.name().as_str(),
         calls: false,
         returns: Vec::new(),
     };
-    flow.visit_body(&function.body);
+    flow.visit_body(function.body());
     if !flow.calls {
         return None;
     }
@@ -193,27 +204,31 @@ pub(super) fn method_result(
         return None;
     }
     let first = function
-        .parameters
-        .iter_non_variadic_params()
+        .parameters()
+        .iter_non_variadic()
         .next()?
         .name()
         .as_str();
-    let ast::Stmt::Assign(initial) = function.body.first()? else {
+    let ast::StmtKind::Assign(initial) = (function.body().first()?).classify() else {
         return None;
     };
-    let [ast::Expr::Name(local)] = initial.targets.as_slice() else {
+    let Some([ast::ExprKind::Name(local)]) = initial
+        .targets()
+        .as_array()
+        .map(|nodes| nodes.map(|node| node.classify()))
+    else {
         return None;
     };
-    let field = crate::classes::receiver_field(&initial.value, first)?;
+    let field = crate::classes::receiver_field(initial.value(), first)?;
     let link = classes.setup_fields[owner].get(field)?;
     if link.ty != Type::Class(owner) || link.shared.is_some() {
         return None;
     }
-    if !matches!(function.body.last(), Some(ast::Stmt::Return(_)))
+    if !matches!(function.body().last().map(|node|node.classify()), Some(ast::StmtKind::Return(_)))
         || !flow
             .returns
             .iter()
-            .all(|ret| matches!(ret, Some(ast::Expr::Name(name)) if name.id == local.id))
+            .all(|ret| matches!(ret.map(|node|node.classify()), Some(ast::ExprKind::Name(name)) if name.id() == local.id()))
     {
         return None;
     }
@@ -223,116 +238,144 @@ pub(super) fn method_result(
 /// A direct constructor in both arms gives a type before visiting
 /// recursive arguments. Both arms are still checked in full.
 pub(super) fn conditional_constructor(
-    function: &ast::StmtFunctionDef,
+    function: ast::StmtFunctionDef<'_>,
     graph: &SourceGraph,
     module: ModuleId,
     classes: &Classes,
 ) -> Option<Type> {
-    let [ast::Stmt::Return(ret)] = function.body.as_slice() else {
+    let Some([ast::StmtKind::Return(ret)]) = function
+        .body()
+        .as_array()
+        .map(|nodes| nodes.map(|node| node.classify()))
+    else {
         return None;
     };
-    let ast::Expr::If(branch) = ret.value.as_deref()? else {
+    let ast::ExprKind::If(branch) = (ret.value()?).classify() else {
         return None;
     };
-    let lookup = |expr: &ast::Expr| {
-        let ast::Expr::Call(call) = expr else {
+    let lookup = |expr: ast::Expr<'_>| {
+        let ast::ExprKind::Call(call) = expr.classify() else {
             return None;
         };
         // A local parameter can hide a class with the same module name.
-        let ast::Expr::Name(name) = call.func.as_ref() else {
+        let ast::ExprKind::Name(name) = call.func().classify() else {
             return None;
         };
         if function
-            .parameters
+            .parameters()
             .iter()
-            .any(|p| p.name().as_str() == name.id.as_str())
+            .any(|p| p.name().as_str() == name.id())
         {
             return None;
         }
-        let Binding::Definition(def) = graph.resolve(module, &call.func)? else {
+        let Binding::Definition(def) = graph.resolve(module, call.func())? else {
             return None;
         };
         classes.ids.get(&def).copied()
     };
-    let owner = lookup(&branch.body)?;
-    (owner == lookup(&branch.orelse)?).then_some(Type::Class(owner))
+    let owner = lookup(branch.body())?;
+    (owner == lookup(branch.orelse())?).then_some(Type::Class(owner))
 }
 
 /// A literal leaf and an integer expression composed solely of literals
 /// and direct recursive results determine a fold's result before its
 /// argument types have converged. Every return is subsequently checked.
 pub(super) fn integer_fold(
-    function: &ast::StmtFunctionDef,
+    function: ast::StmtFunctionDef<'_>,
     graph: &SourceGraph,
     module: ModuleId,
 ) -> bool {
-    fn value(expr: &ast::Expr, name: &str, calls: &mut usize) -> bool {
-        match expr {
-            ast::Expr::NumberLiteral(n) => matches!(n.value, ast::Number::Int(_)),
-            ast::Expr::Call(call) if matches!(call.func.as_ref(), ast::Expr::Name(n) if n.id.as_str()==name) =>
+    fn value(expr: ast::Expr<'_>, name: &str, calls: &mut usize) -> bool {
+        match expr.classify() {
+            ast::ExprKind::NumberLiteral(n) => matches!(n.value(), ast::Number::Int(_)),
+            ast::ExprKind::Call(call) if matches!(call.func().classify(), ast::ExprKind::Name(n) if n.id()==name) =>
             {
                 *calls += 1;
                 true
             }
-            ast::Expr::BinOp(bin)
+            ast::ExprKind::BinOp(bin)
                 if matches!(
-                    bin.op,
+                    bin.op(),
                     ast::Operator::Add | ast::Operator::Sub | ast::Operator::Mult
                 ) =>
             {
-                value(&bin.left, name, calls) && value(&bin.right, name, calls)
+                value(bin.left(), name, calls) && value(bin.right(), name, calls)
             }
             _ => false,
         }
     }
-    let name = function.name.as_str();
+    let name = function.name().as_str();
     let Some(Binding::Definition(id)) = graph.modules[module].bindings.get(name) else {
         return false;
     };
     if id.module != module
-        || graph.modules[module].parsed.syntax().body[id.statement].range() != function.range()
-        || function.is_async
-        || !function.decorator_list.is_empty()
+        || graph.modules[module]
+            .parsed
+            .syntax()
+            .body()
+            .at(id.statement)
+            .range()
+            != function.range()
+        || function.is_async()
+        || !function.decorator_list().is_empty()
         || function
-            .parameters
+            .parameters()
             .iter()
             .any(|p| p.name().as_str() == name)
     {
         return false;
     }
-    let (prefix, branch, fallback) = match function.body.as_slice() {
-        [prefix @ .., ast::Stmt::If(branch), ast::Stmt::Return(last)]
-            if branch.elif_else_clauses.is_empty() =>
+    let (prefix, branch, fallback) = match function.body() {
+        items0
+            if let Some((prefix, (ast::StmtKind::If(branch), ast::StmtKind::Return(last)))) =
+                items0
+                    .split_last_chunk()
+                    .map(|(tail, [node0, node1])| (tail, (node0.classify(), node1.classify())))
+                && branch.elif_else_clauses().is_empty() =>
         {
             (prefix, branch, last)
         }
-        [prefix @ .., ast::Stmt::If(branch)] => {
-            let [otherwise] = branch.elif_else_clauses.as_slice() else {
+        items0
+            if let Some((prefix, (ast::StmtKind::If(branch),))) = items0
+                .split_last_chunk()
+                .map(|(tail, [node0])| (tail, (node0.classify(),))) =>
+        {
+            let Some([otherwise]) = branch.elif_else_clauses().as_array() else {
                 return false;
             };
-            let [ast::Stmt::Return(last)] = otherwise.body.as_slice() else {
+            let Some([ast::StmtKind::Return(last)]) = otherwise
+                .body()
+                .as_array()
+                .map(|nodes| nodes.map(|node| node.classify()))
+            else {
                 return false;
             };
-            if otherwise.test.is_some() {
+            if otherwise.test().is_some() {
                 return false;
             }
             (prefix, branch, last)
         }
         _ => return false,
     };
-    if !prefix.iter().all(|s| matches!(s, ast::Stmt::Assign(_)))
-        || narrowing::assigned_names(&function.body).contains(name)
+    if !prefix
+        .iter()
+        .all(|s| matches!(s.classify(), ast::StmtKind::Assign(_)))
+        || narrowing::assigned_names(function.body()).contains(name)
     {
         return false;
     }
-    let [ast::Stmt::Return(leaf)] = branch.body.as_slice() else {
+    let Some([ast::StmtKind::Return(leaf)]) = branch
+        .body()
+        .as_array()
+        .map(|nodes| nodes.map(|node| node.classify()))
+    else {
         return false;
     };
-    let (Some(base), Some(step)) = (leaf.value.as_deref(), fallback.value.as_deref()) else {
+    let (Some(base), Some(step)) = (leaf.value(), fallback.value()) else {
         return false;
     };
     let mut calls = 0;
-    matches!(base, ast::Expr::NumberLiteral(n) if matches!(n.value, ast::Number::Int(_)))
+    matches!(base.classify(), ast::ExprKind::NumberLiteral(n) if matches!(n.value(), ast::Number::Int(_)))
         && value(step, name, &mut calls)
         && calls > 0
 }

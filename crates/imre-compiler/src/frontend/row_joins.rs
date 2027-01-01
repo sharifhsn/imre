@@ -4,7 +4,7 @@ use super::*;
 
 pub(super) struct RowJoin<'a> {
     pub separator: &'a Expr,
-    pub source: &'a ast::Expr,
+    pub source: ast::Expr<'a>,
     pub site: ir::FixedOrigin,
     pub result: Option<Expr>,
 }
@@ -99,24 +99,24 @@ impl Checker<'_> {
 
     /// Scalar lowering erases casts and lone f-string fields. Preserve the
     /// span of the operation inside them that actually formats the integer.
-    fn row_conversion_origin(&mut self, mut expr: &ast::Expr) -> ir::FixedOrigin {
+    fn row_conversion_origin(&mut self, mut expr: ast::Expr<'_>) -> ir::FixedOrigin {
         let mut range = expr.range();
         loop {
-            if let ast::Expr::FString(f) = expr
-                && let Some(field) = f.value.elements().find_map(|e| e.as_interpolation())
+            if let ast::ExprKind::FString(f) = expr.classify()
+                && let Some(field) = f.value().elements().find_map(|e| e.as_interpolation())
             {
                 range = field.range();
-                expr = &field.expression;
+                expr = field.expression();
                 continue;
             }
-            if let ast::Expr::Call(call) = expr {
-                if self.resolve(&call.func) == Some(Binding::Intrinsic(Intrinsic::Cast))
-                    && let [_, value] = call.arguments.args.as_ref()
+            if let ast::ExprKind::Call(call) = expr.classify() {
+                if self.resolve(call.func()) == Some(Binding::Intrinsic(Intrinsic::Cast))
+                    && let Some([_, value]) = call.arguments().args().as_array()
                 {
                     expr = value;
                     continue;
                 }
-                if self.unshadowed_builtin(&call.func, "str") {
+                if self.unshadowed_builtin(call.func(), "str") {
                     break self.call_origin(call);
                 }
             }
@@ -169,13 +169,13 @@ impl RowJoin<'_> {
         }
         let origins = Arc::new(ir::JoinOrigins {
             join: self.site.clone(),
-            conversion: match self.source {
-                ast::Expr::Generator(g) => {
-                    let mut origin = checker.row_conversion_origin(&g.elt);
+            conversion: match self.source.classify() {
+                ast::ExprKind::Generator(g) => {
+                    let mut origin = checker.row_conversion_origin(g.elt());
                     origin.frame = self.generator_frame();
                     Some(origin)
                 }
-                ast::Expr::ListComp(c) => Some(checker.row_conversion_origin(&c.elt)),
+                ast::ExprKind::ListComp(c) => Some(checker.row_conversion_origin(c.elt())),
                 _ => None,
             },
         });

@@ -1,9 +1,10 @@
 //! Enforces the closed typed subset independently of gradual Python typing.
 
+use crate::syntax::{self, Declaration, FunctionEdit};
 use ruff_db::diagnostic::Annotation;
-use ruff_python_ast::CmpOp;
 use ruff_python_ast::UnaryOp;
 use ruff_python_ast::visitor::Visitor;
+use ruff_python_ast::{AstNode, CmpOp};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::result::Result as StdResult;
@@ -395,8 +396,12 @@ impl<'a> ClassInfo<'a> {
             // explicit __hash__ = None. A subclass can change either slot.
             if class.can_instantiate()
                 && !graph.modules[class.definition.module].bundled
-                && class.node.decorator_list.is_empty()
-                && class.node.arguments.as_ref().is_none_or(|a| a.is_empty())
+                && class.node().decorator_list().is_empty()
+                && class
+                    .node()
+                    .arguments()
+                    .as_ref()
+                    .is_none_or(|a| a.is_empty())
                 && class.bases.is_empty()
                 && class.dataclass.is_none()
                 && class.enum_members.is_none()
@@ -439,7 +444,7 @@ impl<'a> ClassInfo<'a> {
                 && (class.fixed_slots
                     || (graph.modules[class.definition.module].is_python_source()
                         && matches!(declarations.instance(id), Type::Class(_))
-                        && class.node.decorator_list.is_empty()
+                        && class.node().decorator_list().is_empty()
                         && class.bases.is_empty()
                         && class.attribute_delegate.is_none()
                         && !class.concrete_methods.contains("__getattr__")
@@ -509,7 +514,7 @@ impl<'a> ClassInfo<'a> {
                         let invalid =
                             |message: &str| Report::at(&module.source, &field.ty, message);
                         annotation_in_class(
-                            annotation,
+                            annotation.node(),
                             graph,
                             field.module,
                             declarations,
@@ -573,7 +578,7 @@ impl<'a> ClassInfo<'a> {
                 && !fields[id].starts_with(&fields[base])
             {
                 return Err(graph.modules[class.definition.module].diagnostic(
-                    class.node.as_ref(),
+                    &class.node(),
                     "inherited fields must keep their exact types and offsets",
                 ));
             }
@@ -611,7 +616,7 @@ impl<'a> ClassInfo<'a> {
                     .all(|&ty| matches!(ty, Type::JsonObject | documents::MAP))
                 {
                     return Err(graph.modules[class.definition.module].diagnostic(
-                        class.node.as_ref(),
+                        &class.node(),
                         "a TOML hash projection requires exact document object fields",
                     ));
                 }
@@ -730,15 +735,10 @@ impl<'a> ClassInfo<'a> {
                 .iter()
                 .position(|&ty| types.payload(ty) == Some(Type::Class(class)))?;
             let declared = record.fields.get(field)?;
-            if declared.weak_proxy
-                || !matches!(
-                    &declared.default,
-                    None | Some(crate::classes::FieldDefault::Scalar(
-                        ast::Expr::NoneLiteral(_)
-                    ))
-                )
-            {
-                return None;
+            if declared.weak_proxy || declared.default.as_ref().is_some_and(|value|
+            !matches!(value, crate::classes::FieldDefault::Scalar(node) if node.node().is_none_literal_expr()))
+        {
+            return None;
             }
             return Some((field, declared.ty.range()));
         }
@@ -747,17 +747,15 @@ impl<'a> ClassInfo<'a> {
             return None;
         }
         let init = &record.methods[index];
-        let first = init.body.iter().find(|stmt| {
-            !matches!(stmt,
-            ast::Stmt::Expr(s) if s.value.is_string_literal_expr())
+        let first = init.node().body().iter().find(|stmt| {
+            !matches!(stmt.classify(),
+            ast::StmtKind::Expr(s) if s.value().is_string_literal_expr())
         })?;
-        let ([target], value) = crate::classes::initializer_assignment(init, first)? else {
-            return None;
-        };
-        let mut params = init.parameters.iter_non_variadic_params();
+        let (target, value) = crate::classes::initializer_slot(init.node(), first)?;
+        let mut params = init.node().parameters().iter_non_variadic();
         let name = crate::classes::receiver_field(target, params.next()?.name().as_str())?;
         let arg = value.as_name_expr()?;
-        if !params.any(|p| p.name().as_str() == arg.id.as_str()) {
+        if !params.any(|p| p.name().as_str() == arg.id()) {
             return None;
         }
         let field = record.fields.iter().position(|f| f.name == name)?;
@@ -852,9 +850,7 @@ impl<'a> ClassInfo<'a> {
                 ));
             }
             let class = &self.declarations.definitions[root];
-            return Err(
-                graph.modules[class.definition.module].diagnostic(class.node.as_ref(), reason)
-            );
+            return Err(graph.modules[class.definition.module].diagnostic(&class.node(), reason));
         }
         let mut seen = HashSet::new();
         let mut pending = Vec::new();
@@ -1009,29 +1005,29 @@ fn declared_exception_shadow(
     {
         return false;
     }
-    let body = &graph.modules[module].parsed.syntax().body;
+    let body = &graph.modules[module].parsed.syntax().body();
     let site = if def.module == module
-        && matches!(body.get(def.statement), Some(ast::Stmt::ClassDef(class)) if class.name.as_str() == name)
+        && matches!(body.get(def.statement).map(|node|node.classify()), Some(ast::StmtKind::ClassDef(class)) if class.name().as_str() == name)
     {
         def.statement
     } else {
         let Some(index) = body.iter().position(|stmt| {
-            matches!(stmt, ast::Stmt::ImportFrom(import) if import.names.iter().any(|alias|
-                alias.asname.as_ref().unwrap_or(&alias.name).as_str() == name))
+            matches!(stmt.classify(), ast::StmtKind::ImportFrom(import) if import.names().iter().any(|alias|
+                alias.asname().as_ref().unwrap_or(&alias.name()).as_str() == name))
         }) else {
             return false;
         };
         index
     };
-    let prefix = &body[..=site];
+    let prefix = &body.slice(..=site);
     let mut pending = HashSet::from([name.to_owned()]);
-    let reads = |suite: &[ast::Stmt], names: &HashSet<String>| {
+    let reads = |suite: ast::Suite<'_>, names: &HashSet<String>| {
         ast::helpers::any_over_body(
             suite,
-            |expr| matches!(expr, ast::Expr::Name(read) if names.contains(read.id.as_str())),
+            |expr| matches!(expr.classify(), ast::ExprKind::Name(read) if names.contains(read.id())),
         )
     };
-    if !reads(prefix, &pending) {
+    if !reads(*prefix, &pending) {
         return true;
     }
     // Function bodies resolve globals when called. Mark every earlier
@@ -1041,16 +1037,16 @@ fn declared_exception_shadow(
     loop {
         let mut changed = false;
         for (statement, stmt) in prefix.iter().enumerate() {
-            if let ast::Stmt::FunctionDef(f) = stmt
+            if let ast::StmtKind::FunctionDef(f) = stmt.classify()
                 && graph.includes(DefinitionId { module, statement })
-                && !pending.contains(f.name.as_str())
-                && reads(&f.body, &pending)
+                && !pending.contains(f.name().as_str())
+                && reads(f.body(), &pending)
             {
-                if !f.decorator_list.is_empty() {
+                if !f.decorator_list().is_empty() {
                     return false;
                 }
                 first = Some(first.map_or(statement, |at: usize| at.min(statement)));
-                changed |= pending.insert(f.name.to_string());
+                changed |= pending.insert(f.name().to_string());
             }
         }
         if !changed {
@@ -1062,16 +1058,41 @@ fn declared_exception_shadow(
     // for a function whose body does not enter the reachable program.
     for (statement, stmt) in prefix.iter().enumerate() {
         if first.is_some_and(|at| at < statement)
-            && matches!(stmt, ast::Stmt::Import(_) | ast::Stmt::ImportFrom(_))
+            && matches!(
+                stmt.classify(),
+                ast::StmtKind::Import(_) | ast::StmtKind::ImportFrom(_)
+            )
         {
             return false;
         }
-        let early_read = if let ast::Stmt::FunctionDef(f) = stmt {
-            let mut header = f.clone();
-            header.body.clear();
-            reads(&[ast::Stmt::FunctionDef(header)], &pending)
+        let early_read = if stmt.is_function_def_stmt() {
+            struct Header<'s> {
+                pending: &'s HashSet<String>,
+                found: bool,
+            }
+            impl<'a> ast::visitor::Visitor<'a> for Header<'_> {
+                fn visit_body(&mut self, _: ast::Suite<'a>) {}
+                fn visit_expr(&mut self, expr: ast::Expr<'a>) {
+                    if !self.found {
+                        if expr
+                            .as_name_expr()
+                            .is_some_and(|n| self.pending.contains(n.id()))
+                        {
+                            self.found = true;
+                        } else {
+                            ast::visitor::walk_expr(self, expr.classify());
+                        }
+                    }
+                }
+            }
+            let mut header = Header {
+                pending: &pending,
+                found: false,
+            };
+            ast::visitor::Visitor::visit_stmt(&mut header, stmt);
+            header.found
         } else {
-            reads(std::slice::from_ref(stmt), &pending)
+            reads(prefix.slice(statement..=statement), &pending)
         };
         if early_read {
             return false;
@@ -1080,14 +1101,14 @@ fn declared_exception_shadow(
     true
 }
 
-fn debug_operand(name: &ast::ExprName, python_optimization: i32) -> Option<ExprKind> {
-    (name.id == "__debug__").then(|| ExprKind::Bool(python_optimization == 0))
+fn debug_operand(name: ast::ExprName<'_>, python_optimization: i32) -> Option<ExprKind> {
+    (name.id() == "__debug__").then(|| ExprKind::Bool(python_optimization == 0))
 }
 
-fn pattern_elements(target: &ast::Expr) -> Option<&[ast::Expr]> {
-    match target {
-        ast::Expr::Tuple(tuple) => Some(&tuple.elts),
-        ast::Expr::List(list) => Some(&list.elts),
+fn pattern_elements(target: ast::Expr<'_>) -> Option<ast::NodeList<'_, ast::kind::Expr>> {
+    match target.classify() {
+        ast::ExprKind::Tuple(tuple) => Some(tuple.elts()),
+        ast::ExprKind::List(list) => Some(list.elts()),
         _ => None,
     }
 }
@@ -1135,14 +1156,14 @@ fn lower_current(
     lower_graph(graph, cache, implicit_methods, &mut inference)
 }
 
-pub(crate) fn fixed_frame_entry(function: &ast::StmtFunctionDef) -> bool {
-    !function.is_async && function.decorator_list.is_empty() && fixed_frame_parameters(function)
+pub(crate) fn fixed_frame_entry(function: ast::StmtFunctionDef<'_>) -> bool {
+    !function.is_async() && function.decorator_list().is_empty() && fixed_frame_parameters(function)
 }
 
-fn fixed_frame_parameters(function: &ast::StmtFunctionDef) -> bool {
-    function.type_params.is_none()
-        && function.parameters.vararg.is_none()
-        && function.parameters.kwarg.is_none()
+fn fixed_frame_parameters(function: ast::StmtFunctionDef<'_>) -> bool {
+    function.type_params().is_none()
+        && function.parameters().first_vararg().is_none()
+        && function.parameters().last_kwarg().is_none()
 }
 
 /// A newly reachable key formatter changes the method table. Return no program until it is included.
@@ -1198,65 +1219,71 @@ fn lower_graph(
                 )
             {
                 return Err(module.diagnostic(
-                    module.parsed.syntax(),
+                    &module.parsed.syntax(),
                     "a static binding uses a reserved builtin name",
                 ));
             }
         }
-        for (statement_id, statement) in module.parsed.syntax().body.iter().enumerate() {
+        for (statement_id, statement) in module.parsed.syntax().body().iter().enumerate() {
             let owner = DefinitionId {
                 module: module_id,
                 statement: statement_id,
             };
-            match statement {
-                ast::Stmt::Assign(assign)
+            match statement.classify() {
+                ast::StmtKind::Assign(assign)
                     if assign
-                        .value
+                        .value()
                         .as_dict_expr()
-                        .is_some_and(|d| d.items.is_empty())
-                        && let [ast::Expr::Name(_)] = assign.targets.as_slice()
+                        .is_some_and(|d| d.items().is_empty())
+                        && let Some([ast::ExprKind::Name(_)]) = assign
+                            .targets()
+                            .as_array()
+                            .map(|nodes| nodes.map(|node| node.classify()))
                         && !module.bundled =>
                 {
                     inference.discover_mapping_stores();
                 }
-                ast::Stmt::Assign(assign)
+                ast::StmtKind::Assign(assign)
                     if assign
-                        .value
+                        .value()
                         .as_list_expr()
-                        .is_some_and(|list| list.elts.is_empty())
-                        && let [target] = assign.targets.as_slice()
+                        .is_some_and(|list| list.elts().is_empty())
+                        && let Some([target]) = assign.targets().as_array()
                         && target.as_name_expr().is_some_and(|name| {
-                            module.bindings.get(name.id.as_str()) == Some(&Binding::Value(owner))
+                            module.bindings.get(name.id()) == Some(&Binding::Value(owner))
                         })
                         && !module.rebound_values.contains(&statement_id)
                         && graph.session.unannotated_module_store(module_id, target) =>
                 {
                     inference.discover_module_list(&types, owner);
                 }
-                ast::Stmt::FunctionDef(function) => {
+                ast::StmtKind::FunctionDef(function) => {
                     if !graph.includes(owner) {
                         continue;
                     }
                     let cached = function_caches::policy(graph, module_id, function)?;
                     let plain_signature = module.is_program_source() && fixed_frame_entry(function);
-                    let mut function = Cow::Borrowed(function);
+                    let mut function = Declaration::Parsed(function);
                     if cached.is_none() && !module.overloads.contains(&statement_id) {
                         default_callbacks::prepare(graph, owner, &mut function);
                     }
                     if module.overloads.contains(&statement_id) {
-                        graph.runtime_overload(module_id, function.name.range());
-                        typing::strip_overload(function.to_mut());
+                        graph.runtime_overload(module_id, function.node().name().range());
+                        typing::strip_overload(&mut function);
                     }
                     if cached.is_some()
                         || graph.decorated_functions.contains(&owner)
-                        || inspect::marks_function(graph, module_id, &function)
-                        || (!function.decorator_list.is_empty()
+                        || inspect::marks_function(graph, module_id, function.node())
+                        || (!function.node().decorator_list().is_empty()
                             && function
-                                .decorator_list
+                                .node()
+                                .decorator_list()
                                 .iter()
                                 .all(|d| graph.identity_decorator(module_id, d)))
                     {
-                        function.to_mut().decorator_list.clear();
+                        let mut edit = FunctionEdit::new(function.node());
+                        edit.decorators = Some(Default::default());
+                        function = edit.finish();
                     }
                     let context = contexts::prepare(
                         &mut function,
@@ -1271,7 +1298,8 @@ fn lower_graph(
                         None
                     } else {
                         native_generators::item_type(
-                            &function,
+                            function.node(),
+                            function.node().decorator_list(),
                             graph,
                             module_id,
                             &classes,
@@ -1282,32 +1310,29 @@ fn lower_graph(
                     if element.is_some() {
                         if cached.is_some() {
                             return Err(module.diagnostic(
-                                function.as_ref(),
+                                &function.node(),
                                 "generator functions cannot be cached",
                             ));
                         }
                         let range = function
-                            .returns
-                            .as_deref()
-                            .map_or(function.name.range(), Ranged::range);
-                        function.to_mut().returns =
-                            Some(Box::new(ast::Expr::NoneLiteral(ast::ExprNoneLiteral {
-                                range,
-                                node_index: ast::AtomicNodeIndex::NONE,
-                            })));
+                            .node()
+                            .returns()
+                            .map_or(function.node().name().range(), |node| node.range());
+                        function.void_frame(range, false);
                     }
-                    let defaults = if cached.is_some() || !function.decorator_list.is_empty() {
-                        // A wrapper can distinguish omitted keywords from explicitly supplied defaults.
-                        keyword_forwarding::Defaults::local(module_id)
-                    } else {
-                        keyword_forwarding::prepare(
-                            graph,
-                            module_id,
-                            &mut function,
-                            classes.declarations,
-                        )
-                    };
-                    let specialized = if matches!(&function, Cow::Borrowed(_)) {
+                    let defaults =
+                        if cached.is_some() || !function.node().decorator_list().is_empty() {
+                            // A wrapper can distinguish omitted keywords from explicitly supplied defaults.
+                            keyword_forwarding::Defaults::local(module_id)
+                        } else {
+                            keyword_forwarding::prepare(
+                                graph,
+                                module_id,
+                                &mut function,
+                                classes.declarations,
+                            )
+                        };
+                    let specialized = if matches!(&function, Declaration::Parsed(_)) {
                         prefix_wrappers::specialize(
                             &mut function,
                             owner,
@@ -1321,8 +1346,8 @@ fn lower_graph(
                     let mut signature = match specialized.map_or_else(
                         || {
                             signature(
-                                &function,
-                                &function.decorator_list,
+                                function.node(),
+                                function.node().decorator_list(),
                                 graph,
                                 defaults,
                                 &classes,
@@ -1337,7 +1362,8 @@ fn lower_graph(
                             let error = error.with_path(&module.path);
                             return Err(
                                 if !module.type_guards.iter().any(|&stmt| {
-                                    stmt < statement_id && module.parsed.suite()[stmt].is_if_stmt()
+                                    stmt < statement_id
+                                        && module.parsed.suite().at(stmt).is_if_stmt()
                                 }) {
                                     error
                                 } else {
@@ -1352,10 +1378,10 @@ fn lower_graph(
                     };
                     // Rewriting a top-level function takes ownership of its declaration.
                     signature.plain_source_signature =
-                        plain_signature && matches!(function, Cow::Borrowed(_));
+                        plain_signature && matches!(function, Declaration::Parsed(_));
                     if let Some(policy) = cached {
                         if signature.asynchronous
-                            || function.returns.is_none()
+                            || function.node().returns().is_none()
                             || !signature.params.iter().all(|p| {
                                 (function_caches::key_supported(&types, p.ty)
                                     || function_caches::record_key(&classes, p.ty))
@@ -1368,7 +1394,7 @@ fn lower_graph(
                                     )
                             })
                         {
-                            return Err(module.diagnostic(function.as_ref(), "cached functions require fixed immutable keys and an annotated synchronous result"));
+                            return Err(module.diagnostic(&function.node(), "cached functions require fixed immutable keys and an annotated synchronous result"));
                         }
                         for param in &signature.params {
                             if let Type::Class(id) = param.ty
@@ -1379,7 +1405,7 @@ fn lower_graph(
                                 && !graph.includes_method(owner.module, method)
                             {
                                 return Err(module
-                                    .diagnostic(function.as_ref(), "missing cache hash method")
+                                    .diagnostic(&function.node(), "missing cache hash method")
                                     .classified(Kind::MissingMethod((
                                         owner.module,
                                         method.start(),
@@ -1396,7 +1422,7 @@ fn lower_graph(
                             // Preserve the source contract across the rewrite to a void frame.
                             if !inference.generics.borrow().contains_key(&signature.id) {
                                 return Err(module.diagnostic(
-                                    function.as_ref(),
+                                    &function.node(),
                                     "generic generator needs a closed input layout",
                                 ));
                             }
@@ -1411,8 +1437,8 @@ fn lower_graph(
                     definitions.push((module_id, function, signature));
                     callable_definitions.push(owner);
                 }
-                ast::Stmt::Expr(value) => {
-                    if let ast::Expr::StringLiteral(value) = &*value.value {
+                ast::StmtKind::Expr(value) => {
+                    if let ast::ExprKind::StringLiteral(value) = value.value().classify() {
                         check_string(value, &module.source)
                             .map_err(|error| format!("{}:{error}", module.path.display()))?;
                     }
@@ -1424,9 +1450,9 @@ fn lower_graph(
     for (class_id, class) in classes.declarations.definitions.iter().enumerate() {
         let module_id = class.definition.module;
         let module = &graph.modules[module_id];
-        for statement in &class.node.body {
-            if let ast::Stmt::Expr(value) = statement
-                && let ast::Expr::StringLiteral(value) = &*value.value
+        for statement in class.node().body() {
+            if let ast::StmtKind::Expr(value) = statement.classify()
+                && let ast::ExprKind::StringLiteral(value) = value.value().classify()
             {
                 check_string(value, &module.source)
                     .map_err(|error| format!("{}:{error}", module.path.display()))?;
@@ -1455,11 +1481,14 @@ fn lower_graph(
             let alias = match kind {
                 crate::classes::MethodKind::Property
                 | crate::classes::MethodKind::PropertySetter => true,
-                crate::classes::MethodKind::Instance => method.name != method.function.name,
+                crate::classes::MethodKind::Instance => {
+                    method.name != method.function.node().name().as_str()
+                }
                 _ => false,
             };
             if alias
-                && let Some(original) = classes.methods[class_id].get(method.function.name.as_str())
+                && let Some(original) =
+                    classes.methods[class_id].get(method.function.node().name().as_str())
                 && let Some(owner) = original.method
                 && class.method_kinds[owner.index] == crate::classes::MethodKind::Instance
                 && class.method_origins[owner.index] == class.method_origins[index]
@@ -1494,25 +1523,32 @@ fn lower_graph(
                 Some(class_id),
             )?;
             let keyword_copy =
-                record_inputs::copies_keywords(&class.methods[index], graph, module_id);
+                record_inputs::copies_keywords(class.methods[index].node(), graph, module_id);
             if keyword_copy {
-                let method = method.to_mut();
-                method.parameters.kwarg = None;
-                // The signature and inference see its proved identity of result layout;
-                // final lowering copies the concrete storage and runs its initializer.
-                let receiver = method.parameters.iter_non_variadic_params().next().unwrap();
-                let range = method.range;
-                method.body = vec![ast::Stmt::Return(ast::StmtReturn {
+                let mut edit = FunctionEdit::new(method.node());
+                let params = edit.source.parameters();
+                let items = edit
+                    .builder
+                    .copy_nodes(params.items().iter().filter(|p| !p.is_kwarg()));
+                edit.parameters = Some(edit.builder.add(ast::build::Parameters {
+                    range: params.range(),
+                    items,
+                }));
+                // The signature sees the proven result layout. The final
+                // lowering copies storage and runs the concrete initializer.
+                let receiver = params.iter_non_variadic().next().unwrap();
+                let range = edit.source.range();
+                let value = Some(syntax::load(
+                    &mut edit.builder,
                     range,
-                    node_index: ast::AtomicNodeIndex::NONE,
-                    value: Some(Box::new(ast::Expr::Name(ast::ExprName {
-                        range,
-                        node_index: ast::AtomicNodeIndex::NONE,
-                        id: receiver.name().as_str().into(),
-                        ctx: ast::ExprContext::Load,
-                    }))),
-                })]
-                .into();
+                    receiver.name().as_str(),
+                ));
+                let ret: syntax::StmtId = edit
+                    .builder
+                    .add(ast::build::StmtReturn { range, value })
+                    .into();
+                edit.body = Some(edit.builder.list([ret]));
+                method = edit.finish();
             }
             let (defaults, forwarded_base) = keyword_forwarding::prepare_method(
                 graph,
@@ -1521,28 +1557,29 @@ fn lower_graph(
                 context,
                 &classes,
             );
-            let fixed_options = (!defaults.native.is_empty() && method.parameters.kwarg.is_some())
-                .then(|| {
-                    let end = method.parameters.iter_non_variadic_params().count();
-                    (end - defaults.native.len())..end
-                });
+            let fixed_options = (!defaults.native.is_empty()
+                && method.node().parameters().last_kwarg().is_some())
+            .then(|| {
+                let end = method.node().parameters().iter_non_variadic().count();
+                (end - defaults.native.len())..end
+            });
             // A synthesized initializer has the class statement's range. Only declared
             // methods have their own source site for inference.
             let declaration = &class.methods[index];
             let plain_signature = match kind {
-                crate::classes::MethodKind::Instance => fixed_frame_entry(declaration),
+                crate::classes::MethodKind::Instance => fixed_frame_entry(declaration.node()),
                 crate::classes::MethodKind::Class | crate::classes::MethodKind::Property => {
-                    !declaration.is_async && fixed_frame_parameters(declaration)
+                    !declaration.node().is_async() && fixed_frame_parameters(declaration.node())
                 }
                 _ => false,
             } && class.method_origins[index] == class.definition
-                && method.start() != class.node.start()
+                && method.start() != class.node().start()
                 && class.forwarder.is_none()
                 && module.is_program_source()
                 && defaults.forwarded.is_none();
             let mut signature = signature(
-                &method,
-                &method.decorator_list,
+                method.node(),
+                method.node().decorator_list(),
                 graph,
                 defaults,
                 &classes,
@@ -1553,13 +1590,13 @@ fn lower_graph(
             // Resolve forward annotations and receiver specialization first.
             // Every accepted caller must supply the guarded class or a subclass.
             if matches!(
-                method.name.as_str(),
+                method.node().name().as_str(),
                 "__eq__" | "__ne__" | "__lt__" | "__le__" | "__gt__" | "__ge__"
             ) && kind == crate::classes::MethodKind::Instance
                 && class.dataclass.is_none()
-                && method.decorator_list.is_empty()
-                && !method.is_async
-                && method.parameters.len() == 2
+                && method.node().decorator_list().is_empty()
+                && !method.node().is_async()
+                && method.node().parameters().len() == 2
                 && signature.returns == Type::Bool
                 && let Some(Parameter {
                     ty: Type::Class(other),
@@ -1569,14 +1606,24 @@ fn lower_graph(
                 && let Some(&declaring) = classes.declarations.ids.get(&owner)
                 && classes.declarations.subclass(*other, declaring)
                 && let Some((guard, result)) =
-                    crate::classes::nominal_decline(graph, owner, &method)
+                    crate::classes::nominal_decline(graph, owner, method.node())
             {
                 graph.checked_equality_decline(owner.module, result);
-                method.to_mut().body.remove(guard);
+                let mut edit = FunctionEdit::new(method.node());
+                edit.body = Some(
+                    edit.builder.copy_nodes(
+                        edit.source
+                            .body()
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(i, s)| (i != guard).then_some(s)),
+                    ),
+                );
+                method = edit.finish();
             }
-            if method.name.as_str() == "__init__" {
+            if method.node().name().as_str() == "__init__" {
                 if signature.returns != Type::None {
-                    return Err(module.diagnostic(method.as_ref(), "__init__ must return None"));
+                    return Err(module.diagnostic(&method.node(), "__init__ must return None"));
                 }
                 if let Some(defaults) = initializer_defaults.remove(&class_id) {
                     for (index, value) in defaults {
@@ -1594,17 +1641,20 @@ fn lower_graph(
                         };
                     }
                 }
-            } else if method.name.as_str() == "__post_init__" && signature.returns != Type::None {
-                return Err(module.diagnostic(method.as_ref(), "__post_init__ must return None"));
-            } else if matches!(method.name.as_str(), "__str__" | "__repr__")
+            } else if method.node().name().as_str() == "__post_init__"
+                && signature.returns != Type::None
+            {
+                return Err(module.diagnostic(&method.node(), "__post_init__ must return None"));
+            } else if matches!(method.node().name().as_str(), "__str__" | "__repr__")
                 && signature.returns != Type::Str
             {
-                return Err(
-                    module.diagnostic(method.as_ref(), &format!("{} must return str", method.name))
-                );
+                return Err(module.diagnostic(
+                    &method.node(),
+                    &format!("{} must return str", method.node().name()),
+                ));
             }
             if let Some(options) = fixed_options
-                && method.name.as_str() == "__init__"
+                && method.node().name().as_str() == "__init__"
             {
                 classes.split_options.insert(signature.id, options);
                 types.set_constructor_signature(
@@ -1619,12 +1669,20 @@ fn lower_graph(
                 classes.keyword_copies.insert(signature.id);
             }
             if kind == crate::classes::MethodKind::Instance {
-                let after_doc = usize::from(docstring_literal(&method.body).is_some());
+                let after_doc = usize::from(docstring_literal(method.node().body()).is_some());
                 if module.archive.is_none()
-                    && class.methods[index].decorator_list.is_empty()
+                    && class.methods[index].node().decorator_list().is_empty()
                     && !signature.asynchronous
-                    && matches!(&method.body[after_doc..], [ast::Stmt::Raise(_)])
-                    && !imre_ast::code_flags::is_generator(&method.body)
+                    && matches!(
+                        &method
+                            .node()
+                            .body()
+                            .slice(after_doc..)
+                            .as_array()
+                            .map(|nodes| nodes.map(|node| node.classify())),
+                        Some([ast::StmtKind::Raise(_)])
+                    )
+                    && !imre_ast::code_flags::is_generator(method.node().body())
                 {
                     classes.nonreturning_functions.insert(signature.id);
                 }
@@ -1637,7 +1695,7 @@ fn lower_graph(
                 } else {
                     &mut classes.methods[class_id]
                 };
-                table.insert(method.name.to_string(), signature.clone());
+                table.insert(method.node().name().to_string(), signature.clone());
             }
             if let Some(handle) = manager {
                 classes.contexts.insert(signature.id, handle);
@@ -1689,8 +1747,9 @@ fn lower_graph(
         let (dispatch, packed) = closed_calls::prepare(function, graph, *module);
         // Inference and final emission must see the same lexical owners.
         // Run this once, before either pass collects local definitions.
-        let choices = conditional_functions::prepare(function);
-        let cells = nonlocal_cells::prepare(choices.as_ref().unwrap_or(function)).or(choices);
+        let choices = conditional_functions::prepare(function.node());
+        let cells =
+            nonlocal_cells::prepare(choices.as_ref().unwrap_or(function).node()).or(choices);
         if dispatch || packed || cells.is_some() {
             signature.plain_source_signature = false;
         }
@@ -1704,23 +1763,28 @@ fn lower_graph(
         // against the completed IR after inference.
         types.bind_function_site(
             *module,
-            function.name.range().start().to_u32(),
+            function.node().name().range().start().to_u32(),
             signature.id,
         );
         // Initializers and inferred returns can read a function attribute
         // before the final body pass. Only written parameter annotations can
         // supply this first round of list candidates.
-        typing::collect_list_hints(&types, function, signature, typing::ListHints::Declared);
+        typing::collect_list_hints(
+            &types,
+            function.node(),
+            signature,
+            typing::ListHints::Declared,
+        );
         // Initializers check calls before the ordinary body pass. A raise in the
         // function's outer suite prevents a normal exit unless a return bypasses it.
-        if let Cow::Borrowed(source) = function
+        if let Declaration::Parsed(source) = function
             && graph.modules[*module].is_program_source()
-            && graph.session.nonreturning_function(*module, source)
+            && graph.session.nonreturning_function(*module, *source)
         {
             classes.nonreturning_functions.insert(signature.id);
         }
         if let Some(rewritten) = cells {
-            *function = Cow::Owned(rewritten);
+            *function = rewritten;
         }
     }
     let entry_statements = graph.modules[graph.entry].script();
@@ -1739,7 +1803,7 @@ fn lower_graph(
         {
             let class = &classes.declarations.definitions[id];
             return Err(graph.modules[class.definition.module]
-                .diagnostic(class.node.as_ref(), "__bool__ must return bool"));
+                .diagnostic(&class.node(), "__bool__ must return bool"));
         }
     }
     // No tentative hint is itself proof of a runtime layout. Rebuild
@@ -1756,16 +1820,22 @@ fn lower_graph(
                 *module,
             )?;
         }
-        typing::collect_list_hints(&types, function, signature, typing::ListHints::Settled);
+        typing::collect_list_hints(
+            &types,
+            function.node(),
+            signature,
+            typing::ListHints::Settled,
+        );
         let annotated = function
-            .parameters
-            .iter_non_variadic_params()
+            .node()
+            .parameters()
+            .iter_non_variadic()
             .zip(&signature.params)
             .filter_map(|(p, inferred)| p.annotation().map(|value| (value, inferred.ty)))
             .chain(
                 function
-                    .returns
-                    .as_deref()
+                    .node()
+                    .returns()
                     .map(|value| (value, signature.returns)),
             );
         for (annotation, ty) in annotated {
@@ -1782,14 +1852,14 @@ fn lower_graph(
             } else {
                 continue;
             };
-            let diagnostic = graph.modules[*module].diagnostic(annotation, mismatch);
+            let diagnostic = graph.modules[*module].diagnostic(&annotation, mismatch);
             return Err(diagnostic);
         }
     }
     let entry_declarations = classes.declarations.has_class_values(graph.entry)
         || calls::has_entry_defaults(&types, graph, &signatures)
-        || graph.modules[graph.entry].parsed.syntax().body.iter().any(|stmt| {
-            matches!(stmt, ast::Stmt::FunctionDef(def) if inspect::marks_function(graph, graph.entry, def))
+        || graph.modules[graph.entry].parsed.syntax().body().iter().any(|stmt| {
+            matches!(stmt.classify(), ast::StmtKind::FunctionDef(def) if inspect::marks_function(graph, graph.entry, def))
         });
     // Inference reserves provisional helper IDs. Only the final pass may
     // associate a structural callback with a particular class identity.
@@ -1826,7 +1896,7 @@ fn lower_graph(
             if (list_only && types.element(ty).is_none()) || globals.settled_type(owner) != Some(ty)
             {
                 return Err(graph.modules[*module].diagnostic(
-                    function.as_ref(),
+                    &function.node(),
                     if list_only {
                         "a captured module default requires one stable list layout"
                     } else {
@@ -1850,7 +1920,7 @@ fn lower_graph(
     let mut binding_reads = Vec::new();
     let mut body_reports = Vec::new();
     for (module_id, source, signature) in &definitions {
-        let definition = source.as_ref();
+        let definition = source.node();
         let mut checker = checker_for(*module_id);
         checker.nonreturning_functions = &completed_calls;
         let result = match cache.as_deref_mut().filter(|_| signature.method.is_none()) {
@@ -1899,7 +1969,7 @@ fn lower_graph(
                     })
                 {
                     return Err(graph.modules[*module_id].diagnostic(
-                        definition,
+                        &definition,
                         "a cache key requires a synchronous integer hash",
                     ));
                 }
@@ -2448,25 +2518,26 @@ struct FunctionFacts {
 
 type CompletedBody = (LoweredBody, HashMap<usize, zip_sums::Sum>);
 type BodyResult = StdResult<CompletedBody, Failure>;
-type FunctionDefinition<'a> = (ModuleId, Cow<'a, ast::StmtFunctionDef>, Signature);
+type FunctionDefinition<'a> = (ModuleId, Declaration<'a>, Signature);
 
 fn lower_body(
     mut checker: Checker<'_>,
-    definition: &ast::StmtFunctionDef,
+    definition: ast::StmtFunctionDef<'_>,
     signature: &Signature,
 ) -> BodyResult {
     #[cfg(test)]
-    caller_cache::record_lowering(definition.name.as_str());
+    caller_cache::record_lowering(definition.name().as_str());
     let module = &checker.graph.modules[checker.module];
     let classes = checker.classes;
     let types = checker.types;
-    checker.frame = LexicalFrame::Named(definition.name.id.clone());
-    checker.interactive_names = module.is_doctest_case() && definition.name.as_str() == "_run_case";
+    checker.frame = LexicalFrame::Named(definition.name().id().into());
+    checker.interactive_names =
+        module.is_doctest_case() && definition.name().as_str() == "_run_case";
     let mut params = Vec::new();
     checker.bind_function_signature(definition, signature, |slot| params.push(slot))?;
     if !checker.graph.plain_native {
-        checker.joined_lines = joined_lines::find(&definition.body);
-        checker.consuming_lists = consuming_lists::find(&definition.body, &checker);
+        checker.joined_lines = joined_lines::find(definition.body());
+        checker.consuming_lists = consuming_lists::find(definition.body(), &checker);
     }
     let statements = checker.function_statements(definition);
     let mut cannot_return = false;
@@ -2475,13 +2546,13 @@ fn lower_body(
         let kind = |ty| {
             crate::extension_calls::kind(types, ty).ok_or_else(|| error(
                 &module.source,
-                definition,
+                &definition,
                 "native declarations support None, int, str, bytes, str | bytes, list[int], and Callable[[int], int]",
             ))
         };
         let call = Builtin::ExtensionCall {
             module: module.name.rsplit('.').next().unwrap().to_owned(),
-            method: definition.name.to_string(),
+            method: definition.name().to_string(),
             kinds: signature
                 .params
                 .iter()
@@ -2499,16 +2570,18 @@ fn lower_body(
         )
     } else if classes.keyword_copies.contains(&signature.id) {
         let class = signature.method.unwrap().class;
-        checker.source_reads().visit_body(&definition.body);
+        checker.source_reads().visit_body(definition.body());
         let value = checker.dispatch_record(
             class,
             checker.local(params[0]),
-            definition,
-            |checker, class, receiver| checker.copy_with_keywords(class, receiver, &[], definition),
+            &definition,
+            |checker, class, receiver| {
+                checker.copy_with_keywords(class, receiver, Default::default(), &definition)
+            },
         )?;
         (vec![Statement::Return(value)], false)
     } else if signature.method.is_some_and(|m| {
-        definition.name.as_str() == "__post_init__"
+        definition.name().as_str() == "__post_init__"
             && checker.normalized_record_input(m.class).is_some()
     }) {
         // The generated initializer stores the normalized field on all input paths.
@@ -2538,13 +2611,13 @@ fn lower_body(
         }));
     }
     checker.finish_region(Ok(()))?;
-    if let Some(annotation) = definition.returns.as_deref()
+    if let Some(annotation) = definition.returns()
         && nonreturning_annotation(checker.graph, checker.module, annotation)
         && (falls_through || checker.explicit_return)
     {
         return Err(error(
             &module.source,
-            annotation,
+            &annotation,
             "a NoReturn or Never function cannot complete normally",
         ));
     }
@@ -2555,7 +2628,7 @@ fn lower_body(
             _ => {
                 return Err(error(
                     &module.source,
-                    definition,
+                    &definition,
                     "not every path returns the declared type",
                 ));
             }
@@ -2568,7 +2641,7 @@ fn lower_body(
     Ok(checker.completed_body(params, body, cannot_return))
 }
 
-fn nonreturning_annotation(graph: &SourceGraph, module: ModuleId, value: &ast::Expr) -> bool {
+fn nonreturning_annotation(graph: &SourceGraph, module: ModuleId, value: ast::Expr<'_>) -> bool {
     matches!(
         graph.resolve_type(module, value),
         Some(Binding::Intrinsic(Intrinsic::Declaration(
@@ -2578,8 +2651,8 @@ fn nonreturning_annotation(graph: &SourceGraph, module: ModuleId, value: &ast::E
 }
 
 fn signature(
-    function: &ast::StmtFunctionDef,
-    decorators: &[ast::Decorator],
+    function: ast::StmtFunctionDef<'_>,
+    decorators: ast::NodeList<'_, ast::kind::Decorator>,
     graph: &SourceGraph,
     defaults: keyword_forwarding::Defaults,
     class_info: &ClassInfo,
@@ -2602,10 +2675,10 @@ fn signature(
         })
         .map(|context| classes.instance(context.class));
     // The class collector has already resolved method decorators to their descriptor kinds.
-    if function.type_params.is_some() || (method.is_none() && !decorators.is_empty()) {
+    if function.type_params().is_some() || (method.is_none() && !decorators.is_empty()) {
         return Err(Report::at(
             source,
-            function,
+            &function,
             "decorators and type parameters are unsupported",
         ));
     }
@@ -2614,7 +2687,7 @@ fn signature(
     let mut parameter_declarations = Vec::new();
     let mut declare = |index: usize,
                        module: ModuleId,
-                       annotation: Option<&ast::Expr>,
+                       annotation: Option<ast::Expr<'_>>,
                        module_default: Option<DefinitionId>,
                        implicit: Option<ParameterOrigin>| {
         let origin = if let Some(annotation) = annotation
@@ -2645,14 +2718,14 @@ fn signature(
     let mut generics = if positional_contract.is_none()
         && defaults.forwarded.is_none()
         && defaults.native.is_empty()
-        && !function.is_async
+        && !function.is_async()
         && graph.modules[module].archive.is_none()
     {
         match method {
             None => function_generics::Contract::discover(graph, module, function),
             Some(m)
                 if m.kind(classes) == crate::classes::MethodKind::Instance
-                    && !function.name.as_str().starts_with("__") =>
+                    && !function.name().as_str().starts_with("__") =>
             {
                 let origin = classes.definitions[m.class].method_origins[m.index];
                 function_generics::Contract::method(graph, origin, function).unwrap_or_default()
@@ -2665,7 +2738,7 @@ fn signature(
     if positional_contract.is_none()
         && defaults.forwarded.is_none()
         && defaults.native.is_empty()
-        && !function.is_async
+        && !function.is_async()
         && graph.modules[module].archive.is_none()
     {
         generics.collect_callbacks(graph, module, function);
@@ -2673,9 +2746,8 @@ fn signature(
     let mut none_defaults = Vec::new();
     let mut sequence_parameters = Vec::new();
     let mut document_parameters = Vec::new();
-    let native_start =
-        function.parameters.iter_non_variadic_params().count() - defaults.native.len();
-    for (index, parameter) in function.parameters.iter_non_variadic_params().enumerate() {
+    let native_start = function.parameters().iter_non_variadic().count() - defaults.native.len();
+    for (index, parameter) in function.parameters().iter_non_variadic().enumerate() {
         if index >= native_start {
             let native = &defaults.native[index - native_start];
             debug_assert_eq!(parameter.name().as_str(), native.name);
@@ -2691,7 +2763,7 @@ fn signature(
             .or_else(|| {
                 owner.and_then(|id| {
                     let record = &classes.definitions[id];
-                    (record.generated_initializer && function.name.as_str() == "__init__")
+                    (record.generated_initializer && function.name().as_str() == "__init__")
                         .then(|| {
                             record
                                 .fields
@@ -2705,14 +2777,14 @@ fn signature(
             .unwrap_or(module);
         let source = origin.map_or(source, |id| &graph.modules[id].source);
         let sequence = parameter.annotation().is_some_and(|value|
-            matches!(value, ast::Expr::Subscript(subscript) if annotations::sequence_annotation(graph.resolve_type(module, &subscript.value))));
+            matches!(value.classify(), ast::ExprKind::Subscript(subscript) if annotations::sequence_annotation(graph.resolve_type(module, subscript.value()))));
         let empty_sequence = sequence
-            && matches!(parameter.default.as_deref(), Some(ast::Expr::Tuple(tuple)) if tuple.elts.is_empty());
-        let empty_iterable = matches!(parameter.default.as_deref(),
-            Some(ast::Expr::Tuple(tuple)) if tuple.elts.is_empty())
-            && matches!(parameter.annotation(), Some(ast::Expr::Subscript(sub))
-                if graph.resolve_type(module, &sub.value) == Some(Binding::Intrinsic(Intrinsic::Iterable)));
-        let default = parameter.default.as_deref().map(|value| {
+            && matches!(parameter.default().map(|node|node.classify()), Some(ast::ExprKind::Tuple(tuple)) if tuple.elts().is_empty());
+        let empty_iterable = matches!(parameter.default().map(|node|node.classify()),
+            Some(ast::ExprKind::Tuple(tuple)) if tuple.elts().is_empty())
+            && matches!(parameter.annotation().map(|node|node.classify()), Some(ast::ExprKind::Subscript(sub))
+                if graph.resolve_type(module, sub.value()) == Some(Binding::Intrinsic(Intrinsic::Iterable)));
+        let default = parameter.default().map(|value| {
             graph
                 .earlier_initializer(module, value)
                 .filter(|expr| expr.is_literal_expr())
@@ -2739,7 +2811,7 @@ fn signature(
             .filter(|_| capture.is_none())
             .and_then(|value| graph.resolve(module, value));
         let sentinel = binding == Some(Binding::Intrinsic(Intrinsic::InspectSentinel));
-        let class_default = parameter.default.as_deref().and_then(|value| {
+        let class_default = parameter.default().and_then(|value| {
             let Some(Binding::Definition(id)) = binding else {
                 return None;
             };
@@ -2759,20 +2831,20 @@ fn signature(
             _ if default.is_some_and(ast::Expr::is_lambda_expr) => {
                 return Err(Report::at(
                     source,
-                    default.unwrap(),
+                    &default.unwrap(),
                     "a lambda cannot be stored as a function default. Pass a named function explicitly",
                 ));
             }
             _ => capture.or_else(|| enums::member_default(graph, module, classes, default?)),
         };
         let annotation = parameter.annotation().filter(|value| {
-            graph.resolve(module, value) != Some(Binding::Intrinsic(Intrinsic::ArgparseNamespace))
-                && namedtuples::annotation(graph, module, value, types).is_none()
+            graph.resolve(module, *value) != Some(Binding::Intrinsic(Intrinsic::ArgparseNamespace))
+                && namedtuples::annotation(graph, module, *value, types).is_none()
                 && !(method.is_none()
-                    && parameter.default.is_none()
+                    && parameter.default().is_none()
                     && origin.is_none()
-                    && function.decorator_list.is_empty()
-                    && numeric_protocols::structural_input(graph, module, value))
+                    && function.decorator_list().is_empty()
+                    && numeric_protocols::structural_input(graph, module, *value))
         });
         let stub = positional_contract
             .as_ref()
@@ -2783,17 +2855,21 @@ fn signature(
             && parameter.annotation().is_none()
             && stub.is_none()
             && origin.is_none()
-            && function.decorator_list.is_empty()
+            && function.decorator_list().is_empty()
             && let Some(Binding::Value(id)) = binding
-            && let Some(value @ ast::Expr::Name(_)) = default
-            && calls::stable_default(graph, module, function, value, id)
+            && let Some(value @ ast::ExprKind::Name(_)) = default.map(|node| node.classify())
+            && calls::stable_default(graph, module, function, value.view(), id)
         {
             Some(id)
         } else {
             None
         };
         let ty = if generics.input(index) {
-            matches!(default, Some(ast::Expr::NoneLiteral(_))).then_some(Type::None)
+            matches!(
+                default.map(|node| node.classify()),
+                Some(ast::ExprKind::NoneLiteral(_))
+            )
+            .then_some(Type::None)
         } else if index == 0
             && method.is_some_and(|m| m.kind(classes) == crate::classes::MethodKind::Class)
         {
@@ -2806,24 +2882,24 @@ fn signature(
             {
                 return Err(Report::at(
                     source,
-                    parameter,
+                    &parameter,
                     "self annotation must name its exact class",
                 ));
             }
             Some(receiver)
         } else if index == 1
-            && matches!(function.name.as_str(), "__eq__" | "__ne__")
+            && matches!(function.name().as_str(), "__eq__" | "__ne__")
             && owner.is_some_and(|id| {
                 classes.definitions[id]
                     .concrete_methods
-                    .contains(function.name.as_str())
+                    .contains(function.name().as_str())
                     && classes.definitions[id].dataclass.is_none()
             })
         {
             // This closed specialization accepts the exact receiver class only.
             receiver
         } else if matches!(
-            function.name.as_str(),
+            function.name().as_str(),
             "__lt__" | "__le__" | "__gt__" | "__ge__"
         ) && receiver.is_some()
             && index == 1
@@ -2834,29 +2910,29 @@ fn signature(
             annotation.map(|value| {
                 // An empty tuple is one valid iterable owner. Preserve its
                 // identity and permit the same closed alternatives as Collection.
-                if empty_iterable && let ast::Expr::Subscript(sub) = value {
-                    let item = annotation_in_class(&sub.slice, graph, module, classes, types, owner)?;
+                if empty_iterable && let ast::ExprKind::Subscript(sub) = value.classify() {
+                    let item = annotation_in_class(sub.slice(), graph, module, classes, types, owner)?;
                     if collection_layout(types, item) {
                         return Ok(types.collection(item));
                     }
                 }
-                    if let ast::Expr::Subscript(sequence) = value
-                        && (annotations::sequence_annotation(graph.resolve_type(module, &sequence.value))
-                            || (method.is_none() && parameter.default.is_none()
-                                && graph.resolve_type(module, &sequence.value)==Some(Binding::Intrinsic(Intrinsic::Iterable))
+                    if let ast::ExprKind::Subscript(sequence) = value.classify()
+                        && (annotations::sequence_annotation(graph.resolve_type(module, sequence.value()))
+                            || (method.is_none() && parameter.default().is_none()
+                                && graph.resolve_type(module, sequence.value())==Some(Binding::Intrinsic(Intrinsic::Iterable))
                                 && sequences::iteration_only(graph, module, function, parameter.name().as_str())))
                     {
                         let tuple_reads = sequences::check_reads(
                             function,
                             parameter.name().as_str(),
                             empty_sequence,
-                            (method.filter(|_| parameter.default.is_none()), classes),
+                            (method.filter(|_| parameter.default().is_none()), classes),
                             graph,
                             module,
                             source,
                         )?;
                         let element = annotation_in_class(
-                            &sequence.slice,
+                            sequence.slice(),
                             graph,
                             module,
                             classes,
@@ -2871,7 +2947,7 @@ fn signature(
                             m.kind(classes) == crate::classes::MethodKind::Instance
                                 && classes.definitions[m.class].bases.is_empty()
                                 && !class_info.has_concrete_subclasses(m.class)
-                                && !function.name.as_str().starts_with("__")
+                                && !function.name().as_str().starts_with("__")
                         });
                         // A method reached via several receiver classes needs a
                         // common signature. Keep the physical owner in its tag
@@ -2883,10 +2959,10 @@ fn signature(
                                     && !types.is_value_struct(element))
                         });
                         if matches!(tuple_reads, sequences::Layout::PreserveOwner) ||
-                            (matches!(tuple_reads, sequences::Layout::ListOrTuple) && parameter.default.is_none() && (direct || shared)) {
+                            (matches!(tuple_reads, sequences::Layout::ListOrTuple) && parameter.default().is_none() && (direct || shared)) {
                             return Ok(types.sequence_union(list));
                         }
-                        if matches!(tuple_reads, sequences::Layout::Specialize) && parameter.default.is_none() {
+                        if matches!(tuple_reads, sequences::Layout::Specialize) && parameter.default().is_none() {
                             if direct {
                                 sequence_parameters.push((index, list));
                             } else if shared {
@@ -2919,7 +2995,7 @@ annotation_in_class(value, graph,module,classes,types,owner)
                 .or_else(|| stub.map(Ok))
                 .or_else(|| default
                     .filter(|_| module_list.is_none())
-                    .filter(|value| !empty_sequence && !matches!(value, ast::Expr::Dict(dict) if dict.items.is_empty() && parameter.annotation().is_some()))
+                    .filter(|value| !empty_sequence && !matches!(value.classify(), ast::ExprKind::Dict(dict) if dict.items().is_empty() && parameter.annotation().is_some()))
                     .map(|value| {
                         if sentinel {
                             Ok(Type::PlainObject)
@@ -2944,7 +3020,10 @@ annotation_in_class(value, graph,module,classes,types,owner)
         };
         if ty == Some(Type::None)
             && (parameter.annotation().is_none() || generics.input(index))
-            && matches!(default, Some(ast::Expr::NoneLiteral(_)))
+            && matches!(
+                default.map(|node| node.classify()),
+                Some(ast::ExprKind::NoneLiteral(_))
+            )
         {
             none_defaults.push(index);
         }
@@ -2965,7 +3044,7 @@ annotation_in_class(value, graph,module,classes,types,owner)
         // Unresolved types exist only in the discarded discovery pass. solve()
         // fills every slot before ordinary lowering can construct executable IR.
         let ty = ty.unwrap_or(Type::None);
-        let kind = ParameterKind::fixed(&function.parameters, index);
+        let kind = ParameterKind::fixed(function.parameters(), index);
         // A default expression is evaluated once at definition time. Reuse a
         // module slot only with a single dominating binding and an exact ABI.
         // Existing definition-time captures may intentionally use a view.
@@ -2973,9 +3052,9 @@ annotation_in_class(value, graph,module,classes,types,owner)
             && origin.is_none()
             && fixed_default.is_none()
             && let Some(Binding::Value(id)) = binding
-            && let Some(value @ ast::Expr::Name(_)) = default
-            && !(method.is_none() && calls::captured_default(types, ty, value))
-            && calls::stable_default(graph, module, function, value, id)
+            && let Some(value @ ast::ExprKind::Name(_)) = default.map(|node| node.classify())
+            && !(method.is_none() && calls::captured_default(types, ty, value.view()))
+            && calls::stable_default(graph, module, function, value.view(), id)
         {
             Some(id)
         } else {
@@ -2987,12 +3066,12 @@ annotation_in_class(value, graph,module,classes,types,owner)
                 !(method.is_none()
                     && origin.is_none()
                     && parameter.annotation().is_some()
-                    && function.decorator_list.is_empty()
-                    && calls::captured_default(types, ty, value))
+                    && function.decorator_list().is_empty()
+                    && calls::captured_default(types, ty, *value))
             })
             .map(|value| {
                 if let Some((key, field)) = types.read_only_entries(types.payload(ty).unwrap_or(ty))
-                    && matches!(value, ast::Expr::Dict(d) if d.items.is_empty())
+                    && matches!(value.classify(), ast::ExprKind::Dict(d) if d.items().is_empty())
                 {
                     // The read-only surface exposes neither identity nor mutation.
                     let empty = Expr {
@@ -3011,13 +3090,13 @@ annotation_in_class(value, graph,module,classes,types,owner)
                             kind: ExprKind::Present(Box::new(view)),
                         }
                     })
-                } else if matches!(value, ast::Expr::Tuple(tuple) if tuple.elts.is_empty())
+                } else if matches!(value.classify(), ast::ExprKind::Tuple(tuple) if tuple.elts().is_empty())
                     && let Some(item) = types.sequence_tuple_element(ty)
-                    && let Some(ast::Expr::Subscript(sub)) = parameter.annotation()
+                    && let Some(ast::ExprKind::Subscript(sub)) = parameter.annotation().map(|node|node.classify())
                     && (empty_sequence
                         || empty_iterable
                         || annotations::collection_annotation(
-                            graph.resolve_type(module, &sub.value),
+                            graph.resolve_type(module, sub.value()),
                         ))
                 {
                     // An empty tuple is observable if the default is forwarded
@@ -3046,7 +3125,7 @@ annotation_in_class(value, graph,module,classes,types,owner)
                     // Record the declaration-time identity. Constructor adapters require the
                     // checked initializer and are created by the ordinary call binder.
                     if ty != Type::BuiltinClass && types.constructor_base(ty) != Some(class) {
-                        return Err(Report::at(source, value, "default requires its exact type"));
+                        return Err(Report::at(source, &value, "default requires its exact type"));
                     }
                     Ok(records::class_object(graph, &classes.definitions[class]))
                 } else if let Some(default) = fixed_default {
@@ -3078,7 +3157,7 @@ annotation_in_class(value, graph,module,classes,types,owner)
                         }
                     }
                     if default.ty != ty {
-                        return Err(Report::at(source, value, "default requires its exact type"));
+                        return Err(Report::at(source, &value, "default requires its exact type"));
                     }
                     Ok(default)
                 } else {
@@ -3113,10 +3192,10 @@ annotation_in_class(value, graph,module,classes,types,owner)
             default,
             sign_only: ty == Type::Float
                 && parameter.annotation().is_some()
-                && only_compares_zero(&function.body, parameter.name().as_str()),
+                && only_compares_zero(function.body(), parameter.name().as_str()),
         });
     }
-    let pack_element = |annotation: &ast::Expr| match annotation_in_class(
+    let pack_element = |annotation: ast::Expr<'_>| match annotation_in_class(
         annotation, graph, module, classes, types, owner,
     ) {
         Err(_)
@@ -3128,24 +3207,24 @@ annotation_in_class(value, graph,module,classes,types,owner)
         layout => layout,
     };
     let mut can_borrow_pack = false;
-    if let Some(pack) = function.parameters.vararg.as_deref() {
+    if let Some(pack) = function.parameters().first_vararg() {
         // Annotated packs use homogeneous storage. Without an annotation a direct
         // call can instead determine the exact (possibly heterogeneous) tuple.
         let layout = if let Some(annotation) = pack.annotation() {
             let element = pack_element(annotation)?;
             Some(sequences::pack_layout(
                 function,
-                pack.name.as_str(),
+                pack.name().as_str(),
                 element,
                 types,
                 graph,
                 module,
                 source,
             )?)
-        } else if sequences::joined_pack(function, pack.name.as_str(), graph, module) {
+        } else if sequences::joined_pack(function, pack.name().as_str(), graph, module) {
             Some(sequences::pack_layout(
                 function,
-                pack.name.as_str(),
+                pack.name().as_str(),
                 Type::Str,
                 types,
                 graph,
@@ -3162,25 +3241,25 @@ annotation_in_class(value, graph,module,classes,types,owner)
         parameter_types.push(ty);
         declare(params.len(), module, pack.annotation(), None, None);
         params.push(Parameter {
-            name: pack.name.to_string(),
+            name: pack.name().to_string(),
             ty: ty.unwrap_or(Type::None),
             kind: ParameterKind::Variadic,
             default: None,
             sign_only: false,
         });
     }
-    if let Some(keyword) = &function.parameters.kwarg {
-        let element = keyword.annotation.as_deref().ok_or_else(|| {
+    if let Some(keyword) = &function.parameters().last_kwarg() {
+        let element = keyword.annotation().ok_or_else(|| {
             diagnostic_message(
                 source,
-                &**keyword,
+                &*keyword,
                 "keyword rest parameters need an element annotation",
             )
         })?;
         let mut element = pack_element(element)?;
         if method.is_none()
             && element == Type::ObjectValue
-            && let Some((payload, nullable)) = graph.keyword_bounds.element(module, keyword)
+            && let Some((payload, nullable)) = graph.keyword_bounds.element(module, *keyword)
         {
             element = if nullable {
                 types.optional(payload)
@@ -3191,7 +3270,7 @@ annotation_in_class(value, graph,module,classes,types,owner)
         let ty = types.dict(Type::Str, element);
         declare(params.len(), module, keyword.annotation(), None, None);
         params.push(Parameter {
-            name: keyword.name.to_string(),
+            name: keyword.name().to_string(),
             ty,
             kind: ParameterKind::KeywordRest,
             default: None,
@@ -3203,26 +3282,23 @@ annotation_in_class(value, graph,module,classes,types,owner)
     let inert = graph.modules[module].archive.is_none()
         && annotations::inert_body(function)
         && !function
-            .returns
-            .as_deref()
+            .returns()
             .is_some_and(|value| graph.session.bottom_return_annotation(module, value));
-    if inert && let Some(annotation) = function.returns.as_deref() {
+    if inert && let Some(annotation) = function.returns() {
         graph.checked_inert_return(module, annotation.range());
-        if let ast::Expr::Name(name) = annotation {
+        if let ast::ExprKind::Name(name) = annotation.classify() {
             graph.deferred_names(module, name.range());
         }
     }
     let document_return = function
-        .returns
-        .as_deref()
+        .returns()
         .and_then(|value| documents::annotation(graph, module, value));
     let returns = function
-        .returns
-        .as_deref()
+        .returns()
         .filter(|_| !inert && !generics.output())
         .filter(|value| {
-            graph.resolve(module, value) != Some(Binding::Intrinsic(Intrinsic::ArgparseNamespace))
-                && namedtuples::annotation(graph, module, value, types).is_none()
+            graph.resolve(module, *value) != Some(Binding::Intrinsic(Intrinsic::ArgparseNamespace))
+                && namedtuples::annotation(graph, module, *value, types).is_none()
         })
         .map(|value| {
             // The failure path needs no result storage. Never mark a call
@@ -3230,44 +3306,46 @@ annotation_in_class(value, graph,module,classes,types,owner)
             // and retain the ordinary proof of non-returning direct calls.
             if nonreturning_annotation(graph, module, value)
                 && graph.modules[module].archive.is_none()
-                && !imre_ast::code_flags::is_generator(&function.body)
+                && !imre_ast::code_flags::is_generator(function.body())
             {
                 Ok(Type::None)
-            } else if let ast::Expr::Subscript(subscript) = value
-                && graph.resolve_type(module, &subscript.value)
+            } else if let ast::ExprKind::Subscript(subscript) = value.classify()
+                && graph.resolve_type(module, subscript.value())
                     == Some(Binding::Intrinsic(Intrinsic::Declaration(
                         "typing.TypeGuard",
                     )))
-                && function.parameters.args.len() + function.parameters.posonlyargs.len()
+                && function.parameters().iter_positionals().count()
                     > usize::from(receiver.is_some())
-                && !imre_ast::code_flags::is_generator(&function.body)
+                && !imre_ast::code_flags::is_generator(function.body())
             {
                 // A source guard must return an ordinary bool. Its assertion
                 // alone never proves the runtime representation of an argument.
-                annotation_in_class(&subscript.slice, graph, module, classes, types, owner)
+                annotation_in_class(subscript.slice(), graph, module, classes, types, owner)
                     .map(|_| Type::Bool)
-            } else if let ast::Expr::Subscript(subscript) = value
-                && graph.resolve_type(module, &subscript.value)
+            } else if let ast::ExprKind::Subscript(subscript) = value.classify()
+                && graph.resolve_type(module, subscript.value())
                     == Some(Binding::Intrinsic(Intrinsic::Iterator))
-                && !imre_ast::code_flags::is_generator(method.map_or(&function.body, |context| {
-                    &classes.definitions[context.class].methods[context.index].body
+                && !imre_ast::code_flags::is_generator(method.map_or(function.body(), |context| {
+                    classes.definitions[context.class].methods[context.index]
+                        .node()
+                        .body()
                 }))
             {
                 // An ordinary function must return a live iterator, not an
                 // iterable container. IO[Any] preserves the exact file
                 // object and its text/binary tag across the call.
-                if graph.resolve_type(module, &subscript.slice)
+                if graph.resolve_type(module, subscript.slice())
                     == Some(Binding::Intrinsic(Intrinsic::Declaration("typing.AnyStr")))
                 {
                     Ok(types.io_union())
                 } else {
-                    annotation_in_class(&subscript.slice, graph, module, classes, types, owner)
+                    annotation_in_class(subscript.slice(), graph, module, classes, types, owner)
                         .map(|element| types.cursor(element))
                 }
-            } else if let ast::Expr::Subscript(subscript) = value
-                && annotations::sequence_annotation(graph.resolve_type(module, &subscript.value))
+            } else if let ast::ExprKind::Subscript(subscript) = value.classify()
+                && annotations::sequence_annotation(graph.resolve_type(module, subscript.value()))
             {
-                annotation_in_class(&subscript.slice, graph, module, classes, types, owner).map(
+                annotation_in_class(subscript.slice(), graph, module, classes, types, owner).map(
                     |element| {
                         let list = types.list(element);
                         if types.text_enum_values(element) {
@@ -3292,7 +3370,7 @@ annotation_in_class(value, graph,module,classes,types,owner)
                     annotation_union(types, classes, members).ok_or_else(|| {
                         Report::at(
                             &graph.modules[module].source,
-                            value,
+                            &value,
                             "return alternatives have no native representation",
                         )
                     })
@@ -3303,7 +3381,7 @@ annotation_in_class(value, graph,module,classes,types,owner)
         })
         .transpose()?
         .or(inert.then_some(Type::None))
-        .or_else(|| match (receiver, function.name.as_str()) {
+        .or_else(|| match (receiver, function.name().as_str()) {
             (Some(_), "__init__" | "__post_init__") => Some(Type::None),
             (Some(_), "__str__" | "__repr__") => Some(Type::Str),
             (Some(_), "__bool__") => Some(Type::Bool),
@@ -3323,8 +3401,8 @@ annotation_in_class(value, graph,module,classes,types,owner)
         });
     let returns = if returns == Some(Type::TextIO)
         && method.is_none()
-        && !function.is_async
-        && function.decorator_list.is_empty()
+        && !function.is_async()
+        && function.decorator_list().is_empty()
         && graph.modules[module].archive.is_none()
     {
         text_wrapper::factory_result(function, graph, module, classes).or(returns)
@@ -3351,13 +3429,12 @@ annotation_in_class(value, graph,module,classes,types,owner)
         id,
         plain_source_signature: false,
         keyword_entry: function
-            .parameters
-            .kwarg
-            .as_deref()
+            .parameters()
+            .last_kwarg()
             .filter(|_| method.is_none())
             .and_then(|p| graph.keyword_bounds.entry(module, p)),
         can_borrow_pack,
-        asynchronous: function.is_async,
+        asynchronous: function.is_async(),
         parameter_declarations: parameter_declarations.into(),
         params,
         returns: returns.unwrap_or(Type::None),
@@ -3443,27 +3520,34 @@ pub(crate) fn diagnostic_message(source: &str, node: &impl Ranged, message: &str
 /// Lower a fixed callable after resolving the annotation in its defining scope.
 pub(crate) fn callable_annotation<E>(
     types: &Types,
-    slice: &ast::Expr,
-    nested: impl Fn(&ast::Expr) -> StdResult<Type, E>,
+    slice: ast::Expr<'_>,
+    nested: impl Fn(ast::Expr<'_>) -> StdResult<Type, E>,
     invalid: impl Fn(&'static str) -> E,
 ) -> StdResult<Type, E> {
-    let ast::Expr::Tuple(arguments) = slice else {
+    let ast::ExprKind::Tuple(arguments) = slice.classify() else {
         return Err(invalid(
             "Callable requires an exact parameter list and return type",
         ));
     };
-    if let [ast::Expr::EllipsisLiteral(_), returns] = arguments.elts.as_slice()
+    if let Some((ast::ExprKind::EllipsisLiteral(_), returns)) = arguments
+        .elts()
+        .as_array()
+        .map(|[node0, node1]| (node0.classify(), node1))
         && matches!(nested(returns)?, Type::ObjectValue | documents::ANY)
     {
         return Ok(Type::FunctionValue);
     }
-    let [ast::Expr::List(parameters), returns] = arguments.elts.as_slice() else {
+    let Some((ast::ExprKind::List(parameters), returns)) = arguments
+        .elts()
+        .as_array()
+        .map(|[node0, node1]| (node0.classify(), node1))
+    else {
         return Err(invalid(
             "Callable requires an exact parameter list or Callable[..., Any]",
         ));
     };
     let parameters = parameters
-        .elts
+        .elts()
         .iter()
         .map(&nested)
         .collect::<StdResult<Vec<_>, _>>()?;
@@ -3473,14 +3557,14 @@ pub(crate) fn callable_annotation<E>(
 /// Lower all union arms together; an intermediate pair can lack a fixed layout.
 /// Expand a PEP 604 annotation once, preserving spelling order and
 /// avoiding recursion on a long left-associated expression.
-pub(crate) fn union_arms(union: &ast::ExprBinOp) -> impl Iterator<Item = &ast::Expr> {
-    let mut pending = vec![union.right.as_ref(), union.left.as_ref()];
+pub(crate) fn union_arms(union: ast::ExprBinOp<'_>) -> impl Iterator<Item = ast::Expr<'_>> {
+    let mut pending = vec![union.right(), union.left()];
     std::iter::from_fn(move || {
         while let Some(arm) = pending.pop() {
-            if let ast::Expr::BinOp(part) = arm
-                && part.op == ast::Operator::BitOr
+            if let ast::ExprKind::BinOp(part) = arm.classify()
+                && part.op() == ast::Operator::BitOr
             {
-                pending.extend([part.right.as_ref(), part.left.as_ref()]);
+                pending.extend([part.right(), part.left()]);
             } else {
                 return Some(arm);
             }
@@ -3490,7 +3574,7 @@ pub(crate) fn union_arms(union: &ast::ExprBinOp) -> impl Iterator<Item = &ast::E
 }
 
 fn annotation(
-    expression: &ast::Expr,
+    expression: ast::Expr<'_>,
     graph: &SourceGraph,
     module: ModuleId,
     classes: &Classes,
@@ -3502,7 +3586,7 @@ fn annotation(
 }
 
 fn annotation_in_class(
-    expression: &ast::Expr,
+    expression: ast::Expr<'_>,
     graph: &SourceGraph,
     module: ModuleId,
     classes: &Classes,
@@ -3523,7 +3607,7 @@ fn annotation_in_class(
 /// Quoted annotations are parsed as types, never executed. Keeping their source
 /// separate preserves valid ranges even when the outer literal contains escapes.
 fn annotation_at(
-    expression: &ast::Expr,
+    expression: ast::Expr<'_>,
     graph: &SourceGraph,
     module: ModuleId,
     classes: &Classes,
@@ -3607,7 +3691,7 @@ pub(crate) fn builtin_annotation(name: &str) -> Option<Type> {
 
 fn record_constructor_type(
     base: usize,
-    expression: &ast::Expr,
+    expression: ast::Expr<'_>,
     graph: &SourceGraph,
     source: &str,
     classes: &Classes,
@@ -3618,27 +3702,27 @@ fn record_constructor_type(
     let index = class.initializer.ok_or_else(|| {
         Report::unnamed(
             source,
-            expression,
+            &expression,
             "type[T] requires a declared initializer",
         )
     })?;
-    let params = &class.methods[index].parameters;
-    if params.vararg.is_some() {
+    let params = &class.methods[index].node().parameters();
+    if params.first_vararg().is_some() {
         return Err(Report::unnamed(
             source,
-            expression,
+            &expression,
             "class factories require a fixed positional parameter list",
         ));
     }
     let origin = class.method_origins[index].module;
     let mut args = params
-        .iter_non_variadic_params()
+        .iter_non_variadic()
         .skip(1)
         .map(|p| {
             let annotation = p.annotation().ok_or_else(|| {
                 Report::unnamed(
                     source,
-                    expression,
+                    &expression,
                     "class factory parameters require exact annotations",
                 )
             })?;
@@ -3653,11 +3737,11 @@ fn record_constructor_type(
             )
         })
         .collect::<StdResult<Vec<_>, _>>()?;
-    if let Some(pack) = &params.kwarg {
-        let annotation = pack.annotation.as_deref().ok_or_else(|| {
+    if let Some(pack) = &params.last_kwarg() {
+        let annotation = pack.annotation().ok_or_else(|| {
             Report::unnamed(
                 source,
-                expression,
+                &expression,
                 "class factory keyword packs need an annotation",
             )
         })?;
@@ -3735,7 +3819,7 @@ fn annotation_union(types: &Types, classes: &Classes, mut members: Vec<Type>) ->
 }
 
 fn annotation_with_aliases(
-    expression: &ast::Expr,
+    expression: ast::Expr<'_>,
     graph: &SourceGraph,
     (module, source): (ModuleId, &str),
     classes: &Classes,
@@ -3743,16 +3827,16 @@ fn annotation_with_aliases(
     owner: Option<usize>,
     alias_depth: usize,
 ) -> StdResult<Type, Report> {
-    let invalid_at = |site: &ast::Expr, message: &str| {
+    let invalid_at = |site: ast::Expr<'_>, message: &str| {
         // Factory signatures and aliases can refer to declarations in a
         // different module. Quoted annotations use an independent buffer.
         let origin = &graph.modules[module].source;
         // A direct annotation needs the original path too. Signature probes
         // can propagate the report before a caller supplies module context.
         if std::ptr::eq(source, &**origin) {
-            Report::at(origin, site, message)
+            Report::at(origin, &site, message)
         } else {
-            Report::unnamed(source, site, message)
+            Report::unnamed(source, &site, message)
         }
     };
     let invalid = |message: &str| invalid_at(expression, message);
@@ -3767,7 +3851,7 @@ fn annotation_with_aliases(
     {
         return Ok(ty);
     }
-    if let ast::Expr::Subscript(sub) = expression
+    if let ast::ExprKind::Subscript(sub) = expression.classify()
         && let Some(arms) = graph.record_application(module, sub)
     {
         let mut records = Vec::with_capacity(arms.len());
@@ -3819,17 +3903,17 @@ fn annotation_with_aliases(
     if let Some(Binding::TypeAlias(origin, index)) = binding {
         let module = &graph.modules[origin];
         if let Some(value) = module.aliases[index].annotation_value(module) {
-            if let ast::Expr::Subscript(list) = value
-                && (matches!(&*list.value, ast::Expr::Name(name) if name.id == "list")
-                    || graph.resolve_type(origin, &list.value)
+            if let ast::ExprKind::Subscript(list) = value.classify()
+                && (matches!(list.value().classify(), ast::ExprKind::Name(name) if name.id() == "list")
+                    || graph.resolve_type(origin, list.value())
                         == Some(Binding::Intrinsic(Intrinsic::Named("typing.List"))))
-                && graph.resolve_type(origin, &list.slice)
+                && graph.resolve_type(origin, list.slice())
                     != Some(Binding::Intrinsic(Intrinsic::Any))
             {
                 return types
                     .list_alias((origin, index), || {
                         annotation_with_aliases(
-                            &list.slice,
+                            list.slice(),
                             graph,
                             (origin, &module.source),
                             classes,
@@ -3854,7 +3938,7 @@ fn annotation_with_aliases(
             return Ok(typing::alias_layout(graph, (origin, index), declared));
         }
     }
-    if let ast::Expr::StringLiteral(value) = expression {
+    if let ast::ExprKind::StringLiteral(value) = expression.classify() {
         check_string(value, source)?;
     }
     if let Some(class) = graph.session.annotation_class(module, expression) {
@@ -3870,12 +3954,12 @@ fn annotation_with_aliases(
                 .classified(Kind::UnlinkedClass));
             }
         };
-        let body = &graph.modules[origin].parsed.syntax().body;
+        let body = &graph.modules[origin].parsed.syntax().body();
         let statement = body.partition_point(|stmt| stmt.end() <= name.start());
         if body
             .get(statement)
             .and_then(ast::Stmt::as_class_def_stmt)
-            .is_some_and(|class| class.name.range() == name)
+            .is_some_and(|class| class.name().range() == name)
             && let Some(ty) = declaration_annotation(
                 DefinitionId {
                     module: origin,
@@ -3889,8 +3973,8 @@ fn annotation_with_aliases(
             return Ok(ty);
         }
     }
-    if let ast::Expr::StringLiteral(value) = expression {
-        let contents = value.value.to_str();
+    if let ast::ExprKind::StringLiteral(value) = expression.classify() {
+        let contents = value.value().to_str();
         let parsed = ruff_python_parser::parse_expression(contents)
             .map_err(|_| invalid("invalid quoted type annotation"))?;
         return annotation_with_aliases(
@@ -4084,7 +4168,7 @@ fn annotation_with_aliases(
         }
         _ => {}
     }
-    let nested = |expression: &ast::Expr| {
+    let nested = |expression: ast::Expr<'_>| {
         annotation_with_aliases(
             expression,
             graph,
@@ -4100,15 +4184,15 @@ fn annotation_with_aliases(
     // specialize the storage to its absent arm. Every argument, return and
     // later store is still checked against None. Supplying an actual function
     // requires its linked signature and must fail until it is available.
-    let nullable_callback = |candidate: &ast::Expr| {
-        let ast::Expr::Subscript(sub) = candidate else {
+    let nullable_callback = |candidate: ast::Expr<'_>| {
+        let ast::ExprKind::Subscript(sub) = candidate.classify() else {
             return None;
         };
         if !graph.reachable_only()
-            || graph.resolve_type(module, &sub.value)
+            || graph.resolve_type(module, sub.value())
                 != Some(Binding::Intrinsic(Intrinsic::Callable))
-            || !matches!(sub.slice.as_ref(), ast::Expr::Tuple(args)
-                if matches!(args.elts.as_slice(), [ast::Expr::List(_), _]))
+            || !matches!(sub.slice().classify(), ast::ExprKind::Tuple(args)
+                if matches!(args.elts().as_array().map(|[node0,node1]| (node0.classify(),node1,)), Some((ast::ExprKind::List(_),_,))))
         {
             return None;
         }
@@ -4117,19 +4201,19 @@ fn annotation_with_aliases(
             other => other.map(|ty| types.optional(ty)),
         })
     };
-    match expression {
-        ast::Expr::Name(name) => builtin_annotation(name.id.as_str())
+    match expression.classify() {
+        ast::ExprKind::Name(name) => builtin_annotation(name.id())
             .ok_or_else(|| invalid("unsupported exact type annotation")),
-        ast::Expr::NoneLiteral(_) => Ok(Type::None),
+        ast::ExprKind::NoneLiteral(_) => Ok(Type::None),
 
-        ast::Expr::Subscript(value)
-            if matches!(&*value.value, ast::Expr::Name(name) if name.id.as_str() == "type")
-                && graph.resolve_type(module, &value.value).is_none() =>
+        ast::ExprKind::Subscript(value)
+            if matches!(value.value().classify(), ast::ExprKind::Name(name) if name.id() == "type")
+                && graph.resolve_type(module, value.value()).is_none() =>
         {
-            let target = nested(&value.slice)?;
+            let target = nested(value.slice())?;
             if target == Type::Exception
-                && graph.reads_builtin(module, &value.value, "type")
-                && graph.reads_builtin(module, &value.slice, "BaseException")
+                && graph.reads_builtin(module, value.value(), "type")
+                && graph.reads_builtin(module, value.slice(), "BaseException")
             {
                 return Ok(Type::ExceptionClass);
             }
@@ -4138,7 +4222,7 @@ fn annotation_with_aliases(
             // unchecked constructor signature to a call through the field.
             if target == Type::ObjectValue
                 && matches!(
-                    graph.resolve_type(module, &value.slice),
+                    graph.resolve_type(module, value.slice()),
                     Some(
                         Binding::Intrinsic(Intrinsic::Any)
                             | Binding::Value(_)
@@ -4153,7 +4237,7 @@ fn annotation_with_aliases(
             };
             record_constructor_type(base, expression, graph, source, classes, types, alias_depth)
         }
-        ast::Expr::Subscript(_)
+        ast::ExprKind::Subscript(_)
             if let Some(parameter) = annotations::path_parameter(graph, module, expression) =>
         {
             match nested(parameter)? {
@@ -4168,18 +4252,18 @@ fn annotation_with_aliases(
                 )),
             }
         }
-        ast::Expr::Subscript(subscript)
-            if graph.resolve_type(module, &subscript.value)
+        ast::ExprKind::Subscript(subscript)
+            if graph.resolve_type(module, subscript.value())
                 == Some(Binding::Intrinsic(Intrinsic::NominalClass(
                     "collections.abc.MutableMapping",
                 ))) =>
         {
             // A writable interface must preserve mutations and owner identity.
             // Only an invariant dictionary layout can satisfy this contract.
-            let ast::Expr::Tuple(pair) = &*subscript.slice else {
+            let ast::ExprKind::Tuple(pair) = subscript.slice().classify() else {
                 return Err(invalid("MutableMapping requires a key and value type"));
             };
-            let [key, value] = pair.elts.as_slice() else {
+            let Some([key, value]) = pair.elts().as_array() else {
                 return Err(invalid("MutableMapping requires a key and value type"));
             };
             let key = nested(key)?;
@@ -4190,16 +4274,16 @@ fn annotation_with_aliases(
             }
             Ok(types.dict(key, nested(value)?))
         }
-        ast::Expr::Subscript(subscript)
+        ast::ExprKind::Subscript(subscript)
             if matches!(
-                graph.resolve_type(module, &subscript.value),
+                graph.resolve_type(module, subscript.value()),
                 Some(Binding::Intrinsic(
                     Intrinsic::Mapping | Intrinsic::TYPING_MAPPING
                 ))
             ) =>
         {
-            if let ast::Expr::Tuple(pair) = &*subscript.slice
-                && let [key, value] = pair.elts.as_slice()
+            if let ast::ExprKind::Tuple(pair) = subscript.slice().classify()
+                && let Some([key, value]) = pair.elts().as_array()
                 && let key = nested(key)?
                 && matches!(
                     key,
@@ -4222,12 +4306,12 @@ fn annotation_with_aliases(
             }
             Err(invalid("Mapping needs supported key and value layouts"))
         }
-        ast::Expr::Subscript(subscript)
+        ast::ExprKind::Subscript(subscript)
             if let Some(Binding::Intrinsic(
                 kind @ (Intrinsic::ContextVar | Intrinsic::ContextToken),
-            )) = graph.resolve_type(module, &subscript.value) =>
+            )) = graph.resolve_type(module, subscript.value()) =>
         {
-            let Type::ContextVar(id) = types.context_var(nested(&subscript.slice)?) else {
+            let Type::ContextVar(id) = types.context_var(nested(subscript.slice())?) else {
                 unreachable!()
             };
             Ok(if kind == Intrinsic::ContextVar {
@@ -4236,24 +4320,24 @@ fn annotation_with_aliases(
                 Type::ContextToken(id)
             })
         }
-        ast::Expr::Subscript(subscript)
-            if graph.resolve_type(module, &subscript.value)
+        ast::ExprKind::Subscript(subscript)
+            if graph.resolve_type(module, subscript.value())
                 == Some(Binding::Intrinsic(Intrinsic::Literal)) =>
         {
             // An Enum member has its class's nominal tag representation.
             // Check existence without evaluating the annotation or creating
             // a second payload. No narrowing to a constant tag is assumed.
-            if let ast::Expr::Attribute(member) = &*subscript.slice
-                && let Some(Binding::Definition(def)) = graph.resolve_type(module, &member.value)
+            if let ast::ExprKind::Attribute(member) = subscript.slice().classify()
+                && let Some(Binding::Definition(def)) = graph.resolve_type(module, member.value())
                 && let Some(&id) = classes.ids.get(&def)
                 && let Some(values) = &classes.definitions[id].enum_members
-                && values.names.contains_key(member.attr.as_str())
+                && values.names.contains_key(member.attr().as_str())
             {
                 return Ok(classes.instance(id));
             }
-            literals::annotation(&subscript.slice, types, source).map_err(Into::into)
+            literals::annotation(subscript.slice(), types, source).map_err(Into::into)
         }
-        ast::Expr::Subscript(value)
+        ast::ExprKind::Subscript(value)
             if let Some(result) = graph.erased_generic_annotation(module, value, classes) =>
         {
             let id = result.map_err(invalid)?;
@@ -4263,9 +4347,9 @@ fn annotation_with_aliases(
                 .ok_or_else(|| invalid("generic annotation requires a linked native layout"))?;
             Ok(classes.instance(*class))
         }
-        ast::Expr::Subscript(value)
-            if annotations::collection_annotation(graph.resolve_type(module, &value.value))
-                && let item = nested(&value.slice)?
+        ast::ExprKind::Subscript(value)
+            if annotations::collection_annotation(graph.resolve_type(module, value.value()))
+                && let item = nested(value.slice())?
                 && collection_layout(types, item) =>
         {
             // Preserve the concrete owner and item order. A different kind
@@ -4273,9 +4357,9 @@ fn annotation_with_aliases(
             // either member just because its items have the same type.
             Ok(types.collection(item))
         }
-        ast::Expr::Subscript(value)
-            if annotations::sequence_annotation(graph.resolve_type(module, &value.value))
-                && let item = nested(&value.slice)?
+        ast::ExprKind::Subscript(value)
+            if annotations::sequence_annotation(graph.resolve_type(module, value.value()))
+                && let item = nested(value.slice())?
                 && (matches!(item, Type::Int | Type::Str | Type::Class(_))
                     || types.is_plain_tuple(item)
                     || types.text_enum_values(item)) =>
@@ -4285,19 +4369,19 @@ fn annotation_with_aliases(
             // The item layout stays invariant even for mutable record lists.
             Ok(types.sequence_union(types.list(item)))
         }
-        ast::Expr::Subscript(value)
-            if graph.resolve_type(module, &value.value)
+        ast::ExprKind::Subscript(value)
+            if graph.resolve_type(module, value.value())
                 == Some(Binding::Intrinsic(Intrinsic::AbstractSet))
-                && nested(&value.slice)? == Type::Str =>
+                && nested(value.slice())? == Type::Str =>
         {
             Ok(Type::StringKeys)
         }
-        ast::Expr::Subscript(value)
+        ast::ExprKind::Subscript(value)
             if let Some(Binding::Intrinsic(
                 kind @ (Intrinsic::RegexPattern | Intrinsic::RegexMatch),
-            )) = graph.resolve_type(module, &value.value) =>
+            )) = graph.resolve_type(module, value.value()) =>
         {
-            match (kind, nested(&value.slice)?) {
+            match (kind, nested(value.slice())?) {
                 (Intrinsic::RegexPattern, Type::Str) => Ok(Type::RegexPattern),
                 (Intrinsic::RegexPattern, Type::Bytes) => Ok(Type::RegexBytesPattern),
                 (Intrinsic::RegexMatch, Type::Str) => Ok(Type::RegexMatch),
@@ -4305,19 +4389,19 @@ fn annotation_with_aliases(
                 _ => Err(invalid("regex annotations require str or bytes")),
             }
         }
-        ast::Expr::Subscript(value)
-            if graph.resolve_type(module, &value.value)
+        ast::ExprKind::Subscript(value)
+            if graph.resolve_type(module, value.value())
                 == Some(Binding::Intrinsic(Intrinsic::Awaitable)) =>
         {
-            Ok(types.coroutine(nested(&value.slice)?))
+            Ok(types.coroutine(nested(value.slice())?))
         }
-        ast::Expr::Subscript(value)
+        ast::ExprKind::Subscript(value)
             if matches!(
-                graph.resolve_type(module, &value.value),
+                graph.resolve_type(module, value.value()),
                 Some(Binding::Intrinsic(Intrinsic::CompletedProcess))
             ) =>
         {
-            let capture = match nested(&value.slice)? {
+            let capture = match nested(value.slice())? {
                 Type::Str => crate::ir::ProcessCapture::TEXT,
                 Type::Bytes => crate::ir::ProcessCapture::BYTES,
                 _ => {
@@ -4326,21 +4410,21 @@ fn annotation_with_aliases(
             };
             Ok(Type::CompletedProcess(capture, None))
         }
-        ast::Expr::Subscript(value)
+        ast::ExprKind::Subscript(value)
             if matches!(
-                graph.resolve_type(module, &value.value),
+                graph.resolve_type(module, value.value()),
                 Some(Binding::Intrinsic(Intrinsic::Callable))
             ) =>
         {
             callable_annotation(
                 types,
-                &value.slice,
+                value.slice(),
                 |arg| {
-                    if let ast::Expr::Subscript(sub) = arg
-                        && graph.resolve_type(module, &sub.value)
+                    if let ast::ExprKind::Subscript(sub) = arg.classify()
+                        && graph.resolve_type(module, sub.value())
                             == Some(Binding::Intrinsic(Intrinsic::Iterator))
                     {
-                        nested(&sub.slice).map(|item| types.cursor(item))
+                        nested(sub.slice()).map(|item| types.cursor(item))
                     } else {
                         nested(arg)
                     }
@@ -4348,68 +4432,69 @@ fn annotation_with_aliases(
                 invalid,
             )
         }
-        ast::Expr::Subscript(value)
-            if graph.resolve_type(module, &value.value)
+        ast::ExprKind::Subscript(value)
+            if graph.resolve_type(module, value.value())
                 == Some(Binding::Intrinsic(Intrinsic::Optional)) =>
         {
-            if documents::annotation(graph, module, &value.slice) == Some(documents::ANY) {
+            if documents::annotation(graph, module, value.slice()) == Some(documents::ANY) {
                 return Ok(Type::ObjectValue);
             }
-            if let Some(result) = nullable_callback(&value.slice) {
+            if let Some(result) = nullable_callback(value.slice()) {
                 return result;
             }
-            Ok(types.optional(nested(&value.slice)?))
+            Ok(types.optional(nested(value.slice())?))
         }
-        ast::Expr::Subscript(value)
+        ast::ExprKind::Subscript(value)
             if matches!(
-                graph.resolve_type(module, &value.value),
+                graph.resolve_type(module, value.value()),
                 Some(Binding::Intrinsic(Intrinsic::Union))
             ) =>
         {
-            let members = if let ast::Expr::Tuple(arguments) = &*value.slice {
-                if let [ast::Expr::NoneLiteral(_), other] | [other, ast::Expr::NoneLiteral(_)] =
-                    arguments.elts.as_slice()
-                    && let Some(result) = nullable_callback(other)
+            let members = if let ast::ExprKind::Tuple(arguments) = value.slice().classify() {
+                if let Some(
+                    [ast::ExprKind::NoneLiteral(_), other] | [other, ast::ExprKind::NoneLiteral(_)],
+                ) = imre_ast::expr_pair(arguments.elts())
+                    && let Some(result) = nullable_callback(other.view())
                 {
                     return result;
                 }
                 arguments
-                    .elts
+                    .elts()
                     .iter()
                     .map(nested)
                     .collect::<StdResult<Vec<_>, _>>()?
             } else {
-                vec![nested(&value.slice)?]
+                vec![nested(value.slice())?]
             };
             annotation_union(types, classes, members).ok_or_else(|| {
                 invalid("finite unions support str | bytes and nullable exact types")
             })
         }
-        ast::Expr::Subscript(value) => match &*value.value {
-            ast::Expr::Name(name)
-                if name.id == "memoryview"
-                    && graph.resolve_type(module, &value.value).is_none() =>
+        ast::ExprKind::Subscript(value) => match value.value().classify() {
+            ast::ExprKind::Name(name)
+                if name.id() == "memoryview"
+                    && graph.resolve_type(module, value.value()).is_none() =>
             {
-                match nested(&value.slice)? {
+                match nested(value.slice())? {
                     Type::Float => Ok(Type::FloatView(None)),
                     Type::Int => Ok(Type::ByteView(None)),
                     _ => Err(invalid_at(
-                        &value.slice,
+                        value.slice(),
                         "native memoryview elements must be float or int",
                     )),
                 }
             }
             item if matches!(
-                graph.resolve_type(module, item),
+                graph.resolve_type(module, item.view()),
                 Some(Binding::Intrinsic(
                     Intrinsic::Iterable | Intrinsic::Iterator
                 ))
             ) =>
             {
-                let element = nested(&value.slice)?;
+                let element = nested(value.slice())?;
                 if owner.is_some_and(|id| classes.definitions[id].dataclass.is_some())
                     && element == Type::Str
-                    && graph.resolve_type(module, item)
+                    && graph.resolve_type(module, item.view())
                         == Some(Binding::Intrinsic(Intrinsic::Iterable))
                 {
                     Ok(Type::StringIterable)
@@ -4417,98 +4502,99 @@ fn annotation_with_aliases(
                     Ok(types.list(element))
                 }
             }
-            item if graph.resolve_type(module, item)
+            item if graph.resolve_type(module, item.view())
                 == Some(Binding::Intrinsic(Intrinsic::TYPING_IO)) =>
             {
-                match nested(&value.slice)? {
+                match nested(value.slice())? {
                     Type::Str => Ok(Type::TextIO),
                     Type::Bytes => Ok(Type::BinaryIO),
                     Type::ObjectValue
-                        if graph.resolve_type(module, &value.slice)
+                        if graph.resolve_type(module, value.slice())
                             == Some(Binding::Intrinsic(Intrinsic::Any)) =>
                     {
                         Ok(types.io_union())
                     }
                     _ => Err(invalid_at(
-                        &value.slice,
+                        value.slice(),
                         "checked IO requires str, bytes or Any",
                     )),
                 }
             }
-            item if graph.resolve_type(module, item)
+            item if graph.resolve_type(module, item.view())
                 == Some(Binding::Intrinsic(Intrinsic::ARRAY)) =>
             {
-                if nested(&value.slice)? != Type::Float {
+                if nested(value.slice())? != Type::Float {
                     return Err(invalid_at(
-                        &value.slice,
+                        value.slice(),
                         "only array[float] has native storage",
                     ));
                 }
                 Ok(Type::FloatArray(None))
             }
-            item if graph.resolve_type(module, item)
+            item if graph.resolve_type(module, item.view())
                 == Some(Binding::Intrinsic(Intrinsic::Deque)) =>
             {
-                Ok(types.deque(nested(&value.slice)?))
+                Ok(types.deque(nested(value.slice())?))
             }
-            item if graph.resolve_type(module, item)
+            item if graph.resolve_type(module, item.view())
                 == Some(Binding::Intrinsic(Intrinsic::Counter)) =>
             {
-                let key = nested(&value.slice)?;
+                let key = nested(value.slice())?;
                 if !types.table_key(key) {
                     return Err(invalid_at(
-                        &value.slice,
+                        value.slice(),
                         "Counter requires an immutable key type",
                     ));
                 }
                 Ok(types.counter(key))
             }
-            item if graph.resolve_type(module, item)
+            item if graph.resolve_type(module, item.view())
                 == Some(Binding::Intrinsic(Intrinsic::Final)) =>
             {
-                nested(&value.slice)
+                nested(value.slice())
             }
             receiver
-                if matches!(receiver, ast::Expr::Name(name) if name.id == "list")
-                    || graph.resolve_type(module, receiver)
+                if matches!(receiver, ast::ExprKind::Name(name) if name.id() == "list")
+                    || graph.resolve_type(module, receiver.view())
                         == Some(Binding::Intrinsic(Intrinsic::Named("typing.List"))) =>
             {
-                let element = if graph.resolve_type(module, &value.slice)
+                let element = if graph.resolve_type(module, value.slice())
                     == Some(Binding::Intrinsic(Intrinsic::Any))
                 {
                     Type::ObjectValue
                 } else {
-                    nested(&value.slice)?
+                    nested(value.slice())?
                 };
                 Ok(types.list(element))
             }
-            ast::Expr::Name(name)
-                if name.id == "frozenset" && graph.resolve_type(module, &value.value).is_none() =>
+            ast::ExprKind::Name(name)
+                if name.id() == "frozenset"
+                    && graph.resolve_type(module, value.value()).is_none() =>
             {
-                match nested(&value.slice)? {
+                match nested(value.slice())? {
                     Type::Str => Ok(Type::FrozenStrings),
                     Type::Int => Ok(Type::FrozenInts),
                     _ => Err(invalid("frozenset elements must be str or int")),
                 }
             }
             receiver
-                if matches!(receiver, ast::Expr::Name(name) if name.id == "set")
-                    || graph.resolve_type(module, receiver)
+                if matches!(receiver, ast::ExprKind::Name(name) if name.id() == "set")
+                    || graph.resolve_type(module, receiver.view())
                         == Some(Binding::Intrinsic(Intrinsic::Named("typing.Set"))) =>
             {
-                let element = nested(&value.slice)?;
+                let element = nested(value.slice())?;
                 if !types.table_key(element) {
                     return Err(invalid_at(
-                        &value.slice,
+                        value.slice(),
                         "set elements must be int, str, bytes, Path, or immutable scalar tuples",
                     ));
                 }
                 Ok(types.set(element))
             }
             receiver
-                if matches!(receiver, ast::Expr::Name(name) if name.id == "dict")
+                if matches!(receiver, ast::ExprKind::Name(name) if name.id() == "dict")
                     || matches!(
-                        graph.resolve_type(module, receiver),
+                        graph.resolve_type(module, receiver.view()),
                         Some(Binding::Intrinsic(
                             Intrinsic::Named("typing.Dict")
                                 | Intrinsic::DefaultDict
@@ -4517,15 +4603,15 @@ fn annotation_with_aliases(
                         ))
                     ) =>
             {
-                let ast::Expr::Tuple(arguments) = &*value.slice else {
+                let ast::ExprKind::Tuple(arguments) = value.slice().classify() else {
                     return Err(invalid("dict requires key and value types"));
                 };
-                let [key, value] = arguments.elts.as_slice() else {
+                let Some([key, value]) = arguments.elts().as_array() else {
                     return Err(invalid("dict requires key and value types"));
                 };
                 let key_type = nested(key)?;
-                if (matches!(receiver, ast::Expr::Name(name) if name.id == "dict")
-                    || graph.resolve_type(module, receiver)
+                if (matches!(receiver, ast::ExprKind::Name(name) if name.id() == "dict")
+                    || graph.resolve_type(module, receiver.view())
                         == Some(Binding::Intrinsic(Intrinsic::Named("typing.Dict"))))
                     && key_type == Type::Str
                     && graph.resolve_type(module, value) == Some(Binding::Intrinsic(Intrinsic::Any))
@@ -4539,12 +4625,12 @@ fn annotation_with_aliases(
                     ));
                 }
                 let value_type = nested(value)?;
-                if graph.resolve_type(module, receiver)
+                if graph.resolve_type(module, receiver.view())
                     == Some(Binding::Intrinsic(Intrinsic::ChainMap))
                 {
                     return Ok(types.chainmap(key_type, value_type));
                 }
-                if graph.resolve_type(module, receiver)
+                if graph.resolve_type(module, receiver.view())
                     == Some(Binding::Intrinsic(Intrinsic::DefaultDict))
                 {
                     if types.element(value_type).is_none()
@@ -4556,7 +4642,7 @@ fn annotation_with_aliases(
                         ));
                     }
                     Ok(types.default_sequence_dict(key_type, value_type))
-                } else if graph.resolve_type(module, receiver)
+                } else if graph.resolve_type(module, receiver.view())
                     == Some(Binding::Intrinsic(Intrinsic::OrderedDict))
                 {
                     Ok(types.ordered_dict(key_type, value_type))
@@ -4565,23 +4651,26 @@ fn annotation_with_aliases(
                 }
             }
             receiver
-                if matches!(receiver, ast::Expr::Name(name) if name.id == "tuple")
-                    || graph.resolve_type(module, receiver)
+                if matches!(receiver, ast::ExprKind::Name(name) if name.id() == "tuple")
+                    || graph.resolve_type(module, receiver.view())
                         == Some(Binding::Intrinsic(Intrinsic::Named("typing.Tuple"))) =>
             {
-                if let ast::Expr::Tuple(fields) = &*value.slice
-                    && let [element, ast::Expr::EllipsisLiteral(_)] = fields.elts.as_slice()
+                if let ast::ExprKind::Tuple(fields) = value.slice().classify()
+                    && let Some((element, ast::ExprKind::EllipsisLiteral(_))) = fields
+                        .elts()
+                        .as_array()
+                        .map(|[node0, node1]| (node0, node1.classify()))
                 {
                     return Ok(types.var_tuple(nested(element)?));
                 }
-                let fields = if let ast::Expr::Tuple(fields) = &*value.slice {
+                let fields = if let ast::ExprKind::Tuple(fields) = value.slice().classify() {
                     fields
-                        .elts
+                        .elts()
                         .iter()
                         .map(nested)
                         .collect::<StdResult<Vec<_>, _>>()?
                 } else {
-                    vec![nested(&value.slice)?]
+                    vec![nested(value.slice())?]
                 };
                 Ok(types.tuple(fields))
             }
@@ -4589,18 +4678,18 @@ fn annotation_with_aliases(
                 "only list[T], dict[K, V], set[T], and fixed tuple[T, ...] are supported",
             )),
         },
-        ast::Expr::BinOp(union) if union.op == ast::Operator::BitOr => {
+        ast::ExprKind::BinOp(union) if union.op() == ast::Operator::BitOr => {
             // The tagged owner already distinguishes None. An additional
             // nullable wrapper would introduce two representations of None.
-            if let (ast::Expr::NoneLiteral(_), other) | (other, ast::Expr::NoneLiteral(_)) =
-                (&*union.left, &*union.right)
-                && documents::annotation(graph, module, other) == Some(documents::ANY)
+            if let (ast::ExprKind::NoneLiteral(_), other) | (other, ast::ExprKind::NoneLiteral(_)) =
+                (union.left().classify(), union.right().classify())
+                && documents::annotation(graph, module, other.view()) == Some(documents::ANY)
             {
                 return Ok(Type::ObjectValue);
             }
-            if let (ast::Expr::NoneLiteral(_), other) | (other, ast::Expr::NoneLiteral(_)) =
-                (&*union.left, &*union.right)
-                && let Some(result) = nullable_callback(other)
+            if let (ast::ExprKind::NoneLiteral(_), other) | (other, ast::ExprKind::NoneLiteral(_)) =
+                (union.left().classify(), union.right().classify())
+                && let Some(result) = nullable_callback(other.view())
             {
                 return result;
             }
@@ -4637,19 +4726,22 @@ fn annotation_with_aliases(
 
 /// Ruff replaces surrogate escapes with U+FFFD in its analysis AST. Reject those
 /// source literals rather than silently compiling a different Python value.
-pub(crate) fn check_string(value: &ast::ExprStringLiteral, source: &str) -> StdResult<(), String> {
-    for part in value.value.iter() {
+pub(crate) fn check_string(
+    value: ast::ExprStringLiteral<'_>,
+    source: &str,
+) -> StdResult<(), String> {
+    for part in value.value().iter() {
         check_string_literal(part, source)?;
     }
     Ok(())
 }
 
 /// Checks each adjacent literal with its own raw prefix and content range.
-fn check_string_literal(value: &ast::StringLiteral, source: &str) -> StdResult<(), String> {
-    if value.flags.prefix().is_raw() {
+fn check_string_literal(value: ast::StringLiteral<'_>, source: &str) -> StdResult<(), String> {
+    if value.flags().prefix().is_raw() {
         Ok(())
     } else {
-        check_string_escapes(value, value.content_range(), source)
+        check_string_escapes(&value, value.content_range(), source)
     }
 }
 
@@ -4813,15 +4905,15 @@ struct Checker<'a> {
 
 enum Suite<'a> {
     Block,
-    Function(&'a ast::StmtFunctionDef),
+    Function(ast::StmtFunctionDef<'a>),
     Entry(&'a mut module_values::ModuleBlock),
 }
 
 impl<'a> Checker<'a> {
     fn function_body(
         &mut self,
-        definition: &ast::StmtFunctionDef,
-        statements: &[ast::Stmt],
+        definition: ast::StmtFunctionDef<'_>,
+        statements: ast::Suite<'_>,
         output: Option<&mut Vec<Statement>>,
     ) -> Result<bool, String> {
         let emitted = output.is_some();
@@ -4979,24 +5071,28 @@ impl<'a> Checker<'a> {
                 Some(Binding::Definition(id)) => {
                     // A shadowed function may have no reachable body or native signature.
                     (bound || matches!(ty, Type::Callable(_)))
-                        && self.graph.modules[id.module].parsed.syntax().body[id.statement]
+                        && self.graph.modules[id.module]
+                            .parsed
+                            .syntax()
+                            .body()
+                            .at(id.statement)
                             .is_function_def_stmt()
                 }
                 _ => false,
             }
     }
 
-    fn function_statements<'s>(&self, definition: &'s ast::StmtFunctionDef) -> &'s [ast::Stmt] {
+    fn function_statements<'s>(&self, definition: ast::StmtFunctionDef<'s>) -> ast::Suite<'s> {
         function_text::executable_body(
-            &definition.body,
-            docstring_literal(&definition.body).is_some(),
+            definition.body(),
+            docstring_literal(definition.body()).is_some(),
         )
     }
 
     /// Bind the declared parameter slots in native ABI order for inference and final lowering.
     fn bind_function_signature(
         &mut self,
-        definition: &ast::StmtFunctionDef,
+        definition: ast::StmtFunctionDef<'_>,
         signature: &Signature,
         mut bound: impl FnMut(usize),
     ) -> Result<(), String> {
@@ -5005,13 +5101,12 @@ impl<'a> Checker<'a> {
         self.asynchronous = signature.asynchronous;
         self.method_context(signature.method);
         self.context_handle = self.classes.contexts.get(&signature.id).copied();
-        self.shadow_targets = self.local_shadow_targets(&definition.body);
-        self.iteration_lists = self.iteration_list_joins(&definition.body);
+        self.shadow_targets = self.local_shadow_targets(definition.body());
+        self.iteration_lists = self.iteration_list_joins(definition.body());
         self.sequence_copies = sequences::list_copies(definition, self.graph, self.module);
         self.generator_item = self.classes.producer_items.get(&signature.id).copied();
         self.return_declaration = definition
-            .returns
-            .as_deref()
+            .returns()
             .filter(|_| {
                 self.generator_item.is_none()
                     && self.graph.modules[self.module].checks_source_contracts()
@@ -5020,7 +5115,7 @@ impl<'a> Checker<'a> {
                 module: self.module,
                 annotation: annotation.range(),
             });
-        let parameters = closed_calls::parameters(&definition.parameters);
+        let parameters = closed_calls::parameters(definition.parameters());
         for (index, (parameter, layout)) in parameters.zip(&signature.params).enumerate() {
             // Static class operations still resolve through the specialized method body.
             // The ordinary bound adapter passes its owned class in the first ABI slot.
@@ -5087,13 +5182,13 @@ impl<'a> Checker<'a> {
             bound(slot);
         }
         self.json_rows = self.private_json_rows(definition);
-        self.plan_named_generators(&definition.body);
+        self.plan_named_generators(definition.body());
         Ok(())
     }
 
     /// The index describes Python bindings. Checker slots also include
     /// compiler-created locals such as captured comprehension targets.
-    fn unshadowed_builtin(&self, expression: &ast::Expr, name: &str) -> bool {
+    fn unshadowed_builtin(&self, expression: ast::Expr<'_>, name: &str) -> bool {
         self.graph.reads_builtin(self.module, expression, name)
             && !self.names.contains_key(name)
             && !self.is_class_receiver(expression)
@@ -5101,18 +5196,18 @@ impl<'a> Checker<'a> {
             && self.local_function_binding(expression).is_none()
     }
 
-    fn builtin_name<'n>(&self, expression: &'n ast::Expr) -> Option<&'n str> {
-        let name = expression.as_name_expr()?.id.as_str();
+    fn builtin_name<'n>(&self, expression: ast::Expr<'n>) -> Option<&'n str> {
+        let name = expression.as_name_expr()?.id();
         self.unshadowed_builtin(expression, name).then_some(name)
     }
 
-    fn require_builtin(&self, expression: &ast::Expr, name: &str) -> Result<(), String> {
+    fn require_builtin(&self, expression: ast::Expr<'_>, name: &str) -> Result<(), String> {
         if self.unshadowed_builtin(expression, name) {
             Ok(())
         } else {
             Err(error(
                 self.source,
-                expression,
+                &expression,
                 &format!("cannot determine which binding of '{name}' this read uses"),
             ))
         }
@@ -5132,7 +5227,7 @@ impl<'a> Checker<'a> {
 
     fn bind_parameter(
         &mut self,
-        parameter: &ast::Parameter,
+        parameter: ast::Parameter<'_>,
         ty: Type,
         declaration: Option<TypeDeclaration>,
         default: Option<&Expr>,
@@ -5156,7 +5251,7 @@ impl<'a> Checker<'a> {
             self.shadowing_locals.insert(name.to_owned());
             slot
         } else {
-            self.declare_binding(name, ty, parameter, true, default)?
+            self.declare_binding(name, ty, &parameter, true, default)?
         };
         self.assigned.insert(slot);
         if let Some(declaration) = declaration {
@@ -5189,7 +5284,7 @@ impl<'a> Checker<'a> {
             )
             && !self.graph.modules[self.module].bindings.contains_key(name)
             && function_scope::script_value_only(
-                &self.graph.modules[self.module].parsed.syntax().body,
+                self.graph.modules[self.module].parsed.syntax().body(),
                 name,
             )
         {
@@ -5351,7 +5446,7 @@ impl<'a> Checker<'a> {
 
     fn writable_field_value(
         &self,
-        attribute: &ast::ExprAttribute,
+        attribute: ast::ExprAttribute<'_>,
         receiver: Expr,
     ) -> Result<(Expr, usize, Type), String> {
         let receiver = Self::exception_record(receiver);
@@ -5360,14 +5455,14 @@ impl<'a> Checker<'a> {
             return Ok((receiver, field, ty));
         }
         if let Type::Class(class) = receiver.ty {
-            if self.native_mock(class) && attribute.attr.as_str() == "return_value" {
+            if self.native_mock(class) && attribute.attr().as_str() == "return_value" {
                 return Err(
-                    self.unsupported_builtin("unittest.mock return value assignment", attribute)
+                    self.unsupported_builtin("unittest.mock return value assignment", &attribute)
                 );
             }
             let declaration = &self.classes.declarations.definitions[class];
             if let Some(children) = self.classes.child_sequences.get(&class)
-                && declaration.fields[children.slot].name == attribute.attr.as_str()
+                && declaration.fields[children.slot].name == attribute.attr().as_str()
                 && !(self.class == Some(class)
                     && self.super_initializer.is_some()
                     && self.module == declaration.definition.module
@@ -5375,12 +5470,12 @@ impl<'a> Checker<'a> {
             {
                 return Err(error(
                     self.source,
-                    attribute,
+                    &attribute,
                     "a recursive child sequence is writable only in its first constructor assignment",
                 ));
             }
             if let Some(&(field, target)) = self.classes.parent_links.get(&class)
-                && declaration.fields[field].name == attribute.attr.as_str()
+                && declaration.fields[field].name == attribute.attr().as_str()
                 && !(self.class == Some(class)
                     && self.super_initializer.is_some()
                     && self.module == declaration.definition.module
@@ -5388,23 +5483,23 @@ impl<'a> Checker<'a> {
             {
                 return Err(error(
                     self.source,
-                    attribute,
+                    &attribute,
                     "a recursive parent link is writable only in its first constructor assignment",
                 ));
             }
             if self.classes.parsers.namespace(class) {
                 return Err(error(
                     self.source,
-                    attribute,
+                    &attribute,
                     "argparse namespace fields are read-only",
                 ));
             }
             if declaration.fields.iter().any(|field| {
-                field.name == attribute.attr.as_str()
+                field.name == attribute.attr().as_str()
                     && field.module != self.module
                     && self.graph.modules[field.module].is_bundled("uuid")
             }) {
-                return Err(error(self.source, attribute, "UUID fields are read-only"));
+                return Err(error(self.source, &attribute, "UUID fields are read-only"));
             }
             if declaration
                 .dataclass
@@ -5414,18 +5509,18 @@ impl<'a> Checker<'a> {
             {
                 return Err(error(
                     self.source,
-                    attribute,
+                    &attribute,
                     "frozen dataclass fields cannot be reassigned",
                 ));
             }
             if self.classes.methods[class]
-                .get(attribute.attr.as_str())
+                .get(attribute.attr().as_str())
                 .is_some_and(|signature| {
                     signature.method.unwrap().kind(self.classes.declarations)
                         == crate::classes::MethodKind::Property
                 })
             {
-                return Err(error(self.source, attribute, "properties are read-only"));
+                return Err(error(self.source, &attribute, "properties are read-only"));
             }
         }
         self.field_value(attribute, receiver)
@@ -5445,11 +5540,11 @@ impl<'a> Checker<'a> {
 
     fn unsupported_set_method(
         &self,
-        attribute: &ast::ExprAttribute,
+        attribute: ast::ExprAttribute<'_>,
         receiver: Option<Type>,
     ) -> Option<&'static str> {
         let operation = matches!(
-            attribute.attr.as_str(),
+            attribute.attr().as_str(),
             "__and__"
                 | "__rand__"
                 | "__or__"
@@ -5459,7 +5554,7 @@ impl<'a> Checker<'a> {
                 | "__xor__"
                 | "__rxor__"
         );
-        let name = match attribute.attr.as_str() {
+        let name = match attribute.attr().as_str() {
             _ if operation => "set binary operator",
             "__iand__" | "__ior__" | "__isub__" | "__ixor__" => "set in-place operator",
             "union" => "set.union",
@@ -5467,7 +5562,7 @@ impl<'a> Checker<'a> {
             "difference_update" => "set.difference_update",
             "intersection_update" => "set.intersection_update",
             "symmetric_difference_update" => "set.symmetric_difference_update",
-            "add" if self.unshadowed_builtin(&attribute.value, "set") => "set.add",
+            "add" if self.unshadowed_builtin(attribute.value(), "set") => "set.add",
             "copy" => "set.copy",
             "issuperset" => "set.issuperset",
             "__iter__" => "set.__iter__",
@@ -5481,14 +5576,14 @@ impl<'a> Checker<'a> {
             _ => return None,
         };
         if matches!(receiver, Some(Type::Set(_)))
-            || self.unshadowed_builtin(&attribute.value, "set")
+            || self.unshadowed_builtin(attribute.value(), "set")
         {
             return Some(name);
         }
         if matches!(receiver, Some(Type::FrozenStrings | Type::FrozenInts))
-            || self.unshadowed_builtin(&attribute.value, "frozenset")
+            || self.unshadowed_builtin(attribute.value(), "frozenset")
         {
-            return Some(match attribute.attr.as_str() {
+            return Some(match attribute.attr().as_str() {
                 _ if operation => name,
                 "__class_getitem__" => "frozenset.__class_getitem__",
                 "__iter__" => "frozenset.__iter__",
@@ -5507,13 +5602,13 @@ impl<'a> Checker<'a> {
 
     fn unsupported_float_attribute(
         &self,
-        attribute: &ast::ExprAttribute,
+        attribute: ast::ExprAttribute<'_>,
         receiver: Type,
     ) -> Option<&'static str> {
-        if receiver != Type::Float && !self.unshadowed_builtin(&attribute.value, "float") {
+        if receiver != Type::Float && !self.unshadowed_builtin(attribute.value(), "float") {
             return None;
         }
-        match attribute.attr.as_str() {
+        match attribute.attr().as_str() {
             "real" | "imag" => Some("float components"),
             "fromhex" => Some("float.fromhex"),
             "hex" => Some("float.hex"),
@@ -5527,37 +5622,37 @@ impl<'a> Checker<'a> {
     fn record_member(
         &mut self,
         receiver: Expr,
-        attribute: &ast::ExprAttribute,
+        attribute: ast::ExprAttribute<'_>,
     ) -> Result<std::ops::ControlFlow<Expr, Expr>, String> {
         if let Some(layouts) = self.types.exact_record_union(receiver.ty) {
             return self
                 .read_union_attribute(layouts, receiver, attribute)
                 .map(std::ops::ControlFlow::Break);
         }
-        if let Some(field) = self.setup_field(receiver.ty, attribute.attr.as_str()) {
+        if let Some(field) = self.setup_field(receiver.ty, attribute.attr().as_str()) {
             return self
                 .read_setup_field(receiver, attribute, field)
                 .map(std::ops::ControlFlow::Break);
         }
         if let Type::Class(class) = receiver.ty
-            && let Some(ty) = self.interface_data_type(class, attribute.attr.as_str())
+            && let Some(ty) = self.interface_data_type(class, attribute.attr().as_str())
         {
             return self
                 .interface_data_read(attribute, class, receiver, ty)
                 .map(std::ops::ControlFlow::Break);
         }
         if let Type::Class(class) = receiver.ty
-            && (self.classes.methods[class].contains_key(attribute.attr.as_str())
-                || self.implicit_documentation(class, attribute.attr.as_str())
-                || (self.graph.receiver_method(attribute.attr.as_str())
+            && (self.classes.methods[class].contains_key(attribute.attr().as_str())
+                || self.implicit_documentation(class, attribute.attr().as_str())
+                || (self.graph.receiver_method(attribute.attr().as_str())
                     && self.classes.declarations.definitions[class]
                         .concrete_methods
-                        .contains(attribute.attr.as_str()))
-                || (attribute.attr.as_str() == "__float__" && self.decimal_class(class))
+                        .contains(attribute.attr().as_str()))
+                || (attribute.attr().as_str() == "__float__" && self.decimal_class(class))
                 || matches!(
                     self.classes.declarations.definitions[class]
                         .static_bindings
-                        .get(attribute.attr.as_str()),
+                        .get(attribute.attr().as_str()),
                     Some(
                         crate::classes::ClassValue::Runtime { .. }
                             | crate::classes::ClassValue::String(_)
@@ -5578,7 +5673,7 @@ impl<'a> Checker<'a> {
     /// proves the slot is populated only at this load.
     fn loaded_field(
         &self,
-        attribute: &ast::ExprAttribute,
+        attribute: ast::ExprAttribute<'_>,
         receiver: Expr,
         field: usize,
         ty: Type,
@@ -5647,8 +5742,8 @@ impl<'a> Checker<'a> {
                 kind: ExprKind::Builtin(Builtin::UnionProject, vec![present]),
             };
         }
-        if let Some(name) = attribute.value.as_name_expr()
-            && let Some(&slot) = self.names.get(name.id.as_str())
+        if let Some(name) = attribute.value().as_name_expr()
+            && let Some(&slot) = self.names.get(name.id())
             && self
                 .present_fields
                 .iter()
@@ -5666,39 +5761,39 @@ impl<'a> Checker<'a> {
 
     fn field_value(
         &self,
-        attribute: &ast::ExprAttribute,
+        attribute: ast::ExprAttribute<'_>,
         receiver: Expr,
     ) -> Result<(Expr, usize, Type), String> {
         if let Some(method) = self.unsupported_set_method(attribute, Some(receiver.ty)) {
-            return Err(self.unsupported_builtin(method, attribute));
+            return Err(self.unsupported_builtin(method, &attribute));
         }
         if receiver.ty == Type::CodecInfo
             && matches!(
-                attribute.attr.as_str(),
+                attribute.attr().as_str(),
                 "_is_text_encoding" | "incrementaldecoder" | "incrementalencoder"
             )
         {
-            return Err(self.unsupported_builtin(attribute.attr.as_str(), attribute));
+            return Err(self.unsupported_builtin(attribute.attr().as_str(), &attribute));
         }
-        if matches!(receiver.ty, Type::Coroutine(_)) && attribute.attr.as_str() == "cr_origin" {
-            return Err(self.unsupported_builtin("coroutine.cr_origin", attribute));
+        if matches!(receiver.ty, Type::Coroutine(_)) && attribute.attr().as_str() == "cr_origin" {
+            return Err(self.unsupported_builtin("coroutine.cr_origin", &attribute));
         }
         if let Some(name) = self.unsupported_float_attribute(attribute, receiver.ty) {
-            return Err(self.unsupported_builtin(name, attribute));
+            return Err(self.unsupported_builtin(name, &attribute));
         }
-        if receiver.ty == Type::BinaryIO && matches!(attribute.attr.as_str(), "name" | "mode") {
-            return Err(self.unsupported_builtin("binary file metadata", attribute));
+        if receiver.ty == Type::BinaryIO && matches!(attribute.attr().as_str(), "name" | "mode") {
+            return Err(self.unsupported_builtin("binary file metadata", &attribute));
         }
-        if attribute.attr.as_str() == "readinto"
+        if attribute.attr().as_str() == "readinto"
             && matches!(receiver.ty, Type::BinaryIO | Type::BytesIO)
         {
-            return Err(self.unsupported_builtin("binary readinto", attribute));
+            return Err(self.unsupported_builtin("binary readinto", &attribute));
         }
-        if receiver.ty == Type::BytesIO && attribute.attr.as_str() == "getbuffer" {
-            return Err(self.unsupported_builtin("BytesIO.getbuffer", attribute));
+        if receiver.ty == Type::BytesIO && attribute.attr().as_str() == "getbuffer" {
+            return Err(self.unsupported_builtin("BytesIO.getbuffer", &attribute));
         }
-        if receiver.ty == Type::BinaryIO && attribute.attr.as_str() == "writelines" {
-            return Err(self.unsupported_builtin("binary writelines", attribute));
+        if receiver.ty == Type::BinaryIO && attribute.attr().as_str() == "writelines" {
+            return Err(self.unsupported_builtin("binary writelines", &attribute));
         }
         if let Type::Class(class) = receiver.ty
             && self.native_mock(class)
@@ -5706,62 +5801,62 @@ impl<'a> Checker<'a> {
                 != self.classes.declarations.definitions[class]
                     .definition
                     .module
-            && matches!(attribute.attr.as_str(), "_node" | "_nodes")
+            && matches!(attribute.attr().as_str(), "_node" | "_nodes")
         {
             return Err(error(
                 self.source,
-                attribute,
+                &attribute,
                 "private native mock storage is not a Python attribute",
             ));
         }
         let receiver = if let Type::Class(class) = receiver.ty
             && self.native_mock(class)
-            && Self::mock_state_member(attribute.attr.as_str())
+            && Self::mock_state_member(attribute.attr().as_str())
         {
             self.mock_node(receiver, class)
         } else {
             receiver
         };
         let Type::Class(class) = receiver.ty else {
-            if attribute.ctx == ast::ExprContext::Store
-                && let Some(Binding::Module(owner)) = self.resolve(&attribute.value)
+            if attribute.ctx() == ast::ExprContext::Store
+                && let Some(Binding::Module(owner)) = self.resolve(attribute.value())
                 && self.graph.modules[owner].is_program_source()
             {
                 // All importers must observe the write to the same live namespace.
-                return Err(self.unsupported_builtin("a module attribute write", attribute));
+                return Err(self.unsupported_builtin("a module attribute write", &attribute));
             }
             if matches!(receiver.ty, Type::FunctionValue | Type::Callable(_))
                 && self.types.has_reflected_functions()
-                && let Err(reason) = self.function_list_layout(attribute.attr.as_str())
+                && let Err(reason) = self.function_list_layout(attribute.attr().as_str())
             {
-                return Err(error(self.source, attribute, &reason));
+                return Err(error(self.source, &attribute, &reason));
             }
             return Err(error(
                 self.source,
-                attribute,
+                &attribute,
                 "field access requires a fixed class instance",
             ));
         };
         let (field, ty) = self
-            .declared_field(class, attribute.attr.as_str())
+            .declared_field(class, attribute.attr().as_str())
             .ok_or_else(|| {
                 let record = &self.classes.declarations.definitions[class];
-                if attribute.ctx == ast::ExprContext::Store
+                if attribute.ctx() == ast::ExprContext::Store
                     && record.fields.is_empty()
-                    && record.node.arguments.is_none()
-                    && record.node.decorator_list.is_empty()
+                    && record.node().arguments().is_none()
+                    && record.node().decorator_list().is_empty()
                     && self.graph.modules[record.definition.module].is_program_source()
                 {
-                    return self.unsupported_builtin("an instance dictionary write", attribute);
+                    return self.unsupported_builtin("an instance dictionary write", &attribute);
                 }
                 self.missing_class_member(
                     class,
-                    attribute.attr.as_str(),
-                    attribute,
+                    attribute.attr().as_str(),
+                    &attribute,
                     "unknown field; dynamic attributes and first-class methods are unsupported",
                 )
             })?;
-        if attribute.ctx == ast::ExprContext::Load
+        if attribute.ctx() == ast::ExprContext::Load
             && self.classes.children_slot(class, field)
             && !self
                 .classes
@@ -5770,11 +5865,11 @@ impl<'a> Checker<'a> {
         {
             return Err(error(
                 self.source,
-                attribute,
+                &attribute,
                 "a recursive child sequence cannot escape its owner",
             ));
         }
-        if ty == Type::Unrepresented && attribute.ctx == ast::ExprContext::Load {
+        if ty == Type::Unrepresented && attribute.ctx() == ast::ExprContext::Load {
             return Ok((receiver, field, self.read_field_type(class, field)?));
         }
         Ok((receiver, field, ty))
@@ -5798,6 +5893,15 @@ impl<'a> Checker<'a> {
     }
 
     /// Optional and finite-union promotions are explicit; containers stay invariant.
+    fn coerce_expression(
+        &self,
+        value: Expr,
+        expected: Type,
+        site: ast::Expr<'_>,
+    ) -> Result<Expr, String> {
+        self.coerce(value, expected, &site)
+    }
+
     fn coerce(&self, value: Expr, expected: Type, node: &impl Ranged) -> Result<Expr, String> {
         self.keep_module_list_layout(&value);
         if matches!(value.ty, Type::PythonAst(_))
@@ -6358,25 +6462,25 @@ impl<'a> Checker<'a> {
         &mut self,
         value: Expr,
         expected: Type,
-        site: &ast::Expr,
+        site: ast::Expr<'_>,
     ) -> Result<Expr, String> {
         if self.types.is_len_argument(expected) {
-            self.pack_len_value(value, site)
+            self.pack_len_value(value, &site)
         } else if self.types.is_callback_argument(expected) {
             self.pack_callback_value(value, site, expected)
         } else {
-            self.coerce(value, expected, site)
+            self.coerce(value, expected, &site)
         }
     }
 
     /// Context determines empty literals and optional elements at storage boundaries.
-    fn expr_expected(&mut self, expression: &ast::Expr, expected: Type) -> Result<Expr, String> {
+    fn expr_expected(&mut self, expression: ast::Expr<'_>, expected: Type) -> Result<Expr, String> {
         self.expr_expected_from(expression, expected, None)
     }
 
     fn expr_expected_from(
         &mut self,
-        expression: &ast::Expr,
+        expression: ast::Expr<'_>,
         expected: Type,
         declaration: Option<TypeDeclaration>,
     ) -> Result<Expr, String> {
@@ -6384,7 +6488,7 @@ impl<'a> Checker<'a> {
             expression,
             expected,
             |_, _| false,
-            Self::coerce,
+            Self::coerce_expression,
             declaration,
         )
     }
@@ -6411,7 +6515,7 @@ impl<'a> Checker<'a> {
 
     fn annotated_local_value(
         &mut self,
-        source: &ast::Expr,
+        source: ast::Expr<'_>,
         expected: Type,
         declaration: TypeDeclaration,
     ) -> Result<Expr, String> {
@@ -6421,7 +6525,7 @@ impl<'a> Checker<'a> {
                 expected,
                 |_, _| false,
                 |checker, value, expected, site| {
-                    checker.coerce_supplied_result(value, expected, site)
+                    checker.coerce_supplied_result(value, expected, &site)
                 },
                 Some(declaration),
             )
@@ -6439,14 +6543,14 @@ impl<'a> Checker<'a> {
     /// while checking ordinary operands in the declared parameter's context.
     fn expr_expected_or(
         &mut self,
-        expression: &ast::Expr,
+        expression: ast::Expr<'_>,
         expected: Type,
         alternative: Option<Type>,
     ) -> Result<Expr, String> {
         self.expr_expected_if(expression, expected, |_, ty| alternative == Some(ty))
     }
 
-    fn sequence_operand(&mut self, operand: &ast::Expr, expected: Type) -> Result<Expr, String> {
+    fn sequence_operand(&mut self, operand: ast::Expr<'_>, expected: Type) -> Result<Expr, String> {
         self.expr_expected_if(operand, expected, |checker, ty| {
             checker.types.sequence_layout(ty) == expected
         })
@@ -6455,20 +6559,26 @@ impl<'a> Checker<'a> {
     /// Preserve a permitted alternative for a caller that supplies its own conversion.
     fn expr_expected_if(
         &mut self,
-        expression: &ast::Expr,
+        expression: ast::Expr<'_>,
         expected: Type,
         alternative: impl Fn(&Self, Type) -> bool,
     ) -> Result<Expr, String> {
-        self.expr_in_context(expression, expected, alternative, Self::coerce, None)
+        self.expr_in_context(
+            expression,
+            expected,
+            alternative,
+            Self::coerce_expression,
+            None,
+        )
     }
 
     /// Lower operands normally and let the destination check the resulting value.
     fn expr_in_context(
         &mut self,
-        expression: &ast::Expr,
+        expression: ast::Expr<'_>,
         expected: Type,
         alternative: impl Fn(&Self, Type) -> bool,
-        coerce: impl Fn(&Self, Expr, Type, &ast::Expr) -> Result<Expr, String>,
+        coerce: impl Fn(&Self, Expr, Type, ast::Expr<'_>) -> Result<Expr, String>,
         declaration: Option<TypeDeclaration>,
     ) -> Result<Expr, String> {
         self.expr_in_context_for(
@@ -6482,13 +6592,13 @@ impl<'a> Checker<'a> {
 
     fn expr_in_context_for(
         &mut self,
-        expression: &ast::Expr,
+        expression: ast::Expr<'_>,
         expected: Type,
         alternative: impl Fn(&Self, Type) -> bool,
-        coerce: impl Fn(&mut Self, Expr, Type, &ast::Expr) -> Result<Expr, String>,
+        coerce: impl Fn(&mut Self, Expr, Type, ast::Expr<'_>) -> Result<Expr, String>,
         declaration: Option<TypeDeclaration>,
     ) -> Result<Expr, String> {
-        let coerce = |checker: &mut Self, value, ty, site: &ast::Expr| {
+        let coerce = |checker: &mut Self, value, ty, site: ast::Expr<'_>| {
             coerce(checker, value, ty, site).map_err(|e| e.expected_from(declaration, site.range()))
         };
         let target = self.types.payload(expected).unwrap_or(expected);
@@ -6512,8 +6622,8 @@ impl<'a> Checker<'a> {
             return coerce(self, value, expected, expression);
         }
         if matches!(expected, Type::ContextVar(_))
-            && let ast::Expr::Call(call) = expression
-            && self.resolve(&call.func) == Some(Binding::Intrinsic(Intrinsic::ContextVar))
+            && let ast::ExprKind::Call(call) = expression.classify()
+            && self.resolve(call.func()) == Some(Binding::Intrinsic(Intrinsic::ContextVar))
         {
             return self.context_constructor(call, self.types.context_value(expected));
         }
@@ -6542,22 +6652,22 @@ impl<'a> Checker<'a> {
         }
         // A record can carry user fields with distinct types. An expected scalar type
         // permits reading such a field; the runtime checks its actual representation.
-        if let ast::Expr::Attribute(attr) = expression
-            && let ast::Expr::Name(owner) = &*attr.value
+        if let ast::ExprKind::Attribute(attr) = expression.classify()
+            && let ast::ExprKind::Name(owner) = attr.value().classify()
             && self
                 .names
-                .get(owner.id.as_str())
+                .get(owner.id())
                 .is_some_and(|&slot| self.locals[slot] == Type::LogRecord)
             && matches!(
                 self.types.payload(expected).unwrap_or(expected),
                 Type::Str | Type::Int | Type::Float | Type::Bool | Type::Bytes | Type::None
             )
         {
-            let record = self.expr(&attr.value)?;
+            let record = self.expr(attr.value())?;
             return Ok(logging_records::op(
                 ir::LogRecordOperation::Read,
                 expected,
-                vec![record, unpacking::string(attr.attr.as_str())],
+                vec![record, unpacking::string(attr.attr().as_str())],
             ));
         }
         // During signature discovery a live display can supply a
@@ -6573,7 +6683,7 @@ impl<'a> Checker<'a> {
             return coerce(self, value, expected, expression);
         }
         if expected == Type::JsonObject
-            && matches!(expression, ast::Expr::Dict(_))
+            && matches!(expression.classify(), ast::ExprKind::Dict(_))
             && documents::constant(expression)
         {
             let doc = self.document_literal(expression, documents::MAP)?.unwrap();
@@ -6615,30 +6725,32 @@ impl<'a> Checker<'a> {
                 ),
             });
         }
-        if let ast::Expr::Call(call) = expression
-            && let Some(arguments) = call.arguments.args.split_first()
-            && self.is_defaultdict_constructor(&call.func)
+        if let ast::ExprKind::Call(call) = expression.classify()
+            && let Some(arguments) = call.arguments().args().split_first()
+            && self.is_defaultdict_constructor(call.func())
             && let Some(raised) = self.defaultdict_factory_error(call, arguments, expected)?
         {
             return Ok(raised);
         }
-        if let ast::Expr::Call(call) = expression
+        if let ast::ExprKind::Call(call) = expression.classify()
             && let Some(shape) = self.types.mapping(concrete)
             && concrete == self.types.dict(shape.0, shape.1)
             && let Some(result) = self.copied_factory_mapping(call, shape)?
         {
             return coerce(self, result, expected, expression);
         }
-        if let ast::Expr::Call(call) = expression
+        if let ast::ExprKind::Call(call) = expression.classify()
             && let Some(shape) = self.types.mapping(concrete)
             && let Some(result) = self.fromkeys_call(call, Some(shape))?
         {
             return coerce(self, result, expected, expression);
         }
-        if concrete == Type::StringIterable && matches!(expression, ast::Expr::List(_)) {
+        if concrete == Type::StringIterable
+            && matches!(expression.classify(), ast::ExprKind::List(_))
+        {
             concrete = self.types.list(Type::Str);
         }
-        if matches!(expression, ast::Expr::List(_))
+        if matches!(expression.classify(), ast::ExprKind::List(_))
             && let Some(members) = self.types.members(concrete)
         {
             let mut lists = members
@@ -6670,7 +6782,7 @@ impl<'a> Checker<'a> {
                 .any(|p| !p.kind.accepts_positional())
         {
             let value =
-                self.callable_value(signature, None, Some(Type::FunctionValue), expression)?;
+                self.callable_value(signature, None, Some(Type::FunctionValue), &expression)?;
             return coerce(self, value, expected, expression);
         }
         if matches!(concrete, Type::Callable(_)) {
@@ -6699,7 +6811,7 @@ impl<'a> Checker<'a> {
                 {
                     return Err(error(
                         self.source,
-                        expression,
+                        &expression,
                         "expected a compatible record class constructor",
                     ));
                 }
@@ -6714,7 +6826,7 @@ impl<'a> Checker<'a> {
             }
             let binding = self.resolve(expression);
             if binding == Some(Binding::Intrinsic(Intrinsic::JsonLoads)) {
-                let value = self.json_load_callable(None, Some(concrete), expression)?;
+                let value = self.json_load_callable(None, Some(concrete), &expression)?;
                 return coerce(self, value, expected, expression);
             }
             if let Some(Binding::Intrinsic(
@@ -6730,20 +6842,20 @@ impl<'a> Checker<'a> {
             if let Some(Binding::Definition(definition)) = binding
                 && let Some(signature) = self.functions.get(&definition)
             {
-                let value = self.callable_value(signature, None, Some(concrete), expression)?;
+                let value = self.callable_value(signature, None, Some(concrete), &expression)?;
                 let value = coerce(self, value, expected, expression)?;
                 return Ok(value);
             }
-            if let ast::Expr::Attribute(attribute) = expression
+            if let ast::ExprKind::Attribute(attribute) = expression.classify()
                 && self.resolve(expression).is_none()
             {
-                if let Some(class) = self.class_reference(&attribute.value) {
+                if let Some(class) = self.class_reference(attribute.value()) {
                     let value = self.class_attribute(attribute, class, None, Some(concrete))?;
                     return coerce(self, value, expected, expression);
                 }
-                let receiver = Self::weak_target(self.expr(&attribute.value)?);
+                let receiver = Self::weak_target(self.expr(attribute.value())?);
                 if let Some(wrapped) = self.callable_attribute(&receiver, attribute)? {
-                    return self.coerce(wrapped, expected, expression);
+                    return self.coerce(wrapped, expected, &expression);
                 }
                 if matches!(
                     receiver.ty,
@@ -6752,28 +6864,28 @@ impl<'a> Checker<'a> {
                         | Type::TextIO
                         | Type::TextWrapper
                         | Type::StringIO
-                ) && attribute.attr.as_str() == "readline"
+                ) && attribute.attr().as_str() == "readline"
                 {
                     let value = self.readline_value(receiver, attribute)?;
-                    return self.coerce(value, expected, expression);
+                    return self.coerce(value, expected, &expression);
                 }
-                if receiver.ty == Type::JsonDecoder && attribute.attr.as_str() == "decode" {
+                if receiver.ty == Type::JsonDecoder && attribute.attr().as_str() == "decode" {
                     let value =
-                        self.json_load_callable(Some(receiver), Some(concrete), expression)?;
+                        self.json_load_callable(Some(receiver), Some(concrete), &expression)?;
                     return coerce(self, value, expected, expression);
                 }
                 if let Some(element) = self.types.deque_element(receiver.ty) {
                     let value = self.deque_attribute(attribute, receiver, element)?;
                     return coerce(self, value, expected, expression);
                 }
-                if let Some(field) = self.partial_attribute(&receiver, attribute.attr.as_str()) {
-                    return self.coerce(field, expected, expression);
+                if let Some(field) = self.partial_attribute(&receiver, attribute.attr().as_str()) {
+                    return self.coerce(field, expected, &expression);
                 }
                 if let Type::Class(class) = receiver.ty
                     && self.classes.declarations.definitions[class]
                         .fields
                         .iter()
-                        .any(|field| field.name == attribute.attr.as_str())
+                        .any(|field| field.name == attribute.attr().as_str())
                 {
                     let (owner, field, ty) = self.field_value(attribute, receiver)?;
                     let value = self.loaded_field(attribute, owner, field, ty);
@@ -6790,97 +6902,104 @@ impl<'a> Checker<'a> {
                 }
                 return Err(error(
                     self.source,
-                    expression,
+                    &expression,
                     "expected a fixed bound method",
                 ));
             }
         }
-        let value = match expression {
-            ast::Expr::Dict(dict) if concrete == Type::Unrepresented && dict.items.is_empty() => {
-                self.defer_layout_error(expression);
+        let value = match expression.classify() {
+            ast::ExprKind::Dict(dict)
+                if concrete == Type::Unrepresented && dict.items().is_empty() =>
+            {
+                self.defer_layout_error(&expression);
                 Expr::unrepresented()
             }
-            ast::Expr::Dict(dict) if let Some(entries) = self.types.read_only_entries(concrete) => {
+            ast::ExprKind::Dict(dict)
+                if let Some(entries) = self.types.read_only_entries(concrete) =>
+            {
                 if entries.0 == Type::ObjectValue
-                    && dict.items.iter().any(|pair| pair.key.is_none())
+                    && dict.items().iter().any(|pair| pair.key.is_none())
                 {
                     return Err(
-                        self.unsupported_builtin("expansion into a boxed-key mapping", dict)
+                        self.unsupported_builtin("expansion into a boxed-key mapping", &dict)
                     );
                 }
                 let value = self.dictionary(dict, Some(entries), None)?;
-                self.coerce(value, concrete, expression)?
+                self.coerce(value, concrete, &expression)?
             }
-            ast::Expr::DictComp(_)
+            ast::ExprKind::DictComp(_)
                 if let Some((key, value)) = self.types.read_only_entries(concrete) =>
             {
                 let owner = self.comprehension(expression, Some(self.types.dict(key, value)))?;
-                self.coerce(owner, concrete, expression)?
+                self.coerce(owner, concrete, &expression)?
             }
-            ast::Expr::Lambda(lambda) if concrete == Type::Unrepresented => {
+            ast::ExprKind::Lambda(lambda) if concrete == Type::Unrepresented => {
                 self.lambda_value(lambda, None, None)?
             }
-            ast::Expr::Lambda(lambda) => {
+            ast::ExprKind::Lambda(lambda) => {
                 let (params, returns) = self.types.signature(concrete).ok_or_else(|| {
                     error(
                         self.source,
-                        lambda,
+                        &lambda,
                         "a lambda requires an exact Callable context",
                     )
                 })?;
                 self.lambda_value(lambda, Some(params), Some(returns))?
             }
-            ast::Expr::Named(named) => { self.named_expression(named, Some(expected)) }?,
-            ast::Expr::If(value) => self.conditional(value, Some(expected), declaration)?,
-            ast::Expr::BoolOp(value) => self.boolean_value(value, Some(expected))?,
-            ast::Expr::Subscript(subscript)
-                if matches!(&*subscript.slice, ast::Expr::Slice(_))
+            ast::ExprKind::Named(named) => { self.named_expression(named, Some(expected)) }?,
+            ast::ExprKind::If(value) => self.conditional(value, Some(expected), declaration)?,
+            ast::ExprKind::BoolOp(value) => self.boolean_value(value, Some(expected))?,
+            ast::ExprKind::Subscript(subscript)
+                if matches!(subscript.slice().classify(), ast::ExprKind::Slice(_))
                     && (matches!(concrete, Type::Str | Type::Bytes)
                         || self.types.element(concrete).is_some()) =>
             {
                 {
-                    let receiver = self.expr_expected(&subscript.value, concrete)?;
-                    let slice = subscript.slice.as_slice_expr().expect("checked slice");
+                    let receiver = self.expr_expected(subscript.value(), concrete)?;
+                    let slice = subscript.slice().as_slice_expr().expect("checked slice");
                     self.slice(receiver, slice)
                 }?
             }
-            ast::Expr::Dict(dict) if let Some(fields) = self.types.dictionary_fields(concrete) => {
+            ast::ExprKind::Dict(dict)
+                if let Some(fields) = self.types.dictionary_fields(concrete) =>
+            {
                 self.typed_display(dict, concrete, &fields)?
             }
-            ast::Expr::DictComp(_) if self.types.dictionary_fields(concrete).is_some() => {
+            ast::ExprKind::DictComp(_) if self.types.dictionary_fields(concrete).is_some() => {
                 return Err(error(
                     self.source,
-                    expression,
+                    &expression,
                     "TypedDict requires a checked dictionary display",
                 ));
             }
-            ast::Expr::ListComp(_) | ast::Expr::DictComp(_) | ast::Expr::SetComp(_) => {
+            ast::ExprKind::ListComp(_) | ast::ExprKind::DictComp(_) | ast::ExprKind::SetComp(_) => {
                 self.comprehension(expression, Some(concrete))?
             }
-            ast::Expr::Dict(dict) if self.types.mapping(concrete).is_some() => {
+            ast::ExprKind::Dict(dict) if self.types.mapping(concrete).is_some() => {
                 { self.dictionary(dict, self.types.mapping(concrete), declaration) }?
             }
-            ast::Expr::Set(set) if self.types.set_element(concrete).is_some() => {
+            ast::ExprKind::Set(set) if self.types.set_element(concrete).is_some() => {
                 self.set_literal(set, self.types.set_element(concrete), declaration)?
             }
-            ast::Expr::Call(call)
+            ast::ExprKind::Call(call)
                 if self.types.element(concrete).is_some()
-                    && (self.unshadowed_builtin(&call.func, "list")
-                        || self.unshadowed_builtin(&call.func, "sorted")) =>
+                    && (self.unshadowed_builtin(call.func(), "list")
+                        || self.unshadowed_builtin(call.func(), "sorted")) =>
             {
-                if matches!(&*call.func, ast::Expr::Name(name) if name.id == "sorted") {
+                if matches!(call.func().classify(), ast::ExprKind::Name(name) if name.id() == "sorted")
+                {
                     self.sorted_call(call, self.types.element(concrete))?
                 } else {
                     self.list_call(call, self.types.element(concrete))?
                 }
             }
-            ast::Expr::Attribute(attr)
-                if attr.attr.as_str() == "maps"
+            ast::ExprKind::Attribute(attr)
+                if attr.attr().as_str() == "maps"
                     && let Some(dict) = self.types.element(concrete)
                     && let Some((key, value)) = self.types.mapping(dict)
                     && self.types.dict(key, value) == dict
-                    && let ast::Expr::Call(call) = &*attr.value
-                    && self.resolve(&call.func)
+                    && let ast::ExprKind::Call(call) = attr.value().classify()
+                    && self.resolve(call.func())
                         == Some(Binding::Intrinsic(Intrinsic::ChainMap)) =>
             {
                 // A typed list target supplies the dictionary shape for an
@@ -6891,23 +7010,23 @@ impl<'a> Checker<'a> {
                     kind: ExprKind::Builtin(Builtin::ChainMapMaps, vec![owner]),
                 }
             }
-            ast::Expr::Call(call)
+            ast::ExprKind::Call(call)
                 if let Some(value) = self.contextual_collection(call, concrete)? =>
             {
                 value
             }
-            ast::Expr::Call(call)
+            ast::ExprKind::Call(call)
                 if let Some((key, value)) = self.types.mapping(concrete)
-                    && self.is_defaultdict_constructor(&call.func) =>
+                    && self.is_defaultdict_constructor(call.func()) =>
             {
                 let list = self.types.element(value).is_some() && self.default_list_factory(call);
                 let tuple = self.types.var_tuple_element(value).is_some()
-                    && matches!(call.arguments.args.as_slice(), [factory] if self.unshadowed_builtin(factory, "tuple"))
-                    && call.arguments.keywords.is_empty();
+                    && matches!(call.arguments().args().as_array(), Some([factory]) if self.unshadowed_builtin(factory, "tuple"))
+                    && call.arguments().keywords().is_empty();
                 if !list && !tuple {
                     return Err(error(
                         self.source,
-                        call,
+                        &call,
                         "defaultdict requires a list or tuple factory matching its declared value type",
                     ));
                 }
@@ -6916,16 +7035,16 @@ impl<'a> Checker<'a> {
                     kind: ExprKind::Builtin(Builtin::DefaultSequenceDict, Vec::new()),
                 }
             }
-            ast::Expr::Call(call)
+            ast::ExprKind::Call(call)
                 if self.types.mapping(concrete).is_some()
-                    && self.unshadowed_builtin(&call.func, "dict") =>
+                    && self.unshadowed_builtin(call.func(), "dict") =>
             {
                 self.dict_constructor(call, self.types.mapping(concrete))?
             }
-            ast::Expr::Call(call)
+            ast::ExprKind::Call(call)
                 if matches!(concrete, Type::FrozenInts | Type::FrozenStrings)
-                    && self.unshadowed_builtin(&call.func, "frozenset")
-                    && call.arguments.is_empty() =>
+                    && self.unshadowed_builtin(call.func(), "frozenset")
+                    && call.arguments().is_empty() =>
             {
                 let element = self.types.readable_set_element(concrete).unwrap();
                 let source = Expr {
@@ -6942,11 +7061,11 @@ impl<'a> Checker<'a> {
                     kind: ExprKind::Builtin(op, vec![source]),
                 }
             }
-            ast::Expr::Call(call)
+            ast::ExprKind::Call(call)
                 if let Some(element) = self.types.set_element(concrete)
-                    && self.unshadowed_builtin(&call.func, "set")
-                    && call.arguments.args.is_empty()
-                    && call.arguments.keywords.is_empty() =>
+                    && self.unshadowed_builtin(call.func(), "set")
+                    && call.arguments().args().is_empty()
+                    && call.arguments().keywords().is_empty() =>
             {
                 Expr {
                     ty: concrete,
@@ -6956,73 +7075,73 @@ impl<'a> Checker<'a> {
                     },
                 }
             }
-            ast::Expr::List(list) if let Some(element) = self.types.element(concrete) => {
+            ast::ExprKind::List(list) if let Some(element) = self.types.element(concrete) => {
                 if list
-                    .elts
+                    .elts()
                     .iter()
-                    .any(|value| matches!(value, ast::Expr::Starred(_)))
+                    .any(|value| matches!(value.classify(), ast::ExprKind::Starred(_)))
                 {
                     return self
-                        .expanded_sequence(&list.elts, Some(element), false, list)
+                        .expanded_sequence(list.elts(), Some(element), false, &list)
                         .and_then(|value| coerce(self, value, expected, expression));
                 }
                 self.contextual_display(
                     concrete,
-                    &list.elts,
+                    list.elts(),
                     std::iter::repeat(element),
                     declaration,
                     ExprKind::List,
                 )?
             }
-            ast::Expr::Tuple(tuple) if let Some(fields) = self.types.fields(concrete) => {
+            ast::ExprKind::Tuple(tuple) if let Some(fields) = self.types.fields(concrete) => {
                 if tuple
-                    .elts
+                    .elts()
                     .iter()
-                    .any(|v| matches!(v, ast::Expr::Starred(_)))
+                    .any(|v| matches!(v.classify(), ast::ExprKind::Starred(_)))
                 {
                     let value = self.expanded_tuple(tuple, Some(&fields))?;
                     return coerce(self, value, expected, expression);
                 }
-                if tuple.elts.len() != fields.len() {
+                if tuple.elts().len() != fields.len() {
                     return Err(error(
                         self.source,
-                        expression,
+                        &expression,
                         "tuple literal has the wrong number of fields",
                     ));
                 }
                 let value = self.contextual_display(
                     concrete,
-                    &tuple.elts,
+                    tuple.elts(),
                     fields.into_iter(),
                     declaration,
                     ExprKind::Tuple,
                 )?;
                 if callables::invalid_aggregate(value.ty, self.types) {
-                    self.defer_layout_error(tuple);
+                    self.defer_layout_error(&tuple);
                 }
                 value
             }
-            ast::Expr::BinOp(binary)
-                if binary.op == ast::Operator::Add && self.types.element(concrete).is_some() =>
+            ast::ExprKind::BinOp(binary)
+                if binary.op() == ast::Operator::Add && self.types.element(concrete).is_some() =>
             {
-                let left = self.sequence_operand(&binary.left, concrete)?;
-                let right = self.sequence_operand(&binary.right, concrete)?;
-                self.binary_expr(binary.op, left, right, binary)?
+                let left = self.sequence_operand(binary.left(), concrete)?;
+                let right = self.sequence_operand(binary.right(), concrete)?;
+                self.binary_expr(binary.op(), left, right, binary)?
             }
-            ast::Expr::BinOp(binary)
-                if binary.op == ast::Operator::Mult && self.types.element(concrete).is_some() =>
+            ast::ExprKind::BinOp(binary)
+                if binary.op() == ast::Operator::Mult && self.types.element(concrete).is_some() =>
             {
-                let left = if matches!(&*binary.left, ast::Expr::List(_)) {
-                    self.expr_expected(&binary.left, concrete)?
+                let left = if matches!(binary.left().classify(), ast::ExprKind::List(_)) {
+                    self.expr_expected(binary.left(), concrete)?
                 } else {
-                    self.expr(&binary.left)?
+                    self.expr(binary.left())?
                 };
                 let right = if left.ty == Type::Int {
-                    self.sequence_operand(&binary.right, concrete)?
+                    self.sequence_operand(binary.right(), concrete)?
                 } else {
-                    self.expr_expected(&binary.right, Type::Int)?
+                    self.expr_expected(binary.right(), Type::Int)?
                 };
-                self.binary_expr(binary.op, left, right, expression)?
+                self.binary_expr(binary.op(), left, right, expression)?
             }
             _ => self.typed_expr(expression)?,
         };
@@ -7034,10 +7153,10 @@ impl<'a> Checker<'a> {
 
     fn contextual_collection(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         expected: Type,
     ) -> Result<Option<Expr>, String> {
-        let Some(Binding::Intrinsic(constructor)) = self.resolve(&call.func) else {
+        let Some(Binding::Intrinsic(constructor)) = self.resolve(call.func()) else {
             return Ok(None);
         };
         let value = match constructor {
@@ -7047,7 +7166,9 @@ impl<'a> Checker<'a> {
             Intrinsic::Deque if let Some(element) = self.types.deque_element(expected) => {
                 self.deque_new(call, Some(element))?
             }
-            Intrinsic::Counter if self.types.is_counter(expected) && call.arguments.is_empty() => {
+            Intrinsic::Counter
+                if self.types.is_counter(expected) && call.arguments().is_empty() =>
+            {
                 Expr {
                     ty: expected,
                     kind: ExprKind::Builtin(Builtin::CounterNew, Vec::new()),
@@ -7117,7 +7238,7 @@ impl<'a> Checker<'a> {
         &mut self,
         owner: &assignments::Container,
         key: bool,
-        site: &ast::Expr,
+        site: ast::Expr<'_>,
         expected: Type,
     ) -> Result<Expr, String> {
         let value = if self.types.is_display_container(expected)
@@ -7127,7 +7248,7 @@ impl<'a> Checker<'a> {
         } else {
             self.expr_expected_if(site, expected, |_, _| true)?
         };
-        self.container_store(Some(owner), key, value, expected, site)
+        self.container_store(Some(owner), key, value, expected, &site)
     }
 
     /// Only the final conversion into an inferred allocation constrains storage.
@@ -7199,12 +7320,12 @@ impl<'a> Checker<'a> {
     fn contextual_display(
         &mut self,
         ty: Type,
-        items: &[ast::Expr],
+        items: ast::NodeList<'_, ast::kind::Expr>,
         fields: impl Iterator<Item = Type>,
         declaration: Option<TypeDeclaration>,
         build: fn(Vec<Expr>) -> ExprKind,
     ) -> Result<Expr, String> {
-        let coerce_item = Self::coerce;
+        let coerce_item = Self::coerce_expression;
         {
             let values = items
                 .iter()
@@ -7226,39 +7347,40 @@ impl<'a> Checker<'a> {
     /// A name stored in a None-only local cannot supply the present
     /// arm of a coalescing display. Do not use transient flow facts,
     /// repeated attribute reads, user equality or arbitrary dead branches.
-    fn absent_list_arm<'arm>(&self, value: &'arm ast::ExprIf) -> Option<&'arm ast::Expr> {
-        let (value_test, present) = narrowing::none_identity(value.test.as_compare_expr()?, true)?;
-        let name = value_test.as_name_expr()?.id.as_str();
+    fn absent_list_arm<'arm>(&self, value: ast::ExprIf<'arm>) -> Option<ast::Expr<'arm>> {
+        let (value_test, present) =
+            narrowing::none_identity(value.test().as_compare_expr()?, true)?;
+        let name = value_test.as_name_expr()?.id();
         let (same, empty) = if present {
-            (&*value.body, &*value.orelse)
+            (&value.body(), &value.orelse())
         } else {
-            (&*value.orelse, &*value.body)
+            (&value.orelse(), &value.body())
         };
         let &slot = self.names.get(name)?;
         (!self.module_scope
             && !self.comprehension_targets.contains(name)
             && self.locals[slot] == Type::None
-            && same.as_name_expr()?.id.as_str() == name
-            && matches!(empty, ast::Expr::List(items) if items.elts.is_empty()))
-        .then_some(empty)
+            && same.as_name_expr()?.id() == name
+            && matches!(empty.classify(), ast::ExprKind::List(items) if items.elts().is_empty()))
+        .then_some(*empty)
     }
 
     fn conditional(
         &mut self,
-        value: &ast::ExprIf,
+        value: ast::ExprIf<'_>,
         expected: Option<Type>,
         declaration: Option<TypeDeclaration>,
     ) -> Result<Expr, String> {
-        fn empty_display(checker: &Checker<'_>, arm: &ast::Expr) -> bool {
-            matches!(arm, ast::Expr::Dict(d) if d.items.is_empty())
-                || matches!(arm, ast::Expr::List(l) if l.elts.is_empty())
-                || matches!(arm, ast::Expr::Call(c) if c.arguments.args.is_empty()
-                    && c.arguments.keywords.is_empty()
-                    && checker.unshadowed_builtin(&c.func, "set"))
+        fn empty_display(checker: &Checker<'_>, arm: ast::Expr<'_>) -> bool {
+            matches!(arm.classify(), ast::ExprKind::Dict(d) if d.items().is_empty())
+                || matches!(arm.classify(), ast::ExprKind::List(l) if l.elts().is_empty())
+                || matches!(arm.classify(), ast::ExprKind::Call(c) if c.arguments().args().is_empty()
+                    && c.arguments().keywords().is_empty()
+                    && checker.unshadowed_builtin(c.func(), "set"))
         }
         if let Some(empty) = self.absent_list_arm(value) {
             // Still evaluate the condition, including any unbound-local check.
-            let test = self.condition(&value.test)?;
+            let test = self.condition(value.test())?;
             let display = match expected {
                 Some(ty) => self.expr_expected_from(empty, ty, declaration)?,
                 None => self.expr(empty)?,
@@ -7274,7 +7396,7 @@ impl<'a> Checker<'a> {
         let mut sibling = None;
         self.conditional_with(
             value,
-            expected.is_none() && empty_display(self, &value.body),
+            expected.is_none() && empty_display(self, value.body()),
             |checker, arm| {
                 let context =
                     expected.or_else(|| empty_display(checker, arm).then_some(sibling).flatten());
@@ -7292,32 +7414,36 @@ impl<'a> Checker<'a> {
     /// Checks branch-local facts once for value, contextual, and truth consumers.
     fn conditional_with(
         &mut self,
-        value: &ast::ExprIf,
+        value: ast::ExprIf<'_>,
         reversed: bool,
-        mut check: impl FnMut(&mut Self, &ast::Expr) -> Result<Expr, String>,
+        mut check: impl FnMut(&mut Self, ast::Expr<'_>) -> Result<Expr, String>,
     ) -> Result<Expr, String> {
-        let test = self.condition(&value.test)?;
+        let test = self.condition(value.test())?;
         let mut facts = assignments::Flow::read(self);
         let mut arm = |checker: &mut Self, truth: bool| {
-            checker.apply_facts(&value.test, truth);
-            let expression = if truth { &*value.body } else { &*value.orelse };
+            checker.apply_facts(value.test(), truth);
+            let expression = if truth {
+                &value.body()
+            } else {
+                &value.orelse()
+            };
             let guards = checker.present_fields.len();
-            checker.enter_namespace_guards(&value.test, truth, &[]);
+            checker.enter_namespace_guards(value.test(), truth, Default::default());
             if checker.present_fields.len() > guards
-                && !narrowing::expression_assignments(expression).is_empty()
+                && !narrowing::expression_assignments(*expression).is_empty()
             {
                 checker.present_fields.truncate(guards);
             }
             checker.guard_field_read(
-                expression,
+                *expression,
                 records::present_field(checker.types, &test, truth),
             );
-            if let Some(proof) = checker.projected_field(&test, truth, expression) {
+            if let Some(proof) = checker.projected_field(&test, truth, *expression) {
                 checker.present_fields.push(proof);
             }
             let result = checker
                 .with_present_global(module_values::present_global(&test, truth), |cx| {
-                    check(cx, expression)
+                    check(cx, *expression)
                 });
             checker.present_fields.truncate(guards);
             result
@@ -7345,23 +7471,23 @@ impl<'a> Checker<'a> {
             _ => self
                 .types
                 .join_results(yes.ty, no.ty)
-                .ok_or_else(|| self.unsupported_builtin("conditional result storage", value))?,
+                .ok_or_else(|| self.unsupported_builtin("conditional result storage", &value))?,
         };
-        let yes = self.coerce(yes, ty, &*value.body)?;
-        let no = self.coerce(no, ty, &*value.orelse)?;
+        let yes = self.coerce(yes, ty, &value.body())?;
+        let no = self.coerce(no, ty, &value.orelse())?;
         Ok(Expr {
             ty,
             kind: ExprKind::Conditional(Box::new(test), Box::new(yes), Box::new(no)),
         })
     }
 
-    fn apply_facts(&mut self, test: &ast::Expr, truth: bool) {
+    fn apply_facts(&mut self, test: ast::Expr<'_>, truth: bool) {
         self.apply_clause_facts(test, truth, None);
     }
 
     fn apply_clause_facts(
         &mut self,
-        test: &ast::Expr,
+        test: ast::Expr<'_>,
         truth: bool,
         incoming: Option<unions::BoolCases>,
     ) -> Option<unions::BoolCases> {
@@ -7409,7 +7535,7 @@ impl<'a> Checker<'a> {
 
     /// Captures the receiver before ordered bounds. Nullable integer operands
     /// preserve omitted bounds without allocating a general slice object.
-    fn slice(&mut self, receiver: Expr, slice: &ast::ExprSlice) -> Result<Expr, String> {
+    fn slice(&mut self, receiver: Expr, slice: ast::ExprSlice<'_>) -> Result<Expr, String> {
         if let Some(fields) = self.types.fields(receiver.ty) {
             return self.fixed_tuple_slice(receiver, &fields, slice);
         }
@@ -7425,7 +7551,7 @@ impl<'a> Checker<'a> {
         {
             return Err(error(
                 self.source,
-                slice,
+                &slice,
                 "slicing requires a concrete list, tuple, string, or bytes",
             ));
         }
@@ -7451,7 +7577,7 @@ impl<'a> Checker<'a> {
     fn push_slice_bounds(
         &mut self,
         args: &mut Vec<Expr>,
-        bounds: [Option<&ast::Expr>; 3],
+        bounds: [Option<ast::Expr<'_>>; 3],
     ) -> Result<(), String> {
         let index_type = self.types.optional(Type::Int);
         for bound in bounds {
@@ -7467,8 +7593,8 @@ impl<'a> Checker<'a> {
     /// Loop backedges can observe stores from a previous iteration.
     fn invalidate_loop_facts(
         &mut self,
-        body: &[ast::Stmt],
-        source: Option<(&pipelines::Prepared, &ast::Expr)>,
+        body: ast::Suite<'_>,
+        source: Option<(&pipelines::Prepared, ast::Expr<'_>)>,
     ) -> Result<(), String> {
         let may_delete = narrowing::visit_assignments(body, &mut |name, in_place| {
             if let Some(slot) = self.names.get(name) {
@@ -7493,7 +7619,7 @@ impl<'a> Checker<'a> {
                 {
                     return Err(error(
                         self.source,
-                        node,
+                        &node,
                         &format!("iterator may read '{name}' after the loop body deletes it"),
                     ));
                 }
@@ -7683,14 +7809,14 @@ impl<'a> Checker<'a> {
     /// Dictionary storage has one exact key/value pair of types, even when empty.
     fn dictionary(
         &mut self,
-        dict: &ast::ExprDict,
+        dict: ast::ExprDict<'_>,
         expected: Option<(Type, Type)>,
         declaration: Option<TypeDeclaration>,
     ) -> Result<Expr, String> {
         if self.json_rows.contains(&dict.range()) {
             return self.json_row(dict);
         }
-        if dict.items.iter().any(|item| item.key.is_none()) {
+        if dict.items().iter().any(|item| item.key.is_none()) {
             return self.expanded_dictionary(dict, expected);
         }
         let mut types = expected.or_else(|| {
@@ -7699,31 +7825,31 @@ impl<'a> Checker<'a> {
             }
             self.graph
                 .empty_keywords
-                .contains(self.module, dict)
+                .contains(self.module, &dict)
                 .then_some((Type::Str, Type::None))
         });
         let mut inferred = None;
-        let mut entries = Vec::with_capacity(dict.items.len());
-        for item in &dict.items {
+        let mut entries = Vec::with_capacity(dict.items().len());
+        for item in dict.items() {
             let key = item
                 .key
                 .as_ref()
-                .ok_or_else(|| error(self.source, dict, "dictionary expansion is unsupported"))?;
+                .ok_or_else(|| error(self.source, &dict, "dictionary expansion is unsupported"))?;
             let (key, value) = if let Some(owner) = &inferred {
                 let (k, v) = types.unwrap();
                 (
-                    self.inserted_operand(owner, true, key, k)?,
-                    self.inserted_operand(owner, false, &item.value, v)?,
+                    self.inserted_operand(owner, true, *key, k)?,
+                    self.inserted_operand(owner, false, item.value, v)?,
                 )
             } else if let Some((key_type, value_type)) = types {
-                let index = self.expr_expected_from(key, key_type, declaration)?;
+                let index = self.expr_expected_from(*key, key_type, declaration)?;
                 self.check_boxed_mapping_key(&index, key)?;
                 (
                     index,
-                    self.expr_expected_from(&item.value, value_type, declaration)?,
+                    self.expr_expected_from(item.value, value_type, declaration)?,
                 )
             } else {
-                let key_value = self.expr(key)?;
+                let key_value = self.expr(*key)?;
                 if !self.types.table_key(key_value.ty) {
                     if key_value.ty == Type::Unrepresented {
                         return Err(self.unsupported_builtin("dictionary key hashing", key));
@@ -7740,7 +7866,7 @@ impl<'a> Checker<'a> {
                         "dictionary keys must be int, str, bytes, Path, or immutable scalar tuples",
                     ));
                 }
-                let value = Self::inferred_stream(self.expr(&item.value)?);
+                let value = Self::inferred_stream(self.expr(item.value)?);
                 types = Some((key_value.ty, value.ty));
                 inferred = Some(assignments::Container::new(
                     self.types.dict(key_value.ty, value.ty),
@@ -7764,44 +7890,44 @@ impl<'a> Checker<'a> {
     /// Exact scalar elements keep hashing and equality free of user callbacks.
     fn set_literal(
         &mut self,
-        set: &ast::ExprSet,
+        set: ast::ExprSet<'_>,
         expected: Option<Type>,
         declaration: Option<TypeDeclaration>,
     ) -> Result<Expr, String> {
         if set
-            .elts
+            .elts()
             .iter()
-            .any(|value| matches!(value, ast::Expr::Starred(_)))
+            .any(|value| matches!(value.classify(), ast::ExprKind::Starred(_)))
         {
-            return self.expanded_sequence(&set.elts, expected, true, set);
+            return self.expanded_sequence(set.elts(), expected, true, &set);
         }
         let mut element = expected;
         let mut inferred = None;
-        let mut values = Vec::with_capacity(set.elts.len());
+        let mut values = Vec::with_capacity(set.elts().len());
         // A None entry alone cannot choose the layout of the other keys.
         // Check every operand in source order before inserting any coercions.
         // The container is fresh, so no earlier alias or call ABI can change.
-        if expected.is_none() && set.elts.iter().any(ast::Expr::is_none_literal_expr) {
+        if expected.is_none() && set.elts().iter().any(ast::Expr::is_none_literal_expr) {
             let mut key = Type::None;
-            for site in &set.elts {
+            for site in set.elts() {
                 let value = self.expr(site)?;
                 key = self
                     .types
                     .join(key, value.ty)
-                    .ok_or_else(|| error(self.source, site, "incompatible set element types"))?;
+                    .ok_or_else(|| error(self.source, &site, "incompatible set element types"))?;
                 values.push(value);
             }
             if !self.types.table_key(key) {
                 return Err(error(
                     self.source,
-                    set,
+                    &set,
                     "set elements with None require int, str, or bytes keys",
                 ));
             }
             let values = values
                 .into_iter()
-                .zip(&set.elts)
-                .map(|(value, site)| self.coerce(value, key, site))
+                .zip(set.elts())
+                .map(|(value, site)| self.coerce(value, key, &site))
                 .collect::<Result<Vec<_>, _>>()?;
             return Ok(Expr {
                 ty: self.types.set(key),
@@ -7811,7 +7937,7 @@ impl<'a> Checker<'a> {
                 },
             });
         }
-        for value in &set.elts {
+        for value in set.elts() {
             let checked = if let Some(owner) = &inferred {
                 self.inserted_operand(owner, false, value, element.unwrap())?
             } else if let Some(element) = element {
@@ -7822,7 +7948,7 @@ impl<'a> Checker<'a> {
             if !self.types.table_key(checked.ty) {
                 return Err(error(
                     self.source,
-                    value,
+                    &value,
                     "set elements must be int, str, bytes, Path, or immutable scalar tuples",
                 ));
             }
@@ -7838,7 +7964,7 @@ impl<'a> Checker<'a> {
         let element = element.ok_or_else(|| {
             error(
                 self.source,
-                set,
+                &set,
                 "an empty set requires a concrete set[T] context",
             )
         })?;
@@ -7851,15 +7977,15 @@ impl<'a> Checker<'a> {
     /// Raise a statically known range binding error after evaluating its operands.
     fn range_argument_error(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         returns: Type,
     ) -> Result<Option<Expr>, String> {
         if calls::has_unpacking(call) {
             return Ok(None);
         }
         let Some(message) = imre_ast::range_constructor_error(
-            call.arguments.args.len(),
-            !call.arguments.keywords.is_empty(),
+            call.arguments().args().len(),
+            !call.arguments().keywords().is_empty(),
         ) else {
             return Ok(None);
         };
@@ -7876,7 +8002,7 @@ impl<'a> Checker<'a> {
     /// Checks an iterable in its current lexical scope, before target binding.
     fn iteration_input(
         &mut self,
-        expression: &ast::Expr,
+        expression: ast::Expr<'_>,
         split_needle: Option<&str>,
         pull: bool,
     ) -> Result<Iteration, String> {
@@ -7884,14 +8010,14 @@ impl<'a> Checker<'a> {
             if !self.asynchronous {
                 return Err(error(
                     self.source,
-                    expression,
+                    &expression,
                     "asynchronous iteration outside an async function",
                 ));
             }
             {
                 return Err(self.classified_error(
                     Kind::UnsupportedRepresentation,
-                    expression,
+                    &expression,
                     "asynchronous iteration requires a suspended frame",
                 ));
             }
@@ -7900,23 +8026,24 @@ impl<'a> Checker<'a> {
         if let Some(input) = self.pipeline_input(expression, None, split_needle, None)? {
             return Ok(input);
         }
-        if let ast::Expr::Call(call) = expression
-            && self.unshadowed_builtin(&call.func, "range")
+        if let ast::ExprKind::Call(call) = expression.classify()
+            && self.unshadowed_builtin(call.func(), "range")
         {
             if let Some(failure) = self.range_argument_error(call, Type::Int)? {
                 return Ok(Iteration::Range(vec![failure]));
             }
-            if !call.arguments.keywords.is_empty() || !(1..=3).contains(&call.arguments.args.len())
+            if !call.arguments().keywords().is_empty()
+                || !(1..=3).contains(&call.arguments().args().len())
             {
                 return Err(error(
                     self.source,
-                    expression,
+                    &expression,
                     "range requires one to three positional integer arguments",
                 ));
             }
             let args = call
-                .arguments
-                .args
+                .arguments()
+                .args()
                 .iter()
                 .map(|argument| self.expr_expected(argument, Type::Int))
                 .collect::<StdResult<Vec<_>, _>>()?;
@@ -7946,42 +8073,46 @@ impl<'a> Checker<'a> {
     }
 
     /// Keeps the original container rooted and owns each item before user code runs.
-    fn iteration(&mut self, loop_: &ast::StmtFor, emit: bool) -> Result<statements::Block, String> {
+    fn iteration(
+        &mut self,
+        loop_: ast::StmtFor<'_>,
+        emit: bool,
+    ) -> Result<statements::Block, String> {
         let mut index = None;
-        let mut target = loop_.target.as_ref();
+        let mut target = loop_.target();
         let mut item_strings = None;
-        let input = if loop_.is_async {
-            self.iteration_input(&loop_.iter, None, true)?
+        let input = if loop_.is_async() {
+            self.iteration_input(loop_.iter(), None, true)?
         } else if let Some(snapshot) = self.namespace_iteration(loop_)? {
             snapshot
-        } else if let ast::Expr::Call(call) = loop_.iter.as_ref()
-            && self.resolve(&call.func) == Some(Binding::Intrinsic(Intrinsic::GroupBy))
+        } else if let ast::ExprKind::Call(call) = loop_.iter().classify()
+            && self.resolve(call.func()) == Some(Binding::Intrinsic(Intrinsic::GroupBy))
         {
             return self.groupby_iteration(loop_, call);
         } else if !self.graph.plain_native
-            && let ast::Expr::Name(source) = loop_.iter.as_ref()
-            && let Some(&slot) = self.names.get(source.id.as_str())
+            && let ast::ExprKind::Name(source) = loop_.iter().classify()
+            && let Some(&slot) = self.names.get(source.id())
             && self.locals[slot] == Type::Range
-            && let ast::Expr::Name(name) = target
+            && let ast::ExprKind::Name(name) = target.classify()
             && self
                 .names
-                .get(name.id.as_str())
+                .get(name.id())
                 .is_none_or(|&id| self.locals[id] == Type::Int)
         {
             // Only a direct local can be read three times without evaluating
             // the iterable again. The counted loop snapshots all three fields
             // before the body, including when the body rebinds the range.
-            let value = self.expr(&loop_.iter)?;
+            let value = self.expr(loop_.iter())?;
             if matches!(value.kind, ExprKind::Local(id) if id == slot) {
                 Iteration::Range((0..3).map(|i| self.range_field(slot, i)).collect())
             } else {
-                self.iteration_value(value, false, loop_.iter.as_ref())?
+                self.iteration_value(value, false, &loop_.iter())?
             }
         } else if !self.graph.plain_native
-            && let Some(fields) = self.prepared_split_iteration(&loop_.iter)?
+            && let Some(fields) = self.prepared_split_iteration(loop_.iter())?
         {
             fields
-        } else if let Some(items) = self.environ_items_loop(&loop_.iter)? {
+        } else if let Some(items) = self.environ_items_loop(loop_.iter())? {
             items
         } else if !self.graph.plain_native
             && let Some((counter, item, iterable)) = self.unpacked_list_enumeration(loop_)?
@@ -7993,7 +8124,7 @@ impl<'a> Checker<'a> {
                 items: false,
             }
         } else {
-            let input = self.iteration_input(&loop_.iter, self.split_guard(loop_), false)?;
+            let input = self.iteration_input(loop_.iter(), self.split_guard(loop_), false)?;
             item_strings = self.line_domain(&input);
             self.fuse_split(input)
         };
@@ -8001,11 +8132,20 @@ impl<'a> Checker<'a> {
             Iteration::Container {
                 iterable,
                 items: false,
-            } if let [ast::Stmt::If(guard)] = loop_.body.as_slice()
-                && guard.elif_else_clauses.is_empty()
-                && matches!(guard.body.as_slice(), [ast::Stmt::Return(_)])
-                && let ast::Expr::Name(target) = loop_.target.as_ref()
-                && !self.names.contains_key(target.id.as_str())
+            } if let Some([ast::StmtKind::If(guard)]) = loop_
+                .body()
+                .as_array()
+                .map(|nodes| nodes.map(|node| node.classify()))
+                && guard.elif_else_clauses().is_empty()
+                && matches!(
+                    guard
+                        .body()
+                        .as_array()
+                        .map(|nodes| nodes.map(|node| node.classify())),
+                    Some([ast::StmtKind::Return(_)])
+                )
+                && let ast::ExprKind::Name(target) = loop_.target().classify()
+                && !self.names.contains_key(target.id())
                 && let Some(fields) = self.types.fields(iterable.ty)
                 && fields.len() <= 8
                 && fields.windows(2).any(|pair| pair[0] != pair[1]) =>
@@ -8052,24 +8192,23 @@ impl<'a> Checker<'a> {
             && index.is_none()
             && (dynamic
                 || matches!(&input, Iteration::Container { iterable, items: false }
-            if matches!(iterable.ty, Type::Tuple(_)) || self.consumes_list(iterable.ty, loop_.iter.range())))
+            if matches!(iterable.ty, Type::Tuple(_)) || self.consumes_list(iterable.ty, loop_.iter().range())))
         {
-            input =
-                Iteration::Prepared(self.prepare_iteration(input, loop_.iter.as_ref(), false)?);
+            input = Iteration::Prepared(self.prepare_iteration(input, &loop_.iter(), false)?);
             if dynamic {
                 // Only the operand with a checked native iter() acquisition.
                 self.graph
-                    .checked_dynamic_iteration(self.module, loop_.iter.range());
+                    .checked_dynamic_iteration(self.module, loop_.iter().range());
             }
         }
         self.invalidate_loop_facts(
-            &loop_.body,
+            loop_.body(),
             match &input {
-                Iteration::Prepared(input) => Some((input, &loop_.iter)),
+                Iteration::Prepared(input) => Some((input, loop_.iter())),
                 _ => None,
             },
         )?;
-        for name in narrowing::expression_assignments(&loop_.target) {
+        for name in narrowing::expression_assignments(loop_.target()) {
             if let Some(slot) = self.names.get(&name) {
                 self.narrowed.remove_mut(slot);
             }
@@ -8078,13 +8217,13 @@ impl<'a> Checker<'a> {
             return self.integer_row_loop(loop_, rows, emit);
         }
         let bound_flag = self.module_loop_flag(loop_).or_else(|| {
-            let name = loop_.target.as_name_expr()?.id.as_str();
+            let name = loop_.target().as_name_expr()?.id();
             self.bound_flags.get(name).copied()
         });
         self.lower_iteration_after(
             (target, index),
             input,
-            &loop_.orelse,
+            loop_.orelse(),
             Vec::new(),
             written,
             |checker, body| {
@@ -8092,8 +8231,8 @@ impl<'a> Checker<'a> {
                     body.push(Statement::Assign(flag, Expr::boolean(true)));
                 }
                 if let Some(domain) = item_strings
-                    && let Some(name) = loop_.target.as_name_expr()
-                    && let Some(&slot) = checker.names.get(name.id.as_str())
+                    && let Some(name) = loop_.target().as_name_expr()
+                    && let Some(&slot) = checker.names.get(name.id())
                     && checker.locals[slot] == Type::Str
                     && checker.assigned.value_source(slot).is_none()
                 {
@@ -8105,11 +8244,11 @@ impl<'a> Checker<'a> {
                 let depth = checker.regex_guards.len();
                 if let Some(layout) = item_layout
                     && let Some(name) = target.as_name_expr()
-                    && let Some(&slot) = checker.names.get(name.id.as_str())
+                    && let Some(&slot) = checker.names.get(name.id())
                 {
                     checker.regex_guards.push((slot, layout));
                 }
-                checker.lower_block(&loop_.body, keep.then_some(body))?;
+                checker.lower_block(loop_.body(), keep.then_some(body))?;
                 checker.regex_guards.truncate(depth);
                 Ok(keep && !checker.discarded_function_body())
             },
@@ -8120,8 +8259,8 @@ impl<'a> Checker<'a> {
     /// Capture the entire tuple first, including effects from its later fields.
     fn tuple_search(
         &mut self,
-        loop_: &ast::StmtFor,
-        target: &ast::ExprName,
+        loop_: ast::StmtFor<'_>,
+        target: ast::ExprName<'_>,
         iterable: Expr,
         fields: &[Type],
         emit: bool,
@@ -8129,7 +8268,7 @@ impl<'a> Checker<'a> {
         let captured = self.hidden(iterable.ty);
         let mut scope = emit.then(|| (vec![Statement::Assign(captured, iterable)], vec![captured]));
         for (index, &ty) in fields.iter().enumerate() {
-            let slot = self.declare(target.id.as_str(), ty, target)?;
+            let slot = self.declare(target.id(), ty, &target)?;
             self.assigned.insert(slot);
             let output = scope.as_mut().map(|(body, _)| {
                 body.push(Statement::Assign(
@@ -8139,24 +8278,24 @@ impl<'a> Checker<'a> {
                         kind: ExprKind::Field(Box::new(self.local(captured)), index),
                     },
                 ));
-                if let Some(&flag) = self.bound_flags.get(target.id.as_str()) {
+                if let Some(&flag) = self.bound_flags.get(target.id()) {
                     body.push(Statement::Assign(flag, Expr::boolean(true)));
                 }
                 body
             });
-            self.lower_block(&loop_.body, output)?;
+            self.lower_block(loop_.body(), output)?;
             if index + 1 < fields.len() {
                 if let Some((body, clear)) = &mut scope {
                     body.push(Statement::Clear(slot));
                     clear.push(slot);
                 }
-                self.names.remove(target.id.as_str());
+                self.names.remove(target.id());
                 self.assigned.remove(&slot);
                 self.narrowed.remove_mut(&slot);
             }
         }
         let mut result = scope.map(|(body, clear)| vec![Statement::Scope { body, clear }]);
-        let falls = self.lower_block(&loop_.orelse, result.as_mut())?;
+        let falls = self.lower_block(loop_.orelse(), result.as_mut())?;
         Ok((result.unwrap_or_default(), falls))
     }
 
@@ -8164,24 +8303,34 @@ impl<'a> Checker<'a> {
     /// Keep the pipeline for escaping tuples, nested iterators and complex targets.
     fn unpacked_list_enumeration<'s>(
         &mut self,
-        loop_: &'s ast::StmtFor,
-    ) -> Result<Option<(&'s ast::Expr, &'s ast::Expr, Expr)>, String> {
-        let Some([index @ ast::Expr::Name(_), item @ ast::Expr::Name(_)]) =
-            pattern_elements(&loop_.target)
+        loop_: ast::StmtFor<'s>,
+    ) -> Result<Option<(ast::Expr<'s>, ast::Expr<'s>, Expr)>, String> {
+        let Some(
+            [
+                index @ ast::ExprKind::Name(_),
+                item @ ast::ExprKind::Name(_),
+            ],
+        ) = pattern_elements(loop_.target()).and_then(imre_ast::expr_pair)
         else {
             return Ok(None);
         };
-        let ast::Expr::Call(call) = &*loop_.iter else {
+        let ast::ExprKind::Call(call) = loop_.iter().classify() else {
             return Ok(None);
         };
-        let [source @ ast::Expr::Name(name)] = call.arguments.args.as_ref() else {
+        let Some([source @ ast::ExprKind::Name(name)]) = call
+            .arguments()
+            .args()
+            .as_array()
+            .map(|nodes| nodes.map(|node| node.classify()))
+        else {
             return Ok(None);
         };
-        if !self.unshadowed_builtin(&call.func, "enumerate") || !call.arguments.keywords.is_empty()
+        if !self.unshadowed_builtin(call.func(), "enumerate")
+            || !call.arguments().keywords().is_empty()
         {
             return Ok(None);
         }
-        let Some(&slot) = self.names.get(name.id.as_str()) else {
+        let Some(&slot) = self.names.get(name.id()) else {
             return Ok(None);
         };
         let ty = self
@@ -8192,7 +8341,7 @@ impl<'a> Checker<'a> {
         if self.types.element(ty).is_none() {
             return Ok(None);
         }
-        Ok(Some((index, item, self.expr(source)?)))
+        Ok(Some((index.view(), item.view(), self.expr(source.view())?)))
     }
 
     /// A consumer can evaluate its remaining arguments after acquiring an
@@ -8201,9 +8350,9 @@ impl<'a> Checker<'a> {
     /// The callback returns whether its checked body needs an executable loop.
     fn lower_iteration_after(
         &mut self,
-        (target, index): (&ast::Expr, Option<&ast::Expr>),
+        (target, index): (ast::Expr<'_>, Option<ast::Expr<'_>>),
         input: Iteration,
-        orelse: &[ast::Stmt],
+        orelse: ast::Suite<'_>,
         before_iteration: Vec<Statement>,
         written: Option<TextRange>,
         lower_body: impl FnOnce(&mut Self, &mut Vec<Statement>) -> Result<bool, String>,
@@ -8218,15 +8367,15 @@ impl<'a> Checker<'a> {
             );
         }
         if let Iteration::Range(args) = input {
-            let ast::Expr::Name(name) = target else {
-                return Err(error(self.source, target, "range target must be a name"));
+            let ast::ExprKind::Name(name) = target.classify() else {
+                return Err(error(self.source, &target, "range target must be a name"));
             };
             // The counter writes directly to an integer slot, bypassing assign.
             let target = self
-                .declare(name.id.as_str(), Type::Int, target)
+                .declare(name.id(), Type::Int, &target)
                 .map_err(|failure| {
-                    if self.inferred_store_conflict(target, target, &failure) {
-                        self.unsupported_builtin("iteration target", target)
+                    if self.inferred_store_conflict(target, &target, &failure) {
+                        self.unsupported_builtin("iteration target", &target)
                     } else {
                         failure
                     }
@@ -8269,7 +8418,7 @@ impl<'a> Checker<'a> {
             && (matches!(iterable.ty, Type::Tuple(_))
                 || self.types.collection_item(iterable.ty).is_some())
         {
-            let input = self.prepare_container(iterable, false, target, false)?;
+            let input = self.prepare_container(iterable, false, &target, false)?;
             return self.lower_prepared_iteration(
                 target,
                 input,
@@ -8317,7 +8466,7 @@ impl<'a> Checker<'a> {
             .ok_or_else(|| {
                 let reason = error(
                     self.source,
-                    target,
+                    &target,
                     "iteration requires a concrete list, dictionary, set, string, bytes, or range",
                 );
                 if iterable.ty == Type::Unrepresented {
@@ -8461,7 +8610,7 @@ impl<'a> Checker<'a> {
     }
 
     /// Control flow and bindings are still checked when this frame has lost its output.
-    fn placed_suite(&mut self, statements: &[ast::Stmt]) -> Result<statements::Block, String> {
+    fn placed_suite(&mut self, statements: ast::Suite<'_>) -> Result<statements::Block, String> {
         let mut body = Vec::new();
         let output = (!self.discarded_function_body()).then_some(&mut body);
         let falls = self.lower_block(statements, output)?;
@@ -8472,7 +8621,7 @@ impl<'a> Checker<'a> {
     /// Only normal completion enters else; break states join after it.
     fn loop_else(
         &mut self,
-        orelse: &[ast::Stmt],
+        orelse: ast::Suite<'_>,
         mut breaks: Option<LocalState>,
         can_exhaust: bool,
     ) -> Result<(Vec<Statement>, bool), String> {
@@ -8491,7 +8640,7 @@ impl<'a> Checker<'a> {
     }
 
     /// Checks dead syntax too, but merges definite assignment only from reachable exits.
-    fn block(&mut self, statements: &[ast::Stmt]) -> Result<(Vec<Statement>, bool), String> {
+    fn block(&mut self, statements: ast::Suite<'_>) -> Result<(Vec<Statement>, bool), String> {
         let mut body = Vec::new();
         let falls_through = self.lower_block(statements, Some(&mut body))?;
         Ok((body, falls_through))
@@ -8500,7 +8649,7 @@ impl<'a> Checker<'a> {
     /// Check statements in both phases. Keep instructions only during lowering.
     fn lower_block(
         &mut self,
-        statements: &[ast::Stmt],
+        statements: ast::Suite<'_>,
         output: Option<&mut Vec<Statement>>,
     ) -> Result<bool, String> {
         self.lower_suite(statements, output, Suite::Block)
@@ -8508,7 +8657,7 @@ impl<'a> Checker<'a> {
 
     fn lower_suite(
         &mut self,
-        statements: &[ast::Stmt],
+        statements: ast::Suite<'_>,
         mut output: Option<&mut Vec<Statement>>,
         mut suite: Suite<'_>,
     ) -> Result<bool, String> {
@@ -8539,17 +8688,16 @@ impl<'a> Checker<'a> {
                 Suite::Function(f) => Some(f),
                 _ => None,
             };
-            if let Some(ast::Stmt::For(last)) = function.and_then(|f| f.body.last())
-                && last.orelse.is_empty()
+            if let Some(ast::StmtKind::For(last)) = function
+                .and_then(|f| f.body().last())
+                .map(|node| node.classify())
+                && last.orelse().is_empty()
             {
-                let targets = match &*last.target {
-                    ast::Expr::Tuple(tuple) => tuple.elts.as_slice(),
-                    target => std::slice::from_ref(target),
-                };
+                let targets = imre_ast::ExpressionSequence::subscript(last.target());
                 if targets.iter().all(ast::Expr::is_name_expr) {
-                    let (reads, stores) = function_scope::expression_bindings(&last.iter);
-                    for target in targets {
-                        let name = target.as_name_expr().unwrap().id.as_str();
+                    let (reads, stores) = function_scope::expression_bindings(last.iter());
+                    for target in targets.iter() {
+                        let name = target.as_name_expr().unwrap().id();
                         if !reads.contains(name) && !stores.contains(name) {
                             self.terminal_loop_targets.insert(target.range());
                         }
@@ -8569,7 +8717,7 @@ impl<'a> Checker<'a> {
             for name in names {
                 // A later assignment shadows the imported ABC throughout this function.
                 if self.mapping_class_import(&name) && !self.names.contains_key(&name) {
-                    self.declare(&name, Type::BuiltinClass, &statements[0])?;
+                    self.declare(&name, Type::BuiltinClass, &statements.at(0))?;
                 }
                 // Arguments enter already bound; deletion and nonordinary stores were excluded.
                 if self
@@ -8613,85 +8761,91 @@ impl<'a> Checker<'a> {
                 continue;
             }
             let mut fresh = None;
-            if let ast::Stmt::Assign(assignment) = statement
-                && let [ast::Expr::Tuple(targets)] = assignment.targets.as_slice()
-                && let ast::Expr::Tuple(values) = &*assignment.value
-                && targets.elts.len() == values.elts.len()
-                && targets.elts.iter().all(ast::Expr::is_name_expr)
+            if let ast::StmtKind::Assign(assignment) = statement.classify()
+                && let Some([ast::ExprKind::Tuple(targets)]) = assignment
+                    .targets()
+                    .as_array()
+                    .map(|nodes| nodes.map(|node| node.classify()))
+                && let ast::ExprKind::Tuple(values) = assignment.value().classify()
+                && targets.elts().len() == values.elts().len()
+                && targets.elts().iter().all(ast::Expr::is_name_expr)
                 && values
-                    .elts
+                    .elts()
                     .iter()
-                    .all(|v| matches!(v, ast::Expr::List(l) if l.elts.is_empty()))
+                    .all(|v| matches!(v.classify(), ast::ExprKind::List(l) if l.elts().is_empty()))
             {
                 // Supply the same layout hints as independent empty-list stores.
                 // Normal unpacking still captures the entire RHS before any store.
-                for target in &targets.elts {
-                    let name = target.as_name_expr().unwrap().id.as_str();
+                for target in targets.elts() {
+                    let name = target.as_name_expr().unwrap().id();
                     if !self.names.contains_key(name)
                         && let Some(element) =
-                            self.inserted_element(name, false, &statements[index + 1..])
+                            self.inserted_element(name, false, statements.slice(index + 1..))
                     {
-                        let slot = self.declare(name, self.types.list(element), target)?;
+                        let slot = self.declare(name, self.types.list(element), &target)?;
                         self.remember_inferred_owner(slot);
                     }
                 }
             }
-            if let ast::Stmt::Assign(assignment) = statement
-                && let [ast::Expr::Name(name)] = assignment.targets.as_slice()
-                && !self.names.contains_key(name.id.as_str())
+            if let ast::StmtKind::Assign(assignment) = statement.classify()
+                && let Some([ast::ExprKind::Name(name)]) = assignment
+                    .targets()
+                    .as_array()
+                    .map(|nodes| nodes.map(|node| node.classify()))
+                && !self.names.contains_key(name.id())
                 && self.global_assignment(statement).is_none()
             {
-                fresh = Some((name, &*assignment.value));
-                let later = &statements[index + 1..];
-                if assignment.value.is_none_literal_expr()
-                    && self.overwritten_placeholder(name.id.as_str(), later.first())
+                fresh = Some((name, assignment.value()));
+                let later = &statements.slice(index + 1..);
+                if assignment.value().is_none_literal_expr()
+                    && self.overwritten_placeholder(name.id(), later.first())
                 {
                     overwritten = Some(name);
                     continue;
                 }
-                self.hint_weak_lookup(&assignment.value, later);
-                let empty_list = matches!(&*assignment.value, ast::Expr::List(list) if list.elts.is_empty())
-                    || matches!(&*assignment.value, ast::Expr::If(choice) if self.absent_list_arm(choice).is_some());
-                let empty_dict = matches!(&*assignment.value, ast::Expr::Dict(dict) if dict.items.is_empty())
-                    || self.empty_constructor(&assignment.value, "dict");
-                let empty_set = self.empty_constructor(&assignment.value, "set");
-                let default_list = assignment.value.as_call_expr().is_some_and(|call| {
-                    self.is_defaultdict_constructor(&call.func) && self.default_list_factory(call)
+                self.hint_weak_lookup(assignment.value(), *later);
+                let empty_list = matches!(assignment.value().classify(), ast::ExprKind::List(list) if list.elts().is_empty())
+                    || matches!(assignment.value().classify(), ast::ExprKind::If(choice) if self.absent_list_arm(choice).is_some());
+                let empty_dict = matches!(assignment.value().classify(), ast::ExprKind::Dict(dict) if dict.items().is_empty())
+                    || self.empty_constructor(assignment.value(), "dict");
+                let empty_set = self.empty_constructor(assignment.value(), "set");
+                let default_list = assignment.value().as_call_expr().is_some_and(|call| {
+                    self.is_defaultdict_constructor(call.func()) && self.default_list_factory(call)
                 });
                 let returned = || {
-                    later.iter().any(|statement| matches!(statement, ast::Stmt::Return(ret) if matches!(ret.value.as_deref(), Some(ast::Expr::Name(value)) if value.id == name.id)))
+                    later.iter().any(|statement| matches!(statement.classify(), ast::StmtKind::Return(ret) if matches!(ret.value().map(|node|node.classify()), Some(ast::ExprKind::Name(value)) if value.id() == name.id())))
                 };
-                let context = if assignment.value.is_lambda_expr() && !self.module_scope {
-                    self.local_lambda_context(name.id.as_str(), later)
+                let context = if assignment.value().is_lambda_expr() && !self.module_scope {
+                    self.local_lambda_context(name.id(), *later)
                 } else if (empty_list && self.types.element(self.returns).is_some()
                     || empty_dict && self.types.mapping(self.returns).is_some())
                     && returned()
                 {
                     Some(self.returns)
-                } else if empty_list && later.iter().any(|s| matches!(s, ast::Stmt::Assign(a)
-                    if matches!(&*a.value, ast::Expr::Name(value) if value.id == name.id)
-                    && a.targets.iter().any(|target| matches!(target, ast::Expr::Subscript(sub)
-                        if matches!(&*sub.slice, ast::Expr::Slice(_)) && self.target_context(target, None) == Some(self.types.list(documents::ANY)))))) {
+                } else if empty_list && later.iter().any(|s| matches!(s.classify(), ast::StmtKind::Assign(a)
+                    if matches!(&a.value().classify(), ast::ExprKind::Name(value) if value.id() == name.id())
+                    && a.targets().iter().any(|target| matches!(target.classify(), ast::ExprKind::Subscript(sub)
+                        if matches!(&sub.slice().classify(), ast::ExprKind::Slice(_)) && self.target_context(target, None) == Some(self.types.list(documents::ANY)))))) {
                     Some(self.types.list(documents::ANY))
-                } else if default_list || matches!(&*assignment.value, ast::Expr::ListComp(comp)
-                    if matches!(&*comp.elt, ast::Expr::List(items) if items.elts.is_empty()))
+                } else if default_list || matches!(assignment.value().classify(), ast::ExprKind::ListComp(comp)
+                    if matches!(&comp.elt().classify(), ast::ExprKind::List(items) if items.elts().is_empty()))
                 {
-                    self.inserted_nested_list(name.id.as_str(), default_list, later)
+                    self.inserted_nested_list(name.id(), default_list, *later)
                 } else if empty_dict {
-                    self.inserted_mapping(name.id.as_str(), later)
+                    self.inserted_mapping(name.id(), *later)
                 } else if !self.module_scope
-                    && let ast::Expr::ListComp(comp) = &*assignment.value
-                    && inference::returned_mixed_list(name.id.as_str(), comp, later)
+                    && let ast::ExprKind::ListComp(comp) = assignment.value().classify()
+                    && inference::returned_mixed_list(name.id(), comp, *later)
                 {
                     Some(self.types.list(Type::ObjectValue))
                 } else if empty_list || empty_set {
-                    self.inserted_element(name.id.as_str(), empty_set, later)
+                    self.inserted_element(name.id(), empty_set, *later)
                         .map(|ty| if empty_list { self.types.list(ty) } else { self.types.set(ty) })
                 } else {
-                    self.selection_layout(name.id.as_str(), &assignment.value, later)
+                    self.selection_layout(name.id(), assignment.value(), *later)
                 };
                 if let Some(ty) = context {
-                    let slot = self.declare(name.id.as_str(), ty, name)?;
+                    let slot = self.declare(name.id(), ty, &name)?;
                     if empty_list || empty_set {
                         self.remember_inferred_owner(slot);
                     }
@@ -8710,10 +8864,10 @@ impl<'a> Checker<'a> {
             let ops = body.len();
             let continues = if fresh.is_some()
                 && let Some((site, buffer)) = self.list_fill(statement, statements.get(index + 1))
-                && let ast::Stmt::Assign(init) = statement
+                && let ast::StmtKind::Assign(init) = statement.classify()
             {
                 self.fill_target = Some(site);
-                self.assign(&init.targets[0], buffer, Some(body))?;
+                self.assign(init.targets().at(0), buffer, Some(body))?;
                 true
             } else if let Some((name, value)) = fresh
                 && self.name_generator(name, value, body)?
@@ -8732,11 +8886,11 @@ impl<'a> Checker<'a> {
                 true
             } else {
                 let depth = self.present_fields.len();
-                self.guard_immediate_field(std::slice::from_ref(statement), fallthrough_field);
+                self.guard_immediate_field(statements.slice(index..=index), fallthrough_field);
                 // A loop joins its own exits. A later statement can inspect an if for narrowing.
-                let scratch = match statement {
-                    ast::Stmt::For(_) => false,
-                    ast::Stmt::If(_) | ast::Stmt::Assert(_) => {
+                let scratch = match statement.classify() {
+                    ast::StmtKind::For(_) => false,
+                    ast::StmtKind::If(_) | ast::StmtKind::Assert(_) => {
                         statements.get(index + 1).is_some_and(|next| {
                             next.is_return_stmt()
                                 || next.is_if_stmt()
@@ -8757,9 +8911,9 @@ impl<'a> Checker<'a> {
                 // older owner at the original None assignment on re-entry.
                 let slot = self
                     .names
-                    .get(name.id.as_str())
+                    .get(name.id())
                     .copied()
-                    .ok_or_else(|| self.unsupported_builtin("loop assignment", name))?;
+                    .ok_or_else(|| self.unsupported_builtin("loop assignment", &name))?;
                 self.assigned.insert(slot);
                 if emitting {
                     body.insert(ops, Statement::Clear(slot));
@@ -8774,12 +8928,12 @@ impl<'a> Checker<'a> {
             if !self.module_scope
                 && let Some((name, rhs)) = fresh
             {
-                self.widen_reassigned_text(name, rhs, lowered, &statements[index + 1..])?;
+                self.widen_reassigned_text(name, rhs, lowered, statements.slice(index + 1..))?;
             }
             length_guard = self
                 .list_length_guard(statement)
                 .or_else(|| length_guard.filter(|guard| fixed_tuples::preserves(*guard, lowered)));
-            self.remember_regex_assignment(statement, body, ops, &statements[index + 1..]);
+            self.remember_regex_assignment(statement, body, ops, statements.slice(index + 1..));
             if let Some(flag) =
                 unbound_locals::assigned(statement).and_then(|n| self.bound_flags.get(n))
             {
@@ -8801,9 +8955,9 @@ impl<'a> Checker<'a> {
             // Do not request methods that reachability already excluded.
             if !continues
                 && !self.module_scope
-                && let ast::Stmt::If(branch) = statement
-                && branch.elif_else_clauses.is_empty()
-                && self.singleton_none_guard(&branch.test) == Some(true)
+                && let ast::StmtKind::If(branch) = statement.classify()
+                && branch.elif_else_clauses().is_empty()
+                && self.singleton_none_guard(branch.test()) == Some(true)
             {
                 break;
             }
@@ -8880,7 +9034,7 @@ impl<'a> Checker<'a> {
 
     fn with_call_highlighting<T>(
         &mut self,
-        statement: &ast::Stmt,
+        statement: ast::Stmt<'_>,
         lower: impl FnOnce(&mut Self) -> T,
     ) -> T {
         let enclosing = std::mem::replace(
@@ -8894,18 +9048,17 @@ impl<'a> Checker<'a> {
 
     fn statement(
         &mut self,
-        statement: &ast::Stmt,
+        statement: ast::Stmt<'_>,
         output: Option<&mut Vec<Statement>>,
     ) -> Result<bool, String> {
         // The trailing entry script is lowered as a block rather than by
         // the module initializer. Apply the same proof to top-level guards.
         if self.module == self.graph.entry
-            && matches!(statement, ast::Stmt::If(_))
-            && let Ok(index) = self.graph.modules[self.module]
-                .parsed
-                .syntax()
-                .body
-                .binary_search_by_key(&statement.start(), |s| s.start())
+            && matches!(statement.classify(), ast::StmtKind::If(_))
+            && let Some(index) = imre_ast::statement_at(
+                self.graph.modules[self.module].parsed.syntax().body(),
+                statement.start(),
+            )
             && self.graph.unused_global(DefinitionId {
                 module: self.module,
                 statement: index,
@@ -8917,12 +9070,12 @@ impl<'a> Checker<'a> {
             self.with_call_highlighting(statement, |cx| cx.lower_statement(statement, output));
 
         if let Err(error) = &result {
-            match statement {
-                ast::Stmt::Expr(expression)
+            match statement.classify() {
+                ast::StmtKind::Expr(expression)
                     if matches!(error, Failure::Pending { .. })
                         && self.inference.is_some()
                         && self.graph.modules[self.module].is_program_source()
-                        && narrowing::expression_assignments(&expression.value).is_empty() =>
+                        && narrowing::expression_assignments(expression.value()).is_empty() =>
                 {
                     // The value is discarded. Check independent later statements, but keep
                     // this dependency for the next inference round.
@@ -8932,11 +9085,16 @@ impl<'a> Checker<'a> {
                     }
                     return Ok(true);
                 }
-                ast::Stmt::Expr(_) | ast::Stmt::Assert(_) if self.missing_operation(error) => {
+                ast::StmtKind::Expr(_) | ast::StmtKind::Assert(_)
+                    if self.missing_operation(error) =>
+                {
                     return Ok(true);
                 }
-                ast::Stmt::Assign(assign)
-                    if let [ast::Expr::Name(target)] = assign.targets.as_slice()
+                ast::StmtKind::Assign(assign)
+                    if let Some([ast::ExprKind::Name(target)]) = assign
+                        .targets()
+                        .as_array()
+                        .map(|nodes| nodes.map(|node| node.classify()))
                         && self.missing_operation(error) =>
                 {
                     if self.global_assignment(statement).is_some() {
@@ -8944,12 +9102,12 @@ impl<'a> Checker<'a> {
                     }
                     // Only the representation of the store failed. Normal successors see
                     // its binding, including the type required by a prior declaration.
-                    let name = target.id.as_str();
+                    let name = target.id();
                     let ty = self
                         .names
                         .get(name)
                         .map_or(Type::Unrepresented, |&slot| self.locals[slot]);
-                    let slot = self.declare(name, ty, target)?;
+                    let slot = self.declare(name, ty, &target)?;
                     self.assigned_value(slot, &Expr::unrepresented());
                     return Ok(true);
                 }
@@ -8961,7 +9119,7 @@ impl<'a> Checker<'a> {
 
     fn lower_statement(
         &mut self,
-        statement: &ast::Stmt,
+        statement: ast::Stmt<'_>,
         output: Option<&mut Vec<Statement>>,
     ) -> Result<bool, String> {
         let checking = output.is_none();
@@ -8973,7 +9131,7 @@ impl<'a> Checker<'a> {
         {
             return Ok(true);
         }
-        if let ast::Stmt::ImportFrom(import) = statement
+        if let ast::StmtKind::ImportFrom(import) = statement.classify()
             && let Some(bindings) = self.local_sys_import(import)?
         {
             statements::append_block(body, bindings);
@@ -8987,16 +9145,16 @@ impl<'a> Checker<'a> {
             return Ok(true);
         }
         let module = &self.graph.modules[self.module];
-        if let ast::Stmt::Global(global) = statement {
+        if let ast::StmtKind::Global(global) = statement.classify() {
             if !self.module_scope
-                && !global.names.iter().all(|name| {
+                && !global.names().iter().all(|name| {
                     self.graph.session.unused_global_declaration(self.module, name)
                         || matches!(module.bindings.get(name.as_str()), Some(Binding::Value(first))
                         if first.module == self.module && module.rebound_values.contains(&first.statement))
                 })
             {
                 // The lexical frame binds these names in its defining module.
-                let failure = self.unsupported_builtin("a named module binding", statement);
+                let failure = self.unsupported_builtin("a named module binding", &statement);
                 if !self.missing_operation(&failure) {
                     return Err(failure);
                 }
@@ -9010,22 +9168,22 @@ impl<'a> Checker<'a> {
         // A refused representation still contributes argument and receiver facts to inference.
         // finish_region discards its body after the remaining operands have been checked.
 
-        if let ast::Stmt::Assert(assertion) = statement {
+        if let ast::StmtKind::Assert(assertion) = statement.classify() {
             if self.graph.python_optimization() > 0 {
                 assertion_syntax::validate(self.source, assertion)?;
                 return Ok(true);
             }
-            let test = self.condition(&assertion.test)?;
+            let test = self.condition(assertion.test())?;
             let successful = self.local_state();
-            self.apply_facts(&assertion.test, false);
+            self.apply_facts(assertion.test(), false);
             let failure = self.ordinary_exception(
                 exception_kind("AssertionError").unwrap(),
-                assertion.msg.as_deref(),
-                assertion,
+                assertion.msg(),
+                &assertion,
             );
             self.restore_state(successful);
             let failure = failure?;
-            self.apply_facts(&assertion.test, true);
+            self.apply_facts(assertion.test(), true);
             if !checking {
                 // The message and any of its effects belong exclusively
                 // to the failing edge, including a message that raises.
@@ -9038,9 +9196,9 @@ impl<'a> Checker<'a> {
             return Ok(true);
         }
         if checking {
-            match statement {
-                ast::Stmt::If(branch) => return self.if_chain(branch, None),
-                ast::Stmt::For(loop_) => return Ok(self.iteration(loop_, false)?.1),
+            match statement.classify() {
+                ast::StmtKind::If(branch) => return self.if_chain(branch, None),
+                ast::StmtKind::For(loop_) => return Ok(self.iteration(loop_, false)?.1),
                 _ => {}
             }
         }
@@ -9052,16 +9210,16 @@ impl<'a> Checker<'a> {
 
     fn specialized_statement(
         &mut self,
-        statement: &ast::Stmt,
+        statement: ast::Stmt<'_>,
     ) -> Result<statements::Block, String> {
-        let result = match statement {
-            ast::Stmt::ClassDef(class) if !self.module_scope => {
+        let result = match statement.classify() {
+            ast::StmtKind::ClassDef(class) if !self.module_scope => {
                 self.define_local_class(class)?;
                 None
             }
-            ast::Stmt::AnnAssign(assign) if !imre_ast::annotation_visits_target(assign) => None,
-            ast::Stmt::AnnAssign(assign)
-                if let Some(operands) = bare_target_operands(&assign.target) =>
+            ast::StmtKind::AnnAssign(assign) if !imre_ast::annotation_visits_target(assign) => None,
+            ast::StmtKind::AnnAssign(assign)
+                if let Some(operands) = bare_target_operands(assign.target()) =>
             {
                 let mut body = Vec::new();
                 for operand in operands {
@@ -9073,9 +9231,11 @@ impl<'a> Checker<'a> {
                 }
                 return Ok((body, true));
             }
-            ast::Stmt::AnnAssign(assign) if let ast::Expr::Name(name) = &*assign.target => {
-                let document = documents::annotation(self.graph, self.module, &assign.annotation);
-                let table_hint = self.document_table_hint(&assign.annotation);
+            ast::StmtKind::AnnAssign(assign)
+                if let ast::ExprKind::Name(name) = assign.target().classify() =>
+            {
+                let document = documents::annotation(self.graph, self.module, assign.annotation());
+                let table_hint = self.document_table_hint(assign.annotation());
                 let ty = if let Some(weak) = self.annotated_weak_mapping(assign)? {
                     weak
                 } else if document == Some(documents::ANY) {
@@ -9084,7 +9244,7 @@ impl<'a> Checker<'a> {
                     Type::JsonObject
                 } else {
                     annotation_in_class(
-                        &assign.annotation,
+                        assign.annotation(),
                         self.graph,
                         self.module,
                         self.classes.declarations,
@@ -9093,11 +9253,10 @@ impl<'a> Checker<'a> {
                     )?
                 };
                 let ty = assign
-                    .value
-                    .as_deref()
+                    .value()
                     .and_then(|rhs| self.stream_registry(rhs, ty))
                     .unwrap_or(ty);
-                if let Some(slot) = self.names.get(name.id.as_str()) {
+                if let Some(slot) = self.names.get(name.id()) {
                     self.inferred_owners.remove(slot);
                 }
                 let document = if ty == Type::JsonObject {
@@ -9105,10 +9264,10 @@ impl<'a> Checker<'a> {
                 } else {
                     document
                 };
-                let list_site = (!self.names.contains_key(name.id.as_str())
-                    && matches!(assign.value.as_deref(), Some(ast::Expr::List(list)) if list.elts.is_empty())
+                let list_site = (!self.names.contains_key(name.id())
+                    && matches!(assign.value().map(|node|node.classify()), Some(ast::ExprKind::List(list)) if list.elts().is_empty())
                     && self.types.element(ty) == Some(self.types.list(Type::ObjectValue))
-                    && documents::collects_lists(self.graph, self.module, &assign.annotation))
+                    && documents::collects_lists(self.graph, self.module, assign.annotation()))
                     .then(|| assign.start().to_u32());
                 let ty = if list_site.is_some_and(|site| {
                     self.types
@@ -9123,22 +9282,23 @@ impl<'a> Checker<'a> {
                 // Select tagged storage before checking the first assignment.
                 let ty = if !self.module_scope
                     && ty == Type::Float
-                    && !self.names.contains_key(name.id.as_str())
-                    && assign.value.as_deref().is_some_and(|value| {
+                    && !self.names.contains_key(name.id())
+                    && assign.value().is_some_and(|value| {
                         self.graph.session.scalar_type(self.module, value) == Some(Type::Int)
                     }) {
                     self.types.int_or_float()
                 } else {
                     ty
                 };
-                let checked = match (assign.value.as_deref(), document) {
+                let checked = match (assign.value(), document) {
                     // A local object annotation allows any value. Preserve a
                     // closed field representation when reflection already
                     // supplies it. Ordinary objects keep the declared layout.
-                    (Some(rhs @ ast::Expr::Call(call)), None)
-                        if !self.module_scope
+                    (Some(rhs), None)
+                        if let Some(call) = rhs.as_call_expr()
+                            && !self.module_scope
                             && ty == Type::ObjectValue
-                            && self.unshadowed_builtin(&call.func, "getattr") =>
+                            && self.unshadowed_builtin(call.func(), "getattr") =>
                     {
                         Some(self.expr_expected_if(rhs, ty, |_, actual| {
                             matches!(actual, Type::PythonAst(_))
@@ -9155,14 +9315,14 @@ impl<'a> Checker<'a> {
                         let writable = ty == Type::JsonObject
                             && self
                                 .types
-                                .writable_map(self.module, assign.annotation.start().to_u32());
+                                .writable_map(self.module, assign.annotation().start().to_u32());
                         // A nonempty constant display used only as a document
                         // can share a reader with parsed data. A subsequent
                         // store through any tracked alias requests a distinct
                         // layout at the original allocation, never a copy.
                         let value = if ty == Type::JsonObject
                             && !writable
-                            && matches!(rhs, ast::Expr::Dict(d) if !d.items.is_empty())
+                            && matches!(rhs.classify(), ast::ExprKind::Dict(d) if !d.items().is_empty())
                             && documents::constant(rhs)
                         {
                             self.expr_expected(rhs, ty)?
@@ -9179,19 +9339,18 @@ impl<'a> Checker<'a> {
                 let ty = checked.as_ref().map_or(ty, |value| value.ty);
                 let declaration = TypeDeclaration {
                     module: self.module,
-                    annotation: assign.annotation.range(),
+                    annotation: assign.annotation().range(),
                 };
                 // A dominating new annotation evaluates its RHS against the previous binding.
                 let outer_local =
                     !self.module_scope && self.block_depth == 1 && self.local_functions.is_empty();
-                let replacement =
-                    self.names.get(name.id.as_str()).copied().filter(|&old| {
-                        outer_local && self.locals[old] != ty && assign.value.is_some()
-                    });
+                let replacement = self.names.get(name.id()).copied().filter(|&old| {
+                    outer_local && self.locals[old] != ty && assign.value().is_some()
+                });
                 let slot = if let Some(old) = replacement {
                     old
                 } else {
-                    let slot = self.declare(name.id.as_str(), ty, name)?;
+                    let slot = self.declare(name.id(), ty, &name)?;
                     self.bind_declared_type(slot, declaration);
                     if let Some(site) = list_site {
                         self.document_list_sites.insert(slot, site);
@@ -9200,20 +9359,23 @@ impl<'a> Checker<'a> {
                     }
                     slot
                 };
-                if let Some(rhs) = &assign.value {
+                if let Some(rhs) = &assign.value() {
                     let value = checked
-                        .map_or_else(|| self.annotated_local_value(rhs, ty, declaration), Ok)?;
-                    if self.ends_before_assignment(&value, &[])? {
+                        .map_or_else(|| self.annotated_local_value(*rhs, ty, declaration), Ok)?;
+                    if self.ends_before_assignment(
+                        &value,
+                        imre_ast::ExpressionSequence::Multiple(Default::default()),
+                    )? {
                         if let Some(old) = replacement {
-                            let slot = self.replacement_slot(name.id.as_str(), old, ty);
+                            let slot = self.replacement_slot(name.id(), old, ty);
                             self.bind_declared_type(slot, declaration);
                         }
                         return Ok((vec![Statement::Expr(value)], false));
                     }
-                    self.declare_container(&value, declaration, rhs.as_ref());
+                    self.declare_container(&value, declaration, rhs);
                     if replacement.is_some() {
-                        let statements = self.replace_local(name.id.as_str(), slot, ty, value);
-                        self.bind_declared_type(self.names[name.id.as_str()], declaration);
+                        let statements = self.replace_local(name.id(), slot, ty, value);
+                        self.bind_declared_type(self.names[name.id()], declaration);
                         return Ok((statements, true));
                     }
                     self.assigned_value(slot, &value);
@@ -9223,14 +9385,14 @@ impl<'a> Checker<'a> {
                     None
                 }
             }
-            ast::Stmt::AugAssign(assign) => {
-                if let ast::Expr::Subscript(target) = &*assign.target {
-                    let list = self.expr(&target.value)?;
-                    let list = self.mutation_receiver(list, target)?;
+            ast::StmtKind::AugAssign(assign) => {
+                if let ast::ExprKind::Subscript(target) = assign.target().classify() {
+                    let list = self.expr(target.value())?;
+                    let list = self.mutation_receiver(list, &target)?;
                     if self.types.dictionary_fields(list.ty).is_some() {
                         return Err(error(
                             self.source,
-                            target,
+                            &target,
                             "augmented TypedDict stores are unsupported",
                         ));
                     }
@@ -9240,46 +9402,46 @@ impl<'a> Checker<'a> {
                         let element = self.types.indexed_element(list.ty).ok_or_else(|| {
                             error(
                                 self.source,
-                                target,
+                                &target,
                                 "augmented item assignment requires a typed list or dictionary",
                             )
                         })?;
                         (Type::Int, element)
                     };
                     let index = if matches!(list.ty, Type::Deque(_)) {
-                        self.integer_index(&target.slice)?
+                        self.integer_index(target.slice())?
                     } else {
-                        self.expr_expected(&target.slice, key)?
+                        self.expr_expected(target.slice(), key)?
                     };
-                    let value = self.expr(&assign.value)?;
-                    if self.defer_in_place_addition(assign.op, element, value.ty, target)? {
+                    let value = self.expr(assign.value())?;
+                    if self.defer_in_place_addition(assign.op(), element, value.ty, &target)? {
                         return Ok((Vec::new(), true));
                     }
                     if !matches!(element, Type::Int | Type::Float) {
                         return Err(error(
                             self.source,
-                            target,
+                            &target,
                             "augmented items require int or float storage",
                         ));
                     }
-                    let value = self.integer_operand(assign.op, value, element);
-                    let (op, result) = self.binary_op(assign.op, element, value.ty, statement)?;
-                    self.expect(element, result, statement)?;
+                    let value = self.integer_operand(assign.op(), value, element);
+                    let (op, result) = self.binary_op(assign.op(), element, value.ty, statement)?;
+                    self.expect(element, result, &statement)?;
                     Some(Statement::AugmentItem(list, index, op, value))
-                } else if let ast::Expr::Attribute(target) = &*assign.target {
-                    let receiver = Self::weak_target(self.expr(&target.value)?);
+                } else if let ast::ExprKind::Attribute(target) = assign.target().classify() {
+                    let receiver = Self::weak_target(self.expr(target.value())?);
 
                     if let Some(property @ (class, _)) = self.writable_property(receiver.ty, target)
                     {
                         let slot = self.hidden(receiver.ty);
                         let record = Self::exception_record(self.local(slot));
                         let old = self.class_attribute(target, class, Some(record), None)?;
-                        let rhs = self.expr(&assign.value)?;
-                        let combined = self.binary_expr(assign.op, old, rhs, statement)?;
+                        let rhs = self.expr(assign.value())?;
+                        let combined = self.binary_expr(assign.op(), old, rhs, statement)?;
                         if self.types.element(combined.ty).is_some() {
                             return Err(error(
                                 self.source,
-                                target,
+                                &target,
                                 "in-place list operations are unsupported",
                             ));
                         }
@@ -9293,7 +9455,7 @@ impl<'a> Checker<'a> {
                             true,
                         ));
                     }
-                    if let Some(field) = self.setup_field(receiver.ty, target.attr.as_str())
+                    if let Some(field) = self.setup_field(receiver.ty, target.attr().as_str())
                         && matches!(field.ty, Type::Int | Type::Float | Type::Str | Type::Bytes)
                     {
                         // Bind the receiver once. Missing attributes fail before
@@ -9301,8 +9463,8 @@ impl<'a> Checker<'a> {
                         // or even delete the field before the final store.
                         let slot = self.hidden(receiver.ty);
                         let old = self.read_setup_field(self.local(slot), target, field)?;
-                        let rhs = self.expr(&assign.value)?;
-                        let combined = self.binary_expr(assign.op, old, rhs, statement)?;
+                        let rhs = self.expr(assign.value())?;
+                        let combined = self.binary_expr(assign.op(), old, rhs, statement)?;
                         let put =
                             self.store_setup_field(self.local(slot), combined, target, field)?;
                         return Ok((
@@ -9322,10 +9484,10 @@ impl<'a> Checker<'a> {
                         }
                         _ => ty,
                     };
-                    if matches!(ty, Type::Str | Type::Bytes) && assign.op == ast::Operator::Add {
+                    if matches!(ty, Type::Str | Type::Bytes) && assign.op() == ast::Operator::Add {
                         // Immutable concatenation reads the field once. AugmentField
                         // roots that value across effects in the right-hand side.
-                        let rhs = self.expr_expected(&assign.value, ty)?;
+                        let rhs = self.expr_expected(assign.value(), ty)?;
                         return Ok((
                             vec![Statement::AugmentField(receiver, field, Binary::Add, rhs)],
                             true,
@@ -9340,9 +9502,9 @@ impl<'a> Checker<'a> {
                             ty,
                             kind: ExprKind::Field(Box::new(self.local(slot)), field),
                         };
-                        let rhs = self.expr(&assign.value)?;
-                        let result = self.binary_expr(assign.op, old, rhs, statement)?;
-                        let value = self.coerce(result, ty, statement)?;
+                        let rhs = self.expr(assign.value())?;
+                        let result = self.binary_expr(assign.op(), old, rhs, statement)?;
+                        let value = self.coerce(result, ty, &statement)?;
                         return Ok((
                             vec![Statement::Scope {
                                 body: vec![
@@ -9357,14 +9519,14 @@ impl<'a> Checker<'a> {
                     if !matches!(ty, Type::Int | Type::Float) {
                         return Err(error(
                             self.source,
-                            target,
+                            &target,
                             "augmented fields require numeric storage or exact string or bytes addition",
                         ));
                     }
-                    let value = self.expr(&assign.value)?;
-                    let value = self.integer_operand(assign.op, value, ty);
-                    let (op, result) = self.binary_op(assign.op, ty, value.ty, statement)?;
-                    self.expect(ty, result, statement)?;
+                    let value = self.expr(assign.value())?;
+                    let value = self.integer_operand(assign.op(), value, ty);
+                    let (op, result) = self.binary_op(assign.op(), ty, value.ty, statement)?;
+                    self.expect(ty, result, &statement)?;
                     // AugmentField keeps its old value implicit. Expose the
                     // checked integer conversion in the RHS so effect analysis
                     // preserves OverflowError through callers.
@@ -9378,48 +9540,48 @@ impl<'a> Checker<'a> {
                     };
 
                     Some(Statement::AugmentField(receiver, field, op, value))
-                } else if let ast::Expr::Name(name) = &*assign.target {
-                    let left = self.expr(&assign.target)?;
+                } else if let ast::ExprKind::Name(name) = assign.target().classify() {
+                    let left = self.expr(assign.target())?;
 
-                    if assign.op == ast::Operator::Add && self.types.element(left.ty).is_some() {
-                        let left = self.mutation_receiver(left, &*assign.target)?;
+                    if assign.op() == ast::Operator::Add && self.types.element(left.ty).is_some() {
+                        let left = self.mutation_receiver(left, &assign.target())?;
                         // Check the same inserted items as extend. Python owns the in-place
                         // update and writes the original list back even if the RHS rebinds it.
                         let declaration = self.value_declaration(&left);
                         let origin = self.value_source(&left);
-                        self.extend_list(left, &assign.value, None, Builtin::Append)
-                            .map_err(|e| e.expected_from(declaration, assign.value.range()))?;
-                        if let Some(&slot) = self.names.get(name.id.as_str()) {
+                        self.extend_list(left, assign.value(), None, Builtin::Append)
+                            .map_err(|e| e.expected_from(declaration, assign.value().range()))?;
+                        if let Some(&slot) = self.names.get(name.id()) {
                             self.assigned.set_value_source(slot, origin);
                         }
-                        return Err(self.classified_error(Kind::UnsupportedRepresentation, statement, "list += requires alias-preserving assignment. Use list.extend(values) when the target stays bound to the same list"));
+                        return Err(self.classified_error(Kind::UnsupportedRepresentation, &statement, "list += requires alias-preserving assignment. Use list.extend(values) when the target stays bound to the same list"));
                     }
-                    if assign.op == ast::Operator::Add
+                    if assign.op() == ast::Operator::Add
                         && let Some(element) = self.types.deque_element(left.ty)
                     {
-                        let value = self.deque_extend(left, element, &assign.value, "__iadd__")?;
+                        let value = self.deque_extend(left, element, assign.value(), "__iadd__")?;
                         let mut suite = Vec::with_capacity(1);
-                        self.assign(&assign.target, value, Some(&mut suite))?;
+                        self.assign(assign.target(), value, Some(&mut suite))?;
                         return Ok((suite, true));
                     }
-                    let right = self.expr(&assign.value)?;
-                    if self.defer_in_place_addition(assign.op, left.ty, right.ty, statement)? {
-                        if let Some(&slot) = self.names.get(name.id.as_str()) {
+                    let right = self.expr(assign.value())?;
+                    if self.defer_in_place_addition(assign.op(), left.ty, right.ty, &statement)? {
+                        if let Some(&slot) = self.names.get(name.id()) {
                             self.assigned_value(slot, &Expr::unrepresented());
                         }
                         return Ok((Vec::new(), true));
                     }
                     let value = if let Some((class, slot)) =
-                        self.classes.binary_slot(left.ty, assign.op, true)
+                        self.classes.binary_slot(left.ty, assign.op(), true)
                     {
-                        self.record_binary(class, left, right, slot, statement)?
-                    } else if assign.op == ast::Operator::Add
+                        self.record_binary(class, left, right, slot, &statement)?
+                    } else if assign.op() == ast::Operator::Add
                         && self.types.byte_buffer(left.ty)
                         && self.types.byte_buffer(right.ty)
                         && (left.ty != Type::Bytes || right.ty != Type::Bytes)
                     {
                         self.buffer_iadd(left, right)
-                    } else if assign.op == ast::Operator::BitOr
+                    } else if assign.op() == ast::Operator::BitOr
                         && matches!(left.ty, Type::Set(_))
                         && left.ty == right.ty
                     {
@@ -9436,43 +9598,43 @@ impl<'a> Checker<'a> {
                         }));
                         scope.finish(target)
                     } else if self.types.is_counter(left.ty) {
-                        self.counter_math(assign.op, left, right, true, statement)?
-                    } else if assign.op == ast::Operator::Div
+                        self.counter_math(assign.op(), left, right, true, &statement)?
+                    } else if assign.op() == ast::Operator::Div
                         && (left.ty.is_path() || right.ty.is_path())
                     {
-                        self.path_join(left, right, statement)?
+                        self.path_join(left, right, &statement)?
                     } else {
-                        let mut result = self.binary_expr(assign.op, left, right, statement)?;
+                        let mut result = self.binary_expr(assign.op(), left, right, statement)?;
                         self.record_integer_origin(
                             &mut result,
                             statement.range(),
-                            &assign.target,
-                            &assign.value,
+                            assign.target(),
+                            assign.value(),
                         );
                         result
                     };
                     if self.types.element(value.ty).is_some() {
                         return Err(error(
                             self.source,
-                            statement,
+                            &statement,
                             "in-place list operations are unsupported",
                         ));
                     }
                     let mut suite = Vec::with_capacity(1);
-                    self.assign(&assign.target, value, Some(&mut suite))?;
+                    self.assign(assign.target(), value, Some(&mut suite))?;
                     return Ok((suite, true));
                 } else {
                     return Err(error(
                         self.source,
-                        statement,
+                        &statement,
                         "unsupported assignment target",
                     ));
                 }
             }
-            ast::Stmt::Delete(delete) => {
+            ast::StmtKind::Delete(delete) => {
                 let mut statements = Vec::new();
-                for target in &delete.targets {
-                    if matches!(target, ast::Expr::Attribute(_))
+                for target in delete.targets() {
+                    if matches!(target.classify(), ast::ExprKind::Attribute(_))
                         && self.resolve(target) == Some(Binding::Intrinsic(Intrinsic::Stdout))
                     {
                         statements.push(Statement::Expr(Expr {
@@ -9481,7 +9643,7 @@ impl<'a> Checker<'a> {
                         }));
                         continue;
                     }
-                    if matches!(target, ast::Expr::Attribute(_))
+                    if matches!(target.classify(), ast::ExprKind::Attribute(_))
                         && self.resolve(target) == Some(Binding::Intrinsic(Intrinsic::BuiltinsLast))
                     {
                         statements.push(Statement::Expr(Expr {
@@ -9490,22 +9652,21 @@ impl<'a> Checker<'a> {
                         }));
                         continue;
                     }
-                    if let ast::Expr::Name(name) = target
-                        && let Some(&slot) = self.names.get(name.id.as_str())
+                    if let ast::ExprKind::Name(name) = target.classify()
+                        && let Some(&slot) = self.names.get(name.id())
                     {
                         if self.module_scope
-                            && let Some(&(site, flag)) =
-                                self.module_loop_flags.get(name.id.as_str())
+                            && let Some(&(site, flag)) = self.module_loop_flags.get(name.id())
                             && delete.range() == site
                             && matches!(self.locals[slot], Type::Str | Type::Bytes | Type::Int)
                         {
                             // An empty loop does not bind its target. Check
                             // each name in deletion order before releasing it.
-                            self.module_loop_flags.remove(name.id.as_str());
+                            self.module_loop_flags.remove(name.id());
                             statements.push(Statement::If(
                                 self.local(flag),
                                 vec![],
-                                vec![unbound_locals::module_name_failure(name.id.as_str())],
+                                vec![unbound_locals::module_name_failure(name.id())],
                             ));
                             self.assigned.remove(&slot);
                             self.narrowed.remove_mut(&slot);
@@ -9542,7 +9703,7 @@ impl<'a> Checker<'a> {
                                 {
                                     return Err(error(
                                         self.source,
-                                        target,
+                                        &target,
                                         "del here requires an uncaptured local in the outermost function body",
                                     ));
                                 }
@@ -9550,7 +9711,7 @@ impl<'a> Checker<'a> {
                             _ => {
                                 return Err(error(
                                     self.source,
-                                    target,
+                                    &target,
                                     "del cannot release a local of this type",
                                 ));
                             }
@@ -9558,7 +9719,7 @@ impl<'a> Checker<'a> {
                         if !self.assigned.contains(&slot) {
                             return Err(error(
                                 self.source,
-                                target,
+                                &target,
                                 "deletion requires a bound local",
                             ));
                         }
@@ -9567,55 +9728,56 @@ impl<'a> Checker<'a> {
                         statements.push(Statement::Clear(slot));
                         continue;
                     }
-                    if let ast::Expr::Attribute(attr) = target {
-                        let receiver = self.expr(&attr.value)?;
+                    if let ast::ExprKind::Attribute(attr) = target.classify() {
+                        let receiver = self.expr(attr.value())?;
                         if matches!(receiver.ty, Type::PythonAst(_)) {
-                            statements.push(python_ast::delete(receiver, attr.attr.as_str()));
+                            statements.push(python_ast::delete(receiver, attr.attr().as_str()));
                             continue;
                         }
                         if let Some(delete) =
-                            self.delete_late_attribute(&receiver, attr.attr.as_str())
+                            self.delete_late_attribute(&receiver, attr.attr().as_str())
                         {
                             statements.push(delete);
                             continue;
                         }
                         if self
-                            .function_list(receiver.ty, attr.attr.as_str())
+                            .function_list(receiver.ty, attr.attr().as_str())
                             .is_some()
                         {
                             statements.push(Statement::Expr(Expr {
                                 ty: Type::None,
                                 kind: ExprKind::Builtin(
                                     Builtin::Typing(ir::TypingOperation::DeleteList),
-                                    vec![receiver, unpacking::string(attr.attr.as_str())],
+                                    vec![receiver, unpacking::string(attr.attr().as_str())],
                                 ),
                             }));
                             continue;
                         }
                         if receiver.ty == Type::Unrepresented
-                            || matches!(self.resolve(&attr.value), Some(Binding::Module(_)))
+                            || matches!(self.resolve(attr.value()), Some(Binding::Module(_)))
                         {
                             return Err(
-                                self.unsupported_builtin("deleting an object attribute", attr)
+                                self.unsupported_builtin("deleting an object attribute", &attr)
                             );
                         }
                         if let Some(name) = self.unsupported_float_attribute(attr, receiver.ty) {
-                            return Err(self.unsupported_builtin(name, attr));
+                            return Err(self.unsupported_builtin(name, &attr));
                         }
                         if matches!(receiver.ty, Type::Coroutine(_))
-                            && attr.attr.as_str() == "cr_origin"
+                            && attr.attr().as_str() == "cr_origin"
                         {
-                            return Err(self.unsupported_builtin("coroutine.cr_origin", attr));
+                            return Err(self.unsupported_builtin("coroutine.cr_origin", &attr));
                         }
                         if receiver.ty == Type::CodecInfo
                             && matches!(
-                                attr.attr.as_str(),
+                                attr.attr().as_str(),
                                 "_is_text_encoding" | "incrementaldecoder" | "incrementalencoder"
                             )
                         {
-                            return Err(self.unsupported_builtin(attr.attr.as_str(), attr));
+                            return Err(self.unsupported_builtin(attr.attr().as_str(), &attr));
                         }
-                        if matches!(receiver.ty, Type::Popen(..)) && attr.attr.as_str() == "poll" {
+                        if matches!(receiver.ty, Type::Popen(..)) && attr.attr().as_str() == "poll"
+                        {
                             statements.push(Statement::Expr(Expr {
                                 ty: Type::None,
                                 kind: ExprKind::Builtin(
@@ -9626,7 +9788,7 @@ impl<'a> Checker<'a> {
                             continue;
                         }
                         if let Some(class) =
-                            self.instance_data_target(receiver.ty, attr.attr.as_str())
+                            self.instance_data_target(receiver.ty, attr.attr().as_str())
                         {
                             statements.push(self.delete_instance_data(class, attr, receiver)?);
                             continue;
@@ -9647,17 +9809,17 @@ impl<'a> Checker<'a> {
                         if self.graph.private_import_end(self.module, delete) {
                             continue;
                         }
-                        return Err(self.unsupported_builtin("deleting a module binding", target));
+                        return Err(self.unsupported_builtin("deleting a module binding", &target));
                     }
-                    let ast::Expr::Subscript(target) = target else {
+                    let ast::ExprKind::Subscript(target) = target.classify() else {
                         return Err(error(
                             self.source,
-                            target,
+                            &target,
                             "deletion requires a dictionary subscript",
                         ));
                     };
-                    if let Some(ty) = self.environ_item_type(&target.value) {
-                        let key = self.expr_expected(&target.slice, ty)?;
+                    if let Some(ty) = self.environ_item_type(target.value()) {
+                        let key = self.expr_expected(target.slice(), ty)?;
                         statements.push(Statement::Expr(Expr {
                             ty: Type::None,
                             kind: ExprKind::Builtin(
@@ -9669,9 +9831,9 @@ impl<'a> Checker<'a> {
                         }));
                         continue;
                     }
-                    let receiver = self.expr(&target.value)?;
+                    let receiver = self.expr(target.value())?;
                     if matches!(receiver.ty, Type::Deque(_)) {
-                        let index = self.integer_index(&target.slice)?;
+                        let index = self.integer_index(target.slice())?;
                         statements.push(Statement::Expr(Expr {
                             ty: Type::None,
                             kind: ExprKind::Builtin(
@@ -9684,13 +9846,14 @@ impl<'a> Checker<'a> {
                     if let Some(item) = self.types.element(receiver.ty) {
                         self.keep_module_list_layout(&receiver);
                         let mut args = vec![receiver];
-                        let (operation, ty) = if let ast::Expr::Slice(slice) = &*target.slice {
-                            self.push_slice_bounds(&mut args, slice_bounds(slice))?;
-                            (Builtin::ListDeleteSlice, Type::None)
-                        } else {
-                            args.push(self.integer_index(&target.slice)?);
-                            (Builtin::ListRemoveIndex { delete: true }, item)
-                        };
+                        let (operation, ty) =
+                            if let ast::ExprKind::Slice(slice) = target.slice().classify() {
+                                self.push_slice_bounds(&mut args, slice_bounds(slice))?;
+                                (Builtin::ListDeleteSlice, Type::None)
+                            } else {
+                                args.push(self.integer_index(target.slice())?);
+                                (Builtin::ListRemoveIndex { delete: true }, item)
+                            };
                         statements.push(Statement::Expr(Expr {
                             ty,
                             kind: ExprKind::Builtin(operation, args),
@@ -9701,11 +9864,11 @@ impl<'a> Checker<'a> {
                     let (key, _) = self.types.mapping(receiver.ty).ok_or_else(|| {
                         error(
                             self.source,
-                            target,
+                            &target,
                             "deletion requires a list or dictionary subscript",
                         )
                     })?;
-                    let key = self.expr_expected(&target.slice, key)?;
+                    let key = self.expr_expected(target.slice(), key)?;
                     self.graph
                         .checked_dict_deletion(self.module, target.range());
                     statements.push(Statement::Expr(Expr {
@@ -9715,72 +9878,73 @@ impl<'a> Checker<'a> {
                 }
                 return Ok((statements, true));
             }
-            ast::Stmt::Match(branch) => return self.match_statement(branch),
-            ast::Stmt::While(loop_) => {
-                self.invalidate_loop_facts(&loop_.body, None)?;
-                for name in narrowing::expression_assignments(&loop_.test) {
+            ast::StmtKind::Match(branch) => return self.match_statement(branch),
+            ast::StmtKind::While(loop_) => {
+                self.invalidate_loop_facts(loop_.body(), None)?;
+                for name in narrowing::expression_assignments(loop_.test()) {
                     if let Some(slot) = self.names.get(&name) {
                         self.narrowed.remove_mut(slot);
                         self.assigned
                             .set_type_source(*slot, self.declared_slots.get(slot).copied());
                     }
                 }
-                let test = self.condition(&loop_.test)?;
-                let entered = match &*loop_.test {
-                    ast::Expr::BooleanLiteral(literal) => Some(literal.value),
-                    ast::Expr::NumberLiteral(ast::ExprNumberLiteral {
-                        value: ast::Number::Int(n),
-                        ..
-                    }) => Some(n.as_i64() != Some(0)),
+                let test = self.condition(loop_.test())?;
+                let entered = match loop_.test().classify() {
+                    ast::ExprKind::BooleanLiteral(literal) => Some(literal.value()),
+                    ast::ExprKind::NumberLiteral(number)
+                        if let ast::Number::Int(n) = number.value() =>
+                    {
+                        Some(n.as_i64() != Some(0))
+                    }
                     _ => None,
                 };
                 let facts = self.narrowed.clone();
                 let before = self.assigned.clone();
-                self.apply_facts(&loop_.test, true);
+                self.apply_facts(loop_.test(), true);
                 self.loop_breaks.push(None);
-                let (body, _) = self.placed_suite(&loop_.body)?;
+                let (body, _) = self.placed_suite(loop_.body())?;
                 let breaks = self.loop_breaks.pop().unwrap();
                 self.assigned.after_iteration(before);
                 self.narrowed = facts;
-                self.apply_facts(&loop_.test, false);
+                self.apply_facts(loop_.test(), false);
                 let can_exhaust = entered != Some(true);
-                let (orelse, falls) = self.loop_else(&loop_.orelse, breaks, can_exhaust)?;
+                let (orelse, falls) = self.loop_else(loop_.orelse(), breaks, can_exhaust)?;
                 let statement =
                     (!self.discarded_function_body()).then(|| Statement::While(test, body, orelse));
                 return Ok((statement.into_iter().collect(), falls));
             }
-            ast::Stmt::With(with_) if !with_.is_async => {
+            ast::StmtKind::With(with_) if !with_.is_async() => {
                 let keep_body = !self.discarded_function_body();
-                if !with_.body.iter().any(ast::Stmt::is_function_def_stmt) {
-                    return self.with_items(&with_.items, &with_.body, keep_body);
+                if !with_.body().iter().any(ast::Stmt::is_function_def_stmt) {
+                    return self.with_items(with_.items(), with_.body(), keep_body);
                 }
                 let enclosing = self.local_functions.clone();
-                self.collect_suite_definitions(&with_.body, false)?;
-                let result = self.with_items(&with_.items, &with_.body, keep_body);
+                self.collect_suite_definitions(with_.body(), false)?;
+                let result = self.with_items(with_.items(), with_.body(), keep_body);
                 self.local_functions = enclosing;
                 return result;
             }
-            ast::Stmt::With(with_) if self.asynchronous => {
-                return self.async_with(&with_.items, &with_.body);
+            ast::StmtKind::With(with_) if self.asynchronous => {
+                return self.async_with(with_.items(), with_.body());
             }
-            ast::Stmt::Import(_) | ast::Stmt::ImportFrom(_)
+            ast::StmtKind::Import(_) | ast::StmtKind::ImportFrom(_)
                 if self.graph.command_startup.is_some() =>
             {
-                return Err(self.unsupported_builtin("a conditional or local import", statement));
+                return Err(self.unsupported_builtin("a conditional or local import", &statement));
             }
-            ast::Stmt::Import(_) | ast::Stmt::ImportFrom(_) if !self.suite_imports => None,
-            ast::Stmt::Import(_) | ast::Stmt::ImportFrom(_)
+            ast::StmtKind::Import(_) | ast::StmtKind::ImportFrom(_) if !self.suite_imports => None,
+            ast::StmtKind::Import(_) | ast::StmtKind::ImportFrom(_)
                 if self.module_scope && self.in_try_body =>
             {
-                return Err(self.unsupported_builtin("a protected import", statement));
+                return Err(self.unsupported_builtin("a protected import", &statement));
             }
-            ast::Stmt::TypeAlias(_) => {
-                return Err(self.unsupported_builtin("type alias declaration", statement));
+            ast::StmtKind::TypeAlias(_) => {
+                return Err(self.unsupported_builtin("type alias declaration", &statement));
             }
             _ => {
                 return Err(error(
                     self.source,
-                    statement,
+                    &statement,
                     "unsupported statement in the Imre subset",
                 ));
             }
@@ -9793,8 +9957,8 @@ impl<'a> Checker<'a> {
     /// when the visible target is rebound or a later manager fails to enter.
     fn with_items(
         &mut self,
-        items: &[ast::WithItem],
-        body: &[ast::Stmt],
+        items: ast::NodeList<'_, ast::kind::WithItem>,
+        body: ast::Suite<'_>,
         keep_body: bool,
     ) -> Result<(Vec<Statement>, bool), String> {
         contexts::with_items(
@@ -9804,7 +9968,7 @@ impl<'a> Checker<'a> {
                 scope.acquire_with(
                     out,
                     item,
-                    &items[index + 1..],
+                    items.slice(index + 1..),
                     body,
                     keep_body || items.len() > 1,
                 )
@@ -9816,22 +9980,22 @@ impl<'a> Checker<'a> {
     fn acquire_with<'s>(
         &mut self,
         out: &'s mut Vec<Statement>,
-        item: &ast::WithItem,
-        remaining: &[ast::WithItem],
-        body: &[ast::Stmt],
+        item: ast::WithItem<'_>,
+        remaining: ast::NodeList<'_, ast::kind::WithItem>,
+        body: ast::Suite<'_>,
         keep_region: bool,
     ) -> Result<contexts::Protected<'s>, String> {
         use std::ops::ControlFlow::{Break, Continue};
-        if let ast::Expr::Call(call) = &item.context_expr
-            && self.resolve(&call.func) == Some(Binding::Intrinsic(Intrinsic::CatchWarnings))
+        if let ast::ExprKind::Call(call) = item.context_expr().classify()
+            && self.resolve(call.func()) == Some(Binding::Intrinsic(Intrinsic::CatchWarnings))
         {
-            if !call.arguments.keywords.is_empty() {
-                return Err(self.unsupported_builtin("warnings.catch_warnings", call));
+            if !call.arguments().keywords().is_empty() {
+                return Err(self.unsupported_builtin("warnings.catch_warnings", &call));
             }
             self.arguments(call, &[], None)?;
             let mut protected = Vec::new();
-            if let Some(target) = &item.optional_vars {
-                self.store_value(target, Expr::none(), None, Some(&mut protected))?;
+            if let Some(target) = &item.optional_vars() {
+                self.store_value(*target, Expr::none(), None, Some(&mut protected))?;
             }
             let action = |op| {
                 Statement::Expr(Expr {
@@ -9848,9 +10012,9 @@ impl<'a> Checker<'a> {
                 Vec::new(),
             )));
         }
-        let temporary = if let ast::Expr::Call(call) = &item.context_expr
+        let temporary = if let ast::ExprKind::Call(call) = item.context_expr().classify()
             && matches!(
-                self.resolve(&call.func),
+                self.resolve(call.func()),
                 Some(Binding::Intrinsic(Intrinsic::TemporaryDirectory))
             ) {
             Some(call)
@@ -9860,7 +10024,7 @@ impl<'a> Checker<'a> {
         let manager = if let Some(call) = temporary {
             self.temporary_directory(call)?
         } else {
-            self.expr(&item.context_expr)?
+            self.expr(item.context_expr())?
         };
         if let Type::RedirectStdout { string_io } = manager.ty {
             let stream = if string_io {
@@ -9920,8 +10084,8 @@ impl<'a> Checker<'a> {
             && self.classes.source_method(class, "__enter__").is_some()
             && self.classes.source_method(class, "__exit__").is_some()
         {
-            self.require_protocol(class, "__enter__", &item.context_expr)?;
-            self.require_protocol(class, "__exit__", &item.context_expr)?;
+            self.require_protocol(class, "__enter__", &item.context_expr())?;
+            self.require_protocol(class, "__exit__", &item.context_expr())?;
             self.context_scope(out, item, remaining, body, class, manager)?;
             return Ok(Break(true));
         }
@@ -9979,7 +10143,7 @@ impl<'a> Checker<'a> {
         {
             let failure = error(
                 self.source,
-                &item.context_expr,
+                &item.context_expr(),
                 "with requires a supported file, socket, ZIP archive, or directory context",
             );
             if manager.ty == Type::Unrepresented {
@@ -9987,8 +10151,8 @@ impl<'a> Checker<'a> {
                 if self.missing_operation(&failure) {
                     // __enter__ supplies the optional target. Its storage is unknown,
                     // but the same checker can bind it and check the protected suite.
-                    if let Some(target) = &item.optional_vars {
-                        self.store_value(target, Expr::unrepresented(), None, None)?;
+                    if let Some(target) = &item.optional_vars() {
+                        self.store_value(*target, Expr::unrepresented(), None, None)?;
                     }
                     return Ok(Continue(out));
                 }
@@ -9998,11 +10162,11 @@ impl<'a> Checker<'a> {
         }
         let captured = self.hidden(manager.ty);
         let mut protected = (keep_region || !file).then(Vec::new);
-        if let Some(target) = &item.optional_vars {
-            let ast::Expr::Name(name) = &**target else {
+        if let Some(target) = &item.optional_vars() {
+            let ast::ExprKind::Name(name) = target.classify() else {
                 return Err(error(
                     self.source,
-                    target.as_ref(),
+                    target,
                     "with targets must be local names",
                 ));
             };
@@ -10016,22 +10180,22 @@ impl<'a> Checker<'a> {
                 self.local(captured)
             };
             if matches!(manager.ty, Type::TextIO | Type::BinaryIO)
-                && let Some(slot) = self.stored_name(name.id.as_str())
+                && let Some(slot) = self.stored_name(name.id())
                 && self.locals[slot] != manager.ty
                 && matches!(self.locals[slot], Type::TextIO | Type::BinaryIO)
                 && !self.declared_slots.contains_key(&slot)
                 && !self.fixed_formals.contains(&slot)
                 && contexts::independent_file_targets(
-                    &self.graph.modules[self.module].parsed.syntax().body,
-                    name.id.as_str(),
+                    self.graph.modules[self.module].parsed.syntax().body(),
+                    name.id(),
                 )
             {
-                let stores = self.replace_local(name.id.as_str(), slot, value.ty, value);
+                let stores = self.replace_local(name.id(), slot, value.ty, value);
                 if let Some(body) = protected.as_mut() {
                     body.extend(stores);
                 }
             } else {
-                self.assign(target, value, protected.as_mut())?;
+                self.assign(*target, value, protected.as_mut())?;
             }
         }
         // The binding is checked even when the sealed file's cleanup region is discarded.
@@ -10094,7 +10258,7 @@ impl<'a> Checker<'a> {
             Builtin::TextClose
         };
         let cleanup = if let Some(class) = server {
-            self.tcpserver_context_exit(class, self.local(captured), &item.context_expr)?
+            self.tcpserver_context_exit(class, self.local(captured), item.context_expr())?
         } else {
             let kind = if let Some((_, id)) = context_methods {
                 self.calls.insert(id);
@@ -10124,19 +10288,25 @@ impl<'a> Checker<'a> {
     /// Imported exception aliases resolve by identity; a spelling alone cannot
     /// turn an arbitrary first-party definition into a builtin category.
     /// Class-form raises construct a new instance, just like an explicit call.
-    fn simple_exception(&mut self, call: &ast::ExprCall, kind: u32) -> Result<Expr, String> {
+    fn simple_exception(&mut self, call: ast::ExprCall<'_>, kind: u32) -> Result<Expr, String> {
         let value = self.exception_constructor(call, kind)?;
 
         Ok(value)
     }
 
-    fn exception_constructor(&mut self, call: &ast::ExprCall, kind: u32) -> Result<Expr, String> {
+    fn exception_constructor(
+        &mut self,
+        call: ast::ExprCall<'_>,
+        kind: u32,
+    ) -> Result<Expr, String> {
         if self.is_import_error(kind) {
             return self.import_error(call, kind, None);
         }
         if kind == imre_ast::exceptions::Kind::PatternError as u32 {
-            let [message] = call.arguments.args.as_ref() else {
-                return Err(self.unsupported_builtin("a re.PatternError without one message", call));
+            let Some([message]) = call.arguments().args().as_array() else {
+                return Err(
+                    self.unsupported_builtin("a re.PatternError without one message", &call)
+                );
             };
             self.reject_builtin_keywords(call)?;
             return Ok(Expr {
@@ -10153,14 +10323,14 @@ impl<'a> Checker<'a> {
         if matches!(kind, 0 | 18 | 25..=31 | 34) {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "this exception category is catch-only",
             ));
         }
         // Pass-only subclasses of Exception inherit its positional arguments.
         // Special builtin payloads and custom initializers are handled separately.
-        if call.arguments.keywords.is_empty()
-            && call.arguments.args.len() >= 2
+        if call.arguments().keywords().is_empty()
+            && call.arguments().args().len() >= 2
             && self
                 .types
                 .exception_declarations()
@@ -10168,12 +10338,12 @@ impl<'a> Checker<'a> {
                 .any(|d| d.id == kind && Some(d.base) == exception_kind("Exception"))
         {
             let mut args = Vec::new();
-            for node in &call.arguments.args {
+            for node in call.arguments().args() {
                 let value = self.expr(node)?;
                 if !self.boxable_value(value.ty) {
                     return Err(error(
                         self.source,
-                        node,
+                        &node,
                         "exception arguments require fixed scalar or tuple representations",
                     ));
                 }
@@ -10188,14 +10358,14 @@ impl<'a> Checker<'a> {
                 kind: ExprKind::Builtin(Builtin::ExceptionPositional(kind), vec![tuple]),
             });
         }
-        if !call.arguments.keywords.is_empty() || call.arguments.args.len() > 1 {
+        if !call.arguments().keywords().is_empty() || call.arguments().args().len() > 1 {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "builtin exceptions accept zero arguments or one typed argument",
             ));
         }
-        self.ordinary_exception(kind, call.arguments.args.first(), call)
+        self.ordinary_exception(kind, call.arguments().args().first(), &call)
     }
 
     /// The assertion statement and an ordinary one-argument exception
@@ -10204,7 +10374,7 @@ impl<'a> Checker<'a> {
     fn ordinary_exception(
         &mut self,
         kind: u32,
-        argument: Option<&ast::Expr>,
+        argument: Option<ast::Expr<'_>>,
         site: &impl Ranged,
     ) -> Result<Expr, String> {
         let arg = argument.map(|value| self.expr(value)).transpose()?;
@@ -10283,7 +10453,7 @@ impl<'a> Checker<'a> {
     fn checked_builtin_call(
         &mut self,
         operation: fn(Option<Box<ir::FixedOrigin>>) -> Builtin,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         args: &[Expr],
     ) -> Builtin {
         let builtin = operation(None);
@@ -10294,8 +10464,8 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn call_origin(&mut self, call: &ast::ExprCall) -> ir::FixedOrigin {
-        self.fixed_origin(call.range(), Some((call.func.end(), b'(')))
+    fn call_origin(&mut self, call: ast::ExprCall<'_>) -> ir::FixedOrigin {
+        self.fixed_origin(call.range(), Some((call.func().end(), b'(')))
     }
 
     fn fixed_origin(
@@ -10356,9 +10526,9 @@ impl<'a> Checker<'a> {
     /// Binds an explicit native cause, including a member raised from its exception group.
     fn exception_with_cause(
         &mut self,
-        raise: &ast::StmtRaise,
+        raise: ast::StmtRaise<'_>,
         raised: Expr,
-        cause: &ast::Expr,
+        cause: ast::Expr<'_>,
     ) -> Result<(Expr, Option<Expr>), String> {
         if let ExprKind::Builtin(Builtin::Process(ir::ProcessOperation::ExceptionAt, _), args) =
             &raised.kind
@@ -10368,7 +10538,7 @@ impl<'a> Checker<'a> {
             )
             && let ExprKind::Local(slot) = args[0].kind
             && let Some(name) = cause.as_name_expr()
-            && self.names.get(name.id.as_str()) == Some(&slot)
+            && self.names.get(name.id()) == Some(&slot)
         {
             let group = self.expr_expected(cause, Type::Exception)?;
             let member = Expr {
@@ -10405,20 +10575,20 @@ impl<'a> Checker<'a> {
         {
             return Err(error(
                 self.source,
-                raise,
+                &raise,
                 "explicit causes require a freshly constructed builtin exception",
             ));
         }
         let expected = self.types.optional(Type::Exception);
         let cause = if let Some(cause) = self.raised_class(cause)? {
-            self.coerce(cause, expected, raise)?
+            self.coerce(cause, expected, &raise)?
         } else {
             self.expr_expected(cause, expected)?
         };
         Ok((raised, Some(cause)))
     }
 
-    fn raised_class(&mut self, value: &ast::Expr) -> Result<Option<Expr>, String> {
+    fn raised_class(&mut self, value: ast::Expr<'_>) -> Result<Option<Expr>, String> {
         let Some(kind) = self.exception_category(value) else {
             return Ok(None);
         };
@@ -10427,7 +10597,7 @@ impl<'a> Checker<'a> {
         {
             return Err(error(
                 self.source,
-                value,
+                &value,
                 "raise a constructed exception payload with its required arguments",
             ));
         }
@@ -10441,7 +10611,7 @@ impl<'a> Checker<'a> {
         } else if matches!(kind, 0 | 18 | 25..=31 | 34) {
             return Err(error(
                 self.source,
-                value,
+                &value,
                 "this exception category is catch-only",
             ));
         } else {
@@ -10456,13 +10626,13 @@ impl<'a> Checker<'a> {
         Ok(Some(exception))
     }
 
-    fn exception_category(&self, expression: &ast::Expr) -> Option<u32> {
+    fn exception_category(&self, expression: ast::Expr<'_>) -> Option<u32> {
         self.exception_category_with_binding(expression, || self.resolve(expression))
     }
 
     fn exception_category_with_binding(
         &self,
-        expression: &ast::Expr,
+        expression: ast::Expr<'_>,
         binding: impl FnOnce() -> Option<Binding>,
     ) -> Option<u32> {
         if self.is_class_receiver(expression) {
@@ -10507,8 +10677,8 @@ impl<'a> Checker<'a> {
             }
             Some(Binding::Intrinsic(Intrinsic::UnidiffParseError)) => Some(52),
             Some(_) => None,
-            None => match expression {
-                ast::Expr::Name(name) => exception_kind(name.id.as_str()),
+            None => match expression.classify() {
+                ast::ExprKind::Name(name) => exception_kind(name.id()),
                 _ => None,
             },
         }
@@ -10539,45 +10709,54 @@ impl<'a> Checker<'a> {
 
     /// Plan storage for one fresh local. Do not declare or initialize it before
     /// checking the RHS, which can raise before the first store takes place.
-    fn optional_handler_target(&self, stmt: &ast::StmtTry) -> Option<TextRange> {
-        if self.module_scope || !stmt.orelse.is_empty() || !stmt.finalbody.is_empty() {
+    fn optional_handler_target(&self, stmt: ast::StmtTry<'_>) -> Option<TextRange> {
+        if self.module_scope || !stmt.orelse().is_empty() || !stmt.finalbody().is_empty() {
             return None;
         }
-        let [ast::Stmt::Assign(store)] = stmt.body.as_slice() else {
+        let Some([ast::StmtKind::Assign(store)]) = stmt
+            .body()
+            .as_array()
+            .map(|nodes| nodes.map(|node| node.classify()))
+        else {
             return None;
         };
-        let [ast::Expr::Name(name)] = store.targets.as_slice() else {
+        let Some([ast::ExprKind::Name(name)]) = store
+            .targets()
+            .as_array()
+            .map(|nodes| nodes.map(|node| node.classify()))
+        else {
             return None;
         };
-        let [ast::ExceptHandler::ExceptHandler(handler)] = stmt.handlers.as_slice() else {
+        let [handler] = stmt.handlers().as_array()?;
+        let Some([ast::StmtKind::Assign(fallback)]) = handler
+            .body()
+            .as_array()
+            .map(|nodes| nodes.map(|node| node.classify()))
+        else {
             return None;
         };
-        let [ast::Stmt::Assign(fallback)] = handler.body.as_slice() else {
-            return None;
-        };
-        if handler.name.is_some()
-            || !fallback.value.is_none_literal_expr()
-            || !matches!(fallback.targets.as_slice(), [ast::Expr::Name(n)] if n.id == name.id)
-            || self.names.contains_key(name.id.as_str())
-            || self.nullable_assignments.contains_key(name.id.as_str())
-            || self.exception_category(handler.type_.as_deref()?).is_none()
+        if handler.name().is_some()
+            || !fallback.value().is_none_literal_expr()
+            || !matches!(fallback.targets().as_array().map(|nodes|nodes.map(|node|node.classify())), Some([ast::ExprKind::Name(n)]) if n.id() == name.id())
+            || self.names.contains_key(name.id())
+            || self.nullable_assignments.contains_key(name.id())
+            || self.exception_category(handler.type_()?).is_none()
         {
             return None;
         }
         // Only an undeclared function local may acquire this inferred layout.
-        let target = &store.targets[0];
+        let target = &store.targets().at(0);
         if self
             .graph
             .session
-            .inferred_local_definitions(self.module, target)?
+            .inferred_local_definitions(self.module, *target)?
             .count()
             != 2
         {
             return None;
         }
-        let (reads, writes) = function_scope::expression_bindings(&store.value);
-        (!reads.contains(name.id.as_str()) && !writes.contains(name.id.as_str()))
-            .then_some(target.range())
+        let (reads, writes) = function_scope::expression_bindings(store.value());
+        (!reads.contains(name.id()) && !writes.contains(name.id())).then_some(target.range())
     }
 
     /// A handler may run after any failing operation, before its assignment has
@@ -10586,13 +10765,13 @@ impl<'a> Checker<'a> {
     /// normal, exceptional, return, and loop exits.
     fn try_statement(
         &mut self,
-        try_: &ast::StmtTry,
+        try_: ast::StmtTry<'_>,
         output: &mut Vec<Statement>,
     ) -> Result<bool, String> {
         let before = self.assigned.clone();
         let before_facts = self.narrowed.clone();
         let earlier_returns = self.explicit_return;
-        let earlier_breaks = if try_.finalbody.is_empty() {
+        let earlier_breaks = if try_.finalbody().is_empty() {
             None
         } else {
             self.take_breaks()
@@ -10600,13 +10779,13 @@ impl<'a> Checker<'a> {
         let outer_body = std::mem::replace(&mut self.in_try_body, true);
         let hint = self.optional_handler_target(try_);
         let previous = std::mem::replace(&mut self.optional_handler_store, hint);
-        let absent = try_.body.first().and_then(|stmt| {
+        let absent = try_.body().first().and_then(|stmt| {
             self.graph
                 .missing_import(self.module, stmt)
                 .map(|root| (stmt, root.to_owned()))
         });
         let outer_cleanup = self.generator_cleanup;
-        self.generator_cleanup |= !try_.finalbody.is_empty();
+        self.generator_cleanup |= !try_.finalbody().is_empty();
         let protected = if let Some((statement, name)) = &absent {
             let origin = self.fixed_origin(statement.range(), None);
             let exception = self.missing_module_error(name);
@@ -10615,7 +10794,7 @@ impl<'a> Checker<'a> {
                 false,
             ))
         } else {
-            self.block(&try_.body)
+            self.block(try_.body())
         };
         self.optional_handler_store = previous;
         self.in_try_body = outer_body;
@@ -10626,7 +10805,7 @@ impl<'a> Checker<'a> {
             // A failed import never executes the success suite.
             (Vec::new(), false)
         } else {
-            self.placed_suite(&try_.orelse)?
+            self.placed_suite(try_.orelse())?
         };
         self.generator_cleanup = outer_cleanup;
         self.reachable = reachable;
@@ -10635,12 +10814,15 @@ impl<'a> Checker<'a> {
         let mut handler_assigned = before.clone();
         // Releasing a definitely bound cursor cannot raise. A handler can only
         // be reached before a trailing deletion of plain locals takes effect.
-        let protected_prefix = if let [prefix @ .., ast::Stmt::Delete(last)] = try_.body.as_slice()
-            && last.targets.iter().all(ast::Expr::is_name_expr)
+        let protected_prefix = if let Some((prefix, (ast::StmtKind::Delete(last),))) = try_
+            .body()
+            .split_last_chunk()
+            .map(|(tail, [node0])| (tail, (node0.classify(),)))
+            && last.targets().iter().all(ast::Expr::is_name_expr)
         {
             prefix
         } else {
-            try_.body.as_slice()
+            try_.body()
         };
         let (mut deleted, raises) = narrowing::protected_deletions(protected_prefix);
         for name in &deleted {
@@ -10649,27 +10831,23 @@ impl<'a> Checker<'a> {
             }
         }
         let mut handler_facts = before_facts.clone();
-        let mut assigned = narrowing::assigned_names(&try_.body);
+        let mut assigned = narrowing::assigned_names(try_.body());
         for name in &assigned {
             if let Some(slot) = self.names.get(name) {
                 handler_facts.remove_mut(slot);
                 handler_assigned.set_type_source(*slot, self.declared_slots.get(slot).copied());
             }
         }
-        let suspended = self.generator_item.is_some() && native_generators::suspends_in(&try_.body);
+        let suspended =
+            self.generator_item.is_some() && native_generators::suspends_in(try_.body());
         let mut handlers = Vec::new();
-        for (index, handler) in try_.handlers.iter().enumerate() {
-            let ast::ExceptHandler::ExceptHandler(handler) = handler;
+        for (index, handler) in try_.handlers().iter().enumerate() {
             self.assigned = handler_assigned.clone();
             self.narrowed = handler_facts.clone();
-            let categories = if let Some(target) = &handler.type_ {
-                let expressions = if let ast::Expr::Tuple(tuple) = &**target {
-                    tuple.elts.as_slice()
-                } else {
-                    std::slice::from_ref(&**target)
-                };
+            let categories = if let Some(target) = &handler.type_() {
+                let expressions = imre_ast::ExpressionSequence::subscript(*target);
                 let mut kinds = Vec::with_capacity(expressions.len());
-                for expression in expressions {
+                for expression in expressions.iter() {
                     if let Some(kind) = self
                         .exception_category(expression)
                         .or_else(|| self.fixed_testcase_failure_kind(expression))
@@ -10679,12 +10857,12 @@ impl<'a> Checker<'a> {
                     }
                     match self.resolve(expression) {
                         Some(Binding::Intrinsic(Intrinsic::Named(name @ "lzma.LZMAError"))) => {
-                            return Err(self.unsupported_builtin(name, expression));
+                            return Err(self.unsupported_builtin(name, &expression));
                         }
                         _ => {
                             return Err(error(
                                 self.source,
-                                expression,
+                                &expression,
                                 "exception handlers require fixed builtin categories",
                             ));
                         }
@@ -10692,18 +10870,18 @@ impl<'a> Checker<'a> {
                 }
                 (kinds.len() == expressions.len()).then_some(kinds)
             } else {
-                if index + 1 != try_.handlers.len() {
-                    return Err(error(self.source, handler, "a bare handler must be last"));
+                if index + 1 != try_.handlers().len() {
+                    return Err(error(self.source, &handler, "a bare handler must be last"));
                 }
                 None
             };
             let matcher = if let Some(kinds) = categories {
                 ir::ExceptionMatcher::Categories(kinds)
             } else {
-                if handler.type_.is_some() {
+                if handler.type_().is_some() {
                     return Err(error(
                         self.source,
-                        handler,
+                        &handler,
                         "exception handlers require fixed exception categories",
                     ));
                 }
@@ -10723,7 +10901,7 @@ impl<'a> Checker<'a> {
                 if catches_close {
                     return Err(error(
                         self.source,
-                        handler,
+                        &handler,
                         "a suspended generator cannot intercept GeneratorExit",
                     ));
                 }
@@ -10731,11 +10909,11 @@ impl<'a> Checker<'a> {
             let fresh_target = !self.module_scope
                 && self.block_depth == 1
                 && handler
-                    .name
+                    .name()
                     .as_ref()
                     .is_some_and(|n| self.stored_name(n.as_str()).is_none());
             let name = handler
-                .name
+                .name()
                 .as_ref()
                 .map(|name| {
                     let (ty, kinds) = match &matcher {
@@ -10769,14 +10947,14 @@ impl<'a> Checker<'a> {
                 .transpose()?;
             let before_handler = name.and_then(|_| self.take_breaks());
             let capture_depth = self.caught_exceptions.len();
-            let caught = name.zip(handler.name.as_ref()).and_then(|(slot, target)| {
+            let caught = name.zip(handler.name()).and_then(|(slot, target)| {
                 let ir::ExceptionMatcher::Categories(kinds) = &matcher else {
                     return None;
                 };
                 Some((slot, target, kinds))
             });
-            if caught.is_some() || !try_.finalbody.is_empty() {
-                let writes = narrowing::assigned_names(&handler.body);
+            if caught.is_some() || !try_.finalbody().is_empty() {
+                let writes = narrowing::assigned_names(handler.body());
                 if let Some((slot, target, kinds)) = caught
                     && !writes.contains(target.as_str())
                 {
@@ -10786,11 +10964,11 @@ impl<'a> Checker<'a> {
                         fields: processes::process_error_view(raises, &body, self.types, kinds),
                     });
                 }
-                if !try_.finalbody.is_empty() {
+                if !try_.finalbody().is_empty() {
                     assigned.extend(writes);
                 }
             }
-            let (handler_body, falls) = self.placed_suite(&handler.body)?;
+            let (handler_body, falls) = self.placed_suite(handler.body())?;
             self.caught_exceptions.truncate(capture_depth);
             if let Some(name) = name {
                 self.assigned.remove(&name);
@@ -10831,7 +11009,7 @@ impl<'a> Checker<'a> {
             .map(|exit| (exit.assigned, exit.narrowed))
             .unwrap_or_default();
 
-        if try_.finalbody.is_empty() {
+        if try_.finalbody().is_empty() {
             self.assigned = normal_assigned;
             self.narrowed = normal_facts;
             self.explicit_return |= earlier_returns;
@@ -10840,14 +11018,13 @@ impl<'a> Checker<'a> {
         self.assigned = before;
         self.narrowed = before_facts;
         deleted.extend(narrowing::deleted_names(
-            &try_.body[protected_prefix.len()..],
+            try_.body().slice(protected_prefix.len()..),
         ));
-        assigned.extend(narrowing::assigned_names(&try_.orelse));
-        deleted.extend(narrowing::deleted_names(&try_.orelse));
-        for handler in &try_.handlers {
-            let ast::ExceptHandler::ExceptHandler(handler) = handler;
-            deleted.extend(narrowing::deleted_names(&handler.body));
-            if let Some(name) = &handler.name
+        assigned.extend(narrowing::assigned_names(try_.orelse()));
+        deleted.extend(narrowing::deleted_names(try_.orelse()));
+        for handler in try_.handlers() {
+            deleted.extend(narrowing::deleted_names(handler.body()));
+            if let Some(name) = &handler.name()
                 && let Some(slot) = self.names.get(name.as_str())
             {
                 self.assigned.remove(slot);
@@ -10873,14 +11050,14 @@ impl<'a> Checker<'a> {
         let pending_breaks = self.take_breaks();
         let protected_returns = std::mem::replace(&mut self.explicit_return, earlier_returns);
         let outer_finally = std::mem::replace(&mut self.in_finally, true);
-        let final_result = self.placed_suite(&try_.finalbody);
+        let final_result = self.placed_suite(try_.finalbody());
         self.in_finally = outer_finally;
         let (finalbody, final_falls) = final_result?;
         self.explicit_return |= final_falls && protected_returns;
-        let deleted = narrowing::deleted_names(&try_.finalbody);
+        let deleted = narrowing::deleted_names(try_.finalbody());
         if final_falls && let Some(mut pending) = pending_breaks {
             let final_state = self.local_state();
-            let written = narrowing::assigned_names(&try_.finalbody)
+            let written = narrowing::assigned_names(try_.finalbody())
                 .into_iter()
                 .filter_map(|name| self.names.get(&name).copied())
                 .collect::<HashSet<_>>();
@@ -10916,7 +11093,7 @@ impl<'a> Checker<'a> {
 
     fn lower_if_suite(
         &mut self,
-        suite: &[ast::Stmt],
+        suite: ast::Suite<'_>,
         output: Option<&mut Vec<Statement>>,
         imports: bool,
     ) -> Result<bool, String> {
@@ -10930,32 +11107,42 @@ impl<'a> Checker<'a> {
     /// Discard them only for existing slots or variables confined to this
     /// suite. For destructuring require every target to be an existing
     /// local slot. Preserve global writes and named expressions.
-    fn dead_suite_preserves_bindings(&self, body: &[ast::Stmt]) -> bool {
+    fn dead_suite_preserves_bindings(&self, body: ast::Suite<'_>) -> bool {
         let Some((first, last)) = body.first().zip(body.last()) else {
             return true;
         };
         let region = TextRange::new(first.start(), last.end());
-        body.iter().all(|stmt| match stmt {
-            ast::Stmt::Expr(s) => narrowing::expression_assignments(&s.value).is_empty(),
-            ast::Stmt::Raise(s) => s
-                .exc
+        body.iter().all(|stmt| match stmt.classify() {
+            ast::StmtKind::Expr(s) => narrowing::expression_assignments(s.value()).is_empty(),
+            ast::StmtKind::Raise(s) => s
+                .exc()
                 .iter()
-                .chain(&s.cause)
-                .all(|operand| narrowing::expression_assignments(operand).is_empty()),
-            ast::Stmt::Assign(s)
+                .chain(&s.cause())
+                .all(|operand| narrowing::expression_assignments(*operand).is_empty()),
+            ast::StmtKind::Assign(s)
                 if !self.module_scope && self.global_assignment(stmt).is_none() =>
             {
-                narrowing::expression_assignments(&s.value).is_empty()
-                    && match s.targets.as_slice() {
-                        [ast::Expr::Name(name)] => {
-                            self.names.contains_key(name.id.as_str())
+                narrowing::expression_assignments(s.value()).is_empty()
+                    && match s.targets() {
+                        items0
+                            if let Some([ast::ExprKind::Name(name)]) = items0
+                                .as_array()
+                                .map(|nodes| nodes.map(|node| node.classify())) =>
+                        {
+                            self.names.contains_key(name.id())
                                 || self.graph.modules[self.module]
-                                    .name_confined_to(name.id.as_str(), region)
+                                    .name_confined_to(name.id(), region)
                         }
-                        [ast::Expr::Tuple(target)] => target.elts.iter().all(|item| {
-                            item.as_name_expr()
-                                .is_some_and(|name| self.names.contains_key(name.id.as_str()))
-                        }),
+                        items0
+                            if let Some([ast::ExprKind::Tuple(target)]) = items0
+                                .as_array()
+                                .map(|nodes| nodes.map(|node| node.classify())) =>
+                        {
+                            target.elts().iter().all(|item| {
+                                item.as_name_expr()
+                                    .is_some_and(|name| self.names.contains_key(name.id()))
+                            })
+                        }
                         _ => false,
                     }
             }
@@ -10963,9 +11150,9 @@ impl<'a> Checker<'a> {
         })
     }
 
-    fn singleton_none_guard(&self, test: &ast::Expr) -> Option<bool> {
+    fn singleton_none_guard(&self, test: ast::Expr<'_>) -> Option<bool> {
         let (operand, present) = narrowing::none_identity(test.as_compare_expr()?, true)?;
-        let name = operand.as_name_expr()?.id.as_str();
+        let name = operand.as_name_expr()?.id();
         if let Some(slot) = self.stored_name(name) {
             if self.assigned.contains(&slot)
                 && self.assigned.value_source(slot) == Some(ValueSource::OmittedNone)
@@ -10986,35 +11173,35 @@ impl<'a> Checker<'a> {
 
     fn if_chain(
         &mut self,
-        branch: &ast::StmtIf,
+        branch: ast::StmtIf<'_>,
         mut arm: Option<&mut Vec<Statement>>,
     ) -> Result<bool, String> {
-        let clauses = &branch.elif_else_clauses;
+        let clauses = &branch.elif_else_clauses();
         // A concrete None formal can be the current, provisional result
         // of solving an optional argument. A later concrete call widens
         // the parameter and invalidates the body before final emission.
         // Never infer presence from an annotation or conditional store.
-        if let Some(taken) = self.singleton_none_guard(&branch.test)
+        if let Some(taken) = self.singleton_none_guard(branch.test())
             && (clauses.is_empty()
-                || matches!(clauses.as_slice(), [other] if other.test.is_none())
+                || matches!(clauses.as_array(), Some([other]) if other.test().is_none())
                 || (taken
                     && self.graph.reachable_only()
                     && clauses.iter().all(|clause| {
-                        self.dead_suite_preserves_bindings(&clause.body)
-                            && clause.test.as_ref().is_none_or(|test| {
-                                narrowing::expression_assignments(test).is_empty()
+                        self.dead_suite_preserves_bindings(clause.body())
+                            && clause.test().as_ref().is_none_or(|test| {
+                                narrowing::expression_assignments(*test).is_empty()
                             })
                     })))
         {
-            let condition = self.condition(&branch.test)?;
+            let condition = self.condition(branch.test())?;
             if let Some(output) = arm.as_deref_mut() {
                 output.push(Statement::Expr(condition));
             }
             if taken {
-                return self.lower_block(&branch.body, arm);
+                return self.lower_block(branch.body(), arm);
             }
             if let Some(other) = clauses.first() {
-                return self.lower_block(&other.body, arm);
+                return self.lower_block(other.body(), arm);
             }
             return Ok(true);
         }
@@ -11028,7 +11215,7 @@ impl<'a> Checker<'a> {
         let mut joined = None;
         let mut falls_at_cutoff = None;
         let mut exit_fixed = false;
-        let mut last_test = branch.test.as_ref();
+        let mut last_test = branch.test();
         let mut remaining_singletons = None;
         for (index, (test, body, taken)) in conditions.enumerate() {
             if taken == Some(false) {
@@ -11040,25 +11227,25 @@ impl<'a> Checker<'a> {
             };
             // A literal true takes the remaining suites' import paths.
             let imports = match test.as_boolean_literal_expr() {
-                Some(literal) => literal.value && std::mem::take(&mut remaining_imports),
+                Some(literal) => literal.value() && std::mem::take(&mut remaining_imports),
                 None => remaining_imports,
             };
             last_test = test;
-            self.branch_layouts(body, &clauses[index..])?;
+            self.branch_layouts(body, clauses.slice(index..))?;
             let condition = self.condition(test)?;
 
             let known = self.instance_condition(&condition);
             if self.graph.reachable_only()
                 && let Some(taken) = known
-                && let [other] = clauses.as_slice()
-                && other.test.is_none()
+                && let Some([other]) = clauses.as_array()
+                && other.test().is_none()
                 && let Some(names) = literal_binding_names(body)
-                && literal_binding_names(&other.body) == Some(names)
+                && literal_binding_names(other.body()) == Some(names)
             {
                 // Both suites declare exactly these locals. The dead constants
                 // cannot constrain the slots initialized by the reachable suite.
                 self.apply_facts(test, taken);
-                let selected = if taken { body } else { &other.body };
+                let selected = if taken { body } else { other.body() };
                 // A type test can still evaluate a call or raise on its operand.
                 if let Some(body) = arm.as_deref_mut() {
                     body.push(Statement::Expr(condition));
@@ -11069,12 +11256,14 @@ impl<'a> Checker<'a> {
                 && self.generator_item.is_some()
                 && index == 0
                 && let Some(value) = self.guarded_tokenizer(branch)
-                && let [ast::Stmt::Assign(binding)] = body
+                && let Some([ast::StmtKind::Assign(binding)]) = body
+                    .as_array()
+                    .map(|nodes| nodes.map(|node| node.classify()))
             {
                 if let Some(output) = arm.as_deref_mut() {
                     output.push(Statement::Expr(condition));
                 }
-                self.assign(&binding.targets[0], value, arm)?;
+                self.assign(binding.targets().at(0), value, arm)?;
                 return Ok(true);
             }
             // A closed producer may choose between two callback signatures
@@ -11083,22 +11272,37 @@ impl<'a> Checker<'a> {
             if self.graph.reachable_only()
                 && self.generator_item.is_some()
                 && index == 0
-                && let [other] = clauses.as_slice()
-                && other.test.is_none()
-                && let ast::Expr::Compare(cmp) = test
-                && matches!(cmp.ops.as_ref(), [CmpOp::Is])
-                && let [ast::Expr::Name(value), ast::Expr::NoneLiteral(_)] = cmp.operands.as_ref()
-                && let Some(&slot) = self.names.get(value.id.as_str())
+                && let Some([other]) = clauses.as_array()
+                && other.test().is_none()
+                && let ast::ExprKind::Compare(cmp) = test.classify()
+                && matches!(cmp.ops().as_array(), Some([CmpOp::Is]))
+                && let Some([ast::ExprKind::Name(value), ast::ExprKind::NoneLiteral(_)]) = cmp
+                    .operands()
+                    .as_array()
+                    .map(|nodes| nodes.map(|node| node.classify()))
+                && let Some(&slot) = self.names.get(value.id())
                 && self.assigned.contains(&slot)
                 && matches!(self.locals[slot], Type::None | Type::Str)
-                && let [ast::Stmt::Assign(then)] = body
-                && let [ast::Stmt::Assign(otherwise)] = other.body.as_slice()
-                && let ([ast::Expr::Name(a)], [ast::Expr::Name(b)]) =
-                    (then.targets.as_slice(), otherwise.targets.as_slice())
-                && a.id == b.id
-                && [&then.value, &otherwise.value].iter().all(|expr| {
+                && let Some([ast::StmtKind::Assign(then)]) = body
+                    .as_array()
+                    .map(|nodes| nodes.map(|node| node.classify()))
+                && let Some([ast::StmtKind::Assign(otherwise)]) = other
+                    .body()
+                    .as_array()
+                    .map(|nodes| nodes.map(|node| node.classify()))
+                && let (Some([ast::ExprKind::Name(a)]), Some([ast::ExprKind::Name(b)])) = (
+                    then.targets()
+                        .as_array()
+                        .map(|nodes| nodes.map(|node| node.classify())),
+                    otherwise
+                        .targets()
+                        .as_array()
+                        .map(|nodes| nodes.map(|node| node.classify())),
+                )
+                && a.id() == b.id()
+                && [&then.value(), &otherwise.value()].iter().all(|expr| {
                     expr.as_call_expr().is_some_and(|call| {
-                        self.resolve(&call.func)
+                        self.resolve(call.func())
                             == Some(Binding::Intrinsic(Intrinsic::Declaration(
                                 "_tokenize.TokenizerIter",
                             )))
@@ -11110,7 +11314,7 @@ impl<'a> Checker<'a> {
                 if let Some(output) = arm.as_deref_mut() {
                     output.push(Statement::Expr(condition));
                 }
-                return self.lower_block(if taken { body } else { &other.body }, arm);
+                return self.lower_block(if taken { body } else { other.body() }, arm);
             }
             let before = self.local_state();
             self.apply_clause_facts(test, true, remaining_singletons);
@@ -11144,8 +11348,8 @@ impl<'a> Checker<'a> {
             }
             // In reachable-only mode, an impossible compatibility guard's
             // expression-only body contains no local declarations to preserve.
-            if let Some(other) = clauses.get(index).filter(|clause| clause.test.is_none()) {
-                else_field = self.branch_field(&other.body, &condition, false);
+            if let Some(other) = clauses.get(index).filter(|clause| clause.test().is_none()) {
+                else_field = self.branch_field(other.body(), &condition, false);
                 else_global = module_values::present_global(&condition, false);
             }
             let then_global = module_values::present_global(&condition, true);
@@ -11275,7 +11479,7 @@ impl<'a> Checker<'a> {
     /// In a straight-line initializer a delegating record can take over
     /// a binary parameter's local name. Its new layout is checked from
     /// here on. Never modify the entry parameter or a captured slot.
-    fn can_bind_stream_delegate(&self, name: &ast::ExprName, slot: usize, ty: Type) -> bool {
+    fn can_bind_stream_delegate(&self, name: ast::ExprName<'_>, slot: usize, ty: Type) -> bool {
         let Some(id) = self.class else { return false };
         let class = &self.classes.declarations.definitions[id];
         let Some(init) = class.initializer else {
@@ -11290,12 +11494,13 @@ impl<'a> Checker<'a> {
             && self.locals[slot] == Type::BinaryIO
             && self.assigned.contains(&slot)
             && function
-                .parameters
-                .iter_non_variadic_params()
-                .any(|p| p.name().as_str() == name.id.as_str())
-            && function.body.iter().any(|stmt| {
-                matches!(stmt, ast::Stmt::Assign(assign)
-                if assign.targets.last().is_some_and(|target| target.range() == name.range()))
+                .node()
+                .parameters()
+                .iter_non_variadic()
+                .any(|p| p.name().as_str() == name.id())
+            && function.node().body().iter().any(|stmt| {
+                matches!(stmt.classify(), ast::StmtKind::Assign(assign)
+                if assign.targets().last().is_some_and(|target| target.range() == name.range()))
             })
             && matches!(ty, Type::Class(id)
                 if matches!(self.classes.declarations.definitions[id].attribute_delegate,
@@ -11311,23 +11516,23 @@ impl<'a> Checker<'a> {
 
     fn assign(
         &mut self,
-        target: &ast::Expr,
+        target: ast::Expr<'_>,
         value: Expr,
         output: Option<&mut Vec<Statement>>,
     ) -> Result<(), String> {
-        let ast::Expr::Name(name) = target else {
+        let ast::ExprKind::Name(name) = target.classify() else {
             return Err(error(
                 self.source,
-                target,
+                &target,
                 "local assignment requires a name",
             ));
         };
-        let existing = self.stored_name(name.id.as_str());
+        let existing = self.stored_name(name.id());
         let value = if let Some(slot) = existing {
-            if self.can_replace_none(slot, name.id.as_str(), &value)
+            if self.can_replace_none(slot, name.id(), &value)
                 || self.can_bind_stream_delegate(name, slot, value.ty)
             {
-                let stores = self.replace_local(name.id.as_str(), slot, value.ty, value);
+                let stores = self.replace_local(name.id(), slot, value.ty, value);
                 if let Some(out) = output {
                     out.extend(stores);
                 }
@@ -11341,13 +11546,13 @@ impl<'a> Checker<'a> {
                 && !self.fixed_formals.contains(&slot)
                 && value.ty.builtin_scalar_name().is_some()
                 && self
-                    .coerce(value.clone(), self.locals[slot], target)
+                    .coerce(value.clone(), self.locals[slot], &target)
                     .is_err()
             {
                 // Publish the new binding and release the previous owner only
                 // after a successful pull. No empty exit, handler or finally
                 // outside this terminal loop can observe a mixed layout.
-                let stores = self.replace_local(name.id.as_str(), slot, value.ty, value);
+                let stores = self.replace_local(name.id(), slot, value.ty, value);
                 if let Some(output) = output {
                     output.extend(stores);
                 }
@@ -11359,32 +11564,32 @@ impl<'a> Checker<'a> {
                 && self.locals[slot] != Type::Unrepresented
                 && !self.declared_slots.contains_key(&slot)
             {
-                self.defer_layout_error(target);
+                self.defer_layout_error(&target);
                 self.locals[slot] = Type::Unrepresented;
             }
             let expected = self.locals[slot];
             let actual = value.ty;
-            self.coerce(value, expected, target).or_else(|failure| {
-                self.widen_inferred_store(target, target, expected, actual, failure)
+            self.coerce(value, expected, &target).or_else(|failure| {
+                self.widen_inferred_store(target, &target, expected, actual, failure)
             })?
         } else if let Some(partial) = self.types.partial_function(value.ty) {
             // Different partials can share a call signature without sharing a capture frame.
-            self.coerce(value, partial.callable, target)?
+            self.coerce(value, partial.callable, &target)?
         } else if value.ty == Type::Int
             && self
                 .types
                 .numeric_accumulator(self.module, target.start().to_u32())
         {
-            self.coerce(value, self.types.int_or_float(), target)?
+            self.coerce(value, self.types.int_or_float(), &target)?
         } else if matches!(value.ty, Type::Str | Type::Class(_))
             && self.optional_handler_store == Some(target.range())
         {
             let optional = self.types.optional(value.ty);
-            self.coerce(value, optional, target)?
-        } else if let Some(&nullable) = self.nullable_assignments.get(name.id.as_str())
+            self.coerce(value, optional, &target)?
+        } else if let Some(&nullable) = self.nullable_assignments.get(name.id())
             && (value.ty == Type::None || self.types.payload(nullable) == Some(value.ty))
         {
-            self.coerce(value, nullable, target)?
+            self.coerce(value, nullable, &target)?
         } else if value.ty == Type::None
             && !self.module_scope
             // A checked package function has the same local binding rules
@@ -11395,7 +11600,7 @@ impl<'a> Checker<'a> {
                 .session
                 .inferred_optional_payload(self.module, target)
         {
-            self.coerce(value, self.types.optional(payload), target)?
+            self.coerce(value, self.types.optional(payload), &target)?
         } else if value.ty == Type::Str
             && self.graph.modules[self.module].is_python_source()
             && self.graph.session.assigned_text_list(self.module, target)
@@ -11404,21 +11609,20 @@ impl<'a> Checker<'a> {
                 .types
                 .union(&[Type::Str, self.types.list(Type::Str)])
                 .unwrap();
-            self.coerce(value, union, target)?
+            self.coerce(value, union, &target)?
         } else if let Some(signature) = self.types.method_signature(value.ty) {
-            self.coerce(value, signature, target)?
+            self.coerce(value, signature, &target)?
         } else {
             Self::inferred_stream(value)
         };
-        let slot =
-            self.declare_binding(name.id.as_str(), value.ty, target, existing.is_some(), None)?;
+        let slot = self.declare_binding(name.id(), value.ty, &target, existing.is_some(), None)?;
         if existing.is_none() {
             self.remember_inferred_owner(slot);
             if self.inference.is_some() && self.defaulted_list(&value) {
                 self.defaulted_lists.insert(slot);
             }
         } else if let Some(&declaration) = self.declared_slots.get(&slot) {
-            self.declare_container(&value, declaration, target);
+            self.declare_container(&value, declaration, &target);
         }
         self.assigned_value(slot, &value);
         if let Some(output) = output {
@@ -11439,34 +11643,34 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn binary_operation(&mut self, binary: &ast::ExprBinOp) -> Result<Expr, String> {
-        if binary.op == ast::Operator::Mod
-            && binary.left.is_string_literal_expr()
-            && let ast::Expr::Call(call) = &*binary.right
-            && let ast::Expr::Attribute(attr) = &*call.func
-            && attr.attr.as_str() == "_replace"
-            && let Some(name) = attr.value.as_name_expr()
-            && let Some(&slot) = self.names.get(name.id.as_str())
+    fn binary_operation(&mut self, binary: ast::ExprBinOp<'_>) -> Result<Expr, String> {
+        if binary.op() == ast::Operator::Mod
+            && binary.left().is_string_literal_expr()
+            && let ast::ExprKind::Call(call) = binary.right().classify()
+            && let ast::ExprKind::Attribute(attr) = call.func().classify()
+            && attr.attr().as_str() == "_replace"
+            && let Some(name) = attr.value().as_name_expr()
+            && let Some(&slot) = self.names.get(name.id())
             && let Some(class) = self.tuple_class(self.locals[slot])
             && self.is_inline_tuple(class)
         {
-            let left = self.expr(&binary.left)?;
-            let receiver = self.expr(&attr.value)?;
+            let left = self.expr(binary.left())?;
+            let receiver = self.expr(attr.value())?;
             let right = self.replacement_arguments(receiver, call)?;
             return self.binary_operands(binary, left, right);
         }
         let (left, right) = if matches!(
-            binary.op,
+            binary.op(),
             ast::Operator::BitOr | ast::Operator::BitAnd | ast::Operator::Sub
         ) {
-            let (left, left_key) = self.union_operand(&binary.left)?;
-            let (right, right_key) = self.union_operand(&binary.right)?;
+            let (left, left_key) = self.union_operand(binary.left())?;
+            let (right, right_key) = self.union_operand(binary.right())?;
             if let (Some(left_key), Some(right_key)) = (left_key, right_key) {
-                self.expect(left_key, right_key, binary)?;
+                self.expect(left_key, right_key, &binary)?;
                 return Ok(Expr {
                     ty: self.types.set(left_key),
                     kind: ExprKind::Builtin(
-                        match binary.op {
+                        match binary.op() {
                             ast::Operator::Sub => Builtin::KeyDifference,
                             ast::Operator::BitAnd => Builtin::KeyIntersection,
                             _ => Builtin::KeyUnion,
@@ -11477,9 +11681,9 @@ impl<'a> Checker<'a> {
             }
             (left, right)
         } else {
-            (self.expr(&binary.left)?, self.expr(&binary.right)?)
+            (self.expr(binary.left())?, self.expr(binary.right())?)
         };
-        let type_union = binary.op == ast::Operator::BitOr
+        let type_union = binary.op() == ast::Operator::BitOr
             && matches!(
                 (left.ty, right.ty),
                 (Type::BuiltinClass, Type::BuiltinClass | Type::None)
@@ -11489,7 +11693,7 @@ impl<'a> Checker<'a> {
             {
                 return Err(self.classified_error(
                     Kind::UnsupportedRepresentation,
-                    binary,
+                    &binary,
                     "binary operations need concrete operand types",
                 ));
             }
@@ -11499,25 +11703,25 @@ impl<'a> Checker<'a> {
 
     fn binary_operands(
         &mut self,
-        binary: &ast::ExprBinOp,
+        binary: ast::ExprBinOp<'_>,
         mut left: Expr,
         mut right: Expr,
     ) -> Result<Expr, String> {
-        if binary.op == ast::Operator::Mod
+        if binary.op() == ast::Operator::Mod
             && left.ty == Type::Str
             && self.types.element(right.ty) == Some(Type::ObjectValue)
             && let Some((pack, _)) = &self.positional_pack
             && binary
-                .right
+                .right()
                 .as_name_expr()
-                .is_some_and(|name| name.id.as_str() == pack)
+                .is_some_and(|name| name.id() == pack)
         {
             return Ok(Expr {
                 ty: Type::Str,
                 kind: ExprKind::Builtin(Builtin::PercentFormat, vec![left, right]),
             });
         }
-        if binary.op == ast::Operator::Add
+        if binary.op() == ast::Operator::Add
             && self.types.is_plain_tuple(left.ty)
             && self.types.is_plain_tuple(right.ty)
             && let (Some(first), Some(second)) =
@@ -11545,7 +11749,7 @@ impl<'a> Checker<'a> {
                 kind: ExprKind::Tuple(fields),
             }));
         }
-        if binary.op == ast::Operator::Add
+        if binary.op() == ast::Operator::Add
             && (self.types.payload(left.ty) == Some(Type::Int)
                 || self.types.payload(right.ty) == Some(Type::Int))
             && self.types.payload(left.ty).unwrap_or(left.ty) == Type::Int
@@ -11553,18 +11757,18 @@ impl<'a> Checker<'a> {
         {
             return Ok(self.nullable_int_sum(left, right));
         }
-        if binary.op == ast::Operator::Mod
+        if binary.op() == ast::Operator::Mod
             && left.ty == Type::Calendar(ir::CalendarType::Delta)
             && right.ty == left.ty
         {
-            return Err(self.unsupported_builtin("timedelta remainder", binary));
+            return Err(self.unsupported_builtin("timedelta remainder", &binary));
         }
         if let (Type::Calendar(first), Type::Calendar(second)) = (left.ty, right.ty) {
-            if binary.op == ast::Operator::Sub
+            if binary.op() == ast::Operator::Sub
                 && first == ir::CalendarType::Date
                 && second == ir::CalendarType::Date
             {
-                return Err(self.unsupported_builtin("date difference", binary));
+                return Err(self.unsupported_builtin("date difference", &binary));
             }
             return Ok(calendar::binary(
                 first,
@@ -11575,31 +11779,31 @@ impl<'a> Checker<'a> {
                 self.source,
             )?);
         }
-        if binary.op == ast::Operator::Mod
+        if binary.op() == ast::Operator::Mod
             && matches!(left.ty, Type::Str | Type::StrLiteral(_))
             && matches!(right.ty, Type::Str | Type::StrLiteral(_))
         {
             left = Self::string_value(left);
             right = Self::string_value(right);
         }
-        if binary.op == ast::Operator::Add
+        if binary.op() == ast::Operator::Add
             && left.ty == Type::JsonValue
             && right.ty == Type::JsonValue
         {
             return Ok(json::add(left, right));
         }
-        if binary.op == ast::Operator::Add
+        if binary.op() == ast::Operator::Add
             && matches!(left.ty, Type::Str | Type::StrEnum(_) | Type::StrLiteral(_))
             && matches!(right.ty, Type::Str | Type::StrEnum(_) | Type::StrLiteral(_))
         {
             left = Self::string_value(left);
             right = Self::string_value(right);
         }
-        if binary.op == ast::Operator::Div && (left.ty.is_path() || right.ty.is_path()) {
-            let value = self.path_join(left, right, binary)?;
+        if binary.op() == ast::Operator::Div && (left.ty.is_path() || right.ty.is_path()) {
+            let value = self.path_join(left, right, &binary)?;
             return Ok(value);
         }
-        if binary.op == ast::Operator::Add && self.types.element(left.ty).is_some() {
+        if binary.op() == ast::Operator::Add && self.types.element(left.ty).is_some() {
             if matches!(&left.kind, ExprKind::List(items) if items.is_empty())
                 && self.types.element(right.ty).is_some()
             {
@@ -11609,10 +11813,10 @@ impl<'a> Checker<'a> {
             }
         }
         if self.types.is_counter(left.ty) && self.types.is_counter(right.ty) {
-            return self.counter_math(binary.op, left, right, false, binary);
+            return self.counter_math(binary.op(), left, right, false, &binary);
         }
-        let mut result = self.binary_expr(binary.op, left, right, binary)?;
-        self.record_integer_origin(&mut result, binary.range(), &binary.left, &binary.right);
+        let mut result = self.binary_expr(binary.op(), left, right, binary)?;
+        self.record_integer_origin(&mut result, binary.range(), binary.left(), binary.right());
         Ok(result)
     }
 
@@ -11620,8 +11824,8 @@ impl<'a> Checker<'a> {
         &self,
         value: &mut Expr,
         range: TextRange,
-        lhs: &ast::Expr,
-        rhs: &ast::Expr,
+        lhs: ast::Expr<'_>,
+        rhs: ast::Expr<'_>,
     ) {
         let ExprKind::Binary(op, left, right, origin) = &mut value.kind else {
             return;
@@ -11634,7 +11838,7 @@ impl<'a> Checker<'a> {
             return;
         }
         *origin = crate::tir::source(|| {
-            let scalar = |expr: &ast::Expr| {
+            let scalar = |expr: ast::Expr<'_>| {
                 self.graph
                     .session
                     .scalar_type(self.module, expr)
@@ -11662,7 +11866,7 @@ impl<'a> Checker<'a> {
         op: ast::Operator,
         left: Expr,
         right: Expr,
-        node: impl Into<ast::AnyNodeRef<'node>>,
+        node: impl Into<ast::SyntaxNode<'node>>,
     ) -> Result<Expr, String> {
         let node = node.into();
         if let Some((class, slot)) = self.classes.binary_slot(left.ty, op, false) {
@@ -11803,7 +12007,7 @@ impl<'a> Checker<'a> {
         op: ast::Operator,
         left: Type,
         right: Type,
-        node: impl Into<ast::AnyNodeRef<'node>>,
+        node: impl Into<ast::SyntaxNode<'node>>,
     ) -> Result<(Binary, Type), String> {
         let node = &node.into();
         if op == ast::Operator::BitXor
@@ -11861,15 +12065,15 @@ impl<'a> Checker<'a> {
                 let lhs = self.type_name(left);
                 let rhs = self.type_name(right);
                 let message = format!("cannot add `{lhs}` and `{rhs}`");
-                let mut diagnostic = match node {
-                    ast::AnyNodeRef::ExprBinOp(binary) => {
+                let mut diagnostic = match node.classify() {
+                    ast::AnyNode::ExprBinOp(binary) => {
                         let mut diagnostic = phase::diagnostic(
                             message,
-                            Annotation::primary(self.source.span(&*binary.right))
+                            Annotation::primary(self.source.span(&binary.right()))
                                 .message(format!("right operand is `{rhs}`")),
                         );
                         diagnostic.annotate(
-                            Annotation::secondary(self.source.span(&*binary.left))
+                            Annotation::secondary(self.source.span(&binary.left()))
                                 .message(format!("left operand is `{lhs}`")),
                         );
                         diagnostic
@@ -11911,15 +12115,15 @@ impl<'a> Checker<'a> {
     /// use the same owned state fields as the bundled implementation.
     fn mime_attribute(
         &self,
-        attr: &ast::ExprAttribute,
+        attr: ast::ExprAttribute<'_>,
         binding: Option<Binding>,
-    ) -> Option<ast::ExprAttribute> {
+    ) -> Option<crate::syntax::Expression> {
         let Binding::Module(module) = binding? else {
             return None;
         };
         if !self.graph.modules[module].is_bundled("mimetypes")
             || !matches!(
-                attr.attr.as_str(),
+                attr.attr().as_str(),
                 "knownfiles"
                     | "inited"
                     | "suffix_map"
@@ -11930,19 +12134,24 @@ impl<'a> Checker<'a> {
         {
             return None;
         }
-        let mut state = attr.clone();
-        state.attr.id = "_state".into();
-        state.ctx = ast::ExprContext::Load;
-        let mut field = attr.clone();
-        field.value = Box::new(ast::Expr::Attribute(state));
-        Some(field)
+        let mut b = ast::Builder::for_rewrite();
+        let base = b.copy_node(attr.value());
+        let state = crate::syntax::member(&mut b, attr.range(), base, "_state");
+        let name = b.copy_node(attr.attr());
+        let field = b.add(ast::build::ExprAttribute {
+            range: attr.range(),
+            value: state.into(),
+            attr: name,
+            ctx: attr.ctx(),
+        });
+        Some(crate::syntax::Expression::finish(b, field.into()))
     }
 
     fn in_entry_module(&self) -> bool {
         self.module_scope && self.module == self.graph.entry
     }
 
-    fn expr(&mut self, expression: &ast::Expr) -> Result<Expr, String> {
+    fn expr(&mut self, expression: ast::Expr<'_>) -> Result<Expr, String> {
         let value = self.typed_expr(expression)?;
         if matches!(value.ty, Type::BoolLiteral(_)) {
             return Ok(literals::view(value, Type::Bool));
@@ -11956,8 +12165,8 @@ impl<'a> Checker<'a> {
         Ok(value)
     }
 
-    fn unsupported_builtin_callable(&self, expression: &ast::Expr) -> Option<&'static str> {
-        let name = expression.as_name_expr()?.id.as_str();
+    fn unsupported_builtin_callable(&self, expression: ast::Expr<'_>) -> Option<&'static str> {
+        let name = expression.as_name_expr()?.id();
         let operation = match name {
             "eval" => "builtins.eval",
             "exec" => "builtins.exec",
@@ -11980,27 +12189,27 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn describe_missing_member(&self, expression: &ast::Expr, failure: Failure) -> Failure {
+    fn describe_missing_member(&self, expression: ast::Expr<'_>, failure: Failure) -> Failure {
         failure.map_message(|message| {
-            if let ast::Expr::Attribute(attr) = expression
-                && let Some(Binding::Module(id)) = self.resolve(&attr.value)
+            if let ast::ExprKind::Attribute(attr) = expression.classify()
+                && let Some(Binding::Module(id)) = self.resolve(attr.value())
                 && self.graph.modules[id].bundled
                 && self.resolve(expression).is_none()
             {
-                unsupported_module_member(&self.graph.modules[id].name, &attr.attr)
+                unsupported_module_member(&self.graph.modules[id].name, &attr.attr())
             } else {
                 message
             }
         })
     }
 
-    fn unsupported_call(&self, call: &ast::ExprCall) -> Failure {
-        let name = match call.func.as_ref() {
-            ast::Expr::Name(name) => name.id.as_str(),
-            ast::Expr::Attribute(method) => method.attr.as_str(),
+    fn unsupported_call(&self, call: ast::ExprCall<'_>) -> Failure {
+        let name = match call.func().classify() {
+            ast::ExprKind::Name(name) => name.id(),
+            ast::ExprKind::Attribute(method) => method.attr().as_str(),
             _ => "indirect call",
         };
-        self.describe_missing_member(&call.func, self.unsupported_builtin(name, call))
+        self.describe_missing_member(call.func(), self.unsupported_builtin(name, &call))
     }
 
     fn unsupported_builtin(&self, name: &str, node: &impl Ranged) -> Failure {
@@ -12035,20 +12244,20 @@ impl<'a> Checker<'a> {
         diagnostic.help(help)
     }
 
-    fn unsupported_descriptor(&self, expression: &ast::Expr) -> Option<&'static str> {
+    fn unsupported_descriptor(&self, expression: ast::Expr<'_>) -> Option<&'static str> {
         use ty_python_semantic::types::KnownClass;
 
-        if let ast::Expr::Attribute(attribute) = expression
-            && attribute.attr.as_str() == "__hash__"
+        if let ast::ExprKind::Attribute(attribute) = expression.classify()
+            && attribute.attr().as_str() == "__hash__"
             && self
                 .graph
                 .session
-                .is_known_class(self.module, &attribute.value, KnownClass::Str)
+                .is_known_class(self.module, attribute.value(), KnownClass::Str)
         {
             return Some("str.__hash__");
         }
-        if let ast::Expr::Attribute(attribute) = expression
-            && let Some((method, class, ty)) = match attribute.attr.as_str() {
+        if let ast::ExprKind::Attribute(attribute) = expression.classify()
+            && let Some((method, class, ty)) = match attribute.attr().as_str() {
                 "isprintable" => Some(("str.isprintable", KnownClass::Str, Type::Str)),
                 "partition" => Some(("bytes.partition", KnownClass::Bytes, Type::Bytes)),
                 "rjust" => Some(("bytes.rjust", KnownClass::Bytes, Type::Bytes)),
@@ -12057,11 +12266,11 @@ impl<'a> Checker<'a> {
             && (self
                 .graph
                 .session
-                .is_known_class(self.module, &attribute.value, class)
+                .is_known_class(self.module, attribute.value(), class)
                 || self
                     .graph
                     .session
-                    .scalar_type(self.module, &attribute.value)
+                    .scalar_type(self.module, attribute.value())
                     == Some(ty))
         {
             return Some(method);
@@ -12069,7 +12278,7 @@ impl<'a> Checker<'a> {
         self.graph.regex_pattern_method(self.module, expression)
     }
 
-    fn typed_expr(&mut self, expression: &ast::Expr) -> Result<Expr, String> {
+    fn typed_expr(&mut self, expression: ast::Expr<'_>) -> Result<Expr, String> {
         // Nested calls and comparisons reenter lowering with the outer
         // expression's temporaries still live. In debug builds the
         // general expression and call frames each exceed 128 KiB.
@@ -12081,16 +12290,19 @@ impl<'a> Checker<'a> {
         })
     }
 
-    fn lower_expression(&mut self, expression: &ast::Expr) -> Result<Expr, String> {
-        if let ast::Expr::Attribute(attr) = expression
-            && matches!(attr.attr.as_str(), "real" | "imag")
-            && self.complex_source(&attr.value)
+    fn lower_expression(&mut self, expression: ast::Expr<'_>) -> Result<Expr, String> {
+        if let ast::ExprKind::Attribute(attr) = expression.classify()
+            && matches!(attr.attr().as_str(), "real" | "imag")
+            && self.complex_source(attr.value())
         {
-            return self.complex_read(&attr.value, Some(usize::from(attr.attr.as_str() == "imag")));
+            return self.complex_read(
+                attr.value(),
+                Some(usize::from(attr.attr().as_str() == "imag")),
+            );
         }
         if matches!(
-            expression,
-            ast::Expr::ListComp(_) | ast::Expr::SetComp(_) | ast::Expr::DictComp(_)
+            expression.classify(),
+            ast::ExprKind::ListComp(_) | ast::ExprKind::SetComp(_) | ast::ExprKind::DictComp(_)
         ) {
             return self.comprehension(expression, None);
         }
@@ -12098,16 +12310,20 @@ impl<'a> Checker<'a> {
         self.fixed_expr(expression)
     }
 
-    fn inferred_list(&mut self, list: &ast::ExprList, allow_mixed: bool) -> Result<Expr, String> {
+    fn inferred_list(
+        &mut self,
+        list: ast::ExprList<'_>,
+        allow_mixed: bool,
+    ) -> Result<Expr, String> {
         if list
-            .elts
+            .elts()
             .iter()
-            .any(|value| matches!(value, ast::Expr::Starred(_)))
+            .any(|value| matches!(value.classify(), ast::ExprKind::Starred(_)))
         {
-            return self.expanded_sequence(&list.elts, None, false, list);
+            return self.expanded_sequence(list.elts(), None, false, &list);
         }
         let mut values = list
-            .elts
+            .elts()
             .iter()
             .map(|at| self.expr(at).map(Self::inferred_stream))
             .collect::<StdResult<Vec<_>, _>>()?;
@@ -12139,7 +12355,7 @@ impl<'a> Checker<'a> {
             });
         let mut element = values.first().map_or(Type::Int, |item| item.ty);
         let mut mixed = false;
-        for (item, value) in values.iter().zip(&list.elts) {
+        for (item, value) in values.iter().zip(list.elts()) {
             if shared.is_some() {
                 break;
             }
@@ -12154,11 +12370,11 @@ impl<'a> Checker<'a> {
                 self.unrepresented.borrow_mut().get_or_insert_with(|| {
                     let mut diagnostic = phase::diagnostic(
                         "incompatible list elements",
-                        Annotation::primary(self.source.span(value))
+                        Annotation::primary(self.source.span(&value))
                             .message(format!("this element is `{}`", self.type_name(item.ty))),
                     );
                     diagnostic.annotate(
-                        Annotation::secondary(self.source.span(&list.elts[0]))
+                        Annotation::secondary(self.source.span(&list.elts().at(0)))
                             .message(format!("first element is `{}`", self.type_name(element))),
                     );
                     diagnostic.help(
@@ -12176,8 +12392,8 @@ impl<'a> Checker<'a> {
             element = shared.unwrap_or_else(|| self.types.string_or_int());
             values = values
                 .into_iter()
-                .zip(&list.elts)
-                .map(|(item, at)| self.coerce(item, element, at))
+                .zip(list.elts())
+                .map(|(item, at)| self.coerce(item, element, &at))
                 .collect::<StdResult<_, _>>()?;
         }
         Ok(Expr {
@@ -12186,29 +12402,29 @@ impl<'a> Checker<'a> {
         })
     }
 
-    fn fixed_expr(&mut self, expression: &ast::Expr) -> Result<Expr, String> {
+    fn fixed_expr(&mut self, expression: ast::Expr<'_>) -> Result<Expr, String> {
         if let Some(method) = self.unsupported_descriptor(expression) {
-            return Err(self.unsupported_builtin(method, expression));
+            return Err(self.unsupported_builtin(method, &expression));
         }
         let base_binding = expression
             .as_attribute_expr()
-            .and_then(|attr| self.resolve(&attr.value));
-        if let ast::Expr::Attribute(attribute) = expression
+            .and_then(|attr| self.resolve(attr.value()));
+        if let ast::ExprKind::Attribute(attribute) = expression.classify()
             && let Some(field) = self.mime_attribute(attribute, base_binding)
         {
-            return self.typed_expr(&ast::Expr::Attribute(field));
+            return self.typed_expr(field.node());
         }
         if let Some(name) = self.unbound_assert_root(expression) {
             return self.omitted_assert_read(name, None, expression);
         }
         // Calls and binary operators recursively check their operands. Keep
         // the large general expression frame off both paths in debug builds.
-        match expression {
-            ast::Expr::Name(name) if self.shadowing_locals.contains(name.id.as_str()) => {
-                self.read_name_slot(expression, name.id.as_str(), self.names[name.id.as_str()])
+        match expression.classify() {
+            ast::ExprKind::Name(name) if self.shadowing_locals.contains(name.id()) => {
+                self.read_name_slot(expression, name.id(), self.names[name.id()])
             }
-            ast::Expr::Name(_) if let Some(value) = self.class_local_value(expression) => value,
-            ast::Expr::Call(call) => {
+            ast::ExprKind::Name(_) if let Some(value) = self.class_local_value(expression) => value,
+            ast::ExprKind::Call(call) => {
                 let mut result = self.call(call)?;
                 let constructor = matches!(result.kind, ExprKind::Construct { .. });
                 if let ExprKind::Call(_, args)
@@ -12227,7 +12443,7 @@ impl<'a> Checker<'a> {
                 }
                 Ok(result)
             }
-            ast::Expr::BinOp(binary) => self.binary_operation(binary),
+            ast::ExprKind::BinOp(binary) => self.binary_operation(binary),
             _ => self.non_call_expr(expression, base_binding),
         }
     }
@@ -12261,12 +12477,12 @@ impl<'a> Checker<'a> {
 
     fn read_name_slot(
         &mut self,
-        expression: &ast::Expr,
+        expression: ast::Expr<'_>,
         name: &str,
         slot: usize,
     ) -> Result<Expr, String> {
         if self.locals[slot] == Type::PrivateComplex {
-            return Err(self.unsupported_builtin("escaping a private complex value", expression));
+            return Err(self.unsupported_builtin("escaping a private complex value", &expression));
         }
         if self.reachable && !self.assigned.contains(&slot) {
             if let Some(&flag) = self.bound_flags.get(name) {
@@ -12280,29 +12496,29 @@ impl<'a> Checker<'a> {
             }
             return Err(error(
                 self.source,
-                expression,
+                &expression,
                 "local may be uninitialized on this path",
             ));
         }
-        let value = self.container_read(self.read_local(slot), expression)?;
+        let value = self.container_read(self.read_local(slot), &expression)?;
 
         Ok(value)
     }
 
     fn check_module_member(
         &self,
-        expression: &ast::Expr,
+        expression: ast::Expr<'_>,
         binding: Option<Binding>,
-        receiver: impl FnOnce(&ast::Expr) -> Option<Binding>,
+        receiver: impl FnOnce(ast::Expr<'_>) -> Option<Binding>,
     ) -> Result<(), String> {
         if binding.is_none()
             && self.inference.is_none()
             && self.graph.modules[self.module].is_program_source()
-            && let ast::Expr::Attribute(attribute) = expression
-            && let ast::Expr::Name(module) = &*attribute.value
-            && let Some(Binding::IntrinsicModule(target)) = receiver(&attribute.value)
+            && let ast::ExprKind::Attribute(attribute) = expression.classify()
+            && let ast::ExprKind::Name(module) = attribute.value().classify()
+            && let Some(Binding::IntrinsicModule(target)) = receiver(attribute.value())
             && !(target == crate::modules::IntrinsicModule::Importlib
-                && matches!(attribute.attr.as_str(), "machinery" | "metadata" | "util"))
+                && matches!(attribute.attr().as_str(), "machinery" | "metadata" | "util"))
             && self
                 .graph
                 .session
@@ -12310,8 +12526,8 @@ impl<'a> Checker<'a> {
         {
             return Err(error(
                 self.source,
-                expression,
-                &unsupported_module_member(&module.id, &attribute.attr),
+                &expression,
+                &unsupported_module_member(module.id(), &attribute.attr()),
             ));
         }
         Ok(())
@@ -12320,11 +12536,11 @@ impl<'a> Checker<'a> {
     /// Keep the large general frame off recursive left- and right-hand arithmetic.
     fn non_call_expr(
         &mut self,
-        expression: &ast::Expr,
+        expression: ast::Expr<'_>,
         base_binding: Option<Binding>,
     ) -> Result<Expr, String> {
         if let Some(name) = self.unsupported_builtin_callable(expression) {
-            return Err(self.unsupported_builtin(name, expression));
+            return Err(self.unsupported_builtin(name, &expression));
         }
         if self.unshadowed_builtin(expression, "len") {
             return Ok(self.builtin_len());
@@ -12333,12 +12549,12 @@ impl<'a> Checker<'a> {
         if binding == Some(Binding::Intrinsic(Intrinsic::FutureFeature)) {
             return Err(self.classified_error(
                 Kind::UnsupportedRepresentation,
-                expression,
+                &expression,
                 "the __future__ feature object has no native representation",
             ));
         }
         if binding == Some(Binding::Intrinsic(Intrinsic::AttrGetter)) {
-            return Err(self.runtime_attrgetter(expression));
+            return Err(self.runtime_attrgetter(&expression));
         }
         if binding == Some(Binding::Intrinsic(Intrinsic::PopenActive)) {
             return Ok(Expr {
@@ -12359,10 +12575,10 @@ impl<'a> Checker<'a> {
             return Ok(annotations::class_value(name));
         }
         self.check_module_member(expression, binding, |_| base_binding)?;
-        if let ast::Expr::Attribute(attr) = expression
+        if let ast::ExprKind::Attribute(attr) = expression.classify()
             && let Some(Binding::Intrinsic(Intrinsic::AnnotationFormat(number))) = base_binding
         {
-            match attr.attr.as_str() {
+            match attr.attr().as_str() {
                 "value" => return Ok(Expr::integer(number)),
                 "name" => {
                     return Ok(unpacking::string(
@@ -12399,11 +12615,11 @@ impl<'a> Checker<'a> {
         if let Some(Binding::Intrinsic(Intrinsic::Declaration(symbol))) = binding {
             return Err(error(
                 self.source,
-                expression,
+                &expression,
                 &format!("no native implementation for {symbol}"),
             ));
         }
-        if let ast::Expr::Attribute(attr) = expression
+        if let ast::ExprKind::Attribute(attr) = expression.classify()
             && let Some(value) = self.calendar_class_attribute(attr, base_binding)?
         {
             return Ok(value);
@@ -12416,13 +12632,13 @@ impl<'a> Checker<'a> {
                 Binding::IntrinsicModule(crate::modules::IntrinsicModule::Re)
                     | Binding::Intrinsic(Intrinsic::RegexCompile | Intrinsic::RegexMultiline)
             ) {
-                return Err(self.unsupported_builtin("the re module binding", expression));
+                return Err(self.unsupported_builtin("the re module binding", &expression));
             }
             if target == Binding::Intrinsic(Intrinsic::CalendarUtc) {
                 return Ok(calendar::utc());
             }
             if matches!(target, Binding::Module(_) | Binding::IntrinsicModule(_))
-                && let Some(module) = self.module_docs(target, expression)?
+                && let Some(module) = self.module_docs(target, &expression)?
             {
                 return Ok(module);
             }
@@ -12455,7 +12671,7 @@ impl<'a> Checker<'a> {
         }
         self.reject_class_receiver_value(expression)?;
         if let Some(name) = expression.as_name_expr()
-            && let Some(binding) = self.local_functions.get(name.id.as_str())
+            && let Some(binding) = self.local_functions.get(name.id())
         {
             if let Some(slot) = binding.value_slot {
                 return Ok(self.local(slot));
@@ -12463,7 +12679,7 @@ impl<'a> Checker<'a> {
             if binding.is_bound() {
                 // A value read needs the callable created by this execution of def,
                 // including its particular closure and its Python identity.
-                let failure = self.unsupported_builtin("a local function value", expression);
+                let failure = self.unsupported_builtin("a local function value", &expression);
                 if self.missing_operation(&failure) {
                     return Ok(Expr::unrepresented());
                 }
@@ -12471,14 +12687,14 @@ impl<'a> Checker<'a> {
             }
             return Err(error(
                 self.source,
-                expression,
+                &expression,
                 "local functions require a direct call or a noncapturing map/filter callback",
             ));
         }
         if let Some(Binding::Definition(definition)) = binding
             && let Some(signature) = self.functions.get(&definition)
         {
-            return self.callable_value(signature, None, None, expression);
+            return self.callable_value(signature, None, None, &expression);
         }
         if let Some(Binding::Intrinsic(
             op @ (Intrinsic::Copy(_) | Intrinsic::RmTree | Intrinsic::Move | Intrinsic::DestInSrc),
@@ -12488,17 +12704,17 @@ impl<'a> Checker<'a> {
         }
         match binding {
             Some(Binding::Value(definition)) => {
-                let value = self.read_module_value(definition, None, expression)?;
+                let value = self.read_module_value(definition, None, &expression)?;
 
                 return Ok(value);
             }
             Some(Binding::MemberValue(definition, member)) => {
-                return self.read_module_value(definition, Some(member), expression);
+                return self.read_module_value(definition, Some(member), &expression);
             }
             _ => {}
         }
-        if let ast::Expr::Attribute(attr) = expression
-            && attr.attr.as_str() == "avoids_symlink_attacks"
+        if let ast::ExprKind::Attribute(attr) = expression.classify()
+            && attr.attr().as_str() == "avoids_symlink_attacks"
             && base_binding == Some(Binding::Intrinsic(Intrinsic::RmTree))
         {
             return Ok(Expr::boolean(true));
@@ -12526,10 +12742,10 @@ impl<'a> Checker<'a> {
             });
         }
         if binding == Some(Binding::RuntimeClass) {
-            return Err(self.unsupported_builtin("a class defined in a module guard", expression));
+            return Err(self.unsupported_builtin("a class defined in a module guard", &expression));
         }
         if binding == Some(Binding::ConditionalValue) {
-            return Err(self.unsupported_builtin("a value selected by a module guard", expression));
+            return Err(self.unsupported_builtin("a value selected by a module guard", &expression));
         }
         if let Some(Binding::Intrinsic(symbol)) = binding {
             if let Some((flags, executable)) = &self.graph.command_startup {
@@ -12538,7 +12754,7 @@ impl<'a> Checker<'a> {
                     Intrinsic::SysPrefix
                     | Intrinsic::SysBasePrefix
                     | Intrinsic::SysBaseExecutable => {
-                        return self.installation_path(symbol, expression);
+                        return self.installation_path(symbol, &expression);
                     }
                     Intrinsic::SysDontWriteBytecode => {
                         return Ok(Expr::boolean(flags.dont_write_bytecode));
@@ -12548,25 +12764,25 @@ impl<'a> Checker<'a> {
             }
             match symbol {
                 Intrinsic::GetEnv if cfg!(unix) && self.graph.command_startup.is_some() => {
-                    return Err(self.unsupported_builtin("os.getenv", expression));
+                    return Err(self.unsupported_builtin("os.getenv", &expression));
                 }
                 Intrinsic::UrlSplit => {
-                    return Err(self.unsupported_builtin("urllib.parse.urlsplit", expression));
+                    return Err(self.unsupported_builtin("urllib.parse.urlsplit", &expression));
                 }
                 Intrinsic::CodecGetWriter => {
-                    return Err(self.unsupported_builtin("codecs.getwriter", expression));
+                    return Err(self.unsupported_builtin("codecs.getwriter", &expression));
                 }
                 Intrinsic::Popen | Intrinsic::CompletedProcess if cfg!(unix) => {
-                    return Err(self.unsupported_builtin("subprocess process class", expression));
+                    return Err(self.unsupported_builtin("subprocess process class", &expression));
                 }
                 Intrinsic::SplitResult { .. } => {
-                    return Err(self.unsupported_builtin("urllib.parse result class", expression));
+                    return Err(self.unsupported_builtin("urllib.parse result class", &expression));
                 }
                 Intrinsic::Fd(ir::FdOperation::Chdir) => {
-                    return Err(self.unsupported_builtin("posix.chdir", expression));
+                    return Err(self.unsupported_builtin("posix.chdir", &expression));
                 }
                 Intrinsic::TracebackFormatter(name) => {
-                    return Err(self.unsupported_builtin(name, expression));
+                    return Err(self.unsupported_builtin(name, &expression));
                 }
                 // Calls and specialized class attributes have already been handled.
                 // A first-class datetime type needs its actual Python object.
@@ -12574,10 +12790,10 @@ impl<'a> Checker<'a> {
                     if ast::name::UnqualifiedName::from_expr(expression)
                         .is_some_and(|name| !self.names.contains_key(name.segments()[0])) =>
                 {
-                    return Err(self.unsupported_builtin("datetime class value", expression));
+                    return Err(self.unsupported_builtin("datetime class value", &expression));
                 }
                 Intrinsic::Callable => {
-                    return Err(self.unsupported_builtin("the Callable object", expression));
+                    return Err(self.unsupported_builtin("the Callable object", &expression));
                 }
                 Intrinsic::NamedHash(
                     "blake2b" | "blake2s" | "sha3_224" | "sha3_256" | "sha3_384" | "sha3_512"
@@ -12585,39 +12801,38 @@ impl<'a> Checker<'a> {
                 ) => {
                     return Err(self.classified_error(
                         Kind::UnsupportedRepresentation,
-                        expression,
+                        &expression,
                         "a hash constructor used as a type requires native object dispatch",
                     ));
                 }
                 Intrinsic::TotalOrdering => {
-                    return Err(
-                        self.unsupported_builtin("functools.total_ordering as a value", expression)
-                    );
+                    return Err(self
+                        .unsupported_builtin("functools.total_ordering as a value", &expression));
                 }
                 Intrinsic::CachedProperty => {
-                    return Err(self.unsupported_builtin("functools.cached_property", expression));
+                    return Err(self.unsupported_builtin("functools.cached_property", &expression));
                 }
                 Intrinsic::Base64Decode => {
-                    return Err(self.unsupported_builtin("base64.b64decode", expression));
+                    return Err(self.unsupported_builtin("base64.b64decode", &expression));
                 }
                 Intrinsic::MathPerm => {
                     return Err(error(
                         self.source,
-                        expression,
+                        &expression,
                         "checked math.perm requires a direct call",
                     ));
                 }
                 Intrinsic::Named("math.sumprod") => {
                     return Err(error(
                         self.source,
-                        expression,
+                        &expression,
                         "checked math.sumprod requires a direct call",
                     ));
                 }
                 Intrinsic::Named("operator.is_" | "operator.is_not") => {
                     return Err(error(
                         self.source,
-                        expression,
+                        &expression,
                         "checked operator identity functions require a direct call",
                     ));
                 }
@@ -12625,13 +12840,13 @@ impl<'a> Checker<'a> {
                     if let Some(value) = math::constant(name) {
                         return Ok(value);
                     }
-                    return Err(self.unsupported_builtin(name, expression));
+                    return Err(self.unsupported_builtin(name, &expression));
                 }
                 Intrinsic::Fd(ir::FdOperation::TcGetPgrp) => {
-                    return Err(self.unsupported_builtin("posix.tcgetpgrp", expression));
+                    return Err(self.unsupported_builtin("posix.tcgetpgrp", &expression));
                 }
                 Intrinsic::Fd(ir::FdOperation::TcSetPgrp) => {
-                    return Err(self.unsupported_builtin("posix.tcsetpgrp", expression));
+                    return Err(self.unsupported_builtin("posix.tcsetpgrp", &expression));
                 }
                 Intrinsic::Fnmatch(ir::FnmatchOperation::Match { normcase }) => {
                     return Ok(fnmatch::function(self.types, normcase));
@@ -12639,19 +12854,19 @@ impl<'a> Checker<'a> {
                 Intrinsic::OperatorCall => {
                     return Err(error(
                         self.source,
-                        expression,
+                        &expression,
                         "checked operator.call requires a direct call",
                     ));
                 }
                 Intrinsic::OperatorNot => {
                     return Err(error(
                         self.source,
-                        expression,
+                        &expression,
                         "checked operator.not_ requires a direct call",
                     ));
                 }
                 Intrinsic::BuiltinsHex => {
-                    return Err(self.unsupported_builtin("builtins.hex", expression));
+                    return Err(self.unsupported_builtin("builtins.hex", &expression));
                 }
                 Intrinsic::BuiltinsLen => return Ok(self.builtin_len()),
                 Intrinsic::CodecBom(bytes) => {
@@ -12679,7 +12894,7 @@ impl<'a> Checker<'a> {
                 // Specialized lookups and mutations are handled at their call sites.
                 // When the mapping itself escapes, preserve its identity and live views.
                 Intrinsic::Environ | Intrinsic::EnvironBytes => {
-                    return Err(self.unsupported_builtin("environment mapping", expression));
+                    return Err(self.unsupported_builtin("environment mapping", &expression));
                 }
                 Intrinsic::Stdin => {
                     return Ok(Expr {
@@ -12705,7 +12920,7 @@ impl<'a> Checker<'a> {
                         kind: ExprKind::Builtin(Builtin::BuiltinsLast, vec![]),
                     });
                 }
-                Intrinsic::JsonLoads => return self.json_load_callable(None, None, expression),
+                Intrinsic::JsonLoads => return self.json_load_callable(None, None, &expression),
                 Intrinsic::DescriptorConstant(name) => {
                     return Ok(Expr {
                         ty: Type::Int,
@@ -12782,7 +12997,7 @@ impl<'a> Checker<'a> {
                                     return Ok(unpacking::string(""));
                                 }
                                 let path = root.to_str().ok_or_else(|| {
-                                    error(self.source, expression, "filesystem roots must be valid UTF-8 for checked discovery")
+                                    error(self.source, &expression, "filesystem roots must be valid UTF-8 for checked discovery")
                                 })?;
                                 Ok(unpacking::string(path))
                             })
@@ -12798,7 +13013,7 @@ impl<'a> Checker<'a> {
                         ty: self.types.tuple(vec![Type::Str; values.len()]),
                         kind: ExprKind::Tuple(values),
                     };
-                    return self.coerce(tuple, self.types.var_tuple(Type::Str), expression);
+                    return self.coerce(tuple, self.types.var_tuple(Type::Str), &expression);
                 }
                 Intrinsic::StringConstant(value) => return Ok(unpacking::string(value)),
                 // Resolve through the original import, including aliases. A local
@@ -12879,31 +13094,31 @@ impl<'a> Checker<'a> {
         if let Some(literal) = literals::unsigned_scalar(expression, self.source)? {
             return Ok(self.graph.policy.literal(literal));
         }
-        let (ty, kind) = match expression {
-            ast::Expr::NumberLiteral(_) if self.graph.command_startup.is_some() => {
-                return Err(self.unsupported_builtin("complex literal", expression));
+        let (ty, kind) = match expression.classify() {
+            ast::ExprKind::NumberLiteral(_) if self.graph.command_startup.is_some() => {
+                return Err(self.unsupported_builtin("complex literal", &expression));
             }
-            ast::Expr::NumberLiteral(_) => {
+            ast::ExprKind::NumberLiteral(_) => {
                 return Err(error(
                     self.source,
-                    expression,
+                    &expression,
                     "complex numeric literals are unsupported",
                 ));
             }
-            ast::Expr::FString(value) => return self.fstring(value),
-            ast::Expr::TString(_) => {
-                return Err(self.unsupported_builtin("template literal", expression));
+            ast::ExprKind::FString(value) => return self.fstring(value),
+            ast::ExprKind::TString(_) => {
+                return Err(self.unsupported_builtin("template literal", &expression));
             }
-            ast::Expr::Lambda(lambda) => return self.lambda_value(lambda, None, None),
-            ast::Expr::Named(value) => return self.named_expression(value, None),
-            ast::Expr::If(value) => return self.conditional(value, None, None),
-            ast::Expr::Name(name)
+            ast::ExprKind::Lambda(lambda) => return self.lambda_value(lambda, None, None),
+            ast::ExprKind::Named(value) => return self.named_expression(value, None),
+            ast::ExprKind::If(value) => return self.conditional(value, None, None),
+            ast::ExprKind::Name(name)
                 if let Some(value) = debug_operand(name, self.graph.python_optimization()) =>
             {
                 (Type::Bool, value)
             }
-            ast::Expr::Name(name)
-                if name.id == "__file__"
+            ast::ExprKind::Name(name)
+                if name.id() == "__file__"
                     && self.module == self.graph.entry
                     && self.graph.virtual_command =>
             {
@@ -12921,7 +13136,7 @@ impl<'a> Checker<'a> {
                     ExprKind::Builtin(Builtin::RaiseException, vec![exception]),
                 )
             }
-            ast::Expr::Name(name) if name.id == "__file__" => (
+            ast::ExprKind::Name(name) if name.id() == "__file__" => (
                 Type::Str,
                 ExprKind::Str(
                     self.graph
@@ -12930,8 +13145,8 @@ impl<'a> Checker<'a> {
                         .into_owned(),
                 ),
             ),
-            ast::Expr::Name(name)
-                if name.id == "__package__"
+            ast::ExprKind::Name(name)
+                if name.id() == "__package__"
                     && !self.names.contains_key("__package__")
                     && binding.is_none()
                     && self.graph.reads_implicit(self.module, expression) =>
@@ -12941,8 +13156,8 @@ impl<'a> Checker<'a> {
                     None => (Type::None, ExprKind::None),
                 }
             }
-            ast::Expr::Name(name)
-                if name.id == "__name__" && !self.names.contains_key("__name__") =>
+            ast::ExprKind::Name(name)
+                if name.id() == "__name__" && !self.names.contains_key("__name__") =>
             {
                 let name = if self.module == self.graph.entry {
                     "__main__"
@@ -12951,13 +13166,13 @@ impl<'a> Checker<'a> {
                 };
                 (Type::Str, ExprKind::Str(name.to_owned()))
             }
-            ast::Expr::Name(name) => {
-                let Some(&slot) = self.names.get(name.id.as_str()) else {
-                    let name = name.id.as_str();
+            ast::ExprKind::Name(name) => {
+                let Some(&slot) = self.names.get(name.id()) else {
+                    let name = name.id();
                     if self.named_generators.contains(expression) {
                         return Err(error(
                             self.source,
-                            expression,
+                            &expression,
                             "a private generator cannot be passed to an ordinary function",
                         ));
                     }
@@ -12972,7 +13187,7 @@ impl<'a> Checker<'a> {
                             }
                             return Err(self.classified_error(
                                 Kind::UnsupportedRepresentation,
-                                expression,
+                                &expression,
                                 &format!("cannot determine an initial value for global {name:?}. Initialize it with a top-level `{name} = ...` assignment"),
                             ));
                         }
@@ -12987,7 +13202,7 @@ impl<'a> Checker<'a> {
                     if self.comprehension_targets.contains(name) {
                         return Err(error(
                             self.source,
-                            expression,
+                            &expression,
                             "comprehension local may be uninitialized on this path",
                         ));
                     }
@@ -12996,7 +13211,7 @@ impl<'a> Checker<'a> {
                         && binding.is_none()
                         && self.local_function_binding(expression).is_none()
                     {
-                        return Err(self.unsupported_builtin(name, expression));
+                        return Err(self.unsupported_builtin(name, &expression));
                     }
                     if matches!(
                         binding,
@@ -13005,18 +13220,18 @@ impl<'a> Checker<'a> {
                         ))
                     ) {
                         return Err(
-                            self.unsupported_builtin("the builtin module as a value", expression)
+                            self.unsupported_builtin("the builtin module as a value", &expression)
                         );
                     }
                     if self.graph.modules[self.module].is_program_source()
                         && matches!(binding, Some(Binding::IntrinsicModule(_)))
                     {
-                        return Err(self.unsupported_builtin(name, expression));
+                        return Err(self.unsupported_builtin(name, &expression));
                     }
                     if let Some(Binding::Definition(_) | Binding::TypeAlias(..)) = binding {
                         return Err(self.classified_error(
                             Kind::UnsupportedRepresentation,
-                            expression,
+                            &expression,
                             "this definition cannot be passed as a value. Call it directly",
                         ));
                     }
@@ -13025,13 +13240,13 @@ impl<'a> Checker<'a> {
                     {
                         return Err(error(
                             self.source,
-                            expression,
+                            &expression,
                             &format!("{name:?} may be read before it is assigned"),
                         ));
                     }
                     let diagnostic = error(
                         self.source,
-                        expression,
+                        &expression,
                         &format!("cannot find `{name}` in this scope"),
                     );
                     return Err(if let Some(candidate) = self.similar_local(name) {
@@ -13040,30 +13255,30 @@ impl<'a> Checker<'a> {
                         diagnostic
                     });
                 };
-                return self.read_name_slot(expression, name.id.as_str(), slot);
+                return self.read_name_slot(expression, name.id(), slot);
             }
-            ast::Expr::List(list) => return self.inferred_list(list, !self.module_scope),
-            ast::Expr::Dict(dict) => {
+            ast::ExprKind::List(list) => return self.inferred_list(list, !self.module_scope),
+            ast::ExprKind::Dict(dict) => {
                 if dict
-                    .items
+                    .items()
                     .iter()
-                    .any(|item| item.key.is_none() && self.probe_document(&item.value))
+                    .any(|item| item.key.is_none() && self.probe_document(item.value))
                 {
                     return Ok(self.document_literal(expression, documents::MAP)?.unwrap());
                 }
                 return self.dictionary(dict, None, None);
             }
-            ast::Expr::Set(set) => return self.set_literal(set, None, None),
-            ast::Expr::Tuple(tuple) => {
+            ast::ExprKind::Set(set) => return self.set_literal(set, None, None),
+            ast::ExprKind::Tuple(tuple) => {
                 if tuple
-                    .elts
+                    .elts()
                     .iter()
-                    .any(|v| matches!(v, ast::Expr::Starred(_)))
+                    .any(|v| matches!(v.classify(), ast::ExprKind::Starred(_)))
                 {
                     return self.expanded_tuple(tuple, None);
                 }
                 let values = tuple
-                    .elts
+                    .elts()
                     .iter()
                     .map(|value| self.expr(value))
                     .collect::<StdResult<Vec<_>, _>>()?;
@@ -13074,7 +13289,7 @@ impl<'a> Checker<'a> {
                 {
                     values
                         .into_iter()
-                        .map(|v| self.document_coerce(v, documents::ANY, tuple))
+                        .map(|v| self.document_coerce(v, documents::ANY, &tuple))
                         .collect::<StdResult<Vec<_>, _>>()?
                 } else {
                     values
@@ -13083,40 +13298,40 @@ impl<'a> Checker<'a> {
                     .types
                     .tuple(values.iter().map(|value| value.ty).collect());
                 if callables::invalid_aggregate(ty, self.types) {
-                    self.defer_layout_error(tuple);
+                    self.defer_layout_error(&tuple);
                 }
                 (ty, ExprKind::Tuple(values))
             }
-            ast::Expr::UnaryOp(unary) => {
+            ast::ExprKind::UnaryOp(unary) => {
                 if let Some(literal) = literals::signed_number(expression, |ty| {
                     ty == Type::Float || (ty == Type::Int && self.graph.policy.wraps_integers())
                 }) {
                     return Ok(self.graph.policy.literal(literal));
                 }
-                let value = if unary.op == ast::UnaryOp::Not {
-                    self.condition_at(&unary.operand, None)?
+                let value = if unary.op() == ast::UnaryOp::Not {
+                    self.condition_at(unary.operand(), None)?
                 } else {
-                    self.expr(&unary.operand)?
+                    self.expr(unary.operand())?
                 };
-                let ty = match unary.op {
+                let ty = match unary.op() {
                     ast::UnaryOp::Not => Type::Bool,
                     ast::UnaryOp::Invert => {
-                        self.expect(Type::Int, value.ty, expression)?;
+                        self.expect(Type::Int, value.ty, &expression)?;
                         Type::Int
                     }
                     ast::UnaryOp::USub | ast::UnaryOp::UAdd => {
                         if matches!(value.ty, Type::Union(_))
                             && value.ty == self.types.int_or_float()
                         {
-                            return Ok(self.number_sign(unary.op, value));
+                            return Ok(self.number_sign(unary.op(), value));
                         }
                         if value.ty == Type::Calendar(ir::CalendarType::Delta)
-                            && unary.op == ast::UnaryOp::USub
+                            && unary.op() == ast::UnaryOp::USub
                         {
                             return Ok(calendar::op(ir::CalendarOp::Negate, value.ty, vec![value]));
                         }
                         if self.types.is_counter(value.ty) {
-                            let op = if unary.op == ast::UnaryOp::UAdd {
+                            let op = if unary.op() == ast::UnaryOp::UAdd {
                                 ir::CounterOp::Positive
                             } else {
                                 ir::CounterOp::Negative
@@ -13132,37 +13347,48 @@ impl<'a> Checker<'a> {
                         if !matches!(value.ty, Type::Int | Type::Float) {
                             return Err(error(
                                 self.source,
-                                expression,
+                                &expression,
                                 "unary signs require int or float",
                             ));
                         }
                         value.ty
                     }
                 };
-                return Ok(Expr::unary(unary.op, value, ty));
+                return Ok(Expr::unary(unary.op(), value, ty));
             }
-            ast::Expr::BoolOp(boolean) => {
+            ast::ExprKind::BoolOp(boolean) => {
                 return self.boolean_value(boolean, None);
             }
-            ast::Expr::Compare(compare) => {
+            ast::ExprKind::Compare(compare) => {
                 // Only a resolved exception class and a live exception local
                 // have the native layout for an exact type test. A catch
                 // predicate would incorrectly include subclasses here.
-                if let [op @ (CmpOp::Is | CmpOp::IsNot | CmpOp::Eq | CmpOp::NotEq)] =
-                    compare.ops.as_ref()
-                    && let [ast::Expr::Call(call), target @ ast::Expr::Name(name)] =
-                        compare.operands.as_ref()
-                    && self.unshadowed_builtin(&call.func, "type")
-                    && call.arguments.keywords.is_empty()
-                    && let [arg @ ast::Expr::Name(local)] = call.arguments.args.as_ref()
-                    && let Some(&slot) = self.names.get(local.id.as_str())
+                if let Some([op @ (CmpOp::Is | CmpOp::IsNot | CmpOp::Eq | CmpOp::NotEq)]) =
+                    compare.ops().as_array()
+                    && let Some(
+                        [
+                            ast::ExprKind::Call(call),
+                            target @ ast::ExprKind::Name(name),
+                        ],
+                    ) = compare
+                        .operands()
+                        .as_array()
+                        .map(|nodes| nodes.map(|node| node.classify()))
+                    && self.unshadowed_builtin(call.func(), "type")
+                    && call.arguments().keywords().is_empty()
+                    && let Some([arg @ ast::ExprKind::Name(local)]) = call
+                        .arguments()
+                        .args()
+                        .as_array()
+                        .map(|nodes| nodes.map(|node| node.classify()))
+                    && let Some(&slot) = self.names.get(local.id())
                     && self.locals[slot] == Type::Exception
-                    && !self.names.contains_key(name.id.as_str())
-                    && (self.unshadowed_builtin(target, name.id.as_str())
-                        || self.resolve(target).is_some())
-                    && let Some(kind) = self.exception_category(target)
+                    && !self.names.contains_key(name.id())
+                    && (self.unshadowed_builtin(target.view(), name.id())
+                        || self.resolve(target.view()).is_some())
+                    && let Some(kind) = self.exception_category(target.view())
                 {
-                    let value = self.expr_expected(arg, Type::Exception)?;
+                    let value = self.expr_expected(arg.view(), Type::Exception)?;
                     let exact = Expr {
                         ty: Type::Bool,
                         kind: ExprKind::Builtin(Builtin::ExceptionExact(kind), vec![value]),
@@ -13174,22 +13400,22 @@ impl<'a> Checker<'a> {
                     });
                 }
                 if let Some((left, op, right)) = self.identity_test(expression) {
-                    return self.identity_comparison(left, right, op, expression);
+                    return self.identity_comparison(left, right, op, &expression);
                 }
-                if compare.ops.len() == 1
-                    && matches!(compare.ops[0], ast::CmpOp::In | ast::CmpOp::NotIn)
+                if compare.ops().len() == 1
+                    && matches!(compare.ops().at(0), ast::CmpOp::In | ast::CmpOp::NotIn)
                 {
-                    let key = self.expr(&compare.operands[0])?;
-                    if let ast::Expr::Set(display) = &compare.operands[1]
+                    let key = self.expr(compare.operands().at(0))?;
+                    if let ast::ExprKind::Set(display) = compare.operands().at(1).classify()
                         && let Some(found) = self.optional_text_membership(&key, display)?
                     {
-                        return Ok(if compare.ops[0] == CmpOp::NotIn {
+                        return Ok(if compare.ops().at(0) == CmpOp::NotIn {
                             Expr::not(found)
                         } else {
                             found
                         });
                     }
-                    let receiver = Self::string_value(self.expr(&compare.operands[1])?);
+                    let receiver = Self::string_value(self.expr(compare.operands().at(1))?);
                     if self
                         .types
                         .element(receiver.ty)
@@ -13197,7 +13423,7 @@ impl<'a> Checker<'a> {
                         && (key.ty == Type::None || self.identity_record(key.ty))
                     {
                         let found = self.identity_list_contains(key, receiver);
-                        return Ok(if compare.ops[0] == CmpOp::NotIn {
+                        return Ok(if compare.ops().at(0) == CmpOp::NotIn {
                             Expr::not(found)
                         } else {
                             found
@@ -13209,7 +13435,7 @@ impl<'a> Checker<'a> {
                         } else {
                             key
                         };
-                        self.expect(target, key.ty, expression)?;
+                        self.expect(target, key.ty, &expression)?;
                         let mut scope = calls::ArgumentScope::default();
                         // Membership evaluates its key before the container.
                         let key = scope.hold(self, key);
@@ -13223,7 +13449,7 @@ impl<'a> Checker<'a> {
                             ty: Type::Bool,
                             kind: ExprKind::Builtin(Builtin::DictContains, vec![key, mapping]),
                         };
-                        return Ok(scope.finish(if compare.ops[0] == CmpOp::NotIn {
+                        return Ok(scope.finish(if compare.ops().at(0) == CmpOp::NotIn {
                             Expr::not(found)
                         } else {
                             found
@@ -13235,8 +13461,8 @@ impl<'a> Checker<'a> {
                         let mut scope = calls::ArgumentScope::default();
                         let key = scope.hold(self, key);
                         let found =
-                            self.weak_operation(receiver, key, None, Type::Bool, expression)?;
-                        return Ok(scope.finish(if compare.ops[0] == ast::CmpOp::NotIn {
+                            self.weak_operation(receiver, key, None, Type::Bool, &expression)?;
+                        return Ok(scope.finish(if compare.ops().at(0) == ast::CmpOp::NotIn {
                             Expr::not(found)
                         } else {
                             found
@@ -13248,7 +13474,9 @@ impl<'a> Checker<'a> {
                             ty: Type::Bool,
                             kind: ExprKind::Scope {
                                 body: vec![Statement::Expr(key), Statement::Expr(receiver)],
-                                value: Box::new(Expr::boolean(compare.ops[0] == ast::CmpOp::NotIn)),
+                                value: Box::new(Expr::boolean(
+                                    compare.ops().at(0) == ast::CmpOp::NotIn,
+                                )),
                                 clear: Vec::new(),
                             },
                         });
@@ -13267,7 +13495,7 @@ impl<'a> Checker<'a> {
                             ty: Type::Bool,
                             kind: ExprKind::Builtin(contains, vec![key, receiver]),
                         };
-                        return Ok(if compare.ops[0] == ast::CmpOp::NotIn {
+                        return Ok(if compare.ops().at(0) == ast::CmpOp::NotIn {
                             Expr::not(found)
                         } else {
                             found
@@ -13280,7 +13508,7 @@ impl<'a> Checker<'a> {
                             None,
                             true,
                             Type::Bool,
-                            expression,
+                            &expression,
                         );
                     }
                     if receiver.ty == Type::Context && matches!(key.ty, Type::ContextVar(_)) {
@@ -13289,7 +13517,7 @@ impl<'a> Checker<'a> {
                             Type::Bool,
                             vec![key, receiver],
                         );
-                        return Ok(if compare.ops[0] == ast::CmpOp::NotIn {
+                        return Ok(if compare.ops().at(0) == ast::CmpOp::NotIn {
                             Expr::not(found)
                         } else {
                             found
@@ -13306,15 +13534,20 @@ impl<'a> Checker<'a> {
                                 .concrete_methods
                                 .contains("__contains__"))
                     {
-                        let found = self.record_membership(class, key, receiver, expression)?;
-                        return Ok(if compare.ops[0] == ast::CmpOp::NotIn {
+                        let found = self.record_membership(class, key, receiver, &expression)?;
+                        return Ok(if compare.ops().at(0) == ast::CmpOp::NotIn {
                             Expr::not(found)
                         } else {
                             found
                         });
                     }
                     if receiver.ty == Type::Bytes {
-                        return self.bytes_membership(key, receiver, compare.ops[0], expression);
+                        return self.bytes_membership(
+                            key,
+                            receiver,
+                            compare.ops().at(0),
+                            expression,
+                        );
                     }
                     if let Some(item @ (Type::Int | Type::Str)) =
                         self.types.collection_item(receiver.ty).or_else(|| {
@@ -13328,9 +13561,9 @@ impl<'a> Checker<'a> {
                         } else {
                             key
                         };
-                        self.expect(item, key.ty, expression)?;
+                        self.expect(item, key.ty, &expression)?;
                         let found = self.collection_contains(key, receiver, item);
-                        return Ok(if compare.ops[0] == ast::CmpOp::NotIn {
+                        return Ok(if compare.ops().at(0) == ast::CmpOp::NotIn {
                             Expr::not(found)
                         } else {
                             found
@@ -13353,17 +13586,20 @@ impl<'a> Checker<'a> {
                                     | Type::Enum(_)
                             ) || fields.iter().any(|&field| field != scalar))
                         {
-                            self.defer_layout_error(compare);
+                            self.defer_layout_error(&compare);
                         }
                         return Ok(Expr {
                             ty: Type::Bool,
-                            kind: ExprKind::Compare(vec![key, receiver], compare.ops.to_vec()),
+                            kind: ExprKind::Compare(
+                                vec![key, receiver],
+                                compare.ops().iter().collect::<Vec<_>>(),
+                            ),
                         });
                     }
                     if self.types.var_tuple_element(receiver.ty) == Some(Type::Str)
                         && matches!(key.ty, Type::Int | Type::None | Type::Bool | Type::Float)
                     {
-                        let result = Expr::boolean(compare.ops[0] == ast::CmpOp::NotIn);
+                        let result = Expr::boolean(compare.ops().at(0) == ast::CmpOp::NotIn);
                         let result = self.evaluated_receiver(Some(receiver), result);
                         return Ok(self.evaluated_receiver(Some(key), result));
                     }
@@ -13408,44 +13644,44 @@ impl<'a> Checker<'a> {
                         || (key.ty == Type::Float
                             && self.types.element(receiver.ty) == Some(Type::Float))
                     {
-                        return Err(self.unsupported_builtin("membership", expression));
+                        return Err(self.unsupported_builtin("membership", &expression));
                     } else {
                         return Err(error(
                             self.source,
-                            expression,
+                            &expression,
                             "membership requires a concrete dictionary or set",
                         ));
                     };
                     let key = if self.types.read_only_entries(receiver.ty).is_some()
                         && key_type == Type::ObjectValue
                     {
-                        let key = self.coerce(key, key_type, expression)?;
-                        self.check_boxed_mapping_key(&key, expression)?;
+                        let key = self.coerce(key, key_type, &expression)?;
+                        self.check_boxed_mapping_key(&key, &expression)?;
                         key
                     } else if receiver.ty == Type::ListInt
                         || self.types.payload(key_type).is_some() && self.types.table_key(key_type)
                     {
-                        self.coerce(key, key_type, expression)?
+                        self.coerce(key, key_type, &expression)?
                     } else if key_type == Type::Str {
                         Self::string_value(key)
                     } else {
                         key
                     };
-                    self.expect(key_type, key.ty, expression)?;
+                    self.expect(key_type, key.ty, &expression)?;
                     let mut result = Expr {
                         ty: Type::Bool,
                         kind: ExprKind::Builtin(builtin, vec![key, receiver]),
                     };
-                    if compare.ops[0] == ast::CmpOp::NotIn {
+                    if compare.ops().at(0) == ast::CmpOp::NotIn {
                         result = Expr::not(result);
                     }
                     return Ok(result);
                 }
                 let mut values = Vec::new();
                 let mut exit = None;
-                for (index, value) in compare.operands.iter().enumerate() {
+                for (index, value) in compare.operands().iter().enumerate() {
                     values.push(self.expr(value)?);
-                    if compare.ops.len() > 1 && index != 0 {
+                    if compare.ops().len() > 1 && index != 0 {
                         self.merge_exit(&mut exit);
                     }
                 }
@@ -13455,52 +13691,54 @@ impl<'a> Checker<'a> {
 
                 // Inequality is an independent slot. A subclass or an
                 // optional owner may require reflected dispatch.
-                if compare.ops.contains(&ast::CmpOp::NotEq)
+                if compare.ops().iter().any(|op| op == ast::CmpOp::NotEq)
                     && values
                         .iter()
                         .any(|value| self.needs_record_inequality(value.ty))
                 {
-                    if let [ast::CmpOp::NotEq] = compare.ops.as_ref()
+                    if let Some([ast::CmpOp::NotEq]) = compare.ops().as_array()
                         && let Type::Class(id) = values[0].ty
                         && values[0].ty == values[1].ty
                         && !self.classes.has_concrete_subclasses(id)
                     {
-                        self.require_protocol(id, "__ne__", expression)?;
+                        self.require_protocol(id, "__ne__", &expression)?;
                         let right = values.pop().unwrap();
                         let result = self.record_slot(
                             id,
                             values.pop().unwrap(),
                             "__ne__",
                             &[right],
-                            expression,
+                            &expression,
                         )?;
-                        self.expect(Type::Bool, result.ty, expression)?;
+                        self.expect(Type::Bool, result.ty, &expression)?;
                         return Ok(result);
                     }
                     return Err(error(
                         self.source,
-                        expression,
+                        &expression,
                         "custom inequality requires identical exact record types",
                     ));
                 }
-                if compare.ops.iter().any(|op| {
+                if compare.ops().iter().any(|op| {
                     matches!(
                         op,
                         ast::CmpOp::Eq | ast::CmpOp::NotEq | ast::CmpOp::In | ast::CmpOp::NotIn
                     )
                 }) && values.iter().any(|v| self.needs_record_equality(v.ty))
                 {
-                    let [op @ (ast::CmpOp::Eq | ast::CmpOp::NotEq)] = compare.ops.as_ref() else {
+                    let Some([op @ (ast::CmpOp::Eq | ast::CmpOp::NotEq)]) =
+                        compare.ops().as_array()
+                    else {
                         return Err(error(
                             self.source,
-                            expression,
+                            &expression,
                             "custom equality requires a direct comparison",
                         ));
                     };
                     let Type::Class(class) = values[0].ty else {
                         return Err(error(
                             self.source,
-                            expression,
+                            &expression,
                             "custom equality requires two exact records",
                         ));
                     };
@@ -13508,12 +13746,12 @@ impl<'a> Checker<'a> {
                     let left = values.pop().unwrap();
                     let equal =
                         if left.ty != right.ty || self.classes.has_concrete_subclasses(class) {
-                            self.guarded_record_equality(left, right, expression)?
+                            self.guarded_record_equality(left, right, &expression)?
                         } else {
-                            self.require_protocol(class, "__eq__", expression)?;
-                            self.slot_equal(left, right, expression)?
+                            self.require_protocol(class, "__eq__", &expression)?;
+                            self.slot_equal(left, right, &expression)?
                         };
-                    return Ok(if *op == ast::CmpOp::NotEq {
+                    return Ok(if op == ast::CmpOp::NotEq {
                         Expr::not(equal)
                     } else {
                         equal
@@ -13521,15 +13759,17 @@ impl<'a> Checker<'a> {
                 }
                 if values.iter().any(|v| self.custom_key(v.ty))
                     && compare
-                        .ops
+                        .ops()
                         .iter()
                         .any(|op| matches!(op, ast::CmpOp::Eq | ast::CmpOp::NotEq))
                 {
-                    if let [op @ (ast::CmpOp::Eq | ast::CmpOp::NotEq)] = compare.ops.as_ref() {
+                    if let Some([op @ (ast::CmpOp::Eq | ast::CmpOp::NotEq)]) =
+                        compare.ops().as_array()
+                    {
                         let right = values.pop().unwrap();
                         let left = values.pop().unwrap();
-                        let equal = self.slot_equal(left, right, expression)?;
-                        return Ok(if *op == ast::CmpOp::NotEq {
+                        let equal = self.slot_equal(left, right, &expression)?;
+                        return Ok(if op == ast::CmpOp::NotEq {
                             Expr::not(equal)
                         } else {
                             equal
@@ -13537,14 +13777,16 @@ impl<'a> Checker<'a> {
                     }
                     return Err(error(
                         self.source,
-                        expression,
+                        &expression,
                         "chained custom equality is unsupported",
                     ));
                 }
-                if matches!(compare.ops.as_ref(), [ast::CmpOp::Eq | ast::CmpOp::NotEq])
-                    && values
-                        .iter()
-                        .all(|value| self.types.element(value.ty).is_some())
+                if matches!(
+                    compare.ops().as_array(),
+                    Some([ast::CmpOp::Eq | ast::CmpOp::NotEq])
+                ) && values
+                    .iter()
+                    .all(|value| self.types.element(value.ty).is_some())
                     && values.iter().any(
                         |value| matches!(&value.kind, ExprKind::List(items) if items.is_empty()),
                     )
@@ -13555,23 +13797,26 @@ impl<'a> Checker<'a> {
                         .map(|list| self.truth_value(list))
                         .collect();
                 }
+                let ops = compare.ops().iter().collect::<Vec<_>>();
                 if values.iter().any(|v| matches!(v.ty, Type::WeakProxy(_))) {
-                    return self.weak_proxy_comparison(values, &compare.ops, expression);
+                    return self.weak_proxy_comparison(values, &ops, expression);
                 }
                 if values
                     .iter()
                     .any(|v| matches!(v.ty, Type::Class(id) if self.fraction_class(id)))
                     && compare
-                        .ops
+                        .ops()
                         .iter()
                         .any(|op| !matches!(op, ast::CmpOp::Is | ast::CmpOp::IsNot))
                 {
-                    return Err(self.unsupported_builtin("Fraction numeric comparison", expression));
+                    return Err(
+                        self.unsupported_builtin("Fraction numeric comparison", &expression)
+                    );
                 }
                 let decimal =
                     |value: &Expr| matches!(value.ty, Type::Class(id) if self.decimal_class(id));
                 if values.iter().any(decimal) {
-                    for (pair, op) in values.windows(2).zip(compare.ops.iter()) {
+                    for (pair, op) in values.windows(2).zip(compare.ops().iter()) {
                         let unsupported_numeric_op = match op {
                             ast::CmpOp::Is | ast::CmpOp::IsNot => false,
                             ast::CmpOp::Eq | ast::CmpOp::NotEq => {
@@ -13591,14 +13836,14 @@ impl<'a> Checker<'a> {
                         {
                             return Err(error(
                                 self.source,
-                                expression,
+                                &expression,
                                 "native Decimal numeric comparisons are unsupported",
                             ));
                         }
                     }
-                    return Err(self.unsupported_builtin("Decimal comparison", expression));
+                    return Err(self.unsupported_builtin("Decimal comparison", &expression));
                 }
-                if let [op @ (ast::CmpOp::Eq | ast::CmpOp::NotEq)] = compare.ops.as_ref()
+                if let Some([op @ (ast::CmpOp::Eq | ast::CmpOp::NotEq)]) = compare.ops().as_array()
                     && values
                         .iter()
                         .any(|v| self.types.mapping(v.ty) == Some((Type::Str, documents::SCALAR)))
@@ -13628,10 +13873,10 @@ impl<'a> Checker<'a> {
                         .collect();
                     return Ok(Expr {
                         ty: Type::Bool,
-                        kind: ExprKind::Compare(values, vec![*op]),
+                        kind: ExprKind::Compare(values, vec![op]),
                     });
                 }
-                if let [op @ (ast::CmpOp::Eq | ast::CmpOp::NotEq)] = compare.ops.as_ref()
+                if let Some([op @ (ast::CmpOp::Eq | ast::CmpOp::NotEq)]) = compare.ops().as_array()
                     && (values.iter().all(|v| v.ty == Type::SourceModule)
                         || values.iter().any(|v| v.ty == Type::None)
                             && values.iter().any(|v| {
@@ -13641,17 +13886,21 @@ impl<'a> Checker<'a> {
                                 )
                             }))
                 {
-                    return Ok(Self::identity_result(values, *op == ast::CmpOp::NotEq));
+                    return Ok(Self::identity_result(values, op == ast::CmpOp::NotEq));
                 }
                 if values.iter().all(|v| matches!(v.ty, Type::ForwardRef(_))) {
                     if !compare
-                        .ops
+                        .ops()
                         .iter()
                         .all(|op| matches!(op, ast::CmpOp::Eq | ast::CmpOp::NotEq))
                     {
-                        return Err(error(self.source, expression, "ForwardRef has no ordering"));
+                        return Err(error(
+                            self.source,
+                            &expression,
+                            "ForwardRef has no ordering",
+                        ));
                     }
-                    let ops = compare.ops.to_vec();
+
                     return Ok(Expr {
                         ty: Type::Bool,
                         kind: ExprKind::Compare(values, ops),
@@ -13661,52 +13910,49 @@ impl<'a> Checker<'a> {
                     && self.types.ordered_tuple_comparison(first.ty)
                     && values.iter().all(|v| v.ty == first.ty)
                     && compare
-                        .ops
+                        .ops()
                         .iter()
-                        .all(|&op| Compare::from_operator(op).is_some())
+                        .all(|op| Compare::from_operator(op).is_some())
                 {
                     return Ok(Expr {
                         ty: Type::Bool,
-                        kind: ExprKind::Compare(values, compare.ops.to_vec()),
+                        kind: ExprKind::Compare(values, ops),
                     });
                 }
                 let mut values = self.numeric_union_comparison(values);
-                if let Some(result) = self.number_comparison(&values, &compare.ops) {
+                if let Some(result) = self.number_comparison(&values, &ops) {
                     return Ok(result);
                 }
-                if let Some(result) = self.optional_order(&values, &compare.ops) {
+                if let Some(result) = self.optional_order(&values, &ops) {
                     return Ok(result);
                 }
-                if let Some(eq) = self.disjoint_union_equality(&mut values, &compare.ops) {
+                if let Some(eq) = self.disjoint_union_equality(&mut values, &ops) {
                     return Ok(eq);
                 }
-                if let Some(eq) = self.document_string_equality(&mut values, &compare.ops) {
+                if let Some(eq) = self.document_string_equality(&mut values, &ops) {
                     return Ok(eq);
                 }
                 if !self.graph.plain_native
-                    && let Some(result) =
-                        text::slice_equality(self.types, &mut values, &compare.ops)
+                    && let Some(result) = text::slice_equality(self.types, &mut values, &ops)
                 {
                     return Ok(result);
                 }
-                if let Some(result) =
-                    calendar::equality(self.types, &mut values, compare.ops.as_ref())
-                {
+                if let Some(result) = calendar::equality(self.types, &mut values, &ops) {
                     return Ok(result);
                 }
                 if values
                     .iter()
                     .any(|value| matches!(value.ty, Type::CmpKey(..)))
                 {
-                    return self.cmp_key_chain(values, &compare.ops, expression);
+                    return self.cmp_key_chain(values, &ops, &expression);
                 }
-                if let ([left, right], [op]) = (values.as_slice(), compare.ops.as_ref())
-                    && let Some(result) = inspect::equality(left, right, *op)
+                if let ([left, right], Some([op])) = (values.as_slice(), compare.ops().as_array())
+                    && let Some(result) = inspect::equality(left, right, op)
                 {
                     return Ok(result);
                 }
                 if compare
-                    .ops
+                    .ops()
                     .iter()
                     .all(|op| matches!(op, ast::CmpOp::Eq | ast::CmpOp::NotEq))
                 {
@@ -13724,7 +13970,7 @@ impl<'a> Checker<'a> {
                         Type::JsonRoot | Type::JsonValue | Type::JsonObject
                     )
                 }) {
-                    return json::compare(values, &compare.ops, self.source, expression);
+                    return json::compare(values, &ops, self.source, expression);
                 }
                 let uuid_and_scalar = |uuid: Type, other: Type| {
                     matches!(uuid, Type::Class(id) if self.classes.declarations.definitions[id].is_uuid(self.graph))
@@ -13740,7 +13986,7 @@ impl<'a> Checker<'a> {
                                 | Type::None
                         )
                 };
-                if let [op @ (ast::CmpOp::Eq | ast::CmpOp::NotEq)] = compare.ops.as_ref()
+                if let Some([op @ (ast::CmpOp::Eq | ast::CmpOp::NotEq)]) = compare.ops().as_array()
                     && let [left, right] = values.as_slice()
                     && (matches!(left.ty, Type::Enum(_) | Type::BuiltinClass)
                         || matches!(right.ty, Type::Enum(_) | Type::BuiltinClass)
@@ -13755,7 +14001,7 @@ impl<'a> Checker<'a> {
                         ty: Type::Bool,
                         kind: ExprKind::Scope {
                             body: values.into_iter().map(Statement::Expr).collect(),
-                            value: Box::new(Expr::boolean(*op == ast::CmpOp::NotEq)),
+                            value: Box::new(Expr::boolean(op == ast::CmpOp::NotEq)),
                             clear: Vec::new(),
                         },
                     });
@@ -13764,7 +14010,7 @@ impl<'a> Checker<'a> {
                     Type::StrLiteral(_) => Type::Str,
                     ty => ty,
                 };
-                if let [op @ (ast::CmpOp::Eq | ast::CmpOp::NotEq)] = compare.ops.as_ref()
+                if let Some([op @ (ast::CmpOp::Eq | ast::CmpOp::NotEq)]) = compare.ops().as_array()
                     && let [left, right] = values.as_slice()
                     && (self.types.payload(left.ty).is_some()
                         || self.types.payload(right.ty).is_some())
@@ -13773,11 +14019,14 @@ impl<'a> Checker<'a> {
                 {
                     return Ok(Expr {
                         ty: Type::Bool,
-                        kind: ExprKind::Compare(values, vec![*op]),
+                        kind: ExprKind::Compare(values, vec![op]),
                     });
                 }
                 if let [left, right] = values.as_slice()
-                    && matches!(compare.ops.as_ref(), [ast::CmpOp::Eq | ast::CmpOp::NotEq])
+                    && matches!(
+                        compare.ops().as_array(),
+                        Some([ast::CmpOp::Eq | ast::CmpOp::NotEq])
+                    )
                     && (self.types.payload(left.ty).is_some()
                         || self.types.payload(right.ty).is_some())
                     && let ty @ (Type::IntEnum(_) | Type::StrEnum(_) | Type::Enum(_)) =
@@ -13786,31 +14035,38 @@ impl<'a> Checker<'a> {
                 {
                     return Ok(Self::identity_result(
                         values,
-                        compare.ops[0] == ast::CmpOp::NotEq,
+                        compare.ops().at(0) == ast::CmpOp::NotEq,
                     ));
                 }
-                if matches!(compare.ops.as_ref(), [ast::CmpOp::Eq | ast::CmpOp::NotEq])
-                    && let [left, right] = values.as_slice()
+                if matches!(
+                    compare.ops().as_array(),
+                    Some([ast::CmpOp::Eq | ast::CmpOp::NotEq])
+                ) && let [left, right] = values.as_slice()
                     && left.ty == right.ty
                     && self.types.is_text_bytes_union(left.ty)
                 {
                     // Both tags denote exact builtins. The object comparison unwraps the other
                     // tagged word itself, so only one operand needs an owning view.
-                    values[0] = self.coerce(left.clone(), Type::ObjectValue, expression)?;
+                    values[0] = self.coerce(left.clone(), Type::ObjectValue, &expression)?;
                 }
                 if values.iter().any(|value| value.ty == Type::ObjectValue) {
                     // Only one operand is erased. A numeric default of dict.get
                     // says nothing about the value stored under an existing key.
                     let reversed = values[0].ty != Type::ObjectValue;
-                    if let [
-                        op @ (ast::CmpOp::Lt | ast::CmpOp::LtE | ast::CmpOp::Gt | ast::CmpOp::GtE),
-                    ] = compare.ops.as_ref()
+                    if let Some(
+                        [
+                            op @ (ast::CmpOp::Lt
+                            | ast::CmpOp::LtE
+                            | ast::CmpOp::Gt
+                            | ast::CmpOp::GtE),
+                        ],
+                    ) = compare.ops().as_array()
                         && matches!(
                             values[usize::from(!reversed)].ty,
                             Type::Int | Type::Bool | Type::Float
                         )
                     {
-                        let op = ir::Compare::from_operator(*op).unwrap();
+                        let op = ir::Compare::from_operator(op).unwrap();
                         return Ok(Expr {
                             ty: Type::Bool,
                             kind: ExprKind::Builtin(
@@ -13819,16 +14075,17 @@ impl<'a> Checker<'a> {
                             ),
                         });
                     }
-                    if !matches!(compare.ops.as_ref(), [ast::CmpOp::Eq | ast::CmpOp::NotEq])
-                        || !values.iter().all(|v| {
-                            self.forwarding_value_supported(v.ty)
-                                || self.object_value_supported(v.ty)
-                                || self.types.mapping(v.ty) == Some((Type::Int, Type::Str))
-                        })
-                    {
+                    if !matches!(
+                        compare.ops().as_array(),
+                        Some([ast::CmpOp::Eq | ast::CmpOp::NotEq])
+                    ) || !values.iter().all(|v| {
+                        self.forwarding_value_supported(v.ty)
+                            || self.object_value_supported(v.ty)
+                            || self.types.mapping(v.ty) == Some((Type::Int, Type::Str))
+                    }) {
                         return Err(error(
                             self.source,
-                            expression,
+                            &expression,
                             "object values support equality with scalars, tuples, typed lists, eligible dataclasses, or integer-to-string dictionaries",
                         ));
                     }
@@ -13837,7 +14094,7 @@ impl<'a> Checker<'a> {
                         kind: ExprKind::Builtin(Builtin::SystemExitCodeEqual { reversed }, values),
                     };
                     return Ok(
-                        if matches!(compare.ops[0], ast::CmpOp::NotEq | ast::CmpOp::IsNot) {
+                        if matches!(compare.ops().at(0), ast::CmpOp::NotEq | ast::CmpOp::IsNot) {
                             Expr::not(eq)
                         } else {
                             eq
@@ -13862,8 +14119,9 @@ impl<'a> Checker<'a> {
                 {
                     values = values.into_iter().map(Self::enum_integer).collect();
                 }
-                if let [op @ (ast::CmpOp::Lt | ast::CmpOp::Gt | ast::CmpOp::LtE | ast::CmpOp::GtE)] =
-                    compare.ops.as_ref()
+                if let Some(
+                    [op @ (ast::CmpOp::Lt | ast::CmpOp::Gt | ast::CmpOp::LtE | ast::CmpOp::GtE)],
+                ) = compare.ops().as_array()
                     && (matches!(op, ast::CmpOp::Lt | ast::CmpOp::Gt)
                         || matches!(values[0].ty, Type::Class(_)))
                     && values[0].ty == values[1].ty
@@ -13873,10 +14131,10 @@ impl<'a> Checker<'a> {
                     let mut scope = calls::ArgumentScope::default();
                     let left = scope.hold(self, values.remove(0));
                     let right = scope.hold(self, values.remove(0));
-                    let result = self.record_order(left, right, *op, expression)?;
+                    let result = self.record_order(left, right, op, &expression)?;
                     return Ok(scope.finish(result));
                 }
-                for (&op, pair) in compare.ops.iter().zip(values.windows(2)) {
+                for (op, pair) in compare.ops().iter().zip(values.windows(2)) {
                     let ty = self.types.sequence_layout(pair[0].ty);
                     let right = self.types.sequence_layout(pair[1].ty);
                     if matches!(
@@ -13885,13 +14143,13 @@ impl<'a> Checker<'a> {
                     ) && (matches!(ty, Type::Deque(_)) || matches!(right, Type::Deque(_)))
                     {
                         return Err(
-                            self.unsupported_builtin("collections.deque ordering", expression)
+                            self.unsupported_builtin("collections.deque ordering", &expression)
                         );
                     }
                     if ty == Type::Context || right == Type::Context {
                         return Err(error(
                             self.source,
-                            expression,
+                            &expression,
                             "Context mapping equality requires comparing arbitrary bound Python values",
                         ));
                     }
@@ -13899,19 +14157,22 @@ impl<'a> Checker<'a> {
                     {
                         return Err(error(
                             self.source,
-                            expression,
+                            &expression,
                             "ModuleSpec rich comparison requires dynamic attribute protocol support",
                         ));
                     }
                     if ty != right
-                        && matches!(compare.ops.as_ref(), [ast::CmpOp::Eq | ast::CmpOp::NotEq])
+                        && matches!(
+                            compare.ops().as_array(),
+                            Some([ast::CmpOp::Eq | ast::CmpOp::NotEq])
+                        )
                         && matches!(
                             (self.types.element(ty), self.types.element(right)),
                             (Some(Type::Unrepresented), Some(_))
                                 | (Some(_), Some(Type::Unrepresented))
                         )
                     {
-                        self.defer_layout_error(expression);
+                        self.defer_layout_error(&expression);
                         return Ok(Expr {
                             ty: Type::Bool,
                             kind: ExprKind::Compare(values, vec![op]),
@@ -13978,9 +14239,9 @@ impl<'a> Checker<'a> {
                             && self.types.element(right).is_some()
                         {
                             // The other list is a comparison operand, not a destination.
-                            return Err(self.unsupported_builtin("list comparison", expression));
+                            return Err(self.unsupported_builtin("list comparison", &expression));
                         }
-                        self.expect(ty, right, expression)?;
+                        self.expect(ty, right, &expression)?;
                     }
                     let strings = matches!(ty, Type::Str | Type::StrLiteral(_))
                         && matches!(right, Type::Str | Type::StrLiteral(_));
@@ -14001,12 +14262,12 @@ impl<'a> Checker<'a> {
                     if Compare::from_operator(op).is_none()
                         || !ordered && !matches!(op, ast::CmpOp::Eq | ast::CmpOp::NotEq)
                     {
-                        return Err(self.unsupported_comparison(expression, ty, right));
+                        return Err(self.unsupported_comparison(&expression, ty, right));
                     }
                     if matches!(ty, Type::Patch(_)) {
                         return Err(error(
                             self.source,
-                            expression,
+                            &expression,
                             "comparison of unified-diff objects is unsupported",
                         ));
                     }
@@ -14019,7 +14280,7 @@ impl<'a> Checker<'a> {
                     ) {
                         return Err(error(
                             self.source,
-                            expression,
+                            &expression,
                             "regex objects do not support value comparisons in Imre",
                         ));
                     }
@@ -14103,13 +14364,13 @@ impl<'a> Checker<'a> {
                         | Type::BytesIO
                         | Type::BinaryIO => true,
                         _ => {
-                            return Err(self.unsupported_comparison(expression, ty, right));
+                            return Err(self.unsupported_comparison(&expression, ty, right));
                         }
                     };
                     if !comparable {
                         return Err(error(
                             self.source,
-                            expression,
+                            &expression,
                             "container and optional value comparisons are unsupported",
                         ));
                     }
@@ -14117,16 +14378,16 @@ impl<'a> Checker<'a> {
                 let result = Type::Bool;
                 let result = Expr {
                     ty: result,
-                    kind: ExprKind::Compare(values, compare.ops.to_vec()),
+                    kind: ExprKind::Compare(values, ops),
                 };
                 return Ok(result);
             }
-            ast::Expr::Subscript(subscript) => {
+            ast::ExprKind::Subscript(subscript) => {
                 if let Some(value) = self.tomllib_expression(expression, None)? {
                     return Ok(value);
                 }
-                if let Some(ty) = self.environ_item_type(&subscript.value) {
-                    let key = self.expr_expected(&subscript.slice, ty)?;
+                if let Some(ty) = self.environ_item_type(subscript.value()) {
+                    let key = self.expr_expected(subscript.slice(), ty)?;
                     return Ok(Expr {
                         ty,
                         kind: ExprKind::Builtin(
@@ -14140,12 +14401,12 @@ impl<'a> Checker<'a> {
                 if let Some(member) = self.enum_name_lookup(subscript)? {
                     return Ok(member);
                 }
-                if let ast::Expr::Attribute(attr) = &*subscript.value
-                    && attr.attr.as_str() == "exceptions"
+                if let ast::ExprKind::Attribute(attr) = subscript.value().classify()
+                    && attr.attr().as_str() == "exceptions"
                 {
-                    let value = self.expr(&attr.value)?;
+                    let value = self.expr(attr.value())?;
                     if value.ty == Type::Exception {
-                        let index = self.expr_expected(&subscript.slice, Type::Int)?;
+                        let index = self.expr_expected(subscript.slice(), Type::Int)?;
                         return Ok(Expr {
                             ty: Type::Exception,
                             kind: ExprKind::Builtin(
@@ -14155,28 +14416,31 @@ impl<'a> Checker<'a> {
                         });
                     }
                 }
-                if self.resolve(&subscript.value) == Some(Binding::Intrinsic(Intrinsic::Callable)) {
-                    return Err(self.unsupported_builtin("a parameterized Callable", subscript));
+                if self.resolve(subscript.value()) == Some(Binding::Intrinsic(Intrinsic::Callable))
+                {
+                    return Err(self.unsupported_builtin("a parameterized Callable", &subscript));
                 }
-                let list = Self::enum_text(self.expr(&subscript.value)?);
+                let list = Self::enum_text(self.expr(subscript.value())?);
                 if list.ty == Type::Unrepresented {
-                    return Err(self.unsupported_builtin("indexing", subscript));
+                    return Err(self.unsupported_builtin("indexing", &subscript));
                 }
                 if self.dict_or_record(list.ty).is_some() {
-                    return self.dict_or_record_item(list, &subscript.slice, expression);
+                    return self.dict_or_record_item(list, subscript.slice(), &expression);
                 }
                 if self.mapping_class(list.ty).is_some()
                     || matches!(list.ty, Type::Class(class) if self.classes.methods[class].contains_key("__getitem__"))
                 {
-                    let key = self.expr(&subscript.slice)?;
-                    return self.record_primitive(list, "__getitem__", &[key], expression);
+                    let key = self.expr(subscript.slice())?;
+                    return self.record_primitive(list, "__getitem__", &[key], &expression);
                 }
-                if list.ty == Type::Range && !matches!(*subscript.slice, ast::Expr::Slice(_)) {
-                    let index = self.integer_index(&subscript.slice)?;
+                if list.ty == Type::Range
+                    && !matches!(subscript.slice().classify(), ast::ExprKind::Slice(_))
+                {
+                    let index = self.integer_index(subscript.slice())?;
                     return Ok(self.range_index(list, index));
                 }
                 if let Some(element) = self.types.deque_element(list.ty) {
-                    let index = self.integer_index(&subscript.slice)?;
+                    let index = self.integer_index(subscript.slice())?;
                     return Ok(Expr {
                         ty: element,
                         kind: ExprKind::Builtin(
@@ -14188,16 +14452,16 @@ impl<'a> Checker<'a> {
                 if list.ty == Type::BuiltinClass {
                     if self.module_scope && self.graph.modules[self.module].initializer_only {
                         self.graph
-                            .deferred_names(self.module, subscript.slice.range());
+                            .deferred_names(self.module, subscript.slice().range());
                     }
-                    return Err(self.unsupported_builtin("a runtime generic alias", subscript));
+                    return Err(self.unsupported_builtin("a runtime generic alias", &subscript));
                 }
                 if matches!(list.ty, Type::RegexMatch | Type::RegexBytesMatch) {
                     return self.regex_capture(
                         list,
                         "group",
-                        std::slice::from_ref(&subscript.slice),
-                        subscript,
+                        imre_ast::ExpressionSequence::Single(subscript.slice()),
+                        &subscript,
                     );
                 }
                 if matches!(
@@ -14206,15 +14470,15 @@ impl<'a> Checker<'a> {
                 ) {
                     return Err(error(
                         self.source,
-                        subscript,
+                        &subscript,
                         "guard the match subscript with `if match` or `if match is not None`",
                     ));
                 }
                 if list.ty == Type::Context {
-                    return self.context_subscript(list, &subscript.slice);
+                    return self.context_subscript(list, subscript.slice());
                 }
                 if list.ty == Type::ModuleNamespace {
-                    let key = self.expr_expected(&subscript.slice, Type::Str)?;
+                    let key = self.expr_expected(subscript.slice(), Type::Str)?;
                     return Ok(errno::op(
                         ir::ErrnoOperation::Items,
                         Type::ObjectValue,
@@ -14222,15 +14486,15 @@ impl<'a> Checker<'a> {
                     ));
                 }
                 if list.ty == Type::CsvRow {
-                    return self.csv_field(list, &subscript.slice, true);
+                    return self.csv_field(list, subscript.slice(), true);
                 }
                 if let Some((index, field)) = self.types.read_only_entries(list.ty) {
-                    let key = self.expr_expected(&subscript.slice, index)?;
-                    self.check_boxed_mapping_key(&key, &*subscript.slice)?;
+                    let key = self.expr_expected(subscript.slice(), index)?;
+                    self.check_boxed_mapping_key(&key, &subscript.slice())?;
                     return Ok(read_only_mappings::item(list, key, field));
                 }
                 if list.ty == Type::ObjectValue {
-                    let index = self.expr_expected(&subscript.slice, Type::Int)?;
+                    let index = self.expr_expected(subscript.slice(), Type::Int)?;
                     // The runtime dispatches this exact integer access to the value's
                     // Python protocol and raises TypeError when it cannot be indexed.
                     self.graph
@@ -14242,8 +14506,8 @@ impl<'a> Checker<'a> {
                 }
                 let list = match list.ty {
                     documents::LIST => self.document_list(list),
-                    documents::ANY | documents::SCALAR if !subscript.slice.is_slice_expr() => {
-                        let key = self.expr_expected(&subscript.slice, Type::Str)?;
+                    documents::ANY | documents::SCALAR if !subscript.slice().is_slice_expr() => {
+                        let key = self.expr_expected(subscript.slice(), Type::Str)?;
                         return Ok(documents::op(
                             ir::DocumentOp::GetItem,
                             documents::ANY,
@@ -14253,12 +14517,12 @@ impl<'a> Checker<'a> {
                     Type::Document(_) => self.document_map(list),
                     _ => list,
                 };
-                if let ast::Expr::Slice(slice) = &*subscript.slice {
+                if let ast::ExprKind::Slice(slice) = subscript.slice().classify() {
                     return self.slice(list, slice);
                 }
                 if matches!(list.ty, Type::JsonRoot | Type::JsonValue | Type::JsonObject) {
-                    let ast::Expr::StringLiteral(key) = subscript.slice.as_ref() else {
-                        let index = self.expr(&subscript.slice)?;
+                    let ast::ExprKind::StringLiteral(key) = subscript.slice().classify() else {
+                        let index = self.expr(subscript.slice())?;
                         if matches!(
                             index.ty,
                             Type::Int
@@ -14274,7 +14538,7 @@ impl<'a> Checker<'a> {
                         }
                         return Err(error(
                             self.source,
-                            expression,
+                            &expression,
                             "document lookups require an integer, string or parsed key",
                         ));
                     };
@@ -14282,12 +14546,12 @@ impl<'a> Checker<'a> {
                     return Ok(json::select(
                         list,
                         Type::JsonValue,
-                        Some(key.value.to_string()),
+                        Some(key.value().to_string()),
                         None,
                     ));
                 }
                 if matches!(list.ty, Type::FloatArray(_)) {
-                    let index = self.expr_expected(&subscript.slice, Type::Int)?;
+                    let index = self.expr_expected(subscript.slice(), Type::Int)?;
                     return Ok(Expr {
                         ty: Type::Float,
                         kind: ExprKind::Builtin(
@@ -14297,7 +14561,7 @@ impl<'a> Checker<'a> {
                     });
                 }
                 if matches!(list.ty, Type::Str | Type::Bytes | Type::ByteArray) {
-                    let index = self.expr_expected(&subscript.slice, Type::Int)?;
+                    let index = self.expr_expected(subscript.slice(), Type::Int)?;
                     let (ty, builtin) = if list.ty == Type::Str {
                         (Type::Str, Builtin::StringGet)
                     } else {
@@ -14309,7 +14573,7 @@ impl<'a> Checker<'a> {
                     });
                 }
                 if let Some((key, value)) = self.types.chainmap_entries(list.ty) {
-                    let key = self.expr_expected(&subscript.slice, key)?;
+                    let key = self.expr_expected(subscript.slice(), key)?;
                     return Ok(Expr {
                         ty: value,
                         kind: ExprKind::Builtin(Builtin::ChainMapGetItem, vec![list, key]),
@@ -14321,7 +14585,7 @@ impl<'a> Checker<'a> {
                     // Even on None, key evaluation precedes the TypeError.
                     let mut scope = calls::ArgumentScope::default();
                     let source = scope.hold(self, list);
-                    let index = self.expr_expected(&subscript.slice, key)?;
+                    let index = self.expr_expected(subscript.slice(), key)?;
                     let index = scope.hold(self, index);
                     let mapping =
                         Self::require_dict(source, dict, "'NoneType' object is not subscriptable");
@@ -14333,12 +14597,12 @@ impl<'a> Checker<'a> {
                     }));
                 }
                 if let Some((key, value)) = self.types.mapping(list.ty) {
-                    return self.dict_subscript(list, &subscript.slice, key, value);
+                    return self.dict_subscript(list, subscript.slice(), key, value);
                 }
                 if let Some(item) = self.types.sequence_union_element(list.ty) {
-                    let index = self.expr_expected(&subscript.slice, Type::Int)?;
+                    let index = self.expr_expected(subscript.slice(), Type::Int)?;
                     let origin =
-                        self.fixed_origin(subscript.range(), Some((subscript.value.end(), b'[')));
+                        self.fixed_origin(subscript.range(), Some((subscript.value().end(), b'[')));
                     let mut scope = calls::ArgumentScope::default();
                     let source = scope.hold(self, list);
                     let index = scope.hold(self, index);
@@ -14347,16 +14611,19 @@ impl<'a> Checker<'a> {
                     return Ok(scope.finish(read));
                 }
                 if matches!(list.ty, Type::VarTuple(_)) {
-                    let (literal, negative) = match &*subscript.slice {
-                        ast::Expr::UnaryOp(u) if u.op == ast::UnaryOp::USub => (&*u.operand, true),
-                        node => (node, false),
+                    let (literal, negative) = match subscript.slice().classify() {
+                        ast::ExprKind::UnaryOp(u) if u.op() == ast::UnaryOp::USub => {
+                            (u.operand(), true)
+                        }
+                        node => (node.view(), false),
                     };
-                    let position = match literal {
-                        ast::Expr::NumberLiteral(n) if let ast::Number::Int(v) = &n.value => v
-                            .to_string()
-                            .parse::<i64>()
-                            .ok()
-                            .and_then(|i| if negative { i.checked_neg() } else { Some(i) }),
+                    let position = match literal.classify() {
+                        ast::ExprKind::NumberLiteral(n) if let ast::Number::Int(v) = &n.value() => {
+                            v.to_string()
+                                .parse::<i64>()
+                                .ok()
+                                .and_then(|i| if negative { i.checked_neg() } else { Some(i) })
+                        }
                         _ => None,
                     };
                     let element = self
@@ -14365,28 +14632,28 @@ impl<'a> Checker<'a> {
                         .ok_or_else(|| {
                             error(
                                 self.source,
-                                &*subscript.slice,
+                                &subscript.slice(),
                                 "this tuple index can select different field types",
                             )
                         })?;
-                    let index = self.expr_expected(&subscript.slice, Type::Int)?;
+                    let index = self.expr_expected(subscript.slice(), Type::Int)?;
                     return Ok(Expr {
                         ty: element,
                         kind: ExprKind::Builtin(Builtin::TupleIndex, vec![list, index]),
                     });
                 }
                 if let Some(fields) = self.types.fields(list.ty) {
-                    return self.fixed_tuple_item(list, &fields, &subscript.slice, expression);
+                    return self.fixed_tuple_item(list, &fields, subscript.slice(), expression);
                 }
                 let element = self.types.element(list.ty).ok_or_else(|| {
                     error(
                         self.source,
-                        expression,
+                        &expression,
                         "indexing requires a typed list or fixed tuple",
                     )
                 })?;
-                let index = self.expr(&subscript.slice)?;
-                self.expect(Type::Int, index.ty, expression)?;
+                let index = self.expr(subscript.slice())?;
+                self.expect(Type::Int, index.ty, &expression)?;
                 if let ExprKind::Field(tuple, _) = &list.kind
                     && self.types.fields(tuple.ty).is_some()
                     && self.graph.session.has_tuple_spreads(self.module)
@@ -14399,49 +14666,53 @@ impl<'a> Checker<'a> {
                     ExprKind::Builtin(
                         Builtin::ListGet(Some(Box::new(self.fixed_origin(
                             subscript.range(),
-                            Some((subscript.value.end(), b'[')),
+                            Some((subscript.value().end(), b'[')),
                         )))),
                         vec![list, index],
                     ),
                 )
             }
-            ast::Expr::Await(awaited) => {
+            ast::ExprKind::Await(awaited) => {
                 if !self.asynchronous {
                     return Err(error(
                         self.source,
-                        awaited,
+                        &awaited,
                         "await outside an async function",
                     ));
                 }
-                if let ast::Expr::Call(call) = &*awaited.value
-                    && self.resolve(&call.func) == Some(Binding::Intrinsic(Intrinsic::Gather))
+                if let ast::ExprKind::Call(call) = awaited.value().classify()
+                    && self.resolve(call.func()) == Some(Binding::Intrinsic(Intrinsic::Gather))
                 {
                     return self.async_gather(call);
                 }
-                if let ast::Expr::Call(call) = &*awaited.value
+                if let ast::ExprKind::Call(call) = awaited.value().classify()
                     && let Some(process) = self.async_process_await(call)?
                 {
                     return Ok(process);
                 }
-                let value = self.expr(&awaited.value)?;
-                return self.task_await(value, false, awaited);
+                let value = self.expr(awaited.value())?;
+                return self.task_await(value, false, &awaited);
             }
-            ast::Expr::Attribute(attribute) => {
+            ast::ExprKind::Attribute(attribute) => {
                 if self.graph.modules[self.module].reads_spec_parent(attribute)
                     && !self.names.contains_key("__spec__")
-                    && self.graph.reads_implicit(self.module, &attribute.value)
+                    && self.graph.reads_implicit(self.module, attribute.value())
                     && let Some(parent) = self.graph.module_package(self.module)
                 {
                     self.graph
-                        .checked_spec_name(self.module, attribute.value.range());
+                        .checked_spec_name(self.module, attribute.value().range());
                     return Ok(unpacking::string(parent.to_owned()));
                 }
-                if attribute.attr.as_str() == "__name__"
-                    && let Some(call) = attribute.value.as_call_expr()
-                    && self.unshadowed_builtin(&call.func, "type")
-                    && call.arguments.keywords.is_empty()
-                    && let [arg @ ast::Expr::Name(local)] = call.arguments.args.as_ref()
-                    && let Some(&slot) = self.names.get(local.id.as_str())
+                if attribute.attr().as_str() == "__name__"
+                    && let Some(call) = attribute.value().as_call_expr()
+                    && self.unshadowed_builtin(call.func(), "type")
+                    && call.arguments().keywords().is_empty()
+                    && let Some([arg @ ast::ExprKind::Name(local)]) = call
+                        .arguments()
+                        .args()
+                        .as_array()
+                        .map(|nodes| nodes.map(|node| node.classify()))
+                    && let Some(&slot) = self.names.get(local.id())
                     && matches!(
                         self.locals[slot],
                         Type::Exception
@@ -14450,20 +14721,20 @@ impl<'a> Checker<'a> {
                             | Type::TimeoutExpired
                     )
                 {
-                    let exception = self.expr_expected(arg, Type::Exception)?;
+                    let exception = self.expr_expected(arg.view(), Type::Exception)?;
                     return Ok(Expr {
                         ty: Type::Str,
                         kind: ExprKind::Builtin(Builtin::ExceptionClassName, vec![exception]),
                     });
                 }
-                if attribute.attr.as_str() == "__qualname__"
-                    && let Some(call) = attribute.value.as_call_expr()
-                    && self.unshadowed_builtin(&call.func, "type")
-                    && let [argument] = call.arguments.args.as_ref()
-                    && call.arguments.keywords.is_empty()
+                if attribute.attr().as_str() == "__qualname__"
+                    && let Some(call) = attribute.value().as_call_expr()
+                    && self.unshadowed_builtin(call.func(), "type")
+                    && let Some([argument]) = call.arguments().args().as_array()
+                    && call.arguments().keywords().is_empty()
                     && let Some(slot) = argument
                         .as_name_expr()
-                        .and_then(|name| self.names.get(name.id.as_str()))
+                        .and_then(|name| self.names.get(name.id()))
                     && let Some(class) = self
                         .caught_exception(*slot)
                         .and_then(|caught| caught.builtin_class)
@@ -14473,11 +14744,11 @@ impl<'a> Checker<'a> {
                 }
                 if self.unsupported_deque_descriptor(attribute) {
                     return Err(self.unsupported_builtin(
-                        &format!("collections.deque.{}", attribute.attr.as_str()),
-                        attribute,
+                        &format!("collections.deque.{}", attribute.attr().as_str()),
+                        &attribute,
                     ));
                 }
-                if attribute.attr.as_str() == "MISSING"
+                if attribute.attr().as_str() == "MISSING"
                     && base_binding == Some(Binding::Intrinsic(Intrinsic::ContextToken))
                 {
                     return Ok(contextvars::op(
@@ -14486,7 +14757,7 @@ impl<'a> Checker<'a> {
                         vec![],
                     ));
                 }
-                if matches!(attribute.attr.as_str(), "machinery" | "metadata" | "util")
+                if matches!(attribute.attr().as_str(), "machinery" | "metadata" | "util")
                     && base_binding
                         == Some(Binding::IntrinsicModule(
                             crate::modules::IntrinsicModule::Importlib,
@@ -14495,22 +14766,23 @@ impl<'a> Checker<'a> {
                 {
                     return Err(error(
                         self.source,
-                        attribute,
+                        &attribute,
                         &format!(
                             "import importlib.{} before reading the {} attribute",
-                            attribute.attr, attribute.attr
+                            attribute.attr(),
+                            attribute.attr()
                         ),
                     ));
                 }
-                if let Some(class) = self.local_class(&attribute.value)? {
-                    let value = match attribute.attr.as_str() {
+                if let Some(class) = self.local_class(attribute.value())? {
+                    let value = match attribute.attr().as_str() {
                         "__name__" => class.name.as_str(),
                         "__qualname__" => class.qualname.as_str(),
                         "__module__" => self.runtime_module_name(self.module),
                         _ => {
                             return Err(error(
                                 self.source,
-                                attribute,
+                                &attribute,
                                 "local class attribute requires supported native metadata",
                             ));
                         }
@@ -14523,20 +14795,22 @@ impl<'a> Checker<'a> {
                     return Ok(flag);
                 }
                 if matches!(
-                    attribute.attr.as_str(),
+                    attribute.attr().as_str(),
                     "__module__" | "__qualname__" | "__name__"
-                ) && let Some(owner) = attribute.value.as_attribute_expr()
-                    && owner.attr.as_str() == "__class__"
+                ) && let Some(owner) = attribute.value().as_attribute_expr()
+                    && owner.attr().as_str() == "__class__"
                 {
-                    let receiver = self.expr(&owner.value)?;
+                    let receiver = self.expr(owner.value())?;
                     if matches!(receiver.ty, Type::PythonAst(_))
-                        && attribute.attr.as_str() == "__name__"
+                        && attribute.attr().as_str() == "__name__"
                     {
                         return Ok(python_ast::class_name(receiver));
                     }
                     if self.types.is_line_stream(receiver.ty) {
-                        return Ok(self
-                            .stream_class_text(receiver, attribute.attr.as_str() == "__module__"));
+                        return Ok(self.stream_class_text(
+                            receiver,
+                            attribute.attr().as_str() == "__module__",
+                        ));
                     }
                     if let Type::Class(base) = receiver.ty
                         && !self.unittest_case(base)
@@ -14552,7 +14826,7 @@ impl<'a> Checker<'a> {
                     return self.struct_time_class_field(attribute);
                 }
                 if matches!(
-                    (base_binding, attribute.attr.as_str()),
+                    (base_binding, attribute.attr().as_str()),
                     (
                         Some(Binding::Intrinsic(Intrinsic::SplitResult { bytes: false })),
                         "_encoded_counterpart"
@@ -14562,7 +14836,7 @@ impl<'a> Checker<'a> {
                     )
                 ) {
                     return Err(
-                        self.unsupported_builtin("urllib.parse result counterpart", attribute)
+                        self.unsupported_builtin("urllib.parse result counterpart", &attribute)
                     );
                 }
                 if let Some((origin, declaration)) = self.namedtuple_factory(base_binding) {
@@ -14570,28 +14844,28 @@ impl<'a> Checker<'a> {
                         && declaration
                             .fields
                             .iter()
-                            .any(|field| field == attribute.attr.as_str())
+                            .any(|field| field == attribute.attr().as_str())
                     {
                         return Err(
-                            self.unsupported_builtin("namedtuple field descriptor", attribute)
+                            self.unsupported_builtin("namedtuple field descriptor", &attribute)
                         );
                     }
                     return self.namedtuple_class_attribute(attribute, &declaration);
                 }
-                if let Some(method) = ir::StrDescriptor::named(attribute.attr.as_str())
-                    && self.unshadowed_builtin(&attribute.value, "str")
+                if let Some(method) = ir::StrDescriptor::named(attribute.attr().as_str())
+                    && self.unshadowed_builtin(attribute.value(), "str")
                 {
                     return Ok(inspect::descriptor(method));
                 }
-                if attribute.attr.as_str() == "join"
-                    && self.unshadowed_builtin(&attribute.value, "str")
+                if attribute.attr().as_str() == "join"
+                    && self.unshadowed_builtin(attribute.value(), "str")
                 {
                     return Ok(self.string_join_value(None));
                 }
                 if let Some(Binding::Intrinsic(
                     stream @ (Intrinsic::Stdin | Intrinsic::OriginalStdout | Intrinsic::Stderr),
                 )) = base_binding
-                    && matches!(attribute.attr.as_str(), "encoding" | "errors")
+                    && matches!(attribute.attr().as_str(), "encoding" | "errors")
                 {
                     let descriptor = match stream {
                         Intrinsic::Stdin => 0,
@@ -14604,47 +14878,47 @@ impl<'a> Checker<'a> {
                         kind: ExprKind::Builtin(
                             Builtin::SysStreamText {
                                 descriptor,
-                                errors: attribute.attr.as_str() == "errors",
+                                errors: attribute.attr().as_str() == "errors",
                             },
                             vec![],
                         ),
                     });
                 }
                 if let Some(class) =
-                    self.class_reference_with_binding(&attribute.value, || base_binding)
+                    self.class_reference_with_binding(attribute.value(), || base_binding)
                 {
-                    if let Some(member) = self.enum_member(class, attribute.attr.as_str()) {
+                    if let Some(member) = self.enum_member(class, attribute.attr().as_str()) {
                         return Ok(member);
                     }
                     return self.class_attribute(attribute, class, None, None);
                 }
                 // Read through a bound binary method without exposing its
                 // erased context as an arbitrary Python object.
-                if attribute.attr.as_str() == "name"
-                    && let ast::Expr::Attribute(owner) = attribute.value.as_ref()
-                    && owner.attr.as_str() == "__self__"
-                    && let ast::Expr::Name(name) = owner.value.as_ref()
-                    && let Some(&slot) = self.names.get(name.id.as_str())
+                if attribute.attr().as_str() == "name"
+                    && let ast::ExprKind::Attribute(owner) = attribute.value().classify()
+                    && owner.attr().as_str() == "__self__"
+                    && let ast::ExprKind::Name(name) = owner.value().classify()
+                    && let Some(&slot) = self.names.get(name.id())
                     && self.locals[slot] == self.types.callable(vec![], Type::Bytes)
                     // A retained source method uses ordinary typed __self__
                     // access, including fields and descriptors on the owner.
                     && !self.narrowed.contains_key(&slot)
                 {
-                    let reader = self.expr(&owner.value)?;
+                    let reader = self.expr(owner.value())?;
                     return Ok(Expr {
                         ty: Type::Str,
                         kind: ExprKind::Builtin(Builtin::BinaryReaderName, vec![reader]),
                     });
                 }
-                let receiver = self.expr(&attribute.value)?;
-                if receiver.ty == Type::ExceptionClass && attribute.attr.as_str() == "__name__" {
+                let receiver = self.expr(attribute.value())?;
+                if receiver.ty == Type::ExceptionClass && attribute.attr().as_str() == "__name__" {
                     return Ok(Expr {
                         ty: Type::Str,
                         kind: ExprKind::Builtin(Builtin::ExceptionClassName, vec![receiver]),
                     });
                 }
                 if matches!(receiver.ty, Type::NullContext(_))
-                    && attribute.attr.as_str() == "enter_result"
+                    && attribute.attr().as_str() == "enter_result"
                 {
                     return Ok(self.null_result(receiver));
                 }
@@ -14652,7 +14926,7 @@ impl<'a> Checker<'a> {
                     return self.binary_struct_member(attribute, receiver, id);
                 }
                 if matches!(receiver.ty, Type::RegexPattern | Type::RegexBytesPattern) {
-                    let member = match attribute.attr.as_str() {
+                    let member = match attribute.attr().as_str() {
                         "pattern" => Some((
                             if receiver.ty == Type::RegexBytesPattern {
                                 Type::Bytes
@@ -14672,11 +14946,12 @@ impl<'a> Checker<'a> {
                     }
                 }
                 if self.types.payload(receiver.ty).unwrap_or(receiver.ty) == Type::Unrepresented {
-                    return Err(self.unsupported_builtin(attribute.attr.as_str(), attribute));
+                    return Err(self.unsupported_builtin(attribute.attr().as_str(), &attribute));
                 }
-                if receiver.ty == Type::Float && matches!(attribute.attr.as_str(), "real" | "imag")
+                if receiver.ty == Type::Float
+                    && matches!(attribute.attr().as_str(), "real" | "imag")
                 {
-                    if attribute.attr.as_str() == "real" {
+                    if attribute.attr().as_str() == "real" {
                         return Ok(receiver);
                     }
                     let zero = Expr {
@@ -14686,17 +14961,17 @@ impl<'a> Checker<'a> {
                     return Ok(self.evaluated_receiver(Some(receiver), zero));
                 }
                 if let Type::Class(base) = receiver.ty
-                    && attribute.attr.as_str() == "__class__"
+                    && attribute.attr().as_str() == "__class__"
                 {
                     return self.instance_class(base, receiver, attribute);
                 }
                 if let Type::WeakProxy(class) = receiver.ty
-                    && attribute.attr.as_str() == "__class__"
+                    && attribute.attr().as_str() == "__class__"
                 {
                     return self.dispatch_record(
                         class,
                         Self::weak_target(receiver),
-                        attribute,
+                        &attribute,
                         |checker, layout, _| Ok(checker.record_class_object(layout)),
                     );
                 }
@@ -14709,12 +14984,12 @@ impl<'a> Checker<'a> {
                     return Ok(wrapped);
                 }
                 let receiver = self.class_object_view(receiver);
-                if let Some(ty) = self.function_list(receiver.ty, attribute.attr.as_str()) {
+                if let Some(ty) = self.function_list(receiver.ty, attribute.attr().as_str()) {
                     return Ok(Expr {
                         ty,
                         kind: ExprKind::Builtin(
                             Builtin::Typing(ir::TypingOperation::GetList),
-                            vec![receiver, unpacking::string(attribute.attr.as_str())],
+                            vec![receiver, unpacking::string(attribute.attr().as_str())],
                         ),
                     });
                 }
@@ -14724,7 +14999,7 @@ impl<'a> Checker<'a> {
                         Type::FunctionRef | Type::FunctionValue | Type::Callable(_)
                     )
                 {
-                    let name = attribute.attr.as_str();
+                    let name = attribute.attr().as_str();
                     if name == "__doc__" {
                         return Ok(Expr {
                             ty: self.types.optional(Type::Str),
@@ -14748,7 +15023,7 @@ impl<'a> Checker<'a> {
                     return self.annotation_attribute(receiver, attribute);
                 }
                 if let Type::ChainMap(id) = receiver.ty
-                    && attribute.attr.as_str() == "maps"
+                    && attribute.attr().as_str() == "maps"
                 {
                     return Ok(Expr {
                         ty: self.types.list(Type::Dict(id)),
@@ -14757,11 +15032,11 @@ impl<'a> Checker<'a> {
                 }
                 if receiver.ty == Type::SourceModule
                     && let Some(field) =
-                        self.source_metadata(attribute.attr.as_str(), vec![receiver.clone()])
+                        self.source_metadata(attribute.attr().as_str(), vec![receiver.clone()])
                 {
                     return Ok(field);
                 }
-                if attribute.attr.as_str() == "default_factory"
+                if attribute.attr().as_str() == "default_factory"
                     && self.types.is_default_sequence_dict(receiver.ty)
                 {
                     return self.default_factory(receiver, attribute);
@@ -14769,11 +15044,11 @@ impl<'a> Checker<'a> {
                 if let Type::ForwardRef(layout) = receiver.ty {
                     return self.forward_ref_attribute(layout, receiver, attribute);
                 }
-                if let Some(field) = self.partial_attribute(&receiver, attribute.attr.as_str()) {
+                if let Some(field) = self.partial_attribute(&receiver, attribute.attr().as_str()) {
                     return Ok(field);
                 }
                 if let Type::Placeholder(kind) = receiver.ty {
-                    let result = match (kind, attribute.attr.as_str()) {
+                    let result = match (kind, attribute.attr().as_str()) {
                         (ir::PlaceholderKind::Value, "__class__") => {
                             partials::singleton(ir::PlaceholderKind::Class)
                         }
@@ -14789,7 +15064,7 @@ impl<'a> Checker<'a> {
                         _ => {
                             return Err(error(
                                 self.source,
-                                attribute,
+                                &attribute,
                                 "unsupported Placeholder attribute",
                             ));
                         }
@@ -14797,13 +15072,13 @@ impl<'a> Checker<'a> {
                     return Ok(partials::after(receiver, result));
                 }
                 if let Type::CmpKey(frame, bound) = receiver.ty
-                    && attribute.attr.as_str() == "obj"
+                    && attribute.attr().as_str() == "obj"
                 {
                     return Ok(self.cmp_key_obj(receiver, frame, bound));
                 }
                 if receiver.ty == Type::BuiltinClass
                     && matches!(
-                        attribute.attr.as_str(),
+                        attribute.attr().as_str(),
                         "__name__" | "__qualname__" | "__module__"
                     )
                 {
@@ -14815,11 +15090,11 @@ impl<'a> Checker<'a> {
                 if receiver.ty == Type::SysImplementation {
                     let index = crate::version::IMPLEMENTATION
                         .iter()
-                        .position(|&name| name == attribute.attr.as_str())
+                        .position(|&name| name == attribute.attr().as_str())
                         .ok_or_else(|| {
                             error(
                                 self.source,
-                                attribute,
+                                &attribute,
                                 "unknown sys.implementation attribute",
                             )
                         })?;
@@ -14828,7 +15103,7 @@ impl<'a> Checker<'a> {
                         kind: ExprKind::Field(Box::new(receiver), index),
                     });
                 }
-                if let Some(field) = self.url_property(&receiver, attribute.attr.as_str()) {
+                if let Some(field) = self.url_property(&receiver, attribute.attr().as_str()) {
                     return Ok(field);
                 }
                 if let Some(declaration) = self.types.tuple_metadata(receiver.ty) {
@@ -14839,23 +15114,23 @@ impl<'a> Checker<'a> {
                         return self.stat_result_attribute(receiver, attribute, &declaration);
                     }
                     if let Some(class) = self.tuple_class(receiver.ty)
-                        && self.has_property(class, attribute.attr.as_str())
+                        && self.has_property(class, attribute.attr().as_str())
                     {
                         return self.class_attribute(attribute, class, Some(receiver), None);
                     }
                     return self.namedtuple_instance_attribute(attribute, receiver, &declaration);
                 }
-                if receiver.ty == Type::Str && attribute.attr.as_str() == "join" {
+                if receiver.ty == Type::Str && attribute.attr().as_str() == "join" {
                     return Ok(self.string_join_value(Some(receiver)));
                 }
                 if matches!(
                     receiver.ty,
                     Type::Str | Type::StrLiteral(_) | Type::StrEnum(_)
-                ) && imre_ast::strings::STR_METHODS.contains(&attribute.attr.as_str())
+                ) && imre_ast::strings::STR_METHODS.contains(&attribute.attr().as_str())
                 {
                     return Err(self.unsupported_builtin(
-                        &format!("bound str.{}", attribute.attr.as_str()),
-                        attribute,
+                        &format!("bound str.{}", attribute.attr().as_str()),
+                        &attribute,
                     ));
                 }
                 if matches!(
@@ -14865,16 +15140,17 @@ impl<'a> Checker<'a> {
                         | Type::TextIO
                         | Type::TextWrapper
                         | Type::StringIO
-                ) && attribute.attr.as_str() == "readline"
+                ) && attribute.attr().as_str() == "readline"
                 {
                     return self.readline_value(receiver, attribute);
                 }
-                if receiver.ty == Type::JsonDecoder && attribute.attr.as_str() == "decode" {
-                    return self.json_load_callable(Some(receiver), None, attribute);
+                if receiver.ty == Type::JsonDecoder && attribute.attr().as_str() == "decode" {
+                    return self.json_load_callable(Some(receiver), None, &attribute);
                 }
-                if attribute.attr.as_str() == "reverse" && self.types.element(receiver.ty).is_some()
+                if attribute.attr().as_str() == "reverse"
+                    && self.types.element(receiver.ty).is_some()
                 {
-                    let receiver = self.mutation_receiver(receiver, attribute)?;
+                    let receiver = self.mutation_receiver(receiver, &attribute)?;
                     return Ok(self.builtin_callable(
                         Some(receiver),
                         Builtin::ListReverse,
@@ -14882,15 +15158,17 @@ impl<'a> Checker<'a> {
                         Type::None,
                     ));
                 }
-                if matches!(attribute.attr.as_str(), "keys" | "values" | "items")
+                if matches!(attribute.attr().as_str(), "keys" | "values" | "items")
                     && self.types.mapping(receiver.ty).is_some()
                 {
-                    return Err(self.unsupported_builtin("bound dictionary view method", attribute));
+                    return Err(
+                        self.unsupported_builtin("bound dictionary view method", &attribute)
+                    );
                 }
                 if let Some(element) = self.types.deque_element(receiver.ty) {
                     return self.deque_attribute(attribute, receiver, element);
                 }
-                if attribute.attr.as_str() == "args"
+                if attribute.attr().as_str() == "args"
                     && let Some(class) = self.exception_argument_owner(receiver.ty)
                 {
                     let field =
@@ -14916,7 +15194,7 @@ impl<'a> Checker<'a> {
                         }]),
                     });
                 }
-                if attribute.attr.as_str() == "__traceback__"
+                if attribute.attr().as_str() == "__traceback__"
                     && matches!(
                         receiver.ty,
                         Type::Exception
@@ -14925,19 +15203,19 @@ impl<'a> Checker<'a> {
                             | Type::NamedException(_)
                     )
                 {
-                    return Err(self.unsupported_builtin("exception.__traceback__", attribute));
+                    return Err(self.unsupported_builtin("exception.__traceback__", &attribute));
                 }
                 let receiver = if matches!(
-                    attribute.attr.as_str(),
+                    attribute.attr().as_str(),
                     "__cause__" | "__suppress_context__"
                 ) && matches!(receiver.ty, Type::NamedException(_))
                 {
-                    self.coerce(receiver, Type::Exception, attribute)?
+                    self.coerce(receiver, Type::Exception, &attribute)?
                 } else {
                     Self::exception_record(receiver)
                 };
                 let receiver = self.checked_record_receiver(Self::weak_target(receiver), attribute);
-                if let Some(value) = self.proxy_buffer(&receiver, attribute.attr.as_str())? {
+                if let Some(value) = self.proxy_buffer(&receiver, attribute.attr().as_str())? {
                     return Ok(value);
                 }
                 let receiver = match self.select_stream_member(receiver, attribute, None)? {
@@ -14949,7 +15227,7 @@ impl<'a> Checker<'a> {
                 }
                 if let Type::IntEnum(class) | Type::StrEnum(class) | Type::Enum(class) = receiver.ty
                 {
-                    match attribute.attr.as_str() {
+                    match attribute.attr().as_str() {
                         "name" => {
                             return Ok(Expr {
                                 ty: Type::Str,
@@ -15017,7 +15295,7 @@ impl<'a> Checker<'a> {
                     }
                 }
                 if receiver.ty == Type::NativeModule {
-                    return Ok(self.errno_attribute(receiver, attribute.attr.as_str()));
+                    return Ok(self.errno_attribute(receiver, attribute.attr().as_str()));
                 }
                 if matches!(receiver.ty, Type::ZipFile | Type::ZipInfo) {
                     return self.zip_attribute(receiver, attribute);
@@ -15032,20 +15310,20 @@ impl<'a> Checker<'a> {
                     return self.namespace_attribute(receiver, id, attribute);
                 }
                 if matches!(receiver.ty, Type::CsvReader(_))
-                    && attribute.attr.as_str() == "line_num"
+                    && attribute.attr().as_str() == "line_num"
                 {
                     return Ok(Expr {
                         ty: Type::Int,
                         kind: ExprKind::Builtin(Builtin::CsvLineNumber, vec![receiver]),
                     });
                 }
-                if receiver.ty == Type::CodecInfo && attribute.attr.as_str() == "name" {
+                if receiver.ty == Type::CodecInfo && attribute.attr().as_str() == "name" {
                     return Ok(Expr {
                         ty: Type::Str,
                         kind: ExprKind::Builtin(Builtin::CodecName, vec![receiver]),
                     });
                 }
-                if receiver.ty == Type::CodecInfo && attribute.attr.as_str() == "streamwriter" {
+                if receiver.ty == Type::CodecInfo && attribute.attr().as_str() == "streamwriter" {
                     return Ok(codecs::writer(
                         ir::WriterOperation::Class,
                         Type::CodecWriterClass,
@@ -15053,7 +15331,7 @@ impl<'a> Checker<'a> {
                     ));
                 }
                 if matches!(receiver.ty, Type::CodecWriterClass | Type::CodecWriter) {
-                    let (op, ty) = match (receiver.ty, attribute.attr.as_str()) {
+                    let (op, ty) = match (receiver.ty, attribute.attr().as_str()) {
                         (_, "encoding") => (ir::WriterOperation::Encoding, Type::Str),
                         (Type::CodecWriter, "errors") => (ir::WriterOperation::Errors, Type::Str),
                         (Type::CodecWriter, "stream") => {
@@ -15062,7 +15340,7 @@ impl<'a> Checker<'a> {
                         _ => {
                             return Err(error(
                                 self.source,
-                                attribute,
+                                &attribute,
                                 "unsupported stream writer attribute",
                             ));
                         }
@@ -15072,16 +15350,16 @@ impl<'a> Checker<'a> {
                 if receiver.ty == Type::Hash {
                     return self.hash_attribute(receiver, attribute);
                 }
-                if receiver.ty == Type::JsonDecoder && attribute.attr.as_str() == "memo" {
+                if receiver.ty == Type::JsonDecoder && attribute.attr().as_str() == "memo" {
                     return Ok(Expr {
                         ty: self.types.dict(Type::Str, Type::Str),
                         kind: ExprKind::Builtin(Builtin::JsonDecoderMemo, vec![receiver]),
                     });
                 }
-                if calendar::unsupported_member(receiver.ty, attribute.attr.as_str())
-                    || calendar::date_isoformat(receiver.ty, attribute.attr.as_str())
+                if calendar::unsupported_member(receiver.ty, attribute.attr().as_str())
+                    || calendar::date_isoformat(receiver.ty, attribute.attr().as_str())
                 {
-                    return Err(self.unsupported_builtin("datetime instance member", attribute));
+                    return Err(self.unsupported_builtin("datetime instance member", &attribute));
                 }
                 if let Type::Calendar(kind) = receiver.ty {
                     return self.calendar_attribute(kind, receiver, attribute);
@@ -15126,15 +15404,15 @@ impl<'a> Checker<'a> {
                 ) {
                     if receiver.ty == Type::Exception
                         && matches!(
-                            attribute.attr.as_str(),
+                            attribute.attr().as_str(),
                             "encoding" | "object" | "start" | "end" | "reason"
                         )
                     {
                         return Err(
-                            self.unsupported_builtin("Unicode exception attributes", attribute)
+                            self.unsupported_builtin("Unicode exception attributes", &attribute)
                         );
                     }
-                    if attribute.attr.as_str() == "args"
+                    if attribute.attr().as_str() == "args"
                         && let ExprKind::Local(slot) = receiver.kind
                         && let Some(issue) = self
                             .caught_exception(slot)
@@ -15148,7 +15426,7 @@ impl<'a> Checker<'a> {
                             ),
                         });
                     }
-                    let (ty, builtin) = match attribute.attr.as_str() {
+                    let (ty, builtin) = match attribute.attr().as_str() {
                         "characters_written" => (
                             Type::Int,
                             Builtin::process(ir::ProcessOperation::OsErrorField(4)),
@@ -15182,7 +15460,7 @@ impl<'a> Checker<'a> {
                             )
                         }
                         "value" if receiver.ty == Type::Exception => {
-                            return Err(self.unsupported_builtin("an iterator result", attribute));
+                            return Err(self.unsupported_builtin("an iterator result", &attribute));
                         }
                         "args" => (Type::ObjectValue, Builtin::ExceptionArgs),
                         "code" => (Type::ObjectValue, Builtin::SystemExitCode),
@@ -15203,7 +15481,7 @@ impl<'a> Checker<'a> {
                             self.process_error_field(&receiver, attribute)
                         }
                         .ok_or_else(|| {
-                            error(self.source, attribute, "unsupported exception attribute")
+                            error(self.source, &attribute, "unsupported exception attribute")
                         })?,
                     };
                     return Ok(Expr {
@@ -15211,28 +15489,29 @@ impl<'a> Checker<'a> {
                         kind: ExprKind::Builtin(builtin, vec![receiver]),
                     });
                 }
-                if let Some(value) = self.context_attribute(&receiver, attribute.attr.as_str()) {
+                if let Some(value) = self.context_attribute(&receiver, attribute.attr().as_str()) {
                     return Ok(value);
                 }
                 if receiver.ty == Type::TextWrapper
-                    && let Some(value) = self.wrapper_attribute(&receiver, attribute.attr.as_str())
+                    && let Some(value) =
+                        self.wrapper_attribute(&receiver, attribute.attr().as_str())
                 {
                     return Ok(value);
                 }
                 if receiver.ty == Type::StringIO
                     && let Some(value) =
-                        self.string_io_attribute(&receiver, attribute.attr.as_str())
+                        self.string_io_attribute(&receiver, attribute.attr().as_str())
                 {
                     return Ok(value);
                 }
                 if matches!(
-                    attribute.attr.as_str(),
+                    attribute.attr().as_str(),
                     "buffer" | "write_through" | "line_buffering"
                 ) && self.types.payload(receiver.ty).unwrap_or(receiver.ty) == Type::TextIO
                 {
-                    return Err(self.unsupported_builtin("text stream buffer", attribute));
+                    return Err(self.unsupported_builtin("text stream buffer", &attribute));
                 }
-                if matches!(attribute.attr.as_str(), "encoding" | "errors")
+                if matches!(attribute.attr().as_str(), "encoding" | "errors")
                     && matches!(
                         self.types.payload(receiver.ty).unwrap_or(receiver.ty),
                         Type::TextIO | Type::TextOutput
@@ -15242,20 +15521,20 @@ impl<'a> Checker<'a> {
                         ty: self.types.optional(Type::Str),
                         kind: ExprKind::Builtin(
                             Builtin::TextMetadata {
-                                errors: attribute.attr.as_str() == "errors",
+                                errors: attribute.attr().as_str() == "errors",
                             },
-                            vec![self.optional_stream(receiver, attribute.attr.as_str())],
+                            vec![self.optional_stream(receiver, attribute.attr().as_str())],
                         ),
                     });
                 }
                 if self.types.is_io_union(receiver.ty)
-                    && matches!(attribute.attr.as_str(), "closed" | "encoding" | "errors")
+                    && matches!(attribute.attr().as_str(), "closed" | "encoding" | "errors")
                 {
                     return Ok(self
-                        .io_operation(receiver, attribute.attr.as_str(), None)
+                        .io_operation(receiver, attribute.attr().as_str(), None)
                         .unwrap());
                 }
-                if receiver.ty == Type::TextOutput && attribute.attr.as_str() == "closed" {
+                if receiver.ty == Type::TextOutput && attribute.attr().as_str() == "closed" {
                     let file = Expr {
                         ty: Type::TextIO,
                         kind: ExprKind::Builtin(
@@ -15275,7 +15554,7 @@ impl<'a> Checker<'a> {
                         | Type::StringIO
                         | Type::BinaryIO
                         | Type::BytesIO
-                ) && attribute.attr.as_str() == "closed"
+                ) && attribute.attr().as_str() == "closed"
                 {
                     return Ok(Expr {
                         ty: Type::Bool,
@@ -15289,19 +15568,19 @@ impl<'a> Checker<'a> {
                         ),
                     });
                 }
-                if matches!(attribute.attr.as_str(), "object" | "multiple")
+                if matches!(attribute.attr().as_str(), "object" | "multiple")
                     && let Type::Class(class) = receiver.ty
                     && self.bundled_mock_class(class, "_PatchFactory")
                 {
                     return Err(self.unsupported_builtin(
-                        &format!("unittest.mock.patch.{}", attribute.attr.as_str()),
-                        attribute,
+                        &format!("unittest.mock.patch.{}", attribute.attr().as_str()),
+                        &attribute,
                     ));
                 }
-                if matches!(attribute.attr.as_str(), "args" | "kwargs")
+                if matches!(attribute.attr().as_str(), "args" | "kwargs")
                     && self.mock_call_record(receiver.ty)
                 {
-                    return Err(self.unsupported_builtin("unittest.mock call tuple", attribute));
+                    return Err(self.unsupported_builtin("unittest.mock call tuple", &attribute));
                 }
                 let receiver = match self.record_member(receiver, attribute)? {
                     std::ops::ControlFlow::Break(value) => return Ok(value),
@@ -15309,11 +15588,11 @@ impl<'a> Checker<'a> {
                 };
                 if let Type::Class(class) = receiver.ty
                     && self.native_mock(class)
-                    && !Self::mock_state_member(attribute.attr.as_str())
+                    && !Self::mock_state_member(attribute.attr().as_str())
                     && !self.classes.declarations.definitions[class]
                         .fields
                         .iter()
-                        .any(|field| field.name == attribute.attr.as_str())
+                        .any(|field| field.name == attribute.attr().as_str())
                 {
                     return self.mock_child(class, receiver, attribute);
                 }
@@ -15326,37 +15605,39 @@ impl<'a> Checker<'a> {
                 {
                     return Err(self.classified_error(
                         Kind::UnsupportedRepresentation,
-                        attribute,
+                        &attribute,
                         "this definition cannot be passed as a value. Call it directly",
                     ));
                 }
                 if receiver.ty == Type::BuiltinClass
-                    && imre_ast::strings::STR_METHODS.contains(&attribute.attr.as_str())
+                    && imre_ast::strings::STR_METHODS.contains(&attribute.attr().as_str())
                     && self.graph.session.is_known_class(
                         self.module,
-                        &attribute.value,
+                        attribute.value(),
                         ty_python_semantic::types::KnownClass::Str,
                     )
                 {
-                    return Err(self.unsupported_builtin("str method descriptor", attribute));
+                    return Err(self.unsupported_builtin("str method descriptor", &attribute));
                 }
                 let (receiver, field, ty) = self
                     .field_value(attribute, receiver)
                     .map_err(|err| self.describe_missing_member(expression, err))?;
                 return Ok(self.loaded_field(attribute, receiver, field, ty));
             }
-            ast::Expr::Call(_) | ast::Expr::BinOp(_) => unreachable!("dispatched by typed_expr"),
-            ast::Expr::Generator(_) => {
+            ast::ExprKind::Call(_) | ast::ExprKind::BinOp(_) => {
+                unreachable!("dispatched by typed_expr")
+            }
+            ast::ExprKind::Generator(_) => {
                 return Err(error(
                     self.source,
-                    expression,
+                    &expression,
                     "consume this generator expression directly or assign a fresh function local used only by the next generator, for loop, sum, any, or all",
                 ));
             }
-            ast::Expr::Yield(_) | ast::Expr::YieldFrom(_) => {
+            ast::ExprKind::Yield(_) | ast::ExprKind::YieldFrom(_) => {
                 return Err(error(
                     self.source,
-                    expression,
+                    &expression,
                     "this yield cannot be compiled natively. Return a typed list or use a supported generator loop",
                 )
                 .classify(Kind::UnsupportedRepresentation));
@@ -15364,7 +15645,7 @@ impl<'a> Checker<'a> {
             _ => {
                 return Err(error(
                     self.source,
-                    expression,
+                    &expression,
                     "unsupported expression in the Imre subset",
                 ));
             }
@@ -15374,7 +15655,7 @@ impl<'a> Checker<'a> {
                 let exception = operands
                     .pop()
                     .expect("a failing expression carries an exception");
-                operands.push(self.exception_origin(exception, expression));
+                operands.push(self.exception_origin(exception, &expression));
                 ExprKind::Builtin(Builtin::RaiseException, operands)
             }
             kind => kind,
@@ -15382,32 +15663,29 @@ impl<'a> Checker<'a> {
         Ok(Expr { ty, kind })
     }
 
-    fn call(&mut self, mut call: &ast::ExprCall) -> Result<Expr, String> {
+    fn call(&mut self, mut call: ast::ExprCall<'_>) -> Result<Expr, String> {
         if let Some(value) = self.class_local_call(call)? {
             return Ok(value);
         }
-        if self.unshadowed_builtin(&call.func, "range") {
+        if self.unshadowed_builtin(call.func(), "range") {
             return self.range_value(call);
         }
-        if self.unshadowed_builtin(&call.func, "__import__")
+        if self.unshadowed_builtin(call.func(), "__import__")
             && call
-                .arguments
+                .arguments()
                 .find_argument_value("name", 0)
-                .is_some_and(|name| !matches!(name, ast::Expr::StringLiteral(_)))
+                .is_some_and(|name| !matches!(name.classify(), ast::ExprKind::StringLiteral(_)))
         {
-            return Err(self.unsupported_builtin("__import__", call));
+            return Err(self.unsupported_builtin("__import__", &call));
         }
         if let Some(value) = self.os_flag_lookup(call)? {
             return Ok(value);
         }
-        if self.unshadowed_builtin(&call.func, "getattr")
-            && call.arguments.keywords.is_empty()
-            && let [owner, ast::Expr::StringLiteral(key)]
-            | [
-                owner,
-                ast::Expr::StringLiteral(key),
-                ast::Expr::NoneLiteral(_),
-            ] = call.arguments.args.as_ref()
+        if self.unshadowed_builtin(call.func(), "getattr")
+            && call.arguments().keywords().is_empty()
+            && let Some(([owner, key], default)) = imre_ast::optional_tail(call.arguments().args())
+            && let Some(key) = key.as_string_literal_expr()
+            && default.is_none_or(|v| v.is_none_literal_expr())
             && self.resolve(owner)
                 == Some(Binding::IntrinsicModule(
                     crate::modules::IntrinsicModule::Sys,
@@ -15416,30 +15694,30 @@ impl<'a> Checker<'a> {
                 symbol @ (Intrinsic::SysBaseExecutable
                 | Intrinsic::SysPrefix
                 | Intrinsic::SysBasePrefix),
-            )) = crate::modules::IntrinsicModule::Sys.symbol(key.value.to_str())
+            )) = crate::modules::IntrinsicModule::Sys.symbol(key.value().to_str())
         {
-            return self.installation_path(symbol, call);
+            return self.installation_path(symbol, &call);
         }
-        if self.unshadowed_builtin(&call.func, "getattr")
-            && call.arguments.keywords.is_empty()
-            && let [owner, ast::Expr::StringLiteral(key)]
-            | [owner, ast::Expr::StringLiteral(key), _] = call.arguments.args.as_ref()
+        if self.unshadowed_builtin(call.func(), "getattr")
+            && call.arguments().keywords().is_empty()
+            && let Some(([owner, key], _)) = imre_ast::optional_tail(call.arguments().args())
+            && let Some(key) = key.as_string_literal_expr()
             && self.resolve(owner)
                 == Some(Binding::IntrinsicModule(
                     crate::modules::IntrinsicModule::Time,
                 ))
             && let Some(Binding::Intrinsic(Intrinsic::Named(export))) =
-                crate::modules::IntrinsicModule::Time.symbol(key.value.to_str())
+                crate::modules::IntrinsicModule::Time.symbol(key.value().to_str())
         {
-            return Err(self.unsupported_builtin(export, call));
+            return Err(self.unsupported_builtin(export, &call));
         }
-        if let Some(method) = self.unsupported_descriptor(&call.func) {
+        if let Some(method) = self.unsupported_descriptor(call.func()) {
             if matches!(method, "re.Pattern.findall" | "re.Pattern.split") {
                 return self.compiled_regex_collection(call, method == "re.Pattern.split", method);
             }
-            return Err(self.unsupported_builtin(method, call));
+            return Err(self.unsupported_builtin(method, &call));
         }
-        if let Some(local) = self.local_class(&call.func)?
+        if let Some(local) = self.local_class(call.func())?
             && let Some(base) = local.base
             && !local.abstract_methods.is_empty()
         {
@@ -15453,27 +15731,27 @@ impl<'a> Checker<'a> {
             return Ok(method);
         }
 
-        if self.unshadowed_builtin(&call.func, "hex") {
+        if self.unshadowed_builtin(call.func(), "hex") {
             return self.hex_call(call);
         }
-        if let Some(name) = self.unsupported_builtin_callable(&call.func) {
-            return Err(self.unsupported_builtin(name, call));
+        if let Some(name) = self.unsupported_builtin_callable(call.func()) {
+            return Err(self.unsupported_builtin(name, &call));
         }
-        let binding = self.resolve(&call.func);
-        self.check_module_member(&call.func, binding, |receiver| self.resolve(receiver))?;
+        let binding = self.resolve(call.func());
+        self.check_module_member(call.func(), binding, |receiver| self.resolve(receiver))?;
         if let Some(Binding::Value(definition)) = binding
             && self.graph.identity_lambda(definition)
         {
-            if let [arg] = call.arguments.args.as_slice()
+            if let Some([arg]) = call.arguments().args().as_array()
                 && !arg.is_starred_expr()
-                && call.arguments.keywords.is_empty()
+                && call.arguments().keywords().is_empty()
             {
                 self.binding_reads.get_mut().insert(definition);
                 return self.expr(arg);
             }
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "a module identity lambda requires one positional argument",
             ));
         }
@@ -15483,9 +15761,9 @@ impl<'a> Checker<'a> {
         if let Some(registration) = self.immediate_registration(call)? {
             return Ok(registration);
         }
-        if self.unshadowed_builtin(&call.func, "object")
-            && call.arguments.args.is_empty()
-            && call.arguments.keywords.is_empty()
+        if self.unshadowed_builtin(call.func(), "object")
+            && call.arguments().args().is_empty()
+            && call.arguments().keywords().is_empty()
         {
             return Ok(Expr {
                 ty: Type::PlainObject,
@@ -15499,12 +15777,20 @@ impl<'a> Checker<'a> {
         let terminal = call;
         let mut chain = Vec::new();
         while binding.is_none()
-            && let ast::Expr::Attribute(method) = &*call.func
-            && let ast::Expr::Call(inner) = &*method.value
-            && inner.func.is_attribute_expr()
-            && self.resolve(&inner.func).is_none()
-            && !call.arguments.args.iter().any(ast::Expr::is_starred_expr)
-            && call.arguments.keywords.iter().all(|kw| kw.arg.is_some())
+            && let ast::ExprKind::Attribute(method) = call.func().classify()
+            && let ast::ExprKind::Call(inner) = method.value().classify()
+            && inner.func().is_attribute_expr()
+            && self.resolve(inner.func()).is_none()
+            && !call
+                .arguments()
+                .args()
+                .iter()
+                .any(ast::Expr::is_starred_expr)
+            && call
+                .arguments()
+                .keywords()
+                .iter()
+                .all(|kw| kw.arg().is_some())
         {
             chain.push(call);
             call = inner;
@@ -15521,71 +15807,71 @@ impl<'a> Checker<'a> {
             value = self.call_with_binding(call, Some(value), None)?;
         }
         if sqlite::cursor(&value) && self.discarded_result != Some(terminal.range()) {
-            return Err(error(self.source, terminal, sqlite::CURSOR));
+            return Err(error(self.source, &terminal, sqlite::CURSOR));
         }
         Ok(value)
     }
 
-    fn call_on(&mut self, call: &ast::ExprCall, receiver: Option<Expr>) -> Result<Expr, String> {
-        let binding = self.resolve(&call.func);
+    fn call_on(&mut self, call: ast::ExprCall<'_>, receiver: Option<Expr>) -> Result<Expr, String> {
+        let binding = self.resolve(call.func());
         self.call_with_binding(call, receiver, binding)
     }
 
     fn call_with_binding(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         mut receiver: Option<Expr>,
         binding: Option<Binding>,
     ) -> Result<Expr, String> {
         if binding == Some(Binding::Intrinsic(Intrinsic::BuiltinsLen))
-            || self.graph.mutable_builtin_len && self.unshadowed_builtin(&call.func, "len")
+            || self.graph.mutable_builtin_len && self.unshadowed_builtin(call.func(), "len")
         {
             let callable = self.builtin_len();
             return self.invoke(call, callable);
         }
         if receiver.is_none()
-            && let ast::Expr::Call(config) = &*call.func
-            && self.resolve(&config.func) == Some(Binding::Intrinsic(Intrinsic::Wraps))
+            && let ast::ExprKind::Call(config) = call.func().classify()
+            && self.resolve(config.func()) == Some(Binding::Intrinsic(Intrinsic::Wraps))
         {
             return self.apply_wraps(config, call);
         }
         if receiver.is_none()
             && binding == Some(Binding::Intrinsic(Intrinsic::DefaultDict))
             && self.default_list_factory(call)
-            && !self.local_collection_root(&call.func)
+            && !self.local_collection_root(call.func())
         {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "cannot infer defaultdict(list) key and item types. Annotate with defaultdict[Key, list[Item]]",
             ));
         }
         if receiver.is_none()
             && binding == Some(Binding::Intrinsic(Intrinsic::DefaultDict))
-            && let Some(arguments) = call.arguments.args.split_first()
-            && !self.local_collection_root(&call.func)
+            && let Some(arguments) = call.arguments().args().split_first()
+            && !self.local_collection_root(call.func())
             && let Some(raised) = self.defaultdict_factory_error(call, arguments, Type::None)?
         {
             return Ok(raised);
         }
-        if let ast::Expr::Attribute(method) = &*call.func
-            && method.attr.as_str() == "fromhex"
-            && (self.unshadowed_builtin(&method.value, "bytes")
-                || self.unshadowed_builtin(&method.value, "bytearray"))
+        if let ast::ExprKind::Attribute(method) = call.func().classify()
+            && method.attr().as_str() == "fromhex"
+            && (self.unshadowed_builtin(method.value(), "bytes")
+                || self.unshadowed_builtin(method.value(), "bytearray"))
         {
-            return Err(self.unsupported_builtin("fromhex", call));
+            return Err(self.unsupported_builtin("fromhex", &call));
         }
-        if let ast::Expr::Attribute(method) = &*call.func
-            && matches!(method.attr.as_str(), "fromhex" | "hex")
-            && self.unshadowed_builtin(&method.value, "float")
+        if let ast::ExprKind::Attribute(method) = call.func().classify()
+            && matches!(method.attr().as_str(), "fromhex" | "hex")
+            && self.unshadowed_builtin(method.value(), "float")
         {
-            return Err(self.unsupported_builtin(&format!("float.{}", method.attr), call));
+            return Err(self.unsupported_builtin(&format!("float.{}", method.attr()), &call));
         }
         if receiver.is_none()
-            && let ast::Expr::Attribute(method) = call.func.as_ref()
+            && let ast::ExprKind::Attribute(method) = call.func().classify()
             && let Some(name) = self.unsupported_set_method(method, None)
         {
-            return Err(self.unsupported_builtin(name, call));
+            return Err(self.unsupported_builtin(name, &call));
         }
         if receiver.is_none()
             && let Some(result) = self.fromkeys_call(call, None)?
@@ -15593,9 +15879,9 @@ impl<'a> Checker<'a> {
             return Ok(result);
         }
         if receiver.is_none()
-            && self.unshadowed_builtin(&call.func, "len")
-            && call.arguments.keywords.is_empty()
-            && let [arg] = call.arguments.args.as_ref()
+            && self.unshadowed_builtin(call.func(), "len")
+            && call.arguments().keywords().is_empty()
+            && let Some([arg]) = call.arguments().args().as_array()
             && self.resolve(arg) == Some(Binding::Intrinsic(Intrinsic::OverloadRegistry))
         {
             return Ok(Expr {
@@ -15614,13 +15900,13 @@ impl<'a> Checker<'a> {
         }
         if let Some(Binding::Intrinsic(Intrinsic::MarkMockCallList)) = binding {
             self.reject_builtin_keywords(call)?;
-            let [values] = call.arguments.args.as_ref() else {
-                return Err(error(self.source, call, "expected a mock call list"));
+            let Some([values]) = call.arguments().args().as_array() else {
+                return Err(error(self.source, &call, "expected a mock call list"));
             };
             let values = self.expr(values)?;
             if !matches!(self.types.element(values.ty), Some(Type::Class(c)) if self.bundled_mock_class(c, "_Call"))
             {
-                return Err(error(self.source, call, "expected a mock call list"));
+                return Err(error(self.source, &call, "expected a mock call list"));
             }
             return Ok(Expr {
                 ty: Type::Bool,
@@ -15636,55 +15922,73 @@ impl<'a> Checker<'a> {
         if let Some(value) = self.sys_call(call, binding)? {
             return Ok(value);
         }
-        if call.arguments.keywords.iter().any(|kw| kw.arg.is_none()) {
-            let mut normalized = call.clone();
-            normalized.arguments.keywords.retain(|kw| {
-                if kw.arg.is_some() {
+        if call
+            .arguments()
+            .keywords()
+            .iter()
+            .any(|kw| kw.arg().is_none())
+        {
+            let keep = |kw: &ast::Keyword<'_>| {
+                if kw.arg().is_some() {
                     return true;
                 }
-                match &kw.value {
-                    ast::Expr::Dict(d) if d.items.is_empty() => false,
-                    ast::Expr::Name(n)
-                        if self.graph.empty_keywords.contains(self.module, n)
+                match kw.value().classify() {
+                    ast::ExprKind::Dict(d) if d.items().is_empty() => false,
+                    ast::ExprKind::Name(n)
+                        if self.graph.empty_keywords.contains(self.module, &n)
                             && self
                                 .names
-                                .get(n.id.as_str())
+                                .get(n.id())
                                 .is_some_and(|slot| self.assigned.contains(slot)) =>
                     {
                         false
                     }
                     _ => true,
                 }
-            });
-            if normalized.arguments.keywords.len() != call.arguments.keywords.len() {
-                return self.call_on(&normalized, receiver);
+            };
+            if call.arguments().keywords().iter().any(|kw| !keep(&kw)) {
+                let normalized = crate::syntax::rebind_call(
+                    call,
+                    call.func(),
+                    call.arguments().args(),
+                    call.arguments().keywords().iter().filter(keep),
+                );
+                return self.call_on(normalized.root(), receiver);
             }
         }
-        if self.unshadowed_builtin(&call.func, "dict") {
+        if self.unshadowed_builtin(call.func(), "dict") {
             return self.dict_constructor(call, None);
         }
-        if call.arguments.keywords.iter().any(|kw| kw.arg.is_none())
-            && !call.arguments.args.iter().any(ast::Expr::is_starred_expr)
+        if call
+            .arguments()
+            .keywords()
+            .iter()
+            .any(|kw| kw.arg().is_none())
+            && !call
+                .arguments()
+                .args()
+                .iter()
+                .any(ast::Expr::is_starred_expr)
         {
             // An import exception binds each display before initializing its fields.
-            if let Some(kind) = self.exception_category_with_binding(&call.func, || binding)
+            if let Some(kind) = self.exception_category_with_binding(call.func(), || binding)
                 && self.is_import_error(kind)
                 && self
-                    .class_reference_with_binding(&call.func, || binding)
+                    .class_reference_with_binding(call.func(), || binding)
                     .is_none()
             {
                 return self.import_error(call, kind, None);
             }
-            if let ast::Expr::Attribute(method) = &*call.func
-                && method.attr.as_str() == "__init__"
+            if let ast::ExprKind::Attribute(method) = call.func().classify()
+                && method.attr().as_str() == "__init__"
                 && crate::classes::super_method(call).is_none()
-                && self.class_reference(&method.value).is_none()
-                && self.exception_category(&method.value).is_none()
+                && self.class_reference(method.value()).is_none()
+                && self.exception_category(method.value()).is_none()
                 && binding.is_none()
             {
                 let target = match receiver.take() {
                     Some(value) => value,
-                    None => self.expr(&method.value)?,
+                    None => self.expr(method.value())?,
                 };
                 if target.ty == Type::ImportException {
                     return self.import_error(call, 41, Some(target));
@@ -15697,8 +16001,8 @@ impl<'a> Checker<'a> {
         if binding.is_none()
             && calls::unpacked_keywords(call)
             && !calls::starred(call)
-            && let Some(name) = call.func.as_name_expr()
-            && let Some(&slot) = self.names.get(name.id.as_str())
+            && let Some(name) = call.func().as_name_expr()
+            && let Some(&slot) = self.names.get(name.id())
             && let ty = self
                 .narrowed
                 .get(&slot)
@@ -15706,15 +16010,15 @@ impl<'a> Checker<'a> {
                 .unwrap_or(self.locals[slot])
             && self.types.constructor_base(ty).is_some()
         {
-            let target = self.expr(&call.func)?;
+            let target = self.expr(call.func())?;
             return self.invoke(call, target);
         }
         // A saved positional ABI has no unpacking binder. Check the original
         // displays before keyword lowering replaces them with synthetic names.
         if binding.is_none()
             && calls::has_unpacking(call)
-            && let Some(name) = call.func.as_name_expr()
-            && let Some(&slot) = self.names.get(name.id.as_str())
+            && let Some(name) = call.func().as_name_expr()
+            && let Some(&slot) = self.names.get(name.id())
             && matches!(self.locals[slot], Type::Callable(_))
             && (calls::starred(call) || self.saved_method(self.locals[slot]).is_none())
             && self
@@ -15723,10 +16027,10 @@ impl<'a> Checker<'a> {
                 .operand_types(self.module)
                 .binds_saved_spread(call)
         {
-            return Err(self.unsupported_builtin("saved callable argument unpacking", call));
+            return Err(self.unsupported_builtin("saved callable argument unpacking", &call));
         }
         if let Some(expanded) = self.expand_closed_call(call) {
-            return self.call_on(&expanded, receiver);
+            return self.call_on(expanded.node(), receiver);
         }
         if processes::unsupported_launch_keywords(call)
             && matches!(
@@ -15740,7 +16044,7 @@ impl<'a> Checker<'a> {
                 ))
             )
         {
-            return Err(self.unsupported_builtin("subprocess launch keywords", call));
+            return Err(self.unsupported_builtin("subprocess launch keywords", &call));
         }
         if binding == Some(Binding::Intrinsic(Intrinsic::OrderedDict)) {
             return self.ordered_dict_constructor(call, None);
@@ -15794,7 +16098,7 @@ impl<'a> Checker<'a> {
     fn dict_subscript(
         &mut self,
         mapping: Expr,
-        index: &ast::Expr,
+        index: ast::Expr<'_>,
         key: Type,
         value: Type,
     ) -> Result<Expr, String> {
@@ -15840,14 +16144,14 @@ impl<'a> Checker<'a> {
 
     fn dict_popitem(
         &self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         receiver: Expr,
-        args: &[ast::Expr],
+        args: ast::NodeList<'_, ast::kind::Expr>,
     ) -> Result<Expr, String> {
-        if !args.is_empty() || !call.arguments.keywords.is_empty() {
+        if !args.is_empty() || !call.arguments().keywords().is_empty() {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "dict.popitem() takes no arguments",
             ));
         }
@@ -15858,7 +16162,7 @@ impl<'a> Checker<'a> {
         else {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "dict.popitem requires a plain dictionary",
             ));
         };
@@ -15871,27 +16175,27 @@ impl<'a> Checker<'a> {
     /// Evaluate the receiver, key and default before the mapping probes its table.
     fn dict_setdefault(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         receiver: Expr,
-        args: &[ast::Expr],
+        args: ast::NodeList<'_, ast::kind::Expr>,
     ) -> Result<Expr, String> {
         self.reject_builtin_keywords(call)?;
         if self.types.dictionary_fields(receiver.ty).is_some() {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "TypedDict.setdefault requires a checked field default",
             ));
         }
         let Some((key_type, value_type)) = self.types.mapping(receiver.ty) else {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "dict.setdefault requires a dictionary",
             ));
         };
-        let [key, rest @ ..] = args else {
-            return Err(error(self.source, call, "dict.setdefault requires a key"));
+        let Some(([key], rest)) = args.split_first_chunk() else {
+            return Err(error(self.source, &call, "dict.setdefault requires a key"));
         };
         let declaration = self.value_declaration(&receiver);
         let owner = self.inferred_storage(&receiver);
@@ -15900,15 +16204,19 @@ impl<'a> Checker<'a> {
             None => self.expr_expected_from(key, key_type, declaration)?,
         };
         let value = match (rest, &owner) {
-            ([default], Some(owner)) => self.inserted_operand(owner, false, default, value_type)?,
-            ([default], None) => self.expr_expected_from(default, value_type, declaration)?,
-            ([], _) => self
-                .container_store(owner.as_deref(), false, Expr::none(), value_type, call)
+            (items0, Some(owner)) if let Some([default]) = items0.as_array() => {
+                self.inserted_operand(owner, false, default, value_type)?
+            }
+            (items0, None) if let Some([default]) = items0.as_array() => {
+                self.expr_expected_from(default, value_type, declaration)?
+            }
+            (items0, _) if let Some([]) = items0.as_array() => self
+                .container_store(owner.as_deref(), false, Expr::none(), value_type, &call)
                 .map_err(|e| e.expected_from(declaration, call.range()))?,
             _ => {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "dict.setdefault takes at most two arguments",
                 ));
             }
@@ -15921,7 +16229,7 @@ impl<'a> Checker<'a> {
             if actual != expected {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "keyword default does not match the checked storage type",
                 ));
             }
@@ -15934,11 +16242,11 @@ impl<'a> Checker<'a> {
 
     /// A direct `dict.keys()` operand roots the mapping until the operation.
     /// Other methods called `keys` still use ordinary class/module dispatch.
-    fn union_operand(&mut self, source: &ast::Expr) -> Result<(Expr, Option<Type>), String> {
+    fn union_operand(&mut self, source: ast::Expr<'_>) -> Result<(Expr, Option<Type>), String> {
         let mut view = false;
-        let value = match source {
-            ast::Expr::Call(call) if matches!(&*call.func, ast::Expr::Attribute(attr) if attr.attr.as_str() == "keys") => {
-                self.call_with_key_view(call, self.resolve(&call.func), Some(&mut view), None)?
+        let value = match source.classify() {
+            ast::ExprKind::Call(call) if matches!(call.func().classify(), ast::ExprKind::Attribute(attr) if attr.attr().as_str() == "keys") => {
+                self.call_with_key_view(call, self.resolve(call.func()), Some(&mut view), None)?
             }
             _ => self.expr(source)?,
         };
@@ -15952,22 +16260,22 @@ impl<'a> Checker<'a> {
 
     fn call_with_key_view(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         binding: Option<Binding>,
         key_view: Option<&mut bool>,
         receiver: Option<Expr>,
     ) -> Result<Expr, String> {
-        let tuple_binding = if self.is_class_receiver(&call.func) {
+        let tuple_binding = if self.is_class_receiver(call.func()) {
             self.class
                 .map(|id| Binding::Definition(self.classes.declarations.definitions[id].definition))
         } else {
             binding
         };
         if receiver.is_none()
-            && let ast::Expr::Attribute(attr) = &*call.func
-            && attr.attr.as_str() == "_make"
+            && let ast::ExprKind::Attribute(attr) = call.func().classify()
+            && attr.attr().as_str() == "_make"
             && let Some((origin @ crate::types::TupleOrigin::Declaration(_), declaration)) =
-                self.namedtuple_factory(self.resolve(&attr.value))
+                self.namedtuple_factory(self.resolve(attr.value()))
         {
             return self.namedtuple_make(origin, &declaration, call);
         }
@@ -15975,21 +16283,21 @@ impl<'a> Checker<'a> {
             return self.namedtuple_call(origin, &declaration, call);
         }
         if binding == Some(Binding::Intrinsic(Intrinsic::NamedTuple))
-            && !self.local_collection_root(&call.func)
+            && !self.local_collection_root(call.func())
         {
-            return Err(self.unsupported_builtin("collections.namedtuple", call));
+            return Err(self.unsupported_builtin("collections.namedtuple", &call));
         }
         if let Some((method, name)) = crate::classes::super_method(call)
             && self.unshadowed_builtin(name, "super")
         {
-            if self.graph.session.class_cell(self.module, name).is_none() {
+            if self.graph.session.class_cell(self.module, &name).is_none() {
                 return Err(error(
                     self.source,
-                    name,
+                    &name,
                     "super() requires the defining method's __class__ cell and first argument",
                 ));
             }
-            if method.attr.as_str() == "__init__" {
+            if method.attr().as_str() == "__init__" {
                 return self.call_super_initializer(call);
             }
             if let Some(owner) = self.super_method_owner
@@ -16001,7 +16309,7 @@ impl<'a> Checker<'a> {
                 && let Some(storage) = self.classes.declarations.definitions[owner].storage_base
             {
                 let first = self.classes.declarations.definitions[owner].bases[0];
-                let base = if self.classes.methods[first].contains_key(method.attr.as_str()) {
+                let base = if self.classes.methods[first].contains_key(method.attr().as_str()) {
                     first
                 } else {
                     storage
@@ -16015,134 +16323,134 @@ impl<'a> Checker<'a> {
         if let Some(expr) = self.explicit_exception_initializer(call)? {
             return Ok(expr);
         }
-        if let ast::Expr::Attribute(method) = &*call.func
-            && method.attr.as_str() == "__missing__"
-            && self.resolve(&method.value) == Some(Binding::Intrinsic(Intrinsic::DefaultDict))
+        if let ast::ExprKind::Attribute(method) = call.func().classify()
+            && method.attr().as_str() == "__missing__"
+            && self.resolve(method.value()) == Some(Binding::Intrinsic(Intrinsic::DefaultDict))
         {
-            let Some((owner, rest)) = call.arguments.args.split_first() else {
+            let Some((owner, rest)) = call.arguments().args().split_first() else {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "defaultdict.__missing__ requires a receiver",
                 ));
             };
             let receiver = self.expr(owner)?;
             return self.defaultdict_missing(call, receiver, rest);
         }
-        if let ast::Expr::Attribute(method) = &*call.func
-            && method.attr.as_str() == "most_common"
-            && self.resolve(&method.value) == Some(Binding::Intrinsic(Intrinsic::Counter))
+        if let ast::ExprKind::Attribute(method) = call.func().classify()
+            && method.attr().as_str() == "most_common"
+            && self.resolve(method.value()) == Some(Binding::Intrinsic(Intrinsic::Counter))
         {
             return self.counter_most_common(call, None);
         }
-        if let ast::Expr::Attribute(method) = &*call.func
-            && matches!(method.attr.as_str(), "subtract" | "update")
-            && self.resolve(&method.value) == Some(Binding::Intrinsic(Intrinsic::Counter))
+        if let ast::ExprKind::Attribute(method) = call.func().classify()
+            && matches!(method.attr().as_str(), "subtract" | "update")
+            && self.resolve(method.value()) == Some(Binding::Intrinsic(Intrinsic::Counter))
             && !calls::starred(call)
         {
-            let op = if method.attr.as_str() == "subtract" {
+            let op = if method.attr().as_str() == "subtract" {
                 Binary::Subtract
             } else {
                 Binary::Add
             };
-            return self.counter_unbound_update(call, op, method.attr.as_str());
+            return self.counter_unbound_update(call, op, method.attr().as_str());
         }
-        if let ast::Expr::Attribute(method) = &*call.func
-            && method.attr.as_str() == "elements"
-            && self.resolve(&method.value) == Some(Binding::Intrinsic(Intrinsic::Counter))
+        if let ast::ExprKind::Attribute(method) = call.func().classify()
+            && method.attr().as_str() == "elements"
+            && self.resolve(method.value()) == Some(Binding::Intrinsic(Intrinsic::Counter))
         {
             return self.counter_elements(call, None);
         }
-        if let ast::Expr::Attribute(attribute) = &*call.func
+        if let ast::ExprKind::Attribute(attribute) = call.func().classify()
             && self.unsupported_deque_descriptor(attribute)
         {
-            return self.unsupported_deque_call(attribute.attr.as_str(), call);
+            return self.unsupported_deque_call(attribute.attr().as_str(), call);
         }
-        if let ast::Expr::Attribute(method) = &*call.func
-            && method.attr.as_str() == "__len__"
+        if let ast::ExprKind::Attribute(method) = call.func().classify()
+            && method.attr().as_str() == "__len__"
             && self
                 .graph
                 .session
-                .is_builtin_sequence_class(self.module, &method.value)
+                .is_builtin_sequence_class(self.module, method.value())
         {
-            return Err(self.unsupported_builtin("sequence length descriptor", call));
+            return Err(self.unsupported_builtin("sequence length descriptor", &call));
         }
-        if let ast::Expr::Attribute(method) = &*call.func
-            && method.attr.as_str() == "reverse"
+        if let ast::ExprKind::Attribute(method) = call.func().classify()
+            && method.attr().as_str() == "reverse"
         {
-            if self.unshadowed_builtin(&method.value, "list") {
+            if self.unshadowed_builtin(method.value(), "list") {
                 return self.sequence_reverse(stdlib::ReverseSequence::List, None, call);
             }
-            if self.resolve(&method.value) == Some(Binding::Intrinsic(Intrinsic::Deque)) {
+            if self.resolve(method.value()) == Some(Binding::Intrinsic(Intrinsic::Deque)) {
                 return self.sequence_reverse(stdlib::ReverseSequence::Deque, None, call);
             }
         }
-        if let ast::Expr::Attribute(method) = &*call.func
-            && method.attr.as_str() == "intersection"
-            && self.unshadowed_builtin(&method.value, "set")
+        if let ast::ExprKind::Attribute(method) = call.func().classify()
+            && method.attr().as_str() == "intersection"
+            && self.unshadowed_builtin(method.value(), "set")
         {
             return self.unbound_intersection(call);
         }
-        if let ast::Expr::Attribute(method) = &*call.func
-            && method.attr.as_str() == "popitem"
-            && self.unshadowed_builtin(&method.value, "dict")
+        if let ast::ExprKind::Attribute(method) = call.func().classify()
+            && method.attr().as_str() == "popitem"
+            && self.unshadowed_builtin(method.value(), "dict")
         {
-            let Some((owner, rest)) = call.arguments.args.split_first() else {
+            let Some((owner, rest)) = call.arguments().args().split_first() else {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "unbound dict.popitem requires a receiver",
                 ));
             };
             let receiver = self.expr(owner)?;
             return self.dict_popitem(call, receiver, rest);
         }
-        if let ast::Expr::Attribute(method) = &*call.func
-            && matches!(method.attr.as_str(), "clear" | "setdefault")
-            && (self.unshadowed_builtin(&method.value, "dict")
-                || (method.attr.as_str() == "clear"
-                    && (self.unshadowed_builtin(&method.value, "list")
-                        || self.unshadowed_builtin(&method.value, "set")))
+        if let ast::ExprKind::Attribute(method) = call.func().classify()
+            && matches!(method.attr().as_str(), "clear" | "setdefault")
+            && (self.unshadowed_builtin(method.value(), "dict")
+                || (method.attr().as_str() == "clear"
+                    && (self.unshadowed_builtin(method.value(), "list")
+                        || self.unshadowed_builtin(method.value(), "set")))
                 || matches!(
-                    self.resolve(&method.value),
+                    self.resolve(method.value()),
                     Some(Binding::Intrinsic(
                         Intrinsic::Counter | Intrinsic::DefaultDict | Intrinsic::OrderedDict
                     ))
                 ))
         {
             self.reject_builtin_keywords(call)?;
-            if method.attr.as_str() == "setdefault" {
-                let Some((owner, args)) = call.arguments.args.split_first() else {
+            if method.attr().as_str() == "setdefault" {
+                let Some((owner, args)) = call.arguments().args().split_first() else {
                     return Err(error(
                         self.source,
-                        call,
+                        &call,
                         "unbound dict.setdefault requires a dictionary",
                     ));
                 };
                 let receiver = self.expr(owner)?;
                 return self.dict_setdefault(call, receiver, args);
             }
-            let [owner] = call.arguments.args.as_ref() else {
+            let Some([owner]) = call.arguments().args().as_array() else {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "unbound clear requires one receiver",
                 ));
             };
             let receiver = self.expr(owner)?;
-            if self.unshadowed_builtin(&method.value, "set") {
+            if self.unshadowed_builtin(method.value(), "set") {
                 if self.types.set_element(receiver.ty).is_none() {
-                    return Err(error(self.source, owner, "set.clear requires a set"));
+                    return Err(error(self.source, &owner, "set.clear requires a set"));
                 }
                 return Ok(Expr {
                     ty: Type::None,
                     kind: ExprKind::Builtin(Builtin::SetClear, vec![receiver]),
                 });
             }
-            if self.unshadowed_builtin(&method.value, "list") {
-                let receiver = self.mutation_receiver(receiver, owner)?;
+            if self.unshadowed_builtin(method.value(), "list") {
+                let receiver = self.mutation_receiver(receiver, &owner)?;
                 if self.types.element(receiver.ty).is_none() {
-                    return Err(error(self.source, owner, "list.clear requires a list"));
+                    return Err(error(self.source, &owner, "list.clear requires a list"));
                 }
                 return Ok(Expr {
                     ty: Type::None,
@@ -16152,7 +16460,7 @@ impl<'a> Checker<'a> {
             if self.types.mapping(receiver.ty).is_none() {
                 return Err(error(
                     self.source,
-                    owner,
+                    &owner,
                     "dict.clear requires a dictionary",
                 ));
             }
@@ -16183,7 +16491,13 @@ impl<'a> Checker<'a> {
                     return self.starred_product(call);
                 }
                 Some(Binding::Intrinsic(Intrinsic::Named("math.hypot")))
-                    if matches!(call.arguments.args.as_ref(), [ast::Expr::Starred(_)]) =>
+                    if matches!(
+                        call.arguments()
+                            .args()
+                            .as_array()
+                            .map(|nodes| nodes.map(|node| node.classify())),
+                        Some([ast::ExprKind::Starred(_)])
+                    ) =>
                 {
                     return self.math_reduction(call, "math.hypot");
                 }
@@ -16207,15 +16521,15 @@ impl<'a> Checker<'a> {
             {
                 return self.source_call(call, signature, None, 0);
             }
-            if let ast::Expr::Attribute(method) = &*call.func
+            if let ast::ExprKind::Attribute(method) = call.func().classify()
                 && binding.is_none()
             {
-                if let Some(class) = self.class_reference(&method.value) {
+                if let Some(class) = self.class_reference(method.value()) {
                     return self.class_method_call(call, method, class, None);
                 }
                 let object = match receiver {
                     Some(value) => value,
-                    None => self.expr(&method.value)?,
+                    None => self.expr(method.value())?,
                 };
                 if object.ty == Type::Unrepresented {
                     return Err(self.unsupported_call(call));
@@ -16224,12 +16538,12 @@ impl<'a> Checker<'a> {
                 | Type::IntEnum(class)
                 | Type::StrEnum(class)
                 | Type::Enum(class) = object.ty
-                    && self.classes.methods[class].contains_key(method.attr.as_str())
+                    && self.classes.methods[class].contains_key(method.attr().as_str())
                 {
                     return self.class_method_call(call, method, class, Some(object));
                 }
             } else if binding.is_none() {
-                let callable = self.expr(&call.func)?;
+                let callable = self.expr(call.func())?;
                 if callable.ty == Type::FunctionValue {
                     return self.forward_packs(call, callable);
                 }
@@ -16239,7 +16553,7 @@ impl<'a> Checker<'a> {
             }
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "argument unpacking requires a source-defined function or method",
             ));
         }
@@ -16258,21 +16572,21 @@ impl<'a> Checker<'a> {
         // concrete target still checks its own declaration before binding.
         if calls::unpacked_keywords(call)
             && binding.is_none()
-            && let Some(method) = call.func.as_attribute_expr()
-            && self.class_reference(&method.value).is_none()
+            && let Some(method) = call.func().as_attribute_expr()
+            && self.class_reference(method.value()).is_none()
         {
             let object = match receiver {
                 Some(value) => value,
-                None => self.expr(&method.value)?,
+                None => self.expr(method.value())?,
             };
             if let Type::Class(class) = object.ty
                 && let definition = &self.classes.declarations.definitions[class]
-                && definition.concrete_methods.contains(method.attr.as_str())
+                && definition.concrete_methods.contains(method.attr().as_str())
                 && self.graph.modules[definition.definition.module].is_python_source()
             {
                 return self.class_method_call(call, method, class, Some(object));
             }
-            return Err(error(self.source, call, calls::UNSUPPORTED_UNPACKING));
+            return Err(error(self.source, &call, calls::UNSUPPORTED_UNPACKING));
         }
         if calls::unpacked_keywords(call)
             && !self.local_rest_mapping(call)
@@ -16280,29 +16594,29 @@ impl<'a> Checker<'a> {
             && !matches!(binding, Some(Binding::Definition(id))
                 if self.functions.get(&id).is_some_and(|s| calls::rest_keywords(call, &s.params).1.is_some() || calls::named_mapping(call, &s.params).is_some()))
         {
-            return Err(error(self.source, call, calls::UNSUPPORTED_UNPACKING));
+            return Err(error(self.source, &call, calls::UNSUPPORTED_UNPACKING));
         }
-        if self.unshadowed_builtin(&call.func, "dict")
-            && call.arguments.args.is_empty()
-            && !call.arguments.keywords.is_empty()
+        if self.unshadowed_builtin(call.func(), "dict")
+            && call.arguments().args().is_empty()
+            && !call.arguments().keywords().is_empty()
         {
             return self.dict_constructor(call, None);
         }
-        if self.unshadowed_builtin(&call.func, "set")
-            && let [input] = call.arguments.args.as_ref()
-            && call.arguments.keywords.is_empty()
+        if self.unshadowed_builtin(call.func(), "set")
+            && let Some([input]) = call.arguments().args().as_array()
+            && call.arguments().keywords().is_empty()
         {
             if pipelines::is_pipeline_expression(self, input)
-                || matches!(input, ast::Expr::Call(producer) if self.unshadowed_builtin(&producer.func, "range"))
+                || matches!(input.classify(), ast::ExprKind::Call(producer) if self.unshadowed_builtin(producer.func(), "range"))
             {
                 let iterable = self.expansion_input(input, None)?;
-                let source = self.prepare_iteration(iterable, input, false)?;
-                return self.collect_set(source, input);
+                let source = self.prepare_iteration(iterable, &input, false)?;
+                return self.collect_set(source, &input);
             }
             let (source, key) = self.union_operand(input)?;
             if let Some(element) = self.types.cursor_element(source.ty) {
                 let cursor = self.prepare_cursor(source, element);
-                return self.collect_set(cursor, input);
+                return self.collect_set(cursor, &input);
             }
             if let Some(key) = key.or_else(|| {
                 let (key, _) = self.types.mapping(source.ty)?;
@@ -16323,16 +16637,16 @@ impl<'a> Checker<'a> {
                     .is_some_and(|ty| self.types.hashable_key(ty))
             {
                 return self
-                    .prepare_container(source, false, input, false)
-                    .and_then(|items| self.collect_set(items, input))
-                    .map_err(|_| self.unsupported_builtin("set", call));
+                    .prepare_container(source, false, &input, false)
+                    .and_then(|items| self.collect_set(items, &input))
+                    .map_err(|_| self.unsupported_builtin("set", &call));
             }
-            return Err(self.unsupported_builtin("set", call));
+            return Err(self.unsupported_builtin("set", &call));
         }
-        if let Some(cached) = self.local_cached_value(&call.func) {
+        if let Some(cached) = self.local_cached_value(call.func()) {
             return self.invoke(call, cached);
         }
-        if let Some(binding) = self.local_function_binding(&call.func) {
+        if let Some(binding) = self.local_function_binding(call.func()) {
             if binding.overload_stub {
                 let callable = self.local(
                     binding
@@ -16347,20 +16661,20 @@ impl<'a> Checker<'a> {
                 return self.invoke(call, self.local(slot));
             }
             if let Some(definition) = binding.generic.clone() {
-                return self.call_generic_awaitable(call, &definition);
+                return self.call_generic_awaitable(call, definition.node());
             }
-            let function = binding.target(self.source, &*call.func)?.clone();
+            let function = binding.target(self.source, &call.func())?.clone();
             return self.call_local_function(call, &function);
         }
-        if let ast::Expr::Attribute(method) = &*call.func
-            && method.attr.as_str() == "keys"
-            && let ast::Expr::Call(load) = &*method.value
+        if let ast::ExprKind::Attribute(method) = call.func().classify()
+            && method.attr().as_str() == "keys"
+            && let ast::ExprKind::Call(load) = method.value().classify()
             && let Some(Binding::Intrinsic(op @ (Intrinsic::TomllibLoad | Intrinsic::TomllibLoads))) =
-                self.resolve(&load.func)
+                self.resolve(load.func())
         {
             self.reject_builtin_keywords(call)?;
-            if !call.arguments.args.is_empty() {
-                return Err(error(self.source, call, "keys() takes no arguments"));
+            if !call.arguments().args().is_empty() {
+                return Err(error(self.source, &call, "keys() takes no arguments"));
             }
             let text = self.tomllib_input(load, op)?;
             return Ok(Expr {
@@ -16368,11 +16682,11 @@ impl<'a> Checker<'a> {
                 kind: ExprKind::Builtin(Builtin::TomlKeys, vec![text]),
             });
         }
-        if let ast::Expr::Subscript(s) = &*call.func
-            && self.resolve(&s.value) == Some(Binding::Intrinsic(Intrinsic::Deque))
+        if let ast::ExprKind::Subscript(s) = call.func().classify()
+            && self.resolve(s.value()) == Some(Binding::Intrinsic(Intrinsic::Deque))
         {
             let ty = annotation(
-                &s.slice,
+                s.slice(),
                 self.graph,
                 self.module,
                 self.classes.declarations,
@@ -16380,11 +16694,11 @@ impl<'a> Checker<'a> {
             )?;
             return self.deque_new(call, Some(ty));
         }
-        if let ast::Expr::Subscript(s) = &*call.func
-            && self.resolve(&s.value) == Some(Binding::Intrinsic(Intrinsic::Counter))
+        if let ast::ExprKind::Subscript(s) = call.func().classify()
+            && self.resolve(s.value()) == Some(Binding::Intrinsic(Intrinsic::Counter))
         {
             let ty = annotation(
-                &s.slice,
+                s.slice(),
                 self.graph,
                 self.module,
                 self.classes.declarations,
@@ -16422,7 +16736,7 @@ impl<'a> Checker<'a> {
             Some(Binding::Intrinsic(Intrinsic::Declaration(symbol))) => {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     &format!("no native implementation for {symbol}"),
                 ));
             }
@@ -16433,10 +16747,10 @@ impl<'a> Checker<'a> {
                 ) =>
             {
                 self.reject_builtin_keywords(call)?;
-                let [value] = call.arguments.args.as_ref() else {
+                let Some([value]) = call.arguments().args().as_array() else {
                     return Err(error(
                         self.source,
-                        call,
+                        &call,
                         "NewType constructors take one positional value",
                     ));
                 };
@@ -16455,27 +16769,26 @@ impl<'a> Checker<'a> {
                 self.reject_builtin_keywords(call)?;
                 // CPython returns a builtin class unchanged. The diagnostic
                 // argument still runs even when no type conversion is needed.
-                if let [arg, message] = call.arguments.args.as_ref()
+                if let Some([arg, message]) = call.arguments().args().as_array()
                     && let Some(name) = arg.as_name_expr()
-                    && annotations::is_builtin_type(name.id.as_str())
-                    && self.unshadowed_builtin(arg, name.id.as_str())
+                    && annotations::is_builtin_type(name.id())
+                    && self.unshadowed_builtin(arg, name.id())
                 {
                     let message = self.expr(message)?;
-                    return Ok(self.evaluated_receiver(
-                        Some(message),
-                        annotations::class_value(name.id.as_str()),
-                    ));
+                    return Ok(
+                        self.evaluated_receiver(Some(message), annotations::class_value(name.id()))
+                    );
                 }
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "typing._type_check requires a builtin class and a message",
                 ));
             }
             Some(Binding::Intrinsic(Intrinsic::Cast)) => {
                 if let Some((target, value)) = typing::cast_arguments(call) {
-                    match target {
-                        ast::Expr::StringLiteral(literal) => {
+                    match target.classify() {
+                        ast::ExprKind::StringLiteral(literal) => {
                             check_string(literal, self.source)?;
                             return self.typed_expr(value);
                         }
@@ -16483,7 +16796,7 @@ impl<'a> Checker<'a> {
                         // static alias collector. Resolve the live binding, never
                         // a TYPE_CHECKING-only name or a shadowed local. The
                         // assertion supplies no type evidence for its operand.
-                        ast::Expr::Name(_) | ast::Expr::Attribute(_)
+                        ast::ExprKind::Name(_) | ast::ExprKind::Attribute(_)
                             if self.has_static_namespace_root(target)
                                 && matches!(self.resolve(target), Some(Binding::TypeAlias(owner, index))
                                 if matches!(self.graph.modules[owner].aliases[index],
@@ -16495,28 +16808,37 @@ impl<'a> Checker<'a> {
                     }
                 }
                 self.reject_builtin_keywords(call)?;
-                if let [ast::Expr::Subscript(target), value] = call.arguments.args.as_ref()
-                    && annotations::sequence_annotation(self.resolve(&target.value))
-                    && let Some(element) = target.slice.as_name_expr()
-                    && (matches!(self.resolve(&target.slice), Some(Binding::Definition(id))
+                if let Some((ast::ExprKind::Subscript(target), value)) = call
+                    .arguments()
+                    .args()
+                    .as_array()
+                    .map(|[node0, node1]| (node0.classify(), node1))
+                    && annotations::sequence_annotation(self.resolve(target.value()))
+                    && let Some(element) = target.slice().as_name_expr()
+                    && (matches!(self.resolve(target.slice()), Some(Binding::Definition(id))
                             if self.classes.declarations.ids.contains_key(&id))
-                        || (annotations::is_builtin_type(element.id.as_str())
-                            && self.unshadowed_builtin(&target.slice, element.id.as_str())))
+                        || (annotations::is_builtin_type(element.id())
+                            && self.unshadowed_builtin(target.slice(), element.id())))
                 {
                     // Resolving the static class declarations above accounts
                     // for their reads. The asserted type supplies no evidence
                     // about the actual element layout.
                     return self.typed_expr(value);
                 }
-                if let [ast::Expr::Subscript(target), value] = call.arguments.args.as_ref()
-                    && self.resolve(&target.value) == Some(Binding::Intrinsic(Intrinsic::TYPING_IO))
-                    && self.resolve(&target.slice) == Some(Binding::Intrinsic(Intrinsic::Any))
+                if let Some((ast::ExprKind::Subscript(target), value)) = call
+                    .arguments()
+                    .args()
+                    .as_array()
+                    .map(|[node0, node1]| (node0.classify(), node1))
+                    && self.resolve(target.value())
+                        == Some(Binding::Intrinsic(Intrinsic::TYPING_IO))
+                    && self.resolve(target.slice()) == Some(Binding::Intrinsic(Intrinsic::Any))
                 {
                     // Both names are checked intrinsic declarations. A cast
                     // still returns the original stream or proxy object.
                     return self.typed_expr(value);
                 }
-                if let [target, value] = call.arguments.args.as_ref()
+                if let Some([target, value]) = call.arguments().args().as_array()
                     && (matches!(
                         self.resolve(target),
                         Some(Binding::Intrinsic(
@@ -16527,8 +16849,8 @@ impl<'a> Checker<'a> {
                                 | Intrinsic::TYPING_IO
                         ))
                     ) || target.as_name_expr().is_some_and(|name| {
-                        annotations::is_builtin_type(name.id.as_str())
-                            && self.unshadowed_builtin(target, name.id.as_str())
+                        annotations::is_builtin_type(name.id())
+                            && self.unshadowed_builtin(target, name.id())
                     }))
                 {
                     // Python cast() returns its operand, including on a wrong assertion.
@@ -16536,15 +16858,15 @@ impl<'a> Checker<'a> {
                 }
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "typing.cast requires a quoted type and a value",
                 ));
             }
             Some(Binding::Intrinsic(Intrinsic::WeakKeyDictionary)) => {
-                if !call.arguments.is_empty() {
+                if !call.arguments().is_empty() {
                     return Err(error(
                         self.source,
-                        call,
+                        &call,
                         "only empty WeakKeyDictionary() is supported",
                     ));
                 }
@@ -16652,10 +16974,10 @@ impl<'a> Checker<'a> {
                 return self.context_constructor(call, None);
             }
             Some(Binding::Intrinsic(kind @ (Intrinsic::Context | Intrinsic::CopyContext))) => {
-                if !call.arguments.args.is_empty() || !call.arguments.keywords.is_empty() {
+                if !call.arguments().args().is_empty() || !call.arguments().keywords().is_empty() {
                     return Err(error(
                         self.source,
-                        call,
+                        &call,
                         "Context() and copy_context() take no arguments",
                     ));
                 }
@@ -16695,18 +17017,18 @@ impl<'a> Checker<'a> {
             Some(Binding::Intrinsic(Intrinsic::ChainMap)) => return self.chainmap(call, None),
             Some(Binding::Intrinsic(Intrinsic::CountElements)) => return self.count_elements(call),
             Some(Binding::Intrinsic(Intrinsic::TracebackFormatter(name))) => {
-                return Err(self.unsupported_builtin(name, call));
+                return Err(self.unsupported_builtin(name, &call));
             }
             Some(Binding::Intrinsic(
                 Intrinsic::StandardEnum | Intrinsic::IntEnum | Intrinsic::StrEnum,
-            )) if call.arguments.args.len() >= 2
+            )) if call.arguments().args().len() >= 2
                 || call
-                    .arguments
-                    .keywords
+                    .arguments()
+                    .keywords()
                     .iter()
-                    .any(|kw| kw.arg.as_deref() == Some("names")) =>
+                    .any(|kw| kw.arg().as_deref() == Some("names")) =>
             {
-                return Err(self.unsupported_builtin("enum.Enum", call));
+                return Err(self.unsupported_builtin("enum.Enum", &call));
             }
             Some(Binding::Intrinsic(Intrinsic::BuiltinsHex)) => {
                 return self.hex_call(call);
@@ -16714,14 +17036,14 @@ impl<'a> Checker<'a> {
             Some(Binding::Intrinsic(Intrinsic::TotalOrdering)) => {
                 return Err(self.unsupported_builtin(
                     "functools.total_ordering outside a class decorator",
-                    call,
+                    &call,
                 ));
             }
             Some(Binding::Intrinsic(Intrinsic::CachedProperty)) => {
-                return Err(self.unsupported_builtin("functools.cached_property", call));
+                return Err(self.unsupported_builtin("functools.cached_property", &call));
             }
             Some(Binding::Intrinsic(Intrinsic::Named("pkgutil.get_data"))) => {
-                return Err(self.unsupported_builtin("pkgutil.get_data", call));
+                return Err(self.unsupported_builtin("pkgutil.get_data", &call));
             }
             Some(Binding::Intrinsic(Intrinsic::PlatformText(symbol))) => {
                 self.arguments(call, &[], None)?;
@@ -16738,19 +17060,19 @@ impl<'a> Checker<'a> {
             Some(Binding::Intrinsic(Intrinsic::Named(
                 name @ ("bisect.bisect_left" | "bisect.bisect_right"),
             ))) => {
-                let bounded = call.arguments.args.len() > 2
-                    || call.arguments.keywords.iter().any(|keyword| {
+                let bounded = call.arguments().args().len() > 2
+                    || call.arguments().keywords().iter().any(|keyword| {
                         keyword
-                            .arg
+                            .arg()
                             .as_ref()
                             .is_some_and(|name| matches!(name.as_str(), "lo" | "hi"))
                     });
-                let key_none = call.arguments.keywords.iter().any(|keyword| {
+                let key_none = call.arguments().keywords().iter().any(|keyword| {
                     keyword
-                        .arg
+                        .arg()
                         .as_ref()
                         .is_some_and(|name| name.as_str() == "key")
-                        && matches!(&keyword.value, ast::Expr::NoneLiteral(_))
+                        && matches!(keyword.value().classify(), ast::ExprKind::NoneLiteral(_))
                 });
                 let mut params = vec![
                     parameter("a", Type::ListInt, None),
@@ -16766,14 +17088,15 @@ impl<'a> Checker<'a> {
                 let mut tuple = false;
                 let mut args = self
                     .arguments_with(call, &params, None, |checker, index, source| {
-                        if index == 3 && matches!(source, ast::Expr::NoneLiteral(_)) {
+                        if index == 3 && matches!(source.classify(), ast::ExprKind::NoneLiteral(_))
+                        {
                             return Ok(Expr::integer(-1));
                         }
                         if key_none && index == params.len() - 1 {
-                            return if matches!(source, ast::Expr::NoneLiteral(_)) {
+                            return if matches!(source.classify(), ast::ExprKind::NoneLiteral(_)) {
                                 Ok(Expr::none())
                             } else {
-                                Err(checker.unsupported_builtin(name, source))
+                                Err(checker.unsupported_builtin(name, &source))
                             };
                         }
                         let value = checker.expr(source)?;
@@ -16783,14 +17106,14 @@ impl<'a> Checker<'a> {
                             } else if checker.types.var_tuple_element(value.ty) == Some(Type::Int) {
                                 tuple = true;
                             } else {
-                                return Err(checker.unsupported_builtin(name, source));
+                                return Err(checker.unsupported_builtin(name, &source));
                             }
                         } else if value.ty != params[index].ty {
-                            return Err(checker.unsupported_builtin(name, source));
+                            return Err(checker.unsupported_builtin(name, &source));
                         }
                         Ok(value)
                     })
-                    .map_err(|_| self.unsupported_builtin(name, call))?;
+                    .map_err(|_| self.unsupported_builtin(name, &call))?;
                 if key_none {
                     let immediate = args.order.pop().unwrap();
                     args.values.remove(immediate);
@@ -16825,83 +17148,88 @@ impl<'a> Checker<'a> {
                 name @ ("operator.is_" | "operator.is_not"),
             ))) => {
                 if let Some((left, op, right)) = self.operator_identity_call(call, name) {
-                    return self.identity_comparison(left, right, op, call);
+                    return self.identity_comparison(left, right, op, &call);
                 }
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "checked operator identity functions require two positional arguments",
                 ));
             }
             Some(Binding::Intrinsic(Intrinsic::OperatorCall)) => {
-                let args = &call.arguments;
-                if let Some(target) = args.args.first()
-                    && !args.args.iter().any(ast::Expr::is_starred_expr)
-                    && args.keywords.iter().all(|kw| kw.arg.is_some())
+                let args = &call.arguments();
+                if let Some(target) = args.args().first()
+                    && !args.args().iter().any(ast::Expr::is_starred_expr)
+                    && args.keywords().iter().all(|kw| kw.arg().is_some())
                     && self.graph.session.is_stdlib_function(
                         self.module,
-                        &call.func,
+                        call.func(),
                         "_operator",
                         "call",
                     )
                 {
-                    let mut forwarded = call.clone();
-                    *forwarded.func = forwarded.arguments.args.remove(0);
+                    let rewrite = crate::syntax::rebind_call(
+                        call,
+                        target,
+                        args.args().slice(1..),
+                        args.keywords(),
+                    );
+                    let forwarded = rewrite.root();
                     // Preserve the ordinary checked binder for an exact named function.
                     if target
                         .as_name_expr()
-                        .is_some_and(|name| !self.names.contains_key(name.id.as_str()))
+                        .is_some_and(|name| !self.names.contains_key(name.id()))
                         && matches!(self.resolve(target), Some(Binding::Definition(id)) if self.functions.contains_key(&id))
                     {
-                        return self.call(&forwarded);
+                        return self.call(forwarded);
                     }
                     let value = self.expr(target)?;
-                    return self.invoke(&forwarded, value);
+                    return self.invoke(forwarded, value);
                 }
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "checked operator.call requires a resolved target and explicit arguments",
                 ));
             }
             Some(Binding::Intrinsic(Intrinsic::OperatorNot)) => {
-                if let [arg] = call.arguments.args.as_ref()
-                    && call.arguments.keywords.is_empty()
+                if let Some([arg]) = call.arguments().args().as_array()
+                    && call.arguments().keywords().is_empty()
                     && self.graph.session.is_stdlib_function(
                         self.module,
-                        &call.func,
+                        call.func(),
                         "_operator",
                         "not_",
                     )
                 {
                     // A function argument is evaluated as a value before its truth is tested.
                     let value = self.expr(arg)?;
-                    let truth = self.test_truth(value, arg)?;
+                    let truth = self.test_truth(value, &arg)?;
                     return Ok(Expr::not(truth));
                 }
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "checked operator.not_ requires a resolved call with one positional argument",
                 ));
             }
             Some(Binding::Intrinsic(Intrinsic::MathPerm)) => return self.math_perm(call),
             Some(Binding::Intrinsic(Intrinsic::Named(name @ ("math.comb" | "math.factorial"))))
-                if call.arguments.keywords.is_empty() =>
+                if call.arguments().keywords().is_empty() =>
             {
-                let (member, op) = match (name, call.arguments.args.len()) {
+                let (member, op) = match (name, call.arguments().args().len()) {
                     ("math.comb", 2) => ("comb", Builtin::MathComb),
                     ("math.factorial", 1) => ("factorial", Builtin::MathFactorial),
-                    _ => return Err(self.unsupported_builtin(name, call)),
+                    _ => return Err(self.unsupported_builtin(name, &call)),
                 };
                 if self
                     .graph
                     .session
-                    .is_stdlib_function(self.module, &call.func, "math", member)
+                    .is_stdlib_function(self.module, call.func(), "math", member)
                 {
                     let args = call
-                        .arguments
-                        .args
+                        .arguments()
+                        .args()
                         .iter()
                         .map(|arg| self.expr(arg).map(powers::integer))
                         .collect::<StdResult<Vec<_>, _>>()?;
@@ -16912,7 +17240,7 @@ impl<'a> Checker<'a> {
                         });
                     }
                 }
-                return Err(self.unsupported_builtin(name, call));
+                return Err(self.unsupported_builtin(name, &call));
             }
             Some(Binding::Intrinsic(Intrinsic::Statistic(op))) => return self.statistic(call, op),
             Some(Binding::Intrinsic(Intrinsic::Named("math.sumprod"))) => {
@@ -16926,20 +17254,20 @@ impl<'a> Checker<'a> {
             Some(Binding::Intrinsic(Intrinsic::Named(name @ "math.prod"))) => {
                 return self
                     .math_product(call)
-                    .map_err(|_| self.unsupported_builtin(name, call));
+                    .map_err(|_| self.unsupported_builtin(name, &call));
             }
             Some(Binding::Intrinsic(Intrinsic::Named("_signal.pause"))) => {
-                if call.arguments.is_empty() {
+                if call.arguments().is_empty() {
                     return Ok(Expr {
                         ty: Type::None,
                         kind: ExprKind::Builtin(Builtin::SignalPause, vec![]),
                     });
                 }
                 calls::reject_unpacking(call, self.source)?;
-                let message = if call.arguments.keywords.is_empty() {
+                let message = if call.arguments().keywords().is_empty() {
                     format!(
                         "_signal.pause() takes no arguments ({} given)",
-                        call.arguments.args.len()
+                        call.arguments().args().len()
                     )
                 } else {
                     "_signal.pause() takes no keyword arguments".to_owned()
@@ -16954,14 +17282,14 @@ impl<'a> Checker<'a> {
             Some(Binding::Intrinsic(Intrinsic::Named(
                 name @ ("gzip.compress" | "gzip.decompress"),
             ))) => {
-                let [input] = call.arguments.args.as_ref() else {
-                    return Err(self.unsupported_builtin(name, call));
+                let Some([input]) = call.arguments().args().as_array() else {
+                    return Err(self.unsupported_builtin(name, &call));
                 };
                 let data = self.expr(input)?;
-                if data.ty != Type::Bytes || !call.arguments.keywords.is_empty() {
+                if data.ty != Type::Bytes || !call.arguments().keywords().is_empty() {
                     return Err(error(
                         self.source,
-                        call,
+                        &call,
                         "native gzip compression and decompression require bytes and default options",
                     ));
                 }
@@ -16972,11 +17300,11 @@ impl<'a> Checker<'a> {
                 });
             }
             Some(Binding::Intrinsic(Intrinsic::BinaryStruct(operation))) => {
-                if let ast::Expr::Attribute(attr) = call.func.as_ref()
+                if let ast::ExprKind::Attribute(attr) = call.func().classify()
                     && self
                         .graph
                         .session
-                        .is_stdlib_module(self.module, &attr.value, "struct")
+                        .is_stdlib_module(self.module, attr.value(), "struct")
                 {
                     self.graph
                         .checked_builtin_attribute(self.module, attr.range());
@@ -16984,33 +17312,38 @@ impl<'a> Checker<'a> {
                 return self.binary_struct_call(call, operation, None);
             }
             Some(Binding::Intrinsic(Intrinsic::Named("struct._clearcache"))) => {
-                if let ast::Expr::Attribute(attr) = call.func.as_ref()
+                if let ast::ExprKind::Attribute(attr) = call.func().classify()
                     && self
                         .graph
                         .session
-                        .is_stdlib_module(self.module, &attr.value, "struct")
+                        .is_stdlib_module(self.module, attr.value(), "struct")
                 {
                     self.graph
                         .checked_builtin_attribute(self.module, attr.range());
                 }
-                if call.arguments.is_empty() {
+                if call.arguments().is_empty() {
                     // Checked struct operations have no shared format cache.
                     return Ok(Expr::none());
                 }
                 calls::reject_unpacking(call, self.source)?;
-                let message = if call.arguments.keywords.is_empty() {
+                let message = if call.arguments().keywords().is_empty() {
                     format!(
                         "_struct._clearcache() takes no arguments ({} given)",
-                        call.arguments.args.len()
+                        call.arguments().args().len()
                     )
                 } else {
                     "_struct._clearcache() takes no keyword arguments".to_owned()
                 };
                 let values = call
-                    .arguments
-                    .args
+                    .arguments()
+                    .args()
                     .iter()
-                    .chain(call.arguments.keywords.iter().map(|keyword| &keyword.value))
+                    .chain(
+                        call.arguments()
+                            .keywords()
+                            .iter()
+                            .map(|keyword| keyword.value()),
+                    )
                     .map(|value| self.expr(value))
                     .collect::<StdResult<_, _>>()?;
                 return Ok(calls::type_error(Type::None, values, message));
@@ -17029,10 +17362,10 @@ impl<'a> Checker<'a> {
                 ));
             }
             Some(Binding::Intrinsic(Intrinsic::Named("posix.getpid")))
-                if call.arguments.is_empty()
+                if call.arguments().is_empty()
                     && self.graph.session.is_stdlib_function(
                         self.module,
-                        &call.func,
+                        call.func(),
                         "os",
                         "getpid",
                     ) =>
@@ -17052,7 +17385,7 @@ impl<'a> Checker<'a> {
                         Type::ListInt | Type::List(_) | Type::Tuple(_) | Type::VarTuple(_)
                     )
                 {
-                    return Err(self.unsupported_builtin("itertools.accumulate", call));
+                    return Err(self.unsupported_builtin("itertools.accumulate", &call));
                 }
                 let mut operands = vec![args.source];
                 operands.extend(args.initial);
@@ -17062,14 +17395,14 @@ impl<'a> Checker<'a> {
                 }));
             }
             Some(Binding::Intrinsic(Intrinsic::Named("contextlib.redirect_stdout"))) => {
-                let [arg] = call.arguments.args.as_slice() else {
-                    return Err(self.unsupported_builtin("contextlib.redirect_stdout", call));
+                let Some([arg]) = call.arguments().args().as_array() else {
+                    return Err(self.unsupported_builtin("contextlib.redirect_stdout", &call));
                 };
                 let target = self.expr(arg)?;
-                if !call.arguments.keywords.is_empty()
+                if !call.arguments().keywords().is_empty()
                     || !matches!(target.ty, Type::TextIO | Type::TextWrapper | Type::StringIO)
                 {
-                    return Err(self.unsupported_builtin("contextlib.redirect_stdout", call));
+                    return Err(self.unsupported_builtin("contextlib.redirect_stdout", &call));
                 }
                 // Distinct managers own distinct records even for the same target.
                 let ty = Type::RedirectStdout {
@@ -17097,15 +17430,15 @@ impl<'a> Checker<'a> {
             }
             Some(Binding::Intrinsic(Intrinsic::Named("difflib.get_close_matches"))) => {
                 const NAME: &str = "difflib.get_close_matches";
-                let [query, candidates] = call.arguments.args.as_slice() else {
-                    return Err(self.unsupported_builtin(NAME, call));
+                let Some([query, candidates]) = call.arguments().args().as_array() else {
+                    return Err(self.unsupported_builtin(NAME, &call));
                 };
-                if !call.arguments.keywords.is_empty() {
-                    return Err(self.unsupported_builtin(NAME, call));
+                if !call.arguments().keywords().is_empty() {
+                    return Err(self.unsupported_builtin(NAME, &call));
                 }
                 let word = self.expr(query)?;
                 if !matches!(word.ty, Type::Str | Type::StrLiteral(_)) {
-                    return Err(self.unsupported_builtin(NAME, call));
+                    return Err(self.unsupported_builtin(NAME, &call));
                 }
                 let ty = self.types.list(Type::Str);
                 let items = if candidates.is_list_expr() {
@@ -17116,15 +17449,15 @@ impl<'a> Checker<'a> {
                 let items = if self.types.element(items.ty) == Some(Type::Str) {
                     items
                 } else if self.types.cursor_element(items.ty) == Some(Type::Str) {
-                    let input = self.iteration_value(items, false, candidates)?;
-                    self.collect_list(input, false, Some(Type::Str), call)?
+                    let input = self.iteration_value(items, false, &candidates)?;
+                    self.collect_list(input, false, Some(Type::Str), &call)?
                 } else if items.ty == Type::StringIterable {
                     Expr {
                         ty,
                         kind: ExprKind::Builtin(Builtin::StringIterationList, vec![items]),
                     }
                 } else {
-                    return Err(self.unsupported_builtin(NAME, call));
+                    return Err(self.unsupported_builtin(NAME, &call));
                 };
                 return Ok(Expr {
                     ty,
@@ -17141,8 +17474,8 @@ impl<'a> Checker<'a> {
                 return self.os_listdir(call);
             }
             Some(Binding::Intrinsic(Intrinsic::Named("contextlib.ExitStack"))) => {
-                if !call.arguments.is_empty() {
-                    return Err(self.unsupported_builtin("contextlib.ExitStack arguments", call));
+                if !call.arguments().is_empty() {
+                    return Err(self.unsupported_builtin("contextlib.ExitStack arguments", &call));
                 }
                 return Ok(contexts::op(
                     ir::ProcessOperation::ExitStackNew,
@@ -17187,17 +17520,17 @@ impl<'a> Checker<'a> {
                 if let Some(member) = name.strip_prefix("math.")
                     && self.graph.session.is_stdlib_function(
                         self.module,
-                        &call.func,
+                        call.func(),
                         "math",
                         member,
                     )
                 {
                     return self.scalar_math(call, name);
                 }
-                return Err(self.unsupported_builtin(name, call));
+                return Err(self.unsupported_builtin(name, &call));
             }
             Some(Binding::Intrinsic(Intrinsic::AttrGetter)) => {
-                return Err(self.runtime_attrgetter(call));
+                return Err(self.runtime_attrgetter(&call));
             }
             Some(Binding::Intrinsic(Intrinsic::LengthHint)) => {
                 return self.cursor_length_hint(call);
@@ -17216,7 +17549,7 @@ impl<'a> Checker<'a> {
             Some(Binding::Intrinsic(Intrinsic::ZipLongest)) => {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "zip_longest requires immediate iteration",
                 ));
             }
@@ -17229,14 +17562,14 @@ impl<'a> Checker<'a> {
             Some(Binding::Intrinsic(Intrinsic::GroupBy)) => {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "groupby requires direct for iteration with an immediate list(group)",
                 ));
             }
             Some(Binding::Intrinsic(Intrinsic::LazyAdapter(_))) => {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "this itertools iterator requires an immediate consumer such as for or list",
                 ));
             }
@@ -17244,14 +17577,18 @@ impl<'a> Checker<'a> {
                 // An ordinary POSIX environment can contain surrogate-escaped text
                 // and getenv returns its default by identity, regardless of its type.
                 if cfg!(unix) && self.graph.command_startup.is_some() {
-                    return Err(self.unsupported_builtin("os.getenv", call));
+                    return Err(self.unsupported_builtin("os.getenv", &call));
                 }
                 return self.environ_get(call);
             }
             Some(Binding::Intrinsic(Intrinsic::Strerror)) => {
                 self.reject_builtin_keywords(call)?;
-                let [code] = call.arguments.args.as_ref() else {
-                    return Err(error(self.source, call, "os.strerror requires one integer"));
+                let Some([code]) = call.arguments().args().as_array() else {
+                    return Err(error(
+                        self.source,
+                        &call,
+                        "os.strerror requires one integer",
+                    ));
                 };
                 return Ok(Expr {
                     ty: Type::Str,
@@ -17337,8 +17674,8 @@ impl<'a> Checker<'a> {
             }
             Some(Binding::Intrinsic(Intrinsic::LogFormatter)) => return self.log_formatter(call),
             Some(Binding::Intrinsic(Intrinsic::TracebackPrintExc)) => {
-                if !call.arguments.args.is_empty() || !call.arguments.keywords.is_empty() {
-                    return Err(self.unsupported_builtin("traceback.print_exc", call));
+                if !call.arguments().args().is_empty() || !call.arguments().keywords().is_empty() {
+                    return Err(self.unsupported_builtin("traceback.print_exc", &call));
                 }
                 let args = self.arguments(call, &[], None)?;
                 return Ok(self.ordered_builtin(
@@ -17451,10 +17788,10 @@ impl<'a> Checker<'a> {
             Some(Binding::Intrinsic(Intrinsic::MathFmod)) => return self.math_fmod(call),
             Some(Binding::Intrinsic(op)) if let Some((name, builtin)) = op.unary_float_math() => {
                 self.reject_builtin_keywords(call)?;
-                let [arg] = call.arguments.args.as_ref() else {
+                let Some([arg]) = call.arguments().args().as_array() else {
                     return Err(error(
                         self.source,
-                        call,
+                        &call,
                         &format!("{name} takes one number"),
                     ));
                 };
@@ -17462,15 +17799,15 @@ impl<'a> Checker<'a> {
                 return math::unary_float_builtin(builtin, value).ok_or_else(|| {
                     error(
                         self.source,
-                        arg,
+                        &arg,
                         &format!("{name} requires an integer or float"),
                     )
                 });
             }
             Some(Binding::Intrinsic(Intrinsic::TimeSleep)) => {
                 self.reject_builtin_keywords(call)?;
-                let [arg] = call.arguments.args.as_ref() else {
-                    return Err(error(self.source, call, "time.sleep takes one number"));
+                let Some([arg]) = call.arguments().args().as_array() else {
+                    return Err(error(self.source, &call, "time.sleep takes one number"));
                 };
                 let value = self.expr(arg)?;
                 let seconds = match value.ty {
@@ -17482,7 +17819,7 @@ impl<'a> Checker<'a> {
                     _ => {
                         return Err(error(
                             self.source,
-                            arg,
+                            &arg,
                             "time.sleep requires an integer or float",
                         ));
                     }
@@ -17492,14 +17829,14 @@ impl<'a> Checker<'a> {
                     kind: ExprKind::Builtin(Builtin::TimeSleep, vec![seconds]),
                 });
             }
-            Some(Binding::Intrinsic(Intrinsic::WallTime)) if call.arguments.is_empty() => {
+            Some(Binding::Intrinsic(Intrinsic::WallTime)) if call.arguments().is_empty() => {
                 return Ok(Expr {
                     ty: Type::Float,
                     kind: ExprKind::Builtin(Builtin::WallTime, vec![]),
                 });
             }
             Some(Binding::Intrinsic(Intrinsic::MonotonicTime { nanos }))
-                if call.arguments.is_empty() =>
+                if call.arguments().is_empty() =>
             {
                 return Ok(Expr {
                     ty: if nanos { Type::Int } else { Type::Float },
@@ -17509,7 +17846,7 @@ impl<'a> Checker<'a> {
             Some(Binding::Intrinsic(Intrinsic::Ndiff)) => {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "ndiff requires immediate materialization",
                 ));
             }
@@ -17534,8 +17871,8 @@ impl<'a> Checker<'a> {
             }
             Some(Binding::Intrinsic(Intrinsic::RegexEscape)) => return self.escape_regex(call),
             Some(Binding::Intrinsic(Intrinsic::RegexPurge)) => {
-                if !call.arguments.is_empty() {
-                    return Err(error(self.source, call, "re.purge takes no arguments"));
+                if !call.arguments().is_empty() {
+                    return Err(error(self.source, &call, "re.purge takes no arguments"));
                 }
                 return Ok(Expr {
                     ty: Type::None,
@@ -17611,14 +17948,14 @@ impl<'a> Checker<'a> {
             return self.process_check_output(call);
         }
         let attribute = call
-            .func
+            .func()
             .as_attribute_expr()
-            .map(|attr| (attr, self.resolve(&attr.value)));
+            .map(|attr| (attr, self.resolve(attr.value())));
         if let Some((attr, base)) = attribute {
             if base == Some(Binding::Intrinsic(Intrinsic::Path))
-                && matches!(attr.attr.as_str(), "cwd" | "home")
+                && matches!(attr.attr().as_str(), "cwd" | "home")
             {
-                return self.path_class_directory(call, attr.attr.as_str());
+                return self.path_class_directory(call, attr.attr().as_str());
             }
             if let Some(Binding::Intrinsic(
                 mapping @ (Intrinsic::Environ | Intrinsic::EnvironBytes),
@@ -17631,7 +17968,7 @@ impl<'a> Checker<'a> {
                     ir::CalendarType::DateTime,
                 )))
             {
-                match attr.attr.as_str() {
+                match attr.attr().as_str() {
                     "fromisoformat" => return self.datetime_fromisoformat(call),
                     "now" => return self.calendar_now(call),
                     "combine" => return self.calendar_combine(call),
@@ -17640,7 +17977,7 @@ impl<'a> Checker<'a> {
             }
             self.calendar_class_attribute(attr, base)?;
         }
-        if let Some(class) = self.class_reference_with_binding(&call.func, || binding) {
+        if let Some(class) = self.class_reference_with_binding(call.func(), || binding) {
             return self.construct(call, class);
         }
         if let Some(Binding::Intrinsic(Intrinsic::PosixPath(operation))) = binding {
@@ -17672,10 +18009,10 @@ impl<'a> Checker<'a> {
         }
         if binding == Some(Binding::Intrinsic(Intrinsic::JsonDecoderClass)) {
             self.reject_builtin_keywords(call)?;
-            if !call.arguments.args.is_empty() {
+            if !call.arguments().args().is_empty() {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "JSONDecoder expects keyword-only options",
                 ));
             }
@@ -17706,29 +18043,29 @@ impl<'a> Checker<'a> {
 
         let gzip = binding == Some(Binding::Intrinsic(Intrinsic::GzipOpen));
         let imported_open = binding == Some(Binding::Intrinsic(Intrinsic::BuiltinsOpen))
-            && match &*call.func {
-                ast::Expr::Name(name) => !self.names.contains_key(name.id.as_str()),
-                ast::Expr::Attribute(attr) => attr
-                    .value
+            && match call.func().classify() {
+                ast::ExprKind::Name(name) => !self.names.contains_key(name.id()),
+                ast::ExprKind::Attribute(attr) => attr
+                    .value()
                     .as_name_expr()
-                    .is_some_and(|name| !self.names.contains_key(name.id.as_str())),
+                    .is_some_and(|name| !self.names.contains_key(name.id())),
                 _ => false,
             };
-        if gzip || imported_open || self.unshadowed_builtin(&call.func, "open") {
+        if gzip || imported_open || self.unshadowed_builtin(call.func(), "open") {
             return self.open(call, gzip);
         }
-        if self.unshadowed_builtin(&call.func, "issubclass") {
-            let builtin_error = |expr: &ast::Expr| match self.collection_binding(expr) {
+        if self.unshadowed_builtin(call.func(), "issubclass") {
+            let builtin_error = |expr: ast::Expr<'_>| match self.collection_binding(expr) {
                 Some(Binding::Intrinsic(_)) => self.exception_category(expr),
-                None if let ast::Expr::Name(name) = expr
-                    && self.unshadowed_builtin(expr, name.id.as_str()) =>
+                None if let ast::ExprKind::Name(name) = expr.classify()
+                    && self.unshadowed_builtin(expr, name.id()) =>
                 {
-                    exception_kind(name.id.as_str())
+                    exception_kind(name.id())
                 }
                 _ => None,
             };
-            if call.arguments.keywords.is_empty()
-                && let [child, parent] = call.arguments.args.as_slice()
+            if call.arguments().keywords().is_empty()
+                && let Some([child, parent]) = call.arguments().args().as_array()
                 && let (Some(child), Some(parent)) = (builtin_error(child), builtin_error(parent))
             {
                 return Ok(Expr {
@@ -17736,8 +18073,8 @@ impl<'a> Checker<'a> {
                     kind: ExprKind::Builtin(Builtin::ExceptionSubclass(child, parent), vec![]),
                 });
             }
-            if call.arguments.keywords.is_empty()
-                && let [child, parent] = call.arguments.args.as_slice()
+            if call.arguments().keywords().is_empty()
+                && let Some([child, parent]) = call.arguments().args().as_array()
                 && let (Some(child), Some(parent)) =
                     (self.class_reference(child), self.class_reference(parent))
             {
@@ -17748,13 +18085,13 @@ impl<'a> Checker<'a> {
                 return Ok(answer);
             }
         }
-        if self.unshadowed_builtin(&call.func, "isinstance") {
+        if self.unshadowed_builtin(call.func(), "isinstance") {
             return self.isinstance(call);
         }
-        if self.unshadowed_builtin(&call.func, "issubclass") {
+        if self.unshadowed_builtin(call.func(), "issubclass") {
             return self.issubclass(call);
         }
-        if let Some(kind) = self.exception_category_with_binding(&call.func, || binding) {
+        if let Some(kind) = self.exception_category_with_binding(call.func(), || binding) {
             return self.simple_exception(call, kind);
         }
         if let Some(binding) = binding {
@@ -17771,22 +18108,21 @@ impl<'a> Checker<'a> {
                     | Binding::ConditionalValue
                     | Binding::Intrinsic(Intrinsic::DefaultDict | Intrinsic::FutureFeature)
             ) {
-                let callable = self.expr(&call.func)?;
+                let callable = self.expr(call.func())?;
                 return self.invoke(call, callable);
             }
             if binding == Binding::RuntimeClass {
-                return Err(self.unsupported_builtin("a class defined in a module guard", call));
+                return Err(self.unsupported_builtin("a class defined in a module guard", &call));
             }
             let Binding::Definition(definition) = binding else {
-                return Err(error(self.source, call, "a module is not callable"));
+                return Err(error(self.source, &call, "a module is not callable"));
             };
             if self.graph.is_unittest_main(definition) {
                 return self.unittest_main(call, definition.module);
             }
-            let signature = self
-                .functions
-                .get(&definition)
-                .ok_or_else(|| error(self.source, call, "definition is not a callable function"))?;
+            let signature = self.functions.get(&definition).ok_or_else(|| {
+                error(self.source, &call, "definition is not a callable function")
+            })?;
             if let Some(&item) = self.classes.producer_items.get(&signature.id) {
                 // Registration checks every suspension site and fixes the
                 // yielded word layout. All aliases share the same lazy frame.
@@ -17802,22 +18138,25 @@ impl<'a> Checker<'a> {
 
             return Ok(value);
         }
-        if matches!(&*call.func, ast::Expr::Name(name) if self.names.contains_key(name.id.as_str()))
-            || !matches!(&*call.func, ast::Expr::Name(_) | ast::Expr::Attribute(_))
+        if matches!(call.func().classify(), ast::ExprKind::Name(name) if self.names.contains_key(name.id()))
+            || !matches!(
+                call.func().classify(),
+                ast::ExprKind::Name(_) | ast::ExprKind::Attribute(_)
+            )
         {
-            let callable = self.expr(&call.func)?;
+            let callable = self.expr(call.func())?;
             if callable.ty == Type::CodecWriterClass {
                 return self.codec_writer_new(callable, call);
             }
             return self.invoke(call, callable);
         }
         if let Some((attribute, base)) = attribute {
-            if let Some(method) = ir::StrDescriptor::named(attribute.attr.as_str())
-                && self.unshadowed_builtin(&attribute.value, "str")
+            if let Some(method) = ir::StrDescriptor::named(attribute.attr().as_str())
+                && self.unshadowed_builtin(attribute.value(), "str")
             {
                 return self.invoke_descriptor(call, inspect::descriptor(method), method);
             }
-            if let Some(class) = self.class_reference_with_binding(&attribute.value, || base) {
+            if let Some(class) = self.class_reference_with_binding(attribute.value(), || base) {
                 if let Some(e) = self.exception_alias_call(call, attribute, class, None)? {
                     return Ok(e);
                 }
@@ -17830,15 +18169,15 @@ impl<'a> Checker<'a> {
             {
                 return Err(error(
                     self.source,
-                    attribute,
+                    &attribute,
                     &format!(
                         "unsupported sealed standard-library export threading.{}",
-                        attribute.attr
+                        attribute.attr()
                     ),
                 ));
             }
-            if attribute.attr.as_str() == "from_bytes"
-                && self.unshadowed_builtin(&attribute.value, "int")
+            if attribute.attr().as_str() == "from_bytes"
+                && self.unshadowed_builtin(attribute.value(), "int")
             {
                 let params = [
                     parameter("bytes", Type::Bytes, None),
@@ -17851,7 +18190,7 @@ impl<'a> Checker<'a> {
                     _ => {
                         return Err(error(
                             self.source,
-                            call,
+                            &call,
                             "int.from_bytes byte order must be literal 'big' or 'little'",
                         ));
                     }
@@ -17861,25 +18200,25 @@ impl<'a> Checker<'a> {
                     kind: ExprKind::Builtin(Builtin::IntFromBytes { little }, args),
                 });
             }
-            if attribute.attr.as_str() == "__hash__"
-                && self.unshadowed_builtin(&attribute.value, "int")
+            if attribute.attr().as_str() == "__hash__"
+                && self.unshadowed_builtin(attribute.value(), "int")
             {
-                let [arg] = call.arguments.args.as_slice() else {
+                let Some([arg]) = call.arguments().args().as_array() else {
                     return Err(error(
                         self.source,
-                        call,
+                        &call,
                         "int.__hash__ requires one receiver",
                     ));
                 };
-                if !call.arguments.keywords.is_empty() {
+                if !call.arguments().keywords().is_empty() {
                     return Err(error(
                         self.source,
-                        call,
+                        &call,
                         "int.__hash__ takes no keyword arguments",
                     ));
                 }
                 let value = self.expr(arg)?;
-                let receiver = self.coerce(self.integer_value(value), Type::Int, arg)?;
+                let receiver = self.coerce(self.integer_value(value), Type::Int, &arg)?;
                 return Ok(Expr {
                     ty: Type::Int,
                     kind: ExprKind::Builtin(Builtin::IntHash, vec![receiver]),
@@ -17888,25 +18227,27 @@ impl<'a> Checker<'a> {
             self.check_namedtuple_asdict(attribute, None)?;
             if receiver.is_none()
                 && binding.is_none()
-                && let ast::Expr::Name(module) = attribute.value.as_ref()
-                && let Some(Binding::IntrinsicModule(_)) = self.resolve(&attribute.value)
+                && let ast::ExprKind::Name(module) = attribute.value().classify()
+                && let Some(Binding::IntrinsicModule(_)) = self.resolve(attribute.value())
             {
-                return Err(self
-                    .unsupported_builtin(&format!("{}.{}", module.id, attribute.attr), attribute));
+                return Err(self.unsupported_builtin(
+                    &format!("{}.{}", module.id(), attribute.attr()),
+                    &attribute,
+                ));
             }
             let receiver = match receiver {
                 Some(value) => value,
-                None => self.expr(&attribute.value)?,
+                None => self.expr(attribute.value())?,
             };
-            if attribute.attr.as_str() == "count"
+            if attribute.attr().as_str() == "count"
                 && let ExprKind::Builtin(Builtin::Path(ir::PathOperation::Parts), mut operands) =
                     receiver.kind
             {
                 self.reject_builtin_keywords(call)?;
-                let [component] = call.arguments.args.as_ref() else {
+                let Some([component]) = call.arguments().args().as_array() else {
                     return Err(error(
                         self.source,
-                        call,
+                        &call,
                         "parts.count expects one component",
                     ));
                 };
@@ -17921,25 +18262,28 @@ impl<'a> Checker<'a> {
                 return Err(self.unsupported_call(call));
             }
             if matches!(receiver.ty, Type::NullContext(_)) {
-                return match attribute.attr.as_str() {
-                    "__enter__" if call.arguments.is_empty() => Ok(self.null_result(receiver)),
+                return match attribute.attr().as_str() {
+                    "__enter__" if call.arguments().is_empty() => Ok(self.null_result(receiver)),
                     "__exit__"
-                        if call.arguments.keywords.is_empty()
+                        if call.arguments().keywords().is_empty()
                             && matches!(
-                                call.arguments.args.as_ref(),
-                                [
-                                    ast::Expr::NoneLiteral(_),
-                                    ast::Expr::NoneLiteral(_),
-                                    ast::Expr::NoneLiteral(_)
-                                ]
+                                call.arguments()
+                                    .args()
+                                    .as_array()
+                                    .map(|nodes| nodes.map(|node| node.classify())),
+                                Some([
+                                    ast::ExprKind::NoneLiteral(_),
+                                    ast::ExprKind::NoneLiteral(_),
+                                    ast::ExprKind::NoneLiteral(_)
+                                ])
                             ) =>
                     {
                         Ok(self.evaluated_receiver(Some(receiver), Expr::none()))
                     }
-                    _ => Err(self.unsupported_builtin("contextlib.nullcontext method", call)),
+                    _ => Err(self.unsupported_builtin("contextlib.nullcontext method", &call)),
                 };
             }
-            if attribute.attr.as_str() == "_replace"
+            if attribute.attr().as_str() == "_replace"
                 && let Some(origin @ crate::types::TupleOrigin::Declaration(_)) =
                     self.types.tuple_origin(receiver.ty)
                 && let Some(declaration) = self.types.namedtuple_metadata(origin)
@@ -17948,7 +18292,7 @@ impl<'a> Checker<'a> {
             }
             self.check_namedtuple_asdict(attribute, Some(receiver.ty))?;
             if let Some(result) =
-                self.url_result_method(&receiver, attribute.attr.as_str(), call)?
+                self.url_result_method(&receiver, attribute.attr().as_str(), call)?
             {
                 return Ok(result);
             }
@@ -17958,14 +18302,14 @@ impl<'a> Checker<'a> {
             if let Some(wrapped) = self.callable_attribute(&receiver, attribute)? {
                 return self.invoke(call, wrapped);
             }
-            if attribute.attr.as_str() == "func"
+            if attribute.attr().as_str() == "func"
                 && let Some(func) = self.partial_attribute(&receiver, "func")
             {
                 return self.invoke(call, func);
             }
             if receiver.ty == Type::ModuleNamespace
-                && attribute.attr.as_str() == "keys"
-                && call.arguments.is_empty()
+                && attribute.attr().as_str() == "keys"
+                && call.arguments().is_empty()
             {
                 return Ok(errno::op(
                     ir::ErrnoOperation::Keys,
@@ -17974,17 +18318,17 @@ impl<'a> Checker<'a> {
                 ));
             }
             if matches!(receiver.ty, Type::FrozenStrings | Type::FrozenInts)
-                && attribute.attr.as_str() == "copy"
-                && call.arguments.is_empty()
+                && attribute.attr().as_str() == "copy"
+                && call.arguments().is_empty()
             {
                 return Ok(receiver);
             }
-            if receiver.ty == Type::ImportException && attribute.attr.as_str() == "__init__" {
+            if receiver.ty == Type::ImportException && attribute.attr().as_str() == "__init__" {
                 return self.import_error(call, 41, Some(receiver));
             }
-            let receiver = self.optional_stream(receiver, attribute.attr.as_str());
+            let receiver = self.optional_stream(receiver, attribute.attr().as_str());
             if let Type::NamedException(class) = receiver.ty
-                && attribute.attr.as_str() == "__init__"
+                && attribute.attr().as_str() == "__init__"
                 && self.classes.declarations.definitions[class].positional_payload
             {
                 // A bound repeat call runs only the validated store on the same
@@ -17994,18 +18338,18 @@ impl<'a> Checker<'a> {
                 return self.source_call(call, &init, Some(Self::exception_record(receiver)), 1);
             }
             if matches!(receiver.ty, Type::NamedException(_))
-                && matches!(attribute.attr.as_str(), "__init__" | "__post_init__")
+                && matches!(attribute.attr().as_str(), "__init__" | "__post_init__")
             {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "reinitializing an existing exception payload is unsupported",
                 ));
             }
             let receiver = Self::exception_record(receiver);
             let receiver = self.checked_record_receiver(Self::weak_target(receiver), attribute);
             if matches!(
-                attribute.attr.as_str(),
+                attribute.attr().as_str(),
                 "pop" | "popitem" | "setdefault" | "clear" | "update"
             ) {
                 self.require_writable_map(&receiver);
@@ -18017,13 +18361,13 @@ impl<'a> Checker<'a> {
                 std::ops::ControlFlow::Break(value) => return Ok(value),
                 std::ops::ControlFlow::Continue(receiver) => receiver,
             };
-            if attribute.attr.as_str() == "get" && self.dict_or_record(receiver.ty).is_some() {
+            if attribute.attr().as_str() == "get" && self.dict_or_record(receiver.ty).is_some() {
                 return self.dict_or_record_get(receiver, attribute, call);
             }
             if let Type::Class(class) = receiver.ty {
                 if self.classes.declarations.definitions[class]
                     .exception_aliases
-                    .contains_key(attribute.attr.as_str())
+                    .contains_key(attribute.attr().as_str())
                 {
                     return self
                         .exception_alias_call(call, attribute, class, Some(receiver))
@@ -18032,7 +18376,7 @@ impl<'a> Checker<'a> {
                 if let Some(field) = self.classes.declarations.definitions[class]
                     .fields
                     .iter()
-                    .position(|field| field.name == attribute.attr.as_str())
+                    .position(|field| field.name == attribute.attr().as_str())
                 {
                     let ty = self.read_field_type(class, field)?;
                     if matches!(
@@ -18050,16 +18394,16 @@ impl<'a> Checker<'a> {
                 return self.class_method_call(call, attribute, class, Some(receiver));
             }
             if let Some(class) = self.tuple_class(receiver.ty)
-                && self.classes.methods[class].contains_key(attribute.attr.as_str())
+                && self.classes.methods[class].contains_key(attribute.attr().as_str())
             {
                 return self.class_method_call(call, attribute, class, Some(receiver));
             }
             if let Type::IntEnum(class) | Type::StrEnum(class) | Type::Enum(class) = receiver.ty
-                && self.classes.methods[class].contains_key(attribute.attr.as_str())
+                && self.classes.methods[class].contains_key(attribute.attr().as_str())
             {
                 return self.class_method_call(call, attribute, class, Some(receiver));
             }
-            if attribute.attr.as_str() == "zfill"
+            if attribute.attr().as_str() == "zfill"
                 && matches!(
                     receiver.ty,
                     Type::Str | Type::StrLiteral(_) | Type::StrEnum(_)
@@ -18073,22 +18417,22 @@ impl<'a> Checker<'a> {
                 return self.document_method(call, attribute, receiver);
             }
             if let Some((key, value)) = self.types.chainmap_entries(receiver.ty)
-                && attribute.attr.as_str() == "get"
+                && attribute.attr().as_str() == "get"
             {
                 return self.chainmap_get(call, receiver, key, value);
             }
             if matches!(
                 receiver.ty,
                 Type::JsonRoot | Type::JsonValue | Type::JsonObject
-            ) && attribute.attr.as_str() == "get"
+            ) && attribute.attr().as_str() == "get"
             {
                 return self.json_get(receiver, call);
             }
             let receiver = if matches!(
-                attribute.attr.as_str(),
+                attribute.attr().as_str(),
                 "append" | "insert" | "remove" | "pop" | "extend" | "sort" | "clear" | "reverse"
             ) {
-                self.mutation_receiver(receiver, call)?
+                self.mutation_receiver(receiver, &call)?
             } else {
                 receiver
             };
@@ -18101,8 +18445,8 @@ impl<'a> Checker<'a> {
             if matches!(receiver.ty, Type::CompletedProcess(..)) {
                 return self.process_method(receiver, attribute, call);
             }
-            if matches!(receiver.ty, Type::Coroutine(_)) && attribute.attr.as_str() == "send" {
-                return Err(self.unsupported_builtin("coroutine.send", call));
+            if matches!(receiver.ty, Type::Coroutine(_)) && attribute.attr().as_str() == "send" {
+                return Err(self.unsupported_builtin("coroutine.send", &call));
             }
             if matches!(
                 receiver.ty,
@@ -18111,33 +18455,44 @@ impl<'a> Checker<'a> {
                 return self.task_method(receiver, attribute, call);
             }
             if numeric::is_buffer(receiver.ty) {
-                return self.numeric_method(receiver, attribute.attr.as_str(), call);
+                return self.numeric_method(receiver, attribute.attr().as_str(), call);
             }
             if receiver.ty == Type::ByteArray {
                 let mut args = vec![receiver];
                 let method = match (
-                    attribute.attr.as_str(),
-                    call.arguments.args.as_ref(),
-                    call.arguments.keywords.as_ref(),
+                    attribute.attr().as_str(),
+                    call.arguments().args(),
+                    call.arguments().keywords(),
                 ) {
-                    ("append", [arg], []) => {
+                    ("append", items0, items1)
+                        if let Some([arg]) = items0.as_array()
+                            && let Some([]) = items1.as_array() =>
+                    {
                         let value = self.expr(arg)?;
                         if !matches!(value.ty, Type::Int | Type::Bool | Type::IntEnum(_)) {
-                            return Err(self.unsupported_builtin("bytearray.append", call));
+                            return Err(self.unsupported_builtin("bytearray.append", &call));
                         }
-                        args.push(self.index_value(value, arg)?);
+                        args.push(self.index_value(value, &arg)?);
                         Builtin::ByteArrayAppend
                     }
-                    ("extend", [arg], []) => {
+                    ("extend", items0, items1)
+                        if let Some([arg]) = items0.as_array()
+                            && let Some([]) = items1.as_array() =>
+                    {
                         let value = self.expr(arg)?;
                         if !matches!(value.ty, Type::Bytes | Type::ByteArray) {
-                            return Err(self.unsupported_builtin("bytearray.extend", call));
+                            return Err(self.unsupported_builtin("bytearray.extend", &call));
                         }
                         args.push(value);
                         Builtin::ByteArrayExtend { augmented: false }
                     }
-                    ("reverse", [], []) => Builtin::ByteArrayReverse,
-                    _ => return Err(self.unsupported_builtin("bytearray method", call)),
+                    ("reverse", items0, items1)
+                        if let Some([]) = items0.as_array()
+                            && let Some([]) = items1.as_array() =>
+                    {
+                        Builtin::ByteArrayReverse
+                    }
+                    _ => return Err(self.unsupported_builtin("bytearray method", &call)),
                 };
                 return Ok(Expr {
                     ty: Type::None,
@@ -18150,25 +18505,25 @@ impl<'a> Checker<'a> {
             if let Type::BinaryStruct(id) = receiver.ty {
                 return self.binary_struct_call(
                     call,
-                    attribute.attr.as_str(),
+                    attribute.attr().as_str(),
                     Some((receiver, id)),
                 );
             }
             if receiver.ty == Type::CsvRow {
-                if attribute.attr.as_str() == "get"
-                    && let [key] = call.arguments.args.as_ref()
-                    && call.arguments.keywords.is_empty()
+                if attribute.attr().as_str() == "get"
+                    && let Some([key]) = call.arguments().args().as_array()
+                    && call.arguments().keywords().is_empty()
                 {
                     return self.csv_field(receiver, key, false);
                 }
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "CSV rows support subscripting and get(key) only",
                 ));
             }
             if receiver.ty == Type::CsvWriter {
-                return self.csv_write(call, attribute.attr.as_str(), receiver);
+                return self.csv_write(call, attribute.attr().as_str(), receiver);
             }
             if matches!(receiver.ty, Type::Union(_))
                 && matches!(
@@ -18194,12 +18549,12 @@ impl<'a> Checker<'a> {
                 return self.regex_method(receiver, attribute, call);
             }
             if matches!(receiver.ty, Type::Str | Type::StrLiteral(_))
-                && attribute.attr.as_str() == "encode"
+                && attribute.attr().as_str() == "encode"
             {
                 return self.str_encode(Self::string_value(receiver), call);
             }
             if receiver.ty == Type::Bytes
-                && let Some(mode) = text::strip_mode(attribute.attr.as_str())
+                && let Some(mode) = text::strip_mode(attribute.attr().as_str())
             {
                 let chars = self.types.optional(Type::Bytes);
                 let params = [ParameterKind::PositionalOnly.parameter(
@@ -18210,18 +18565,24 @@ impl<'a> Checker<'a> {
                 let args = self.arguments(call, &params, Some(receiver))?;
                 return Ok(self.ordered_builtin(Builtin::BytesStrip(mode), Type::Bytes, args));
             }
-            if receiver.ty == Type::Bytes && attribute.attr.as_str() == "split" {
+            if receiver.ty == Type::Bytes && attribute.attr().as_str() == "split" {
                 let params = text::split_parameters(self.types.optional(Type::Bytes));
                 let args = self.arguments(call, &params, Some(receiver))?;
                 let returns = self.types.list(Type::Bytes);
                 return Ok(self.ordered_builtin(Builtin::BytesSplit, returns, args));
             }
-            if receiver.ty == Type::Bytes && attribute.attr.as_str() == "decode" {
-                if call.arguments.keywords.is_empty() {
-                    let builtin = match call.arguments.args.as_ref() {
-                        [] => Some(Builtin::Decode),
-                        [ast::Expr::StringLiteral(s)] => codecs::bytes_decoder(s.value.to_str())
-                            .filter(|op| matches!(op, Builtin::Decode | Builtin::DecodeAscii)),
+            if receiver.ty == Type::Bytes && attribute.attr().as_str() == "decode" {
+                if call.arguments().keywords().is_empty() {
+                    let builtin = match call.arguments().args() {
+                        items0 if let Some([]) = items0.as_array() => Some(Builtin::Decode),
+                        items0
+                            if let Some([ast::ExprKind::StringLiteral(s)]) = items0
+                                .as_array()
+                                .map(|nodes| nodes.map(|node| node.classify())) =>
+                        {
+                            codecs::bytes_decoder(s.value().to_str())
+                                .filter(|op| matches!(op, Builtin::Decode | Builtin::DecodeAscii))
+                        }
                         _ => None,
                     };
                     if let Some(builtin) = builtin {
@@ -18231,12 +18592,12 @@ impl<'a> Checker<'a> {
                         });
                     }
                 }
-                if !call.arguments.args.is_empty()
+                if !call.arguments().args().is_empty()
                     || call
-                        .arguments
-                        .keywords
+                        .arguments()
+                        .keywords()
                         .iter()
-                        .any(|kw| kw.arg.as_deref() == Some("encoding"))
+                        .any(|kw| kw.arg().as_deref() == Some("encoding"))
                 {
                     let params = [
                         parameter("encoding", Type::Str, None),
@@ -18281,11 +18642,11 @@ impl<'a> Checker<'a> {
             if receiver.ty == Type::CodecWriter {
                 return self.codec_writer_method(receiver, attribute, call);
             }
-            let method = attribute.attr.as_str();
+            let method = attribute.attr().as_str();
             if receiver.ty == Type::Float && method == "hex" {
-                return Err(self.unsupported_builtin("float.hex", call));
+                return Err(self.unsupported_builtin("float.hex", &call));
             }
-            if receiver.ty == Type::Float && method == "is_integer" && call.arguments.is_empty() {
+            if receiver.ty == Type::Float && method == "is_integer" && call.arguments().is_empty() {
                 return Ok(Expr {
                     ty: Type::Bool,
                     kind: ExprKind::Builtin(Builtin::FloatIsInteger, vec![receiver]),
@@ -18293,8 +18654,8 @@ impl<'a> Checker<'a> {
             }
             if (method == "to_bytes"
                 || (matches!(method, "bit_count" | "bit_length" | "__hash__")
-                    && call.arguments.args.is_empty()
-                    && call.arguments.keywords.is_empty()))
+                    && call.arguments().args().is_empty()
+                    && call.arguments().keywords().is_empty()))
                 && (matches!(receiver.ty, Type::Int | Type::Bool)
                     || self.types.is_bool_or_int(receiver.ty))
             {
@@ -18321,7 +18682,7 @@ impl<'a> Checker<'a> {
                 ];
                 let args = self
                     .arguments(call, &params, Some(receiver))
-                    .map_err(|_| self.unsupported_builtin("int.to_bytes", call))?;
+                    .map_err(|_| self.unsupported_builtin("int.to_bytes", &call))?;
                 return Ok(self.ordered_builtin(Builtin::IntToBytes, Type::Bytes, args));
             }
             if receiver.ty == Type::SqliteConnection {
@@ -18330,17 +18691,17 @@ impl<'a> Checker<'a> {
             if receiver.ty == Type::Hash {
                 return self.hash_method(receiver, attribute, call);
             }
-            if receiver.ty == Type::JsonEncoder && attribute.attr.as_str() == "encode" {
+            if receiver.ty == Type::JsonEncoder && attribute.attr().as_str() == "encode" {
                 return self.json_encoder_method(receiver, call);
             }
-            if receiver.ty == Type::JsonDecoder && attribute.attr.as_str() == "decode" {
+            if receiver.ty == Type::JsonDecoder && attribute.attr().as_str() == "decode" {
                 let args =
                     self.arguments(call, &[parameter("s", Type::Str, None)], Some(receiver))?;
                 return Ok(self.ordered_builtin(Builtin::JsonDecoderDecode, Type::JsonRoot, args));
             }
             if receiver.ty == Type::ZipInfo
-                && attribute.attr.as_str() == "is_dir"
-                && call.arguments.is_empty()
+                && attribute.attr().as_str() == "is_dir"
+                && call.arguments().is_empty()
             {
                 return Ok(Expr {
                     ty: Type::Bool,
@@ -18350,8 +18711,8 @@ impl<'a> Checker<'a> {
             if receiver.ty == Type::ZipFile {
                 return self.zipfile_method(receiver, attribute, call);
             }
-            if calendar::unsupported_member(receiver.ty, attribute.attr.as_str()) {
-                return Err(self.unsupported_builtin("datetime instance member", attribute));
+            if calendar::unsupported_member(receiver.ty, attribute.attr().as_str()) {
+                return Err(self.unsupported_builtin("datetime instance member", &attribute));
             }
             if let Type::Calendar(kind) = receiver.ty {
                 return self.calendar_method(kind, receiver, attribute, call);
@@ -18366,21 +18727,22 @@ impl<'a> Checker<'a> {
                 return self.log_record_method(receiver, attribute, call);
             }
             if receiver.ty == Type::ExitStack {
-                return self.exit_stack_method(receiver, attribute.attr.as_str(), call);
+                return self.exit_stack_method(receiver, attribute.attr().as_str(), call);
             }
             if receiver.ty == Type::HandlerLock {
-                return self.handler_lock_method(receiver, attribute.attr.as_str(), call);
+                return self.handler_lock_method(receiver, attribute.attr().as_str(), call);
             }
             if receiver.ty == Type::Logger {
                 return self.logger_method(receiver, attribute, call);
             }
             if matches!(receiver.ty, Type::Str | Type::StrLiteral(_) | Type::Bytes)
-                && let Some(op) = text::search_operation(receiver.ty, attribute.attr.as_str(), call)
+                && let Some(op) =
+                    text::search_operation(receiver.ty, attribute.attr().as_str(), call)
             {
                 return self.search_method(receiver, op, call);
             }
             if matches!(
-                attribute.attr.as_str(),
+                attribute.attr().as_str(),
                 "splitlines"
                     | "capitalize"
                     | "title"
@@ -18400,47 +18762,50 @@ impl<'a> Checker<'a> {
             {
                 let value = self.splitlines_or_unary_text(
                     Self::string_value(receiver),
-                    attribute.attr.as_str(),
+                    attribute.attr().as_str(),
                     call,
                 )?;
                 return Ok(value);
             }
-            if attribute.attr.as_str() == "expandtabs"
+            if attribute.attr().as_str() == "expandtabs"
                 && matches!(receiver.ty, Type::Str | Type::StrLiteral(_))
             {
                 return self.expandtabs(Self::string_value(receiver), call);
             }
             if receiver.ty == Type::BuiltinClass
-                && matches!(attribute.attr.as_str(), "removeprefix" | "removesuffix")
+                && matches!(attribute.attr().as_str(), "removeprefix" | "removesuffix")
                 && self.graph.session.is_known_class(
                     self.module,
-                    &attribute.value,
+                    attribute.value(),
                     ty_python_semantic::types::KnownClass::Str,
                 )
             {
                 return Err(self.unsupported_call(call));
             }
             if matches!(
-                attribute.attr.as_str(),
+                attribute.attr().as_str(),
                 "lower" | "upper" | "index" | "partition" | "rpartition"
             ) && matches!(receiver.ty, Type::Str | Type::StrLiteral(_))
             {
-                let value =
-                    self.text_method(Self::string_value(receiver), attribute.attr.as_str(), call)?;
+                let value = self.text_method(
+                    Self::string_value(receiver),
+                    attribute.attr().as_str(),
+                    call,
+                )?;
                 return Ok(value);
             }
-            if attribute.attr.as_str() == "format"
+            if attribute.attr().as_str() == "format"
                 && matches!(receiver.ty, Type::Str | Type::StrLiteral(_))
             {
                 return self.string_format_call(Self::string_value(receiver), call, attribute);
             }
-            if attribute.attr.as_str() == "translate"
+            if attribute.attr().as_str() == "translate"
                 && matches!(receiver.ty, Type::Str | Type::StrLiteral(_))
             {
                 return self.translate_method(Self::string_value(receiver), call);
             }
             if matches!(receiver.ty, Type::Str | Type::JsonRoot | Type::JsonValue) {
-                match attribute.attr.as_str() {
+                match attribute.attr().as_str() {
                     "join" if receiver.ty == Type::Str => return self.join_call(receiver, call),
                     "replace" if receiver.ty == Type::Str => {
                         let value = self.replace_call(receiver, call)?;
@@ -18448,7 +18813,7 @@ impl<'a> Checker<'a> {
                     }
                     "split" | "rsplit" | "strip" | "lstrip" | "rstrip" | "startswith"
                     | "endswith" | "find" | "partition" | "rpartition" => {
-                        let name = attribute.attr.as_str();
+                        let name = attribute.attr().as_str();
                         let receiver = if receiver.ty == Type::Str {
                             receiver
                         } else {
@@ -18460,18 +18825,18 @@ impl<'a> Checker<'a> {
                     _ => {}
                 }
             }
-            if attribute.attr.as_str() == "__missing__"
+            if attribute.attr().as_str() == "__missing__"
                 && self.types.is_default_sequence_dict(receiver.ty)
             {
-                return self.defaultdict_missing(call, receiver, &call.arguments.args);
+                return self.defaultdict_missing(call, receiver, call.arguments().args());
             }
-            if attribute.attr.as_str() == "get"
+            if attribute.attr().as_str() == "get"
                 && let Some(entries) = self.types.read_only_entries(receiver.ty)
             {
                 return self.read_only_get(receiver, entries, call);
             }
             if self.types.is_counter(receiver.ty) {
-                match attribute.attr.as_str() {
+                match attribute.attr().as_str() {
                     "elements" => return self.counter_elements(call, Some(receiver)),
                     "most_common" => return self.counter_most_common(call, Some(receiver)),
                     "update" => return self.counter(call, Some(receiver), None),
@@ -18479,7 +18844,8 @@ impl<'a> Checker<'a> {
                         return self.counter_counts(call, Some(receiver), None, Binary::Subtract);
                     }
                     "total"
-                        if call.arguments.args.is_empty() && call.arguments.keywords.is_empty() =>
+                        if call.arguments().args().is_empty()
+                            && call.arguments().keywords().is_empty() =>
                     {
                         return Ok(Expr {
                             ty: Type::Int,
@@ -18489,29 +18855,29 @@ impl<'a> Checker<'a> {
                     _ => {}
                 }
             }
-            if attribute.attr.as_str() == "update"
+            if attribute.attr().as_str() == "update"
                 && let Some((key, value)) = self.types.mapping(receiver.ty)
             {
                 return self.dict_update(call, receiver, key, value);
             }
-            if attribute.attr.as_str() == "reverse" && self.types.element(receiver.ty).is_some() {
+            if attribute.attr().as_str() == "reverse" && self.types.element(receiver.ty).is_some() {
                 return self.sequence_reverse(stdlib::ReverseSequence::List, Some(receiver), call);
             }
-            if attribute.attr.as_str() == "sort" && self.types.element(receiver.ty).is_some() {
+            if attribute.attr().as_str() == "sort" && self.types.element(receiver.ty).is_some() {
                 return self.list_sort(receiver, call);
             }
-            if attribute.attr.as_str() == "union"
+            if attribute.attr().as_str() == "union"
                 && let Some(key) = self.types.set_element(receiver.ty)
             {
-                let [arg] = call.arguments.args.as_ref() else {
-                    return Err(self.unsupported_builtin("set.union", call));
+                let Some([arg]) = call.arguments().args().as_array() else {
+                    return Err(self.unsupported_builtin("set.union", &call));
                 };
-                if !call.arguments.keywords.is_empty() || arg.is_starred_expr() {
-                    return Err(self.unsupported_builtin("set.union", call));
+                if !call.arguments().keywords().is_empty() || arg.is_starred_expr() {
+                    return Err(self.unsupported_builtin("set.union", &call));
                 }
                 let (other, other_key) = self.union_operand(arg)?;
                 if other_key != Some(key) {
-                    return Err(self.unsupported_builtin("set.union", call));
+                    return Err(self.unsupported_builtin("set.union", &call));
                 }
                 return Ok(Expr {
                     ty: receiver.ty,
@@ -18522,35 +18888,37 @@ impl<'a> Checker<'a> {
                 receiver.ty,
                 Type::Context | Type::ContextVar(_) | Type::ContextToken(_)
             ) {
-                return self.context_method(receiver, attribute.attr.as_str(), call);
+                return self.context_method(receiver, attribute.attr().as_str(), call);
             }
             if self.types.is_io_union(receiver.ty) {
-                let name = attribute.attr.as_str();
+                let name = attribute.attr().as_str();
                 if name == "write"
-                    && let [data] = call.arguments.args.as_ref()
-                    && call.arguments.keywords.is_empty()
+                    && let Some([data]) = call.arguments().args().as_array()
+                    && call.arguments().keywords().is_empty()
                     && !data.is_starred_expr()
                 {
                     let data = self.expr(data)?;
                     return self.io_write(receiver, data, call);
                 }
-                let size = match (name, call.arguments.args.as_ref()) {
-                    ("read", [arg])
-                        if call.arguments.keywords.is_empty() && !arg.is_starred_expr() =>
+                let size = match (name, call.arguments().args()) {
+                    ("read", items0)
+                        if let Some([arg]) = items0.as_array()
+                            && call.arguments().keywords().is_empty()
+                            && !arg.is_starred_expr() =>
                     {
                         Some(self.expr_expected(arg, Type::Int)?)
                     }
                     _ => None,
                 };
                 if !matches!(name, "closed" | "encoding" | "errors")
-                    && (call.arguments.is_empty() || size.is_some())
+                    && (call.arguments().is_empty() || size.is_some())
                     && let Some(value) = self.io_operation(receiver, name, size)
                 {
                     return Ok(value);
                 }
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "narrow IO[Any] to a supported text or binary stream before this operation",
                 ));
             }
@@ -18560,7 +18928,7 @@ impl<'a> Checker<'a> {
             if matches!(
                 receiver.ty,
                 Type::TextIO | Type::TextWrapper | Type::StringIO
-            ) && attribute.attr.as_str() == "readlines"
+            ) && attribute.attr().as_str() == "readlines"
             {
                 return self.text_readlines(receiver, call);
             }
@@ -18568,30 +18936,31 @@ impl<'a> Checker<'a> {
                 receiver.ty,
                 Type::TextIO | Type::TextWrapper | Type::BinaryIO | Type::BytesIO
             ) && let Some(value) =
-                self.stream_method(&receiver, attribute.attr.as_str(), call)?
+                self.stream_method(&receiver, attribute.attr().as_str(), call)?
             {
                 return Ok(value);
             }
             if receiver.ty == Type::StringIO
                 && matches!(
-                    attribute.attr.as_str(),
+                    attribute.attr().as_str(),
                     "getvalue" | "read" | "readline" | "seek" | "tell" | "truncate"
                 )
             {
-                return self.string_io_method(receiver, attribute.attr.as_str(), call);
+                return self.string_io_method(receiver, attribute.attr().as_str(), call);
             }
-            if attribute.attr.as_str() == "fromkeys" && self.types.mapping(receiver.ty).is_some() {
+            if attribute.attr().as_str() == "fromkeys" && self.types.mapping(receiver.ty).is_some()
+            {
                 return self.dict_fromkeys(call, None, Some(receiver));
             }
-            if receiver.ty == Type::BinaryIO && attribute.attr.as_str() == "writelines" {
-                return Err(self.unsupported_builtin("binary writelines", call));
+            if receiver.ty == Type::BinaryIO && attribute.attr().as_str() == "writelines" {
+                return Err(self.unsupported_builtin("binary writelines", &call));
             }
-            if attribute.attr.as_str() == "__getitem__"
+            if attribute.attr().as_str() == "__getitem__"
                 && let Some((key, value)) = self.types.mapping(receiver.ty)
                 && receiver.ty == self.types.dict(key, value)
             {
-                if let [index] = call.arguments.args.as_ref()
-                    && call.arguments.keywords.is_empty()
+                if let Some([index]) = call.arguments().args().as_array()
+                    && call.arguments().keywords().is_empty()
                 {
                     return self.dict_subscript(receiver, index, key, value);
                 }
@@ -18603,7 +18972,7 @@ impl<'a> Checker<'a> {
             self.reject_builtin_keywords(call)?;
             if receiver.ty == Type::StringIO
                 && let Some(value) =
-                    self.string_io_protocol(&receiver, attribute.attr.as_str(), call)?
+                    self.string_io_protocol(&receiver, attribute.attr().as_str(), call)?
             {
                 return Ok(value);
             }
@@ -18614,13 +18983,15 @@ impl<'a> Checker<'a> {
                 let binary = matches!(receiver.ty, Type::BinaryIO | Type::BytesIO);
                 let data_type = if binary { Type::Bytes } else { Type::Str };
                 if binary
-                    && attribute.attr.as_str() == "seek"
-                    && let [offset, rest @ ..] = call.arguments.args.as_ref()
+                    && attribute.attr().as_str() == "seek"
+                    && let Some(([offset], rest)) = call.arguments().args().split_first_chunk()
                     && rest.len() <= 1
                 {
                     let offset = self.expr_expected(offset, Type::Int)?;
                     let whence = match rest {
-                        [whence] => self.expr_expected(whence, Type::Int)?,
+                        items0 if let Some([whence]) = items0.as_array() => {
+                            self.expr_expected(whence, Type::Int)?
+                        }
                         _ => Expr::integer(0),
                     };
                     return Ok(Expr {
@@ -18632,16 +19003,16 @@ impl<'a> Checker<'a> {
                     });
                 }
                 // BytesIO has no raw device to refill, so read1 uses its ordinary memory read.
-                let method = match (receiver.ty, attribute.attr.as_str()) {
+                let method = match (receiver.ty, attribute.attr().as_str()) {
                     (Type::BytesIO, "read1") => "read",
                     (_, method) => method,
                 };
-                let (builtin, ty) = match (method, call.arguments.args.len()) {
+                let (builtin, ty) = match (method, call.arguments().args().len()) {
                     ("getbuffer", _) if receiver.ty == Type::BytesIO => {
-                        return Err(self.unsupported_builtin("BytesIO.getbuffer", call));
+                        return Err(self.unsupported_builtin("BytesIO.getbuffer", &call));
                     }
                     ("readinto", _) if binary => {
-                        return Err(self.unsupported_builtin("binary readinto", call));
+                        return Err(self.unsupported_builtin("binary readinto", &call));
                     }
                     ("read", 0) => (
                         if binary {
@@ -18657,7 +19028,7 @@ impl<'a> Checker<'a> {
                     ("getvalue", 0) if binary => (Builtin::BytesIoValue, Type::Bytes),
                     ("readline", 0) => (Builtin::FileReadline, data_type),
                     ("writelines", 1) if !binary => {
-                        return self.text_writelines(receiver, &call.arguments.args[0]);
+                        return self.text_writelines(receiver, call.arguments().args().at(0));
                     }
                     ("write", 1) => (
                         if binary {
@@ -18673,17 +19044,17 @@ impl<'a> Checker<'a> {
                     _ => {
                         return Err(error(
                             self.source,
-                            call,
+                            &call,
                             &format!(
                                 "{}: {}",
-                                attribute.attr,
+                                attribute.attr(),
                                 "supported file methods are read([size]), readline(), text readlines([hint]), write(data), text writelines(lines), flush(), and close()"
                             ),
                         ));
                     }
                 };
                 let mut args = vec![receiver];
-                if let Some(value) = call.arguments.args.first() {
+                if let Some(value) = call.arguments().args().first() {
                     let parameter =
                         if matches!(builtin, Builtin::BinaryReadSize | Builtin::TextReadSize) {
                             Type::Int
@@ -18695,7 +19066,7 @@ impl<'a> Checker<'a> {
                         args.push(if self.types.byte_buffer(data.ty) {
                             self.buffer_snapshot(data)
                         } else {
-                            self.coerce(data, parameter, value)?
+                            self.coerce(data, parameter, &value)?
                         });
                     } else {
                         args.push(self.expr_expected(value, parameter)?);
@@ -18707,23 +19078,23 @@ impl<'a> Checker<'a> {
                 });
             }
             if receiver.ty == Type::Bytes
-                && matches!(attribute.attr.as_str(), "startswith" | "endswith")
-                && let [arg] = call.arguments.args.as_ref()
+                && matches!(attribute.attr().as_str(), "startswith" | "endswith")
+                && let Some([arg]) = call.arguments().args().as_array()
             {
                 let affix = self.expr_expected(arg, Type::Bytes)?;
                 return Ok(Expr {
                     ty: Type::Bool,
                     kind: ExprKind::Builtin(
                         Builtin::BytesAffix {
-                            suffix: attribute.attr.as_str() == "endswith",
+                            suffix: attribute.attr().as_str() == "endswith",
                         },
                         vec![receiver, affix],
                     ),
                 });
             }
             if receiver.ty == Type::Bytes
-                && attribute.attr.as_str() == "hex"
-                && call.arguments.is_empty()
+                && attribute.attr().as_str() == "hex"
+                && call.arguments().is_empty()
             {
                 return Ok(Expr {
                     ty: Type::Str,
@@ -18731,80 +19102,81 @@ impl<'a> Checker<'a> {
                 });
             }
             if let Type::WeakKeyDict(id) = receiver.ty {
-                if attribute.attr.as_str() != "get"
-                    || call.arguments.args.len() != 1
-                    || !call.arguments.keywords.is_empty()
+                if attribute.attr().as_str() != "get"
+                    || call.arguments().args().len() != 1
+                    || !call.arguments().keywords().is_empty()
                 {
                     return Err(error(
                         self.source,
-                        call,
+                        &call,
                         "expected WeakKeyDictionary.get(key)",
                     ));
                 }
-                let key = self.weak_dictionary_key(&call.arguments.args[0])?;
+                let key = self.weak_dictionary_key(call.arguments().args().at(0))?;
                 if key.ty == Type::Int {
                     return Ok(Self::weak_int_error(vec![receiver, key]));
                 }
                 let value = self.types.weak_value(id).ok_or_else(|| {
                     error(
                         self.source,
-                        call,
+                        &call,
                         "weak dictionary value type needs a prior store",
                     )
                 })?;
-                return self.weak_operation(receiver, key, None, self.types.optional(value), call);
+                return self.weak_operation(receiver, key, None, self.types.optional(value), &call);
             }
             if let Some((key_type, value_type)) = self.types.mapping(receiver.ty) {
-                if attribute.attr.as_str() == "popitem" {
-                    return self.dict_popitem(call, receiver, &call.arguments.args);
+                if attribute.attr().as_str() == "popitem" {
+                    return self.dict_popitem(call, receiver, call.arguments().args());
                 }
-                if attribute.attr.as_str() == "copy" {
-                    if !call.arguments.is_empty() {
-                        return Err(error(self.source, call, "dict.copy() takes no arguments"));
+                if attribute.attr().as_str() == "copy" {
+                    if !call.arguments().is_empty() {
+                        return Err(error(self.source, &call, "dict.copy() takes no arguments"));
                     }
                     return Ok(Expr {
                         ty: receiver.ty,
                         kind: ExprKind::Builtin(Builtin::DictCopy, vec![receiver]),
                     });
                 }
-                if attribute.attr.as_str() == "setdefault" {
-                    return self.dict_setdefault(call, receiver, &call.arguments.args);
+                if attribute.attr().as_str() == "setdefault" {
+                    return self.dict_setdefault(call, receiver, call.arguments().args());
                 }
-                if attribute.attr.as_str() == "clear"
-                    && call.arguments.args.is_empty()
-                    && call.arguments.keywords.is_empty()
+                if attribute.attr().as_str() == "clear"
+                    && call.arguments().args().is_empty()
+                    && call.arguments().keywords().is_empty()
                 {
                     return Ok(Expr {
                         ty: Type::None,
                         kind: ExprKind::Builtin(Builtin::DictClear, vec![receiver]),
                     });
                 }
-                if attribute.attr.as_str() == "keys"
-                    && call.arguments.args.is_empty()
+                if attribute.attr().as_str() == "keys"
+                    && call.arguments().args().is_empty()
                     && let Some(view) = key_view
                 {
                     *view = true;
                     return Ok(receiver);
                 }
-                if matches!(attribute.attr.as_str(), "keys" | "values" | "items")
-                    && call.arguments.is_empty()
+                if matches!(attribute.attr().as_str(), "keys" | "values" | "items")
+                    && call.arguments().is_empty()
                 {
-                    return Err(self.unsupported_builtin("dictionary view", call));
+                    return Err(self.unsupported_builtin("dictionary view", &call));
                 }
-                let pop = attribute.attr.as_str() == "pop";
-                if (!pop && attribute.attr.as_str() != "get")
-                    || !(1..=2).contains(&call.arguments.args.len())
+                let pop = attribute.attr().as_str() == "pop";
+                if (!pop && attribute.attr().as_str() != "get")
+                    || !(1..=2).contains(&call.arguments().args().len())
                 {
                     return Err(error(
                         self.source,
-                        call,
+                        &call,
                         "supported dictionary methods are clear(), copy(), update(), get(key[, default]), pop(key[, default]), popitem() on plain dictionaries, loop-head items(), and keys() in a key union",
                     ));
                 }
                 let integer = (!pop && matches!(key_type, Type::IntEnum(_))).then_some(Type::Int);
-                let key = self.expr_expected_or(&call.arguments.args[0], key_type, integer)?;
+                let key =
+                    self.expr_expected_or(call.arguments().args().at(0), key_type, integer)?;
                 if !pop
-                    && call.arguments.args.len() == 1
+                    && call.arguments().args().len() == 1
                     && let Some(capture) = self.projected_group(&receiver, &key)
                 {
                     return Ok(capture);
@@ -18825,7 +19197,7 @@ impl<'a> Checker<'a> {
                         Builtin::DictGetDefault
                     }
                 };
-                let (builtin, ty) = if let Some(default) = call.arguments.args.get(1) {
+                let (builtin, ty) = if let Some(default) = call.arguments().args().get(1) {
                     let default = self.expr_expected(default, optional)?;
                     if optional == value_type {
                         args.push(default);
@@ -18858,60 +19230,66 @@ impl<'a> Checker<'a> {
                 return Ok(value);
             }
             if let Some(method) = self.unsupported_set_method(attribute, Some(receiver.ty)) {
-                return Err(self.unsupported_builtin(method, call));
+                return Err(self.unsupported_builtin(method, &call));
             }
             if let Some(element) = self.types.set_element(receiver.ty) {
-                if attribute.attr.as_str() == "clear"
-                    && call.arguments.args.is_empty()
-                    && call.arguments.keywords.is_empty()
+                if attribute.attr().as_str() == "clear"
+                    && call.arguments().args().is_empty()
+                    && call.arguments().keywords().is_empty()
                 {
                     return Ok(Expr {
                         ty: Type::None,
                         kind: ExprKind::Builtin(Builtin::SetClear, vec![receiver]),
                     });
                 }
-                let builtin = match attribute.attr.as_str() {
+                let builtin = match attribute.attr().as_str() {
                     "intersection"
-                        if call.arguments.args.len() == 1 && call.arguments.keywords.is_empty() =>
+                        if call.arguments().args().len() == 1
+                            && call.arguments().keywords().is_empty() =>
                     {
-                        return self.intersect_set(receiver, &call.arguments.args[0], element);
+                        return self.intersect_set(
+                            receiver,
+                            call.arguments().args().at(0),
+                            element,
+                        );
                     }
-                    "add" if call.arguments.args.len() == 1 => Builtin::SetAdd,
-                    "discard" if call.arguments.args.len() == 1 => Builtin::SetDiscard,
+                    "add" if call.arguments().args().len() == 1 => Builtin::SetAdd,
+                    "discard" if call.arguments().args().len() == 1 => Builtin::SetDiscard,
                     "update"
-                        if call.arguments.args.len() == 1 && call.arguments.keywords.is_empty() =>
+                        if call.arguments().args().len() == 1
+                            && call.arguments().keywords().is_empty() =>
                     {
                         Builtin::SetUpdate
                     }
                     _ => {
                         return Err(error(
                             self.source,
-                            call,
+                            &call,
                             &format!(
                                 "{}: {}",
-                                attribute.attr,
+                                attribute.attr(),
                                 "supported set methods are add(value), clear(), discard(value), update(other_set) and intersection(iterable)"
                             ),
                         ));
                     }
                 };
                 let stopped = self.terminating_operand(&receiver);
-                let arg = &call.arguments.args[0];
+                let arg = &call.arguments().args().at(0);
                 let value = if !stopped
                     && matches!(builtin, Builtin::SetAdd)
                     && let Some(owner) = self.inferred_storage(&receiver)
                 {
-                    self.inserted_operand(&owner, false, arg, element)?
+                    self.inserted_operand(&owner, false, *arg, element)?
                 } else {
                     self.expr_in_context(
-                        arg,
+                        *arg,
                         if matches!(builtin, Builtin::SetUpdate) {
                             receiver.ty
                         } else {
                             element
                         },
                         |_, _| stopped,
-                        Self::coerce,
+                        Self::coerce_expression,
                         self.value_declaration(&receiver),
                     )?
                 };
@@ -18931,13 +19309,13 @@ impl<'a> Checker<'a> {
             }
             if receiver.ty == Type::ObjectValue
                 && matches!(
-                    attribute.attr.as_str(),
+                    attribute.attr().as_str(),
                     "read" | "write" | "seek" | "tell" | "close" | "getvalue"
                 )
             {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "stream methods on an object value require an isinstance guard for io.BytesIO or io.StringIO",
                 ));
             }
@@ -18949,15 +19327,15 @@ impl<'a> Checker<'a> {
                 {
                     return Err(self.unsupported_call(call));
                 }
-                if attribute.attr.as_str() == "__repr__"
-                    && self.unshadowed_builtin(&attribute.value, "object")
+                if attribute.attr().as_str() == "__repr__"
+                    && self.unshadowed_builtin(attribute.value(), "object")
                     && self.graph.session.is_known_class(
                         self.module,
-                        &attribute.value,
+                        attribute.value(),
                         ty_python_semantic::types::KnownClass::Object,
                     )
                     && fixed_positional_arguments(call)
-                    && let [arg] = call.arguments.args.as_slice()
+                    && let Some([arg]) = call.arguments().args().as_array()
                 {
                     let value = self.expr(arg)?;
                     let base_repr = |value| Expr {
@@ -18985,7 +19363,7 @@ impl<'a> Checker<'a> {
                             vec![slot],
                         ));
                     }
-                    return Err(self.unsupported_builtin("object.__repr__", call));
+                    return Err(self.unsupported_builtin("object.__repr__", &call));
                 }
                 return Err(self.unsupported_call(call));
             };
@@ -18995,35 +19373,37 @@ impl<'a> Checker<'a> {
                 Builtin::Append
             };
             let declaration = self.value_declaration(&receiver);
-            if attribute.attr.as_str() == "extend" && call.arguments.args.len() == 1 {
+            if attribute.attr().as_str() == "extend" && call.arguments().args().len() == 1 {
                 return self
                     .extend_list(
                         receiver,
-                        &call.arguments.args[0],
+                        call.arguments().args().at(0),
                         Some((attribute, call)),
                         append,
                     )
                     .map_err(|e| e.expected_from(declaration, call.range()));
             }
             let mut args = Vec::new();
-            let (builtin, ty) = match attribute.attr.as_str() {
+            let (builtin, ty) = match attribute.attr().as_str() {
                 "append" | "insert" => {
                     let (operation, arg) =
-                        match (attribute.attr.as_str(), call.arguments.args.as_ref()) {
-                            ("append", [arg]) => (append, arg),
-                            ("insert", [index, arg]) => {
+                        match (attribute.attr().as_str(), call.arguments().args()) {
+                            ("append", items0) if let Some([arg]) = items0.as_array() => {
+                                (append, arg)
+                            }
+                            ("insert", items0) if let Some([index, arg]) = items0.as_array() => {
                                 args.push(self.expr_expected(index, Type::Int)?);
                                 (Builtin::ListInsert, arg)
                             }
                             _ => {
                                 return Err(error(
                                     self.source,
-                                    call,
+                                    &call,
                                     "expected append(value) or insert(index, value)",
                                 ));
                             }
                         };
-                    let coerce_item = Self::coerce;
+                    let coerce_item = Self::coerce_expression;
                     let value = if let Some(ValueSource::InferredListReturn(function)) = self.value_source(&receiver)
                         && let Some(inference) = self.inference
                         && element != Type::ObjectValue
@@ -19055,7 +19435,7 @@ impl<'a> Checker<'a> {
                             // caller cannot constrain every incoming list.
                             let item = (arg.is_literal_expr()
                                 && self.graph.session.operand_types(self.module)
-                                    .unconditional_parameter(&attribute.value).is_some())
+                                    .unconditional_parameter(attribute.value()).is_some())
                                 .then_some(value.ty);
                             inference.demand_list_write(function, index, receiver.ty, item, self.types);
                         }
@@ -19074,7 +19454,7 @@ impl<'a> Checker<'a> {
                         {
                             inference.layout_changed();
                         }
-                        self.coerce(value, element, arg)?
+                        self.coerce(value, element, &arg)?
                     } else if let Some(owner) = self.inferred_storage(&receiver)
                     {
                         self.inserted_operand(&owner, false, arg, element)?
@@ -19102,32 +19482,38 @@ impl<'a> Checker<'a> {
                     (operation, Type::None)
                 }
                 "copy" => {
-                    if !call.arguments.is_empty() {
-                        return Err(error(self.source, call, "list.copy() takes no arguments"));
+                    if !call.arguments().is_empty() {
+                        return Err(error(self.source, &call, "list.copy() takes no arguments"));
                     }
                     return Ok(self.list_snapshot(receiver));
                 }
-                "pop" if call.arguments.args.is_empty() && call.arguments.keywords.is_empty() => {
+                "pop"
+                    if call.arguments().args().is_empty()
+                        && call.arguments().keywords().is_empty() =>
+                {
                     (Builtin::Pop, element)
                 }
-                "pop" if call.arguments.args.len() == 1 && call.arguments.keywords.is_empty() => {
+                "pop"
+                    if call.arguments().args().len() == 1
+                        && call.arguments().keywords().is_empty() =>
+                {
                     self.keep_module_list_layout(&receiver);
-                    args.push(self.integer_index(&call.arguments.args[0])?);
+                    args.push(self.integer_index(call.arguments().args().at(0))?);
                     (Builtin::ListRemoveIndex { delete: false }, element)
                 }
-                "clear" if call.arguments.args.is_empty() => (Builtin::ListClear, Type::None),
+                "clear" if call.arguments().args().is_empty() => (Builtin::ListClear, Type::None),
                 "index" => return self.list_index(receiver, element, call),
-                "remove" if element == Type::Str && call.arguments.args.len() == 1 => {
-                    args.push(self.expr_expected(&call.arguments.args[0], Type::Str)?);
+                "remove" if element == Type::Str && call.arguments().args().len() == 1 => {
+                    args.push(self.expr_expected(call.arguments().args().at(0), Type::Str)?);
                     (Builtin::StrListRemove, Type::None)
                 }
                 _ => {
                     return Err(error(
                         self.source,
-                        call,
+                        &call,
                         &format!(
                             "{}: {}",
-                            attribute.attr,
+                            attribute.attr(),
                             "supported list methods are append(value), insert(index, value), extend(iterable), copy(), pop([index]), and clear()"
                         ),
                     ));
@@ -19143,31 +19529,31 @@ impl<'a> Checker<'a> {
 
             return Ok(value);
         }
-        let ast::Expr::Name(name) = &*call.func else {
+        let ast::ExprKind::Name(name) = call.func().classify() else {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "only statically bound direct calls are supported",
             ));
         };
-        let name = name.id.as_str();
+        let name = name.id();
         if !crate::analysis::is_builtin_name(name) {
             return Err(self.unsupported_call(call));
         }
-        self.require_builtin(&call.func, name)?;
+        self.require_builtin(call.func(), name)?;
         self.named_builtin_call(call, name)
     }
 
     /// Dispatch after resolving a bare name or an explicit import from builtins.
-    fn named_builtin_call(&mut self, call: &ast::ExprCall, name: &str) -> Result<Expr, String> {
+    fn named_builtin_call(&mut self, call: ast::ExprCall<'_>, name: &str) -> Result<Expr, String> {
         if name == "print"
-            && let [field] = call.arguments.keywords.as_slice()
-            && (field.arg.as_deref() == Some("end")
-                || (field.arg.as_deref() == Some("file")
-                    && self.resolve(&field.value) == Some(Binding::Intrinsic(Intrinsic::Stderr))))
+            && let Some([field]) = call.arguments().keywords().as_array()
+            && (field.arg().as_deref() == Some("end")
+                || (field.arg().as_deref() == Some("file")
+                    && self.resolve(field.value()) == Some(Binding::Intrinsic(Intrinsic::Stderr))))
         {
             let mut values = Vec::new();
-            for arg in &call.arguments.args {
+            for arg in call.arguments().args() {
                 let mut value = self.evaluated_argument(arg)?;
                 if self.printed_path(value.ty) {
                     value = self.checked_string(value, call)?;
@@ -19184,14 +19570,14 @@ impl<'a> Checker<'a> {
                 ) {
                     return Err(error(
                         self.source,
-                        arg,
+                        &arg,
                         "print with end= or file=sys.stderr requires concrete scalar arguments",
                     ));
                 }
                 values.push(value);
             }
-            let builtin = if field.arg.as_deref() == Some("end") {
-                values.push(self.expr_expected(&field.value, Type::Str)?);
+            let builtin = if field.arg().as_deref() == Some("end") {
+                values.push(self.expr_expected(field.value(), Type::Str)?);
                 Builtin::PrintEnd
             } else {
                 Builtin::StderrLine
@@ -19203,16 +19589,16 @@ impl<'a> Checker<'a> {
         }
         // Passing stderr as a positional value displays the open text stream.
         if matches!(name, "print" | "repr" | "str")
-            && call.arguments.keywords.is_empty()
+            && call.arguments().keywords().is_empty()
             && call
-                .arguments
-                .args
+                .arguments()
+                .args()
                 .iter()
                 .any(|arg| self.resolve(arg) == Some(Binding::Intrinsic(Intrinsic::Stderr)))
-            && (name == "print" || call.arguments.args.len() == 1)
+            && (name == "print" || call.arguments().args().len() == 1)
         {
             let mut pieces = Vec::new();
-            for arg in &call.arguments.args {
+            for arg in call.arguments().args() {
                 if !pieces.is_empty() {
                     pieces.push(unpacking::string(" "));
                 }
@@ -19252,23 +19638,23 @@ impl<'a> Checker<'a> {
             });
         }
         if name == "print"
-            && let [field] = call.arguments.keywords.as_slice()
+            && let Some([field]) = call.arguments().keywords().as_array()
             && field
-                .arg
+                .arg()
                 .as_ref()
                 .is_some_and(|name| name.as_str() == "file")
-            && call.arguments.args.len() <= 1
+            && call.arguments().args().len() <= 1
         {
-            let text = match call.arguments.args.first() {
+            let text = match call.arguments().args().first() {
                 Some(text) => self.expr_expected(text, Type::Str)?,
                 None => unpacking::string(""),
             };
             let mut scope = calls::ArgumentScope::default();
             let text = scope.hold(self, text);
-            let file = self.expr(&field.value)?;
+            let file = self.expr(field.value())?;
             if !matches!(file.ty, Type::TextIO | Type::TextWrapper | Type::StringIO) {
                 return Err(
-                    self.unsupported_builtin("print(file=...) requires a text stream", field)
+                    self.unsupported_builtin("print(file=...) requires a text stream", &field)
                 );
             }
             let file = scope.hold(self, file);
@@ -19282,10 +19668,10 @@ impl<'a> Checker<'a> {
             return Ok(scope.finish(Expr::none()));
         }
         if name == "tuple"
-            && call.arguments.keywords.is_empty()
-            && let [source] = call.arguments.args.as_ref()
-            && (matches!(source, ast::Expr::Generator(_))
-                || matches!(source, ast::Expr::Call(input) if self.bound_callback_pipeline(input).is_some()))
+            && call.arguments().keywords().is_empty()
+            && let Some([source]) = call.arguments().args().as_array()
+            && (matches!(source.classify(), ast::ExprKind::Generator(_))
+                || matches!(source.classify(), ast::ExprKind::Call(input) if self.bound_callback_pipeline(input).is_some()))
         {
             // map and filter are consumed here. Pull once, in order, and
             // let the tuple buffer own completed fields through exceptions.
@@ -19298,15 +19684,15 @@ impl<'a> Checker<'a> {
             "pow" => return self.pow_call(call),
             "round" => return self.round_call(call),
             "next" => return self.next_cursor(call),
-            "iter" if call.arguments.args.len() == 1 => return self.iter_cursor(call),
-            "iter" if call.arguments.args.len() == 2 => return self.bytes_until(call),
+            "iter" if call.arguments().args().len() == 1 => return self.iter_cursor(call),
+            "iter" if call.arguments().args().len() == 2 => return self.bytes_until(call),
             "sum" => return self.sum_call(call),
             "min" | "max" => return self.extremum_call(call, name == "min"),
             "any" | "all" => return self.quantifier_call(call, name == "all"),
             "map" | "filter" | "zip" | "reversed" | "enumerate" | "range" => {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "iterator values require an immediate for, comprehension, list, tuple, sum, any, or all consumer",
                 ));
             }
@@ -19321,21 +19707,26 @@ impl<'a> Checker<'a> {
         let keywords = self.reject_builtin_keywords(call);
         if name == "bool" {
             keywords?;
-            return match call.arguments.args.as_ref() {
-                [] => Ok(Expr::boolean(false)),
-                [value] => self.condition_at(value, Some(call.into())),
+            return match call.arguments().args() {
+                items0 if let Some([]) = items0.as_array() => Ok(Expr::boolean(false)),
+                items0 if let Some([value]) = items0.as_array() => {
+                    self.condition_at(value, Some(call.into()))
+                }
                 _ => Err(error(
                     self.source,
-                    call,
+                    &call,
                     "bool accepts zero or one positional argument",
                 )),
             };
         }
         if name == "bytes" {
             keywords?;
-            let value = match call.arguments.args.as_ref() {
-                [text, ast::Expr::StringLiteral(encoding)]
-                    if is_utf8_codec(encoding.value.to_str()) =>
+            let value = match call.arguments().args() {
+                items0
+                    if let Some((text, ast::ExprKind::StringLiteral(encoding))) = items0
+                        .as_array()
+                        .map(|[node0, node1]| (node0, node1.classify()))
+                        && is_utf8_codec(encoding.value().to_str()) =>
                 {
                     let text = self.expr_expected(text, Type::Str)?;
                     return Ok(Expr {
@@ -19343,20 +19734,26 @@ impl<'a> Checker<'a> {
                         kind: ExprKind::Builtin(Builtin::Encode, vec![text]),
                     });
                 }
-                [] => {
+                items0 if let Some([]) = items0.as_array() => {
                     return Ok(Expr {
                         ty: Type::Bytes,
                         kind: ExprKind::Bytes(Vec::new()),
                     });
                 }
-                [value @ (ast::Expr::List(_) | ast::Expr::ListComp(_))] => {
-                    self.expr_expected(value, Type::ListInt)?
+                items0
+                    if let Some(
+                        [value @ (ast::ExprKind::List(_) | ast::ExprKind::ListComp(_))],
+                    ) = items0
+                        .as_array()
+                        .map(|nodes| nodes.map(|node| node.classify())) =>
+                {
+                    self.expr_expected(value.view(), Type::ListInt)?
                 }
-                [value] => self.expr(value)?,
+                items0 if let Some([value]) = items0.as_array() => self.expr(value)?,
                 _ => {
                     return Err(error(
                         self.source,
-                        call,
+                        &call,
                         "bytes expects no arguments, a size, a byte sequence, or str with a literal UTF-8 encoding",
                     ));
                 }
@@ -19367,8 +19764,8 @@ impl<'a> Checker<'a> {
                     .fields(value.ty)
                     .is_some_and(|fields| fields.iter().all(|&f| f == Type::Int))
             {
-                let input = self.iteration_value(value, false, call)?;
-                self.collect_list(input, false, Some(Type::Int), call)?
+                let input = self.iteration_value(value, false, &call)?;
+                self.collect_list(input, false, Some(Type::Int), &call)?
             } else {
                 value
             };
@@ -19377,11 +19774,11 @@ impl<'a> Checker<'a> {
                 Type::Int | Type::ListInt | Type::Bytes | Type::ByteArray
             ) {
                 if value.ty == Type::Unrepresented {
-                    return Err(self.unsupported_builtin(name, call));
+                    return Err(self.unsupported_builtin(name, &call));
                 }
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "bytes expects an int, bytes, bytearray, integer list, or integer tuple",
                 ));
             }
@@ -19390,28 +19787,29 @@ impl<'a> Checker<'a> {
                 kind: ExprKind::Builtin(Builtin::Bytes, vec![value]),
             });
         }
-        let tuple_dir =
-            name == "dir" && call.arguments.keywords.is_empty() && call.arguments.args.len() == 1;
+        let tuple_dir = name == "dir"
+            && call.arguments().keywords().is_empty()
+            && call.arguments().args().len() == 1;
         if tuple_dir {
-            let target = &call.arguments.args[0];
-            if let Some(Binding::Module(id)) = self.resolve(target)
+            let target = &call.arguments().args().at(0);
+            if let Some(Binding::Module(id)) = self.resolve(*target)
                 && let Some(names) = self.module_directory(id, call)
             {
                 return Ok(names);
             }
             // Static tuple declarations are only usable as constructors.
-            if self.unshadowed_builtin(target, "tuple")
+            if self.unshadowed_builtin(*target, "tuple")
                 || matches!(
-                    self.namedtuple_factory(self.resolve(target)),
+                    self.namedtuple_factory(self.resolve(*target)),
                     Some((crate::types::TupleOrigin::Declaration(_), _))
                 )
             {
-                return Err(self.unsupported_builtin("dir", call));
+                return Err(self.unsupported_builtin("dir", &call));
             }
         }
         let mut field_names = None;
-        let mut args = Vec::with_capacity(call.arguments.args.len());
-        for arg in &call.arguments.args {
+        let mut args = Vec::with_capacity(call.arguments().args().len());
+        for arg in call.arguments().args() {
             let value = match self.expr(arg) {
                 Ok(value) => value,
                 // Preserve this binder's original refusal on the live path.
@@ -19443,10 +19841,10 @@ impl<'a> Checker<'a> {
         }
         if name == "int"
             && args.len() == 1
-            && let [base] = call.arguments.keywords.as_ref()
-            && base.arg.as_deref() == Some("base")
+            && let Some([base]) = call.arguments().keywords().as_array()
+            && base.arg().as_deref() == Some("base")
         {
-            args.push(self.expr(&base.value)?);
+            args.push(self.expr(base.value())?);
         } else {
             keywords?;
         }
@@ -19454,7 +19852,7 @@ impl<'a> Checker<'a> {
             return self.checked_string(args.into_iter().next().unwrap(), call);
         }
         if name == "str"
-            && call.arguments.keywords.is_empty()
+            && call.arguments().keywords().is_empty()
             && let [bytes, encoding] = args.as_slice()
             && bytes.ty == Type::Bytes
             && let ExprKind::Str(name) = &encoding.kind
@@ -19469,7 +19867,7 @@ impl<'a> Checker<'a> {
             });
         }
         if tuple_dir && self.types.is_plain_or_declared_tuple(args[0].ty) {
-            return Err(self.unsupported_builtin("dir", call));
+            return Err(self.unsupported_builtin("dir", &call));
         }
         if let [operand] = args.as_slice()
             && name == "type"
@@ -19485,7 +19883,7 @@ impl<'a> Checker<'a> {
         }
         if name == "tuple"
             && let [value] = args.as_slice()
-            && let Some(tuple) = self.iterable_tuple(value, call)?
+            && let Some(tuple) = self.iterable_tuple(value, &call)?
         {
             return Ok(tuple);
         }
@@ -19533,7 +19931,7 @@ impl<'a> Checker<'a> {
         {
             // Query the type's slot, even when the implementation itself
             // has no reachable calls. The operand is still evaluated once.
-            return self.dispatch_record(class, value.clone(), call, |checker, layout, _| {
+            return self.dispatch_record(class, value.clone(), &call, |checker, layout, _| {
                 Ok(Expr::boolean(checker.classes.declares_call(layout)))
             });
         }
@@ -19577,7 +19975,7 @@ impl<'a> Checker<'a> {
         }
         if name == "hash" {
             let [value] = args.as_slice() else {
-                return Err(error(self.source, call, "hash requires one argument"));
+                return Err(error(self.source, &call, "hash requires one argument"));
             };
             if let Type::Class(class) = value.ty
                 && self.classes.declarations.definitions[class]
@@ -19594,7 +19992,7 @@ impl<'a> Checker<'a> {
                         .contains("__hash__"))
             {
                 self.reject_builtin_keywords(call)?;
-                return self.slot_hash(value.clone(), call);
+                return self.slot_hash(value.clone(), &call);
             }
             if let Type::Class(class) = value.ty
                 && self.classes.declarations.definitions[class]
@@ -19611,18 +20009,18 @@ impl<'a> Checker<'a> {
                 {
                     return Err(error(
                         self.source,
-                        call,
+                        &call,
                         "an explicit dataclass hash requires an exact receiver",
                     ));
                 }
-                self.require_protocol(class, "__hash__", call)?;
-                return self.slot_hash(value.clone(), call);
+                self.require_protocol(class, "__hash__", &call)?;
+                return self.slot_hash(value.clone(), &call);
             }
             if matches!(value.ty, Type::CmpKey(..)) {
                 return Ok(self.cmp_key_hash(value.clone()));
             }
             if value.ty == Type::Unrepresented {
-                return Err(self.unsupported_builtin("hash", call));
+                return Err(self.unsupported_builtin("hash", &call));
             }
             let args = match value.ty {
                 Type::Class(id)
@@ -19666,7 +20064,7 @@ impl<'a> Checker<'a> {
                 _ => {
                     return Err(error(
                         self.source,
-                        call,
+                        &call,
                         "hash requires a string, bytes, or a known frozen hash projection",
                     ));
                 }
@@ -19787,8 +20185,8 @@ impl<'a> Checker<'a> {
                 .var_tuple_element(value.ty)
                 .or_else(|| self.types.homogeneous_tuple_element(value.ty))
             {
-                let input = self.iteration_value(value.clone(), false, call)?;
-                Some(self.collect_list(input, false, Some(item), call)?)
+                let input = self.iteration_value(value.clone(), false, &call)?;
+                Some(self.collect_list(input, false, Some(item), &call)?)
             } else if matches!(self.types.element(value.ty), Some(Type::Int | Type::Str)) {
                 Some(value.clone())
             } else {
@@ -19817,18 +20215,18 @@ impl<'a> Checker<'a> {
                         kind: ExprKind::Builtin(Builtin::FloatDivmod, args),
                     });
                 }
-                return Err(self.unsupported_builtin("float divmod", call));
+                return Err(self.unsupported_builtin("float divmod", &call));
             }
             if args
                 .iter()
                 .all(|arg| arg.ty == Type::Calendar(ir::CalendarType::Delta))
             {
-                return Err(self.unsupported_builtin("timedelta divmod", call));
+                return Err(self.unsupported_builtin("timedelta divmod", &call));
             }
             let mut body = Vec::with_capacity(2);
             let mut slots = Vec::with_capacity(2);
             for arg in args {
-                self.expect(Type::Int, arg.ty, call)?;
+                self.expect(Type::Int, arg.ty, &call)?;
                 let slot = self.hidden(Type::Int);
                 body.push(Statement::Assign(slot, arg));
                 slots.push(slot);
@@ -19876,7 +20274,7 @@ impl<'a> Checker<'a> {
             && matches!(value.ty, Type::Popen(..) | Type::ActivePopen)
             && name == "repr"
         {
-            return Err(self.unsupported_builtin("subprocess.Popen repr", call));
+            return Err(self.unsupported_builtin("subprocess.Popen repr", &call));
         }
         if name == "repr"
             && args.len() == 1
@@ -19979,7 +20377,7 @@ impl<'a> Checker<'a> {
             && receiver.ty == Type::SysImplementation
         {
             self.reject_builtin_keywords(call)?;
-            let key = self.coerce(key.clone(), Type::Str, &call.arguments.args[1])?;
+            let key = self.coerce(key.clone(), Type::Str, &call.arguments().args().at(1))?;
             return Ok(self.implementation_hasattr(receiver.clone(), key));
         }
         if matches!(
@@ -19989,7 +20387,7 @@ impl<'a> Checker<'a> {
             && matches!(&args[1].kind, ExprKind::Str(member) if member == "cr_origin")
         {
             self.reject_builtin_keywords(call)?;
-            return Err(self.unsupported_builtin("coroutine.cr_origin", call));
+            return Err(self.unsupported_builtin("coroutine.cr_origin", &call));
         }
         if name == "getattr"
             && let [receiver, attribute] | [receiver, attribute, _] = args.as_slice()
@@ -19998,7 +20396,7 @@ impl<'a> Checker<'a> {
                 || calendar::date_isoformat(receiver.ty, member)
                 || (args.len() == 2 && calendar::unsupported_comparison(receiver.ty, member)))
         {
-            return Err(self.unsupported_builtin("datetime instance member", call));
+            return Err(self.unsupported_builtin("datetime instance member", &call));
         }
         if matches!(name, "getattr" | "hasattr" | "vars")
             && args.first().is_some_and(|arg| arg.ty == Type::NativeModule)
@@ -20051,11 +20449,11 @@ impl<'a> Checker<'a> {
             return Ok(namespaces::backing(receiver.clone(), id));
         }
         if name == "repr" && args.len() == 1 && matches!(args[0].ty, Type::Class(_)) {
-            return self.record_repr(args.into_iter().next().unwrap(), call);
+            return self.record_repr(args.into_iter().next().unwrap(), &call);
         }
         if matches!(name, "print" | "repr")
             && let [value] = args.as_slice()
-            && let Some(text) = self.structured_display(name, value, call)?
+            && let Some(text) = self.structured_display(name, value, &call)?
         {
             return Ok(if name == "print" {
                 Expr {
@@ -20076,14 +20474,14 @@ impl<'a> Checker<'a> {
                 Type::Int,
                 ir::CallArgs::positional(args),
                 0,
-                call,
+                &call,
             );
         }
         if name == "len"
             && let [value] = args.as_slice()
             && self.mock_call_record(value.ty)
         {
-            return Err(self.unsupported_builtin("unittest.mock call tuple", call));
+            return Err(self.unsupported_builtin("unittest.mock call tuple", &call));
         }
         if name == "len"
             && let [value] = args.as_slice()
@@ -20094,7 +20492,7 @@ impl<'a> Checker<'a> {
             return self.record_length(value.clone(), call);
         }
         if name == "len"
-            && let ([source], [set]) = (call.arguments.args.as_ref(), args.as_slice())
+            && let (Some([source]), [set]) = (call.arguments().args().as_array(), args.as_slice())
             && let Some(length) = self.short_set_len(source, set)
         {
             return Ok(length);
@@ -20112,7 +20510,7 @@ impl<'a> Checker<'a> {
                 if !matches!(operands.as_slice(),
                     [value] | [value, Expr { ty: Type::Str, .. }] if value.ty.is_format_scalar())
                 {
-                    return Err(self.unsupported_builtin(name, call));
+                    return Err(self.unsupported_builtin(name, &call));
                 }
                 // With no specification the scalar conversion itself
                 // produces the string. The one-operand FormatField is a
@@ -20132,9 +20530,9 @@ impl<'a> Checker<'a> {
             "bin" | "oct" => {
                 if args.len() != 1
                     || !matches!(args[0].ty, Type::Int | Type::Bool)
-                    || !call.arguments.keywords.is_empty()
+                    || !call.arguments().keywords().is_empty()
                 {
-                    return Err(self.unsupported_builtin(name, call));
+                    return Err(self.unsupported_builtin(name, &call));
                 }
                 let spec = if name == "bin" { "#b" } else { "#o" };
                 return self.literal_format_value(args.into_iter().next().unwrap(), spec, call);
@@ -20149,7 +20547,7 @@ impl<'a> Checker<'a> {
                 else {
                     return Err(error(
                         self.source,
-                        call,
+                        &call,
                         "memoryview requires a writable native float array",
                     ));
                 };
@@ -20165,9 +20563,9 @@ impl<'a> Checker<'a> {
                         ty: Type::Bytes,
                         ..
                     }]
-                ) || !call.arguments.keywords.is_empty()
+                ) || !call.arguments().keywords().is_empty()
                 {
-                    return Err(self.unsupported_builtin("bytearray", call));
+                    return Err(self.unsupported_builtin("bytearray", &call));
                 }
                 (Builtin::ByteArrayNew, Type::ByteArray)
             }
@@ -20200,7 +20598,7 @@ impl<'a> Checker<'a> {
                 if let [operand] = args.as_slice()
                     && let Type::Class(class) = operand.ty =>
             {
-                return self.dispatch_record(class, operand.clone(), call, |checker, layout, _| {
+                return self.dispatch_record(class, operand.clone(), &call, |checker, layout, _| {
                     Ok(checker.record_class_object(layout))
                 });
             }
@@ -20217,10 +20615,10 @@ impl<'a> Checker<'a> {
                 (Builtin::HashType, Type::BuiltinClass)
             }
             "type" | "id" if args.len() == 1 && self.types.is_url_split_result(args[0].ty) => {
-                return Err(self.unsupported_builtin("urllib.parse.urlsplit result identity", call));
+                return Err(self.unsupported_builtin("urllib.parse.urlsplit result identity", &call));
             }
             "id" if args.len() == 1 && args[0].ty == Type::Float => {
-                return Err(self.unsupported_builtin("float identity", call));
+                return Err(self.unsupported_builtin("float identity", &call));
             }
             "id" if args.len() == 1 && (matches!(args[0].ty, Type::Hash | Type::Cursor(_))
                     || matches!(args[0].ty, Type::Class(_)) && !self.types.is_value_struct(args[0].ty)
@@ -20273,7 +20671,7 @@ impl<'a> Checker<'a> {
                 if args.len() == 1
                     && matches!(args[0].ty, Type::Class(class) if self.decimal_class(class)) =>
             {
-                return Err(self.unsupported_builtin("Decimal.__float__", call));
+                return Err(self.unsupported_builtin("Decimal.__float__", &call));
             }
             "float" | "int" if let [receiver] = args.as_slice()
                 && let Type::Class(id) = receiver.ty =>
@@ -20315,22 +20713,22 @@ impl<'a> Checker<'a> {
             }
             "len"
                 if let [value] = args.as_slice()
-                    && let [arg] = call.arguments.args.as_ref()
+                    && let Some([arg]) = call.arguments().args().as_array()
                     && self
                         .types
                         .payload(value.ty)
                         .and_then(sys::native_len)
                         .is_some() =>
             {
-                let help = match arg {
-                    ast::Expr::Name(name) => {
-                        format!("check `{} is not None` before calling `len()`", name.id)
+                let help = match arg.classify() {
+                    ast::ExprKind::Name(name) => {
+                        format!("check `{} is not None` before calling `len()`", name.id())
                     }
                     _ => "check for `None` before calling `len()`".to_owned(),
                 };
                 let mut diagnostic = phase::diagnostic(
                     "`len()` cannot take `None`",
-                    Annotation::primary(self.source.span(arg))
+                    Annotation::primary(self.source.span(&arg))
                         .message(format!("this argument is `{}`", self.type_name(value.ty))),
                 );
                 diagnostic.help(help);
@@ -20339,7 +20737,7 @@ impl<'a> Checker<'a> {
                     .into());
             }
             "print"
-                if (args.len() == 1 || call.arguments.keywords.is_empty())
+                if (args.len() == 1 || call.arguments().keywords().is_empty())
                     && args.iter().all(|arg| {
                         let scalar = |ty| {
                             matches!(
@@ -20404,7 +20802,7 @@ impl<'a> Checker<'a> {
                     .into_iter()
                     .map(|value| {
                         if matches!(value.ty, Type::Optional(_) | Type::Class(_)) {
-                            self.coerce(value, Type::ObjectValue, call)
+                            self.coerce(value, Type::ObjectValue, &call)
                         } else {
                             Ok(value)
                         }
@@ -20418,15 +20816,15 @@ impl<'a> Checker<'a> {
                 if self.graph.modules[self.module].initializer_only
                     && args.iter().any(|arg| arg.ty == Type::ByteArray) =>
             {
-                return Err(self.unsupported_builtin("printing a bytearray", call));
+                return Err(self.unsupported_builtin("printing a bytearray", &call));
             }
             "complex" if self.graph.command_startup.is_some() => {
-                return Err(self.unsupported_builtin("complex constructor", call));
+                return Err(self.unsupported_builtin("complex constructor", &call));
             }
             "set" | "frozenset" => {
-                return Err(self.unsupported_builtin(name, call));
+                return Err(self.unsupported_builtin(name, &call));
             }
-            _ => return Err(self.unsupported_builtin(name, call)),
+            _ => return Err(self.unsupported_builtin(name, &call)),
         };
         let value = Expr {
             ty,
@@ -20437,16 +20835,18 @@ impl<'a> Checker<'a> {
     }
 
     /// Text uses UTF-8 and defaults to reading; explicit modes stay literal.
-    fn open(&mut self, call: &ast::ExprCall, gzip: bool) -> Result<Expr, String> {
-        let args = &call.arguments;
+    fn open(&mut self, call: ast::ExprCall<'_>, gzip: bool) -> Result<Expr, String> {
+        let args = &call.arguments();
         if gzip
-            && let Some(ast::Expr::StringLiteral(mode)) = args.find_argument_value("mode", 1)
+            && let Some(ast::ExprKind::StringLiteral(mode)) = args
+                .find_argument_value("mode", 1)
+                .map(|node| node.classify())
             && matches!(
-                mode.value.to_str(),
+                mode.value().to_str(),
                 "w" | "wb" | "wt" | "a" | "ab" | "at" | "x" | "xb" | "xt"
             )
         {
-            return Err(self.unsupported_builtin("gzip.open", call));
+            return Err(self.unsupported_builtin("gzip.open", &call));
         }
         // Sealed file handles close on drop without running Python's warning machinery.
         if !gzip
@@ -20456,22 +20856,26 @@ impl<'a> Checker<'a> {
                 .as_ref()
                 .is_some_and(|(flags, _)| flags.has_warning_options)
         {
-            return Err(self.unsupported_builtin("open with startup warning filters", call));
+            return Err(self.unsupported_builtin("open with startup warning filters", &call));
         }
         if !gzip && args.find_argument_value("opener", 7).is_some() {
-            return Err(self.unsupported_builtin("open with opener", call));
+            return Err(self.unsupported_builtin("open with opener", &call));
         }
         if gzip {
-            let [path, ast::Expr::StringLiteral(mode)] = args.args.as_ref() else {
+            let Some((path, ast::ExprKind::StringLiteral(mode))) = args
+                .args()
+                .as_array()
+                .map(|[node0, node1]| (node0, node1.classify()))
+            else {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "gzip.open supports literal 'rb' or 'rt' mode",
                 ));
             };
             check_string(mode, self.source)?;
             let path = self.path_argument(path)?;
-            let ty = match mode.value.to_str() {
+            let ty = match mode.value().to_str() {
                 "rt" => {
                     self.utf8_encoding(call)?;
                     Type::TextIO
@@ -20483,7 +20887,7 @@ impl<'a> Checker<'a> {
                 _ => {
                     return Err(error(
                         self.source,
-                        call,
+                        &call,
                         "gzip.open supports literal 'rb' or 'rt' mode",
                     ));
                 }
@@ -20497,11 +20901,13 @@ impl<'a> Checker<'a> {
         // raw write can be short, unlike the buffered transfer below.
         if let Some(size) = args.find_argument_value("buffering", 2) {
             if args.len() == 3
-                && paths::has_open_arguments(args)
+                && paths::has_open_arguments(*args)
                 && let Some(path) = args.find_argument_value("file", 0)
-                && let Some(ast::Expr::StringLiteral(mode)) = args.find_argument_value("mode", 1)
-                && matches!(mode.value.to_str(), "rb" | "br")
-                && matches!(size, ast::Expr::NumberLiteral(size) if matches!(&size.value, ast::Number::Int(n) if n.as_i64() == Some(0)))
+                && let Some(ast::ExprKind::StringLiteral(mode)) = args
+                    .find_argument_value("mode", 1)
+                    .map(|node| node.classify())
+                && matches!(mode.value().to_str(), "rb" | "br")
+                && matches!(size.classify(), ast::ExprKind::NumberLiteral(size) if matches!(&size.value(), ast::Number::Int(n) if n.as_i64() == Some(0)))
             {
                 let value = self.expr(path)?;
                 if value.ty == Type::Str {
@@ -20511,44 +20917,44 @@ impl<'a> Checker<'a> {
                     });
                 }
             }
-            return Err(self.unsupported_builtin("open with explicit buffering", call));
+            return Err(self.unsupported_builtin("open with explicit buffering", &call));
         }
         self.buffered_open(call)
     }
 
     /// POSIX writers preserve LF. Readers distinguish universal newline
     /// translation, untranslated universal newlines, and LF-only input.
-    fn text_newline(&self, value: &ast::Expr, builtin: Builtin) -> Result<Builtin, String> {
+    fn text_newline(&self, value: ast::Expr<'_>, builtin: Builtin) -> Result<Builtin, String> {
         if !matches!(builtin, Builtin::TextOpen(_)) {
             return Err(error(
                 self.source,
-                value,
+                &value,
                 "binary open does not accept newline",
             ));
         }
-        match value {
-            ast::Expr::NoneLiteral(_) => Ok(builtin),
-            ast::Expr::StringLiteral(s) if matches!(s.value.to_str(), "" | "\n") => {
+        match value.classify() {
+            ast::ExprKind::NoneLiteral(_) => Ok(builtin),
+            ast::ExprKind::StringLiteral(s) if matches!(s.value().to_str(), "" | "\n") => {
                 Ok(if matches!(builtin, Builtin::TextOpen(0)) {
-                    Builtin::TextOpen(if s.value.to_str().is_empty() { 4 } else { 5 })
+                    Builtin::TextOpen(if s.value().to_str().is_empty() { 4 } else { 5 })
                 } else {
                     builtin
                 })
             }
             _ => Err(error(
                 self.source,
-                value,
+                &value,
                 "expected newline=None, '' or '\\n'",
             )),
         }
     }
 
     /// Validate an explicit encoding for native text I/O.
-    fn utf8_encoding(&self, call: &ast::ExprCall) -> Result<(), String> {
-        let [encoding] = call.arguments.keywords.as_ref() else {
+    fn utf8_encoding(&self, call: ast::ExprCall<'_>) -> Result<(), String> {
+        let Some([encoding]) = call.arguments().keywords().as_array() else {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "text file I/O requires encoding='utf-8'",
             ));
         };
@@ -20558,24 +20964,24 @@ impl<'a> Checker<'a> {
 
     fn utf8_encoding_keyword(
         &self,
-        encoding: &ast::Keyword,
+        encoding: ast::Keyword<'_>,
         accepts: fn(&str) -> bool,
     ) -> Result<(), String> {
         if encoding
-            .arg
+            .arg()
             .as_ref()
             .is_none_or(|name| name.as_str() != "encoding")
         {
             return Err(error(
                 self.source,
-                encoding,
+                &encoding,
                 "text file I/O accepts only encoding='utf-8'",
             ));
         }
-        if !self.literal_encoding_matches(&encoding.value, accepts)? {
+        if !self.literal_encoding_matches(encoding.value(), accepts)? {
             return Err(error(
                 self.source,
-                encoding,
+                &encoding,
                 "encoding must be the literal 'utf-8'",
             ));
         }
@@ -20584,80 +20990,82 @@ impl<'a> Checker<'a> {
 
     fn literal_encoding_matches(
         &self,
-        value: &ast::Expr,
+        value: ast::Expr<'_>,
         accepts: fn(&str) -> bool,
     ) -> Result<bool, String> {
-        let ast::Expr::StringLiteral(literal) = value else {
+        let ast::ExprKind::StringLiteral(literal) = value.classify() else {
             return Ok(false);
         };
         check_string(literal, self.source)?;
-        Ok(accepts(literal.value.to_str()))
+        Ok(accepts(literal.value().to_str()))
     }
 }
 
 /// Returns the names initialized by a suite of literal assignments. Each RHS
 /// is independent of local bindings in either arm, including assignment order.
-fn literal_binding_names(suite: &[ast::Stmt]) -> Option<std::collections::HashSet<&str>> {
+fn literal_binding_names(suite: ast::Suite<'_>) -> Option<std::collections::HashSet<&str>> {
     suite
         .iter()
         .map(|stmt| {
-            let ast::Stmt::Assign(assign) = stmt else {
+            let ast::StmtKind::Assign(assign) = stmt.classify() else {
                 return None;
             };
-            let [ast::Expr::Name(name)] = assign.targets.as_slice() else {
+            let Some([ast::ExprKind::Name(name)]) = assign
+                .targets()
+                .as_array()
+                .map(|nodes| nodes.map(|node| node.classify()))
+            else {
                 return None;
             };
-            assign.value.is_literal_expr().then_some(name.id.as_str())
+            assign.value().is_literal_expr().then_some(name.id())
         })
         .collect()
 }
 
-pub(in crate::frontend) fn fixed_positional_arguments(call: &ast::ExprCall) -> bool {
-    call.arguments.keywords.is_empty()
-        && fixed_arguments(&call.arguments, calls::has_unpacking(call))
+pub(in crate::frontend) fn fixed_positional_arguments(call: ast::ExprCall<'_>) -> bool {
+    call.arguments().keywords().is_empty()
+        && fixed_arguments(call.arguments(), calls::has_unpacking(call))
 }
 
 pub(in crate::frontend) fn call_arguments<E>(
-    call: &ast::ExprCall,
-    check: impl FnMut(&ast::Expr) -> StdResult<Expr, E>,
+    call: ast::ExprCall<'_>,
+    check: impl FnMut(ast::Expr<'_>) -> StdResult<Expr, E>,
 ) -> StdResult<Vec<Expr>, E> {
-    imre_ast::argument_values(&call.arguments)
+    imre_ast::argument_values(call.arguments())
         .map(check)
         .collect()
 }
-pub(in crate::frontend) fn slice_bounds(slice: &ast::ExprSlice) -> [Option<&ast::Expr>; 3] {
-    [
-        slice.lower.as_deref(),
-        slice.upper.as_deref(),
-        slice.step.as_deref(),
-    ]
+pub(in crate::frontend) fn slice_bounds(slice: ast::ExprSlice<'_>) -> [Option<ast::Expr<'_>>; 3] {
+    [slice.lower(), slice.upper(), slice.step()]
 }
 
 /// A bare annotated target evaluates its receiver and key expressions without accessing
 /// the final attribute or item. Each slice bound remains an ordinary expression.
-pub(in crate::frontend) fn bare_target_operands(target: &ast::Expr) -> Option<Vec<&ast::Expr>> {
-    fn key_operands<'a>(key: &'a ast::Expr, inputs: &mut Vec<&'a ast::Expr>) {
-        match key {
-            ast::Expr::Tuple(tuple) => {
-                for item in &tuple.elts {
+pub(in crate::frontend) fn bare_target_operands(
+    target: ast::Expr<'_>,
+) -> Option<Vec<ast::Expr<'_>>> {
+    fn key_operands<'a>(key: ast::Expr<'a>, inputs: &mut Vec<ast::Expr<'a>>) {
+        match key.classify() {
+            ast::ExprKind::Tuple(tuple) => {
+                for item in tuple.elts() {
                     key_operands(item, inputs);
                 }
             }
-            ast::Expr::Slice(slice) => inputs.extend(slice_bounds(slice).into_iter().flatten()),
-            value => inputs.push(value),
+            ast::ExprKind::Slice(slice) => inputs.extend(slice_bounds(slice).into_iter().flatten()),
+            value => inputs.push(value.view()),
         }
     }
-    match target {
-        ast::Expr::Attribute(field) => Some(vec![&field.value]),
-        ast::Expr::Subscript(item) => {
-            let mut inputs = vec![item.value.as_ref()];
-            key_operands(&item.slice, &mut inputs);
+    match target.classify() {
+        ast::ExprKind::Attribute(field) => Some(vec![field.value()]),
+        ast::ExprKind::Subscript(item) => {
+            let mut inputs = vec![item.value()];
+            key_operands(item.slice(), &mut inputs);
             Some(inputs)
         }
         _ => None,
     }
 }
-fn fixed_arguments(args: &ast::Arguments, expanded: bool) -> bool {
+fn fixed_arguments(args: ast::Arguments<'_>, expanded: bool) -> bool {
     args.len() <= 64 && !expanded
 }
 
@@ -20670,14 +21078,14 @@ mod tests {
 
         let graph = SourceGraph::single("def f(cls: type[print]):\n    pass\n").unwrap();
         let classes = Classes::collect(&graph).unwrap();
-        let function = graph.modules[graph.entry].parsed.syntax().body[0]
+        let function = graph.modules[graph.entry]
+            .parsed
+            .syntax()
+            .body()
+            .at(0)
             .as_function_def_stmt()
             .unwrap();
-        let parameter = function
-            .parameters
-            .iter_non_variadic_params()
-            .next()
-            .unwrap();
+        let parameter = function.parameters().iter_non_variadic().next().unwrap();
         let report = super::annotation_in_class(
             parameter.annotation().unwrap(),
             &graph,

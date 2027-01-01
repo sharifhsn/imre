@@ -1,6 +1,6 @@
 //! Recognize exception constructors that store their inputs and forward them unchanged.
 use super::*;
-use ruff_python_ast::visitor::transformer::{self, Transformer};
+use ruff_python_ast::Rewriter;
 
 pub(crate) fn private_field(class: &str, name: &str) -> Option<String> {
     let owner = class.trim_start_matches('_');
@@ -11,30 +11,54 @@ pub(crate) fn private_field(class: &str, name: &str) -> Option<String> {
 /// Resolve private attributes in the declaring method before subclasses inherit it.
 pub(crate) fn mangle_fields(
     class: &str,
-    method: &mut ast::StmtFunctionDef,
+    method: &mut MethodSource,
     include: impl Fn(&str) -> bool,
 ) {
     struct PrivateFields<'a, F>(&'a str, F);
-
-    impl<F: Fn(&str) -> bool> Transformer for PrivateFields<'_, F> {
-        fn visit_expr(&self, expr: &mut ast::Expr) {
-            if let ast::Expr::Attribute(attr) = expr
-                && let Some(name) = private_field(self.0, attr.attr.as_str())
-                && (self.1)(&name)
-            {
-                attr.attr.id = name.into();
+    impl<F: Fn(&str) -> bool> Rewriter for PrivateFields<'_, F> {
+        fn replace_expr(
+            &mut self,
+            builder: &mut ast::Builder,
+            expr: ast::Expr<'_>,
+        ) -> Option<ast::BuildId<ast::kind::Expr>> {
+            let attr = expr.as_attribute_expr()?;
+            let name = private_field(self.0, attr.attr().as_str())?;
+            if !(self.1)(&name) {
+                return None;
             }
-            transformer::walk_expr(self, expr);
+            let value = builder.rewrite_node(attr.value(), self);
+            let id = builder.intern_name(&name);
+            let attr_id = builder.add(ast::build::Identifier {
+                range: attr.attr().range(),
+                id,
+            });
+            Some(
+                builder
+                    .add(ast::build::ExprAttribute {
+                        range: expr.range(),
+                        value,
+                        attr: attr_id,
+                        ctx: attr.ctx(),
+                    })
+                    .into(),
+            )
         }
-
-        fn visit_stmt(&self, stmt: &mut ast::Stmt) {
-            if !matches!(stmt, ast::Stmt::ClassDef(_)) {
-                transformer::walk_stmt(self, stmt);
-            }
+        fn replace_stmt(
+            &mut self,
+            builder: &mut ast::Builder,
+            stmt: ast::Stmt<'_>,
+        ) -> Option<ast::BuildId<ast::kind::Stmt>> {
+            // A nested class establishes its own private-name scope.
+            matches!(stmt.classify(), ast::StmtKind::ClassDef(_)).then(|| builder.copy_node(stmt))
         }
     }
 
-    PrivateFields(class, include).visit_body(&mut method.body);
+    let mut private = PrivateFields(class, include);
+    method.rewrite_body(|builder, body| {
+        builder.map_list(body, |builder, stmt| {
+            builder.rewrite_node(stmt, &mut private)
+        })
+    });
 }
 
 #[derive(Clone)]
@@ -56,68 +80,66 @@ impl ForwardingInitializer {
     pub(super) fn collect(
         graph: &SourceGraph,
         definition: DefinitionId,
-        node: &ast::StmtClassDef,
+        node: ast::StmtClassDef<'_>,
         parent: Option<&Class>,
     ) -> Option<Self> {
         let inherited = parent.and_then(|c| c.forwarder.as_ref());
         let source = &graph.modules[definition.module].source;
-        if !node.decorator_list.is_empty()
+        if !node.decorator_list().is_empty()
             || node
-                .body
+                .body()
                 .iter()
                 .filter_map(ast::Stmt::as_function_def_stmt)
                 .any(|method| {
-                    !method.decorator_list.is_empty()
+                    !method.decorator_list().is_empty()
                         || matches!(
-                            method.name.as_str(),
+                            method.name().as_str(),
                             "__new__" | "__setattr__" | "__delattr__" | "__getattribute__"
                         )
                 })
             || node
-                .body
+                .body()
                 .iter()
-                .any(|s| matches!(s, ast::Stmt::AnnAssign(_)))
+                .any(|s| matches!(s.classify(), ast::StmtKind::AnnAssign(_)))
         {
             return None;
         }
         let Some(init) = node
-            .body
+            .body()
             .iter()
             .filter_map(ast::Stmt::as_function_def_stmt)
-            .find(|f| f.name.as_str() == "__init__")
+            .find(|f| f.name().as_str() == "__init__")
         else {
             return inherited.cloned();
         };
-        let p = &init.parameters;
-        if (p.vararg.is_none() && inherited.is_none())
-            || p.kwarg.is_some()
-            || p.vararg.as_ref().is_some_and(|v| v.annotation.is_some())
-            || p.iter_non_variadic_params()
+        let p = &init.parameters();
+        if (p.first_vararg().is_none() && inherited.is_none())
+            || p.last_kwarg().is_some()
+            || p.first_vararg().is_some_and(|v| v.annotation().is_some())
+            || p.iter_non_variadic()
                 .next()
-                .is_none_or(|p| p.default.is_some())
-            || !p.posonlyargs.is_empty()
-            || !init.decorator_list.is_empty()
+                .is_none_or(|p| p.default().is_some())
+            || p.any_positional_only()
+            || !init.decorator_list().is_empty()
             || init
-                .returns
-                .as_deref()
-                .is_some_and(|r| !matches!(r, ast::Expr::NoneLiteral(_)))
+                .returns()
+                .is_some_and(|r| !matches!(r.classify(), ast::ExprKind::NoneLiteral(_)))
             || parent.is_some() && inherited.is_none()
-            || p.iter_non_variadic_params()
+            || p.iter_non_variadic()
                 .skip(1)
                 .any(|param| param.annotation().is_some())
         {
             return None;
         }
-        let receiver = p.iter_non_variadic_params().next()?.name().as_str();
-        let positional = (p.args.len() + p.posonlyargs.len()).checked_sub(1)?;
+        let receiver = p.iter_non_variadic().next()?.name().as_str();
+        let positional = (p.iter_positionals().count()).checked_sub(1)?;
         let parameters: Vec<_> = p
-            .iter_non_variadic_params()
+            .iter_non_variadic()
             .skip(1)
             .map(|p| {
                 Some((
                     p.name().to_string(),
-                    p.default
-                        .as_deref()
+                    p.default()
                         .map(|d| crate::frontend::scalar_literal(d, source))
                         .transpose()
                         .ok()?,
@@ -125,39 +147,37 @@ impl ForwardingInitializer {
             })
             .collect::<Option<_>>()?;
         let is_parameter = |name: &str| parameters.iter().any(|(n, _)| n == name);
-        let variadic = p.vararg.as_ref().map(|p| p.name.to_string());
+        let variadic = p.first_vararg().map(|p| p.name().to_string());
         let mut stores = Vec::new();
         let mut forwarded = None;
-        for line in &init.body {
-            match line {
-                ast::Stmt::Pass(_) => {}
-                ast::Stmt::Expr(e) if e.value.is_string_literal_expr() => {}
-                ast::Stmt::Assign(a) => {
-                    let [target] = a.targets.as_slice() else {
-                        return None;
-                    };
+        for line in init.body() {
+            match line.classify() {
+                ast::StmtKind::Pass(_) => {}
+                ast::StmtKind::Expr(e) if e.value().is_string_literal_expr() => {}
+                ast::StmtKind::Assign(a) => {
+                    let [target] = a.targets().as_array()?;
                     let field = target.as_attribute_expr()?;
-                    let input = a.value.as_name_expr()?.id.as_str();
-                    if field.value.as_name_expr()?.id != receiver || !is_parameter(input) {
+                    let input = a.value().as_name_expr()?.id();
+                    if field.value().as_name_expr()?.id() != receiver || !is_parameter(input) {
                         return None;
                     }
-                    let name = private_field(node.name.as_str(), field.attr.as_str())
-                        .unwrap_or_else(|| field.attr.to_string());
+                    let name = private_field(node.name().as_str(), field.attr().as_str())
+                        .unwrap_or_else(|| field.attr().to_string());
                     stores.push((name, input.to_owned()));
                 }
-                ast::Stmt::Expr(e) => {
-                    let call = e.value.as_call_expr()?;
+                ast::StmtKind::Expr(e) => {
+                    let call = e.value().as_call_expr()?;
                     if forwarded.is_some() || !resolved_super_init(graph, definition.module, call) {
                         return None;
                     }
                     let mut arguments = Vec::new();
-                    for arg in &call.arguments.args {
-                        let (value, spread) = if let ast::Expr::Starred(star) = arg {
-                            (&*star.value, true)
+                    for arg in call.arguments().args() {
+                        let (value, spread) = if let ast::ExprKind::Starred(star) = arg.classify() {
+                            (star.value(), true)
                         } else {
                             (arg, false)
                         };
-                        let name = value.as_name_expr()?.id.as_str();
+                        let name = value.as_name_expr()?.id();
                         if spread && variadic.as_deref() != Some(name)
                             || !spread && !is_parameter(name)
                         {
@@ -166,12 +186,12 @@ impl ForwardingInitializer {
                         arguments.push((name.to_owned(), spread));
                     }
                     let mut keywords = Vec::new();
-                    for keyword in &call.arguments.keywords {
-                        let value = keyword.value.as_name_expr()?.id.as_str();
+                    for keyword in call.arguments().keywords() {
+                        let value = keyword.value().as_name_expr()?.id();
                         if !is_parameter(value) {
                             return None;
                         }
-                        keywords.push((keyword.arg.as_ref()?.to_string(), value.to_owned()));
+                        keywords.push((keyword.arg().as_ref()?.to_string(), value.to_owned()));
                     }
                     if inherited.is_none() && !keywords.is_empty() {
                         return None;

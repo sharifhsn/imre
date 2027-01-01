@@ -9,26 +9,59 @@ impl Checker<'_> {
 
     pub(super) fn fraction_constructor(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         class: usize,
     ) -> Result<Expr, String> {
-        let (numerator, denominator) = match (
-            call.arguments.args.as_ref(),
-            call.arguments.keywords.as_ref(),
-        ) {
-            ([], []) => (None, None),
-            ([n], []) => (Some(n), None),
-            ([n, d], []) => (Some(n), Some(d)),
-            ([], [n]) if n.arg.as_deref() == Some("numerator") => (Some(&n.value), None),
-            ([], [d]) if d.arg.as_deref() == Some("denominator") => (None, Some(&d.value)),
-            ([n], [d]) if d.arg.as_deref() == Some("denominator") => (Some(n), Some(&d.value)),
-            ([], [n, d])
-                if n.arg.as_deref() == Some("numerator")
-                    && d.arg.as_deref() == Some("denominator") =>
+        let (numerator, denominator) = match (call.arguments().args(), call.arguments().keywords())
+        {
+            (items0, items1)
+                if let Some([]) = items0.as_array()
+                    && let Some([]) = items1.as_array() =>
             {
-                (Some(&n.value), Some(&d.value))
+                (None, None)
             }
-            _ => return Err(self.unsupported_builtin("Fraction constructor", call)),
+            (items0, items1)
+                if let Some([n]) = items0.as_array()
+                    && let Some([]) = items1.as_array() =>
+            {
+                (Some(n), None)
+            }
+            (items0, items1)
+                if let Some([n, d]) = items0.as_array()
+                    && let Some([]) = items1.as_array() =>
+            {
+                (Some(n), Some(d))
+            }
+            (items0, items1)
+                if let Some([]) = items0.as_array()
+                    && let Some([n]) = items1.as_array()
+                    && n.arg().as_deref() == Some("numerator") =>
+            {
+                (Some(n.value()), None)
+            }
+            (items0, items1)
+                if let Some([]) = items0.as_array()
+                    && let Some([d]) = items1.as_array()
+                    && d.arg().as_deref() == Some("denominator") =>
+            {
+                (None, Some(d.value()))
+            }
+            (items0, items1)
+                if let Some([n]) = items0.as_array()
+                    && let Some([d]) = items1.as_array()
+                    && d.arg().as_deref() == Some("denominator") =>
+            {
+                (Some(n), Some(d.value()))
+            }
+            (items0, items1)
+                if let Some([]) = items0.as_array()
+                    && let Some([n, d]) = items1.as_array()
+                    && n.arg().as_deref() == Some("numerator")
+                    && d.arg().as_deref() == Some("denominator") =>
+            {
+                (Some(n.value()), Some(d.value()))
+            }
+            _ => return Err(self.unsupported_builtin("Fraction constructor", &call)),
         };
         let int = |n: i64| Expr {
             ty: Type::Int,
@@ -71,7 +104,7 @@ impl Checker<'_> {
             }
             (Type::Str, None) => ("_from_text", vec![n]),
             (Type::Class(id), None) if id == class => ("_copy", vec![n]),
-            _ => return Err(self.unsupported_builtin("Fraction numeric protocol", call)),
+            _ => return Err(self.unsupported_builtin("Fraction numeric protocol", &call)),
         };
         let module = self.classes.declarations.definitions[class]
             .definition
@@ -80,7 +113,7 @@ impl Checker<'_> {
             unreachable!()
         };
         let Some(signature) = self.functions.get(&def) else {
-            return Err(self.unsupported_builtin("Fraction conversion", call));
+            return Err(self.unsupported_builtin("Fraction conversion", &call));
         };
         let id = signature.id;
         self.calls.insert(id);

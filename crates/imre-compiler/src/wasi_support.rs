@@ -210,7 +210,7 @@ pub(crate) fn unsupported_uses(source: &str) -> Vec<Use> {
         aliases: Vec::new(),
         uses: Vec::new(),
     };
-    finder.visit_body(&parsed.syntax().body);
+    finder.visit_body(parsed.suite());
     finder.uses.sort_by_key(|u| (u.line, u.column));
     finder.uses
 }
@@ -244,28 +244,28 @@ impl Finder<'_> {
     }
 
     /// The dotted module an expression names, e.g. `concurrent.futures`.
-    fn dotted(&self, expr: &Expr) -> Option<String> {
-        match expr {
-            Expr::Name(name) => self.module_of(name.id.as_str()).map(str::to_owned),
-            Expr::Attribute(attribute) => self
-                .dotted(&attribute.value)
-                .map(|base| format!("{base}.{}", attribute.attr.as_str())),
+    fn dotted(&self, expr: Expr<'_>) -> Option<String> {
+        match expr.classify() {
+            ruff_python_ast::ExprKind::Name(name) => self.module_of(name.id()).map(str::to_owned),
+            ruff_python_ast::ExprKind::Attribute(attribute) => self
+                .dotted(attribute.value())
+                .map(|base| format!("{base}.{}", attribute.attr().as_str())),
             _ => None,
         }
     }
 }
 
 impl<'a> Visitor<'a> for Finder<'_> {
-    fn visit_stmt(&mut self, stmt: &'a Stmt) {
-        match stmt {
-            Stmt::Import(import) => {
-                for alias in &import.names {
-                    let module = alias.name.as_str();
+    fn visit_stmt(&mut self, stmt: Stmt<'a>) {
+        match stmt.classify() {
+            ruff_python_ast::StmtKind::Import(import) => {
+                for alias in import.names() {
+                    let module = alias.name().as_str();
                     if let Some(reason) = module_entry(module) {
                         self.report(alias.start(), module.to_owned(), reason);
                     }
                     // `import a.b` binds `a`; `import a.b as c` binds `c` to `a.b`.
-                    let (local, bound) = match &alias.asname {
+                    let (local, bound) = match alias.asname() {
                         Some(asname) => (asname.as_str(), module),
                         None => {
                             let top = module.split('.').next().unwrap_or(module);
@@ -275,35 +275,35 @@ impl<'a> Visitor<'a> for Finder<'_> {
                     self.aliases.push((local.to_owned(), bound.to_owned()));
                 }
             }
-            Stmt::ImportFrom(import) if import.level == 0 => {
-                let Some(module) = import.module.as_ref().map(|m| m.as_str()) else {
+            ruff_python_ast::StmtKind::ImportFrom(import) if import.level() == 0 => {
+                let Some(module) = import.module().map(|m| m.as_str()) else {
                     return;
                 };
                 if let Some(reason) = module_entry(module) {
                     self.report(import.start(), module.to_owned(), reason);
                     return;
                 }
-                for alias in &import.names {
-                    let name = alias.name.as_str();
+                for alias in import.names() {
+                    let name = alias.name().as_str();
                     let submodule = format!("{module}.{name}");
                     if let Some(reason) = attribute_entry(module, name) {
                         self.report(alias.start(), submodule, reason);
                     } else if let Some(reason) = module_entry(&submodule) {
                         self.report(alias.start(), submodule, reason);
                     } else {
-                        let local = alias.asname.as_ref().unwrap_or(&alias.name);
+                        let local = alias.asname().unwrap_or_else(|| alias.name());
                         self.aliases.push((local.as_str().to_owned(), submodule));
                     }
                 }
             }
-            _ => walk_stmt(self, stmt),
+            _ => walk_stmt(self, stmt.classify()),
         }
     }
 
-    fn visit_expr(&mut self, expr: &'a Expr) {
-        if let Expr::Attribute(attribute) = expr {
-            let name = attribute.attr.as_str();
-            if let Some(module) = self.dotted(&attribute.value) {
+    fn visit_expr(&mut self, expr: Expr<'a>) {
+        if let ruff_python_ast::ExprKind::Attribute(attribute) = expr.classify() {
+            let name = attribute.attr().as_str();
+            if let Some(module) = self.dotted(attribute.value()) {
                 if let Some(reason) = attribute_entry(&module, name) {
                     self.report(attribute.start(), format!("{module}.{name}"), reason);
                 }
@@ -313,7 +313,7 @@ impl<'a> Visitor<'a> for Finder<'_> {
                 self.report(attribute.start(), format!(".{name}"), reason);
             }
         }
-        walk_expr(self, expr);
+        walk_expr(self, expr.classify());
     }
 }
 

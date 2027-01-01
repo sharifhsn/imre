@@ -8,13 +8,13 @@ impl Checker<'_> {
     /// to the returned iterator's pulls.
     pub(super) fn counter_elements(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         receiver: Option<Expr>,
     ) -> Result<Expr, String> {
         calls::reject_unpacking(call, self.source)?;
         let mut values: Vec<_> = receiver.into_iter().collect();
         let first_extra = 1 - values.len();
-        for (index, arg) in call.arguments.args.iter().enumerate() {
+        for (index, arg) in call.arguments().args().iter().enumerate() {
             values.push(self.expr(arg)?);
             if index >= first_extra {
                 self.graph.checked_excess_argument(self.module, arg.range());
@@ -23,14 +23,14 @@ impl Checker<'_> {
         let positional = values.len();
         let mut keyword_self = None;
         let mut failure = None;
-        for keyword in &call.arguments.keywords {
-            let name = keyword.arg.as_ref().unwrap().as_str();
+        for keyword in call.arguments().keywords() {
+            let name = keyword.arg().as_ref().unwrap().as_str();
             if name != "self" {
                 self.graph
                     .checked_keywords(self.module, std::iter::once(keyword.range()));
                 failure
                     .get_or_insert_with(|| format!("got an unexpected keyword argument '{name}'"));
-            } else if positional != 0 || keyword_self.replace(&keyword.value).is_some() {
+            } else if positional != 0 || keyword_self.replace(keyword.value()).is_some() {
                 self.graph
                     .checked_repeated_keyword(self.module, keyword.range());
                 failure.get_or_insert_with(|| "got multiple values for argument 'self'".to_owned());
@@ -60,7 +60,7 @@ impl Checker<'_> {
         let Some((key, Type::Int)) = self.types.mapping(mapping.ty) else {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "elements requires a mapping with integer counts",
             ));
         };
@@ -78,28 +78,28 @@ impl Checker<'_> {
     /// `Counter.most_common(n=..., self=...)`.
     pub(super) fn counter_most_common(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         receiver: Option<Expr>,
     ) -> Result<Expr, String> {
         calls::reject_unpacking(call, self.source)?;
         let mut values: Vec<_> = receiver.into_iter().collect();
         let offset = values.len();
         let mut slots = [(offset == 1).then_some(0), None];
-        let keywords = call.arguments.keywords.iter().map(|kw| {
+        let keywords = call.arguments().keywords().iter().map(|kw| {
             (
-                match kw.arg.as_ref().map(|name| name.as_str()) {
+                match kw.arg().as_ref().map(|name| name.as_str()) {
                     Some("self") => 0,
                     Some("n") => 1,
                     _ => 2,
                 },
-                &kw.value,
+                kw.value(),
             )
         });
-        for (index, argument) in (offset..).zip(&call.arguments.args).chain(keywords) {
+        for (index, argument) in (offset..).zip(call.arguments().args()).chain(keywords) {
             if index >= slots.len() || slots[index].replace(values.len()).is_some() {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "most_common accepts one optional count",
                 ));
             }
@@ -110,13 +110,18 @@ impl Checker<'_> {
                 value
             });
         }
-        let owner = slots[0]
-            .ok_or_else(|| error(self.source, call, "most_common requires a Counter receiver"))?;
+        let owner = slots[0].ok_or_else(|| {
+            error(
+                self.source,
+                &call,
+                "most_common requires a Counter receiver",
+            )
+        })?;
         let ty = values[owner].ty;
         if !self.types.is_counter(ty) {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "most_common requires a Counter receiver",
             ));
         }
@@ -125,7 +130,7 @@ impl Checker<'_> {
             if !matches!(ty, Type::None | Type::Int) && self.types.payload(ty) != Some(Type::Int) {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "most_common requires an integer count or None",
                 ));
             }
@@ -144,19 +149,19 @@ impl Checker<'_> {
     /// Root all evaluated call arguments until the catchable argument error.
     fn counter_call_error(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         mut values: Vec<Expr>,
         message: String,
     ) -> Result<Expr, String> {
-        for keyword in &call.arguments.keywords {
-            if keyword.arg.is_none() {
+        for keyword in call.arguments().keywords() {
+            if keyword.arg().is_none() {
                 return Err(error(
                     self.source,
-                    keyword,
+                    &keyword,
                     "Counter keyword unpacking is unsupported",
                 ));
             }
-            values.push(self.expr(&keyword.value)?);
+            values.push(self.expr(keyword.value())?);
         }
         values.push(Expr {
             ty: Type::Exception,
@@ -173,11 +178,11 @@ impl Checker<'_> {
 
     pub(super) fn counter_unbound_update(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         operation: Binary,
         name: &str,
     ) -> Result<Expr, String> {
-        let Some((receiver, arguments)) = call.arguments.args.split_first() else {
+        let Some(receiver) = call.arguments().args().first() else {
             self.graph.checked_overload(self.module, call.range());
             return self.counter_call_error(
                 call,
@@ -189,22 +194,22 @@ impl Checker<'_> {
         if !self.types.is_counter(receiver.ty) {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "an unbound Counter method requires a typed Counter receiver",
             ));
         }
-        let mut bound = call.clone();
-        bound.arguments.args = arguments.to_vec().into();
-        self.counter_counts(&bound, Some(receiver), None, operation)
+        let rebound = crate::syntax::bind_receiver(call);
+        let bound = rebound.root();
+        self.counter_counts(bound, Some(receiver), None, operation)
     }
 
     pub(super) fn counter_input(
         &mut self,
-        source: &ast::Expr,
+        source: ast::Expr<'_>,
         hint: Option<Type>,
     ) -> Result<Iteration, String> {
         let empty_key = hint.unwrap_or(Type::Str);
-        if matches!(source, ast::Expr::Dict(dict) if dict.items.is_empty()) {
+        if matches!(source.classify(), ast::ExprKind::Dict(dict) if dict.items().is_empty()) {
             Ok(Iteration::Container {
                 iterable: self.expr_expected(source, self.types.dict(empty_key, Type::Int))?,
                 items: false,
@@ -213,7 +218,7 @@ impl Checker<'_> {
             self.expansion_input(
                 source,
                 hint.or_else(|| {
-                    matches!(source, ast::Expr::List(list) if list.elts.is_empty())
+                    matches!(source.classify(), ast::ExprKind::List(list) if list.elts().is_empty())
                         .then_some(empty_key)
                 }),
             )
@@ -223,7 +228,7 @@ impl Checker<'_> {
     fn prepare_counter_input(
         &mut self,
         mut input: Iteration,
-        source: &ast::Expr,
+        source: ast::Expr<'_>,
         hint: Option<Type>,
     ) -> Result<(pipelines::Prepared, Type, bool), String> {
         let mut mapping_key = None;
@@ -234,7 +239,7 @@ impl Checker<'_> {
             if let Some((key, count)) = self.types.mapping(iterable.ty)
                 && !*items
             {
-                self.expect(Type::Int, count, source)?;
+                self.expect(Type::Int, count, &source)?;
                 mapping_key = Some(key);
                 *items = true;
             }
@@ -242,11 +247,11 @@ impl Checker<'_> {
                 *iterable = Self::string_value(iterable.clone());
             }
         }
-        let prepared = self.prepare_iteration(input, source, false)?;
+        let prepared = self.prepare_iteration(input, &source, false)?;
         self.hint_empty_iteration(&prepared, Some(hint.unwrap_or(Type::Str)));
         let element = mapping_key.unwrap_or(self.locals[prepared.value]);
         if let Some(key) = hint {
-            self.expect(key, element, source)?;
+            self.expect(key, element, &source)?;
         }
         Ok((prepared, element, mapping_key.is_some()))
     }
@@ -256,7 +261,7 @@ impl Checker<'_> {
     /// own eager outer-iterator acquisition in the evaluation phase.
     pub(super) fn counter(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         receiver: Option<Expr>,
         hint: Option<Type>,
     ) -> Result<Expr, String> {
@@ -265,7 +270,7 @@ impl Checker<'_> {
 
     pub(super) fn counter_counts(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         receiver: Option<Expr>,
         hint: Option<Type>,
         operation: Binary,
@@ -278,12 +283,13 @@ impl Checker<'_> {
             .and_then(|v| self.types.mapping(v.ty))
             .map(|(key, _)| key)
             .or(hint);
-        if call.arguments.args.len() > 1
+        if call.arguments().args().len() > 1
             && let Some(receiver) = receiver.as_ref()
         {
             let mut values = vec![receiver.clone()];
-            for argument in &call.arguments.args {
-                let value = if matches!(argument, ast::Expr::Dict(dict) if dict.items.is_empty()) {
+            for argument in call.arguments().args() {
+                let value = if matches!(argument.classify(), ast::ExprKind::Dict(dict) if dict.items().is_empty())
+                {
                     self.expr_expected(argument, self.types.dict(hint.unwrap(), Type::Int))?
                 } else {
                     self.expr(argument)?
@@ -300,45 +306,56 @@ impl Checker<'_> {
                 values,
                 format!(
                     "Counter.{name}() takes from 1 to 2 positional arguments but {} were given",
-                    call.arguments.args.len() + 1
+                    call.arguments().args().len() + 1
                 ),
             );
         }
-        let (receiver, input) = match call.arguments.args.as_ref() {
-            [ast::Expr::NoneLiteral(_)] => (receiver, None),
-            [source] => match (receiver, self.counter_input(source, hint)?) {
-                (Some(receiver), Iteration::Container { iterable, .. })
-                    if matches!(iterable.ty, Type::Int | Type::Bool | Type::Float) =>
-                {
-                    let message =
-                        format!("'{}' object is not iterable", self.type_name(iterable.ty));
-                    return self.counter_call_error(call, vec![receiver, iterable], message);
+        let (receiver, input) = match call.arguments().args() {
+            items0
+                if let Some([ast::ExprKind::NoneLiteral(_)]) = items0
+                    .as_array()
+                    .map(|nodes| nodes.map(|node| node.classify())) =>
+            {
+                (receiver, None)
+            }
+            items0 if let Some([source]) = items0.as_array() => {
+                match (receiver, self.counter_input(source, hint)?) {
+                    (Some(receiver), Iteration::Container { iterable, .. })
+                        if matches!(iterable.ty, Type::Int | Type::Bool | Type::Float) =>
+                    {
+                        let message =
+                            format!("'{}' object is not iterable", self.type_name(iterable.ty));
+                        return self.counter_call_error(call, vec![receiver, iterable], message);
+                    }
+                    (
+                        Some(receiver),
+                        Iteration::Container {
+                            iterable,
+                            items: false,
+                        },
+                    ) if matches!(operation, Binary::Add)
+                        && call.arguments().keywords().is_empty()
+                        && self.types.mapping(iterable.ty) == self.types.mapping(receiver.ty) =>
+                    {
+                        return Ok(Expr {
+                            ty: Type::None,
+                            kind: ExprKind::Builtin(
+                                Builtin::CounterUpdate,
+                                vec![receiver, iterable],
+                            ),
+                        });
+                    }
+                    (receiver, input) => (
+                        receiver,
+                        Some(self.prepare_counter_input(input, source, hint)?),
+                    ),
                 }
-                (
-                    Some(receiver),
-                    Iteration::Container {
-                        iterable,
-                        items: false,
-                    },
-                ) if matches!(operation, Binary::Add)
-                    && call.arguments.keywords.is_empty()
-                    && self.types.mapping(iterable.ty) == self.types.mapping(receiver.ty) =>
-                {
-                    return Ok(Expr {
-                        ty: Type::None,
-                        kind: ExprKind::Builtin(Builtin::CounterUpdate, vec![receiver, iterable]),
-                    });
-                }
-                (receiver, input) => (
-                    receiver,
-                    Some(self.prepare_counter_input(input, source, hint)?),
-                ),
-            },
-            [] => (receiver, None),
+            }
+            items0 if let Some([]) = items0.as_array() => (receiver, None),
             _ => {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "Counter takes at most one positional input",
                 ));
             }
@@ -349,7 +366,7 @@ impl Checker<'_> {
             .or(hint)
             .unwrap_or(Type::Str);
         if !matches!(key, Type::Str | Type::Int) {
-            return Err(error(self.source, call, "Counter keys must be str or int"));
+            return Err(error(self.source, &call, "Counter keys must be str or int"));
         }
         let ty = self.types.counter(key);
         let fresh = Expr {
@@ -357,7 +374,7 @@ impl Checker<'_> {
             kind: ExprKind::Builtin(Builtin::CounterNew, Vec::new()),
         };
         let constructor = receiver.is_none();
-        if constructor && input.is_none() && call.arguments.keywords.is_empty() {
+        if constructor && input.is_none() && call.arguments().keywords().is_empty() {
             return Ok(fresh);
         }
         let target = self.hidden(ty);
@@ -365,31 +382,33 @@ impl Checker<'_> {
         let mut body = vec![Statement::Assign(target, receiver.unwrap_or(fresh))];
         let mut evaluate = Vec::new();
         let mut keywords = Vec::new();
-        for keyword in &call.arguments.keywords {
+        for keyword in call.arguments().keywords() {
             if key != Type::Str {
                 return Err(error(
                     self.source,
-                    keyword,
+                    &keyword,
                     "Counter keyword counts require string keys",
                 ));
             }
-            let Some(name) = &keyword.arg else {
+            let Some(name) = &keyword.arg() else {
                 return Err(error(
                     self.source,
-                    keyword,
+                    &keyword,
                     "Counter keyword unpacking is unsupported",
                 ));
             };
             let slot = self.hidden(Type::Int);
-            let count = self.expr_expected(&keyword.value, Type::Int)?;
+            let count = self.expr_expected(keyword.value(), Type::Int)?;
             evaluate.push(Statement::Assign(slot, count));
             clear.push(slot);
             keywords.push((name.to_string(), slot));
         }
         if let Some((mut input, _, mapping)) = input {
             input.evaluate.extend(evaluate);
-            body.extend(
-                self.expand_items(Iteration::Prepared(input), call, |checker, item| {
+            body.extend(self.expand_items(
+                Iteration::Prepared(input),
+                &call,
+                |checker, item| {
                     let (element, delta) = if mapping {
                         let field = |index, ty| Expr {
                             ty,
@@ -397,7 +416,7 @@ impl Checker<'_> {
                         };
                         (field(0, key), field(1, Type::Int))
                     } else {
-                        (checker.coerce(item, key, call)?, Expr::integer(1))
+                        (checker.coerce(item, key, &call)?, Expr::integer(1))
                     };
                     Ok(vec![Statement::AugmentItem(
                         checker.local(target),
@@ -405,8 +424,8 @@ impl Checker<'_> {
                         operation,
                         delta,
                     )])
-                })?,
-            );
+                },
+            )?);
         } else {
             body.extend(evaluate);
         }

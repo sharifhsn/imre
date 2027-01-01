@@ -4,64 +4,70 @@ use imre_ast::comprehension::{Output, Plan};
 
 use super::*;
 
-fn same_name(expr: &ast::Expr, name: &str) -> bool {
-    matches!(expr, ast::Expr::Name(variable) if variable.id.as_str() == name)
+fn same_name(expr: ast::Expr<'_>, name: &str) -> bool {
+    matches!(expr.classify(), ast::ExprKind::Name(variable) if variable.id() == name)
 }
 
-fn membership_keys<'a>(test: &'a ast::Expr, name: &str) -> Option<&'a ast::Expr> {
+fn membership_keys<'a>(test: ast::Expr<'a>, name: &str) -> Option<ast::Expr<'a>> {
     let test = test.as_compare_expr()?;
-    let [item, keys @ ast::Expr::Name(_)] = test.operands.as_ref() else {
+    let Some((item, keys @ ast::ExprKind::Name(_))) = test
+        .operands()
+        .as_array()
+        .map(|[node0, node1]| (node0, node1.classify()))
+    else {
         return None;
     };
-    (test.ops.as_ref() == [ast::CmpOp::In] && same_name(item, name) && !same_name(keys, name))
-        .then_some(keys)
+    (test.ops().as_array() == Some([ast::CmpOp::In])
+        && same_name(item, name)
+        && !same_name(keys.view(), name))
+    .then_some(keys.view())
 }
 
 /// The number of leading Unicode code points skipped by `item[n:]`.
-fn suffix(expr: &ast::Expr, name: &str) -> Option<u32> {
+fn suffix(expr: ast::Expr<'_>, name: &str) -> Option<u32> {
     if same_name(expr, name) {
         return Some(0);
     }
-    let ast::Expr::Subscript(index) = expr else {
+    let ast::ExprKind::Subscript(index) = expr.classify() else {
         return None;
     };
-    let ast::Expr::Slice(slice) = &*index.slice else {
+    let ast::ExprKind::Slice(slice) = index.slice().classify() else {
         return None;
     };
-    if !same_name(&index.value, name) || slice.step.is_some() || slice.upper.is_some() {
+    if !same_name(index.value(), name) || slice.step().is_some() || slice.upper().is_some() {
         return None;
     }
-    let ast::Expr::NumberLiteral(number) = slice.lower.as_deref()? else {
+    let ast::ExprKind::NumberLiteral(number) = (slice.lower()?).classify() else {
         return None;
     };
-    let ast::Number::Int(n) = &number.value else {
+    let ast::Number::Int(n) = &number.value() else {
         return None;
     };
     n.to_string().parse().ok()
 }
 
-fn prefix_argument<'a>(expr: &'a ast::Expr, name: &str) -> Option<&'a ast::Expr> {
-    let ast::Expr::Call(call) = expr else {
+fn prefix_argument<'a>(expr: ast::Expr<'a>, name: &str) -> Option<ast::Expr<'a>> {
+    let ast::ExprKind::Call(call) = expr.classify() else {
         return None;
     };
-    let ast::Expr::Attribute(method) = &*call.func else {
+    let ast::ExprKind::Attribute(method) = call.func().classify() else {
         return None;
     };
-    let [arg] = call.arguments.args.as_ref() else {
-        return None;
-    };
-    (method.attr.as_str() == "startswith"
-        && same_name(&method.value, name)
-        && call.arguments.keywords.is_empty())
+    let [arg] = call.arguments().args().as_array()?;
+    (method.attr().as_str() == "startswith"
+        && same_name(method.value(), name)
+        && call.arguments().keywords().is_empty())
     .then_some(arg)
 }
 
 /// Both bulk filters implement exactly one synchronous pull guarded by one
 /// predicate. Inspect the executable plan before replacing that loop.
-fn filtered_item<'a>(plan: &Plan<'a>) -> Option<(&'a str, &'a ast::Expr)> {
-    let [clause] = plan.clauses else { return None };
-    match (&clause.target, clause.ifs.as_slice(), clause.is_async) {
-        (ast::Expr::Name(target), [test], false) => Some((target.id.as_str(), test)),
+fn filtered_item<'a>(plan: &Plan<'a>) -> Option<(&'a str, ast::Expr<'a>)> {
+    let [clause] = plan.clauses.as_array()?;
+    match (clause.target().classify(), clause.ifs(), clause.is_async()) {
+        (ast::ExprKind::Name(target), items0, false) if let Some([test]) = items0.as_array() => {
+            Some((target.id(), test))
+        }
         _ => None,
     }
 }
@@ -72,34 +78,39 @@ impl Checker<'_> {
     pub(super) fn join_set_words(
         &mut self,
         separator: &Expr,
-        comp: &ast::ExprListComp,
+        comp: ast::ExprListComp<'_>,
     ) -> Option<Expr> {
-        fn method(expr: &ast::Expr) -> Option<(&str, &ast::Expr)> {
+        fn method(expr: ast::Expr<'_>) -> Option<(&str, ast::Expr<'_>)> {
             let call = expr.as_call_expr()?;
-            let method = call.func.as_attribute_expr()?;
-            (call.arguments.args.is_empty() && call.arguments.keywords.is_empty())
-                .then_some((method.attr.as_str(), &*method.value))
+            let method = call.func().as_attribute_expr()?;
+            (call.arguments().args().is_empty() && call.arguments().keywords().is_empty())
+                .then_some((method.attr().as_str(), method.value()))
         }
-        let [clause] = comp.generators.as_slice() else {
-            return None;
-        };
-        let name = clause.target.as_name_expr()?.id.as_str();
-        let ("split", mut text) = method(&clause.iter)? else {
+        let [clause] = comp.generators().as_array()?;
+        let name = clause.target().as_name_expr()?.id();
+        let ("split", mut text) = method(clause.iter())? else {
             return None;
         };
         // Default split already discards boundary whitespace.
         if let Some(("strip" | "lstrip" | "rstrip", input)) = method(text) {
             text = input;
         }
-        if clause.is_async || !text.is_name_expr() {
+        if clause.is_async() || !text.is_name_expr() {
             return None;
         }
-        let (test, replacement) = match (&*comp.elt, clause.ifs.as_slice()) {
-            (word, [test]) if same_name(word, name) => (test, None),
-            (ast::Expr::If(choice), [])
-                if same_name(&choice.body, name) && choice.orelse.is_string_literal_expr() =>
+        let (test, replacement) = match (comp.elt().classify(), clause.ifs()) {
+            (word, items0)
+                if let Some([test]) = items0.as_array()
+                    && same_name(word.view(), name) =>
             {
-                (&*choice.test, Some(&*choice.orelse))
+                (test, None)
+            }
+            (ast::ExprKind::If(choice), items0)
+                if let Some([]) = items0.as_array()
+                    && same_name(choice.body(), name)
+                    && choice.orelse().is_string_literal_expr() =>
+            {
+                (choice.test(), Some(choice.orelse()))
             }
             _ => return None,
         };
@@ -129,28 +140,31 @@ impl Checker<'_> {
     /// the literal is ASCII, even if the input contains other code points.
     pub(super) fn ascii_character_sum(
         &mut self,
-        generator: &ast::ExprGenerator,
+        generator: ast::ExprGenerator<'_>,
     ) -> Result<Option<Expr>, String> {
         let plan = Plan::generator(generator);
-        if let [clause] = plan.clauses
-            && !clause.is_async
-            && clause.ifs.is_empty()
-            && let ast::Expr::Name(target) = &clause.target
-            && let ast::Expr::Compare(test) = plan.output.value()
-            && test.ops.as_ref() == [ast::CmpOp::In]
-            && let [item, ast::Expr::StringLiteral(keys)] = test.operands.as_ref()
-            && same_name(item, target.id.as_str())
-            && keys.value.to_str().is_ascii()
-            && let ast::Expr::Name(source) = plan.outer
-            && let Some(&slot) = self.names.get(source.id.as_str())
+        if let Some([clause]) = plan.clauses.as_array()
+            && !clause.is_async()
+            && clause.ifs().is_empty()
+            && let ast::ExprKind::Name(target) = clause.target().classify()
+            && let ast::ExprKind::Compare(test) = plan.output.value().classify()
+            && test.ops().as_array() == Some([ast::CmpOp::In])
+            && let Some((item, ast::ExprKind::StringLiteral(keys))) = test
+                .operands()
+                .as_array()
+                .map(|[node0, node1]| (node0, node1.classify()))
+            && same_name(item, target.id())
+            && keys.value().to_str().is_ascii()
+            && let ast::ExprKind::Name(source) = plan.outer.classify()
+            && let Some(&slot) = self.names.get(source.id())
             && self.locals[slot] == Type::Str
         {
             let text = self.expr(plan.outer)?;
-            self.expect(Type::Str, text.ty, plan.outer)?;
+            self.expect(Type::Str, text.ty, &plan.outer)?;
             return Ok(Some(Expr {
                 ty: Type::Int,
                 kind: ExprKind::Builtin(
-                    Builtin::CountAscii(keys.value.to_str().to_owned()),
+                    Builtin::CountAscii(keys.value().to_str().to_owned()),
                     vec![text],
                 ),
             }));
@@ -225,28 +239,38 @@ impl Checker<'_> {
     /// optional second operand may only call the unshadowed builtin `ord`.
     fn character_filter_operands<'a>(
         &self,
-        condition: &'a ast::Expr,
+        condition: ast::Expr<'a>,
         name: &str,
-    ) -> Option<(&'a ast::Expr, u32)> {
-        let (membership, below) = if let ast::Expr::BoolOp(or) = condition {
-            let [membership, ast::Expr::Compare(bound)] = or.values.as_slice() else {
-                return None;
-            };
-            let [ast::Expr::Call(call), ast::Expr::NumberLiteral(limit)] = bound.operands.as_ref()
+    ) -> Option<(ast::Expr<'a>, u32)> {
+        let (membership, below) = if let ast::ExprKind::BoolOp(or) = condition.classify() {
+            let Some((membership, ast::ExprKind::Compare(bound))) = or
+                .values()
+                .as_array()
+                .map(|[node0, node1]| (node0, node1.classify()))
             else {
                 return None;
             };
-            let ast::Number::Int(limit) = &limit.value else {
+            let Some(
+                [
+                    ast::ExprKind::Call(call),
+                    ast::ExprKind::NumberLiteral(limit),
+                ],
+            ) = bound
+                .operands()
+                .as_array()
+                .map(|nodes| nodes.map(|node| node.classify()))
+            else {
                 return None;
             };
-            let [arg] = call.arguments.args.as_slice() else {
+            let ast::Number::Int(limit) = &limit.value() else {
                 return None;
             };
-            if or.op != ast::BoolOp::Or
-                || bound.ops.as_ref() != [ast::CmpOp::Lt]
-                || !self.unshadowed_builtin(&call.func, "ord")
+            let [arg] = call.arguments().args().as_array()?;
+            if or.op() != ast::BoolOp::Or
+                || bound.ops().as_array() != Some([ast::CmpOp::Lt])
+                || !self.unshadowed_builtin(call.func(), "ord")
                 || !same_name(arg, name)
-                || !call.arguments.keywords.is_empty()
+                || !call.arguments().keywords().is_empty()
             {
                 return None;
             }
@@ -260,12 +284,12 @@ impl Checker<'_> {
     /// Pure string expressions may depend on fixed scalar locals but never on
     /// the iteration target. Evaluate them at the first item so even overflow
     /// in string repetition follows the empty-input behavior of the comprehension.
-    fn invariant_prefix(&self, expr: &ast::Expr, target: &str) -> bool {
-        match expr {
-            ast::Expr::StringLiteral(_) => true,
-            ast::Expr::NumberLiteral(n) => matches!(n.value, ast::Number::Int(_)),
-            ast::Expr::Name(name) if name.id.as_str() != target => {
-                self.names.get(name.id.as_str()).is_some_and(|&slot| {
+    fn invariant_prefix(&self, expr: ast::Expr<'_>, target: &str) -> bool {
+        match expr.classify() {
+            ast::ExprKind::StringLiteral(_) => true,
+            ast::ExprKind::NumberLiteral(n) => matches!(n.value(), ast::Number::Int(_)),
+            ast::ExprKind::Name(name) if name.id() != target => {
+                self.names.get(name.id()).is_some_and(|&slot| {
                     self.assigned.contains(&slot)
                         && matches!(
                             self.locals[slot],
@@ -273,9 +297,11 @@ impl Checker<'_> {
                         )
                 })
             }
-            ast::Expr::BinOp(bin) if matches!(bin.op, ast::Operator::Add | ast::Operator::Mult) => {
-                self.invariant_prefix(&bin.left, target)
-                    && self.invariant_prefix(&bin.right, target)
+            ast::ExprKind::BinOp(bin)
+                if matches!(bin.op(), ast::Operator::Add | ast::Operator::Mult) =>
+            {
+                self.invariant_prefix(bin.left(), target)
+                    && self.invariant_prefix(bin.right(), target)
             }
             _ => false,
         }
@@ -297,36 +323,45 @@ impl Checker<'_> {
         if element.is_some_and(|ty| ty != Type::Str) {
             return Ok(None);
         }
-        let (include, exclude) = match condition {
-            ast::Expr::BoolOp(test) if test.op == ast::BoolOp::And => {
-                let [pos, ast::Expr::UnaryOp(neg)] = test.values.as_slice() else {
-                    return Ok(None);
-                };
-                if neg.op != ast::UnaryOp::Not {
-                    return Ok(None);
-                }
-                let Some(exclude @ ast::Expr::StringLiteral(_)) =
-                    prefix_argument(&neg.operand, name)
+        let (include, exclude) = match condition.classify() {
+            ast::ExprKind::BoolOp(test) if test.op() == ast::BoolOp::And => {
+                let Some((pos, ast::ExprKind::UnaryOp(neg))) = test
+                    .values()
+                    .as_array()
+                    .map(|[node0, node1]| (node0, node1.classify()))
                 else {
                     return Ok(None);
                 };
-                (pos, Some(exclude))
+                if neg.op() != ast::UnaryOp::Not {
+                    return Ok(None);
+                }
+                let Some(exclude @ ast::ExprKind::StringLiteral(_)) =
+                    prefix_argument(neg.operand(), name).map(|node| node.classify())
+                else {
+                    return Ok(None);
+                };
+                (pos, Some(exclude.view()))
             }
             _ => (condition, None),
         };
         let Some(arg) = prefix_argument(include, name) else {
             return Ok(None);
         };
-        let (prefix, alternate) = match arg {
-            ast::Expr::Tuple(pair) => {
-                let [
-                    a @ ast::Expr::StringLiteral(_),
-                    b @ ast::Expr::StringLiteral(_),
-                ] = pair.elts.as_slice()
+        let (prefix, alternate) = match arg.classify() {
+            ast::ExprKind::Tuple(pair) => {
+                let Some(
+                    [
+                        a @ ast::ExprKind::StringLiteral(_),
+                        b @ ast::ExprKind::StringLiteral(_),
+                    ],
+                ) = pair
+                    .elts()
+                    .as_array()
+                    .map(|nodes| nodes.map(|node| node.classify()))
                 else {
                     return Ok(None);
                 };
-                (a, Some(b))
+                (a.view(), Some(b.view()))
             }
             _ if self.invariant_prefix(arg, name) => (arg, None),
             _ => return Ok(None),
@@ -335,7 +370,11 @@ impl Checker<'_> {
         let mut outer;
         let list = match checked {
             Some(iterable) => iterable,
-            None if matches!(plan.outer, ast::Expr::Name(_) | ast::Expr::Attribute(_)) => {
+            None if matches!(
+                plan.outer.classify(),
+                ast::ExprKind::Name(_) | ast::ExprKind::Attribute(_)
+            ) =>
+            {
                 outer = self.expr(plan.outer)?;
                 &mut outer
             }
@@ -347,7 +386,7 @@ impl Checker<'_> {
         let list = std::mem::replace(list, Expr::none());
         let ty = list.ty;
         let source = self.hidden(ty);
-        let mut optional = |expr: Option<&ast::Expr>| {
+        let mut optional = |expr: Option<ast::Expr<'_>>| {
             let optional = self.types.optional(Type::Str);
             if let Some(expr) = expr {
                 self.expr_expected(expr, optional)
@@ -365,7 +404,7 @@ impl Checker<'_> {
                 vec![self.local(source), prefix_value, alt, exclude],
             ),
         };
-        let value = if matches!(prefix, ast::Expr::StringLiteral(_)) {
+        let value = if matches!(prefix.classify(), ast::ExprKind::StringLiteral(_)) {
             selected
         } else {
             let nonempty = Expr {
@@ -408,46 +447,49 @@ impl Checker<'_> {
     /// A delegated list iterator runs its original prelude once at first pull.
     pub(super) fn string_list_sorted_suffix(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         element: Option<Type>,
     ) -> Result<Option<Expr>, String> {
-        let [key] = call.arguments.keywords.as_ref() else {
+        let Some([key]) = call.arguments().keywords().as_array() else {
             return Ok(None);
         };
-        if key.arg.as_ref().is_none_or(|name| name.as_str() != "key")
+        if key.arg().as_ref().is_none_or(|name| name.as_str() != "key")
             || element.is_some_and(|ty| ty != Type::Str)
             || !matches!(
-                &call.arguments.args[0],
-                ast::Expr::Name(_) | ast::Expr::Attribute(_)
+                call.arguments().args().at(0).classify(),
+                ast::ExprKind::Name(_) | ast::ExprKind::Attribute(_)
             )
         {
             return Ok(None);
         }
-        let ast::Expr::Lambda(lambda) = &key.value else {
+        let ast::ExprKind::Lambda(lambda) = key.value().classify() else {
             return Ok(None);
         };
-        let Some(params) = &lambda.parameters else {
+        let Some(params) = &lambda.parameters() else {
             return Ok(None);
         };
-        if params.vararg.is_some() || params.kwarg.is_some() || !params.kwonlyargs.is_empty() {
+        if params.first_vararg().is_some()
+            || params.last_kwarg().is_some()
+            || !params.iter_keyword_only().next().is_none()
+        {
             return Ok(None);
         }
-        let mut positional = params.iter_non_variadic_params();
+        let mut positional = params.iter_non_variadic();
         let Some(arg) = positional.next() else {
             return Ok(None);
         };
-        if arg.default.is_some() || positional.next().is_some() {
+        if arg.default().is_some() || positional.next().is_some() {
             return Ok(None);
         }
-        let Some(skip) = suffix(&lambda.body, arg.name().as_str()) else {
+        let Some(skip) = suffix(lambda.body(), arg.name().as_str()) else {
             return Ok(None);
         };
-        let mut source = self.expr(&call.arguments.args[0])?;
+        let mut source = self.expr(call.arguments().args().at(0))?;
         if let Type::Class(class) = source.ty {
             if !self.classes.has_record_iterator(class) {
                 return Ok(None);
             }
-            source = self.record_primitive(source, "__iter__", &[], call)?;
+            source = self.record_primitive(source, "__iter__", &[], &call)?;
         }
         if self.types.element(source.ty) != Some(Type::Str) {
             return Ok(None);

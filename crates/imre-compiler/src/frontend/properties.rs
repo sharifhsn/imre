@@ -9,10 +9,10 @@ impl<'a> Checker<'a> {
         &mut self,
         layouts: Vec<usize>,
         receiver: Expr,
-        attr: &ast::ExprAttribute,
+        attr: ast::ExprAttribute<'_>,
     ) -> Result<Expr, String> {
-        self.dispatch_record_union(layouts, receiver, attr, |me, class, view| {
-            let name = attr.attr.as_str();
+        self.dispatch_record_union(layouts, receiver, &attr, |me, class, view| {
+            let name = attr.attr().as_str();
             if let Some(field) = me.setup_field(view.ty, name) {
                 return me.read_setup_field(view, attr, field);
             }
@@ -30,12 +30,12 @@ impl<'a> Checker<'a> {
         &mut self,
         layouts: Vec<usize>,
         receiver: Expr,
-        attr: &ast::ExprAttribute,
+        attr: ast::ExprAttribute<'_>,
         value: Expr,
     ) -> Result<Statement, String> {
         let rhs = self.hidden(value.ty);
-        let branch = self.dispatch_record_union(layouts, receiver, attr, |me, class, view| {
-            let name = attr.attr.as_str();
+        let branch = self.dispatch_record_union(layouts, receiver, &attr, |me, class, view| {
+            let name = attr.attr().as_str();
             let value = me.local(rhs);
             let store = if let Some(field) = me.setup_field(view.ty, name) {
                 me.store_setup_field(view, value, attr, field)?
@@ -45,7 +45,7 @@ impl<'a> Checker<'a> {
             } else {
                 let (owner, index, _) = me.writable_field_value(attr, view)?;
                 let ty = me.field_store_type(class, index, attr, value.ty)?;
-                Statement::set_field(owner, index, me.coerce(value, ty, attr)?)
+                Statement::set_field(owner, index, me.coerce(value, ty, &attr)?)
             };
             Ok(Expr::scope(vec![store], Expr::none(), Vec::new()))
         })?;
@@ -60,7 +60,7 @@ impl<'a> Checker<'a> {
     pub(super) fn writable_property(
         &self,
         ty: Type,
-        attr: &ast::ExprAttribute,
+        attr: ast::ExprAttribute<'_>,
     ) -> Option<(usize, &'a Signature)> {
         let (Type::Class(class) | Type::NamedException(class)) = ty else {
             return None;
@@ -69,14 +69,17 @@ impl<'a> Checker<'a> {
         if declaration.dataclass.as_ref().is_some_and(|d| d.frozen) {
             return None;
         }
-        Some((class, self.classes.setters[class].get(attr.attr.as_str())?))
+        Some((
+            class,
+            self.classes.setters[class].get(attr.attr().as_str())?,
+        ))
     }
 
     /// Evaluate the RHS before the receiver, then call the concrete setter.
     pub(super) fn set_property(
         &mut self,
         (class, setter): (usize, &Signature),
-        attr: &ast::ExprAttribute,
+        attr: ast::ExprAttribute<'_>,
         receiver: Expr,
         value: Expr,
     ) -> Result<Statement, String> {
@@ -99,11 +102,11 @@ impl<'a> Checker<'a> {
         &mut self,
         class: usize,
         setter: Option<&Signature>,
-        attr: &ast::ExprAttribute,
+        attr: ast::ExprAttribute<'_>,
         receiver: Expr,
         value: Expr,
     ) -> Result<Statement, String> {
-        let name = attr.attr.as_str();
+        let name = attr.attr().as_str();
         let Some(setter) = setter else {
             if self.has_property(class, name) {
                 let owner = &self.classes.declarations.definitions[class].name;
@@ -121,7 +124,7 @@ impl<'a> Checker<'a> {
             return Ok(Statement::set_field(
                 receiver,
                 index,
-                self.coerce(value, ty, attr)?,
+                self.coerce(value, ty, &attr)?,
             ));
         };
         let expected = if let Some(inference) = self.inference {
@@ -130,7 +133,7 @@ impl<'a> Checker<'a> {
         } else {
             setter.params[1].ty
         };
-        let value = self.coerce(value, expected, attr)?;
+        let value = self.coerce(value, expected, &attr)?;
         self.calls.insert(setter.id);
         Ok(Statement::Expr(self.accessor_call(
             setter,

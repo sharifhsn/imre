@@ -37,41 +37,41 @@ fn unsupported_method(name: &str) -> bool {
 }
 
 impl Checker<'_> {
-    pub(super) fn unsupported_deque_descriptor(&self, attr: &ast::ExprAttribute) -> bool {
-        unsupported_method(attr.attr.as_str())
-            && self.resolve(&attr.value) == Some(Binding::Intrinsic(Intrinsic::Deque))
+    pub(super) fn unsupported_deque_descriptor(&self, attr: ast::ExprAttribute<'_>) -> bool {
+        unsupported_method(attr.attr().as_str())
+            && self.resolve(attr.value()) == Some(Binding::Intrinsic(Intrinsic::Deque))
     }
 
     /// Check each supplied expression before handing the invocation to the native descriptor.
     pub(super) fn unsupported_deque_call(
         &mut self,
         name: &str,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
-        for arg in &call.arguments.args {
-            let value = match arg {
-                ast::Expr::Starred(starred) => starred.value.as_ref(),
-                other => other,
+        for arg in call.arguments().args() {
+            let value = match arg.classify() {
+                ast::ExprKind::Starred(starred) => starred.value(),
+                other => other.view(),
             };
             self.evaluated_argument(value)?;
         }
-        for keyword in &call.arguments.keywords {
-            self.evaluated_argument(&keyword.value)?;
+        for keyword in call.arguments().keywords() {
+            self.evaluated_argument(keyword.value())?;
         }
-        Err(self.unsupported_builtin(&format!("collections.deque.{name}"), call))
+        Err(self.unsupported_builtin(&format!("collections.deque.{name}"), &call))
     }
 
     /// A saved method owns the receiver that was evaluated at attribute access.
     /// Its adapter has the same typed arguments as the corresponding direct call.
     pub(super) fn deque_attribute(
         &mut self,
-        attribute: &ast::ExprAttribute,
+        attribute: ast::ExprAttribute<'_>,
         receiver: Expr,
         element: Type,
     ) -> Result<Expr, String> {
-        let name = attribute.attr.as_str();
+        let name = attribute.attr().as_str();
         if unsupported_method(name) {
-            return Err(self.unsupported_builtin(&format!("collections.deque.{name}"), attribute));
+            return Err(self.unsupported_builtin(&format!("collections.deque.{name}"), &attribute));
         }
         let (builtin, parameters, returns) = match name {
             "maxlen" => {
@@ -105,7 +105,13 @@ impl Checker<'_> {
                 Type::None,
             ),
             "copy" | "__copy__" => (Builtin::DequeCopy, vec![], receiver.ty),
-            _ => return Err(error(self.source, attribute, "unsupported deque attribute")),
+            _ => {
+                return Err(error(
+                    self.source,
+                    &attribute,
+                    "unsupported deque attribute",
+                ));
+            }
         };
         let mut bound = self.builtin_callable(Some(receiver), builtin, parameters, returns);
         if matches!(name, "__getitem__" | "__setitem__" | "__delitem__") {
@@ -116,7 +122,7 @@ impl Checker<'_> {
 
     pub(super) fn deque_new(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         hint: Option<Type>,
     ) -> Result<Expr, String> {
         self.deque_initialize(call, hint, None)
@@ -124,7 +130,7 @@ impl Checker<'_> {
 
     fn deque_initialize(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         hint: Option<Type>,
         receiver: Option<Expr>,
     ) -> Result<Expr, String> {
@@ -134,7 +140,7 @@ impl Checker<'_> {
         } else {
             self.types.deque(hint.unwrap_or(Type::Int))
         };
-        let count = call.arguments.args.len() + call.arguments.keywords.len();
+        let count = call.arguments().args().len() + call.arguments().keywords().len();
         if count > 2 {
             return self.deque_binding_error(
                 call,
@@ -143,10 +149,10 @@ impl Checker<'_> {
                 format!("deque() takes at most 2 arguments ({count} given)"),
             );
         }
-        let mut source = call.arguments.args.first();
-        let mut limit = call.arguments.args.get(1);
-        for keyword in &call.arguments.keywords {
-            let destination = match keyword.arg.as_deref() {
+        let mut source = call.arguments().args().first();
+        let mut limit = call.arguments().args().get(1);
+        for keyword in call.arguments().keywords() {
+            let destination = match keyword.arg().as_deref() {
                 Some("iterable") => &mut source,
                 Some("maxlen") => &mut limit,
                 Some(name) => {
@@ -159,8 +165,8 @@ impl Checker<'_> {
                 }
                 None => unreachable!("keyword unpacking was rejected"),
             };
-            if destination.replace(&keyword.value).is_some() {
-                let name = keyword.arg.as_deref().unwrap();
+            if destination.replace(keyword.value()).is_some() {
+                let name = keyword.arg().map(|id| id.as_str()).unwrap();
                 let position = if name == "iterable" { 1 } else { 2 };
                 return self.deque_binding_error(
                     call,
@@ -198,7 +204,7 @@ impl Checker<'_> {
                 ) {
                     return Err(error(
                         self.source,
-                        limit,
+                        &limit,
                         "deque maxlen requires a known integer or None",
                     ));
                 }
@@ -209,7 +215,7 @@ impl Checker<'_> {
                     "an integer is required".to_owned(),
                 );
             }
-            self.coerce(value, optional, limit)?
+            self.coerce(value, optional, &limit)?
         } else {
             Expr::none()
         };
@@ -223,7 +229,8 @@ impl Checker<'_> {
         let mut input = self.expansion_input(
             source,
             hint.or_else(|| {
-                matches!(source, ast::Expr::List(list) if list.elts.is_empty()).then_some(Type::Int)
+                matches!(source.classify(), ast::ExprKind::List(list) if list.elts().is_empty())
+                    .then_some(Type::Int)
             }),
         )?;
         let limit_first = limit.is_some_and(|limit| limit.start() < source.start());
@@ -258,7 +265,7 @@ impl Checker<'_> {
                 *iterable = Self::string_value(iterable.clone());
             }
         }
-        let mut input = self.prepare_iteration(input, source, false)?;
+        let mut input = self.prepare_iteration(input, &source, false)?;
         self.hint_empty_iteration(&input, Some(hint.unwrap_or(Type::Int)));
         let element = hint.unwrap_or(self.locals[input.value]);
         let ty = self.types.deque(element);
@@ -287,7 +294,7 @@ impl Checker<'_> {
                 .push(Statement::Assign(target, initialize(ty, None, bound)));
             self.local(target)
         };
-        let body = self.deque_fill(target, element, Iteration::Prepared(input), false, call)?;
+        let body = self.deque_fill(target, element, Iteration::Prepared(input), false, &call)?;
         Ok(Expr {
             ty: result.ty,
             kind: ExprKind::Scope {
@@ -301,7 +308,7 @@ impl Checker<'_> {
     /// A rejection still evaluates the receiver and every argument before raising.
     fn deque_binding_error(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         receiver: Option<Expr>,
         result: Type,
         message: String,
@@ -309,17 +316,17 @@ impl Checker<'_> {
         self.graph.checked_overload(self.module, call.range());
         self.graph.checked_keywords(
             self.module,
-            call.arguments.keywords.iter().map(Ranged::range),
+            call.arguments().keywords().iter().map(|node| node.range()),
         );
-        for arg in call.arguments.args.iter().skip(2) {
+        for arg in call.arguments().args().iter().skip(2) {
             self.graph.checked_excess_argument(self.module, arg.range());
         }
         let mut values: Vec<_> = receiver.into_iter().collect();
         for arg in call
-            .arguments
-            .args
+            .arguments()
+            .args()
             .iter()
-            .chain(call.arguments.keywords.iter().map(|k| &k.value))
+            .chain(call.arguments().keywords().iter().map(|k| k.value()))
         {
             values.push(self.evaluated_argument(arg)?);
         }
@@ -354,7 +361,7 @@ impl Checker<'_> {
         &mut self,
         receiver: Expr,
         element: Type,
-        source: &ast::Expr,
+        source: ast::Expr<'_>,
         name: &str,
     ) -> Result<Expr, String> {
         let target = self.hidden(receiver.ty);
@@ -377,7 +384,7 @@ impl Checker<'_> {
             }
         }
         let mut body = vec![Statement::Assign(target, receiver)];
-        body.extend(self.deque_fill(target, element, input, name == "extendleft", source)?);
+        body.extend(self.deque_fill(target, element, input, name == "extendleft", &source)?);
         let value = if name == "__iadd__" {
             self.local(target)
         } else {
@@ -395,24 +402,30 @@ impl Checker<'_> {
 
     pub(super) fn deque_method(
         &mut self,
-        call: &ast::ExprCall,
-        attribute: &ast::ExprAttribute,
+        call: ast::ExprCall<'_>,
+        attribute: ast::ExprAttribute<'_>,
         receiver: Expr,
         element: Type,
     ) -> Result<Expr, String> {
-        let name = attribute.attr.as_str();
+        let name = attribute.attr().as_str();
         if name == "rotate" {
-            let count = match call.arguments.args.as_ref() {
-                [] if call.arguments.keywords.is_empty() => Expr::integer(1),
-                [arg]
-                    if call.arguments.keywords.is_empty()
-                        && !matches!(arg, ast::Expr::Starred(_)) =>
+            let count = match call.arguments().args() {
+                items0
+                    if let Some([]) = items0.as_array()
+                        && call.arguments().keywords().is_empty() =>
+                {
+                    Expr::integer(1)
+                }
+                items0
+                    if let Some([arg]) = items0.as_array()
+                        && call.arguments().keywords().is_empty()
+                        && !matches!(arg.classify(), ast::ExprKind::Starred(_)) =>
                 {
                     let value = self.expr(arg)?;
                     if !matches!(value.ty, Type::Int | Type::Bool | Type::IntEnum(_)) {
-                        return Err(self.unsupported_builtin("collections.deque.rotate", call));
+                        return Err(self.unsupported_builtin("collections.deque.rotate", &call));
                     }
-                    self.index_value(value, arg)?
+                    self.index_value(value, &arg)?
                 }
                 _ => return self.unsupported_deque_call(name, call),
             };
@@ -432,8 +445,8 @@ impl Checker<'_> {
         }
         self.reject_builtin_keywords(call)?;
         let mut args = vec![receiver];
-        let (builtin, ty) = match (name, call.arguments.args.as_ref()) {
-            ("append" | "appendleft", [value]) => {
+        let (builtin, ty) = match (name, call.arguments().args()) {
+            ("append" | "appendleft", items0) if let Some([value]) = items0.as_array() => {
                 args.push(self.expr_expected(value, element)?);
                 (
                     Builtin::DequeAppend {
@@ -443,14 +456,16 @@ impl Checker<'_> {
                     Type::None,
                 )
             }
-            ("pop" | "popleft", []) => (
+            ("pop" | "popleft", items0) if let Some([]) = items0.as_array() => (
                 Builtin::DequePop {
                     left: name == "popleft",
                 },
                 element,
             ),
-            ("index", [value, bounds @ ..])
-                if bounds.len() <= 2 && matches!(element, Type::Int | Type::Str | Type::Bool) =>
+            ("index", items0)
+                if let Some(([value], bounds)) = items0.split_first_chunk()
+                    && bounds.len() <= 2
+                    && matches!(element, Type::Int | Type::Str | Type::Bool) =>
             {
                 args.push(self.expr_expected(value, element)?);
                 for bound in bounds {
@@ -458,8 +473,10 @@ impl Checker<'_> {
                 }
                 (Builtin::DequeIndex, Type::Int)
             }
-            ("clear", []) => (Builtin::DequeClear, Type::None),
-            ("__getitem__" | "__delitem__", [index]) => {
+            ("clear", items0) if let Some([]) = items0.as_array() => {
+                (Builtin::DequeClear, Type::None)
+            }
+            ("__getitem__" | "__delitem__", items0) if let Some([index]) = items0.as_array() => {
                 args.push(self.integer_index(index)?);
                 if name == "__getitem__" {
                     (Builtin::DequeGet { method: true }, element)
@@ -467,19 +484,23 @@ impl Checker<'_> {
                     (Builtin::DequeDelete { method: true }, Type::None)
                 }
             }
-            ("__setitem__", [index, value]) => {
+            ("__setitem__", items0) if let Some([index, value]) = items0.as_array() => {
                 args.push(self.integer_index(index)?);
                 args.push(self.expr_expected(value, element)?);
                 (Builtin::DequeSet, Type::None)
             }
-            ("copy" | "__copy__", []) => (Builtin::DequeCopy, args[0].ty),
-            ("extend" | "extendleft" | "__iadd__", [source]) => {
+            ("copy" | "__copy__", items0) if let Some([]) = items0.as_array() => {
+                (Builtin::DequeCopy, args[0].ty)
+            }
+            ("extend" | "extendleft" | "__iadd__", items0)
+                if let Some([source]) = items0.as_array() =>
+            {
                 return self.deque_extend(args.pop().unwrap(), element, source, name);
             }
             _ => {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "unsupported deque method or arguments",
                 ));
             }

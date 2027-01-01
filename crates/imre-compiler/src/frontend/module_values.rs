@@ -364,18 +364,18 @@ impl Checkpoint {
 impl Checker<'_> {
     pub(super) fn class_local_call(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Option<Expr>, String> {
         let Some(ns) = self.class_namespace.as_mut() else {
             return Ok(None);
         };
-        let Some(name) = self.graph.class_local_name(self.module, &call.func) else {
+        let Some(name) = self.graph.class_local_name(self.module, call.func()) else {
             return Ok(None);
         };
         let unsupported = || {
             error(
                 self.source,
-                call.func.as_ref(),
+                &call.func(),
                 "this class-local call requires a previously defined, synchronous, non-generator static method",
             )
         };
@@ -387,7 +387,7 @@ impl Checker<'_> {
             // at assignment time. Its module definition must already be live.
             let source = &self.graph.modules[id.module];
             if !source.is_program_source()
-                || !matches!(&source.parsed.syntax().body[id.statement], ast::Stmt::FunctionDef(f) if f.decorator_list.is_empty())
+                || !matches!(source.parsed.syntax().body().at(id.statement).classify(), ast::StmtKind::FunctionDef(f) if f.decorator_list().is_empty())
             {
                 return Err(unsupported());
             }
@@ -414,11 +414,16 @@ impl Checker<'_> {
             return Err(unsupported());
         }
         let expanded = self.expand_closed_call(call);
-        self.source_call(expanded.as_ref().unwrap_or(call), signature, None, 0)
-            .map(Some)
+        self.source_call(
+            expanded.as_ref().map_or(call, syntax::Syntax::node),
+            signature,
+            None,
+            0,
+        )
+        .map(Some)
     }
 
-    pub(super) fn class_local_value(&self, expr: &ast::Expr) -> Option<Result<Expr, String>> {
+    pub(super) fn class_local_value(&self, expr: ast::Expr<'_>) -> Option<Result<Expr, String>> {
         let ns = self.class_namespace.as_ref()?;
         let name = self.graph.class_local_name(self.module, expr)?;
         let class = &self.classes.declarations.definitions[ns.class];
@@ -428,11 +433,11 @@ impl Checker<'_> {
             "__firstlineno__" => Ok(Expr::integer(
                 self.graph
                     .session
-                    .source_line(self.module, class.node.start()),
+                    .source_line(self.module, class.node().start()),
             )),
             _ => Err(self.classified_error(
                 Kind::UnsupportedRepresentation,
-                expr,
+                &expr,
                 &format!("the class-local binding '{name}' has no native value"),
             )),
         })
@@ -443,42 +448,42 @@ impl Checker<'_> {
     /// the module namespace. No Python function object is required.
     pub(super) fn apply_decorators(
         &mut self,
-        function: &ast::StmtFunctionDef,
+        function: ast::StmtFunctionDef<'_>,
         signature: &Signature,
     ) -> Result<Expr, String> {
         let mut stack = Vec::new();
-        for decorator in &function.decorator_list {
+        for decorator in function.decorator_list() {
             if self.graph.identity_decorator(self.module, decorator) {
                 continue;
             }
-            let callee = self.expr(&decorator.expression)?;
+            let callee = self.expr(decorator.expression())?;
             let Some((inputs, result)) = self.types.signature(callee.ty) else {
                 return Err(error(
                     self.source,
-                    decorator,
+                    &decorator,
                     "a source decorator must have a fixed callable signature",
                 ));
             };
             let [input] = inputs.as_slice() else {
                 return Err(error(
                     self.source,
-                    decorator,
+                    &decorator,
                     "a source decorator must accept one positional argument",
                 ));
             };
             if matches!(result, Type::Coroutine(_)) {
                 return Err(error(
                     self.source,
-                    decorator,
+                    &decorator,
                     "asynchronous decorator application is unsupported",
                 ));
             }
             stack.push((decorator, callee, *input, result));
         }
         let expected = stack.last().map(|item| item.2);
-        let mut value = self.callable_value(signature, None, expected, function)?;
+        let mut value = self.callable_value(signature, None, expected, &function)?;
         for (decorator, callee, input, result) in stack.into_iter().rev() {
-            let original = self.coerce(value, input, decorator)?;
+            let original = self.coerce(value, input, &decorator)?;
             value = Expr {
                 ty: result,
                 kind: ExprKind::Invoke {
@@ -618,15 +623,15 @@ impl Checker<'_> {
             if !self.unittest_case(class_id) {
                 return Err(error(
                     self.source,
-                    class.node.as_ref(),
+                    &class.node(),
                     "native unittest class skip decorators require TestCase",
                 ));
             }
             let start = body.as_deref().map_or(0, Vec::len);
             let initialized = self.globals.types.borrow().len();
-            let condition = self.class_skip_condition(&skip.condition)?;
+            let condition = self.class_skip_condition(skip.condition.node())?;
             self.expect(Type::Bool, condition.ty, &skip.condition)?;
-            let reason = self.expr(&skip.reason)?;
+            let reason = self.expr(skip.reason.node())?;
             self.expect(Type::Str, reason.ty, &skip.reason)?;
             let flag_slot = self.globals.reserve(Type::Bool);
             let reason_slot = self.globals.reserve(Type::Str);
@@ -662,8 +667,8 @@ impl Checker<'_> {
         {
             let start = body.as_deref().map_or(0, Vec::len);
             let initialized = self.globals.types.borrow().len();
-            let doc = self.initial_documentation(class_id, class.node.as_ref())?;
-            let value = self.class_storage_value(class_id, "__doc__", doc, class.node.as_ref())?;
+            let doc = self.initial_documentation(class_id, &class.node())?;
+            let value = self.class_storage_value(class_id, "__doc__", doc, &class.node())?;
             let slot = self.globals.reserve(value.ty);
             self.record_class_cell(class_id, "__doc__", slot, value.ty);
             if let Some(body) = body.as_deref_mut() {
@@ -691,19 +696,17 @@ impl Checker<'_> {
         let mut locals = Vec::new();
         let first = body.as_deref().map_or(0, Vec::len);
         let initial_doc = (self.graph.python_optimization() < 2)
-            .then(|| docstring(&class.node.body))
+            .then(|| docstring(class.node().body()))
             .flatten()
             .map(ClassValue::String);
-        for (ordinal, stmt) in class.node.body.iter().enumerate() {
-            let (name, binding) = match stmt {
-                ast::Stmt::Expr(_) if ordinal == 0 => ("__doc__", initial_doc.as_ref()),
-                _ if let Some(([ast::Expr::Name(target)], _)) =
-                    imre_ast::assignment_parts(stmt) =>
+        for (ordinal, stmt) in class.node().body().iter().enumerate() {
+            let (name, binding) = match stmt.classify() {
+                ast::StmtKind::Expr(_) if ordinal == 0 => ("__doc__", initial_doc.as_ref()),
+                _ if let Some((ast::ExprKind::Name(target), _)) =
+                    imre_ast::single_assignment(stmt)
+                        .map(|(target, value)| (target.classify(), value)) =>
                 {
-                    (
-                        target.id.as_str(),
-                        class.static_bindings.get(target.id.as_str()),
-                    )
+                    (target.id(), class.static_bindings.get(target.id()))
                 }
                 _ => continue,
             };
@@ -716,39 +719,40 @@ impl Checker<'_> {
                         && let Some((_, expression)) = imre_ast::assignment_parts(stmt) =>
                 {
                     if class_scoped_child(expression)
-                        && !(matches!(expression, ast::Expr::DictComp(_))
+                        && !(matches!(expression.classify(), ast::ExprKind::DictComp(_))
                             && !ast::helpers::any_over_expr(expression, |expr| {
                                 expr.as_name_expr().is_some_and(|n| {
-                                    self.shadowing_locals.contains(n.id.as_str())
-                                        || n.id == "__class__"
+                                    self.shadowing_locals.contains(n.id()) || n.id() == "__class__"
                                 })
                             }))
                     {
                         return Err(error(
                             self.source,
-                            expression,
+                            &expression,
                             "nested scopes in a class initializer are unsupported",
                         ));
                     }
                     // ClassVar normalization preserves the source ordinal. A
                     // computed Final dictionary also needs its payload type
                     // after earlier bindings have entered the class namespace.
-                    let value = if let Some(ast::Stmt::ClassDef(source_class)) = self.graph.modules
-                        [definition.module]
-                        .parsed
-                        .suite()
-                        .get(definition.statement)
-                        && let Some(ast::Stmt::AnnAssign(field)) = source_class.body.get(ordinal)
-                        && let ast::Expr::Subscript(outer) = &*field.annotation
-                        && match self.graph.resolve_type(definition.module, &outer.value) {
+                    let value = if let Some(ast::StmtKind::ClassDef(source_class)) =
+                        self.graph.modules[definition.module]
+                            .parsed
+                            .suite()
+                            .get(definition.statement)
+                            .map(|node| node.classify())
+                        && let Some(ast::StmtKind::AnnAssign(field)) =
+                            source_class.body().get(ordinal).map(|node| node.classify())
+                        && let ast::ExprKind::Subscript(outer) = field.annotation().classify()
+                        && match self.graph.resolve_type(definition.module, outer.value()) {
                             Some(Binding::Intrinsic(Intrinsic::ClassVar)) => matches!(
-                                expression, ast::Expr::Call(call) if self.is_defaultdict_constructor(&call.func)
+                                expression.classify(), ast::ExprKind::Call(call) if self.is_defaultdict_constructor(call.func())
                             ),
                             Some(Binding::Intrinsic(Intrinsic::Final)) => expression.is_dict_expr(),
                             _ => false,
                         } {
                         let expected = annotation(
-                            &outer.slice,
+                            outer.slice(),
                             self.graph,
                             self.module,
                             self.classes.declarations,
@@ -766,7 +770,7 @@ impl Checker<'_> {
                         self.finish_region(Ok(()))?;
                         return Err(error(
                             self.source,
-                            expression,
+                            &expression,
                             "a shared class attribute requires plain scalar or container values",
                         ));
                     }
@@ -795,7 +799,7 @@ impl Checker<'_> {
             }
             if matches!(binding, Some(ClassValue::Runtime { .. })) {
                 let value =
-                    self.class_storage_value(class_id, name, self.local(temporary), stmt)?;
+                    self.class_storage_value(class_id, name, self.local(temporary), &stmt)?;
                 let slot = self.globals.reserve(value.ty);
                 self.globals
                     .class_slots
@@ -864,7 +868,7 @@ impl Checker<'_> {
         self.inherit_class_data(class_id, body)
     }
 
-    pub(super) fn global_assignment(&self, statement: &ast::Stmt) -> Option<DefinitionId> {
+    pub(super) fn global_assignment(&self, statement: ast::Stmt<'_>) -> Option<DefinitionId> {
         let first = self.graph.modules[self.module].rebound_target(self.module, statement)?;
         (self.module_scope
             || crate::modules::write_target(statement)
@@ -875,42 +879,42 @@ impl Checker<'_> {
     pub(super) fn replace_global(
         &mut self,
         first: DefinitionId,
-        statement: &ast::Stmt,
+        statement: ast::Stmt<'_>,
     ) -> Result<Statement, String> {
         let slot = self.globals.slot(first, 0).ok_or_else(|| {
             error(
                 self.source,
-                statement,
+                &statement,
                 "module value is not initialized on this path",
             )
         })?;
         let ty = self.globals.declared_type(slot);
-        let value = match statement {
-            ast::Stmt::Assign(assign) => {
-                self.assignment_rhs(&assign.targets[0], &assign.value, (ty, None))?
+        let value = match statement.classify() {
+            ast::StmtKind::Assign(assign) => {
+                self.assignment_rhs(assign.targets().at(0), assign.value(), (ty, None))?
             }
-            ast::Stmt::AugAssign(assign) => {
+            ast::StmtKind::AugAssign(assign) => {
                 if !matches!(
                     ty,
                     Type::Bool | Type::Int | Type::Float | Type::Str | Type::Bytes
                 ) {
                     return Err(self.classified_error(
-                        Kind::UnsupportedRepresentation, &*assign.target,
+                        Kind::UnsupportedRepresentation, &assign.target(),
                         "in-place updates of a shared global require bool, int, float, str or bytes",
                     ));
                 }
-                let old = self.read_module_value(first, None, &*assign.target)?;
-                let rhs = self.expr(&assign.value)?;
-                let value = self.binary_expr(assign.op, old, rhs, statement)?;
-                self.coerce(value, ty, statement)?
+                let old = self.read_module_value(first, None, &assign.target())?;
+                let rhs = self.expr(assign.value())?;
+                let value = self.binary_expr(assign.op(), old, rhs, statement)?;
+                self.coerce(value, ty, &statement)?
             }
             _ => {
                 let value = self.module_assignment(statement)?;
-                self.coerce(value, ty, statement)?
+                self.coerce(value, ty, &statement)?
             }
         };
         if value.ty == Type::Unrepresented {
-            return Err(self.classified_error(Kind::UnsupportedRepresentation,statement,
+            return Err(self.classified_error(Kind::UnsupportedRepresentation,&statement,
                 "module variables need a consistent type across assignments. Use separate variables for different types"));
         }
         let value = if self.globals.deferred.borrow().contains_key(&slot) {
@@ -930,18 +934,18 @@ impl Checker<'_> {
     /// A read-only function registry can publish one common callable
     /// signature while preserving all result tags used by its entries.
     /// Require every source binding and positional input to agree.
-    pub(super) fn stream_registry(&self, value: &ast::Expr, expected: Type) -> Option<Type> {
+    pub(super) fn stream_registry(&self, value: ast::Expr<'_>, expected: Type) -> Option<Type> {
         let (key, callback) = self.types.read_only_entries(expected)?;
         let (params, result) = self.types.signature(callback)?;
         if result != Type::TextIO {
             return None;
         }
-        let entries = &value.as_dict_expr()?.items;
+        let entries = value.as_dict_expr()?.items();
         let operands = self.graph.session.operand_types(self.module);
         let mut common = None;
         for item in entries {
             item.key.as_ref()?;
-            let id = operands.function_declaration(&item.value)?;
+            let id = operands.function_declaration(item.value)?;
             let sig = self.functions.get(&id)?;
             if sig.asynchronous
                 || sig.method.is_some()
@@ -959,12 +963,14 @@ impl Checker<'_> {
         )
     }
 
-    fn module_assignment(&mut self, statement: &ast::Stmt) -> Result<Expr, String> {
-        match statement {
-            ast::Stmt::Expr(doc) if let ast::Expr::StringLiteral(text) = &*doc.value => {
+    fn module_assignment(&mut self, statement: ast::Stmt<'_>) -> Result<Expr, String> {
+        match statement.classify() {
+            ast::StmtKind::Expr(doc)
+                if let ast::ExprKind::StringLiteral(text) = doc.value().classify() =>
+            {
                 check_string(text, self.source)?;
                 Ok(if self.graph.python_optimization() < 2 {
-                    let doc = imre_ast::strings::clean_doc(text.value.to_str());
+                    let doc = imre_ast::strings::clean_doc(text.value().to_str());
                     Expr {
                         ty: self.types.string_literal(vec![doc.clone()]),
                         kind: ExprKind::Str(doc),
@@ -973,30 +979,30 @@ impl Checker<'_> {
                     Expr::none()
                 })
             }
-            ast::Stmt::If(guard) => {
+            ast::StmtKind::If(guard) => {
                 if self.graph.reachable_only()
                     && let Some(value) = self.graph.fixed_branch_initializer(self.module, statement)
                 {
                     return self.expr(value);
                 }
-                self.conditional(&crate::modules::branch_expression(guard), None, None)
+                self.conditional(crate::modules::branch_expression(guard).root(), None, None)
             }
-            ast::Stmt::Assign(assignment) => self.expr(&assignment.value),
-            ast::Stmt::AnnAssign(assignment) => {
-                let value = assignment.value.as_deref().ok_or_else(|| {
+            ast::StmtKind::Assign(assignment) => self.expr(assignment.value()),
+            ast::StmtKind::AnnAssign(assignment) => {
+                let value = assignment.value().ok_or_else(|| {
                     error(
                         self.source,
-                        statement,
+                        &statement,
                         "module values require an initializer",
                     )
                 })?;
-                if self.resolve(&assignment.annotation)
+                if self.resolve(assignment.annotation())
                     == Some(Binding::Intrinsic(Intrinsic::Final))
                 {
                     self.expr(value)
                 } else {
                     let ty = annotation(
-                        &assignment.annotation,
+                        assignment.annotation(),
                         self.graph,
                         self.module,
                         self.classes.declarations,
@@ -1009,7 +1015,7 @@ impl Checker<'_> {
                             value.range(),
                             TypeDeclaration {
                                 module: self.module,
-                                annotation: assignment.annotation.range(),
+                                annotation: assignment.annotation().range(),
                             },
                         );
                     }
@@ -1022,7 +1028,7 @@ impl Checker<'_> {
 
     fn initialize_global(
         &mut self,
-        statement: &ast::Stmt,
+        statement: ast::Stmt<'_>,
         definition: DefinitionId,
         mut body: Option<&mut Vec<Statement>>,
     ) -> Result<(), String> {
@@ -1049,10 +1055,10 @@ impl Checker<'_> {
             return Ok(());
         }
         if let Some(ModuleSnapshot::Shared) = snapshot {
-            let ast::Stmt::Assign(store) = statement else {
+            let ast::StmtKind::Assign(store) = statement.classify() else {
                 unreachable!()
             };
-            let value = self.expr(&store.value)?;
+            let value = self.expr(store.value())?;
             let slot = self.globals.insert_fixed(definition, 0, value.ty);
             self.globals.publish_literals(self.types, slot, &value);
             if let Some(body) = body {
@@ -1082,7 +1088,7 @@ impl Checker<'_> {
             let values = sources
                 .iter()
                 .map(|&source| {
-                    let value = self.read_binding(source, None, statement, true)?;
+                    let value = self.read_binding(source, None, &statement, true)?;
                     Ok((value, self.globals.provisional_return.take()))
                 })
                 .collect::<Result<Vec<_>, _>>()?;
@@ -1111,15 +1117,15 @@ impl Checker<'_> {
             return Ok(());
         }
         if rebindable
-            && let ast::Stmt::AnnAssign(decl) = statement
-            && decl.value.is_none()
-            && decl.simple
+            && let ast::StmtKind::AnnAssign(decl) = statement.classify()
+            && decl.value().is_none()
+            && decl.simple()
             && let Some(name) = module.value_name_at(definition)
             && !name.starts_with("__")
             && !crate::analysis::is_builtin_name(name)
         {
             let ty = annotation(
-                &decl.annotation,
+                decl.annotation(),
                 self.graph,
                 self.module,
                 self.classes.declarations,
@@ -1150,10 +1156,10 @@ impl Checker<'_> {
             value
         } else if let Some(ModuleSnapshot::Intrinsic(symbol)) = snapshot {
             self.import_sys_value(*symbol)
-        } else if let ast::Stmt::Assign(assign) = statement
-            && matches!(&*assign.value, ast::Expr::DictComp(_))
+        } else if let ast::StmtKind::Assign(assign) = statement.classify()
+            && matches!(assign.value().classify(), ast::ExprKind::DictComp(_))
             && let Some(names) = crate::modules::static_exports::integer_names(
-                &module.parsed.syntax().body,
+                module.parsed.syntax().body(),
                 definition.statement,
             )
         {
@@ -1169,31 +1175,45 @@ impl Checker<'_> {
                 kind: ExprKind::Dict(entries),
             }
         } else if !rebindable
-            && let ast::Stmt::Assign(assign) = statement
-            && let [ast::Expr::Name(name)] = assign.targets.as_slice()
+            && let ast::StmtKind::Assign(assign) = statement.classify()
+            && let Some([ast::ExprKind::Name(name)]) = assign
+                .targets()
+                .as_array()
+                .map(|nodes| nodes.map(|node| node.classify()))
             && let Some(ty) = self.module_container_hint(
-                name.id.as_str(),
-                &assign.value,
-                &module.parsed.syntax().body[definition.statement + 1..],
+                name.id(),
+                assign.value(),
+                module
+                    .parsed
+                    .syntax()
+                    .body()
+                    .slice(definition.statement + 1..),
             )
         {
-            self.expr_expected(&assign.value, ty)?
+            self.expr_expected(assign.value(), ty)?
         } else if self.types.module_list_uses_strings(definition) == Some(true)
-            && let ast::Stmt::Assign(assign) = statement
+            && let ast::StmtKind::Assign(assign) = statement.classify()
         {
-            self.expr_expected(&assign.value, self.types.list(Type::Str))?
-        } else if let ast::Stmt::Assign(assign) = statement
-            && let [ast::Expr::Name(name)] = assign.targets.as_slice()
-            && let Some(call) = assign.value.as_call_expr()
-            && self.is_defaultdict_constructor(&call.func)
+            self.expr_expected(assign.value(), self.types.list(Type::Str))?
+        } else if let ast::StmtKind::Assign(assign) = statement.classify()
+            && let Some([ast::ExprKind::Name(name)]) = assign
+                .targets()
+                .as_array()
+                .map(|nodes| nodes.map(|node| node.classify()))
+            && let Some(call) = assign.value().as_call_expr()
+            && self.is_defaultdict_constructor(call.func())
             && self.default_list_factory(call)
             && let Some(ty) = self.inserted_nested_list(
-                name.id.as_str(),
+                name.id(),
                 true,
-                &module.parsed.syntax().body[definition.statement + 1..],
+                module
+                    .parsed
+                    .syntax()
+                    .body()
+                    .slice(definition.statement + 1..),
             )
         {
-            self.expr_expected(&assign.value, ty)?
+            self.expr_expected(assign.value(), ty)?
         } else {
             self.module_assignment(statement)?
         };
@@ -1231,8 +1251,8 @@ impl Checker<'_> {
             && callables::handler_signature(value.ty, self.types).is_none()
         {
             if matches!(value.ty, Type::Callable(_))
-                && let ast::Stmt::Assign(assign) = statement
-                && let [target] = assign.targets.as_slice()
+                && let ast::StmtKind::Assign(assign) = statement.classify()
+                && let Some([target]) = assign.targets().as_array()
                 && target.is_name_expr()
                 && self.graph.modules[self.module].is_program_source()
                 && self
@@ -1240,18 +1260,18 @@ impl Checker<'_> {
                     .session
                     .unannotated_module_store(self.module, target)
             {
-                return Err(self.unsupported_builtin("module callable storage", statement));
+                return Err(self.unsupported_builtin("module callable storage", &statement));
             }
             return Err(error(
                 self.source,
-                statement,
+                &statement,
                 "imported module values cannot contain callable values",
             )
             .classify(Kind::UnsupportedRepresentation));
         }
         if rebindable {
             if statement.is_expr_stmt() {
-                value = self.coerce(value, Type::ObjectValue, statement)?;
+                value = self.coerce(value, Type::ObjectValue, &statement)?;
             } else if !class_data_type(value.ty, self.types, self.classes)
                 && !matches!(
                     self.types.payload(value.ty).unwrap_or(value.ty),
@@ -1260,7 +1280,7 @@ impl Checker<'_> {
             {
                 return Err(error(
                     self.source,
-                    statement,
+                    &statement,
                     "a rebindable module value requires plain scalar or container storage",
                 )
                 .classify(Kind::UnsupportedRepresentation));
@@ -1270,17 +1290,17 @@ impl Checker<'_> {
         let origin = if fixed_len {
             Some(ValueSource::BuiltinLen)
         } else if !rebindable && self.types.is_display_container(value.ty) {
-            match statement {
-                ast::Stmt::AnnAssign(assign) => {
+            match statement.classify() {
+                ast::StmtKind::AnnAssign(assign) => {
                     let declaration = TypeDeclaration {
                         module: self.module,
-                        annotation: assign.annotation.range(),
+                        annotation: assign.annotation().range(),
                     };
-                    self.declare_container(&value, declaration, assign);
+                    self.declare_container(&value, declaration, &assign);
                     Some(ValueSource::Declaration(declaration))
                 }
-                ast::Stmt::Assign(assign)
-                    if let [target] = assign.targets.as_slice()
+                ast::StmtKind::Assign(assign)
+                    if let Some([target]) = assign.targets().as_array()
                         && self
                             .graph
                             .session
@@ -1361,23 +1381,23 @@ fn class_data_type(ty: Type, types: &Types, classes: &ClassInfo<'_>) -> bool {
     }
 }
 
-fn class_scoped_child(value: &ast::Expr) -> bool {
+fn class_scoped_child(value: ast::Expr<'_>) -> bool {
     use ruff_python_ast::visitor::{Visitor, walk_expr};
     struct Nested(bool);
     impl<'a> Visitor<'a> for Nested {
-        fn visit_expr(&mut self, node: &'a ast::Expr) {
+        fn visit_expr(&mut self, node: ast::Expr<'a>) {
             if matches!(
-                node,
-                ast::Expr::Lambda(_)
-                    | ast::Expr::ListComp(_)
-                    | ast::Expr::SetComp(_)
-                    | ast::Expr::DictComp(_)
-                    | ast::Expr::Generator(_)
-                    | ast::Expr::Named(_)
+                node.classify(),
+                ast::ExprKind::Lambda(_)
+                    | ast::ExprKind::ListComp(_)
+                    | ast::ExprKind::SetComp(_)
+                    | ast::ExprKind::DictComp(_)
+                    | ast::ExprKind::Generator(_)
+                    | ast::ExprKind::Named(_)
             ) {
                 self.0 = true;
             } else if !self.0 {
-                walk_expr(self, node);
+                walk_expr(self, node.classify());
             }
         }
     }
@@ -1423,18 +1443,20 @@ impl ModuleBlock {
         if self.checkpoints.is_none() {
             body.clear();
         }
-        let statement = &module.parsed.syntax().body[index];
+        let statement = &module.parsed.syntax().body().at(index);
         let definition = DefinitionId {
             module: checker.module,
             statement: index,
         };
-        if module.import_config_slot(statement).is_some()
+        if module.import_config_slot(*statement).is_some()
             || checker.graph.unused_global(definition)
             || checker.graph.identity_lambda(definition)
         {
             return Ok(());
         }
-        let imported_main = checker.graph.imported_main_guard(checker.module, statement);
+        let imported_main = checker
+            .graph
+            .imported_main_guard(checker.module, *statement);
         if checker.graph.reachable_only() && imported_main {
             return Ok(());
         }
@@ -1451,7 +1473,7 @@ impl ModuleBlock {
         }
         // Ordinary definitions publish references. Applying a decorator
         // executes code and must participate in initialization checks.
-        let start = if matches!(statement, ast::Stmt::ClassDef(_))
+        let start = if matches!(statement.classify(), ast::StmtKind::ClassDef(_))
             || (statement.is_function_def_stmt()
                 && !checker.graph.decorated_functions.contains(&definition))
         {
@@ -1471,15 +1493,15 @@ impl ModuleBlock {
     ) -> Result<(), String> {
         let index = definition.statement;
         let module = &checker.graph.modules[checker.module];
-        let statement = &module.parsed.syntax().body[index];
+        let statement = &module.parsed.syntax().body().at(index);
         let erased = module.type_guards.binary_search(&index).is_ok();
         let emit = self.checkpoints.is_some();
         // Module-level PEP 695 alias bodies are lazy. Annotations use
         // their resolved type, and reading an alias object stays unsupported.
-        if matches!(statement, ast::Stmt::TypeAlias(a) if a.type_params.is_none())
+        if matches!(statement.classify(), ast::StmtKind::TypeAlias(a) if a.type_params().is_none())
             || erased
             || checker.graph.erased_parameter(definition)
-            || local_functions::type_variable(checker.graph, checker.module, statement)
+            || local_functions::type_variable(checker.graph, checker.module, *statement)
         {
             return Ok(());
         }
@@ -1523,8 +1545,8 @@ impl ModuleBlock {
                 finalbody: Vec::new(),
             });
         }
-        match statement {
-            ast::Stmt::ClassDef(_) => {
+        match statement.classify() {
+            ast::StmtKind::ClassDef(_) => {
                 let declarations = &checker.classes.declarations;
                 if let Some(&class) = declarations.ids.get(&definition) {
                     for field in &declarations.definitions[class].fields {
@@ -1551,13 +1573,13 @@ impl ModuleBlock {
                 }
                 return Ok(());
             }
-            ast::Stmt::FunctionDef(function) => {
+            ast::StmtKind::FunctionDef(function) => {
                 if let Some(signature) = checker.functions.get(&definition) {
                     let mut slots = Vec::new();
                     for (i, ty, expr) in calls::stored_defaults(checker.types, function, signature)
                     {
                         let value = checker.expr_expected(expr, ty)?;
-                        checker.expect(ty, value.ty, expr)?;
+                        checker.expect(ty, value.ty, &expr)?;
                         let slot = checker.globals.reserve(ty);
                         slots.push((i, slot));
                         if emit {
@@ -1633,21 +1655,23 @@ impl ModuleBlock {
                 }
                 return Ok(());
             }
-            ast::Stmt::ImportFrom(import) if crate::modules::errno_import(statement).is_some() => {
-                body.extend(import.names.iter().map(|alias| {
+            ast::StmtKind::ImportFrom(import)
+                if crate::modules::errno_import(*statement).is_some() =>
+            {
+                body.extend(import.names().iter().map(|alias| {
                     checker
                         .graph
                         .checked_builtin_import(checker.module, alias.range());
-                    checker.check_errno_import(alias.name.as_str())
+                    checker.check_errno_import(alias.name().as_str())
                 }));
                 return Ok(());
             }
-            ast::Stmt::Import(_) | ast::Stmt::ImportFrom(_)
+            ast::StmtKind::Import(_) | ast::StmtKind::ImportFrom(_)
                 if !module.snapshots.contains_key(&index) =>
             {
                 return Ok(());
             }
-            _ if crate::modules::value_name(statement).is_some_and(|name| {
+            _ if crate::modules::value_name(*statement).is_some_and(|name| {
                 module.bindings.get(name) == Some(&Binding::Definition(definition))
             }) =>
             {
@@ -1669,7 +1693,7 @@ impl ModuleBlock {
                 Some(crate::modules::ModuleSnapshot::Tuple(len)) => *len,
                 _ => 1,
             };
-            match checker.initialize_global(statement, definition, emit.then_some(body)) {
+            match checker.initialize_global(*statement, definition, emit.then_some(body)) {
                 Ok(()) => {}
                 Err(wait @ Failure::Pending { .. }) => {
                     checker
@@ -1695,7 +1719,7 @@ impl ModuleBlock {
                 }
             }
         } else {
-            let falls_through = checker.statement(statement, Some(body))?;
+            let falls_through = checker.statement(*statement, Some(body))?;
             checker.reachable &= falls_through;
         }
         Ok(())
@@ -1709,8 +1733,12 @@ impl ModuleBlock {
         initialized: usize,
     ) {
         if let Some(checkpoints) = &mut self.checkpoints {
-            let statement = &checker.graph.modules[checker.module].parsed.syntax().body[index];
-            checker.source_reads().initializer(statement);
+            let statement = &checker.graph.modules[checker.module]
+                .parsed
+                .syntax()
+                .body()
+                .at(index);
+            checker.source_reads().initializer(*statement);
             if !body.is_empty() || !checker.binding_reads.get_mut().is_empty() {
                 Checkpoint::record(Some(checkpoints), index, body, initialized, checker);
             }
@@ -1757,7 +1785,7 @@ impl Initialization {
         let module = &checker.graph.modules[checker.module];
         let mut body = Vec::new();
         // The index after the last statement stands for publication on the parent package.
-        let end = range.end + usize::from(range.end == module.parsed.syntax().body.len());
+        let end = range.end + usize::from(range.end == module.parsed.syntax().body().len());
         let mut init = ModuleBlock {
             start: range.start,
             pending: None,
@@ -1765,7 +1793,7 @@ impl Initialization {
         };
         if checker.graph.is_ordered_script(checker.module, &range) {
             // Locals can be live across a global's first store. Keep them in the entry frame.
-            let statements = &module.parsed.syntax().body[range];
+            let statements = module.parsed.syntax().body().slice(range);
             let result = checker.lower_suite(
                 statements,
                 emit.then_some(&mut body),
@@ -1890,7 +1918,7 @@ impl ModuleValues {
                         },
                     );
                 }
-                let at = &module.parsed.syntax().body[checkpoint.statement];
+                let at = &module.parsed.syntax().body().at(checkpoint.statement);
                 if let Some(&read) = references
                     .iter()
                     .filter_map(|&id| callables.get(id))

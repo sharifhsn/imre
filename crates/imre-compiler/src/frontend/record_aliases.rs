@@ -18,9 +18,9 @@ pub(super) fn collect(graph: &SourceGraph, classes: &Classes, types: &Types) {
         choices: indexmap::IndexMap<(DefinitionId, DefinitionId), Vec<Type>>,
     }
     impl<'ast> Visitor<'ast> for Inputs<'_, '_> {
-        fn visit_expr(&mut self, expr: &'ast ast::Expr) {
+        fn visit_expr(&mut self, expr: ast::Expr<'ast>) {
             let graph = self.graph;
-            if let ast::Expr::Subscript(sub) = expr
+            if let ast::ExprKind::Subscript(sub) = expr.classify()
                 && let Some(arms) = graph.record_application(self.module, sub)
             {
                 for arm in arms {
@@ -53,7 +53,7 @@ pub(super) fn collect(graph: &SourceGraph, classes: &Classes, types: &Types) {
                     self.module = old;
                 }
             }
-            walk_expr(self, expr);
+            walk_expr(self, expr.classify());
         }
     }
     let mut inputs = Inputs {
@@ -64,13 +64,13 @@ pub(super) fn collect(graph: &SourceGraph, classes: &Classes, types: &Types) {
         seen: HashSet::new(),
         choices: Default::default(),
     };
-    let mut signature = |module, f: &ast::StmtFunctionDef| {
+    let mut signature = |module, f: ast::StmtFunctionDef<'_>| {
         inputs.module = module;
         for item in f
-            .parameters
+            .parameters()
             .iter()
             .filter_map(|p| p.annotation())
-            .chain(f.returns.as_deref())
+            .chain(f.returns())
         {
             inputs.visit_expr(item);
         }
@@ -80,11 +80,11 @@ pub(super) fn collect(graph: &SourceGraph, classes: &Classes, types: &Types) {
             if !graph.includes(DefinitionId { module, statement }) {
                 continue;
             }
-            match node {
-                ast::Stmt::FunctionDef(f) => signature(module, f),
-                ast::Stmt::ClassDef(c) => {
-                    for stmt in &c.body {
-                        if let ast::Stmt::FunctionDef(f) = stmt
+            match node.classify() {
+                ast::StmtKind::FunctionDef(f) => signature(module, f),
+                ast::StmtKind::ClassDef(c) => {
+                    for stmt in c.body() {
+                        if let ast::StmtKind::FunctionDef(f) = stmt.classify()
                             && graph.includes_method(module, f)
                         {
                             signature(module, f);

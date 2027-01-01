@@ -106,13 +106,16 @@ impl Checker<'_> {
     }
 
     /// Read scalar fields of the immutable startup settings selected for a command.
-    pub(super) fn command_flag(&self, attr: &ast::ExprAttribute) -> Result<Option<Expr>, String> {
-        if attr.attr.as_str() == "optimize" {
+    pub(super) fn command_flag(
+        &self,
+        attr: ast::ExprAttribute<'_>,
+    ) -> Result<Option<Expr>, String> {
+        if attr.attr().as_str() == "optimize" {
             return Ok(Some(Expr::integer(i64::from(
                 self.graph.python_optimization(),
             ))));
         }
-        if attr.attr.as_str() == "utf8_mode" {
+        if attr.attr().as_str() == "utf8_mode" {
             let mode = Expr {
                 ty: Type::Bool,
                 kind: ExprKind::Builtin(
@@ -126,20 +129,20 @@ impl Checker<'_> {
             }));
         }
         let Some((flags, _)) = &self.graph.command_startup else {
-            if attr.attr.as_str() == "warn_default_encoding" {
-                return Err(self.unsupported_builtin("sys.flags.warn_default_encoding", attr));
+            if attr.attr().as_str() == "warn_default_encoding" {
+                return Err(self.unsupported_builtin("sys.flags.warn_default_encoding", &attr));
             }
             return Ok(
-                (attr.attr.as_str() == "context_aware_warnings").then(|| Expr {
+                (attr.attr().as_str() == "context_aware_warnings").then(|| Expr {
                     ty: Type::Int,
                     kind: ExprKind::Builtin(Builtin::SysContextAwareWarnings, vec![]),
                 }),
             );
         };
-        if attr.attr.as_str() == "safe_path" {
+        if attr.attr().as_str() == "safe_path" {
             return Ok(Some(Expr::boolean(flags.safe_path)));
         }
-        let setting = match attr.attr.as_str() {
+        let setting = match attr.attr().as_str() {
             "isolated" => flags.isolated,
             "ignore_environment" => flags.ignore_environment,
             "context_aware_warnings" => flags.context_aware_warnings,
@@ -147,7 +150,7 @@ impl Checker<'_> {
             "no_user_site" => flags.no_user_site,
             "no_site" => flags.no_site,
             "warn_default_encoding" => flags.warn_default_encoding,
-            _ => return Err(error(self.source, attr, "unsupported sys.flags field")),
+            _ => return Err(error(self.source, &attr, "unsupported sys.flags field")),
         };
         Ok(Some(Expr::integer(i64::from(setting))))
     }
@@ -202,30 +205,31 @@ impl Checker<'_> {
     /// Bind a mutable export at the local import statement, inside any active handler.
     pub(super) fn local_sys_import(
         &mut self,
-        import: &ast::StmtImportFrom,
+        import: ast::StmtImportFrom<'_>,
     ) -> Result<Option<Vec<Statement>>, String> {
-        let Some(module) = &import.module else {
+        let Some(module) = &import.module() else {
             return Ok(None);
         };
-        if import.level != 0 || import.is_lazy || !matches!(module.as_str(), "sys" | "builtins") {
+        if import.level() != 0 || import.is_lazy() || !matches!(module.as_str(), "sys" | "builtins")
+        {
             return Ok(None);
         }
         let mut bindings = Vec::new();
-        for alias in &import.names {
-            let symbol = match (module.as_str(), alias.name.as_str()) {
+        for alias in import.names() {
+            let symbol = match (module.as_str(), alias.name().as_str()) {
                 ("sys", "stdout") => Intrinsic::Stdout,
                 ("builtins", "_") => Intrinsic::BuiltinsLast,
                 _ => {
                     return Err(error(
                         self.source,
-                        alias,
+                        &alias,
                         "unsupported local import from this native module",
                     ));
                 }
             };
             let value = self.import_sys_value(symbol);
-            let name = alias.asname.as_ref().unwrap_or(&alias.name);
-            let slot = self.declare(name.as_str(), value.ty, alias)?;
+            let name = alias.asname().unwrap_or_else(|| alias.name());
+            let slot = self.declare(name.as_str(), value.ty, &alias)?;
             if symbol == Intrinsic::BuiltinsLast {
                 self.graph
                     .checked_builtin_import(self.module, alias.range());
@@ -260,15 +264,15 @@ impl Checker<'_> {
 
     fn sys_no_args(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         name: &str,
         result: Expr,
     ) -> Result<Expr, String> {
-        if call.arguments.is_empty() {
+        if call.arguments().is_empty() {
             return Ok(result);
         }
-        let count = call.arguments.args.len();
-        let message = if call.arguments.keywords.is_empty() {
+        let count = call.arguments().args().len();
+        let message = if call.arguments().keywords().is_empty() {
             format!("{name}() takes no arguments ({count} given)")
         } else {
             format!("{name}() takes no keyword arguments")
@@ -278,23 +282,23 @@ impl Checker<'_> {
 
     pub(super) fn sys_type_error(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         ty: Type,
         message: String,
     ) -> Result<Expr, String> {
         let mut args = Vec::new();
-        for argument in &call.arguments.args {
+        for argument in call.arguments().args() {
             args.push(self.expr(argument)?);
         }
-        for keyword in &call.arguments.keywords {
-            if keyword.arg.is_none() {
+        for keyword in call.arguments().keywords() {
+            if keyword.arg().is_none() {
                 return Err(error(
                     self.source,
-                    keyword,
+                    &keyword,
                     "expanded keyword arguments are unsupported",
                 ));
             }
-            args.push(self.expr(&keyword.value)?);
+            args.push(self.expr(keyword.value())?);
         }
         Ok(Self::type_error_after(args, ty, message))
     }
@@ -314,14 +318,14 @@ impl Checker<'_> {
         }
     }
 
-    fn intern_call(&mut self, call: &ast::ExprCall, query: bool) -> Result<Expr, String> {
+    fn intern_call(&mut self, call: ast::ExprCall<'_>, query: bool) -> Result<Expr, String> {
         let (name, result, op) = if query {
             ("_is_interned", Type::Bool, Builtin::SysIsInterned)
         } else {
             ("intern", Type::Str, Builtin::SysIntern)
         };
-        let count = call.arguments.args.len();
-        if !query && (count != 1 || !call.arguments.keywords.is_empty()) {
+        let count = call.arguments().args().len();
+        if !query && (count != 1 || !call.arguments().keywords().is_empty()) {
             // Typeshed overloads intern() for LiteralString. This binder
             // raises the real argument-count or keyword error at runtime.
             self.graph.checked_overload(self.module, call.range());
@@ -329,14 +333,14 @@ impl Checker<'_> {
         if count == 0 {
             self.graph
                 .checked_missing_argument(self.module, call.range());
-        } else if let Some(extra) = call.arguments.args.get(1) {
+        } else if let Some(extra) = call.arguments().args().get(1) {
             self.graph
                 .checked_excess_argument(self.module, extra.range());
         }
-        if !call.arguments.keywords.is_empty() {
+        if !call.arguments().keywords().is_empty() {
             self.graph.checked_keywords(
                 self.module,
-                call.arguments.keywords.iter().map(Ranged::range),
+                call.arguments().keywords().iter().map(|node| node.range()),
             );
             return self.sys_type_error(
                 call,
@@ -344,7 +348,7 @@ impl Checker<'_> {
                 format!("sys.{name}() takes no keyword arguments"),
             );
         }
-        let [argument] = call.arguments.args.as_slice() else {
+        let Some([argument]) = call.arguments().args().as_array() else {
             return self.sys_type_error(
                 call,
                 result,
@@ -393,7 +397,7 @@ impl Checker<'_> {
             _ => {
                 return Err(error(
                     self.source,
-                    argument,
+                    &argument,
                     "interning requires a concrete native argument type",
                 ));
             }
@@ -431,25 +435,29 @@ impl Checker<'_> {
 
     pub(super) fn sys_call(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         binding: Option<Binding>,
     ) -> Result<Option<Expr>, String> {
-        let hasattr =
-            self.unshadowed_builtin(&call.func, "hasattr") && call.arguments.keywords.is_empty();
+        let hasattr = self.unshadowed_builtin(call.func(), "hasattr")
+            && call.arguments().keywords().is_empty();
         if hasattr
-            && let [module, ast::Expr::StringLiteral(name)] = call.arguments.args.as_slice()
+            && let Some((module, ast::ExprKind::StringLiteral(name))) = call
+                .arguments()
+                .args()
+                .as_array()
+                .map(|[node0, node1]| (node0, node1.classify()))
             && self.resolve(module)
                 == Some(Binding::IntrinsicModule(
                     crate::modules::IntrinsicModule::Builtins,
                 ))
-            && name.value.to_str() == "_"
+            && name.value().to_str() == "_"
         {
             return Ok(Some(Expr {
                 ty: Type::Bool,
                 kind: ExprKind::Builtin(Builtin::BuiltinsHasLast, vec![]),
             }));
         }
-        if self.unshadowed_builtin(&call.func, "getattr")
+        if self.unshadowed_builtin(call.func(), "getattr")
             && let Some(value) = crate::modules::frozen_default(call, |expr| self.resolve(expr))
         {
             return Ok(Some(Expr::boolean(value)));
@@ -459,7 +467,7 @@ impl Checker<'_> {
         }
         match binding {
             Some(Binding::Intrinsic(Intrinsic::SysDisplayHook)) => {
-                if !call.arguments.keywords.is_empty() {
+                if !call.arguments().keywords().is_empty() {
                     return self
                         .sys_type_error(
                             call,
@@ -468,14 +476,14 @@ impl Checker<'_> {
                         )
                         .map(Some);
                 }
-                let [value] = call.arguments.args.as_slice() else {
+                let Some([value]) = call.arguments().args().as_array() else {
                     return self
                         .sys_type_error(
                             call,
                             Type::None,
                             format!(
                                 "sys.displayhook() takes exactly one argument ({} given)",
-                                call.arguments.args.len()
+                                call.arguments().args().len()
                             ),
                         )
                         .map(Some);
@@ -484,7 +492,7 @@ impl Checker<'_> {
                 if !displayable(value.ty) {
                     return Err(error(
                         self.source,
-                        call,
+                        &call,
                         "sys.displayhook requires a supported native representation",
                     ));
                 }
@@ -498,12 +506,12 @@ impl Checker<'_> {
             }
             Some(Binding::Intrinsic(Intrinsic::SysGetRecursionLimit)) => {
                 calls::reject_unpacking(call, self.source)?;
-                for arg in &call.arguments.args {
+                for arg in call.arguments().args() {
                     self.graph.checked_excess_argument(self.module, arg.range());
                 }
                 self.graph.checked_keywords(
                     self.module,
-                    call.arguments.keywords.iter().map(Ranged::range),
+                    call.arguments().keywords().iter().map(|node| node.range()),
                 );
                 let result = Expr {
                     ty: Type::Int,
@@ -526,12 +534,12 @@ impl Checker<'_> {
                     kind: ExprKind::Builtin(Builtin::SysEncoding(query), vec![]),
                 };
                 let result = self.sys_no_args(call, query.method(), result)?;
-                for arg in &call.arguments.args {
+                for arg in call.arguments().args() {
                     self.graph.checked_excess_argument(self.module, arg.range());
                 }
                 self.graph.checked_keywords(
                     self.module,
-                    call.arguments.keywords.iter().map(Ranged::range),
+                    call.arguments().keywords().iter().map(|node| node.range()),
                 );
                 return Ok(Some(result));
             }
@@ -555,11 +563,11 @@ impl Checker<'_> {
             }
             _ => {}
         }
-        let (None, ast::Expr::Attribute(attribute)) = (binding, &*call.func) else {
+        let (None, ast::ExprKind::Attribute(attribute)) = (binding, call.func().classify()) else {
             return Ok(None);
         };
-        let receiver = self.resolve(&attribute.value);
-        if attribute.attr.as_str() == "reconfigure"
+        let receiver = self.resolve(attribute.value());
+        if attribute.attr().as_str() == "reconfigure"
             && matches!(
                 receiver,
                 Some(Binding::Intrinsic(
@@ -570,19 +578,19 @@ impl Checker<'_> {
                 ))
             )
         {
-            return Err(self.unsupported_builtin("io.TextIOWrapper.reconfigure", call));
+            return Err(self.unsupported_builtin("io.TextIOWrapper.reconfigure", &call));
         }
         if receiver != Some(Binding::Intrinsic(Intrinsic::Stderr)) {
             return Ok(None);
         }
         self.reject_builtin_keywords(call)?;
-        let (ty, op, args) = match (attribute.attr.as_str(), call.arguments.args.as_slice()) {
-            ("write", [text]) => (
+        let (ty, op, args) = match (attribute.attr().as_str(), call.arguments().args()) {
+            ("write", items0) if let Some([text]) = items0.as_array() => (
                 Type::Int,
                 Builtin::SysStreamWrite { stderr: true },
                 vec![self.expr_expected(text, Type::Str)?],
             ),
-            ("flush", []) => (
+            ("flush", items0) if let Some([]) = items0.as_array() => (
                 Type::None,
                 Builtin::SysStreamFlush { stderr: true },
                 Vec::new(),
@@ -590,7 +598,7 @@ impl Checker<'_> {
             _ => {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "standard streams support write(str) and flush()",
                 ));
             }
@@ -601,19 +609,19 @@ impl Checker<'_> {
         }))
     }
 
-    fn set_recursion_limit(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    fn set_recursion_limit(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         calls::reject_unpacking(call, self.source)?;
-        let args = &call.arguments;
-        if !args.keywords.is_empty() {
+        let args = &call.arguments();
+        if !args.keywords().is_empty() {
             self.graph
-                .checked_keywords(self.module, args.keywords.iter().map(Ranged::range));
-            for keyword in &args.keywords {
-                if keyword.arg.as_deref() == Some("limit") {
+                .checked_keywords(self.module, args.keywords().iter().map(|node| node.range()));
+            for keyword in args.keywords() {
+                if keyword.arg().as_deref() == Some("limit") {
                     self.graph
                         .checked_positional_keyword(self.module, keyword.range());
                 }
             }
-            if args.args.is_empty() {
+            if args.args().is_empty() {
                 self.graph
                     .checked_missing_argument(self.module, call.range());
             }
@@ -623,12 +631,12 @@ impl Checker<'_> {
                 "sys.setrecursionlimit() takes no keyword arguments".to_owned(),
             );
         }
-        let [arg] = args.args.as_ref() else {
-            if args.args.is_empty() {
+        let Some([arg]) = args.args().as_array() else {
+            if args.args().is_empty() {
                 self.graph
                     .checked_missing_argument(self.module, call.range());
             }
-            for arg in args.args.iter().skip(1) {
+            for arg in args.args().iter().skip(1) {
                 self.graph.checked_excess_argument(self.module, arg.range());
             }
             return self.sys_type_error(
@@ -636,7 +644,7 @@ impl Checker<'_> {
                 Type::None,
                 format!(
                     "sys.setrecursionlimit() takes exactly one argument ({} given)",
-                    args.args.len()
+                    args.args().len()
                 ),
             );
         };
@@ -650,26 +658,26 @@ impl Checker<'_> {
     }
 
     /// Bind the optional index to the current native stack. CPython accepts `depth=` here.
-    fn frame_module_name(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
+    fn frame_module_name(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
         calls::reject_unpacking(call, self.source)?;
-        let args = &call.arguments;
+        let args = &call.arguments();
         let ty = self.types.optional(Type::Str);
-        let count = args.args.len() + args.keywords.len();
+        let count = args.args().len() + args.keywords().len();
         if count > 1 {
-            for arg in args.args.iter().skip(1) {
+            for arg in args.args().iter().skip(1) {
                 self.graph.checked_excess_argument(self.module, arg.range());
             }
-            if !args.args.is_empty() {
-                for keyword in &args.keywords {
-                    if keyword.arg.as_deref() == Some("depth") {
+            if !args.args().is_empty() {
+                for keyword in args.keywords() {
+                    if keyword.arg().as_deref() == Some("depth") {
                         self.graph
                             .checked_repeated_keyword(self.module, keyword.range());
                     }
                 }
             }
             self.graph
-                .checked_keywords(self.module, args.keywords.iter().map(Ranged::range));
-            let kind = if args.args.is_empty() {
+                .checked_keywords(self.module, args.keywords().iter().map(|node| node.range()));
+            let kind = if args.args().is_empty() {
                 "keyword argument"
             } else {
                 "argument"
@@ -680,8 +688,8 @@ impl Checker<'_> {
                 format!("_getframemodulename() takes at most 1 {kind} ({count} given)"),
             );
         }
-        let arg = if let Some(keyword) = args.keywords.first() {
-            let name = keyword.arg.as_ref().expect("unpacking rejected above");
+        let arg = if let Some(keyword) = args.keywords().first() {
+            let name = keyword.arg().expect("unpacking rejected above");
             if name != "depth" {
                 self.graph
                     .checked_keywords(self.module, std::iter::once(keyword.range()));
@@ -691,9 +699,9 @@ impl Checker<'_> {
                     format!("_getframemodulename() got an unexpected keyword argument '{name}'"),
                 );
             }
-            Some(&keyword.value)
+            Some(keyword.value())
         } else {
-            args.args.first()
+            args.args().first()
         };
         let depth = if let Some(arg) = arg {
             let value = self.expr(arg)?;
@@ -710,11 +718,11 @@ impl Checker<'_> {
 
     pub(super) fn system_exit(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         raise: bool,
     ) -> Result<Expr, String> {
         let returns = if raise { Type::None } else { Type::Exception };
-        if !call.arguments.keywords.is_empty() {
+        if !call.arguments().keywords().is_empty() {
             let message = if raise {
                 "sys.exit() takes no keyword arguments"
             } else {
@@ -722,20 +730,20 @@ impl Checker<'_> {
             };
             return self.sys_type_error(call, returns, message.to_owned());
         }
-        if raise && call.arguments.args.len() > 1 {
+        if raise && call.arguments().args().len() > 1 {
             let message = format!(
                 "exit expected at most 1 argument, got {}",
-                call.arguments.args.len()
+                call.arguments().args().len()
             );
             return self.sys_type_error(call, returns, message);
         }
         let mut args = Vec::new();
-        for arg in &call.arguments.args {
+        for arg in call.arguments().args() {
             let value = self.expr(arg)?;
             if !exit_payload_supported(value.ty, self.types) {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "unsupported SystemExit payload representation",
                 ));
             }

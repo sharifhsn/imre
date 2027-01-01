@@ -17,22 +17,22 @@ impl Checker<'_> {
     pub(super) fn sqlite_fetch(
         &self,
         mut query: Expr,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
         let ExprKind::Builtin(Builtin::SqliteExecute(mode @ Execute::Discard), _) = &mut query.kind
         else {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "discard the sqlite3.executemany cursor",
             ));
         };
-        let method = call.func.as_attribute_expr().expect("chained method");
+        let method = call.func().as_attribute_expr().expect("chained method");
         let row = self.types.sqlite_row();
-        (*mode, query.ty) = match method.attr.as_str() {
-            "fetchone" if call.arguments.is_empty() => (Execute::One, self.types.optional(row)),
-            "fetchall" if call.arguments.is_empty() => (Execute::All, self.types.list(row)),
-            _ => return Err(error(self.source, call, CURSOR)),
+        (*mode, query.ty) = match method.attr().as_str() {
+            "fetchone" if call.arguments().is_empty() => (Execute::One, self.types.optional(row)),
+            "fetchall" if call.arguments().is_empty() => (Execute::All, self.types.list(row)),
+            _ => return Err(error(self.source, &call, CURSOR)),
         };
         Ok(query)
     }
@@ -41,20 +41,20 @@ impl Checker<'_> {
         &mut self,
         db: Expr,
         method: &str,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
         let mode = match method {
             "execute" => Execute::Discard,
             "executemany" => Execute::Many,
             _ => {
                 let op = match method {
-                    "commit" if call.arguments.is_empty() => Control::Commit,
-                    "rollback" if call.arguments.is_empty() => Control::Rollback,
-                    "close" if call.arguments.is_empty() => Control::Close,
+                    "commit" if call.arguments().is_empty() => Control::Commit,
+                    "rollback" if call.arguments().is_empty() => Control::Rollback,
+                    "close" if call.arguments().is_empty() => Control::Close,
                     _ => {
                         return Err(error(
                             self.source,
-                            call,
+                            &call,
                             "supported sqlite3 methods are execute, executemany, commit(), rollback() and close()",
                         ));
                     }
@@ -66,13 +66,18 @@ impl Checker<'_> {
             }
         };
         self.reject_builtin_keywords(call)?;
-        let (sql, params) = match call.arguments.args.as_ref() {
-            [sql] if mode == Execute::Discard => (sql, None),
-            [sql, params] => (sql, Some(params)),
+        let (sql, params) = match call.arguments().args() {
+            items0
+                if let Some([sql]) = items0.as_array()
+                    && mode == Execute::Discard =>
+            {
+                (sql, None)
+            }
+            items0 if let Some([sql, params]) = items0.as_array() => (sql, Some(params)),
             _ => {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "use execute(sql[, parameters]) or executemany(sql, parameters)",
                 ));
             }
@@ -81,7 +86,7 @@ impl Checker<'_> {
         let ExprKind::Str(text) = &statement.kind else {
             return Err(error(
                 self.source,
-                sql,
+                &sql,
                 "sqlite3 requires literal SQL with bound parameters for variable values",
             ));
         };
@@ -90,7 +95,7 @@ impl Checker<'_> {
         if text.trim() != text.trim_ascii() {
             return Err(error(
                 self.source,
-                sql,
+                &sql,
                 "use ASCII SQL whitespace around statements",
             ));
         }
@@ -101,7 +106,7 @@ impl Checker<'_> {
         {
             return Err(error(
                 self.source,
-                sql,
+                &sql,
                 "sqlite3.executemany cannot consume RETURNING rows. Use execute instead",
             ));
         }
@@ -111,7 +116,7 @@ impl Checker<'_> {
         {
             return Err(error(
                 self.source,
-                sql,
+                &sql,
                 "sqlite3 permits only one trailing semicolon in SQL",
             ));
         }
@@ -122,7 +127,7 @@ impl Checker<'_> {
                 self.types.element(value.ty).ok_or_else(|| {
                     error(
                         self.source,
-                        params,
+                        &params,
                         "sqlite3.executemany requires a list of tuples",
                     )
                 })?
@@ -145,7 +150,7 @@ impl Checker<'_> {
             {
                 return Err(error(
                     self.source,
-                    params,
+                    &params,
                     "sqlite3 parameters must be tuples of int, float, bool, str, bytes or None",
                 ));
             }

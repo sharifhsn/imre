@@ -2,9 +2,9 @@
 //! Only this builder sees raw slots. A parent is published after its children.
 use super::{Arena, Kind as K, Layout, Literal, NodeId, Row};
 use a::token::{TokenKind, Tokens};
-use flat_python_ast as a;
-use flat_python_parser::{self as parser, ParseOptions};
-use flat_text_size::{Ranged, TextRange, TextSize};
+use ruff_python_ast as a;
+use ruff_python_parser::{self as parser, ParseOptions};
+use ruff_text_size::{Ranged, TextRange, TextSize};
 use std::num::NonZeroU32;
 
 #[derive(Clone, Copy, Debug, Default)]

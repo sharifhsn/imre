@@ -153,8 +153,9 @@ fn traced_adjacency(
     }
     let init = &class.methods[class.initializer?];
     let this = init
-        .parameters
-        .iter_non_variadic_params()
+        .node()
+        .parameters()
+        .iter_non_variadic()
         .next()?
         .name()
         .as_str();
@@ -169,18 +170,16 @@ fn traced_adjacency(
         if decl.weak_proxy || decl.default.is_some() {
             return None;
         }
-        let value = init.body.iter().find_map(|stmt| {
-            let ([target], value) = crate::classes::initializer_assignment(init, stmt)? else {
-                return None;
-            };
+        let value = init.node().body().iter().find_map(|stmt| {
+            let (target, value) = crate::classes::initializer_slot(init.node(), stmt)?;
             (crate::classes::receiver_field(target, this)? == decl.name).then_some(value)
         })?;
-        match value {
+        match value.classify() {
             // An initially empty child slot and a direct optional link
             // both use zero for None. Their live owners must be the same
             // concrete class, with all intermediate list aliases traced.
-            ast::Expr::ListComp(c)
-                if c.elt.is_none_literal_expr()
+            ast::ExprKind::ListComp(c)
+                if c.elt().is_none_literal_expr()
                     && info
                         .types
                         .element(field)
@@ -189,11 +188,13 @@ fn traced_adjacency(
             {
                 sparse = true;
             }
-            ast::Expr::NoneLiteral(_) if info.types.payload(field) == Some(Type::Class(owner)) => {
+            ast::ExprKind::NoneLiteral(_)
+                if info.types.payload(field) == Some(Type::Class(owner)) =>
+            {
                 direct = true;
             }
             _ if !matches!(decl.ty, crate::classes::FieldType::Annotation(_)) => return None,
-            ast::Expr::List(list) if list.elts.is_empty() => {
+            ast::ExprKind::List(list) if list.elts().is_empty() => {
                 let element = info.types.element(field)?;
                 if element != Type::Class(owner) {
                     if !info.types.is_plain_tuple(element) {
@@ -218,7 +219,7 @@ fn traced_adjacency(
                     }
                 }
             }
-            ast::Expr::Dict(dict) if dict.items.is_empty() => {
+            ast::ExprKind::Dict(dict) if dict.items().is_empty() => {
                 let (key, target) = info.types.plain_dict(field)?;
                 if !matches!(key, Type::Int | Type::Str) || target != Type::Class(owner) {
                     return None;
@@ -333,16 +334,15 @@ impl Children {
             return None;
         }
         let init = &class.methods[index];
-        let first = init.body.iter().find(|stmt| {
-            !matches!(stmt,
-            ast::Stmt::Expr(s) if s.value.is_string_literal_expr())
+        let first = init.node().body().iter().find(|stmt| {
+            !matches!(stmt.classify(),
+            ast::StmtKind::Expr(s) if s.value().is_string_literal_expr())
         })?;
-        let ([target], rhs) = crate::classes::initializer_assignment(init, first)? else {
-            return None;
-        };
+        let (target, rhs) = crate::classes::initializer_slot(init.node(), first)?;
         let receiver = init
-            .parameters
-            .iter_non_variadic_params()
+            .node()
+            .parameters()
+            .iter_non_variadic()
             .next()?
             .name()
             .as_str();
@@ -362,10 +362,10 @@ impl Children {
             || field.default.is_some()
             || field.weak_proxy
             || !matches!(field.ty, crate::classes::FieldType::Annotation(_))
-            || !matches!(rhs, ast::Expr::ListComp(_))
+            || !matches!(rhs.classify(), ast::ExprKind::ListComp(_))
             || ast::helpers::any_over_expr(rhs, |e| {
-                matches!(e,
-                ast::Expr::Name(n) if n.id.as_str() == receiver)
+                matches!(e.classify(),
+                ast::ExprKind::Name(n) if n.id() == receiver)
             })
         {
             return None;
@@ -430,47 +430,51 @@ pub(super) fn reads(graph: &SourceGraph) -> HashSet<(ModuleId, TextRange)> {
         sites: HashSet<(ModuleId, TextRange)>,
     }
     impl Consumers<'_> {
-        fn allow(&mut self, expr: &ast::Expr) {
-            if let ast::Expr::Attribute(attr) = expr {
+        fn allow(&mut self, expr: ast::Expr<'_>) {
+            if let ast::ExprKind::Attribute(attr) = expr.classify() {
                 self.sites.insert((self.module, attr.range()));
             }
         }
     }
     impl<'a> Visitor<'a> for Consumers<'_> {
-        fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
-            if let ast::Stmt::For(loop_) = stmt
-                && !loop_.is_async
+        fn visit_stmt(&mut self, stmt: ast::Stmt<'a>) {
+            if let ast::StmtKind::For(loop_) = stmt.classify()
+                && !loop_.is_async()
             {
-                self.allow(&loop_.iter);
+                self.allow(loop_.iter());
             }
-            walk_stmt(self, stmt);
+            walk_stmt(self, stmt.classify());
         }
-        fn visit_comprehension(&mut self, clause: &'a ast::Comprehension) {
-            if !clause.is_async {
-                self.allow(&clause.iter);
+        fn visit_comprehension(&mut self, clause: ast::Comprehension<'a>) {
+            if !clause.is_async() {
+                self.allow(clause.iter());
             }
             walk_comprehension(self, clause);
         }
-        fn visit_expr(&mut self, expr: &'a ast::Expr) {
-            match expr {
-                ast::Expr::Subscript(sub)
-                    if sub.ctx == ast::ExprContext::Load
-                        && !matches!(&*sub.slice, ast::Expr::Slice(_)) =>
+        fn visit_expr(&mut self, expr: ast::Expr<'a>) {
+            match expr.classify() {
+                ast::ExprKind::Subscript(sub)
+                    if sub.ctx() == ast::ExprContext::Load
+                        && !matches!(sub.slice().classify(), ast::ExprKind::Slice(_)) =>
                 {
-                    self.allow(&sub.value)
+                    self.allow(sub.value())
                 }
-                ast::Expr::Call(call)
-                    if call.arguments.args.iter().any(ast::Expr::is_attribute_expr)
-                        && (self.graph.reads_builtin(self.module, &call.func, "len")
-                            || self.graph.reads_builtin(self.module, &call.func, "zip")) =>
+                ast::ExprKind::Call(call)
+                    if call
+                        .arguments()
+                        .args()
+                        .iter()
+                        .any(ast::Expr::is_attribute_expr)
+                        && (self.graph.reads_builtin(self.module, call.func(), "len")
+                            || self.graph.reads_builtin(self.module, call.func(), "zip")) =>
                 {
-                    for arg in &call.arguments.args {
+                    for arg in call.arguments().args() {
                         self.allow(arg);
                     }
                 }
                 _ => {}
             }
-            walk_expr(self, expr);
+            walk_expr(self, expr.classify());
         }
     }
     let mut visitor = Consumers {

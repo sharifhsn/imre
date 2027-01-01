@@ -4,88 +4,97 @@ use super::{ScalarMatch, Session, concrete_scalar};
 use ruff_db::diagnostic::{Annotation, Diagnostic, Span};
 use ruff_db::files::File;
 use ruff_python_ast::helpers::Truthiness;
-use ruff_python_ast::{Expr, Stmt, StmtFunctionDef};
+use ruff_python_ast::{AstNode, Expr, Stmt, StmtFunctionDef};
 use ruff_text_size::{Ranged, TextRange};
 use ty_python_semantic::{HasType, SemanticModel, types::Type};
 
-pub(super) fn type_declaration(file: File, annotation: &Expr, label: &'static str) -> Annotation {
+pub(super) fn type_declaration(
+    file: File,
+    annotation: Expr<'_>,
+    label: &'static str,
+) -> Annotation {
     Annotation::secondary(Span::from(file).with_range(annotation.range())).message(label)
 }
 
 /// These statements cannot run application code or modify another module's namespace.
-fn passive(stmt: &Stmt) -> bool {
-    match stmt {
-        Stmt::FunctionDef(f) => passive_declaration(f),
-        Stmt::ClassDef(class) => {
-            class.arguments.is_none()
-                && class.type_params.is_none()
-                && class.decorator_list.is_empty()
-                && after_docstring(&class.body).iter().all(inert_declaration)
+fn passive(stmt: Stmt<'_>) -> bool {
+    match stmt.classify() {
+        ruff_python_ast::StmtKind::FunctionDef(f) => passive_declaration(f),
+        ruff_python_ast::StmtKind::ClassDef(class) => {
+            class.arguments().is_none()
+                && class.type_params().is_none()
+                && class.decorator_list().is_empty()
+                && after_docstring(class.body()).iter().all(inert_declaration)
         }
-        Stmt::Assign(a) => {
-            a.targets.iter().all(Expr::is_name_expr) && crate::modules::inert_literal(&a.value)
+        ruff_python_ast::StmtKind::Assign(a) => {
+            a.targets().iter().all(Expr::is_name_expr) && crate::modules::inert_literal(a.value())
         }
-        Stmt::Expr(e) => e.value.is_literal_expr(),
-        Stmt::If(guard) => {
-            guard.test.is_literal_expr()
-                && guard.elif_else_clauses.is_empty()
+        ruff_python_ast::StmtKind::Expr(e) => e.value().is_literal_expr(),
+        ruff_python_ast::StmtKind::If(guard) => {
+            guard.test().is_literal_expr()
+                && guard.elif_else_clauses().is_empty()
                 && matches!(
-                    Truthiness::from_expr(&guard.test, |_| false),
+                    Truthiness::from_expr(guard.test(), |_| false),
                     Truthiness::Falsey | Truthiness::False | Truthiness::None
                 )
         }
-        Stmt::Pass(_) => true,
+        ruff_python_ast::StmtKind::Pass(_) => true,
         _ => false,
     }
 }
 
-pub(crate) fn inert_declaration(statement: &Stmt) -> bool {
+pub(crate) fn inert_declaration(statement: Stmt<'_>) -> bool {
     matches!(
-        statement,
-        Stmt::FunctionDef(_) | Stmt::Pass(_) | Stmt::Expr(_)
+        statement.classify(),
+        ruff_python_ast::StmtKind::FunctionDef(_)
+            | ruff_python_ast::StmtKind::Pass(_)
+            | ruff_python_ast::StmtKind::Expr(_)
     ) && passive(statement)
 }
 
-fn passive_declaration(function: &StmtFunctionDef) -> bool {
-    function.decorator_list.is_empty()
-        && function.type_params.is_none()
+fn passive_declaration(function: StmtFunctionDef<'_>) -> bool {
+    function.decorator_list().is_empty()
+        && function.type_params().is_none()
         && function
-            .parameters
-            .iter_non_variadic_params()
-            .all(|p| p.default.as_deref().is_none_or(Expr::is_literal_expr))
+            .parameters()
+            .iter_non_variadic()
+            .all(|p| p.default().is_none_or(Expr::is_literal_expr))
 }
 
 /// Resolve the first return using the operands available to this caller. An empty
 /// result denotes an implicit or bare return. An open operand ends the proof.
 pub(super) fn passive_function_return<T>(
-    function: &StmtFunctionDef,
-    operand: impl Fn(&Expr) -> Option<T>,
+    function: StmtFunctionDef<'_>,
+    operand: impl Fn(Expr<'_>) -> Option<T>,
 ) -> Option<Option<(TextRange, T)>> {
     if !passive_declaration(function) {
         return None;
     }
     let mut first_return = None;
-    for statement in &function.body {
-        match statement {
-            Stmt::Return(ret) => {
-                let value = match &ret.value {
-                    Some(value) => Some((value.range(), operand(value)?)),
+    for statement in function.body() {
+        match statement.classify() {
+            ruff_python_ast::StmtKind::Return(ret) => {
+                let value = match &ret.value() {
+                    Some(value) => Some((value.range(), operand(*value)?)),
                     None => None,
                 };
                 first_return.get_or_insert(value);
             }
-            Stmt::Pass(_) | Stmt::Expr(_) | Stmt::If(_) if passive(statement) => {}
+            ruff_python_ast::StmtKind::Pass(_)
+            | ruff_python_ast::StmtKind::Expr(_)
+            | ruff_python_ast::StmtKind::If(_)
+                if passive(statement) => {}
             _ => return None,
         }
     }
     Some(first_return.flatten())
 }
 
-fn after_docstring(body: &[Stmt]) -> &[Stmt] {
+fn after_docstring(body: ruff_python_ast::Suite<'_>) -> ruff_python_ast::Suite<'_> {
     let skip = body
         .first()
         .is_some_and(ruff_python_ast::helpers::is_docstring_stmt);
-    &body[usize::from(skip)..]
+    body.slice(usize::from(skip)..)
 }
 
 impl Session {
@@ -93,7 +102,7 @@ impl Session {
     /// such as `int | bool` to `int`.
     pub(super) fn written_scalar_union_accepts<'db>(
         model: &SemanticModel<'db>,
-        annotation: &Expr,
+        annotation: Expr<'_>,
         actual: Type<'db>,
     ) -> bool {
         if let Some(Type::TypeAlias(alias)) = annotation.inferred_type(model) {
@@ -116,14 +125,14 @@ impl Session {
         // lexical scope. Never infer a union from the simplified type
         // alone: an annotation of float also admits int in ty.
         let db = model.db();
-        let binding = match annotation {
-            Expr::Name(name) => super::resolved_name_definition(
+        let binding = match annotation.classify() {
+            ruff_python_ast::ExprKind::Name(name) => super::resolved_name_definition(
                 model,
                 name,
                 super::ImportAliasResolution::ResolveAliases,
             ),
-            Expr::Attribute(attr)
-                if !matches!(attr.value.inferred_type(model), Some(Type::Union(_))) =>
+            ruff_python_ast::ExprKind::Attribute(attr)
+                if !matches!(attr.value().inferred_type(model), Some(Type::Union(_))) =>
             {
                 use ty_python_semantic::types::ide_support::ResolvedDefinition;
                 match ty_python_semantic::definitions_for_attribute(model, attr).as_slice() {
@@ -157,7 +166,7 @@ impl Session {
 
     fn explicit_scalar_arm<'db>(
         model: &SemanticModel<'db>,
-        annotation: &Expr,
+        annotation: Expr<'_>,
         actual: Type<'db>,
     ) -> bool {
         use ruff_python_ast::Operator;
@@ -169,20 +178,22 @@ impl Session {
         };
         let mut pending = vec![annotation];
         while let Some(arm) = pending.pop() {
-            match arm {
-                Expr::BinOp(part) if part.op == Operator::BitOr => {
-                    pending.extend([part.left.as_ref(), part.right.as_ref()]);
+            match arm.classify() {
+                ruff_python_ast::ExprKind::BinOp(part) if part.op() == Operator::BitOr => {
+                    pending.extend([part.left(), part.right()]);
                 }
-                Expr::Subscript(part)
-                    if part.value.inferred_type(model)
+                ruff_python_ast::ExprKind::Subscript(part)
+                    if part.value().inferred_type(model)
                         == Some(Type::SpecialForm(SpecialFormType::Union)) =>
                 {
-                    match part.slice.as_ref() {
-                        Expr::Tuple(members) => pending.extend(members.elts.iter()),
-                        member => pending.push(member),
+                    match part.slice().classify() {
+                        ruff_python_ast::ExprKind::Tuple(members) => {
+                            pending.extend(members.elts().iter())
+                        }
+                        member => pending.push(member.view()),
                     }
                 }
-                _ if std::ptr::eq(arm, annotation) => return false,
+                _ if arm.is_same_node(annotation) => return false,
                 _ => {
                     let Some(ty) = super::annotation_type(db, model, arm) else {
                         continue;
@@ -213,7 +224,7 @@ impl Session {
     /// Match the fixed call convention for a float used only to compare with zero.
     pub(super) fn sign_argument<'db>(
         model: &SemanticModel<'db>,
-        function: &StmtFunctionDef,
+        function: StmtFunctionDef<'_>,
         parameter: &str,
         expected: Type<'db>,
         actual: Type<'db>,
@@ -223,7 +234,7 @@ impl Session {
         Self::scalar_layout(db, &env, expected, ScalarMatch::Exact) == Some(crate::ir::Type::Float)
             && Self::scalar_layout(db, &env, actual, ScalarMatch::Assignable)
                 == Some(crate::ir::Type::Int)
-            && crate::frontend::only_compares_zero(&function.body, parameter)
+            && crate::frontend::only_compares_zero(function.body(), parameter)
     }
 
     /// A selected call can check an evaluated scalar against its written parameter.

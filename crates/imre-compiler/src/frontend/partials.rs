@@ -108,14 +108,14 @@ impl Checker<'_> {
     fn partial_spread(
         &mut self,
         scope: &mut calls::ArgumentScope,
-        star: &ast::ExprStarred,
+        star: ast::ExprStarred<'_>,
     ) -> Result<Vec<Expr>, String> {
-        let ast::Expr::Tuple(tuple) = &*star.value else {
+        let ast::ExprKind::Tuple(tuple) = star.value().classify() else {
             return scope.spread(self, star);
         };
-        let mut fields = Vec::with_capacity(tuple.elts.len());
-        for item in &tuple.elts {
-            if let ast::Expr::Starred(nested) = item {
+        let mut fields = Vec::with_capacity(tuple.elts().len());
+        for item in tuple.elts() {
+            if let ast::ExprKind::Starred(nested) = item.classify() {
                 fields.extend(self.partial_spread(scope, nested)?);
             } else {
                 let value = self.expr(item)?;
@@ -128,40 +128,48 @@ impl Checker<'_> {
     /// The constructor accepts no arguments; ordinary operands are still evaluated before an error.
     pub(super) fn placeholder_call(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         target: Expr,
         kind: PlaceholderKind,
     ) -> Result<Expr, String> {
-        if kind == PlaceholderKind::Class && call.arguments.is_empty() {
+        if kind == PlaceholderKind::Class && call.arguments().is_empty() {
             return Ok(after(target, singleton(PlaceholderKind::Value)));
         }
-        if call.arguments.args.iter().any(ast::Expr::is_starred_expr)
-            || call.arguments.keywords.iter().any(|kw| kw.arg.is_none())
+        if call
+            .arguments()
+            .args()
+            .iter()
+            .any(ast::Expr::is_starred_expr)
+            || call
+                .arguments()
+                .keywords()
+                .iter()
+                .any(|kw| kw.arg().is_none())
         {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "expanding arguments into a Placeholder call requires a dynamic call frame",
             ));
         }
         match kind {
             PlaceholderKind::Class => {
-                for arg in &call.arguments.args {
+                for arg in call.arguments().args() {
                     self.graph.checked_excess_argument(self.module, arg.range());
                 }
                 self.graph.checked_keywords(
                     self.module,
-                    call.arguments.keywords.iter().map(Ranged::range),
+                    call.arguments().keywords().iter().map(|node| node.range()),
                 );
             }
             PlaceholderKind::Value => self.graph.checked_noncallable(self.module, call.range()),
         }
         let mut values = vec![target];
         for argument in call
-            .arguments
-            .args
+            .arguments()
+            .args()
             .iter()
-            .chain(call.arguments.keywords.iter().map(|kw| &kw.value))
+            .chain(call.arguments().keywords().iter().map(|kw| kw.value()))
         {
             values.push(self.expr(argument)?);
         }
@@ -176,16 +184,21 @@ impl Checker<'_> {
         ))
     }
 
-    pub(super) fn partial(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
-        if call.arguments.keywords.iter().any(|kw| kw.arg.is_none()) {
+    pub(super) fn partial(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
+        if call
+            .arguments()
+            .keywords()
+            .iter()
+            .any(|kw| kw.arg().is_none())
+        {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "partial requires named keyword operands",
             ));
         }
         let mut scope = calls::ArgumentScope::default();
-        let mut operands = call.arguments.args.iter();
+        let mut operands = call.arguments().args().iter();
         // The target can itself be the first item of an unpacked tuple.
         let (function, callable, leading) = loop {
             let Some(operand) = operands.next() else {
@@ -194,18 +207,18 @@ impl Checker<'_> {
                 return self.partial_error(
                     call,
                     scope,
-                    &[],
+                    Default::default(),
                     None,
                     "type 'partial' takes at least one argument",
                 );
             };
-            if let ast::Expr::Starred(star) = operand {
+            if let ast::ExprKind::Starred(star) = operand.classify() {
                 let mut items = self.partial_spread(&mut scope, star)?.into_iter();
                 if let Some(first) = items.next() {
                     break (operand, first, items.collect::<Vec<_>>());
                 }
             } else if self.unshadowed_builtin(operand, "pow") {
-                break (operand, self.integer_power_callback(operand)?, Vec::new());
+                break (operand, self.integer_power_callback(&operand)?, Vec::new());
             } else {
                 break (operand, self.expr(operand)?, Vec::new());
             }
@@ -237,7 +250,7 @@ impl Checker<'_> {
             }
             return Err(error(
                 self.source,
-                function,
+                &function,
                 "partial requires a callable with a known signature",
             ));
         };
@@ -282,7 +295,7 @@ impl Checker<'_> {
         let marker = Type::Placeholder(PlaceholderKind::Value);
         let mut evaluated: Vec<_> = leading.into_iter().map(|value| (value, function)).collect();
         for arg in bound {
-            if let ast::Expr::Starred(star) = arg {
+            if let ast::ExprKind::Starred(star) = arg.classify() {
                 evaluated.extend(
                     self.partial_spread(&mut scope, star)?
                         .into_iter()
@@ -299,7 +312,7 @@ impl Checker<'_> {
                             && !function.is_starred_expr()
                             && bound.len() <= parameters.len()
                             && bound.iter().all(ast::Expr::is_literal_expr)
-                            && call.arguments.keywords.is_empty()
+                            && call.arguments().keywords().is_empty()
                             && self.fixed_callback_call(call)
                             && let Some(declaration) = declared.or_else(|| {
                                 self.callback_signature(function)?.positional_declaration(
@@ -311,7 +324,7 @@ impl Checker<'_> {
                         {
                             // This region can no longer emit. Follow the value through
                             // ordinary assignments without treating capture as invocation.
-                            self.defer_layout_error(call);
+                            self.defer_layout_error(&call);
                             let error = error.expected_from(Some(declaration), arg.range());
                             let remaining = self
                                 .types
@@ -332,8 +345,8 @@ impl Checker<'_> {
         }
         let mut keyword_marker = false;
         let mut keywords = Vec::new();
-        for kw in &call.arguments.keywords {
-            let value = self.expr(&kw.value)?;
+        for kw in call.arguments().keywords() {
+            let value = self.expr(kw.value())?;
             keyword_marker |= value.ty == marker;
             keywords.push((kw, scope.hold(self, value)));
         }
@@ -359,7 +372,7 @@ impl Checker<'_> {
             let invalid = || {
                 error(
                     self.source,
-                    call,
+                    &call,
                     "partial keyword arguments require a suffix of a bound method's positional parameters",
                 )
             };
@@ -386,12 +399,12 @@ impl Checker<'_> {
                 return Err(invalid());
             }
             for (kw, value) in keywords {
-                let name = kw.arg.as_ref().ok_or_else(invalid)?.as_str();
+                let name = kw.arg().as_ref().ok_or_else(invalid)?.as_str();
                 let slot = params
                     .iter()
                     .position(|p| p.name == name && p.kind == ParameterKind::PositionalOrKeyword)
                     .ok_or_else(invalid)?;
-                if slot < start || named.insert(slot, (value, &kw.value)).is_some() {
+                if slot < start || named.insert(slot, (value, kw.value())).is_some() {
                     return Err(invalid());
                 }
             }
@@ -408,7 +421,7 @@ impl Checker<'_> {
         if matches!(returns, Type::Coroutine(_)) || evaluated.len() > parameters.len() {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "partial requires a synchronous target with enough positional parameters",
             ));
         }
@@ -420,7 +433,7 @@ impl Checker<'_> {
             } else {
                 self.types.callable(parameters, returns)
             };
-            let original = self.coerce(captured[0].clone(), ty, function)?;
+            let original = self.coerce(captured[0].clone(), ty, &function)?;
             return Ok(scope.finish(Expr {
                 ty,
                 kind: ExprKind::Builtin(Builtin::EmptyPartial, vec![original]),
@@ -433,7 +446,7 @@ impl Checker<'_> {
                 && value.ty != marker
             {
                 slots.push((true, captured.len(), ty));
-                captured.push(self.coerce_argument_value(value.clone(), ty, site)?);
+                captured.push(self.coerce_argument_value(value.clone(), ty, *site)?);
             } else {
                 remaining.push(ty);
                 slots.push((false, remaining.len(), ty));
@@ -547,9 +560,9 @@ impl Checker<'_> {
     /// Evaluate every supplied operand before reporting a proven constructor error.
     fn partial_error(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         mut scope: calls::ArgumentScope,
-        bound: &[ast::Expr],
+        bound: ast::NodeList<'_, ast::kind::Expr>,
         callable: Option<Expr>,
         message: &str,
     ) -> Result<Expr, String> {
@@ -557,15 +570,15 @@ impl Checker<'_> {
             scope.hold(self, callable);
         }
         for arg in bound {
-            if let ast::Expr::Starred(star) = arg {
+            if let ast::ExprKind::Starred(star) = arg.classify() {
                 self.partial_spread(&mut scope, star)?;
             } else {
                 let value = self.expr(arg)?;
                 scope.hold(self, value);
             }
         }
-        for kw in &call.arguments.keywords {
-            let value = self.expr(&kw.value)?;
+        for kw in call.arguments().keywords() {
+            let value = self.expr(kw.value())?;
             scope.hold(self, value);
         }
         Ok(scope.finish(raised(

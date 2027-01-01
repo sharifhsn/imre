@@ -5,11 +5,11 @@ use ruff_python_ast::CmpOp;
 impl Checker<'_> {
     pub(super) fn unittest_main(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         module: ModuleId,
     ) -> Result<Expr, String> {
-        if !call.arguments.is_empty() {
-            return Err(self.unsupported_builtin("configured unittest.main", call));
+        if !call.arguments().is_empty() {
+            return Err(self.unsupported_builtin("configured unittest.main", &call));
         }
         let unit = &self.graph.modules[module];
         let class_id = |name: &str| match unit.bindings.get(name) {
@@ -22,7 +22,7 @@ impl Checker<'_> {
             .iter()
             .any(|name| entry.bindings.contains_key(*name))
         {
-            return Err(self.unsupported_builtin("unittest module fixtures", call));
+            return Err(self.unsupported_builtin("unittest module fixtures", &call));
         }
         let mut clear = Vec::new();
         let runner = self.hidden(Type::Class(runner_class));
@@ -47,18 +47,22 @@ impl Checker<'_> {
             .ok_or("unittest runner _finish is unavailable")?;
         self.calls.extend([start.id, finish.id]);
         if let Some(Binding::Definition(id)) = entry.bindings.get("load_tests")
-            && let ast::Stmt::FunctionDef(f) =
-                &self.graph.modules[id.module].parsed.syntax().body[id.statement]
-            && f.parameters.is_empty()
+            && let ast::StmtKind::FunctionDef(f) = self.graph.modules[id.module]
+                .parsed
+                .syntax()
+                .body()
+                .at(id.statement)
+                .classify()
+            && f.parameters().is_empty()
         {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "unittest module hooks must accept loader, tests, and pattern",
             ));
         }
         let Some(Binding::Value(default)) = unit.bindings.get("defaultTestLoader") else {
-            return Err(error(self.source, call, "missing unittest default loader"));
+            return Err(error(self.source, &call, "missing unittest default loader"));
         };
         let slot = self
             .globals
@@ -99,24 +103,24 @@ impl Checker<'_> {
     /// object, including when a case is constructed for direct registration.
     pub(super) fn check_unittest_class_fixtures(
         &self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         id: usize,
     ) -> Result<(), String> {
         if self.unittest_case(id) {
             let class = &self.classes.declarations.definitions[id];
             let bindings = &self.graph.modules[class.definition.module].bindings;
             if bindings.contains_key("setUpModule") || bindings.contains_key("tearDownModule") {
-                return Err(self.unsupported_builtin("unittest module fixtures", call));
+                return Err(self.unsupported_builtin("unittest module fixtures", &call));
             }
             let attributes = self.fixed_class_attributes(id);
             if attributes.contains_key("setUpClass") || attributes.contains_key("tearDownClass") {
-                return Err(self.unsupported_builtin("unittest class fixtures", call));
+                return Err(self.unsupported_builtin("unittest class fixtures", &call));
             }
         }
         Ok(())
     }
 
-    fn validate_unittest_case(&self, call: &ast::ExprCall, id: usize) -> Result<(), String> {
+    fn validate_unittest_case(&self, call: ast::ExprCall<'_>, id: usize) -> Result<(), String> {
         self.check_unittest_class_fixtures(call, id)?;
         let class = &self.classes.declarations.definitions[id];
         let base = class
@@ -134,20 +138,22 @@ impl Checker<'_> {
             if ancestor.definition == base {
                 break;
             }
-            let unsupported = ancestor.node.body.iter().any(|stmt| {
-                let (name, decorated) = match stmt {
-                    ast::Stmt::FunctionDef(f) => (f.name.as_str(), !f.decorator_list.is_empty()),
-                    ast::Stmt::Assign(a) if a.targets.len() == 1 => {
-                        let Some(name) = a.targets[0].as_name_expr() else {
-                            return false;
-                        };
-                        (name.id.as_str(), false)
+            let unsupported = ancestor.node().body().iter().any(|stmt| {
+                let (name, decorated) = match stmt.classify() {
+                    ast::StmtKind::FunctionDef(f) => {
+                        (f.name().as_str(), !f.decorator_list().is_empty())
                     }
-                    ast::Stmt::AnnAssign(a) if a.value.is_some() => {
-                        let Some(name) = a.target.as_name_expr() else {
+                    ast::StmtKind::Assign(a) if a.targets().len() == 1 => {
+                        let Some(name) = a.targets().at(0).as_name_expr() else {
                             return false;
                         };
-                        (name.id.as_str(), false)
+                        (name.id(), false)
+                    }
+                    ast::StmtKind::AnnAssign(a) if a.value().is_some() => {
+                        let Some(name) = a.target().as_name_expr() else {
+                            return false;
+                        };
+                        (name.id(), false)
                     }
                     _ => return false,
                 };
@@ -168,11 +174,12 @@ impl Checker<'_> {
             });
             if unsupported
                 || ancestor.static_bindings.contains_key("failureException")
-                || (!ancestor.node.decorator_list.is_empty() && ancestor.skip_decorators.is_empty())
+                || (!ancestor.node().decorator_list().is_empty()
+                    && ancestor.skip_decorators.is_empty())
             {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "native unittest does not yet support custom result hooks or decorated tests",
                 ));
             }
@@ -182,17 +189,18 @@ impl Checker<'_> {
 
     pub(super) fn unittest_default_construct(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         class: usize,
     ) -> Result<Expr, String> {
-        let mut constructor = call.clone();
-        constructor.arguments.args = Default::default();
-        constructor.arguments.keywords = Default::default();
-        self.construct(&constructor, class)
+        let mut b = ast::Builder::for_rewrite();
+        let func = b.copy_node(call.func());
+        let ctor = syntax::call(&mut b, call.range(), func, call.arguments().range(), [], []);
+        self.construct(b.finish_tree(ctor).root(), class)
     }
+
     fn unittest_display(
         &self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         id: usize,
         name: &str,
     ) -> Result<Expr, String> {
@@ -206,13 +214,14 @@ impl Checker<'_> {
             .ok_or_else(|| {
                 error(
                     self.source,
-                    call,
+                    &call,
                     &format!("cannot register native TestCase method {name}"),
                 )
             })?;
-        if let Some(ast::Stmt::Expr(stmt)) = method.body.first()
-            && let ast::Expr::StringLiteral(doc) = stmt.value.as_ref()
-            && let Some(first) = doc.value.to_str().trim().lines().next()
+        if let Some(ast::StmtKind::Expr(stmt)) =
+            method.node().body().first().map(|node| node.classify())
+            && let ast::ExprKind::StringLiteral(doc) = stmt.value().classify()
+            && let Some(first) = doc.value().to_str().trim().lines().next()
         {
             display.push('\n');
             display.push_str(first.trim());
@@ -222,7 +231,7 @@ impl Checker<'_> {
 
     fn unittest_invoke(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         runner: &Expr,
         case: Expr,
         id: usize,
@@ -237,8 +246,8 @@ impl Checker<'_> {
         let records = &self.classes.declarations.definitions;
         let custom_errors = std::iter::once(&runner_class).chain(&records[runner_class].bases).any(|&owner| {
             !self.graph.modules[records[owner].definition.module].is_bundled("unittest")
-                && records[owner].node.body.iter().any(|stmt| matches!(stmt,
-                    ast::Stmt::FunctionDef(method) if matches!(method.name.as_str(), "addFailure" | "addError")))
+                && records[owner].node().body().iter().any(|stmt| matches!(stmt.classify(),
+                    ast::StmtKind::FunctionDef(method) if matches!(method.name().as_str(), "addFailure" | "addError")))
         });
         if custom_errors {
             return self.record_slot(
@@ -248,7 +257,7 @@ impl Checker<'_> {
                 &[unpacking::string(
                     "custom TestResult error hooks require the original exception information",
                 )],
-                call,
+                &call,
             );
         }
         let run = self.classes.methods[runner_class]
@@ -257,7 +266,7 @@ impl Checker<'_> {
             .ok_or("unittest runner _run is unavailable")?;
         let mut args = vec![
             runner.clone(),
-            self.coerce(case.clone(), run.params[1].ty, call)?,
+            self.coerce(case.clone(), run.params[1].ty, &call)?,
             description.clone(),
         ];
         let callback = self.types.callable(Vec::new(), Type::None);
@@ -267,8 +276,8 @@ impl Checker<'_> {
                 .cloned()
                 .ok_or_else(|| format!("unittest method {method} is unavailable"))?;
             let value =
-                self.callable_value(&signature, Some(case.clone()), Some(callback), call)?;
-            self.expect(callback, value.ty, call)?;
+                self.callable_value(&signature, Some(case.clone()), Some(callback), &call)?;
+            self.expect(callback, value.ty, &call)?;
             self.calls.insert(signature.id);
             args.push(value);
         }
@@ -293,7 +302,7 @@ impl Checker<'_> {
                     .ok_or("missing native unittest skip handler")?;
                 let args = vec![
                     runner.clone(),
-                    self.coerce(case.clone(), skip.params[1].ty, call)?,
+                    self.coerce(case.clone(), skip.params[1].ty, &call)?,
                     description.clone(),
                     self.globals.slot_value(reason),
                 ];
@@ -341,7 +350,7 @@ impl Checker<'_> {
 
     pub(super) fn unittest_module_cases(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         target: ModuleId,
         suite: usize,
         loader: usize,
@@ -362,7 +371,7 @@ impl Checker<'_> {
                 self.local(suite),
                 "addTest",
                 &[self.local(group)],
-                call,
+                &call,
             )?;
             register.push(Statement::Expr(add));
             body.push(Statement::Scope {
@@ -375,7 +384,7 @@ impl Checker<'_> {
 
     pub(super) fn unittest_add_class_cases(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         id: usize,
         group: usize,
         loader: usize,
@@ -405,7 +414,7 @@ impl Checker<'_> {
         {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "native TestCase needs a callable runTest method",
             ));
         }
@@ -415,7 +424,7 @@ impl Checker<'_> {
         {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "native unittest cannot instantiate an abstract test case",
             ));
         }
@@ -423,8 +432,6 @@ impl Checker<'_> {
         if !methods.is_empty() {
             self.validate_unittest_case(call, id)?;
         }
-        let mut constructor = call.clone();
-        constructor.arguments.keywords = Default::default();
         for name in methods {
             let contains = Expr {
                 ty: Type::Bool,
@@ -448,16 +455,27 @@ impl Checker<'_> {
             };
             // Bind the selected name through the case's real initializer, including
             // inherited parameter defaults and argument packs.
-            constructor.arguments.args = [ast::StringLiteral {
-                range: call.range(),
-                node_index: ast::AtomicNodeIndex::NONE,
-                value: name.as_str().into(),
+            let mut b = ast::Builder::for_rewrite();
+            let range = call.range();
+            let func = b.copy_node(call.func());
+            let literal = b.add(ast::build::StringLiteral {
+                range,
+                value: name.as_str(),
                 flags: ast::StringLiteralFlags::empty(),
-            }
-            .into()]
-            .into();
-            let case = self.construct(&constructor, id)?;
-            let add = self.record_slot(suite_class, self.local(group), "addTest", &[case], call)?;
+            });
+            let value = b.list([literal]);
+            let arg = b.add(ast::build::ExprStringLiteral { range, value });
+            let ctor = syntax::call(
+                &mut b,
+                range,
+                func,
+                call.arguments().range(),
+                [arg.into()],
+                [],
+            );
+            let case = self.construct(b.finish_tree(ctor).root(), id)?;
+            let add =
+                self.record_slot(suite_class, self.local(group), "addTest", &[case], &call)?;
             register.push(Statement::If(include, vec![Statement::Expr(add)], vec![]));
         }
         Ok(vec![Statement::Scope {
@@ -470,7 +488,7 @@ impl Checker<'_> {
     /// occurrence runs, so discovery and repeated registration leave fixtures untouched.
     pub(super) fn unittest_run_registered(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         class: usize,
         receiver: &Expr,
     ) -> Result<Option<Expr>, String> {
@@ -489,27 +507,27 @@ impl Checker<'_> {
         {
             return Ok(None);
         }
-        let ([case, description], []) = (
-            call.arguments.args.as_ref(),
-            call.arguments.keywords.as_ref(),
+        let (Some([case, description]), Some([])) = (
+            call.arguments().args().as_array(),
+            call.arguments().keywords().as_array(),
         ) else {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "_runRegistered expects a TestCase and its description",
             ));
         };
         let class_id = class;
         let case = self.expr(case)?;
         let Type::Class(base) = case.ty else {
-            return Err(error(self.source, call, "expected TestCase"));
+            return Err(error(self.source, &call, "expected TestCase"));
         };
         let description = self.expr(description)?;
         let runner_slot = self.hidden(receiver.ty);
         let case_slot = self.hidden(case.ty);
         let description_slot = self.hidden(description.ty);
         let result =
-            self.dispatch_record(base, self.local(case_slot), call, |checker, id, case| {
+            self.dispatch_record(base, self.local(case_slot), &call, |checker, id, case| {
                 let class = &checker.classes.declarations.definitions[id];
                 let index = class
                     .fields
@@ -535,7 +553,7 @@ impl Checker<'_> {
                         checker.local(runner_slot),
                         "_unsupportedCase",
                         &[unpacking::string(reason.to_string())],
-                        call,
+                        &call,
                     );
                 }
                 let mut run = checker.record_slot(
@@ -543,7 +561,7 @@ impl Checker<'_> {
                     checker.local(runner_slot),
                     "_missingMethod",
                     std::slice::from_ref(&method_name),
-                    call,
+                    &call,
                 )?;
                 for method in methods {
                     let condition = Expr {

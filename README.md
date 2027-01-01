@@ -23,8 +23,9 @@ with `cargo build --locked -p imre-compiler -p imre-runtime --features cranelift
 | `imre build app.py --target dotnet -o app` | Package an assembly with the [.NET 11 SDK](docs/dotnet.md). |
 | `bash wasm/hello.sh wasmfx app.py` | Build for [WASI](wasm/DESIGN.md) with the toolchain configured in `wasm/env.sh`. |
 
-The fork pins [Ruff and ty](https://github.com/sharifhsn/ruff/commit/c91f079db0180640f810e6675b95bff818f72480)
-and embeds a Python 3.14 stub index. Regenerate it with
+The compiler and runtime use [one revision of Ruff and ty](https://github.com/sharifhsn/ruff/commit/591ce9d856ba5c02ddc33de5245d77cdc51380cf)
+with [arena-backed syntax](docs/python_ast.md#compiler-syntax-and-incremental-analysis).
+The compiler embeds a Python 3.14 stub index. Regenerate it with
 [`tools/preindex-blob.sh`](tools/preindex-blob.sh) after changing the pin.
 Earlier benchmark reports refer to their original compiler revisions.
 The [compiler goals and acceptance criteria](docs/compiler_goals.md)

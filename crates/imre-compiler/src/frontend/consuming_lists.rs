@@ -4,10 +4,10 @@ use super::*;
 use ruff_python_ast::visitor::{Visitor, walk_expr, walk_stmt};
 
 /// Indirect reads invalidate a local list's single-consumer proof.
-pub(super) fn may_observe_locals(expr: &ast::Expr) -> bool {
-    matches!(expr, ast::Expr::Lambda(_))
-        || matches!(expr, ast::Expr::Name(n) if matches!(n.id.as_str(), "locals" | "vars" | "eval" | "exec"))
-        || matches!(expr, ast::Expr::Attribute(a) if matches!(a.attr.as_str(), "_getframe" | "currentframe" | "f_locals"))
+pub(super) fn may_observe_locals(expr: ast::Expr<'_>) -> bool {
+    matches!(expr.classify(), ast::ExprKind::Lambda(_))
+        || matches!(expr.classify(), ast::ExprKind::Name(n) if matches!(n.id(), "locals" | "vars" | "eval" | "exec"))
+        || matches!(expr.classify(), ast::ExprKind::Attribute(a) if matches!(a.attr().as_str(), "_getframe" | "currentframe" | "f_locals"))
 }
 
 struct Candidate {
@@ -21,40 +21,43 @@ struct Candidate {
 /// Accumulator lists stay at the top level. A split may also capture text
 /// inside a context manager before the consuming loop.
 fn record<'a>(
-    stmt: &'a ast::Stmt,
+    stmt: ast::Stmt<'a>,
     index: usize,
     nested: bool,
     names: &mut HashMap<&'a str, Candidate>,
 ) {
-    let (target, value, plain) = match stmt {
-        ast::Stmt::With(with) => {
-            for stmt in &with.body {
+    let (target, value, plain) = match stmt.classify() {
+        ast::StmtKind::With(with) => {
+            for stmt in with.body() {
                 record(stmt, index, true, names);
             }
             return;
         }
-        ast::Stmt::Assign(assign) => {
-            let [target] = assign.targets.as_slice() else {
+        ast::StmtKind::Assign(assign) => {
+            let Some([target]) = assign.targets().as_array() else {
                 return;
             };
-            (target, &*assign.value, true)
+            (target, assign.value(), true)
         }
-        ast::Stmt::AnnAssign(assign) => {
-            let Some(value) = assign.value.as_deref() else {
+        ast::StmtKind::AnnAssign(assign) => {
+            let Some(value) = assign.value() else {
                 return;
             };
-            (&*assign.target, value, false)
+            (assign.target(), value, false)
         }
         _ => return,
     };
-    let ast::Expr::Name(name) = target else {
+    let ast::ExprKind::Name(name) = target.classify() else {
         return;
     };
     let split = plain
-        && matches!(value, ast::Expr::Call(call)
-        if matches!(&*call.func, ast::Expr::Attribute(attr) if attr.attr.as_str() == "split"));
-    if split || (!nested && matches!(value, ast::Expr::List(items) if items.elts.is_empty())) {
-        names.entry(name.id.as_str()).or_insert(Candidate {
+        && matches!(value.classify(), ast::ExprKind::Call(call)
+        if matches!(&call.func().classify(), ast::ExprKind::Attribute(attr) if attr.attr().as_str() == "split"));
+    if split
+        || (!nested
+            && matches!(value.classify(), ast::ExprKind::List(items) if items.elts().is_empty()))
+    {
+        names.entry(name.id()).or_insert(Candidate {
             init: (index, name.range()),
             consume: None,
             split,
@@ -71,55 +74,55 @@ struct Uses<'a> {
 }
 
 impl<'ast> Visitor<'ast> for Uses<'_> {
-    fn visit_stmt(&mut self, stmt: &'ast ast::Stmt) {
+    fn visit_stmt(&mut self, stmt: ast::Stmt<'ast>) {
         // Nested scopes, imports and pattern/exception bindings can name locals
         // without containing a Name expression. Keep their ordinary iteration.
         if matches!(
-            stmt,
-            ast::Stmt::FunctionDef(_)
-                | ast::Stmt::ClassDef(_)
-                | ast::Stmt::Try(_)
-                | ast::Stmt::Match(_)
-                | ast::Stmt::Global(_)
-                | ast::Stmt::Nonlocal(_)
-                | ast::Stmt::Import(_)
-                | ast::Stmt::ImportFrom(_)
-                | ast::Stmt::TypeAlias(_)
+            stmt.classify(),
+            ast::StmtKind::FunctionDef(_)
+                | ast::StmtKind::ClassDef(_)
+                | ast::StmtKind::Try(_)
+                | ast::StmtKind::Match(_)
+                | ast::StmtKind::Global(_)
+                | ast::StmtKind::Nonlocal(_)
+                | ast::StmtKind::Import(_)
+                | ast::StmtKind::ImportFrom(_)
+                | ast::StmtKind::TypeAlias(_)
         ) {
             self.indirect = true;
             return;
         }
         // Only a standalone append before the consuming statement is allowed.
         // An append captured by a generator, for example, could run later.
-        if let ast::Stmt::Expr(stmt) = stmt
-            && let ast::Expr::Call(call) = &*stmt.value
-            && let ast::Expr::Attribute(method) = &*call.func
-            && method.attr.as_str() == "append"
-            && let ast::Expr::Name(receiver) = &*method.value
-            && let Some(use_) = self.names.get_mut(receiver.id.as_str())
+        if let ast::StmtKind::Expr(stmt) = stmt.classify()
+            && let ast::ExprKind::Call(call) = stmt.value().classify()
+            && let ast::ExprKind::Attribute(method) = call.func().classify()
+            && method.attr().as_str() == "append"
+            && let ast::ExprKind::Name(receiver) = method.value().classify()
+            && let Some(use_) = self.names.get_mut(receiver.id())
             && use_.init.0 < self.statement
             && use_.consume.is_some_and(|(end, _)| self.statement < end)
-            && call.arguments.keywords.is_empty()
-            && let [arg] = call.arguments.args.as_ref()
+            && call.arguments().keywords().is_empty()
+            && let Some([arg]) = call.arguments().args().as_array()
         {
             use_.appended = true;
             self.visit_expr(arg);
             return;
         }
-        walk_stmt(self, stmt);
+        walk_stmt(self, stmt.classify());
     }
 
-    fn visit_expr(&mut self, expr: &'ast ast::Expr) {
+    fn visit_expr(&mut self, expr: ast::Expr<'ast>) {
         if may_observe_locals(expr) {
             self.indirect = true;
-        } else if let ast::Expr::Name(name) = expr
-            && let Some(use_) = self.names.get_mut(name.id.as_str())
+        } else if let ast::ExprKind::Name(name) = expr.classify()
+            && let Some(use_) = self.names.get_mut(name.id())
             && expr.range() != use_.init.1
             && !use_.consume.is_some_and(|(_, range)| range == expr.range())
         {
             use_.escaped = true;
         } else {
-            walk_expr(self, expr);
+            walk_expr(self, expr.classify());
         }
     }
 }
@@ -147,7 +150,7 @@ impl Plan {
 }
 
 /// A top-level consuming loop has no enclosing backedge that could reuse its input.
-pub(super) fn find(body: &[ast::Stmt], checker: &Checker<'_>) -> Plan {
+pub(super) fn find(body: ast::Suite<'_>, checker: &Checker<'_>) -> Plan {
     let mut uses = Uses {
         names: HashMap::new(),
         statement: 0,
@@ -155,28 +158,34 @@ pub(super) fn find(body: &[ast::Stmt], checker: &Checker<'_>) -> Plan {
     };
     for (index, stmt) in body.iter().enumerate() {
         record(stmt, index, false, &mut uses.names);
-        if let ast::Stmt::For(for_) = stmt {
-            let (sources, sorted) = match &*for_.iter {
-                source @ ast::Expr::Name(_) => (std::slice::from_ref(source), false),
-                ast::Expr::Call(call) if checker.unshadowed_builtin(&call.func, "zip") => {
-                    (call.arguments.args.as_ref(), false)
+        if let ast::StmtKind::For(for_) = stmt.classify() {
+            let (sources, sorted) = match for_.iter().classify() {
+                source @ ast::ExprKind::Name(_) => {
+                    (imre_ast::ExpressionSequence::Single(source.view()), false)
                 }
-                ast::Expr::Call(call)
-                    if checker.unshadowed_builtin(&call.func, "sorted")
-                        && call.arguments.keywords.is_empty()
-                        && call.arguments.args.len() == 1 =>
+                ast::ExprKind::Call(call) if checker.unshadowed_builtin(call.func(), "zip") => (
+                    imre_ast::ExpressionSequence::Multiple(call.arguments().args()),
+                    false,
+                ),
+                ast::ExprKind::Call(call)
+                    if checker.unshadowed_builtin(call.func(), "sorted")
+                        && call.arguments().keywords().is_empty()
+                        && call.arguments().args().len() == 1 =>
                 {
-                    (call.arguments.args.as_ref(), true)
+                    (
+                        imre_ast::ExpressionSequence::Multiple(call.arguments().args()),
+                        true,
+                    )
                 }
                 _ => continue,
             };
-            for source in sources {
-                if let ast::Expr::Name(name) = source
-                    && let Some(use_) = uses.names.get_mut(name.id.as_str())
+            for source in sources.iter() {
+                if let ast::ExprKind::Name(name) = source.classify()
+                    && let Some(use_) = uses.names.get_mut(name.id())
                     && if sorted {
                         use_.split
                     } else {
-                        !use_.split || matches!(&*for_.iter, ast::Expr::Name(_))
+                        !use_.split || matches!(for_.iter().classify(), ast::ExprKind::Name(_))
                     }
                 {
                     use_.escaped |= use_.consume.replace((index, name.range())).is_some();

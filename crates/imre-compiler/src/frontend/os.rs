@@ -8,7 +8,7 @@ impl Checker<'_> {
     /// Evaluate every argument before binding a fixed positional POSIX signature.
     fn posix_positional(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         name: &str,
         size: usize,
         returns: Type,
@@ -17,9 +17,9 @@ impl Checker<'_> {
         let mut scope = calls::ArgumentScope::default();
         let mut supplied = Vec::new();
         let mut excess = Vec::new();
-        for arg in &call.arguments.args {
+        for arg in call.arguments().args() {
             let before = supplied.len();
-            if let ast::Expr::Starred(spread) = arg {
+            if let ast::ExprKind::Starred(spread) = arg.classify() {
                 supplied.extend(scope.spread(self, spread)?);
             } else {
                 let value = self.expr(arg)?;
@@ -29,19 +29,19 @@ impl Checker<'_> {
                 excess.push(arg.range());
             }
         }
-        for keyword in &call.arguments.keywords {
-            if keyword.arg.is_none() {
+        for keyword in call.arguments().keywords() {
+            if keyword.arg().is_none() {
                 return Err(error(
                     self.source,
-                    keyword,
+                    &keyword,
                     "expanded keyword arguments are unsupported",
                 ));
             }
-            let value = self.expr(&keyword.value)?;
+            let value = self.expr(keyword.value())?;
             scope.hold(self, value);
         }
         let count = supplied.len();
-        let message = if !call.arguments.keywords.is_empty() {
+        let message = if !call.arguments().keywords().is_empty() {
             Some(format!("posix.{name}() takes no keyword arguments"))
         } else if size == count {
             None
@@ -61,13 +61,13 @@ impl Checker<'_> {
             for range in excess {
                 self.graph.checked_excess_argument(self.module, range);
             }
-            for keyword in &call.arguments.keywords {
+            for keyword in call.arguments().keywords() {
                 self.graph
                     .checked_positional_keyword(self.module, keyword.range());
             }
             self.graph.checked_keywords(
                 self.module,
-                call.arguments.keywords.iter().map(Ranged::range),
+                call.arguments().keywords().iter().map(|node| node.range()),
             );
             return Ok(scope.finish(posix_type_error(returns, message)));
         }
@@ -77,7 +77,7 @@ impl Checker<'_> {
 
     pub(super) fn fd_call(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         op: FdOperation,
     ) -> Result<Expr, String> {
         use FdOperation::*;
@@ -97,12 +97,12 @@ impl Checker<'_> {
                     unreachable!()
                 };
                 checker.graph.checked_overload(checker.module, call.range());
-                for argument in &call.arguments.args {
+                for argument in call.arguments().args() {
                     checker
                         .graph
                         .checked_argument_type(checker.module, argument.range());
                 }
-                let index = checker.index_word(fd, &call.func, false)?;
+                let index = checker.index_word(fd, call.func(), false)?;
                 // Convert the descriptor before applying the second argument's protocol.
                 let fd = scope.hold(
                     checker,
@@ -115,14 +115,14 @@ impl Checker<'_> {
                     },
                 );
                 let data = if op != Write {
-                    checker.index_word(data, &call.func, false)?
+                    checker.index_word(data, call.func(), false)?
                 } else if data.ty == Type::Bytes {
                     data
                 } else {
                     let owner = checker.known_nonbuffer_type(data.ty).ok_or_else(|| {
                         error(
                             checker.source,
-                            call,
+                            &call,
                             "os.write requires a known native bytes-like argument",
                         )
                     })?;
@@ -150,7 +150,9 @@ impl Checker<'_> {
                         kind: ExprKind::Builtin(Builtin::FileFileno, vec![value]),
                     },
                     _ => {
-                        return Err(checker.unsupported_builtin("os.ptsname file descriptor", call));
+                        return Err(
+                            checker.unsupported_builtin("os.ptsname file descriptor", &call)
+                        );
                     }
                 };
                 let mut args = vec![fd];
@@ -176,7 +178,7 @@ impl Checker<'_> {
             return self.posix_positional(call, name, 1, returns, |checker, _, args| {
                 let value = args.into_iter().next().expect("one bound argument");
                 checker.graph.checked_overload(checker.module, call.range());
-                let index = checker.index_word(value, &call.func, false)?;
+                let index = checker.index_word(value, call.func(), false)?;
                 Ok(Expr {
                     ty: returns,
                     kind: ExprKind::Builtin(
@@ -234,7 +236,7 @@ impl Checker<'_> {
                     kind: ExprKind::Builtin(Builtin::Int(None), vec![value]),
                 })
             } else {
-                checker.coerce(value, Type::Int, arg)
+                checker.coerce(value, Type::Int, &arg)
             }
         })?;
         let returns = match op {
@@ -259,23 +261,30 @@ impl Checker<'_> {
     /// A known descriptor constant is a load from the target runtime. A
     /// default is eager even if the attribute exists. Only platform flags
     /// known to be absent may resolve to a default at compile time.
-    pub(super) fn os_flag_lookup(&mut self, call: &ast::ExprCall) -> Result<Option<Expr>, String> {
+    pub(super) fn os_flag_lookup(
+        &mut self,
+        call: ast::ExprCall<'_>,
+    ) -> Result<Option<Expr>, String> {
         use crate::modules::IntrinsicModule;
-        let getattr = self.unshadowed_builtin(&call.func, "getattr");
-        let hasattr = self.unshadowed_builtin(&call.func, "hasattr");
-        let [module, ast::Expr::StringLiteral(key), rest @ ..] = call.arguments.args.as_ref()
+        let getattr = self.unshadowed_builtin(call.func(), "getattr");
+        let hasattr = self.unshadowed_builtin(call.func(), "hasattr");
+        let Some(((module, ast::ExprKind::StringLiteral(key)), rest)) = call
+            .arguments()
+            .args()
+            .split_first_chunk()
+            .map(|([node0, node1], tail)| ((node0, node1.classify()), tail))
         else {
             return Ok(None);
         };
         if !(getattr || hasattr)
-            || !call.arguments.keywords.is_empty()
+            || !call.arguments().keywords().is_empty()
             || rest.len() > usize::from(getattr)
             || rest.iter().any(ast::Expr::is_starred_expr)
             || self.resolve(module) != Some(Binding::IntrinsicModule(IntrinsicModule::Os))
         {
             return Ok(None);
         }
-        let key = key.value.to_str();
+        let key = key.value().to_str();
         let constant = match IntrinsicModule::Os.symbol(key) {
             Some(Binding::Intrinsic(Intrinsic::DescriptorConstant(name))) => Some(Expr {
                 ty: Type::Int,
@@ -324,7 +333,7 @@ impl Checker<'_> {
     pub(super) fn filename_test(
         &self,
         value: Expr,
-        node: &ast::Expr,
+        node: ast::Expr<'_>,
         op: FdOperation,
     ) -> Result<Expr, String> {
         let value = self.filename_operand(value, node)?;
@@ -334,19 +343,19 @@ impl Checker<'_> {
         })
     }
 
-    fn filename_operand(&self, value: Expr, node: &ast::Expr) -> Result<Expr, String> {
+    fn filename_operand(&self, value: Expr, node: ast::Expr<'_>) -> Result<Expr, String> {
         let value = if matches!(value.ty, Type::PurePath(_)) {
             self.fspath_value(value, node)?
         } else {
             value
         };
         let ty = self.types.optional(self.types.filename());
-        self.coerce(value, ty, node)
+        self.coerce(value, ty, &node)
     }
 
     /// Bind path operations without converting a raw name to pathlib.Path.
     /// Normalization would lose a trailing slash and change OS errors.
-    fn os_entry(&mut self, call: &ast::ExprCall, op: FdOperation) -> Result<Expr, String> {
+    fn os_entry(&mut self, call: ast::ExprCall<'_>, op: FdOperation) -> Result<Expr, String> {
         use FdOperation::*;
         let dir_fd = self.types.optional(Type::Int);
         let kw = ParameterKind::KeywordOnly;
@@ -422,7 +431,7 @@ impl Checker<'_> {
                 *value = scope.hold(self, std::mem::replace(value, Expr::none()));
             }
             let path = rooted.values[rooted.order[0]].clone();
-            return Ok(scope.finish(self.stat_path_arms(op, &rooted, path, &call.func)?));
+            return Ok(scope.finish(self.stat_path_arms(op, &rooted, path, call.func())?));
         }
         Ok(self.ordered_builtin(Builtin::process(ProcessOperation::Fd(op)), returns, args))
     }
@@ -432,7 +441,7 @@ impl Checker<'_> {
         op: FdOperation,
         args: &ir::CallArgs,
         path: Expr,
-        at: &ast::Expr,
+        at: ast::Expr<'_>,
     ) -> Result<Expr, String> {
         if let Some(result) = self.map_path_protocol_arms(&path, at, |checker, arm| {
             checker.stat_path_arms(op, args, arm, at)
@@ -448,7 +457,7 @@ impl Checker<'_> {
         ))
     }
 
-    fn os_path_at(&mut self, call: &ast::ExprCall, op: FdOperation) -> Result<Expr, String> {
+    fn os_path_at(&mut self, call: ast::ExprCall<'_>, op: FdOperation) -> Result<Expr, String> {
         let dir_fd = self.types.optional(Type::Int);
         let mut params = vec![("path", Type::Str, None)];
         if op == FdOperation::Open {

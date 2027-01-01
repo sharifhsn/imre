@@ -25,25 +25,31 @@ impl Checker<'_> {
         };
         let method = &class.methods[init];
         let module = class.method_origins[init].module;
-        for pair in method.body.windows(2) {
-            let [ast::Stmt::Assign(store), ast::Stmt::Expr(stmt)] = pair else {
-                continue;
-            };
-            let [ast::Expr::Attribute(field), ast::Expr::Name(buffer)] = store.targets.as_slice()
+        for pair in imre_ast::statement_pairs(method.node().body()) {
+            let Some([ast::StmtKind::Assign(store), ast::StmtKind::Expr(stmt)]) = pair
+                .as_array()
+                .map(|nodes| nodes.map(|node| node.classify()))
             else {
                 continue;
             };
-            let Some(call) = stmt.value.as_call_expr() else {
+            let Some([ast::ExprKind::Attribute(field), ast::ExprKind::Name(buffer)]) = store
+                .targets()
+                .as_array()
+                .map(|nodes| nodes.map(|node| node.classify()))
+            else {
+                continue;
+            };
+            let Some(call) = stmt.value().as_call_expr() else {
                 continue;
             };
             if !crate::classes::resolved_super_init(self.graph, module, call)
-                || !matches!(call.arguments.args.first(), Some(ast::Expr::Name(n)) if n.id == buffer.id)
-                || !matches!(field.value.as_name_expr(), Some(n)
-                    if method.parameters.iter_non_variadic_params().next().is_some_and(|p| p.name().as_str() == n.id.as_str()))
+                || !matches!(call.arguments().args().first().map(|node|node.classify()), Some(ast::ExprKind::Name(n)) if n.id() == buffer.id())
+                || !matches!(field.value().as_name_expr(), Some(n)
+                    if method.node().parameters().iter_non_variadic().next().is_some_and(|p| p.name().as_str() == n.id()))
             {
                 continue;
             }
-            let Some((slot, _)) = self.declared_field(owner, field.attr.as_str()) else {
+            let Some((slot, _)) = self.declared_field(owner, field.attr().as_str()) else {
                 continue;
             };
             let Type::Class(id) = self.read_field_type(owner, slot)? else {
@@ -173,7 +179,7 @@ impl Checker<'_> {
 
     pub(super) fn delegated_wrapper(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         detach_on_drop: bool,
     ) -> Result<Option<Expr>, String> {
         let Some(owner) = self.class else {
@@ -208,7 +214,7 @@ impl Checker<'_> {
         {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "the buffer must delegate binary operations to its checked file field",
             ));
         }
@@ -236,10 +242,10 @@ impl Checker<'_> {
             ("writable", FileQuery::Writable),
             ("seekable", FileQuery::Seekable),
         ] {
-            let result = self.proxy_query(&proxy, buffer.clone(), query, name, call)?;
+            let result = self.proxy_query(&proxy, buffer.clone(), query, name, &call)?;
             attach.push(scope.hold(self, result));
         }
-        attach.push(self.proxy_reader(&proxy, buffer, call)?);
+        attach.push(self.proxy_reader(&proxy, buffer, &call)?);
         scope.body.push(Statement::Expr(Expr {
             ty: Type::None,
             kind: ExprKind::Builtin(Builtin::TextWrapperAttach { field: proxy.field }, attach),
@@ -297,13 +303,13 @@ impl Checker<'_> {
     pub(in crate::frontend) fn proxy_operation(
         &mut self,
         receiver: &Expr,
-        attribute: &ast::ExprAttribute,
-        call: &ast::ExprCall,
+        attribute: ast::ExprAttribute<'_>,
+        call: ast::ExprCall<'_>,
     ) -> Result<Option<Expr>, String> {
-        if !call.arguments.is_empty() {
+        if !call.arguments().is_empty() {
             return Ok(None);
         }
-        let name = attribute.attr.as_str();
+        let name = attribute.attr().as_str();
         let query = match name {
             "readable" => FileQuery::Readable,
             "writable" => FileQuery::Writable,
@@ -349,10 +355,10 @@ impl Checker<'_> {
                 return Ok(None);
             }
             let result = self.class_method_call(call, attribute, id, Some(record))?;
-            self.coerce(result, Type::Bool, call)?
+            self.coerce(result, Type::Bool, &call)?
         } else if let Some(proxy) = self.wrapper_delegate(id)? {
             let subject = self.proxy_record(record, &proxy, ProxyAccess::Required);
-            self.proxy_query(&proxy, subject, query, name, call)?
+            self.proxy_query(&proxy, subject, query, name, &call)?
         } else {
             return Ok(None);
         };

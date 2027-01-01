@@ -42,9 +42,15 @@ impl Checker<'_> {
         operation(op, returns, vec![frame])
     }
 
-    pub(super) fn async_gather(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
-        let tasks = match call.arguments.args.as_ref() {
-            [ast::Expr::Starred(args)] => self.expr(&args.value)?,
+    pub(super) fn async_gather(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
+        let tasks = match call.arguments().args() {
+            items0
+                if let Some([ast::ExprKind::Starred(args)]) = items0
+                    .as_array()
+                    .map(|nodes| nodes.map(|node| node.classify())) =>
+            {
+                self.expr(args.value())?
+            }
             args => {
                 let values = args
                     .iter()
@@ -53,14 +59,14 @@ impl Checker<'_> {
                 let first = values.first().ok_or_else(|| {
                     error(
                         self.source,
-                        call,
+                        &call,
                         "empty gather needs a typed list of coroutines",
                     )
                 })?;
                 if values.iter().any(|value| value.ty != first.ty) {
                     return Err(error(
                         self.source,
-                        call,
+                        &call,
                         "gather arguments need a common result type",
                     ));
                 }
@@ -77,19 +83,22 @@ impl Checker<'_> {
             .ok_or_else(|| {
                 error(
                     self.source,
-                    call,
+                    &call,
                     "gather requires coroutines or tasks sharing one result type",
                 )
             })?;
-        let report = match call.arguments.keywords.as_ref() {
-            [] => Expr::boolean(false),
-            [keyword] if keyword.arg.as_deref() == Some("return_exceptions") => {
-                self.expr_expected(&keyword.value, Type::Bool)?
+        let report = match call.arguments().keywords() {
+            items0 if let Some([]) = items0.as_array() => Expr::boolean(false),
+            items0
+                if let Some([keyword]) = items0.as_array()
+                    && keyword.arg().as_deref() == Some("return_exceptions") =>
+            {
+                self.expr_expected(keyword.value(), Type::Bool)?
             }
             _ => {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "gather accepts only return_exceptions",
                 ));
             }
@@ -102,7 +111,7 @@ impl Checker<'_> {
                 .ok_or_else(|| {
                     error(
                         self.source,
-                        call,
+                        &call,
                         "gather with return_exceptions needs a fixed record result",
                     )
                 })?
@@ -208,70 +217,85 @@ impl Checker<'_> {
     pub(super) fn async_builtin(
         &mut self,
         kind: Intrinsic,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
         self.reject_builtin_keywords(call)?;
-        match (kind, call.arguments.args.as_ref()) {
-            (Intrinsic::NewLoop, []) => Ok(operation(Op::NewLoop, Type::EventLoop, vec![])),
-            (Intrinsic::SetLoop, [event_loop]) => Ok(operation(
-                Op::SetLoop,
-                Type::None,
-                vec![self.expr_expected(event_loop, Type::EventLoop)?],
-            )),
-            (Intrinsic::EnsureTask, [coroutine]) => {
+        match (kind, call.arguments().args()) {
+            (Intrinsic::NewLoop, items0) if let Some([]) = items0.as_array() => {
+                Ok(operation(Op::NewLoop, Type::EventLoop, vec![]))
+            }
+            (Intrinsic::SetLoop, items0) if let Some([event_loop]) = items0.as_array() => {
+                Ok(operation(
+                    Op::SetLoop,
+                    Type::None,
+                    vec![self.expr_expected(event_loop, Type::EventLoop)?],
+                ))
+            }
+            (Intrinsic::EnsureTask, items0) if let Some([coroutine]) = items0.as_array() => {
                 let coroutine = self.expr(coroutine)?;
                 let (Type::Coroutine(id) | Type::Task(id)) = coroutine.ty else {
                     return Err(error(
                         self.source,
-                        call,
+                        &call,
                         "ensure_future requires a coroutine or task",
                     ));
                 };
                 Ok(operation(Op::EnsureTask, Type::Task(id), vec![coroutine]))
             }
-            (Intrinsic::RunLoop, [value]) => {
+            (Intrinsic::RunLoop, items0) if let Some([value]) = items0.as_array() => {
                 let value = self.expr(value)?;
-                self.task_await(value, true, call)
+                self.task_await(value, true, &call)
             }
-            (Intrinsic::TaskGroup, []) => Ok(operation(Op::TaskGroup, Type::TaskGroup, vec![])),
-            (Intrinsic::Semaphore, [count]) => Ok(operation(
-                Op::Semaphore,
-                Type::Semaphore,
-                vec![self.expr_expected(count, Type::Int)?],
-            )),
-            _ => Err(error(self.source, call, "unsupported asyncio arguments")),
+            (Intrinsic::TaskGroup, items0) if let Some([]) = items0.as_array() => {
+                Ok(operation(Op::TaskGroup, Type::TaskGroup, vec![]))
+            }
+            (Intrinsic::Semaphore, items0) if let Some([count]) = items0.as_array() => {
+                Ok(operation(
+                    Op::Semaphore,
+                    Type::Semaphore,
+                    vec![self.expr_expected(count, Type::Int)?],
+                ))
+            }
+            _ => Err(error(self.source, &call, "unsupported asyncio arguments")),
         }
     }
 
     pub(super) fn task_method(
         &mut self,
         value: Expr,
-        attr: &ast::ExprAttribute,
-        call: &ast::ExprCall,
+        attr: ast::ExprAttribute<'_>,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
         self.reject_builtin_keywords(call)?;
-        match (value.ty, attr.attr.as_str(), call.arguments.args.as_ref()) {
-            (Type::EventLoop, "run_until_complete", [future]) => {
+        match (value.ty, attr.attr().as_str(), call.arguments().args()) {
+            (Type::EventLoop, "run_until_complete", items0)
+                if let Some([future]) = items0.as_array() =>
+            {
                 let future = self.expr(future)?;
                 let result = self.types.awaited(future.ty).ok_or_else(|| {
                     error(
                         self.source,
-                        call,
+                        &call,
                         "loop.run_until_complete requires an awaitable",
                     )
                 })?;
                 Ok(operation(Op::RunUntilComplete, result, vec![value, future]))
             }
-            (Type::EventLoop, "close", []) => Ok(operation(Op::CloseLoop, Type::None, vec![value])),
-            (Type::EventLoop, "add_signal_handler", [number, ast::Expr::Attribute(cancel)])
-                if cancel.attr.as_str() == "cancel" =>
+            (Type::EventLoop, "close", items0) if let Some([]) = items0.as_array() => {
+                Ok(operation(Op::CloseLoop, Type::None, vec![value]))
+            }
+            (Type::EventLoop, "add_signal_handler", items0)
+                if let Some((number, ast::ExprKind::Attribute(cancel))) = items0
+                    .as_array()
+                    .map(|[node0, node1]| (node0, node1.classify()))
+                    && cancel.attr().as_str() == "cancel" =>
             {
                 let number = self.expr_expected(number, Type::Int)?;
-                let task = self.expr(&cancel.value)?;
+                let task = self.expr(cancel.value())?;
                 if !matches!(task.ty, Type::Task(_)) {
                     return Err(error(
                         self.source,
-                        call,
+                        &call,
                         "signal handler requires a bound task.cancel",
                     ));
                 }
@@ -281,13 +305,17 @@ impl Checker<'_> {
                     vec![value, number, task],
                 ))
             }
-            (Type::Task(_), "cancel", []) => Ok(operation(Op::CancelTask, Type::Bool, vec![value])),
-            (Type::TaskGroup, "create_task", [coroutine]) => {
+            (Type::Task(_), "cancel", items0) if let Some([]) = items0.as_array() => {
+                Ok(operation(Op::CancelTask, Type::Bool, vec![value]))
+            }
+            (Type::TaskGroup, "create_task", items0)
+                if let Some([coroutine]) = items0.as_array() =>
+            {
                 let coroutine = self.expr(coroutine)?;
                 let Type::Coroutine(id) = coroutine.ty else {
                     return Err(error(
                         self.source,
-                        call,
+                        &call,
                         "TaskGroup.create_task requires a coroutine",
                     ));
                 };
@@ -297,30 +325,30 @@ impl Checker<'_> {
                     vec![value, coroutine],
                 ))
             }
-            (Type::Task(_), "result", []) => Ok(operation(
+            (Type::Task(_), "result", items0) if let Some([]) = items0.as_array() => Ok(operation(
                 Op::TaskResult,
                 self.types.awaited(value.ty).unwrap(),
                 vec![value],
             )),
-            _ => Err(error(self.source, call, "unsupported asyncio task method")),
+            _ => Err(error(self.source, &call, "unsupported asyncio task method")),
         }
     }
 
     pub(super) fn async_with(
         &mut self,
-        items: &[ast::WithItem],
-        suite: &[ast::Stmt],
+        items: ast::NodeList<'_, ast::kind::WithItem>,
+        suite: ast::Suite<'_>,
     ) -> Result<(Vec<Statement>, bool), String> {
         let Some((item, remaining)) = items.split_first() else {
             return self.block(suite);
         };
 
-        let value = self.expr(&item.context_expr)?;
+        let value = self.expr(item.context_expr())?;
         let ty = value.ty;
         if !matches!(ty, Type::TaskGroup | Type::Semaphore) {
             return Err(error(
                 self.source,
-                item,
+                &item,
                 "async with requires a TaskGroup or Semaphore",
             ));
         }
@@ -336,13 +364,13 @@ impl Checker<'_> {
             vec![self.local(slot)],
         )));
         let mut entered = Vec::new();
-        if let Some(target) = &item.optional_vars {
+        if let Some(target) = &item.optional_vars() {
             let value = if ty == Type::Semaphore {
                 Expr::none()
             } else {
                 self.local(slot)
             };
-            self.assign(target, value, Some(&mut entered))?;
+            self.assign(*target, value, Some(&mut entered))?;
         }
         let (rest, falls) = self.async_with(remaining, suite)?;
         entered.extend(rest);

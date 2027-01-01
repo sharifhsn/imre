@@ -12,125 +12,123 @@ use ruff_python_ast::visitor::{walk_expr, walk_stmt};
 struct Body(bool);
 
 impl<'a> Visitor<'a> for Body {
-    fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
-        match stmt {
-            ast::Stmt::Return(_)
-            | ast::Stmt::If(_)
-            | ast::Stmt::Raise(_)
-            | ast::Stmt::Expr(_)
-            | ast::Stmt::Assign(_)
-            | ast::Stmt::AugAssign(_)
-            | ast::Stmt::Pass(_)
-            | ast::Stmt::Assert(_) => walk_stmt(self, stmt),
+    fn visit_stmt(&mut self, stmt: ast::Stmt<'a>) {
+        match stmt.classify() {
+            ast::StmtKind::Return(_)
+            | ast::StmtKind::If(_)
+            | ast::StmtKind::Raise(_)
+            | ast::StmtKind::Expr(_)
+            | ast::StmtKind::Assign(_)
+            | ast::StmtKind::AugAssign(_)
+            | ast::StmtKind::Pass(_)
+            | ast::StmtKind::Assert(_) => walk_stmt(self, stmt.classify()),
             _ => self.0 = false,
         }
     }
 
-    fn visit_expr(&mut self, expr: &'a ast::Expr) {
-        match expr {
-            ast::Expr::Lambda(_)
-            | ast::Expr::Await(_)
-            | ast::Expr::Yield(_)
-            | ast::Expr::YieldFrom(_)
-            | ast::Expr::Named(_) => self.0 = false,
-            _ => walk_expr(self, expr),
+    fn visit_expr(&mut self, expr: ast::Expr<'a>) {
+        match expr.classify() {
+            ast::ExprKind::Lambda(_)
+            | ast::ExprKind::Await(_)
+            | ast::ExprKind::Yield(_)
+            | ast::ExprKind::YieldFrom(_)
+            | ast::ExprKind::Named(_) => self.0 = false,
+            _ => walk_expr(self, expr.classify()),
         }
     }
 }
 
 /// Both variants have explicit annotations, no defaults and no variadic
 /// parameters. Keep positional-only and keyword-only boundaries identical.
-fn same_parameters(left: &ast::Parameters, right: &ast::Parameters) -> bool {
-    fn signature(p: &ast::ParameterWithDefault) -> (&str, Option<ComparableExpr<'_>>) {
+fn same_parameters(left: ast::Parameters<'_>, right: ast::Parameters<'_>) -> bool {
+    fn signature(p: ast::Parameter<'_>) -> (&str, Option<ComparableExpr<'_>>) {
         (p.name().as_str(), p.annotation().map(ComparableExpr::from))
     }
-    left.posonlyargs.len() == right.posonlyargs.len()
-        && left.args.len() == right.args.len()
+    left.iter_positionals()
+        .take_while(|p| p.is_positional_only())
+        .count()
+        == right
+            .iter_positionals()
+            .take_while(|p| p.is_positional_only())
+            .count()
+        && left.iter_positional_or_keyword().count() == right.iter_positional_or_keyword().count()
         && left
-            .iter_non_variadic_params()
+            .iter_non_variadic()
             .map(signature)
-            .eq(right.iter_non_variadic_params().map(signature))
+            .eq(right.iter_non_variadic().map(signature))
 }
 
-fn variant(suite: &[ast::Stmt]) -> Option<&ast::StmtFunctionDef> {
-    let [ast::Stmt::FunctionDef(f)] = suite else {
+fn variant(suite: ast::Suite<'_>) -> Option<ast::StmtFunctionDef<'_>> {
+    let Some([ast::StmtKind::FunctionDef(f)]) = suite
+        .as_array()
+        .map(|nodes| nodes.map(|node| node.classify()))
+    else {
         return None;
     };
-    if f.is_async
-        || !f.decorator_list.is_empty()
-        || f.type_params.is_some()
-        || f.returns.is_none()
-        || f.parameters.vararg.is_some()
-        || f.parameters.kwarg.is_some()
-        || f.parameters
-            .iter_non_variadic_params()
-            .any(|p| p.default.is_some() || p.annotation().is_none())
+    if f.is_async()
+        || !f.decorator_list().is_empty()
+        || f.type_params().is_some()
+        || f.returns().is_none()
+        || f.parameters().first_vararg().is_some()
+        || f.parameters().last_kwarg().is_some()
+        || f.parameters()
+            .iter_non_variadic()
+            .any(|p| p.default().is_some() || p.annotation().is_none())
     {
         return None;
     }
     let mut body = Body(true);
-    body.visit_body(&f.body);
+    body.visit_body(f.body());
     // A binding local in only one arm could shadow another arm's free
     // variable. The common parameters already have identical local scope.
     if !body.0
-        || narrowing::assigned_names(&f.body)
+        || narrowing::assigned_names(f.body())
             .iter()
-            .any(|n| !closed_calls::parameters(&f.parameters).any(|p| p.name.as_str() == n))
+            .any(|n| !closed_calls::parameters(f.parameters()).any(|p| p.name().as_str() == n))
     {
         return None;
     }
     Some(f)
 }
 
-fn selector(name: &str, at: TextRange, ctx: ast::ExprContext) -> ast::Expr {
-    ast::Expr::Name(ast::ExprName {
-        node_index: ast::AtomicNodeIndex::NONE,
-        range: at,
-        id: name.into(),
-        ctx,
+fn choose(b: &mut ast::Builder, name: &str, i: usize, range: TextRange) -> syntax::StmtList {
+    let target = syntax::name(b, range, name, ast::ExprContext::Store);
+    let value = syntax::index(b, range, i);
+    let store = syntax::assign(b, range, target, value);
+    b.list([store])
+}
+
+fn selected(b: &mut ast::Builder, name: &str, i: usize, range: TextRange) -> syntax::ExprId {
+    let selector = syntax::load(b, range, name);
+    let value = syntax::index(b, range, i);
+    let operands = b.list([selector, value]);
+    let ops = b.list([ast::CmpOp::Eq]);
+    b.add(ast::build::ExprCompare {
+        range,
+        ops,
+        operands,
     })
+    .into()
 }
 
-fn index(i: usize, at: TextRange) -> ast::Expr {
-    ast::Expr::NumberLiteral(ast::ExprNumberLiteral {
-        node_index: ast::AtomicNodeIndex::NONE,
-        range: at,
-        value: ast::Number::Int((i as u64).into()),
-    })
-}
-
-fn choose(name: &str, i: usize, at: TextRange) -> ast::Suite {
-    std::iter::once(ast::Stmt::Assign(ast::StmtAssign {
-        node_index: ast::AtomicNodeIndex::NONE,
-        range: at,
-        targets: vec![selector(name, at, ast::ExprContext::Store)],
-        value: Box::new(index(i, at)),
-    }))
-    .collect()
-}
-
-fn selected(name: &str, i: usize, at: TextRange) -> ast::Expr {
-    ast::Expr::Compare(ast::ExprCompare {
-        node_index: ast::AtomicNodeIndex::NONE,
-        range: at,
-        ops: Box::new([ast::CmpOp::Eq]),
-        operands: Box::new([selector(name, at, ast::ExprContext::Load), index(i, at)]),
-    })
-}
-
-fn lower(outer: &ast::StmtFunctionDef, pos: usize, branch: &ast::StmtIf) -> Option<[ast::Stmt; 2]> {
-    if branch.elif_else_clauses.last()?.test.is_some() {
+fn lower(
+    b: &mut ast::Builder,
+    outer: ast::StmtFunctionDef<'_>,
+    pos: usize,
+    branch: ast::StmtIf<'_>,
+) -> Option<[syntax::StmtId; 2]> {
+    if branch.elif_else_clauses().last()?.test().is_some() {
         return None;
     }
-    let first = variant(&branch.body)?;
-    let name = first.name.as_str();
-    let before = &outer.body[..pos];
-    let after = &outer.body[pos + 1..];
+    let first = variant(branch.body())?;
+    let name = first.name().as_str();
+    let before = outer.body().slice(..pos);
+    let after = &outer.body().slice(pos + 1..);
     if narrowing::assigned_names(before).contains(name)
-        || narrowing::assigned_names(after).contains(name)
+        || narrowing::assigned_names(*after).contains(name)
         || local_functions::reads_function_value(
-            &outer.body,
-            |e| matches!(e,ast::Expr::Name(n) if n.id == name),
+            outer.body(),
+            |e| matches!(e.classify(),ast::ExprKind::Name(n) if n.id() == name),
             None,
             |_| true,
         )
@@ -138,12 +136,11 @@ fn lower(outer: &ast::StmtFunctionDef, pos: usize, branch: &ast::StmtIf) -> Opti
         return None;
     }
     let mut variants = vec![first];
-    for clause in &branch.elif_else_clauses {
-        let next = variant(&clause.body)?;
-        if next.name.as_str() != name
-            || !same_parameters(&next.parameters, &first.parameters)
-            || next.returns.as_deref().map(ComparableExpr::from)
-                != first.returns.as_deref().map(ComparableExpr::from)
+    for clause in branch.elif_else_clauses() {
+        let next = variant(clause.body())?;
+        if next.name().as_str() != name
+            || !same_parameters(next.parameters(), first.parameters())
+            || next.returns().map(ComparableExpr::from) != first.returns().map(ComparableExpr::from)
         {
             return None;
         }
@@ -151,24 +148,29 @@ fn lower(outer: &ast::StmtFunctionDef, pos: usize, branch: &ast::StmtIf) -> Opti
     }
     // The lifted ABI loads all captures on entry. A binding defined only
     // on a particular path must not be forced for a different variant.
-    let locals = narrowing::assigned_names(&outer.body);
-    let mut defined: HashSet<_> = closed_calls::parameters(&outer.parameters)
-        .map(|p| p.name.to_string())
+    let locals = narrowing::assigned_names(outer.body());
+    let mut defined: HashSet<_> = closed_calls::parameters(outer.parameters())
+        .map(|p| p.name().to_string())
         .collect();
     for stmt in before {
-        match stmt {
-            ast::Stmt::FunctionDef(f) => {
-                defined.insert(f.name.to_string());
+        match stmt.classify() {
+            ast::StmtKind::FunctionDef(f) => {
+                defined.insert(f.name().to_string());
             }
-            ast::Stmt::Assign(a) if let [ast::Expr::Name(n)] = a.targets.as_slice() => {
-                defined.insert(n.id.to_string());
+            ast::StmtKind::Assign(a)
+                if let Some([ast::ExprKind::Name(n)]) = a
+                    .targets()
+                    .as_array()
+                    .map(|nodes| nodes.map(|node| node.classify())) =>
+            {
+                defined.insert(n.id().to_string());
             }
             _ => {}
         }
     }
-    let may_delete = narrowing::visit_assignments(&outer.body, &mut |_, _| {});
+    let may_delete = narrowing::visit_assignments(outer.body(), &mut |_, _| {});
     for f in &variants {
-        if comprehensions::function_reads(f)
+        if comprehensions::function_reads(*f)
             .iter()
             .any(|n| n == name || (locals.contains(n) && (!defined.contains(n) || may_delete)))
         {
@@ -176,41 +178,77 @@ fn lower(outer: &ast::StmtFunctionDef, pos: usize, branch: &ast::StmtIf) -> Opti
         }
     }
     let key = format!("@choice:{}", u32::from(branch.start()));
-    let mut decide = branch.clone();
-    let mut dispatch = branch.clone();
-    let at = first.name.range();
-    decide.body = choose(&key, 0, at);
-    dispatch.node_index = ast::AtomicNodeIndex::NONE;
-    dispatch.test = Box::new(selected(&key, 0, at));
-    dispatch.body = first.body.clone();
-    for (j, f) in variants.into_iter().skip(1).enumerate() {
-        let at = f.name.range();
-        decide.elif_else_clauses[j].body = choose(&key, j + 1, at);
-        let arm = &mut dispatch.elif_else_clauses[j];
-        arm.node_index = ast::AtomicNodeIndex::NONE;
-        if arm.test.is_some() {
-            arm.test = Some(selected(&key, j + 1, at));
-        }
-        arm.body = f.body.clone();
+    let at = first.name().range();
+    let mut choices = Vec::new();
+    let mut implementations = Vec::new();
+    for (j, (arm, f)) in branch
+        .elif_else_clauses()
+        .iter()
+        .zip(variants.into_iter().skip(1))
+        .enumerate()
+    {
+        let range = arm.range();
+        let at = f.name().range();
+        let test = arm.test().map(|test| b.copy_node(test));
+        let body = choose(b, &key, j + 1, at);
+        choices.push(b.add(ast::build::ElifElseClause { range, test, body }));
+        let test = arm.test().map(|_| selected(b, &key, j + 1, at));
+        let body = b.copy_nodes(f.body());
+        implementations.push(b.add(ast::build::ElifElseClause { range, test, body }));
     }
-    let mut merged = first.clone();
-    merged.body = std::iter::once(ast::Stmt::If(dispatch)).collect();
-    Some([ast::Stmt::If(decide), ast::Stmt::FunctionDef(merged)])
+    let range = branch.range();
+    let test = b.copy_node(branch.test());
+    let body = choose(b, &key, 0, at);
+    let elif_else_clauses = b.list(choices);
+    let decide = b.add(ast::build::StmtIf {
+        range,
+        test,
+        body,
+        elif_else_clauses,
+    });
+    let test = selected(b, &key, 0, at);
+    let body = b.copy_nodes(first.body());
+    let elif_else_clauses = b.list(implementations);
+    let dispatch: syntax::StmtId = b
+        .add(ast::build::StmtIf {
+            range,
+            test,
+            body,
+            elif_else_clauses,
+        })
+        .into();
+    let body = b.list([dispatch]);
+    let merged = crate::classes::copy_function_signature(b, first, body);
+    Some([decide.into(), b.add(merged).into()])
 }
 
-pub(super) fn prepare(outer: &ast::StmtFunctionDef) -> Option<ast::StmtFunctionDef> {
-    if outer.is_async {
+pub(super) fn prepare(outer: ast::StmtFunctionDef<'_>) -> Option<Declaration<'static>> {
+    if outer.is_async() {
         return None;
     }
-    let mut next = None;
-    for (pos, stmt) in outer.body.iter().enumerate().rev() {
-        if let ast::Stmt::If(branch) = stmt
-            && let Some([selection, definition]) = lower(outer, pos, branch)
-        {
-            let result = next.get_or_insert_with(|| outer.clone());
-            result.body[pos] = selection;
-            result.body.insert(pos + 1, definition);
+    let mut edits = None;
+    for (pos, stmt) in outer.body().iter().enumerate() {
+        let ast::StmtKind::If(branch) = stmt.classify() else {
+            continue;
+        };
+        let (edit, changes) = edits.get_or_insert_with(|| (FunctionEdit::new(outer), Vec::new()));
+        if let Some(replacement) = lower(&mut edit.builder, outer, pos, branch) {
+            changes.push((pos, replacement));
         }
     }
-    next
+    let (mut edit, changes) = edits?;
+    if changes.is_empty() {
+        return None;
+    }
+    let mut body = Vec::with_capacity(outer.body().len() + changes.len());
+    let mut changes = changes.into_iter().peekable();
+    for (pos, stmt) in outer.body().iter().enumerate() {
+        if let Some((_, pair)) = changes.next_if(|(index, _)| *index == pos) {
+            body.extend(pair);
+        } else {
+            body.push(edit.builder.copy_node(stmt));
+        }
+    }
+    edit.body = Some(edit.builder.list(body));
+    Some(edit.finish())
 }

@@ -12,7 +12,7 @@ impl Checker<'_> {
         method: &str,
         bound: bool,
         supplied: usize,
-        keywords: &[ast::Keyword],
+        keywords: ast::NodeList<'_, ast::kind::Keyword>,
     ) -> Option<String> {
         use crate::classes::MethodKind;
         let classes = &self.classes.declarations;
@@ -40,7 +40,7 @@ impl Checker<'_> {
         };
         let owner = &classes.definitions[*classes.ids.get(&origin)?].name;
         arity_error(
-            &record.methods[index],
+            record.methods[index].node(),
             Some(owner),
             supplied + extra,
             keywords,
@@ -51,33 +51,34 @@ impl Checker<'_> {
 /// Return a proven arity failure. Unpacking and unrecognized keywords still
 /// go through the normal call binder instead of standing in for a Python error.
 pub(super) fn arity_error(
-    function: &ast::StmtFunctionDef,
+    function: ast::StmtFunctionDef<'_>,
     owner: Option<&str>,
     supplied: usize,
-    keywords: &[ast::Keyword],
+    keywords: ast::NodeList<'_, ast::kind::Keyword>,
 ) -> Option<String> {
     // A decorator can replace the callable and its signature. Plain method
     // descriptors retain the declared arguments; other decorators use normal lowering.
-    if function.decorator_list.iter().any(|d| {
+    if function.decorator_list().iter().any(|d| {
         owner.is_none()
-            || !matches!(&d.expression, ast::Expr::Name(n)
-            if matches!(n.id.as_str(), "staticmethod" | "classmethod"))
+            || !matches!(d.expression().classify(), ast::ExprKind::Name(n)
+            if matches!(n.id(), "staticmethod" | "classmethod"))
     }) {
         return None;
     }
     let name = owner.map_or_else(
-        || function.name.to_string(),
-        |c| format!("{c}.{}", function.name),
+        || function.name().to_string(),
+        |c| format!("{c}.{}", function.name()),
     );
     // A duplicate before an unpacked keyword is definite. Missing or excess
     // arguments still go through normal checking when a keyword is unknown.
     let explicit = keywords
         .iter()
-        .position(|kw| kw.arg.is_none())
+        .position(|kw| kw.arg().is_none())
         .unwrap_or(keywords.len());
-    let keys = keywords[..explicit]
+    let keys = keywords
+        .slice(..explicit)
         .iter()
-        .map(|kw| kw.arg.as_deref().unwrap());
+        .map(|kw| kw.arg().map(|id| id.as_str()).unwrap());
     match bind_source(function, &name, supplied, keys) {
         Err(imre_ast::source_arguments::Error::Duplicate(message)) => Some(message),
         Err(imre_ast::source_arguments::Error::Arity(message)) if explicit == keywords.len() => {
@@ -88,36 +89,47 @@ pub(super) fn arity_error(
 }
 
 pub(crate) fn bind_source<'a>(
-    function: &ast::StmtFunctionDef,
+    function: ast::StmtFunctionDef<'_>,
     name: &str,
     supplied: usize,
     keys: impl ExactSizeIterator<Item = &'a str> + Clone,
 ) -> std::result::Result<imre_ast::source_arguments::Binding, imre_ast::source_arguments::Error> {
-    let params = &function.parameters;
+    let params = &function.parameters();
     let names: Vec<_> = params
-        .iter_non_variadic_params()
+        .iter_non_variadic()
         .map(|p| p.name().as_str())
         .collect();
-    let (positional, keyword_only) = names.split_at(names.len() - params.kwonlyargs.len());
+    let (positional, keyword_only) =
+        names.split_at(names.len() - params.iter_keyword_only().count());
     let shape = imre_ast::source_arguments::Shape {
         positional,
-        positional_only: params.posonlyargs.len(),
+        positional_only: params
+            .iter_positionals()
+            .take_while(|p| p.is_positional_only())
+            .count(),
         keyword_only,
-        varargs: params.vararg.is_some(),
-        kwargs: params.kwarg.is_some(),
+        varargs: params.first_vararg().is_some(),
+        kwargs: params.last_kwarg().is_some(),
     };
     let defaults = params
-        .posonlyargs
-        .iter()
-        .chain(&params.args)
-        .filter(|p| p.default.is_some())
+        .iter_positionals()
+        .take_while(|p| p.is_positional_only())
+        .chain(params.iter_positional_or_keyword())
+        .filter(|p| p.default().is_some())
         .count();
     shape.bind(
         name,
         supplied,
         keys,
         defaults,
-        |slot, _| params.kwonlyargs[slot].default.is_some(),
+        |slot, _| {
+            params
+                .iter_keyword_only()
+                .nth(slot)
+                .expect("checked parameter position")
+                .default()
+                .is_some()
+        },
         |_, _| None,
     )
 }

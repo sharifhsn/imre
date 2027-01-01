@@ -10,15 +10,15 @@ use crate::ir::FileQuery;
 /// expose that precise record. Keeping the outer owner preserves overrides,
 /// identity and the detach finalizer when a caller retains the result.
 pub(super) fn factory_result(
-    function: &ast::StmtFunctionDef,
+    function: ast::StmtFunctionDef<'_>,
     graph: &SourceGraph,
     module: ModuleId,
     classes: &Classes,
 ) -> Option<Type> {
     let mut result = None;
     for ret in crate::analysis::explicit_returns(function) {
-        let call = ret.value.as_deref()?.as_call_expr()?;
-        let Binding::Definition(owner) = graph.resolve(module, &call.func)? else {
+        let call = ret.value()?.as_call_expr()?;
+        let Binding::Definition(owner) = graph.resolve(module, call.func())? else {
             return None;
         };
         let &class = classes.ids.get(&owner)?;
@@ -26,7 +26,7 @@ pub(super) fn factory_result(
             || graph
                 .session
                 .operand_types(module)
-                .class_literal_declaration(&call.func)
+                .class_literal_declaration(call.func())
                 != Some(owner)
             || result.is_some_and(|seen| seen != class)
         {
@@ -55,7 +55,7 @@ pub(super) fn parameters(types: &Types) -> [Parameter; 6] {
 impl Checker<'_> {
     pub(super) fn text_wrapper(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         detach_on_drop: bool,
     ) -> Result<Expr, String> {
         if let Some(wrapper) = self.delegated_wrapper(call, detach_on_drop)? {
@@ -142,7 +142,7 @@ impl Checker<'_> {
     fn guarded_stream_field(
         &mut self,
         receiver: &Expr,
-        attribute: &ast::ExprAttribute,
+        attribute: ast::ExprAttribute<'_>,
     ) -> Result<Option<Expr>, String> {
         let Some(members) = self.types.members(receiver.ty) else {
             return Ok(None);
@@ -159,7 +159,7 @@ impl Checker<'_> {
         };
         let mut fields = Vec::new();
         for &id in &ids {
-            let Some((field, _)) = self.declared_field(id, attribute.attr.as_str()) else {
+            let Some((field, _)) = self.declared_field(id, attribute.attr().as_str()) else {
                 return Ok(None);
             };
             let ty = self.read_field_type(id, field)?;
@@ -185,7 +185,7 @@ impl Checker<'_> {
         for (id, field, ty) in fields {
             let (test, record, _) = self.protocol_members(&held, Type::Class(id), receiver.ty);
             let value = self.loaded_field(attribute, record, field, ty);
-            let value = self.coerce(value, target, attribute)?;
+            let value = self.coerce(value, target, &attribute)?;
             selected = Some(match selected {
                 None => value,
                 Some(other) => Expr {
@@ -204,11 +204,11 @@ impl Checker<'_> {
     pub(super) fn select_stream_member(
         &mut self,
         receiver: Expr,
-        attribute: &ast::ExprAttribute,
-        call: Option<&ast::ExprCall>,
+        attribute: ast::ExprAttribute<'_>,
+        call: Option<ast::ExprCall<'_>>,
     ) -> Result<std::ops::ControlFlow<Expr, Expr>, String> {
         use std::ops::ControlFlow::{Break, Continue};
-        let name = attribute.attr.as_str();
+        let name = attribute.attr().as_str();
         if call.is_none()
             && let Some(value) = self.guarded_stream_field(&receiver, attribute)?
         {
@@ -239,14 +239,14 @@ impl Checker<'_> {
             }
             let field = matches!(name, "closed" | "encoding" | "errors");
             if field == call.is_none()
-                && call.is_none_or(|c| c.arguments.is_empty())
+                && call.is_none_or(|c| c.arguments().is_empty())
                 && let Some(result) = checker.io_operation(stream, name, None)
             {
                 return Ok(result);
             }
             Err(error(
                 checker.source,
-                attribute,
+                &attribute,
                 "narrow the stream before calling an overridden member with arguments",
             ))
         };
@@ -258,7 +258,7 @@ impl Checker<'_> {
                 if !overridden {
                     return Err(error(
                         self.source,
-                        attribute,
+                        &attribute,
                         "expected a concrete stream delegate",
                     ));
                 }
@@ -270,15 +270,15 @@ impl Checker<'_> {
                 } else {
                     return Err(error(
                         self.source,
-                        attribute,
+                        &attribute,
                         "expected a stored stream attribute",
                     ));
                 }
             } else {
-                let base = self.coerce(view, io, attribute)?;
+                let base = self.coerce(view, io, &attribute)?;
                 native(self, base)?
             };
-            let result = self.coerce(result, selected.ty, attribute)?;
+            let result = self.coerce(result, selected.ty, &attribute)?;
             selected = Expr {
                 ty: selected.ty,
                 kind: ExprKind::Conditional(Box::new(test), Box::new(result), Box::new(selected)),
@@ -297,10 +297,10 @@ impl Checker<'_> {
     fn stream_receiver(
         &mut self,
         receiver: Expr,
-        attribute: &ast::ExprAttribute,
+        attribute: ast::ExprAttribute<'_>,
     ) -> Result<Expr, String> {
         use crate::classes::AttributeDelegate;
-        let name = attribute.attr.as_str();
+        let name = attribute.attr().as_str();
         if let Type::Class(id) = receiver.ty
             && let class = &self.classes.declarations.definitions[id]
             && (class.text_wrapper() || class.attribute_delegate.is_some())
@@ -316,12 +316,12 @@ impl Checker<'_> {
                     let Some(sig) = self.classes.methods[id].get(method) else {
                         return Err(error(
                             self.source,
-                            attribute,
+                            &attribute,
                             "stream factory is unavailable",
                         ));
                     };
                     let sig = if let Some(inference) = self.inference {
-                        inference.callable_signature(sig, 1, None, self, attribute)?
+                        inference.callable_signature(sig, 1, None, self, &attribute)?
                     } else {
                         Cow::Borrowed(sig)
                     };
@@ -335,7 +335,7 @@ impl Checker<'_> {
                     ) {
                         return Err(error(
                             self.source,
-                            attribute,
+                            &attribute,
                             "expected a native stream factory",
                         ));
                     }
@@ -384,12 +384,12 @@ impl Checker<'_> {
         &mut self,
         receiver: &Expr,
         name: &str,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Option<Expr>, String> {
         let (ty, op) = match name {
             "read" | "readline" if receiver.ty == Type::TextWrapper => {
                 let integer = self.types.optional(Type::Int);
-                let none = self.coerce(Expr::none(), integer, call)?;
+                let none = self.coerce(Expr::none(), integer, &call)?;
                 let params = [ParameterKind::PositionalOnly.parameter("size", integer, Some(none))];
                 let args = self.arguments(call, &params, Some(receiver.clone()))?;
                 return Ok(Some(self.ordered_builtin(

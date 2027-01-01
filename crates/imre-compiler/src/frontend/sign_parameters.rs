@@ -4,7 +4,7 @@
 use super::*;
 use ruff_python_ast::visitor::{Visitor, walk_expr, walk_stmt};
 
-pub(crate) fn only_compares_zero(body: &[ast::Stmt], parameter: &str) -> bool {
+pub(crate) fn only_compares_zero(body: ast::Suite<'_>, parameter: &str) -> bool {
     let mut reads = Reads {
         parameter,
         compared: false,
@@ -26,44 +26,52 @@ struct Reads<'a> {
 }
 
 impl<'a> Visitor<'a> for Reads<'_> {
-    fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
-        if let ast::Stmt::FunctionDef(nested) = stmt {
+    fn visit_stmt(&mut self, stmt: ast::Stmt<'a>) {
+        if let ast::StmtKind::FunctionDef(nested) = stmt.classify() {
             self.other |= comprehensions::function_reads(nested).contains(self.parameter);
-            self.visit_parameters(&nested.parameters);
+            self.visit_parameters(nested.parameters());
         } else {
-            walk_stmt(self, stmt);
+            walk_stmt(self, stmt.classify());
         }
     }
 
-    fn visit_expr(&mut self, expr: &'a ast::Expr) {
-        if let ast::Expr::Compare(test) = expr
+    fn visit_expr(&mut self, expr: ast::Expr<'a>) {
+        if let ast::ExprKind::Compare(test) = expr.classify()
             && matches!(
-                test.ops.as_ref(),
-                [ast::CmpOp::Eq
+                test.ops().as_array(),
+                Some([ast::CmpOp::Eq
                     | ast::CmpOp::NotEq
                     | ast::CmpOp::Lt
                     | ast::CmpOp::LtE
                     | ast::CmpOp::Gt
-                    | ast::CmpOp::GtE]
+                    | ast::CmpOp::GtE])
             )
-            && let [ast::Expr::Name(name), ast::Expr::NumberLiteral(number)]
-            | [ast::Expr::NumberLiteral(number), ast::Expr::Name(name)] = test.operands.as_ref()
-            && name.id == self.parameter
-            && matches!(&number.value, ast::Number::Int(value) if value.as_i64() == Some(0))
+            && let Some(
+                [
+                    ast::ExprKind::Name(name),
+                    ast::ExprKind::NumberLiteral(number),
+                ]
+                | [
+                    ast::ExprKind::NumberLiteral(number),
+                    ast::ExprKind::Name(name),
+                ],
+            ) = imre_ast::expr_pair(test.operands())
+            && name.id() == self.parameter
+            && matches!(&number.value(), ast::Number::Int(value) if value.as_i64() == Some(0))
         {
             self.compared = true;
             return;
         }
-        match expr {
-            ast::Expr::Name(name) => self.other |= name.id == self.parameter,
-            ast::Expr::Lambda(_)
-            | ast::Expr::Generator(_)
-            | ast::Expr::ListComp(_)
-            | ast::Expr::SetComp(_)
-            | ast::Expr::DictComp(_) => {
+        match expr.classify() {
+            ast::ExprKind::Name(name) => self.other |= name.id() == self.parameter,
+            ast::ExprKind::Lambda(_)
+            | ast::ExprKind::Generator(_)
+            | ast::ExprKind::ListComp(_)
+            | ast::ExprKind::SetComp(_)
+            | ast::ExprKind::DictComp(_) => {
                 self.other |= function_scope::expression_reads(expr).contains(self.parameter);
             }
-            _ => walk_expr(self, expr),
+            _ => walk_expr(self, expr.classify()),
         }
     }
 }
@@ -71,7 +79,7 @@ impl<'a> Visitor<'a> for Reads<'_> {
 impl Checker<'_> {
     pub(super) fn direct_argument(
         &mut self,
-        argument: &ast::Expr,
+        argument: ast::Expr<'_>,
         ty: Type,
         sign_only: bool,
     ) -> Result<Expr, String> {
@@ -81,7 +89,7 @@ impl Checker<'_> {
     pub(super) fn direct_value(
         &self,
         value: Expr,
-        argument: &ast::Expr,
+        argument: ast::Expr<'_>,
         ty: Type,
         sign_only: bool,
     ) -> Result<Expr, String> {
@@ -91,7 +99,7 @@ impl Checker<'_> {
                 kind: ExprKind::Builtin(Builtin::IntSignAsFloat, vec![value]),
             })
         } else {
-            self.coerce(value, ty, argument)
+            self.coerce(value, ty, &argument)
         }
     }
 }

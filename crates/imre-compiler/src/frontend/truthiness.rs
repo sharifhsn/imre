@@ -8,48 +8,45 @@ use ruff_python_ast::UnaryOp;
 impl Checker<'_> {
     /// Consumes truth directly so mixed operands such as `items and len(items)`
     /// do not require a general union. Every operand still receives type checks.
-    pub(super) fn condition(&mut self, expression: &ast::Expr) -> Result<Expr, String> {
-        self.condition_at(expression, Some(expression.into()))
+    pub(super) fn condition(&mut self, expression: ast::Expr<'_>) -> Result<Expr, String> {
+        self.condition_at(expression, Some(expression))
     }
 
     pub(super) fn condition_at(
         &mut self,
-        expression: &ast::Expr,
-        site: Option<ast::ExprRef<'_>>,
+        expression: ast::Expr<'_>,
+        site: Option<ast::Expr<'_>>,
     ) -> Result<Expr, String> {
         self.condition_guarded(expression, site, None)
     }
 
     fn condition_guarded(
         &mut self,
-        expression: &ast::Expr,
-        site: Option<ast::ExprRef<'_>>,
+        expression: ast::Expr<'_>,
+        site: Option<ast::Expr<'_>>,
         mut field: Option<unions::RecordField>,
     ) -> Result<Expr, String> {
-        if let ast::Expr::UnaryOp(unary) = expression
-            && unary.op == UnaryOp::Not
+        if let ast::ExprKind::UnaryOp(unary) = expression.classify()
+            && unary.op() == UnaryOp::Not
         {
             return {
-                let value = self.condition_guarded(
-                    &unary.operand,
-                    Some(unary.operand.as_ref().into()),
-                    field,
-                )?;
+                let value =
+                    self.condition_guarded(unary.operand(), Some(unary.operand()), field)?;
 
                 Ok(Expr::not(value))
             };
         }
-        if let ast::Expr::If(value) = expression {
+        if let ast::ExprKind::If(value) = expression.classify() {
             return self.conditional_with(value, false, Self::condition);
         }
-        if let ast::Expr::BoolOp(boolean) = expression {
+        if let ast::ExprKind::BoolOp(boolean) = expression.classify() {
             return {
-                let and = boolean.op == ast::BoolOp::And;
+                let and = boolean.op() == ast::BoolOp::And;
                 let mut values = Vec::new();
                 let mut exits = assignments::BooleanExits::default();
-                for (index, value) in boolean.values.iter().enumerate() {
-                    let condition = self.condition_guarded(value, Some(value.into()), field)?;
-                    if index + 1 < boolean.values.len() {
+                for (index, value) in boolean.values().iter().enumerate() {
+                    let condition = self.condition_guarded(value, Some(value), field)?;
+                    if index + 1 < boolean.values().len() {
                         field = self.record_edge(&condition, and, field);
                         let known = if self.graph.reachable_only() {
                             self.instance_condition(&condition)
@@ -64,7 +61,9 @@ impl Checker<'_> {
                         // binding even though it never evaluates its RHS.
                         if known == Some(!and)
                             && self.graph.reachable_only()
-                            && boolean.values[index + 1..]
+                            && boolean
+                                .values()
+                                .slice(index + 1..)
                                 .iter()
                                 .all(|expr| narrowing::expression_assignments(expr).is_empty())
                         {
@@ -95,7 +94,7 @@ impl Checker<'_> {
         }
         let value = self.expr(expression);
         self.present_fields.truncate(depth);
-        self.test_truth_at(value?, expression, site)
+        self.test_truth_at(value?, &expression, site)
     }
 
     fn needs_truth_dispatch(&self, ty: Type) -> bool {
@@ -128,7 +127,7 @@ impl Checker<'_> {
         &mut self,
         value: Expr,
         at: &impl Ranged,
-        site: Option<ast::ExprRef<'_>>,
+        site: Option<ast::Expr<'_>>,
     ) -> Result<Expr, String> {
         let value = Self::weak_target(value);
         if !self.needs_truth_dispatch(value.ty) {
@@ -158,15 +157,15 @@ impl Checker<'_> {
         self.truth_value_at(value, None)
     }
 
-    pub(super) fn truth_call_site(&mut self, site: Option<ast::ExprRef<'_>>) -> ir::CallSite {
-        match site {
-            Some(ast::ExprRef::Call(call)) => ir::CallSite::Fixed(self.call_origin(call)),
+    pub(super) fn truth_call_site(&mut self, site: Option<ast::Expr<'_>>) -> ir::CallSite {
+        match site.map(ast::Expr::classify) {
+            Some(ast::ExprKind::Call(call)) => ir::CallSite::Fixed(self.call_origin(call)),
             Some(operand) => ir::CallSite::Fixed(self.fixed_origin(operand.range(), None)),
             None => ir::CallSite::None,
         }
     }
 
-    fn truth_value_at(&mut self, value: Expr, site: Option<ast::ExprRef<'_>>) -> Expr {
+    fn truth_value_at(&mut self, value: Expr, site: Option<ast::Expr<'_>>) -> Expr {
         if value.ty == Type::Bool {
             return value;
         }
@@ -217,18 +216,21 @@ impl Checker<'_> {
 
     pub(super) fn boolean_value(
         &mut self,
-        boolean: &ast::ExprBoolOp,
+        boolean: ast::ExprBoolOp<'_>,
         expected: Option<Type>,
     ) -> Result<Expr, String> {
         self.boolean_result(boolean, expected, false)
     }
 
-    pub(super) fn class_skip_condition(&mut self, expression: &ast::Expr) -> Result<Expr, String> {
-        if let ast::Expr::BoolOp(boolean) = expression
+    pub(super) fn class_skip_condition(
+        &mut self,
+        expression: ast::Expr<'_>,
+    ) -> Result<Expr, String> {
+        if let ast::ExprKind::BoolOp(boolean) = expression.classify()
             && !boolean
-                .values
+                .values()
                 .iter()
-                .any(|v| matches!(v, ast::Expr::BoolOp(_)))
+                .any(|v| matches!(v.classify(), ast::ExprKind::BoolOp(_)))
         {
             return self.boolean_result(boolean, None, true);
         }
@@ -237,14 +239,14 @@ impl Checker<'_> {
 
     fn boolean_result(
         &mut self,
-        boolean: &ast::ExprBoolOp,
+        boolean: ast::ExprBoolOp<'_>,
         mut expected: Option<Type>,
         class_skip: bool,
     ) -> Result<Expr, String> {
         let fixed_context = expected.is_some_and(|ty| ty != Type::Unrepresented);
-        let and = boolean.op == ast::BoolOp::And;
+        let and = boolean.op() == ast::BoolOp::And;
         let (last, prefix) = boolean
-            .values
+            .values()
             .split_last()
             .expect("boolean operands are nonempty");
         let mut operands = Vec::with_capacity(prefix.len());
@@ -342,21 +344,21 @@ impl Checker<'_> {
                     if fixed_context {
                         error(
                             self.source,
-                            first,
+                            &first,
                             "and/or results require the same concrete type or its optional form",
                         )
                     } else {
-                        self.unsupported_builtin("and/or result storage", first)
+                        self.unsupported_builtin("and/or result storage", &first)
                     }
                 })?
             };
             if known.is_none() {
-                right = self.coerce(right, ty, last)?;
+                right = self.coerce(right, ty, &last)?;
             }
             let predicate =
                 if self.bool_method(left.ty).is_some() || self.needs_truth_dispatch(left.ty) {
                     let receiver = self.hidden(left.ty);
-                    let condition = self.test_truth(self.local(receiver), first)?;
+                    let condition = self.test_truth(self.local(receiver), &first)?;
                     Some(ir::TruthPredicate {
                         receiver,
                         condition: Box::new(condition),
@@ -376,44 +378,48 @@ impl Checker<'_> {
     /// optional guard or other independently typed operand into the result type.
     pub(super) fn boolean_operand(
         &mut self,
-        expression: &ast::Expr,
+        expression: ast::Expr<'_>,
         hint: Option<Type>,
     ) -> Result<Expr, String> {
-        match expression {
-            ast::Expr::BoolOp(value) => return self.boolean_value(value, hint),
-            ast::Expr::If(value) => {
+        match expression.classify() {
+            ast::ExprKind::BoolOp(value) => return self.boolean_value(value, hint),
+            ast::ExprKind::If(value) => {
                 return self.conditional_with(value, false, |checker, arm| {
                     checker.boolean_operand(arm, hint)
                 });
             }
-            ast::Expr::Named(value) => return self.named_expression(value, hint),
+            ast::ExprKind::Named(value) => return self.named_expression(value, hint),
             _ => {}
         }
         if let Some(hint) = hint {
             let concrete = self.types.payload(hint).unwrap_or(hint);
-            let contextual = match expression {
-                ast::Expr::Lambda(_) => self.types.signature(concrete).is_some(),
-                ast::Expr::List(_) | ast::Expr::ListComp(_) => {
+            let contextual = match expression.classify() {
+                ast::ExprKind::Lambda(_) => self.types.signature(concrete).is_some(),
+                ast::ExprKind::List(_) | ast::ExprKind::ListComp(_) => {
                     self.types.element(concrete).is_some()
                 }
-                ast::Expr::Tuple(_) => self.types.fields(concrete).is_some(),
-                ast::Expr::Dict(_) | ast::Expr::DictComp(_) => {
+                ast::ExprKind::Tuple(_) => self.types.fields(concrete).is_some(),
+                ast::ExprKind::Dict(_) | ast::ExprKind::DictComp(_) => {
                     self.types.mapping(concrete).is_some()
                 }
-                ast::Expr::Set(_) | ast::Expr::SetComp(_) => {
+                ast::ExprKind::Set(_) | ast::ExprKind::SetComp(_) => {
                     self.types.set_element(concrete).is_some()
                 }
-                ast::Expr::Subscript(value) if matches!(&*value.slice, ast::Expr::Slice(_)) => {
+                ast::ExprKind::Subscript(value)
+                    if matches!(value.slice().classify(), ast::ExprKind::Slice(_)) =>
+                {
                     matches!(concrete, Type::Str | Type::Bytes)
                         || self.types.element(concrete).is_some()
                 }
-                ast::Expr::BinOp(value) if value.op == ast::Operator::Mult => {
+                ast::ExprKind::BinOp(value) if value.op() == ast::Operator::Mult => {
                     self.types.element(concrete).is_some()
                 }
-                ast::Expr::Call(call) => matches!(&*call.func, ast::Expr::Name(name)
-                    if (name.id == "list" && self.types.element(concrete).is_some())
-                        || (name.id == "dict" && self.types.mapping(concrete).is_some())
-                        || (name.id == "set" && self.types.set_element(concrete).is_some())),
+                ast::ExprKind::Call(call) => {
+                    matches!(call.func().classify(), ast::ExprKind::Name(name)
+                    if (name.id() == "list" && self.types.element(concrete).is_some())
+                        || (name.id() == "dict" && self.types.mapping(concrete).is_some())
+                        || (name.id() == "set" && self.types.set_element(concrete).is_some()))
+                }
                 _ => false,
             };
             if contextual {

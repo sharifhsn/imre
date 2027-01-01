@@ -29,17 +29,22 @@ fn written_stream(
                 return None;
             }
             let statement = module.parsed.suite().get(id.statement)?;
-            let ast::Stmt::Assign(set) = statement else {
+            let ast::StmtKind::Assign(set) = statement.classify() else {
                 return None;
             };
-            if !matches!(set.targets.as_slice(), [ast::Expr::Name(_)]) {
+            if !matches!(
+                set.targets()
+                    .as_array()
+                    .map(|nodes| nodes.map(|node| node.classify())),
+                Some([ast::ExprKind::Name(_)])
+            ) {
                 return None;
             }
-            let call = set.value.as_call_expr()?;
+            let call = set.value().as_call_expr()?;
             let factory = graph
                 .session
                 .operand_types(id.module)
-                .function_declaration(&call.func)?;
+                .function_declaration(call.func())?;
             let (inputs, output) = types.signature(signatures.get(&factory)?.returns)?;
             if !inputs.is_empty() {
                 return None;
@@ -52,38 +57,45 @@ fn written_stream(
 }
 
 impl<'ast> Visitor<'ast> for Guards<'_> {
-    fn visit_stmt(&mut self, stmt: &'ast ast::Stmt) {
-        if let ast::Stmt::Assign(set) = stmt
-            && let [ast::Expr::Name(target)] = set.targets.as_slice()
-            && self.names.contains_key(target.id.as_str())
-            && let Some(call) = set.value.as_call_expr()
-            && let Some(binding) = self.graph.resolve(self.module, &call.func)
+    fn visit_stmt(&mut self, stmt: ast::Stmt<'ast>) {
+        if let ast::StmtKind::Assign(set) = stmt.classify()
+            && let Some([ast::ExprKind::Name(target)]) = set
+                .targets()
+                .as_array()
+                .map(|nodes| nodes.map(|node| node.classify()))
+            && self.names.contains_key(target.id())
+            && let Some(call) = set.value().as_call_expr()
+            && let Some(binding) = self.graph.resolve(self.module, call.func())
         {
             self.writers
-                .entry(target.id.to_string())
+                .entry(target.id().to_string())
                 .or_default()
                 .push(binding);
         }
-        if !matches!(stmt, ast::Stmt::FunctionDef(_) | ast::Stmt::ClassDef(_)) {
-            walk_stmt(self, stmt);
+        if !matches!(
+            stmt.classify(),
+            ast::StmtKind::FunctionDef(_) | ast::StmtKind::ClassDef(_)
+        ) {
+            walk_stmt(self, stmt.classify());
         }
     }
 
-    fn visit_expr(&mut self, expr: &'ast ast::Expr) {
-        if let ast::Expr::Call(call) = expr
-            && call.arguments.keywords.is_empty()
-            && let [ast::Expr::Name(name), classes] = call.arguments.args.as_ref()
-            && let Some(targets) = self.names.get_mut(name.id.as_str())
+    fn visit_expr(&mut self, expr: ast::Expr<'ast>) {
+        if let ast::ExprKind::Call(call) = expr.classify()
+            && call.arguments().keywords().is_empty()
+            && let Some((ast::ExprKind::Name(name), classes)) = call
+                .arguments()
+                .args()
+                .as_array()
+                .map(|[node0, node1]| (node0.classify(), node1))
+            && let Some(targets) = self.names.get_mut(name.id())
             && self
                 .graph
-                .reads_builtin(self.module, &call.func, "isinstance")
+                .reads_builtin(self.module, call.func(), "isinstance")
         {
             let operands = self.graph.session.operand_types(self.module);
-            let entries = match classes {
-                ast::Expr::Tuple(tuple) => tuple.elts.as_slice(),
-                single => std::slice::from_ref(single),
-            };
-            for entry in entries {
+            let entries = imre_ast::ExpressionSequence::subscript(classes);
+            for entry in entries.iter() {
                 if let Some(Binding::Definition(id)) = self.graph.resolve(self.module, entry)
                     && operands.class_literal_declaration(entry) == Some(id)
                 {
@@ -91,8 +103,8 @@ impl<'ast> Visitor<'ast> for Guards<'_> {
                 }
             }
         }
-        if !matches!(expr, ast::Expr::Lambda(_)) {
-            walk_expr(self, expr);
+        if !matches!(expr.classify(), ast::ExprKind::Lambda(_)) {
+            walk_expr(self, expr.classify());
         }
     }
 }
@@ -103,7 +115,7 @@ impl<'a> Checker<'a> {
     /// the complete call and all assignments in its selected body.
     pub(in crate::frontend) fn buffer_call(
         &self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         signature: &'a Signature,
     ) -> Result<&'a Signature, String> {
         let Some(copy) = self.classes.buffer_calls.get(&signature.id) else {
@@ -112,9 +124,9 @@ impl<'a> Checker<'a> {
         let param = &signature.params[0];
         let Some(&slot) = param
             .kind
-            .known_argument(&call.arguments, 0, &param.name)
+            .known_argument(call.arguments(), 0, &param.name)
             .and_then(ast::Expr::as_name_expr)
-            .and_then(|name| self.names.get(name.id.as_str()))
+            .and_then(|name| self.names.get(name.id()))
         else {
             return Ok(signature);
         };
@@ -171,7 +183,8 @@ impl Inference {
         }
         let count = definitions.len();
         for index in 0..count {
-            let (module, function, signature) = &definitions[index];
+            let (module, declaration, signature) = &definitions[index];
+            let function = declaration.node();
             let [param] = signature.params.as_slice() else {
                 continue;
             };
@@ -180,10 +193,10 @@ impl Inference {
                 || types.payload(signature.returns) != Some(Type::BinaryIO)
                 || !types.is_io_union(param.ty)
                 || param.default.is_some()
-                || !function.decorator_list.is_empty()
-                || function.type_params.is_some()
-                || function.parameters.vararg.is_some()
-                || function.parameters.kwarg.is_some()
+                || !function.decorator_list().is_empty()
+                || function.type_params().is_some()
+                || function.parameters().first_vararg().is_some()
+                || function.parameters().last_kwarg().is_some()
                 || self.generics.borrow().contains_key(&signature.id)
             {
                 continue;
@@ -194,7 +207,7 @@ impl Inference {
             debug_assert_eq!(copy.id, definitions.len());
             classes.buffer_calls.insert(signature.id, copy.clone());
             owners.push(owners[index]);
-            definitions.push((*module, function.clone(), copy));
+            definitions.push((*module, declaration.clone(), copy));
         }
     }
 
@@ -283,13 +296,14 @@ impl Inference {
         types: &Types,
     ) {
         for (module, function, signature) in definitions {
+            let function = function.node();
             if classes
                 .buffer_calls
                 .values()
                 .any(|copy| copy.id == signature.id)
                 || signature.method.is_some()
                 || signature.asynchronous
-                || !function.decorator_list.is_empty()
+                || !function.decorator_list().is_empty()
                 || self.generics.borrow().contains_key(&signature.id)
             {
                 continue;
@@ -313,7 +327,7 @@ impl Inference {
             if guards.names.is_empty() {
                 continue;
             }
-            guards.visit_body(&function.body);
+            guards.visit_body(function.body());
             let mut changed = false;
             for (index, param) in signature.params.iter_mut().enumerate() {
                 let Some(tests) = guards.names.get(&param.name) else {

@@ -8,41 +8,41 @@ use std::rc::Rc;
 fn literal_matches(
     graph: &SourceGraph,
     module: usize,
-    value: &ast::Expr,
-    hint: &ast::Expr,
+    value: ast::Expr<'_>,
+    hint: ast::Expr<'_>,
 ) -> bool {
-    let scalar = match value {
-        ast::Expr::NoneLiteral(_) => return hint.is_none_literal_expr(),
-        ast::Expr::NumberLiteral(n) if matches!(n.value, ast::Number::Int(_)) => "int",
-        ast::Expr::NumberLiteral(n) if matches!(n.value, ast::Number::Float(_)) => "float",
-        ast::Expr::BooleanLiteral(_) => "bool",
-        ast::Expr::StringLiteral(_) => "str",
-        ast::Expr::BytesLiteral(_) => "bytes",
-        ast::Expr::Dict(dict) => {
+    let scalar = match value.classify() {
+        ast::ExprKind::NoneLiteral(_) => return hint.is_none_literal_expr(),
+        ast::ExprKind::NumberLiteral(n) if matches!(n.value(), ast::Number::Int(_)) => "int",
+        ast::ExprKind::NumberLiteral(n) if matches!(n.value(), ast::Number::Float(_)) => "float",
+        ast::ExprKind::BooleanLiteral(_) => "bool",
+        ast::ExprKind::StringLiteral(_) => "str",
+        ast::ExprKind::BytesLiteral(_) => "bytes",
+        ast::ExprKind::Dict(dict) => {
             let Some(sub) = hint.as_subscript_expr() else {
                 return false;
             };
-            let Some(args) = sub.slice.as_tuple_expr() else {
+            let Some(args) = sub.slice().as_tuple_expr() else {
                 return false;
             };
-            let [key, value_type] = args.elts.as_slice() else {
+            let Some([key, value_type]) = args.elts().as_array() else {
                 return false;
             };
-            return !dict.items.is_empty()
-                && graph.reads_builtin(module, &sub.value, "dict")
-                && dict.items.iter().all(|item| {
+            return !dict.items().is_empty()
+                && graph.reads_builtin(module, sub.value(), "dict")
+                && dict.items().iter().all(|item| {
                     item.key
                         .as_ref()
-                        .is_some_and(|expr| literal_matches(graph, module, expr, key))
-                        && literal_matches(graph, module, &item.value, value_type)
+                        .is_some_and(|expr| literal_matches(graph, module, *expr, key))
+                        && literal_matches(graph, module, item.value, value_type)
                 });
         }
-        ast::Expr::List(list) => {
-            return !list.elts.is_empty()
-                && matches!(hint, ast::Expr::Subscript(sub)
-                if graph.reads_builtin(module, &sub.value, "list")
-                    && list.elts.iter().all(|item| {
-                        literal_matches(graph, module, item, &sub.slice)
+        ast::ExprKind::List(list) => {
+            return !list.elts().is_empty()
+                && matches!(hint.classify(), ast::ExprKind::Subscript(sub)
+                if graph.reads_builtin(module, sub.value(), "list")
+                    && list.elts().iter().all(|item| {
+                        literal_matches(graph, module, item, sub.slice())
                     }));
         }
         _ => return false,
@@ -57,25 +57,25 @@ fn literal_matches(
 pub(super) fn root_default(
     graph: &SourceGraph,
     module: usize,
-    class: &ast::StmtClassDef,
+    class: ast::StmtClassDef<'_>,
     generic: Option<usize>,
-    field: &ast::StmtAnnAssign,
+    field: ast::StmtAnnAssign<'_>,
 ) -> bool {
-    let Some(name) = field.target.as_name_expr() else {
+    let Some(name) = field.target().as_name_expr() else {
         return false;
     };
-    if !field.simple || name.id.starts_with("__") || class.type_params.is_some() {
+    if !field.simple() || name.id().starts_with("__") || class.type_params().is_some() {
         return false;
     }
-    let Some(value) = field.value.as_deref() else {
+    let Some(value) = field.value() else {
         return false;
     };
-    if !literal_matches(graph, module, value, &field.annotation) {
+    if !literal_matches(graph, module, value, field.annotation()) {
         return false;
     }
-    if class.arguments.as_ref().is_none_or(|args| {
-        args.keywords.is_empty()
-            && args.args.iter().enumerate().all(|(index, base)| {
+    if class.arguments().as_ref().is_none_or(|args| {
+        args.keywords().is_empty()
+            && args.args().iter().enumerate().all(|(index, base)| {
                 generic == Some(index)
                     || graph.resolve(module, base) == Some(Binding::Intrinsic(Intrinsic::Abc))
             })
@@ -90,36 +90,39 @@ pub(super) fn root_default(
     let Some(Binding::Definition(id)) = graph.resolve(module, parent) else {
         return false;
     };
-    let ast::Stmt::ClassDef(root) = &graph.modules[id.module].parsed.suite()[id.statement] else {
+    let ast::StmtKind::ClassDef(root) = graph.modules[id.module]
+        .parsed
+        .suite()
+        .at(id.statement)
+        .classify()
+    else {
         return false;
     };
     graph.generic_marker(id.module, root).is_some()
-        && root.arguments.as_ref().is_some_and(|args| {
-            args.args.iter().any(|base| {
+        && root.arguments().as_ref().is_some_and(|args| {
+            args.args().iter().any(|base| {
                 graph.resolve(id.module, base) == Some(Binding::Intrinsic(Intrinsic::Abc))
             })
-        })
-        && !root.body.iter().any(|item| {
-            matches!(item, ast::Stmt::FunctionDef(f) if f.name.as_str() == "__init__")
-                || imre_ast::assignment_parts(item).is_some_and(|(targets, _)| {
-                    targets.iter().any(|t| {
-                        t.as_name_expr()
-                            .is_some_and(|n| matches!(n.id.as_str(), "__slots__" | "__init__"))
-                    })
+        }) && !root.body().iter().any(|item| {
+        matches!(item.classify(), ast::StmtKind::FunctionDef(f) if f.name().as_str() == "__init__")
+            || imre_ast::assignment_parts(item).is_some_and(|(targets, _)| {
+                targets.iter().any(|t| {
+                    t.as_name_expr()
+                        .is_some_and(|n| matches!(n.id(), "__slots__" | "__init__"))
                 })
-        })
-        && root.body.iter().all(|item| {
-            let ast::Stmt::AnnAssign(inherited) = item else {
-                return true;
-            };
-            !inherited
-                .target
-                .as_name_expr()
-                .is_some_and(|n| n.id == name.id)
-                || (inherited.simple
-                    && inherited.value.is_none()
-                    && literal_matches(graph, module, value, &inherited.annotation))
-        })
+            })
+    }) && root.body().iter().all(|item| {
+        let ast::StmtKind::AnnAssign(inherited) = item.classify() else {
+            return true;
+        };
+        !inherited
+            .target()
+            .as_name_expr()
+            .is_some_and(|n| n.id() == name.id())
+            || (inherited.simple()
+                && inherited.value().is_none()
+                && literal_matches(graph, module, value, inherited.annotation()))
+    })
 }
 
 pub(super) fn attribute_writes(
@@ -135,46 +138,46 @@ pub(super) fn attribute_writes(
         class_docs: HashSet<DefinitionId>,
     }
     impl<'a> Visitor<'a> for Writes<'_> {
-        fn visit_expr(&mut self, expr: &'a ast::Expr) {
-            if let ast::Expr::Attribute(attr) = expr
-                && attr.ctx != ast::ExprContext::Load
-                && self.names.contains(attr.attr.as_str())
+        fn visit_expr(&mut self, expr: ast::Expr<'a>) {
+            if let ast::ExprKind::Attribute(attr) = expr.classify()
+                && attr.ctx() != ast::ExprContext::Load
+                && self.names.contains(attr.attr().as_str())
             {
-                self.hints.entry(attr.attr.to_string()).or_default();
-                if attr.attr.as_str() == "__doc__"
+                self.hints.entry(attr.attr().to_string()).or_default();
+                if attr.attr().as_str() == "__doc__"
                     && let Some(Binding::Definition(id)) =
-                        self.graph.resolve(self.module, &attr.value)
+                        self.graph.resolve(self.module, attr.value())
                 {
                     self.class_docs.insert(id);
                 }
             }
-            walk_expr(self, expr);
+            walk_expr(self, expr.classify());
         }
-        fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
-            if let ast::Stmt::Assign(assign) = stmt {
-                let hint = match &*assign.value {
-                    ast::Expr::NumberLiteral(n) => match &n.value {
+        fn visit_stmt(&mut self, stmt: ast::Stmt<'a>) {
+            if let ast::StmtKind::Assign(assign) = stmt.classify() {
+                let hint = match assign.value().classify() {
+                    ast::ExprKind::NumberLiteral(n) => match &n.value() {
                         ast::Number::Int(_) => Some(Type::Int),
                         ast::Number::Float(_) => Some(Type::Float),
                         _ => None,
                     },
-                    ast::Expr::BooleanLiteral(_) => Some(Type::Bool),
-                    ast::Expr::StringLiteral(_) => Some(Type::Str),
-                    ast::Expr::BytesLiteral(_) => Some(Type::Bytes),
+                    ast::ExprKind::BooleanLiteral(_) => Some(Type::Bool),
+                    ast::ExprKind::StringLiteral(_) => Some(Type::Str),
+                    ast::ExprKind::BytesLiteral(_) => Some(Type::Bytes),
                     _ => None,
                 };
-                for target in &assign.targets {
-                    if let (Some(ty), ast::Expr::Attribute(attr)) = (hint, target)
-                        && self.names.contains(attr.attr.as_str())
+                for target in assign.targets() {
+                    if let (Some(ty), ast::ExprKind::Attribute(attr)) = (hint, target.classify())
+                        && self.names.contains(attr.attr().as_str())
                     {
                         self.hints
-                            .entry(attr.attr.to_string())
+                            .entry(attr.attr().to_string())
                             .or_default()
                             .insert(ty);
                     }
                 }
             }
-            walk_stmt(self, stmt);
+            walk_stmt(self, stmt.classify());
         }
     }
     let mut writes = Writes {
@@ -186,7 +189,7 @@ pub(super) fn attribute_writes(
     };
     for (index, module) in graph.modules.iter().enumerate() {
         writes.module = index;
-        for stmt in &module.parsed.syntax().body {
+        for stmt in module.parsed.syntax().body() {
             writes.visit_stmt(stmt);
         }
     }
@@ -196,17 +199,22 @@ pub(super) fn attribute_writes(
 /// A direct None assignment disables hashing at the type level. A
 /// declaration without a value does not install this slot. Accept
 /// only annotation forms whose evaluation needs no user code.
-pub(super) fn disabled_hash(graph: &SourceGraph, module: usize, stmt: &ast::Stmt) -> bool {
-    match stmt {
-        ast::Stmt::Assign(a) => {
-            matches!(a.targets.as_slice(), [ast::Expr::Name(_)]) && a.value.is_none_literal_expr()
+pub(super) fn disabled_hash(graph: &SourceGraph, module: usize, stmt: ast::Stmt<'_>) -> bool {
+    match stmt.classify() {
+        ast::StmtKind::Assign(a) => {
+            matches!(
+                a.targets()
+                    .as_array()
+                    .map(|nodes| nodes.map(|node| node.classify())),
+                Some([ast::ExprKind::Name(_)])
+            ) && a.value().is_none_literal_expr()
         }
-        ast::Stmt::AnnAssign(a) => {
-            a.simple
-                && a.value.as_deref().is_some_and(|v| v.is_none_literal_expr())
-                && (a.annotation.is_none_literal_expr()
-                    || graph.reads_builtin(module, &a.annotation, "object")
-                    || graph.resolve_type(module, &a.annotation)
+        ast::StmtKind::AnnAssign(a) => {
+            a.simple()
+                && a.value().is_some_and(|v| v.is_none_literal_expr())
+                && (a.annotation().is_none_literal_expr()
+                    || graph.reads_builtin(module, a.annotation(), "object")
+                    || graph.resolve_type(module, a.annotation())
                         == Some(Binding::Intrinsic(Intrinsic::Any)))
         }
         _ => false,
@@ -238,24 +246,24 @@ pub(crate) enum ClassValue {
 pub(super) fn fixed_constructor(
     graph: &SourceGraph,
     module: usize,
-    field: &ast::StmtAnnAssign,
+    field: ast::StmtAnnAssign<'_>,
     locals: &HashSet<String>,
 ) -> Option<DefinitionId> {
-    let hint = field.annotation.as_subscript_expr()?;
-    let target = hint.slice.as_name_expr()?;
-    if hint.value.as_name_expr()?.id != "type"
+    let hint = field.annotation().as_subscript_expr()?;
+    let target = hint.slice().as_name_expr()?;
+    if hint.value().as_name_expr()?.id() != "type"
         || locals.contains("type")
-        || locals.contains(target.id.as_str())
-        || graph.resolve_type(module, &hint.value).is_some()
+        || locals.contains(target.id())
+        || graph.resolve_type(module, hint.value()).is_some()
     {
         return None;
     }
-    let value = field.value.as_deref()?;
+    let value = field.value()?;
     let Binding::Definition(id) = super::class_static_binding(graph, module, value, locals)? else {
         return None;
     };
     (value.is_name_expr()
-        && graph.resolve_type(module, &hint.slice) == Some(Binding::Definition(id)))
+        && graph.resolve_type(module, hint.slice()) == Some(Binding::Definition(id)))
     .then_some(id)
 }
 
@@ -265,14 +273,14 @@ pub(super) fn fixed_constructor(
 fn checked_mapping(
     graph: &SourceGraph,
     module: usize,
-    value: &ast::Expr,
-    hint: &ast::Expr,
+    value: ast::Expr<'_>,
+    hint: ast::Expr<'_>,
 ) -> bool {
-    matches!(value, ast::Expr::Dict(items)
-        if !items.items.is_empty() && items.items.iter().all(|item| item.key.is_some()))
-        && matches!(hint, ast::Expr::Subscript(mapping)
-            if graph.reads_builtin(module, &mapping.value, "dict")
-                && matches!(&*mapping.slice, ast::Expr::Tuple(args) if args.elts.len() == 2))
+    matches!(value.classify(), ast::ExprKind::Dict(items)
+        if !items.items().is_empty() && items.items().iter().all(|item| item.key.is_some()))
+        && matches!(hint.classify(), ast::ExprKind::Subscript(mapping)
+            if graph.reads_builtin(module, mapping.value(), "dict")
+                && matches!(&mapping.slice().classify(), ast::ExprKind::Tuple(args) if args.elts().len() == 2))
 }
 
 /// A Final initializer in a plain class executes in its namespace.
@@ -281,21 +289,21 @@ fn checked_mapping(
 pub(super) fn final_data(
     graph: &SourceGraph,
     module: usize,
-    field: &ast::StmtAnnAssign,
+    field: ast::StmtAnnAssign<'_>,
     locals: &HashSet<String>,
 ) -> bool {
-    let Some(value) = field.value.as_deref() else {
+    let Some(value) = field.value() else {
         return false;
     };
-    let (qualifier, hint) = match field.annotation.as_ref() {
-        ast::Expr::Subscript(sub) => (&*sub.value, Some(&*sub.slice)),
-        other => (other, None),
+    let (qualifier, hint) = match field.annotation().classify() {
+        ast::ExprKind::Subscript(sub) => (sub.value(), Some(sub.slice())),
+        other => (other.view(), None),
     };
     let mut root = qualifier;
-    while let ast::Expr::Attribute(attribute) = root {
-        root = &attribute.value;
+    while let ast::ExprKind::Attribute(attribute) = root.classify() {
+        root = attribute.value();
     }
-    matches!(root, ast::Expr::Name(name) if !locals.contains(name.id.as_str()))
+    matches!(root.classify(), ast::ExprKind::Name(name) if !locals.contains(name.id()))
         && graph.resolve_type(module, qualifier) == Some(Binding::Intrinsic(Intrinsic::Final))
         && (runtime_expression(value) || value.is_string_literal_expr())
         && hint.is_none_or(|hint| {
@@ -310,26 +318,25 @@ pub(super) fn final_data(
 pub(super) fn empty_constructor(
     graph: &SourceGraph,
     module: usize,
-    field: &ast::StmtAnnAssign,
+    field: ast::StmtAnnAssign<'_>,
     locals: &HashSet<String>,
 ) -> bool {
-    let ast::Expr::BinOp(union) = field.annotation.as_ref() else {
+    let ast::ExprKind::BinOp(union) = field.annotation().classify() else {
         return false;
     };
-    union.op == ast::Operator::BitOr
-        && union.right.is_none_literal_expr()
-        && field
-            .value
-            .as_deref()
-            .is_some_and(ast::Expr::is_none_literal_expr)
+    union.op() == ast::Operator::BitOr
+        && union.right().is_none_literal_expr()
+        && field.value().is_some_and(ast::Expr::is_none_literal_expr)
         && !locals.contains("type")
-        && union.left.as_subscript_expr().is_some_and(|hint| {
-            hint.value.as_name_expr().is_some_and(|n| n.id == "type")
-                && graph.resolve_type(module, &hint.value).is_none()
-                && (hint.slice.is_name_expr()
-                    || matches!(&*hint.slice, ast::Expr::BinOp(bounds)
-                        if bounds.op == ast::Operator::BitOr && bounds.left.is_name_expr()
-                            && bounds.right.is_name_expr()))
+        && union.left().as_subscript_expr().is_some_and(|hint| {
+            hint.value()
+                .as_name_expr()
+                .is_some_and(|n| n.id() == "type")
+                && graph.resolve_type(module, hint.value()).is_none()
+                && (hint.slice().is_name_expr()
+                    || matches!(hint.slice().classify(), ast::ExprKind::BinOp(bounds)
+                        if bounds.op() == ast::Operator::BitOr && bounds.left().is_name_expr()
+                            && bounds.right().is_name_expr()))
         })
 }
 
@@ -339,30 +346,30 @@ pub(super) fn exception_integer(
     owner: DefinitionId,
     ordinal: usize,
 ) -> Option<i64> {
-    let body = &graph.modules[owner.module].parsed.syntax().body;
-    let ast::Stmt::ClassDef(class) = body.get(owner.statement)? else {
+    let body = &graph.modules[owner.module].parsed.syntax().body();
+    let ast::StmtKind::ClassDef(class) = (body.get(owner.statement)?).classify() else {
         return None;
     };
-    let ast::Stmt::AnnAssign(field) = class.body.get(ordinal)? else {
+    let ast::StmtKind::AnnAssign(field) = (class.body().get(ordinal)?).classify() else {
         return None;
     };
-    let ast::Expr::Subscript(hint) = field.annotation.as_ref() else {
+    let ast::ExprKind::Subscript(hint) = field.annotation().classify() else {
         return None;
     };
-    if !class.decorator_list.is_empty()
-        || !field.simple
-        || field.target.as_name_expr()?.id.starts_with("__")
-        || graph.resolve_type(owner.module, &hint.value)
+    if !class.decorator_list().is_empty()
+        || !field.simple()
+        || field.target().as_name_expr()?.id().starts_with("__")
+        || graph.resolve_type(owner.module, hint.value())
             != Some(Binding::Intrinsic(Intrinsic::ClassVar))
-        || hint.slice.as_name_expr()?.id != "int"
-        || graph.resolve_type(owner.module, &hint.slice).is_some()
+        || hint.slice().as_name_expr()?.id() != "int"
+        || graph.resolve_type(owner.module, hint.slice()).is_some()
     {
         return None;
     }
-    let ast::Expr::NumberLiteral(number) = field.value.as_deref()? else {
+    let ast::ExprKind::NumberLiteral(number) = (field.value()?).classify() else {
         return None;
     };
-    let ast::Number::Int(value) = &number.value else {
+    let ast::Number::Int(value) = &number.value() else {
         return None;
     };
     value.as_i64()
@@ -370,25 +377,25 @@ pub(super) fn exception_integer(
 
 /// The ordinary expression checker still verifies the type and all operands.
 /// Nested scopes have different name lookup in a Python class body.
-pub(super) fn runtime_expression(expr: &ast::Expr) -> bool {
+pub(super) fn runtime_expression(expr: ast::Expr<'_>) -> bool {
     matches!(
-        expr,
-        ast::Expr::Name(_)
-            | ast::Expr::Attribute(_)
-            | ast::Expr::Call(_)
-            | ast::Expr::List(_)
-            | ast::Expr::Tuple(_)
-            | ast::Expr::Set(_)
-            | ast::Expr::Dict(_)
-            | ast::Expr::DictComp(_)
-            | ast::Expr::NumberLiteral(_)
-            | ast::Expr::BooleanLiteral(_)
-            | ast::Expr::NoneLiteral(_)
-            | ast::Expr::BytesLiteral(_)
-            | ast::Expr::BinOp(_)
-            | ast::Expr::UnaryOp(_)
-            | ast::Expr::Subscript(_)
-            | ast::Expr::If(_)
+        expr.classify(),
+        ast::ExprKind::Name(_)
+            | ast::ExprKind::Attribute(_)
+            | ast::ExprKind::Call(_)
+            | ast::ExprKind::List(_)
+            | ast::ExprKind::Tuple(_)
+            | ast::ExprKind::Set(_)
+            | ast::ExprKind::Dict(_)
+            | ast::ExprKind::DictComp(_)
+            | ast::ExprKind::NumberLiteral(_)
+            | ast::ExprKind::BooleanLiteral(_)
+            | ast::ExprKind::NoneLiteral(_)
+            | ast::ExprKind::BytesLiteral(_)
+            | ast::ExprKind::BinOp(_)
+            | ast::ExprKind::UnaryOp(_)
+            | ast::ExprKind::Subscript(_)
+            | ast::ExprKind::If(_)
     )
 }
 
@@ -398,29 +405,29 @@ pub(super) fn value(
     graph: &SourceGraph,
     owner: DefinitionId,
     ordinal: usize,
-    expr: &ast::Expr,
+    expr: ast::Expr<'_>,
     locals: &HashSet<String>,
     prior: &HashMap<String, ClassValue>,
 ) -> Result<Option<ClassValue>, String> {
     let module = &graph.modules[owner.module];
-    let prior_tuple = |node: &ast::Expr| {
-        let name = node.as_name_expr()?.id.as_str();
+    let prior_tuple = |node: ast::Expr<'_>| {
+        let name = node.as_name_expr()?.id();
         let prior = locals.contains(name).then(|| prior.get(name)).flatten()?;
         matches!(prior, ClassValue::Strings { .. }).then_some(prior)
     };
-    if let ast::Expr::StringLiteral(value) = expr {
+    if let ast::ExprKind::StringLiteral(value) = expr.classify() {
         crate::frontend::check_string(value, &module.source)?;
-        return Ok(Some(ClassValue::String(value.value.to_str().to_owned())));
+        return Ok(Some(ClassValue::String(value.value().to_str().to_owned())));
     }
     if let Some(alias) = prior_tuple(expr) {
         return Ok(Some(alias.clone()));
     }
-    let (left, tuple) = match expr {
-        ast::Expr::Tuple(tuple) => (None, tuple),
-        ast::Expr::BinOp(add)
-            if add.op == ast::Operator::Add
-                && let Some(left) = prior_tuple(&add.left)
-                && let ast::Expr::Tuple(right) = add.right.as_ref() =>
+    let (left, tuple) = match expr.classify() {
+        ast::ExprKind::Tuple(tuple) => (None, tuple),
+        ast::ExprKind::BinOp(add)
+            if add.op() == ast::Operator::Add
+                && let Some(left) = prior_tuple(add.left())
+                && let ast::ExprKind::Tuple(right) = add.right().classify() =>
         {
             (Some(left), right)
         }
@@ -432,7 +439,7 @@ pub(super) fn value(
         }
     };
     if let Some(alias) = left
-        && tuple.elts.is_empty()
+        && tuple.elts().is_empty()
     {
         return Ok(Some(alias.clone()));
     }
@@ -441,16 +448,16 @@ pub(super) fn value(
         _ => &[],
     };
     // The compiler stores the exact fixed tuple shape; bound eager expansion.
-    if prefix.len().saturating_add(tuple.elts.len()) > 1024 {
-        return Err(module.error(expr, "a fixed class tuple supports at most 1024 strings"));
+    if prefix.len().saturating_add(tuple.elts().len()) > 1024 {
+        return Err(module.error(&expr, "a fixed class tuple supports at most 1024 strings"));
     }
     let mut values = prefix.to_vec();
-    for item in &tuple.elts {
-        let ast::Expr::StringLiteral(value) = item else {
+    for item in tuple.elts() {
+        let ast::ExprKind::StringLiteral(value) = item.classify() else {
             return Ok(None);
         };
         crate::frontend::check_string(value, &module.source)?;
-        values.push(value.value.to_str().to_owned());
+        values.push(value.value().to_str().to_owned());
     }
     Ok(Some(ClassValue::Strings {
         owner,

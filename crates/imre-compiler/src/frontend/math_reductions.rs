@@ -11,13 +11,13 @@ fn op(kind: Builtin, ty: Type, args: Vec<Expr>) -> Expr {
 impl Checker<'_> {
     pub(super) fn float_product(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         input: Iteration,
         start: Expr,
         convert: bool,
     ) -> Result<Expr, String> {
         if !matches!(start.ty, Type::Int | Type::Float) {
-            return Err(self.unsupported_builtin("math.prod", call));
+            return Err(self.unsupported_builtin("math.prod", &call));
         }
         let tuple = matches!(&input, Iteration::Container { iterable, .. } if matches!(iterable.ty,Type::Tuple(_)));
         let nonempty = matches!(&input, Iteration::Container { iterable, .. } if iterable.is_nonempty_list_literal());
@@ -47,11 +47,11 @@ impl Checker<'_> {
             scope.body.append(&mut init);
         }
         scope.body.extend(
-            self.expand_items_after(input, call, init, |checker, value| {
+            self.expand_items_after(input, &call, init, |checker, value| {
                 let as_int = convert || value.ty == Type::Bool;
-                let value = checker.consumer_value(value, as_int, call)?;
+                let value = checker.consumer_value(value, as_int, &call)?;
                 if !matches!(value.ty, Type::Int | Type::Float) {
-                    return Err(checker.unsupported_builtin("math.prod", call));
+                    return Err(checker.unsupported_builtin("math.prod", &call));
                 }
                 let mut step = Vec::new();
                 if let Some(seen) = seen {
@@ -104,50 +104,60 @@ impl Checker<'_> {
 
     pub(super) fn math_reduction(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         name: &str,
     ) -> Result<Expr, String> {
-        if !call.arguments.keywords.is_empty() {
-            return Err(self.unsupported_builtin(name, call));
+        if !call.arguments().keywords().is_empty() {
+            return Err(self.unsupported_builtin(name, &call));
         }
-        let args = call.arguments.args.as_ref();
+        let args = call.arguments().args();
         let points = match (name, args) {
-            ("math.fsum", [source]) => return self.float_sum(source),
-            ("math.dist", [left, right]) => vec![self.expr(left)?, self.expr(right)?],
-            ("math.hypot", []) => {
+            ("math.fsum", items0) if let Some([source]) = items0.as_array() => {
+                return self.float_sum(source);
+            }
+            ("math.dist", items0) if let Some([left, right]) = items0.as_array() => {
+                vec![self.expr(left)?, self.expr(right)?]
+            }
+            ("math.hypot", items0) if let Some([]) = items0.as_array() => {
                 return Ok(Expr {
                     ty: Type::Float,
                     kind: ExprKind::Float(0.0),
                 });
             }
-            ("math.hypot", [ast::Expr::Starred(s)]) => vec![self.expr(&s.value)?],
+            ("math.hypot", items0)
+                if let Some([ast::ExprKind::Starred(s)]) = items0
+                    .as_array()
+                    .map(|nodes| nodes.map(|node| node.classify())) =>
+            {
+                vec![self.expr(s.value())?]
+            }
             ("math.hypot", args) => {
                 let mut coords = Vec::new();
                 for arg in args {
                     let mut value = self.expr(arg)?;
                     if value.ty == Type::Bool {
-                        value = self.consumer_value(value, true, arg)?;
+                        value = self.consumer_value(value, true, &arg)?;
                     }
                     if !matches!(value.ty, Type::Int | Type::Float) {
-                        return Err(self.unsupported_builtin(name, call));
+                        return Err(self.unsupported_builtin(name, &call));
                     }
                     coords.push(value);
                 }
                 return Ok(op(Builtin::Hypot, Type::Float, coords));
             }
-            _ => return Err(self.unsupported_builtin(name, call)),
+            _ => return Err(self.unsupported_builtin(name, &call)),
         };
         if !points.iter().all(|p| self.types.numeric_sequence(p.ty)) {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "coordinates require a numeric list or tuple",
             ));
         }
         Ok(op(Builtin::Distance, Type::Float, points))
     }
 
-    fn float_sum(&mut self, source: &ast::Expr) -> Result<Expr, String> {
+    fn float_sum(&mut self, source: ast::Expr<'_>) -> Result<Expr, String> {
         let (input, convert) = self.consumer_input(source, None)?;
         if !convert
             && let Iteration::Container {
@@ -163,15 +173,15 @@ impl Checker<'_> {
         let sum = scope.hold(self, op(Builtin::FsumNew, Type::PlainObject, vec![]));
         scope
             .body
-            .extend(self.expand_items(input, source, |checker, value| {
-                let value = checker.consumer_value(value, convert, source)?;
+            .extend(self.expand_items(input, &source, |checker, value| {
+                let value = checker.consumer_value(value, convert, &source)?;
                 let value = match value.ty {
                     Type::Float => value,
                     Type::Int | Type::Bool => op(Builtin::Float(None), Type::Float, vec![value]),
                     _ => {
                         return Err(error(
                             checker.source,
-                            source,
+                            &source,
                             "math.fsum requires numeric elements",
                         ));
                     }

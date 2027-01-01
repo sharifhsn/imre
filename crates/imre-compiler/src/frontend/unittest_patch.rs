@@ -7,7 +7,7 @@ impl Checker<'_> {
     /// pairs becomes an ordinary dictionary with normal last-key-wins behavior.
     pub(super) fn mock_dictionary_call(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         class: usize,
         receiver: Expr,
     ) -> Result<Expr, String> {
@@ -19,25 +19,25 @@ impl Checker<'_> {
         let mut clear = vec![root];
         let mut slots = [None; 3];
         let mut extras = Vec::new();
-        if call.arguments.args.len() > 3 {
+        if call.arguments().args().len() > 3 {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "patch.dict takes at most three positional arguments",
             ));
         }
         let mut arguments = call
-            .arguments
-            .args
+            .arguments()
+            .args()
             .iter()
             .enumerate()
             .map(|(index, arg)| (Some(index), None, arg))
             .collect::<Vec<_>>();
-        for kw in &call.arguments.keywords {
-            let Some(name) = kw.arg.as_deref() else {
+        for kw in call.arguments().keywords() {
+            let Some(name) = kw.arg().map(|id| id.as_str()) else {
                 return Err(error(
                     self.source,
-                    kw,
+                    &kw,
                     "patch.dict requires named keyword updates",
                 ));
             };
@@ -47,36 +47,41 @@ impl Checker<'_> {
                 "clear" => Some(2),
                 _ => None,
             };
-            arguments.push((index, Some(name), &kw.value));
+            arguments.push((index, Some(name), kw.value()));
         }
         for (index, name, arg) in arguments {
             let value = match index {
                 Some(0) => self.expr_expected_if(arg, dict, |_, ty| {
                     matches!(ty, Type::Str | Type::StrLiteral(_))
                 })?,
-                Some(1) if matches!(arg, ast::Expr::List(_) | ast::Expr::Tuple(_)) => {
-                    let items = match arg {
-                        ast::Expr::List(list) => &list.elts,
-                        ast::Expr::Tuple(tuple) => &tuple.elts,
+                Some(1)
+                    if matches!(
+                        arg.classify(),
+                        ast::ExprKind::List(_) | ast::ExprKind::Tuple(_)
+                    ) =>
+                {
+                    let items = match arg.classify() {
+                        ast::ExprKind::List(list) => &list.elts(),
+                        ast::ExprKind::Tuple(tuple) => &tuple.elts(),
                         _ => unreachable!(),
                     };
                     let mut entries = Vec::new();
-                    for item in items {
-                        let pair = match item {
-                            ast::Expr::List(list) => &list.elts,
-                            ast::Expr::Tuple(tuple) => &tuple.elts,
+                    for item in items.iter() {
+                        let pair = match item.classify() {
+                            ast::ExprKind::List(list) => &list.elts(),
+                            ast::ExprKind::Tuple(tuple) => &tuple.elts(),
                             _ => {
                                 return Err(error(
                                     self.source,
-                                    item,
+                                    &item,
                                     "patch.dict needs a literal pair or a native mapping",
                                 ));
                             }
                         };
-                        let [key, value] = pair.as_slice() else {
+                        let Some([key, value]) = pair.as_array() else {
                             return Err(error(
                                 self.source,
-                                item,
+                                &item,
                                 "patch.dict update requires pairs of length two",
                             ));
                         };
@@ -91,7 +96,7 @@ impl Checker<'_> {
                             kind: ExprKind::dict_pairs(entries),
                         },
                         optional,
-                        arg,
+                        &arg,
                     )?
                 }
                 Some(1) => self.expr_expected(arg, optional)?,
@@ -104,16 +109,16 @@ impl Checker<'_> {
             clear.push(slot);
             if let Some(index) = index {
                 if slots[index].replace(slot).is_some() {
-                    return Err(error(self.source, arg, "duplicate patch.dict argument"));
+                    return Err(error(self.source, &arg, "duplicate patch.dict argument"));
                 }
             } else {
                 extras.push((unpacking::string(name.unwrap()), self.local(slot)));
             }
         }
         let target =
-            slots[0].ok_or_else(|| error(self.source, call, "patch.dict requires a mapping"))?;
+            slots[0].ok_or_else(|| error(self.source, &call, "patch.dict requires a mapping"))?;
         if self.locals[target] != dict {
-            return Err(self.unsupported_builtin("unittest.mock.patch.dict", call));
+            return Err(self.unsupported_builtin("unittest.mock.patch.dict", &call));
         }
         let values = if let Some(slot) = slots[1] {
             self.local(slot)
@@ -124,7 +129,7 @@ impl Checker<'_> {
                     kind: ExprKind::Dict(Vec::new()),
                 },
                 optional,
-                call,
+                &call,
             )?
         };
         let reset = slots[2].map_or(Expr::boolean(false), |slot| self.local(slot));
@@ -161,7 +166,7 @@ impl Checker<'_> {
     pub(super) fn mock_dictionary_context<'s>(
         &mut self,
         out: &'s mut Vec<Statement>,
-        item: &ast::WithItem,
+        item: ast::WithItem<'_>,
         class: usize,
         manager: Expr,
     ) -> Result<&'s mut Vec<Statement>, String> {
@@ -180,8 +185,8 @@ impl Checker<'_> {
         let restore = Statement::Expr(call(exit, Type::Bool));
         let entered = self.hidden(enter_ty);
         let mut protected = Vec::new();
-        if let Some(target) = &item.optional_vars {
-            self.assign(target, self.local(entered), Some(&mut protected))?;
+        if let Some(target) = &item.optional_vars() {
+            self.assign(*target, self.local(entered), Some(&mut protected))?;
         }
         Ok(contexts::enter_native(
             out,

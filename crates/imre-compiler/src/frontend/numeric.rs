@@ -4,8 +4,8 @@ use super::*;
 use crate::modules::SourceModule;
 use ir::{FloatWidth, NumericOp};
 
-fn width(format: &ast::Expr) -> Option<FloatWidth> {
-    match format.as_string_literal_expr()?.value.to_str() {
+fn width(format: ast::Expr<'_>) -> Option<FloatWidth> {
+    match format.as_string_literal_expr()?.value().to_str() {
         "f" => Some(FloatWidth::Single),
         "d" => Some(FloatWidth::Double),
         _ => None,
@@ -13,15 +13,18 @@ fn width(format: &ast::Expr) -> Option<FloatWidth> {
 }
 
 impl Checker<'_> {
-    pub(super) fn float_array(&mut self, call: &ast::ExprCall) -> Result<Expr, String> {
-        let ([format, values], []) = (&*call.arguments.args, &*call.arguments.keywords) else {
+    pub(super) fn float_array(&mut self, call: ast::ExprCall<'_>) -> Result<Expr, String> {
+        let (Some([format, values]), Some([])) = (
+            &call.arguments().args().as_array(),
+            &call.arguments().keywords().as_array(),
+        ) else {
             return Err(error(
                 self.source,
-                call,
+                &call,
                 "native array requires a typecode and a list of floats",
             ));
         };
-        let width = width(format).ok_or_else(|| {
+        let width = width(*format).ok_or_else(|| {
             error(
                 self.source,
                 format,
@@ -33,8 +36,8 @@ impl Checker<'_> {
             kind: ExprKind::Builtin(
                 Builtin::Numeric(NumericOp::Array),
                 vec![
-                    self.expr_expected(format, Type::Str)?,
-                    self.expr_expected(values, self.types.list(Type::Float))?,
+                    self.expr_expected(*format, Type::Str)?,
+                    self.expr_expected(*values, self.types.list(Type::Float))?,
                 ],
             ),
         })
@@ -44,29 +47,45 @@ impl Checker<'_> {
         &mut self,
         receiver: Expr,
         name: &str,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
         let ty = receiver.ty;
-        let (args, keywords) = (&*call.arguments.args, &*call.arguments.keywords);
-        if let ("tobytes", [], []) = (name, args, keywords) {
+        let (args, keywords) = (&call.arguments().args(), &call.arguments().keywords());
+        if let ("tobytes", Some([]), Some([])) = (name, args.as_array(), keywords.as_array()) {
             return Ok(Expr {
                 ty: Type::Bytes,
                 kind: ExprKind::Builtin(Builtin::Numeric(NumericOp::ToBytes), vec![receiver]),
             });
         }
-        let (Type::FloatView(backing) | Type::ByteView(backing), "cast", [format, rest @ ..]) =
-            (ty, name, args)
+        let (Type::FloatView(backing) | Type::ByteView(backing), "cast", Some(([format], rest))) =
+            (ty, name, args.split_first_chunk())
         else {
-            return Err(self.unsupported_builtin(&format!("{ty}.{name}"), call));
+            return Err(self.unsupported_builtin(&format!("{ty}.{name}"), &call));
         };
         let shape = match (rest, keywords) {
-            ([], []) => None,
-            ([shape], []) => Some(shape),
-            ([], [kw]) if kw.arg.as_deref() == Some("shape") => Some(&kw.value),
+            (items0, items1)
+                if let Some([]) = items0.as_array()
+                    && let Some([]) = items1.as_array() =>
+            {
+                None
+            }
+            (items0, items1)
+                if let Some([shape]) = items0.as_array()
+                    && let Some([]) = items1.as_array() =>
+            {
+                Some(shape)
+            }
+            (items0, items1)
+                if let Some([]) = items0.as_array()
+                    && let Some([kw]) = items1.as_array()
+                    && kw.arg().as_deref() == Some("shape") =>
+            {
+                Some(kw.value())
+            }
             _ => {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "cast expects a format and an optional shape list",
                 ));
             }
@@ -75,20 +94,20 @@ impl Checker<'_> {
             if backing != Some(width) {
                 return Err(error(
                     self.source,
-                    format,
+                    &format,
                     "numeric cast must match the statically known backing array typecode",
                 ));
             }
             Type::FloatView(backing)
         } else if format
             .as_string_literal_expr()
-            .is_some_and(|s| s.value.to_str() == "B")
+            .is_some_and(|s| s.value().to_str() == "B")
         {
             Type::ByteView(backing)
         } else {
             return Err(error(
                 self.source,
-                format,
+                &format,
                 "native cast requires the literal format 'B', 'f' or 'd'",
             ));
         };

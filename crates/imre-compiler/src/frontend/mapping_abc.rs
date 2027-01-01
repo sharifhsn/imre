@@ -36,7 +36,7 @@ impl Checker<'_> {
     pub(super) fn abstract_class_call(
         &mut self,
         class: usize,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         message: String,
     ) -> Result<Expr, String> {
         let result = self.failed_construction(class, call, "TypeError", message)?;
@@ -48,9 +48,9 @@ impl Checker<'_> {
     /// Resolve declared Mapping subclasses statically and check class values at runtime.
     pub(super) fn mapping_issubclass(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Option<Expr>, String> {
-        let [child, parent] = call.arguments.args.as_ref() else {
+        let Some([child, parent]) = call.arguments().args().as_array() else {
             return Ok(None);
         };
         let Some(Binding::Intrinsic(parent @ (Intrinsic::Mapping | Intrinsic::TYPING_MAPPING))) =
@@ -84,10 +84,10 @@ impl Checker<'_> {
             ))
         ) {
             true
-        } else if let ast::Expr::Name(n) = child
-            && self.unshadowed_builtin(child, n.id.as_str())
+        } else if let ast::ExprKind::Name(n) = child.classify()
+            && self.unshadowed_builtin(child, n.id())
             && matches!(
-                n.id.as_str(),
+                n.id(),
                 "dict"
                     | "str"
                     | "list"
@@ -100,12 +100,12 @@ impl Checker<'_> {
                     | "set"
             )
         {
-            n.id == "dict"
+            n.id() == "dict"
         } else {
             let subject = self.expr(child)?;
             let mapping = annotations::class_value("collections.abc.Mapping");
             return self
-                .builtin_subclass_values(subject, mapping, call)
+                .builtin_subclass_values(subject, mapping, &call)
                 .map(Some);
         };
         Ok(Some(Expr::boolean(matched)))
@@ -142,11 +142,11 @@ impl Checker<'_> {
     pub(super) fn record_length(
         &mut self,
         receiver: Expr,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
     ) -> Result<Expr, String> {
-        let size = self.record_primitive(receiver, "__len__", &[], call)?;
+        let size = self.record_primitive(receiver, "__len__", &[], &call)?;
         let origin = self.call_origin(call);
-        self.checked_mapping_size(size, call, origin)
+        self.checked_mapping_size(size, &call, origin)
     }
 
     /// Truth uses the concrete class's __bool__ when present, otherwise __len__.
@@ -155,7 +155,7 @@ impl Checker<'_> {
         class: usize,
         value: Expr,
         at: &impl Ranged,
-        site: Option<ast::ExprRef<'_>>,
+        site: Option<ast::Expr<'_>>,
     ) -> Result<Expr, String> {
         let direct = |checker: &mut Self, class: usize, receiver: Expr| {
             if checker.classes.methods[class].contains_key("__bool__") {
@@ -295,7 +295,7 @@ impl Checker<'_> {
     /// A call evaluates the Mapping receiver, key and supplied default before a lookup.
     pub(super) fn mapping_get(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         receiver: Expr,
     ) -> Result<Expr, String> {
         calls::reject_unpacking(call, self.source)?;
@@ -303,21 +303,21 @@ impl Checker<'_> {
         let mut body = vec![Statement::Assign(owner, receiver)];
         let mut clear = vec![owner];
         let mut slots = [None; 2];
-        let keywords = call.arguments.keywords.iter().map(|keyword| {
+        let keywords = call.arguments().keywords().iter().map(|keyword| {
             (
-                match keyword.arg.as_ref().map(|name| name.as_str()) {
+                match keyword.arg().as_ref().map(|name| name.as_str()) {
                     Some("key") => 0,
                     Some("default") => 1,
                     _ => 2,
                 },
-                &keyword.value,
+                keyword.value(),
             )
         });
-        for (position, expression) in call.arguments.args.iter().enumerate().chain(keywords) {
+        for (position, expression) in call.arguments().args().iter().enumerate().chain(keywords) {
             if position >= slots.len() || slots[position].is_some() {
                 return Err(error(
                     self.source,
-                    call,
+                    &call,
                     "Mapping.get requires a key and an optional default",
                 ));
             }
@@ -327,12 +327,14 @@ impl Checker<'_> {
             clear.push(slot);
             slots[position] = Some(slot);
         }
-        let key = slots[0].ok_or_else(|| error(self.source, call, "Mapping.get requires a key"))?;
+        let key =
+            slots[0].ok_or_else(|| error(self.source, &call, "Mapping.get requires a key"))?;
         let default = slots[1]
             .map(|slot| self.local(slot))
             .unwrap_or(Expr::none());
-        let value = self.mapping_lookup(self.local(owner), self.local(key), Some(default), call)?;
-        if !call.arguments.keywords.is_empty() {
+        let value =
+            self.mapping_lookup(self.local(owner), self.local(key), Some(default), &call)?;
+        if !call.arguments().keywords().is_empty() {
             self.graph.checked_overload(self.module, call.range());
         }
         Ok(Expr {

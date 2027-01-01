@@ -15,18 +15,18 @@ pub struct Error {
     pub location_in_args: bool,
 }
 
-pub fn check(module: ast::ModRef<'_>, has_named_bindings: bool) -> Option<Error> {
+pub fn check(module: ast::Mod<'_>, has_named_bindings: bool) -> Option<Error> {
     let mut check = Check {
         has_named_bindings,
         ..Check::default()
     };
-    match module {
-        ast::ModRef::Module(module) => check.visit_body(&module.body),
-        ast::ModRef::Expression(expr) => check.visit_expr(&expr.body),
+    match module.classify() {
+        ast::ModKind::Module(module) => check.visit_body(module.body()),
+        ast::ModKind::Expression(expr) => check.visit_expr(expr.body()),
     }
     let error = check.error?;
-    if let ast::ModRef::Module(module) = module
-        && let Some((range, _)) = crate::annotation_scope_error(&module.body)
+    if let ast::ModKind::Module(module) = module.classify()
+        && let Some((range, _)) = crate::annotation_scope_error(module.body())
         && (error.location_in_args || range.start() <= error.range.start())
     {
         return None;
@@ -81,18 +81,18 @@ impl<'a> Check<'a> {
         }
     }
 
-    fn inner_loop_conflict(&mut self, name: &ast::ExprName) {
+    fn inner_loop_conflict(&mut self, name: ast::ExprName<'_>) {
         self.record(
             name.range(),
             format!(
                 "comprehension inner loop cannot rebind assignment expression target '{}'",
-                name.id
+                name.id()
             ),
             false,
         );
     }
 
-    fn scope(&mut self, body: &'a [Stmt], function: bool, is_async: bool) {
+    fn scope(&mut self, body: ruff_python_ast::Suite<'a>, function: bool, is_async: bool) {
         let outer = std::mem::replace(&mut self.current, is_async.then(AsyncBody::default));
         let enclosing_binding = std::mem::replace(
             &mut self.forbidden_binding,
@@ -113,14 +113,14 @@ impl<'a> Check<'a> {
         }
     }
 
-    fn target(&mut self, target: &'a Expr) {
+    fn target(&mut self, target: Expr<'a>) {
         self.in_target = self.has_named_bindings;
         visit_target_leaves(target, |_| Ok(()), |leaf| self.visit_expr(leaf))
             .expect("collecting target leaves without shape validation");
         self.in_target = false;
     }
 
-    fn comprehension(&mut self, expr: &Expr, plan: Plan<'a>) {
+    fn comprehension(&mut self, expr: Expr<'_>, plan: Plan<'a>) {
         let previous = self.error.take();
         let outer = std::mem::replace(&mut self.outer_iterable, true);
         let enclosing_iterable = std::mem::replace(&mut self.in_iterable, true);
@@ -168,73 +168,70 @@ impl<'a> Check<'a> {
 }
 
 impl<'a> Visitor<'a> for Check<'a> {
-    fn visit_stmt(&mut self, stmt: &'a Stmt) {
-        match stmt {
-            Stmt::FunctionDef(f) => {
+    fn visit_stmt(&mut self, stmt: Stmt<'a>) {
+        match stmt.classify() {
+            ruff_python_ast::StmtKind::FunctionDef(f) => {
                 // The symbol table processes defaults before decorator expressions.
-                for expr in crate::parameter_defaults(&f.parameters)
-                    .chain(crate::decorator_expressions(&f.decorator_list))
+                for expr in crate::parameter_defaults(f.parameters())
+                    .chain(crate::decorator_expressions(f.decorator_list()))
                 {
                     self.visit_expr(expr);
                 }
                 if self.has_named_bindings {
                     let enclosing = self.forbidden_binding;
-                    if f.type_params.is_some() {
+                    if f.type_params().is_some() {
                         self.forbidden_binding = Some(
                             "assignment expression within a comprehension cannot be used within the definition of a generic",
                         );
                     }
-                    let p = &f.parameters;
+                    let p = f.parameters();
                     for annotation in p
-                        .posonlyargs
-                        .iter()
-                        .chain(&p.args)
-                        .map(|p| &p.parameter)
-                        .chain(p.vararg.as_deref())
-                        .chain(p.kwarg.as_deref())
-                        .chain(p.kwonlyargs.iter().map(|p| &p.parameter))
-                        .filter_map(|p| p.annotation.as_deref())
-                        .chain(f.returns.as_deref())
+                        .iter_positionals()
+                        .chain(p.first_vararg())
+                        .chain(p.last_kwarg())
+                        .chain(p.iter_keyword_only())
+                        .filter_map(|p| p.annotation())
+                        .chain(f.returns())
                     {
                         self.visit_annotation(annotation);
                     }
                     self.forbidden_binding = enclosing;
                 }
-                self.scope(&f.body, true, f.is_async);
+                self.scope(f.body(), true, f.is_async());
             }
-            Stmt::ClassDef(c) => {
+            ruff_python_ast::StmtKind::ClassDef(c) => {
                 for expr in crate::class_definition_expressions(c) {
                     self.visit_expr(expr);
                 }
-                let owner = std::mem::replace(&mut self.private, c.name.as_str());
-                self.scope(&c.body, false, false);
+                let owner = std::mem::replace(&mut self.private, c.name().as_str());
+                self.scope(c.body(), false, false);
                 self.private = owner;
             }
-            Stmt::AnnAssign(assignment) if self.has_named_bindings => {
+            ruff_python_ast::StmtKind::AnnAssign(assignment) if self.has_named_bindings => {
                 if crate::annotation_visits_target(assignment) {
-                    self.visit_expr(&assignment.target);
+                    self.visit_expr(assignment.target());
                 }
-                self.visit_annotation(&assignment.annotation);
-                if let Some(value) = &assignment.value {
+                self.visit_annotation(assignment.annotation());
+                if let Some(value) = assignment.value() {
                     self.visit_expr(value);
                 }
             }
-            Stmt::TypeAlias(_) => {}
+            ruff_python_ast::StmtKind::TypeAlias(_) => {}
             _ => {
-                if let Stmt::Return(r) = stmt
-                    && r.value.is_some()
+                if let ruff_python_ast::StmtKind::Return(r) = stmt.classify()
+                    && r.value().is_some()
                     && let Some(body) = &mut self.current
                 {
                     body.valued_return.get_or_insert(r.range());
                 }
                 stacker::maybe_grow(128 * 1024, 2 * 1024 * 1024, || {
-                    visitor::walk_stmt(self, stmt)
+                    visitor::walk_stmt(self, stmt.classify())
                 });
             }
         }
     }
 
-    fn visit_annotation(&mut self, expr: &'a Expr) {
+    fn visit_annotation(&mut self, expr: Expr<'a>) {
         if self.has_named_bindings {
             // Annotation evaluation has its own suspension rules and cannot make the
             // enclosing function a generator. Comprehension binding errors still apply.
@@ -244,21 +241,21 @@ impl<'a> Visitor<'a> for Check<'a> {
         }
     }
 
-    fn visit_expr(&mut self, expr: &'a Expr) {
-        stacker::maybe_grow(128 * 1024, 2 * 1024 * 1024, || match expr {
-            Expr::Named(named) => {
+    fn visit_expr(&mut self, expr: Expr<'a>) {
+        stacker::maybe_grow(128 * 1024, 2 * 1024 * 1024, || match expr.classify() {
+            ruff_python_ast::ExprKind::Named(named) => {
                 if self.in_iterable {
                     self.record(
                         expr.range(),
                         "assignment expression cannot be used in a comprehension iterable expression",
                         false,
                     );
-                } else if let Expr::Name(name) = named.target.as_ref()
+                } else if let ruff_python_ast::ExprKind::Name(name) = named.target().classify()
                     && !self.comprehensions.is_empty()
                 {
-                    let id = &name.id;
+                    let id = name.id();
                     let symbol =
-                        crate::private_name(self.private, id).unwrap_or_else(|| id.clone());
+                        crate::private_name(self.private, id).unwrap_or_else(|| Name::new(id));
                     if self
                         .comprehensions
                         .iter()
@@ -278,22 +275,24 @@ impl<'a> Visitor<'a> for Check<'a> {
                         }
                     }
                 }
-                self.visit_expr(&named.value);
+                self.visit_expr(named.value());
             }
-            Expr::Name(name) if self.in_target => {
+            ruff_python_ast::ExprKind::Name(name) if self.in_target => {
                 let scope = self
                     .comprehensions
                     .last_mut()
                     .expect("comprehension target");
-                let symbol =
-                    crate::private_name(self.private, &name.id).unwrap_or_else(|| name.id.clone());
+                let symbol = crate::private_name(self.private, name.id())
+                    .unwrap_or_else(|| Name::new(name.id()));
                 if scope.writes.contains(&symbol) {
                     self.inner_loop_conflict(name);
-                } else if name.ctx == ast::ExprContext::Store {
+                } else if name.ctx() == ast::ExprContext::Store {
                     scope.targets.insert(symbol);
                 }
             }
-            Expr::Yield(_) | Expr::YieldFrom(_) if !self.annotation => {
+            ruff_python_ast::ExprKind::Yield(_) | ruff_python_ast::ExprKind::YieldFrom(_)
+                if !self.annotation =>
+            {
                 if let Some(message) = self.comprehension_yield_error {
                     self.record(expr.range(), message, false);
                 } else if let Some(body) = &mut self.current {
@@ -312,9 +311,9 @@ impl<'a> Visitor<'a> for Check<'a> {
                         true,
                     );
                 }
-                visitor::walk_expr(self, expr);
+                visitor::walk_expr(self, expr.classify());
             }
-            Expr::Await(_)
+            ruff_python_ast::ExprKind::Await(_)
                 if !self.annotation
                     && self.outer_iterable
                     && self.current.is_none()
@@ -330,8 +329,8 @@ impl<'a> Visitor<'a> for Check<'a> {
                     false,
                 );
             }
-            Expr::Lambda(lambda) => {
-                if let Some(parameters) = &lambda.parameters {
+            ruff_python_ast::ExprKind::Lambda(lambda) => {
+                if let Some(parameters) = lambda.parameters() {
                     self.visit_parameters(parameters);
                 }
                 // Defaults belong to the parent; a lambda body is an ordinary
@@ -344,13 +343,13 @@ impl<'a> Visitor<'a> for Check<'a> {
                     in_iterable: self.in_iterable,
                     ..Self::default()
                 };
-                lambda_scope.visit_expr(&lambda.body);
+                lambda_scope.visit_expr(lambda.body());
                 if let Some(e) = lambda_scope.error {
                     self.record(e.range, e.message, e.location_in_args);
                 }
             }
-            expr if let Some(plan) = Plan::from_expr(expr) => self.comprehension(expr, plan),
-            _ => visitor::walk_expr(self, expr),
+            _ if let Some(plan) = Plan::from_expr(expr) => self.comprehension(expr, plan),
+            _ => visitor::walk_expr(self, expr.classify()),
         });
     }
 }

@@ -4,19 +4,16 @@ use super::*;
 use crate::classes::MethodKind;
 
 /// The receiver is already evaluated; this AST supplies the normal binder's call site.
-pub(in crate::frontend) fn protocol_call(at: &ast::Expr, name: &str) -> ast::ExprCall {
+pub(in crate::frontend) fn protocol_call(
+    at: ast::Expr<'_>,
+    name: &str,
+) -> ast::Tree<ast::kind::ExprCall> {
     let range = at.range();
-    ast::ExprCall {
-        node_index: ast::AtomicNodeIndex::NONE,
-        range_start: range.start(),
-        func: Box::new(ast::Expr::Attribute(records::member_site(at, name))),
-        arguments: ast::Arguments {
-            range,
-            node_index: ast::AtomicNodeIndex::NONE,
-            args: Default::default(),
-            keywords: Default::default(),
-        },
-    }
+    let mut builder = ast::Builder::for_rewrite();
+    let base = builder.copy_node(at);
+    let member = syntax::member(&mut builder, range, base, name);
+    let call = syntax::call(&mut builder, range, member.into(), range, [], []);
+    builder.finish_tree(call)
 }
 
 impl Checker<'_> {
@@ -26,20 +23,21 @@ impl Checker<'_> {
         class: usize,
         receiver: Expr,
         signature: &Signature,
-        at: &ast::Expr,
+        at: ast::Expr<'_>,
         syscall: Option<(&str, &str)>,
     ) -> Result<Expr, String> {
         let call = protocol_call(at, "__fspath__");
+        let call = call.root();
         if signature.method.unwrap().kind(self.classes.declarations) == MethodKind::Property {
-            return self.call_fspath_property(class, receiver, &call, syscall);
+            return self.call_fspath_property(class, receiver, call, syscall);
         }
-        self.call_path_method(&call, receiver, signature, Type::Str)
+        self.call_path_method(call, receiver, signature, Type::Str)
     }
 
     /// Bind an ordinary native method called by a path protocol, including defaults.
     pub(in crate::frontend) fn call_path_method(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         receiver: Expr,
         signature: &Signature,
         on_error: Type,
@@ -52,10 +50,10 @@ impl Checker<'_> {
         let declared = &record.methods[method.index];
         let mut scope = calls::ArgumentScope::default();
         if let Some(message) = call_binding_errors::arity_error(
-            declared,
+            declared.node(),
             Some(owner),
             usize::from(kind != MethodKind::Static),
-            &[],
+            Default::default(),
         ) {
             scope.hold(self, receiver);
             return Ok(scope.finish(self.sys_type_error(call, on_error, message)?));
@@ -76,12 +74,12 @@ impl Checker<'_> {
         &mut self,
         class: usize,
         receiver: Expr,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         syscall: Option<(&str, &str)>,
     ) -> Result<Expr, String> {
         let mut scope = calls::ArgumentScope::default();
         let receiver = scope.hold(self, receiver);
-        let attribute = call.func.as_attribute_expr().unwrap();
+        let attribute = call.func().as_attribute_expr().unwrap();
         let getter = self.direct_class_attribute(attribute, class, Some(receiver.clone()), None)?;
         let slot = self.hidden(getter.ty);
         let failed = self.hidden(Type::Bool);
@@ -114,13 +112,13 @@ impl Checker<'_> {
     /// protocol treats None as an absent method.
     pub(in crate::frontend) fn invoke_path_value(
         &mut self,
-        call: &ast::ExprCall,
+        call: ast::ExprCall<'_>,
         value: Expr,
         missing: Option<&Expr>,
         on_error: Type,
     ) -> Result<Expr, String> {
         if let Some(selected) =
-            self.map_path_protocol_arms(&value, &call.func, |checker, arm| {
+            self.map_path_protocol_arms(&value, call.func(), |checker, arm| {
                 checker.invoke_path_value(call, arm, missing, on_error)
             })?
         {

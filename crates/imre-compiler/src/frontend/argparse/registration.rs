@@ -5,14 +5,14 @@ use crate::frontend::phase::Result;
 use ruff_python_ast::visitor::walk_stmt;
 
 pub(super) fn is_intrinsic(
-    expr: &ast::Expr,
+    expr: ast::Expr<'_>,
     intrinsic: Intrinsic,
     graph: &SourceGraph,
     id: ModuleId,
 ) -> bool {
     let mut root = expr;
-    while let ast::Expr::Attribute(attr) = root {
-        root = &attr.value;
+    while let ast::ExprKind::Attribute(attr) = root.classify() {
+        root = attr.value();
     }
     graph.resolve(id, expr) == Some(Binding::Intrinsic(intrinsic))
         && graph.session.reads_module_binding(id, root)
@@ -96,21 +96,21 @@ struct Calls<'a> {
 }
 
 impl Calls<'_> {
-    fn failure(&self, call: &ast::ExprCall) -> Option<Expr> {
+    fn failure(&self, call: ast::ExprCall<'_>) -> Option<Expr> {
         let mut action = None;
-        for kw in &call.arguments.keywords {
-            let name = kw.arg.as_ref()?.as_str();
+        for kw in call.arguments().keywords() {
+            let name = kw.arg().as_ref()?.as_str();
             if name == "action" {
-                action = Some(&kw.value);
+                action = Some(kw.value());
             } else if name == "dest"
                 && !matches!(
-                    kw.value,
-                    ast::Expr::NoneLiteral(_)
-                        | ast::Expr::BooleanLiteral(_)
-                        | ast::Expr::StringLiteral(_)
-                        | ast::Expr::NumberLiteral(_)
+                    kw.value().classify(),
+                    ast::ExprKind::NoneLiteral(_)
+                        | ast::ExprKind::BooleanLiteral(_)
+                        | ast::ExprKind::StringLiteral(_)
+                        | ast::ExprKind::NumberLiteral(_)
                 )
-                && builtin_constant(&kw.value, self.graph, self.module).is_none()
+                && builtin_constant(kw.value(), self.graph, self.module).is_none()
             {
                 // A dynamic destination can fail lookup before the action constructor runs.
                 return None;
@@ -126,7 +126,7 @@ impl Calls<'_> {
         let class = if boolean {
             "BooleanOptionalAction"
         } else {
-            match action.as_string_literal_expr()?.value.to_str() {
+            match action.as_string_literal_expr()?.value().to_str() {
                 "store_true" => "_StoreTrueAction",
                 "store_false" => "_StoreFalseAction",
                 "count" => "_CountAction",
@@ -136,11 +136,11 @@ impl Calls<'_> {
             }
         };
         let flags = call
-            .arguments
-            .args
+            .arguments()
+            .args()
             .iter()
             .map(|arg| {
-                let flag = arg.as_string_literal_expr()?.value.to_str();
+                let flag = arg.as_string_literal_expr()?.value().to_str();
                 // Complete the earlier optional spelling and destination checks before
                 // using the action constructor's error.
                 (flag.starts_with(|c| self.prefixes.contains(c))
@@ -153,8 +153,8 @@ impl Calls<'_> {
         if flags.is_empty() {
             return None;
         }
-        for keyword in &call.arguments.keywords {
-            let name = keyword.arg.as_ref()?.as_str();
+        for keyword in call.arguments().keywords() {
+            let name = keyword.arg().as_ref()?.as_str();
             if !matches!(
                 name,
                 "action"
@@ -196,20 +196,20 @@ impl Calls<'_> {
 /// The statically resolved action and literal flag strings are effect free.
 pub(super) fn at_call(
     checker: &mut Checker<'_>,
-    call: &ast::ExprCall,
+    call: ast::ExprCall<'_>,
     mut failure: Expr,
 ) -> Result<Expr, String> {
     let ExprKind::Builtin(Builtin::RaiseException, args) = &mut failure.kind else {
         unreachable!()
     };
     let mut evaluated = Vec::new();
-    for kw in &call.arguments.keywords {
+    for kw in call.arguments().keywords() {
         if kw
-            .arg
+            .arg()
             .as_ref()
             .is_some_and(|name| name.as_str() != "action")
         {
-            evaluated.push(checker.expr(&kw.value)?);
+            evaluated.push(checker.expr(kw.value())?);
         }
     }
     evaluated.append(args);
@@ -218,26 +218,29 @@ pub(super) fn at_call(
 }
 
 impl<'ast> Visitor<'ast> for Calls<'_> {
-    fn visit_stmt(&mut self, stmt: &'ast ast::Stmt) {
-        if !matches!(stmt, ast::Stmt::FunctionDef(_) | ast::Stmt::ClassDef(_)) {
-            walk_stmt(self, stmt);
+    fn visit_stmt(&mut self, stmt: ast::Stmt<'ast>) {
+        if !matches!(
+            stmt.classify(),
+            ast::StmtKind::FunctionDef(_) | ast::StmtKind::ClassDef(_)
+        ) {
+            walk_stmt(self, stmt.classify());
         }
     }
 
-    fn visit_expr(&mut self, expr: &'ast ast::Expr) {
+    fn visit_expr(&mut self, expr: ast::Expr<'ast>) {
         if let Some(call) = method(expr, self.receiver, "add_argument")
             && let Some(failure) = self.failure(call)
         {
             self.failures.insert(call.start(), failure);
         }
-        if !matches!(expr, ast::Expr::Lambda(_)) {
-            walk_expr(self, expr);
+        if !matches!(expr.classify(), ast::ExprKind::Lambda(_)) {
+            walk_expr(self, expr.classify());
         }
     }
 }
 
 pub(super) fn failures(
-    body: &[ast::Stmt],
+    body: ast::Suite<'_>,
     receiver: &str,
     graph: &SourceGraph,
     module: ModuleId,

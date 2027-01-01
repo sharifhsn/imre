@@ -21,7 +21,7 @@ pub(crate) fn documents<'a>(
             let source = &modules[id];
             let docs = source.doctest_documents.get_or_init(|| {
                 let mut docs = Vec::new();
-                source_docstrings(&source.name, &source.parsed.syntax().body, true, &mut docs);
+                source_docstrings(&source.name, source.parsed.syntax().body(), true, &mut docs);
                 docs
             });
             Some((&source.name, Cow::Borrowed(docs)))
@@ -35,12 +35,12 @@ pub(crate) fn documents<'a>(
                     ruff_python_parser::parse_module(bundled_runtime_source(sealed.module)?.1)
                         .ok()?
                         .syntax()
-                        .body
+                        .body()
                         .first()?
                         .as_expr_stmt()?
-                        .value
+                        .value()
                         .as_string_literal_expr()?
-                        .value
+                        .value()
                         .to_str()
                         .to_owned(),
                     None,
@@ -77,32 +77,32 @@ impl SourceGraph {
 
 pub(crate) fn source_docstrings(
     name: &str,
-    body: &[ast::Stmt],
+    body: ast::Suite<'_>,
     classes: bool,
     out: &mut Vec<(String, String, Option<TextSize>)>,
 ) {
-    if let Some(ast::Stmt::Expr(stmt)) = body.first()
-        && let ast::Expr::StringLiteral(doc) = stmt.value.as_ref()
+    if let Some(ast::StmtKind::Expr(stmt)) = body.first().map(|node| node.classify())
+        && let ast::ExprKind::StringLiteral(doc) = stmt.value().classify()
     {
         out.push((
             name.to_owned(),
-            doc.value.to_str().to_owned(),
+            doc.value().to_str().to_owned(),
             Some(doc.start()),
         ));
     }
     if classes {
         for stmt in body {
-            match stmt {
-                ast::Stmt::FunctionDef(function) => {
+            match stmt.classify() {
+                ast::StmtKind::FunctionDef(function) => {
                     source_docstrings(
-                        &format!("{name}.{}", function.name),
-                        &function.body,
+                        &format!("{name}.{}", function.name()),
+                        function.body(),
                         false,
                         out,
                     );
                 }
-                ast::Stmt::ClassDef(class) => {
-                    source_docstrings(&format!("{name}.{}", class.name), &class.body, true, out);
+                ast::StmtKind::ClassDef(class) => {
+                    source_docstrings(&format!("{name}.{}", class.name()), class.body(), true, out);
                 }
                 _ => {}
             }
@@ -175,7 +175,7 @@ struct Uses<'a> {
 }
 
 impl Uses<'_> {
-    fn is_suite(&self, callee: &ast::Expr) -> bool {
+    fn is_suite(&self, callee: ast::Expr<'_>) -> bool {
         let suite = Some(Binding::Definition(self.suite));
         if let Some(binding) = resolve_binding(self.modules, self.origin, callee) {
             return Some(binding) == suite;
@@ -183,73 +183,77 @@ impl Uses<'_> {
         // A function-local import is not a module slot. Resolve its receiver at this use.
         let owner = &self.modules[self.suite.module];
         callee.as_attribute_expr().is_some_and(|attr| {
-            owner.export(attr.attr.as_str()) == suite
-                && self.session.module_name_at(self.origin, &attr.value)
+            owner.export(attr.attr().as_str()) == suite
+                && self.session.module_name_at(self.origin, attr.value())
                     == Some(owner.name.as_str())
         })
     }
 
-    fn remember(&mut self, target: &ast::Expr, values: &[ast::Expr]) {
+    fn remember<'a>(
+        &mut self,
+        target: ast::Expr<'_>,
+        values: impl IntoIterator<Item = ast::Expr<'a>>,
+    ) {
         let Some(name) = target.as_name_expr() else {
             return;
         };
         let bindings = self
             .assignments
-            .entry((self.origin, name.id.to_string()))
+            .entry((self.origin, name.id().to_string()))
             .or_default();
         bindings.extend(
             values
-                .iter()
+                .into_iter()
                 .filter_map(|value| resolve_binding(self.modules, self.origin, value)),
         );
     }
 }
 
 impl<'a> Visitor<'a> for Uses<'_> {
-    fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
-        match stmt {
-            ast::Stmt::Assign(s) => {
-                for target in &s.targets {
-                    self.remember(target, std::slice::from_ref(s.value.as_ref()));
+    fn visit_stmt(&mut self, stmt: ast::Stmt<'a>) {
+        match stmt.classify() {
+            ast::StmtKind::Assign(s) => {
+                for target in s.targets() {
+                    self.remember(target, [s.value()]);
                 }
             }
-            ast::Stmt::For(s) => match s.iter.as_ref() {
-                ast::Expr::Tuple(tuple) => self.remember(&s.target, &tuple.elts),
-                ast::Expr::List(list) => self.remember(&s.target, &list.elts),
+            ast::StmtKind::For(s) => match s.iter().classify() {
+                ast::ExprKind::Tuple(tuple) => self.remember(s.target(), tuple.elts()),
+                ast::ExprKind::List(list) => self.remember(s.target(), list.elts()),
                 _ => {}
             },
             _ => {}
         }
-        walk_stmt(self, stmt);
+        walk_stmt(self, stmt.classify());
     }
 
-    fn visit_expr(&mut self, expr: &'a ast::Expr) {
-        if let ast::Expr::Attribute(a) = expr
-            && matches!(a.attr.as_str(), "runTest" | "debug" | "run")
+    fn visit_expr(&mut self, expr: ast::Expr<'a>) {
+        if let ast::ExprKind::Attribute(a) = expr.classify()
+            && matches!(a.attr().as_str(), "runTest" | "debug" | "run")
         {
             self.executes = true;
         }
-        if let ast::Expr::Call(call) = expr
-            && self.is_suite(&call.func)
+        if let ast::ExprKind::Call(call) = expr.classify()
+            && self.is_suite(call.func())
         {
-            let arg = call.arguments.args.first().or_else(|| {
-                call.arguments
-                    .keywords
+            let arg = call.arguments().args().first().or_else(|| {
+                call.arguments()
+                    .keywords()
                     .iter()
-                    .find(|kw| kw.arg.as_ref().is_some_and(|arg| arg == "module"))
-                    .map(|kw| &kw.value)
+                    .find(|kw| kw.arg().as_ref().is_some_and(|arg| arg == "module"))
+                    .map(|kw| kw.value())
             });
             if let Some(arg) = arg.filter(|arg| !arg.is_none_literal_expr()) {
                 if let Some(binding) = resolve_binding(self.modules, self.origin, arg) {
                     self.targets.push(binding);
                 } else if let Some(name) = arg.as_name_expr() {
-                    self.variables.push((self.origin, name.id.to_string()));
+                    self.variables.push((self.origin, name.id().to_string()));
                 }
             } else {
                 self.targets.push(Binding::Module(self.origin));
             }
         }
-        walk_expr(self, expr);
+        walk_expr(self, expr.classify());
     }
 }
 
@@ -295,69 +299,69 @@ struct Interactive<'s> {
 }
 
 impl<'a> Visitor<'a> for Interactive<'_> {
-    fn visit_expr(&mut self, expr: &'a ast::Expr) {
-        if let ast::Expr::Name(name) = expr {
-            self.names.insert(name.id.to_string());
+    fn visit_expr(&mut self, expr: ast::Expr<'a>) {
+        if let ast::ExprKind::Name(name) = expr.classify() {
+            self.names.insert(name.id().to_string());
         }
-        walk_expr(self, expr);
+        walk_expr(self, expr.classify());
     }
-    fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
-        match stmt {
-            ast::Stmt::Expr(stmt) => {
-                let start = usize::from(stmt.value.start());
-                let end = usize::from(stmt.value.end());
+    fn visit_stmt(&mut self, stmt: ast::Stmt<'a>) {
+        match stmt.classify() {
+            ast::StmtKind::Expr(stmt) => {
+                let start = usize::from(stmt.value().start());
+                let end = usize::from(stmt.value().end());
                 self.edits.push((
                     start,
                     end,
                     format!("_imre_display({})", &self.text[start..end]),
                 ));
-                self.visit_expr(&stmt.value);
+                self.visit_expr(stmt.value());
             }
-            ast::Stmt::Import(_) | ast::Stmt::ImportFrom(_) => {
+            ast::StmtKind::Import(_) | ast::StmtKind::ImportFrom(_) => {
                 let start = usize::from(stmt.start());
                 let end = usize::from(stmt.end());
                 self.imports.push(self.text[start..end].to_owned());
                 self.edits.push((start, end, "pass".to_owned()));
             }
-            ast::Stmt::FunctionDef(_) | ast::Stmt::ClassDef(_) => {}
-            _ => walk_stmt(self, stmt),
+            ast::StmtKind::FunctionDef(_) | ast::StmtKind::ClassDef(_) => {}
+            _ => walk_stmt(self, stmt.classify()),
         }
     }
 }
 
 /// A sealed import has no initializer. It can be resolved at link time once
 /// the prompt is known to execute unconditionally and its binding is fresh.
-fn prompt_import(stmt: &ast::Stmt) -> Result<Vec<String>, String> {
-    Ok(match stmt {
-        ast::Stmt::Import(i) if !i.is_lazy => {
+fn prompt_import(stmt: ast::Stmt<'_>) -> Result<Vec<String>, String> {
+    Ok(match stmt.classify() {
+        ast::StmtKind::Import(i) if !i.is_lazy() => {
             let mut names = Vec::new();
-            for alias in &i.names {
-                let path = alias.name.as_str();
+            for alias in i.names() {
+                let path = alias.name().as_str();
                 if IntrinsicModule::named(path).is_none() {
                     return Err(format!(
                         "import {path} requires a runtime module initializer"
                     ));
                 }
-                names.push(alias.asname.as_ref().map_or_else(
+                names.push(alias.asname().as_ref().map_or_else(
                     || path.split('.').next().unwrap().to_owned(),
                     |a| a.to_string(),
                 ));
             }
             names
         }
-        ast::Stmt::ImportFrom(i) if i.level == 0 && !i.is_lazy => {
-            let path = i.module.as_ref().map_or("", |m| m.as_str());
+        ast::StmtKind::ImportFrom(i) if i.level() == 0 && !i.is_lazy() => {
+            let path = i.module().as_ref().map_or("", |m| m.as_str());
             let module = IntrinsicModule::named(path)
                 .ok_or_else(|| format!("import {path} requires a runtime module initializer"))?;
             let mut names = Vec::new();
-            for alias in &i.names {
-                if module.symbol(alias.name.as_str()).is_none() {
+            for alias in i.names() {
+                if module.symbol(alias.name().as_str()).is_none() {
                     return Err(format!(
                         "unsupported sealed standard-library export {path}.{}",
-                        alias.name
+                        alias.name()
                     ));
                 }
-                names.push(alias.asname.as_ref().unwrap_or(&alias.name).to_string());
+                names.push(alias.asname().as_ref().unwrap_or(&alias.name()).to_string());
             }
             names
         }
@@ -409,12 +413,12 @@ fn case_program(
             imports: Vec::new(),
             names: HashSet::new(),
         };
-        for stmt in &parsed.syntax().body {
+        for stmt in parsed.syntax().body() {
             interp.visit_stmt(stmt);
         }
         if !interp.imports.is_empty() {
             let issue = |msg: String| format!("doctest {name}, example {}: {msg}", i + 1);
-            let [stmt] = parsed.syntax().body.as_slice() else {
+            let Some([stmt]) = parsed.syntax().body().as_array() else {
                 return Err(issue(
                     "compound doctest import requires a runtime namespace".into(),
                 ));
@@ -554,7 +558,7 @@ impl Loader<'_> {
         };
         for (id, source) in self.modules.iter().enumerate().filter(|(_, m)| !m.bundled) {
             uses.origin = id;
-            for stmt in &source.parsed.syntax().body {
+            for stmt in source.parsed.syntax().body() {
                 uses.visit_stmt(stmt);
             }
         }

@@ -161,6 +161,7 @@ fn propagate(
         if s.out.frame(site.function).fact(callee).kind() == Some(target)
             && !matches!(body.inst(site.value).unwind, Unwind::Handler(_))
         {
+            s.out.issue_sites.push(site);
             s.out
                 .issues
                 .push(p.at(site.function, site.value, failure.diagnostic.clone()));
@@ -223,6 +224,7 @@ fn propagate(
     s.out.exposure = crate::lifetime::summarize(p, &s.out)?;
     for (name, site) in s.wildcard_uses {
         if let Err(reason) = s.out.validate_exports(p, p.modules[&name]) {
+            s.out.issue_sites.push(site);
             s.out.issues.push(p.at(site.function, site.value, reason));
         }
     }
@@ -402,6 +404,7 @@ impl<'a> Solver<'a> {
             &mut self.subscriptions.cell(Key::Value(site)).diagnosed,
             true,
         ) {
+            self.out.issue_sites.push(site);
             self.out
                 .issues
                 .push(self.p.at(site.function, site.value, message));

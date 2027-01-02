@@ -6,8 +6,10 @@ use imre_ir::{self as ir, Op, Program};
 use std::{env, process::ExitCode, time::Instant};
 
 mod native;
+mod survey;
 
 const HELP: &str = "Usage: imre inspect FILE [--dump]
+       imre survey FILE [-C int-overflow=python|wrap64]
        imre analyze|plan FILE [--dump] [-C int-overflow=python|wrap64]
        imre check|build|run FILE [options] [-- PROGRAM_ARGS...]
 
@@ -51,7 +53,7 @@ fn run() -> Result<(), String> {
             println!("{HELP}");
             Ok(())
         }
-        Some(command @ ("inspect" | "analyze" | "plan")) => {
+        Some(command @ ("inspect" | "analyze" | "plan" | "survey")) => {
             let path = args.next().ok_or(HELP)?;
             let mut policy = ir::Policy::default();
             let mut dump = false;
@@ -72,9 +74,17 @@ fn run() -> Result<(), String> {
                 return Ok(());
             }
             let start = Instant::now();
-            let a = solve(&mut p, policy, command == "plan")?;
+            let a = solve(&mut p, policy, command != "analyze")?;
             if env::var_os("IMRE_TIMINGS").is_some() {
                 eprintln!("analysis_us={}", start.elapsed().as_micros());
+            }
+            if command == "survey" {
+                if dump {
+                    return Err(
+                        "survey produces a compact JSON report and does not accept --dump".into(),
+                    );
+                }
+                return survey::run(&p, &a);
             }
             report(&p, &a, dump && command == "analyze");
             if !a.issues.is_empty() {

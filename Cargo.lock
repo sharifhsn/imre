@@ -774,6 +774,7 @@ dependencies = [
  "imre-layout",
  "imre-native",
  "imre-opt",
+ "serde_json",
  "sha2",
  "tempfile",
 ]

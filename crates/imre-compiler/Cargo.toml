@@ -11,6 +11,8 @@ name = "imre"
 path = "src/main.rs"
 
 [dependencies]
+# Match the frontend's feature set to keep one warm dependency build.
+serde_json = { version = "=1.0.151", default-features = false, features = ["std"] }
 imre-native = { path = "../imre-native" }
 sha2 = {version = "=0.11.1", default-features = false}
 imre-ir = { path = "../imre-ir" }

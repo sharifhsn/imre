@@ -279,10 +279,18 @@ pub struct Analysis {
     /// Each store in this map initializes its lexical binding once per invocation.
     pub immutable_cells: BTreeMap<Site, Value>,
     pub issues: Vec<Problem>,
+    pub(crate) issue_sites: Vec<Site>,
     pub stats: Statistics,
 }
 
 impl Analysis {
+    /// SSA coordinates are exact even for cloned functions and operations
+    /// sharing a span. Keep the side column sparse and out of every fact.
+    pub fn diagnostics(&self) -> impl Iterator<Item = (Site, &Problem)> {
+        debug_assert_eq!(self.issues.len(), self.issue_sites.len());
+        self.issue_sites.iter().copied().zip(&self.issues)
+    }
+
     pub(crate) fn new(p: &Program, policy: Policy) -> Self {
         let frames = vec![Frame::default(); p.functions.len()];
         Self {
@@ -311,6 +319,7 @@ impl Analysis {
             observed_functions: BTreeSet::new(),
             immutable_cells: BTreeMap::new(),
             issues: vec![],
+            issue_sites: vec![],
             stats: Statistics::default(),
         }
     }

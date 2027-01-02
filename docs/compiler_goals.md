@@ -5,6 +5,16 @@ compiler, runtime and benchmark work. A passing component test gives evidence
 for that component. Only a complete application run establishes application
 compatibility.
 
+## Engineering priorities
+
+Maximize useful progress per engineering hour. Use the [scorecard](rewrite/scorecard.md)
+to identify shared constraints across workloads. Profile dominant costs,
+keep the local Ruff checkout and Cargo feature set warm, and aim for
+seconds to a useful test result. Use a minimal reproducer during edits,
+focused differentials when a capability lands, broader regression checks
+at architectural checkpoints and comprehensive verification before
+release. Retain negative evidence and separate correctness from throughput.
+
 ## Priorities
 
 Ordinary feature development is suspended for the architectural rewrite.

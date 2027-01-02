@@ -1,6 +1,7 @@
 use crate::{Analysis, Fact, Kind, Observation as Obs, Place, Site};
 use imre_ir::{BlockId, Body, EdgeId, Func, Op, Policy, Program, Symbol, Term, Unwind, Value};
-use std::collections::{HashMap, HashSet, VecDeque};
+mod dependencies;
+use dependencies::{Dependencies, Queue};
 
 mod calls;
 mod transfer;
@@ -25,11 +26,8 @@ struct Solver<'a> {
     limits: crate::induction::Limits,
     out: Analysis,
     current: Task,
-    queue: VecDeque<Task>,
-    pending: HashSet<Task>,
-    users: HashMap<Key, Vec<Task>>,
-    changes: HashMap<Key, usize>,
-    messages: HashSet<Site>,
+    queue: Queue,
+    subscriptions: Dependencies,
     unresolved: std::collections::BTreeMap<Site, Symbol>,
     local_effects: Vec<std::collections::BTreeSet<Obs>>,
 }
@@ -77,11 +75,8 @@ fn propagate(
         limits,
         out: Analysis::new(p, policy),
         current: entry,
-        queue: VecDeque::new(),
-        pending: HashSet::new(),
-        users: HashMap::new(),
-        changes: HashMap::new(),
-        messages: HashSet::new(),
+        queue: Queue::new(p.functions.len()),
+        subscriptions: Dependencies::new(p.functions.len()),
         unresolved: Default::default(),
         local_effects: vec![Default::default(); p.functions.len()],
     };
@@ -93,14 +88,13 @@ fn propagate(
         .sum::<usize>();
     let budget = n.saturating_mul(256).max(16384);
     loop {
-        while let Some(next) = s.queue.pop_front() {
+        while let Some(next) = s.queue.pop() {
             if s.out.stats.transfers > budget {
                 return Err(format!(
                     "analysis budget of {budget} block transfers exceeded, no proof published"
                 ));
             }
             s.current = next;
-            s.pending.remove(&next);
             s.out.stats.transfers += 1;
             s.run_block();
         }
@@ -163,26 +157,23 @@ impl<'a> Solver<'a> {
             value,
         }
     }
-    fn schedule(&mut self, key: Task) {
-        if self.pending.insert(key) {
-            self.queue.push_back(key);
-            self.out.stats.peak_queue = self.out.stats.peak_queue.max(self.queue.len());
-        }
-    }
     fn activate(&mut self, key: Task) {
         let frame = &mut self.out.frames[key.function.index()];
         if !frame.reachable() {
             debug_assert_eq!(key.block, Body::ENTRY);
-            frame.allocate(&self.p.function(key.function).body);
+            let body = &self.p.function(key.function).body;
+            frame.allocate(body);
+            self.subscriptions.enter(key.function, body);
+            self.queue.enter(key.function, body);
         }
         let live = &mut frame.blocks[key.block.index()];
         if !*live {
             *live = true;
-            self.schedule(key);
+            self.queue.schedule(key, &mut self.out.stats);
         }
     }
     fn watch(&mut self, key: Key) {
-        let list = self.users.entry(key).or_default();
+        let list = &mut self.subscriptions.cell(key).users;
         if !list.contains(&self.current) {
             list.push(self.current);
             self.out.stats.subscriptions += 1;
@@ -190,8 +181,8 @@ impl<'a> Solver<'a> {
     }
     fn notify(&mut self, key: Key) {
         self.out.stats.changes += 1;
-        for i in 0..self.users.get(&key).map_or(0, Vec::len) {
-            self.schedule(self.users[&key][i]);
+        for &task in &self.subscriptions.cell(key).users {
+            self.queue.schedule(task, &mut self.out.stats);
         }
     }
 
@@ -219,14 +210,14 @@ impl<'a> Solver<'a> {
         } else {
             fact
         };
-        let count = self.changes.entry(key).or_default();
+        let count = &mut self.subscriptions.cell(key).expansions;
         // Only a cell with repeatedly expanding integer bounds pays the
         // widening cost. A late type or slot must still propagate.
         let previous = old.interval;
         let widen = *count >= 5;
         if old.join(fact, widen, wrap) {
             if old.interval != previous {
-                *count += 1;
+                *count = count.saturating_add(1);
                 if widen {
                     self.out.stats.widenings += 1;
                 }
@@ -260,7 +251,10 @@ impl<'a> Solver<'a> {
         self.out.value(site).clone()
     }
     fn issue(&mut self, site: Site, message: impl Into<String>) {
-        if self.messages.insert(site) {
+        if !std::mem::replace(
+            &mut self.subscriptions.cell(Key::Value(site)).diagnosed,
+            true,
+        ) {
             self.out
                 .issues
                 .push(self.p.at(site.function, site.value, message));

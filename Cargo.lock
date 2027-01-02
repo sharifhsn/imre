@@ -720,6 +720,7 @@ name = "imre-analysis"
 version = "0.2.2"
 dependencies = [
  "imre-ir",
+ "rustc-hash",
  "ty_mro",
 ]
 

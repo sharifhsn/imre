@@ -8,6 +8,7 @@ license.workspace = true
 
 [dependencies]
 ty_mro.workspace = true
+rustc-hash = "2"
 imre-ir = { path = "../imre-ir" }
 
 [lints]

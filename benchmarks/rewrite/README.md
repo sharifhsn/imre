@@ -421,3 +421,21 @@ larger timing changes illustrate run-to-run variability.
 | Primes | wrap64 | 60.02 | 8.42 | 67.53 | 12/12 | 12/12 | 20,616,860 | 16,608 | 640 |
 
 Neither Go policy has demonstrated a reliable wall-time win.
+
+## Compact effects and dense dependency cells
+
+Two independent six-pair comparisons use the same driver and roots as
+[verification reuse](#reusing-verification-across-context-changes). Each
+starts from the loop-bounds compiler. The first measures compact effects
+alone. The second also changes the work queue, subscriber storage and
+abstract memory lookup. The host was faster in the second batch, so the
+differences between rows do not isolate the effect of the second change.
+
+| Batch | Analysis before → after | Command before → after | Peak KiB before → after |
+| --- | ---: | ---: | ---: |
+| [Compact effect sets](paired_effect_bits.json) | 3.662 → 2.771 s | 6.798 → 6.216 s | 160,148 → 160,446 |
+| [Both changes](paired_effect_cells.json) | 2.561 → 1.115 s | 4.415 → 2.982 s | 160,232 → 154,832 |
+
+Both comparisons retained the same complete analysis dump and diagnostics,
+including the 1,264 unresolved sites. Compact effects saved analysis time
+in five of six pairs. The combined change saved analysis time in all six.

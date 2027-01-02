@@ -423,3 +423,19 @@ from 30 to 21 checked binary operations. The coarse pass transferred
 scoped Rust tests, 42 passing scripts and 18 passing packages including
 UBSan and differential checks for growing a list during traversal,
 descending ranges and transient overflow.
+
+## Dependency and effect storage
+
+One ordered observation dictionary per revision enables word-at-a-time
+unions on the condensation graph. Each component keeps only its nonempty
+words. Cross-revision equality compares observations. A stress test
+checks overlaps, duplicate unions and clearing the accumulator against
+a tree-based reference. Subscriber lists and widening counters are now
+indexed by function and value. Abstract memory uses a sparse lookup
+table. Scheduling retains discovery order.
+
+The [six-pair comparison](../../benchmarks/rewrite/README.md#compact-effects-and-dense-dependency-cells)
+found a 56% median analysis reduction with identical facts, diagnostics
+and solver statistics. The generated Go C source matched in both modes.
+68 scoped Rust tests, Clippy and 60 differential examples passed. This
+build still recomputes the fixed point after changing a call route.

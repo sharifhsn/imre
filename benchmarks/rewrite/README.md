@@ -498,3 +498,23 @@ resolver. Do not add nested `GC_malloc_kind` calls. The short timings
 are sensitive to process startup, host load and timer resolution. These
 measure a compiler transformation on two focused kernels. Neither is
 part of the Codon results.
+
+## Contiguous simulation state refill
+
+Use `95feb8047` with the same command and saved first-native baseline as
+the [loop results](loop-limits/go/python/summary.json), `--case go --rounds 12`.
+Both policies returned 3162. Native differential coverage also compares
+640 groups of full-width, floating point and stepped draws for each of
+six signed seeds with CPython 3.14.5, including the refill boundaries.
+
+| Policy | Imre ms | Codon ms | Wins by process / timed region | Guest instructions | Binary bytes | Peak KiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| [Python](contiguous-refill/go/python/summary.json) | 1,215.3 | 1,145.1 | 1/12, 1/12 | 5,051,862,862 | 43,568 | 2,944 |
+| [wrap64](contiguous-refill/go/wrap64/summary.json) | 1,151.8 | 1,134.2 | 7/12, 6/12 | 4,144,475,229 | 30,064 | 2,816 |
+
+The new refill exposes contiguous loads and stores to Clang. In both
+profiles `draw32` self instructions fell from 460,354,509 to 278,767,785.
+The Python binary grew from 39,464 bytes. List storage still recorded
+527,000 `GC_realloc` calls per process. The two batches were run under
+different host load. Neither policy demonstrates a clear runtime win
+against Codon.

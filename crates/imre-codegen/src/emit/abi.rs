@@ -565,6 +565,19 @@ fn list(out: &mut String, id: &str, item: &str, atomic: bool) {
         out,
         r#"
 struct obj_{id} {{ word n, capacity; {item} *data; }};
+// The exact length is known and no alias resizes this allocation.
+// The only pointer in a pointer-free row points back into this block.
+static inline {id} packed_{id}(word n) {{
+    const size_t a=__alignof__({item});
+    const size_t head=(sizeof(struct obj_{id}) + a-1) & ~(a-1);
+    size_t bytes=bytes_for(n,sizeof({item}));
+    if (bytes>PTRDIFF_MAX-head) fail("MemoryError","list is too large");
+    unsigned char *base=(unsigned char*){alloc}(head+bytes);
+    {id} r=({id})base;
+    r->n=0; r->capacity=-1;
+    r->data=n ? ({item}*)(base+head) : NULL;
+    return r;
+}}
 static inline {id} new_{id}(word reserve) {{
     {id} r=({id})heap(sizeof(*r));
     if (reserve) {{
@@ -575,6 +588,7 @@ static inline {id} new_{id}(word reserve) {{
 }}
 static inline void reserve_{id}({id} r, word n) {{
     if (n<=r->capacity) return;
+    if (r->capacity<0) fail("RuntimeError","invalid resize of fixed storage");
     word cap=r->capacity<4 ? 4 : r->capacity;
     if (cap<=(INT64_MAX/2) && cap<n) cap*=2;
     if (cap<n) cap=n;

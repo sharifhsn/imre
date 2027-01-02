@@ -1802,3 +1802,21 @@ taskset -c "$CPU" python3.14 -B benchmarks/integer_modes.py \
   --compiler "$IMRE" --clang "$CLANG" --codon "$CODON" --time "$TIME" \
   --apps "$tmp/apps" --output "$tmp/partition" --case set_partition --rounds 12
 ```
+
+### Runtime-sized list storage
+
+At the same input, [default](partition-storage/set_partition/python/summary.json)
+won 11 of 12 process comparisons with Codon and [wrap64](partition-storage/set_partition/wrap64/summary.json)
+won 12. Median process times were 62.27 vs 88.10 ms and 47.83 vs
+78.21 ms respectively. The previous compiler, fd7165e87, was remeasured
+in each round (106.85 and 81.65 ms). Imre beat it in all 24 pairs.
+Callgrind counted 315.62M and 272.25M instructions. Both policies now
+made 805,606 GC allocations. Sorting and the source text are unchanged.
+Recreate the baseline above at fd7165e87. Then run the new compiler
+with those same binaries and sources.
+
+```sh
+taskset -c "$CPU" python3.14 -B benchmarks/rewrite/compare.py \
+  --compiler "$IMRE" --clang "$CLANG" --time "$TIME" --base "$tmp/partition" \
+  --apps "$tmp/apps" --output "$tmp/placement" --case set_partition --rounds 12
+```

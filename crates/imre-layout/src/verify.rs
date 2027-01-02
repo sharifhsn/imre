@@ -209,8 +209,15 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                     {
                         return Err(err("invalid list buffer proof".into()));
                     }
-                    let allocates = inst.allocation == crate::Allocation::Buffer
-                        || matches!(inst.action, Action::Iterator | Action::New(..))
+                    if inst.allocation == crate::Allocation::Packed
+                        && (tags.is_some() || !p.packed_candidate(site))
+                    {
+                        return Err(err("packed list lacks a stable extent".into()));
+                    }
+                    let allocates = matches!(
+                        inst.allocation,
+                        crate::Allocation::Buffer | crate::Allocation::Packed
+                    ) || matches!(inst.action, Action::Iterator | Action::New(..))
                         || (matches!(inst.action, Action::Member(imre_analysis::Member::View(_)))
                             && matches!(
                                 p.types.get(inst.ty),
@@ -294,7 +301,9 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                         Action::Member(imre_analysis::Member::Sort)
                             if !p.types.sortable(input_type()) =>
                         {
-                            return Err(err("sort() needs a list with a native total order".into()));
+                            return Err(
+                                err("sort() needs a list with a native total order".into()),
+                            );
                         }
                         Action::Native(imre_ir::Builtin::Type)
                             if args.len() == 2

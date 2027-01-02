@@ -120,6 +120,7 @@ impl Emit<'_> {
         how: &imre_analysis::Section,
         args: &[View],
         dst: &View,
+        placement: Allocation,
         out: &mut String,
     ) -> ResultC<()> {
         use imre_analysis::Section;
@@ -177,7 +178,7 @@ impl Emit<'_> {
         )
         .unwrap();
         match how {
-            Section::List | Section::Arguments => self.read_section(src, dst, out)?,
+            Section::List | Section::Arguments => self.read_section(src, dst, placement, out)?,
             Section::Delete => {
                 writeln!(out," delete_items({x}->data,sizeof(*{x}->data),{x}->n,part); {x}->n-=part.count; {y}=0;").unwrap();
             }
@@ -191,17 +192,19 @@ impl Emit<'_> {
         Ok(())
     }
 
-    fn read_section(&self, src: &View, dst: &View, out: &mut String) -> ResultC<()> {
+    fn read_section(
+        &self,
+        src: &View,
+        dst: &View,
+        placement: Allocation,
+        out: &mut String,
+    ) -> ResultC<()> {
         let Layout::List(to, _) = self.layout(dst.ty) else {
             return Err("expected list slice".into());
         };
         let (x, y) = (&src.code, &dst.code);
-        writeln!(
-            out,
-            " {y}=new_{}(part.count); {y}->n=part.count;",
-            t(dst.ty)
-        )
-        .unwrap();
+        self.list_storage(dst, "part.count", placement, out)?;
+        writeln!(out, " {y}->n=part.count;").unwrap();
         let element = match self.layout(src.ty) {
             Layout::Argv => View::new(Ty::TEXT, "argument(section_offset(part,i))"),
             Layout::List(from, _) => {

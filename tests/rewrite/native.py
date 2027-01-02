@@ -87,6 +87,43 @@ def widened_calls():
 
 
 SAME = {
+    "slice-storage": """
+        def piece(items, n):
+            return items[:n]
+        def use(items, n):
+            block=piece(items,n)
+            if block:
+                block[0]=999
+            return len(block)
+        a = list(range(170))
+        for n in [0,1,100,50,165,5]:
+            print(use(a,n),len(a),a[0])
+    """,
+    "slice-storage-aliased": """
+        def grow(x):
+            x.extend([55,56])
+        def rows(items):
+            for n in [0, 1, 67, 7]:
+                part=items[:n]
+                yield part
+        source = list(range(100))
+        values = list(rows(source))
+        for row in values:
+            before=len(row)
+            grow(row)
+            print(before,len(row),row[-1])
+        print(source[-1])
+    """,
+    "slice-storage-retained": """
+        def leaves():
+            seed=[[0],[1],[2],[3]]
+            for i in range(80):
+                yield seed[::-1] + [[i]]
+        retained=list(leaves())
+        retained[0][0].append(42)
+        for i in (0, 10, 79):
+            print(retained[i])
+    """,
     "order-short": """
         a = [2]
         b = [2]

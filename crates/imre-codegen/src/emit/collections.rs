@@ -38,7 +38,7 @@ impl Emit<'_> {
         action: &Action,
         args: &[View],
         dst: &View,
-        buffered: bool,
+        placement: Allocation,
         out: &mut String,
     ) -> ResultC<()> {
         let v = &dst.code;
@@ -73,7 +73,7 @@ impl Emit<'_> {
             List | Set | Dict => {
                 match self.layout(dst.ty) {
                     Layout::List(item, extent) => {
-                        if !buffered {
+                        if placement != Allocation::Buffer {
                             match extent {
                                 Extent::Inline(_) => {
                                     let alloc = if abi::pointer_free(&self.p.types, *item) {
@@ -84,7 +84,7 @@ impl Emit<'_> {
                                     writeln!(out, " {v}=({id}){alloc}(sizeof(*{v}));").unwrap();
                                 }
                                 Extent::Resizable => {
-                                    writeln!(out, " {v}=new_{id}({});", args.len()).unwrap()
+                                    self.list_storage(dst, &args.len().to_string(), placement, out)?
                                 }
                             }
                         }

@@ -14,6 +14,9 @@ pub enum Allocation {
     Frame,
     Managed,
     Buffer,
+    /// The header and exact runtime extent share one managed allocation.
+    /// The list may escape and be mutated, but no alias resizes it.
+    Packed,
     Region,
 }
 
@@ -115,17 +118,48 @@ impl crate::Plan<'_> {
         (root.function == f && root != buf.owner).then_some(buf)
     }
 
-    pub(super) fn buffer_candidate(&self, root: Site) -> Option<(Buffer, usize)> {
-        let x = self.analysis.exposure.get(&root)?;
-        if x.resized {
+    /// A fresh list with its entire extent known before writing any
+    /// elements. List builders have a hint, not an exact final length.
+    fn exact_list(&self, root: Site) -> Option<&crate::Inst> {
+        let exposure = self.analysis.exposure.get(&root)?;
+        if root != Site::new(root.function, root.value) || exposure.resized || exposure.unknown {
             return None;
         }
+        let fact = self.analysis.value(root);
+        if fact.kind() != Some(imre_analysis::Kind::List) || fact.sites.only() != Some(root) {
+            return None;
+        }
+        let inst = self.body(root.function).inst(root.value);
+        match inst.action {
+            Action::List => Some(inst),
+            Action::Section(ref section)
+                if matches!(
+                    **section,
+                    imre_analysis::Section::List | imre_analysis::Section::Arguments
+                ) =>
+            {
+                Some(inst)
+            }
+            Action::Sequence(op) if !op.in_place() => Some(inst),
+            _ => None,
+        }
+    }
+    pub(super) fn packed_candidate(&self, root: Site) -> bool {
+        self.exact_list(root).is_some_and(|inst| {
+            matches!(
+                self.types.get(inst.ty),
+                Layout::List(_, crate::Extent::Resizable)
+            )
+        })
+    }
+    pub(super) fn buffer_candidate(&self, root: Site) -> Option<(Buffer, usize)> {
+        let inst = self.exact_list(root)?;
+        let x = self.analysis.exposure.get(&root)?;
         let owner = if x.frame_local() {
             root
         } else {
             x.destination?
         };
-        let inst = self.body(root.function).inst(root.value);
         let Layout::List(item, _) = self.types.get(inst.ty) else {
             return None;
         };
@@ -147,7 +181,7 @@ impl crate::Plan<'_> {
                 .args(root.value)
                 .len()
                 .max(1),
-            Action::Sequence(op) if !op.in_place() => 512 / width,
+            Action::Sequence(_) | Action::Section(_) => 512 / width,
             _ => return None,
         };
         let bytes = capacity.checked_mul(width)?;
@@ -165,17 +199,20 @@ impl crate::Plan<'_> {
 
     pub(super) fn place_buffers(&mut self, budgets: &mut [Budget]) {
         for &root in self.analysis.exposure.keys() {
-            if let Some((buf, cost)) = self.buffer_candidate(root) {
-                let b = &mut budgets[buf.owner.function.index()];
-                if !b.reserve(cost) {
-                    continue;
-                }
+            let placement = if let Some((buf, cost)) = self.buffer_candidate(root)
+                && budgets[buf.owner.function.index()].reserve(cost)
+            {
                 self.buffers.insert(root, buf);
-                self.bodies[root.function.index()].as_mut().unwrap().values[root.value.index()]
-                    .as_mut()
-                    .unwrap()
-                    .allocation = Allocation::Buffer;
-            }
+                Allocation::Buffer
+            } else if self.packed_candidate(root) {
+                Allocation::Packed
+            } else {
+                continue;
+            };
+            self.bodies[root.function.index()].as_mut().unwrap().values[root.value.index()]
+                .as_mut()
+                .unwrap()
+                .allocation = placement;
         }
     }
 }

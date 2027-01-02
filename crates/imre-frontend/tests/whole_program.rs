@@ -2386,3 +2386,33 @@ fn only_unanimous_literal_products_prove_a_comparison() {
         assert_eq!(a.frames[1].result.truth(), expected, "{body}");
     }
 }
+
+#[test]
+fn stable_size_allows_escaping_lists_but_never_reallocation_of_interior_data() {
+    use imre_layout::{Action, Allocation};
+    let p = program(
+        "def grow(x): x.append(42)\na=list(range(100))\nb=a[:7]\nc=a[::2]\nretained=[b,c]\ngrow(c)\nb[0]=12\nprint(retained)\n",
+    );
+    for mode in [Integers::Python, Integers::Wrap64] {
+        let a = solve(&p, mode);
+        let mut plan = imre_layout::lower(&p, &a).unwrap();
+        let slices: Vec<_> = plan.bodies[0]
+            .as_mut()
+            .unwrap()
+            .values
+            .iter_mut()
+            .flatten()
+            .filter(|i| matches!(i.action, Action::Section(_)))
+            .collect();
+        let [fixed, growing]: [_; 2] = slices.try_into().ok().unwrap();
+        assert_eq!(fixed.allocation, Allocation::Packed);
+        assert_eq!(growing.allocation, Allocation::None);
+        growing.allocation = Allocation::Packed;
+        assert!(
+            imre_layout::check(&plan)
+                .unwrap_err()
+                .message
+                .contains("packed list")
+        );
+    }
+}

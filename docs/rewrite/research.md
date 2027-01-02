@@ -1517,3 +1517,18 @@ specialize comparisons with a total, side-effect-free native order.
 Track nested reads through tuples and lists, preserve shallow aliases,
 and reject arbitrary keys, NaN-capable floats and user-defined comparison
 hooks until their call, exception and mutation semantics can be honored.
+
+### Known size and escaping storage
+
+[Codon's list](https://github.com/exaloop/codon/blob/e0cf82cc62ac48e70a458a2d4c6886410482be51/stdlib/internal/types/collections/list.codon#L330)
+copies two spans at a known size. Its growth routine needs the base
+of a separately resizable buffer. Apply the lifetime rules above to a
+different question. A slice, repetition or concatenation can escape,
+be sorted or have its elements replaced and still have a stable length.
+For such a site place header and elements in one block. An interior data
+address must never go to GC_realloc. Recheck the exposure and producer
+in the physical verifier and tag this capacity as ineligible for growth.
+Atomic storage is valid only when the payload has no outgoing pointers.
+Short local slices can instead use budgeted caller or frame storage,
+with an exact managed allocation on spill. Resized aliases, unknown
+effects and builders with approximate sizes keep their growable buffers.

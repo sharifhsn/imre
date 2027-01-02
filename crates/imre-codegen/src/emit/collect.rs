@@ -122,7 +122,7 @@ impl Emit<'_> {
                 imre_analysis::ListOp::Extend,
                 &[dst.clone(), x.clone()],
                 &View::new(dst.ty, "extended"),
-                false,
+                Allocation::None,
                 out,
             )?;
         } else {

@@ -153,7 +153,7 @@ impl Emit<'_> {
                     writeln!(out, " {dest}=result_space;").unwrap()
                 }
             }
-            Allocation::None => (),
+            Allocation::None | Allocation::Packed => (),
         }
         let rhs = match &inst.action {
             Metadata(imre_analysis::Metadata::Class) => self.type_of(&args[0], dst)?,
@@ -693,13 +693,7 @@ impl Emit<'_> {
                 self.native(*b, &args[1..], named, result, out)?
             }
             Sequence(plan) => {
-                self.sequence(
-                    *plan,
-                    args,
-                    result,
-                    inst.allocation == Allocation::Buffer,
-                    out,
-                )?;
+                self.sequence(*plan, args, result, inst.allocation, out)?;
                 return Ok(());
             }
             ReuseIterator => self.convert(args.last().unwrap(), dst)?,
@@ -739,7 +733,7 @@ impl Emit<'_> {
                     format!("((bits)({s})<=UINT64_C({limit}))")
                 }
             }
-            Section(plan) => return self.section(plan, args, result, out),
+            Section(plan) => return self.section(plan, args, result, inst.allocation, out),
             Tuple
             | List
             | ListBuilder(_)
@@ -756,13 +750,7 @@ impl Emit<'_> {
             | Completion
             | Ready
             | Item => {
-                return self.collection(
-                    &inst.action,
-                    args,
-                    result,
-                    inst.allocation == Allocation::Buffer,
-                    out,
-                );
+                return self.collection(&inst.action, args, result, inst.allocation, out);
             }
         };
         writeln!(out, " {dest} = {rhs};").unwrap();
@@ -868,7 +856,7 @@ impl Emit<'_> {
                         }
                         (Action::Dict, v)
                     };
-                    self.collection(&action, &values, &pack, false, out)?;
+                    self.collection(&action, &values, &pack, Allocation::None, out)?;
                     pack
                 }
                 Input::Default(n) => {

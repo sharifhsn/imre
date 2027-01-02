@@ -68,7 +68,7 @@ A plan alone never establishes a runtime win.
 | N-body | 6 | 74.58 / 87.00 | 65.31 / 79.88 | Process advantage, smaller inner timing margin |
 | Primes | 2 | 7.82 / 34.18 | 8.42 / 67.53 | Recorded reduced input won |
 | Spectral norm | 8 | 6.01 / 494.94 | 5.69 / 496.35 | Private computation reuse won |
-| Set partition | 3 | 88.28 / 72.16 | 72.68 / 72.16 | Input 12. Default loss, wrap64 inconclusive. Reduce slice and concatenation allocation |
+| Set partition | 3 | 62.27 / 88.10 | 47.83 / 78.21 | Input 12. First run lost, packed lists and local slices won 11/12 and 12/12. Test input 15 |
 | Mandelbrot | 0 | blocked | — | Native complex scalars |
 | Chaos | 0 | blocked | — | File contexts and arithmetic. [Codon pixel mismatch](../../benchmarks/codon_native/results/2027-01-01/chaos.json) |
 | Word count | 0 | blocked | — | File contexts, text iteration and mapping |

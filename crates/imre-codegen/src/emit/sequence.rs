@@ -2,6 +2,28 @@ use super::*;
 use imre_analysis::ListOp;
 
 impl Emit<'_> {
+    /// A fresh list is initialized exactly once at its original SSA
+    /// definition. Spills share the same no-resize proof as a local room.
+    pub(super) fn list_storage(
+        &self,
+        dst: &View,
+        n: &str,
+        placement: Allocation,
+        out: &mut String,
+    ) -> ResultC<()> {
+        let id = t(dst.ty);
+        let r = &dst.code;
+        match placement {
+            Allocation::Buffer => {
+                writeln!(out, " if({n}>{r}->capacity) {r}=packed_{id}({n});").unwrap()
+            }
+            Allocation::Packed => writeln!(out, " {r}=packed_{id}({n});").unwrap(),
+            Allocation::None => writeln!(out, " {r}=new_{id}({n});").unwrap(),
+            _ => return Err("invalid list placement".into()),
+        }
+        Ok(())
+    }
+
     /// Copy after reserving the destination. Never cache a data pointer
     /// across growth, since the input may be the very same list.
     fn copy_list(
@@ -44,7 +66,7 @@ impl Emit<'_> {
         op: ListOp,
         args: &[View],
         dst: &View,
-        buffered: bool,
+        placement: Allocation,
         out: &mut String,
     ) -> ResultC<()> {
         let source = &args[op.source()];
@@ -60,10 +82,8 @@ impl Emit<'_> {
         }
         if op.in_place() {
             writeln!(out, " {r}={s}; reserve_{id}({r},total);").unwrap();
-        } else if buffered {
-            writeln!(out, " if(total>{r}->capacity) {r}=new_{id}(total);").unwrap();
         } else {
-            writeln!(out, " {r}=new_{id}(total);").unwrap();
+            self.list_storage(dst, "total", placement, out)?;
         }
         if op.both() {
             if !op.in_place() {

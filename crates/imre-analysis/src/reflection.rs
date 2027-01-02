@@ -90,6 +90,8 @@ impl Kind {
             Self::Exception => Self::ExceptionType,
             Self::Function(_) => Self::Implicit(I::Function),
             Self::Method(..) | Self::BoundClass(..) => Self::Implicit(I::Method),
+            Self::Property(_) => Self::Native(B::Property),
+            Self::PropertyEditor(..) => Self::Implicit(I::NativeFunction),
             Self::StaticMethod(_) => Self::Native(B::StaticMethod),
             Self::ClassMethod(_) => Self::Native(B::ClassMethod),
             Self::Module(_) => Self::Implicit(I::Module),

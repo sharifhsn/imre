@@ -6,6 +6,7 @@ use imre_analysis::{Analysis, analyze_verified as analyze};
 use imre_ir::{Func, Policy, VerifiedProgram};
 
 mod adapters;
+mod bindings;
 mod copies;
 mod expand;
 mod folds;

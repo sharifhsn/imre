@@ -7,11 +7,19 @@ use imre_ir::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Rule {
-    hook: Protocol,
-    contract: Contract,
-    truth: bool,
-    invert: bool,
     class: Class,
+    call: Invocation,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Invocation {
+    Hook {
+        hook: Protocol,
+        contract: Contract,
+        truth: bool,
+        invert: bool,
+    },
+    Property(Symbol, Accessor, Option<Value>),
 }
 
 #[derive(Clone, Copy)]
@@ -19,6 +27,7 @@ enum Goal {
     Text(Presentation),
     Length,
     Truth(bool),
+    Property(Symbol, Accessor, Option<Value>),
 }
 
 impl Goal {
@@ -37,6 +46,13 @@ impl Goal {
     fn on_class(self, p: &Program, a: &Analysis, c: Class) -> Option<Rule> {
         let missing = |name| a.special(p, c, name) == Resolution::Absent;
         let (hook, contract) = match self {
+            Goal::Property(n, field, value) => {
+                a.property(p, c, n)?;
+                return Some(Rule {
+                    class: c,
+                    call: Invocation::Property(n, field, value),
+                });
+            }
             Goal::Text(Presentation::Default) if missing("__format__") => {
                 (Protocol::DefaultStr, Contract::Text(Presentation::Str))
             }
@@ -53,11 +69,13 @@ impl Goal {
             return None;
         }
         Some(Rule {
-            hook,
-            contract,
-            truth: matches!(self, Goal::Truth(_)),
-            invert: matches!(self, Goal::Truth(true)),
             class: c,
+            call: Invocation::Hook {
+                hook,
+                contract,
+                truth: matches!(self, Goal::Truth(_)),
+                invert: matches!(self, Goal::Truth(true)),
+            },
         })
     }
 }
@@ -97,6 +115,9 @@ pub(super) fn resolve(
 fn expansion(p: &Program, a: &Analysis, fr: &Frame, body: &Body, v: Value) -> Option<Expansion> {
     let args = body.args(v);
     let direct = |goal: Goal, x| Some(Expansion::Value(x, goal.resolve(p, a, fr.fact(x))?));
+    if let Some((name, field)) = Accessor::from_op(body.op(v)) {
+        return direct(Goal::Property(name, field, args.get(1).copied()), args[0]);
+    }
     let keys: &[Symbol] = match body.op(v) {
         Op::Format(mode) => return direct(Goal::Text(mode), args[0]),
         Op::Truth => return direct(Goal::Truth(false), args[0]),
@@ -174,18 +195,40 @@ impl Writer<'_> {
     }
 
     fn invoke(&mut self, src: Value, rule: Rule) -> Value {
-        let method = self.emit(Op::Special(rule.hook), &[src]);
-        let ret = if rule.hook == Protocol::Format {
+        let (hook, contract, truth, invert) = match rule.call {
+            Invocation::Property(name, field, arg) => {
+                let function = self.emit(field.select(name), &[src]);
+                let result = if let Some(value) = arg {
+                    self.emit(Op::Call, &[function, src, value])
+                } else {
+                    self.emit(Op::Call, &[function, src])
+                };
+                // CPython discards any value returned by __set__ or __delete__.
+                return if field == Accessor::Get {
+                    result
+                } else {
+                    self.emit(Op::None, &[])
+                };
+            }
+            Invocation::Hook {
+                hook,
+                contract,
+                truth,
+                invert,
+            } => (hook, contract, truth, invert),
+        };
+        let method = self.emit(Op::Special(hook), &[src]);
+        let ret = if hook == Protocol::Format {
             let empty = self.emit(Op::Str(self.literals.empty), &[]);
             self.emit(Op::Call, &[method, empty])
         } else {
             self.emit(Op::Call, &[method])
         };
-        let mut result = self.emit(Op::Require(rule.contract), &[ret]);
-        if rule.truth && rule.contract == Contract::Length {
+        let mut result = self.emit(Op::Require(contract), &[ret]);
+        if truth && contract == Contract::Length {
             result = self.emit(Op::Truth, &[result]);
         }
-        if rule.invert {
+        if invert {
             result = self.emit(Op::Unary(Unary::Not), &[result]);
         }
         result
@@ -214,6 +257,13 @@ impl Writer<'_> {
             src = self.e.param(reject, self.loc);
         }
         let fallback = match route.goal {
+            Goal::Property(n, field, arg) => {
+                if let Some(v) = arg {
+                    self.emit(field.operation(n), &[src, v])
+                } else {
+                    self.emit(field.operation(n), &[src])
+                }
+            }
             Goal::Text(mode) => self.emit(Op::Format(mode), &[src]),
             Goal::Truth(true) => self.emit(Op::Unary(Unary::Not), &[src]),
             Goal::Truth(false) => self.emit(Op::Truth, &[src]),

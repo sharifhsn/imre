@@ -193,6 +193,7 @@ impl<'a> Selector<'a> {
             Kind::Argv => Ty::ARGV,
             Kind::Record(c) => self.types.insert(Layout::Record(c)),
             Kind::Method(f, c) => self.method(f, c)?,
+            Kind::Property(id) | Kind::PropertyEditor(id, _) => self.property_type(k, id)?,
             Kind::Function(f)
             | Kind::ClassMethod(f)
             | Kind::StaticMethod(f)

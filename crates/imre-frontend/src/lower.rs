@@ -42,6 +42,7 @@ struct Unit<'ast, 'db> {
     module: &'ast ruff_db::parsed::ParsedModuleRef,
     definitions: Vec<Code<'ast>>,
     shared: Option<HashSet<Symbol>>,
+    nested_writes: &'db [ast::name::Name],
     lexical: HashMap<FileScopeId, cells::Lexical>,
 }
 
@@ -88,14 +89,20 @@ pub(super) fn translate<'ast, 'db>(
     module_name: Symbol,
     module: &'ast ruff_db::parsed::ParsedModuleRef,
     index: &'db SemanticIndex<'db>,
-    nested: Option<&[ast::name::Name]>,
+    nested: Option<&'db ty_python_core::NestedModuleReferences>,
     db: &'db Database,
     origin: Option<ty_module_resolver::Module<'db>>,
 ) -> Result<(), Problem> {
     let file = ir.modules[&module_name].file;
     // Only a private script can exclude names proven local to its initializer.
     // A source module may be observed by other modules at any import boundary.
-    let shared = nested.map(|names| names.iter().map(|n| ir.names.intern(n.as_str())).collect());
+    let shared = nested.map(|refs| {
+        refs.names
+            .iter()
+            .map(|n| ir.names.intern(n.as_str()))
+            .collect()
+    });
+    let nested_writes = nested.map_or(&[][..], |refs| &refs.writes);
     let lexical = cells::collect(index, &mut ir.names);
     let mut unit = Unit {
         module,
@@ -107,6 +114,7 @@ pub(super) fn translate<'ast, 'db>(
         db,
         origin,
         shared,
+        nested_writes,
         definitions: vec![],
     };
     unit.function(Code::Module(module.suite()))?;
@@ -204,7 +212,13 @@ impl<'ast> Unit<'ast, '_> {
                 continue;
             }
             let key = self.ir.names.intern(symbol.name().as_str());
-            if module && self.shared.as_ref().is_none_or(|s| s.contains(&key)) {
+            if module
+                && (self.shared.as_ref().is_none_or(|s| s.contains(&key))
+                    || matches!(
+                        symbol.name().as_str(),
+                        "__name__" | "__package__" | "__file__"
+                    ))
+            {
                 continue;
             }
             if cells.contains_key(&key) {
@@ -216,9 +230,13 @@ impl<'ast> Unit<'ast, '_> {
                 ssa.put(key, empty);
             }
         }
-        if module && self.shared.is_none() {
-            // The importer supplies these bindings before executing source.
+        if module {
+            // Bind before evaluating source, even for a private script
+            // that can reassign or delete importer-supplied metadata.
             for key in ["__name__", "__package__", "__file__"] {
+                if self.stable_outer(key) {
+                    continue;
+                }
                 let op = self.module_constant(key).unwrap();
                 let value = ssa.emit(op, &[], Span::default());
                 ssa.emit(
@@ -269,6 +287,22 @@ impl<'ast> Unit<'ast, '_> {
             body: body.into(),
         });
         Ok(())
+    }
+
+    /// Only private scripts lack writes through module aliases. The
+    /// module place table alone misses a name first bound in a function
+    /// with a global declaration, including a conditional definition.
+    fn stable_outer(&self, name: &str) -> bool {
+        self.shared.is_some()
+            && !self
+                .index
+                .place_table(FileScopeId::global())
+                .symbol_by_name(name)
+                .is_some_and(|s| s.is_bound() || s.is_declared())
+            && self
+                .nested_writes
+                .binary_search_by(|n| n.as_str().cmp(name))
+                .is_err()
     }
 
     fn module_constant(&mut self, key: &str) -> Option<Op> {
@@ -430,15 +464,8 @@ impl<'ast> Lower<'_, 'ast, '_> {
     }
 
     fn load_global(&mut self, name: &str, key: Symbol, at: Span) -> Value {
-        let global = self
-            .unit
-            .index
-            .place_table(FileScopeId::global())
-            .symbol_by_name(name);
-        if !global.is_some_and(|s| s.is_bound() || s.is_declared()) {
-            if self.unit.shared.is_some()
-                && let Some(op) = self.unit.module_constant(name)
-            {
+        if self.unit.stable_outer(name) {
+            if let Some(op) = self.unit.module_constant(name) {
                 return self.ssa.emit(op, &[], at);
             }
             if let Some(builtin) = Builtin::named(name) {

@@ -16,6 +16,11 @@ pub enum Op {
     /// Implicit method binding starts at the type and never consults
     /// the instance namespace. The invocation remains an ordinary Call.
     Special(Protocol),
+    /// Select a raw accessor after proving data-descriptor precedence.
+    /// The caller supplies the instance as an explicit argument.
+    Getter(Symbol),
+    Setter(Symbol),
+    Deleter(Symbol),
     /// Validate the result of an implicit method after the call.
     Require(Contract),
     /// A single already-evaluated component of standard output.
@@ -119,6 +124,7 @@ pub enum Presentation {
 pub enum Builtin {
     Error(crate::ErrorClass),
     Print,
+    Property,
     StaticMethod,
     ClassMethod,
     Object,
@@ -221,6 +227,7 @@ impl Builtin {
         Some(match name {
             "print" => Print,
             "object" => Object,
+            "property" => Property,
             "staticmethod" => StaticMethod,
             "classmethod" => ClassMethod,
             "Ellipsis" => Ellipsis,
@@ -272,6 +279,7 @@ impl Builtin {
         Some(match self {
             Error(e) => e.name(),
             Object => "object",
+            Property => "property",
             StaticMethod => "staticmethod",
             ClassMethod => "classmethod",
             Type => "type",
@@ -387,6 +395,9 @@ impl Op {
                 | Self::Advance
                 | Self::Delegate(_)
                 | Self::CloseDelegate
+                | Self::Get(_)
+                | Self::Set(_)
+                | Self::Delete(_)
                 | Self::SetIndex
                 | Self::CallNamed(_)
                 | Self::Import(_)
@@ -435,10 +446,11 @@ impl Op {
             Param | None | Bool(_) | Int(_) | Float(_) | Str(_) | Bytes(_) | Import(_)
             | ImportChild(_) | Builtin(_) | Unbound(_) | DeleteGlobal(_) | Sent | Exception
             | ActiveError | Unsupported(_) | Cell(_) | Capture(_) => arity == 0,
-            Matches(_) | FitsIndex(_) | Format(_) | Special(_) | Require(_) | Output
-            | ListBuilder | ReadLocal(_) | ReadName(_) | StoreGlobal(_) | Get(_) | From(_)
-            | Delete(_) | Unary(_) | Truth | Unpack(_) | Iter | Advance | Ready | Item
-            | Completion | CloseDelegate | Project(_) | ReadCell | DeleteCell => arity == 1,
+            Matches(_) | FitsIndex(_) | Format(_) | Special(_) | Getter(_) | Setter(_)
+            | Deleter(_) | Require(_) | Output | ListBuilder | ReadLocal(_) | ReadName(_)
+            | StoreGlobal(_) | Get(_) | From(_) | Delete(_) | Unary(_) | Truth | Unpack(_)
+            | Iter | Advance | Ready | Item | Completion | CloseDelegate | Project(_)
+            | ReadCell | DeleteCell => arity == 1,
             Delegate(_) | Handles | Fallback | Set(_) | Binary(_) | Augment(_) | Compare(_)
             | Index | DeleteIndex | StoreCell => arity == 2,
             LoadGlobal(_) => arity <= 1,
@@ -461,11 +473,80 @@ impl Op {
         use Op::*;
         match self {
             Int(n) | Float(n) | Str(n) | Unbound(n) | ReadLocal(n) | ReadName(n)
-            | LoadGlobal(n) | Import(n) | StoreGlobal(n) | DeleteGlobal(n) | Get(n) | From(n)
-            | ImportChild(n) | Set(n) | Delete(n) | Unsupported(n) | Cell(n) | Capture(n) => {
-                Some(n)
-            }
+            | LoadGlobal(n) | Import(n) | StoreGlobal(n) | DeleteGlobal(n) | Get(n) | Getter(n)
+            | Setter(n) | Deleter(n) | From(n) | ImportChild(n) | Set(n) | Delete(n)
+            | Unsupported(n) | Cell(n) | Capture(n) => Some(n),
             _ => Option::None,
+        }
+    }
+}
+
+/// Independent property capabilities. A setter and a getter can have
+/// different signatures, source definitions and closure environments.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u8)]
+pub enum Accessor {
+    Get,
+    Set,
+    Delete,
+}
+
+impl Accessor {
+    pub const ALL: [Self; 3] = [Self::Get, Self::Set, Self::Delete];
+
+    pub fn index(self) -> usize {
+        self as usize
+    }
+
+    pub fn field(self) -> &'static str {
+        match self {
+            Self::Get => "fget",
+            Self::Set => "fset",
+            Self::Delete => "fdel",
+        }
+    }
+
+    pub fn editor(self) -> &'static str {
+        match self {
+            Self::Get => "getter",
+            Self::Set => "setter",
+            Self::Delete => "deleter",
+        }
+    }
+
+    /// Encode the projection in the opcode. A second payload would
+    /// widen every instruction, including unrelated scalar operations.
+    pub fn select(self, n: Symbol) -> Op {
+        match self {
+            Self::Get => Op::Getter(n),
+            Self::Set => Op::Setter(n),
+            Self::Delete => Op::Deleter(n),
+        }
+    }
+
+    pub fn selected(op: Op) -> Option<(Symbol, Self)> {
+        match op {
+            Op::Getter(n) => Some((n, Self::Get)),
+            Op::Setter(n) => Some((n, Self::Set)),
+            Op::Deleter(n) => Some((n, Self::Delete)),
+            _ => None,
+        }
+    }
+
+    pub fn operation(self, n: Symbol) -> Op {
+        match self {
+            Self::Get => Op::Get(n),
+            Self::Set => Op::Set(n),
+            Self::Delete => Op::Delete(n),
+        }
+    }
+
+    pub fn from_op(op: Op) -> Option<(Symbol, Self)> {
+        match op {
+            Op::Get(n) => Some((n, Self::Get)),
+            Op::Set(n) => Some((n, Self::Set)),
+            Op::Delete(n) => Some((n, Self::Delete)),
+            _ => None,
         }
     }
 }

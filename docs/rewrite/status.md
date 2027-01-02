@@ -5,6 +5,13 @@ The [goals](../compiler_goals.md), [recovery instructions](audit.md),
 are independent of the current build state. The reference implementation
 is available only from the tagged history.
 
+## Reading this log
+
+These checkpoints are chronological. [The latest property and module
+results](#property-values-and-the-resolution-of-module-names) include
+native execution and outstanding failures. Earlier sections describe
+intermediate states of the rewrite.
+
 ## Semantic IR
 
 The old compiler and embedded LLVM templates have been removed. This
@@ -1001,3 +1008,35 @@ The active Rust suite targets the rewrite crates. A separate attempt at
 compiler library. Seven files in the old driver tests still use that API.
 Their behavioral coverage and the release workflows remain restoration
 work. No legacy integration test is counted in the 198.
+
+## Property values and the resolution of module names
+
+The [fork's ty index](https://github.com/sharifhsn/ruff/commit/5a00796626f55dfc5cfd52919f4afabce90c42a4)
+now reports possible nested writes independently of the names used
+by nested scopes. Conditional and deleted globals, assignments through
+imported modules and initial module metadata have differential cases.
+The earlier compiler returned `2, 2` for two calls that conditionally
+installed a new global `len`. CPython and this revision return `2, 42`.
+A second bug went in the opposite direction. An unconditional user
+definition of `property` left the builtin in the callee set. Fixing
+both required separate lexical and flow proofs.
+
+[Property access](native.md#property-descriptors) now uses ordinary
+verified calls. The compact IR test rejected a first draft that widened
+every instruction. A separate alias test caught the need for an explicit
+name at publication time. The current implementation preserves the
+eight-byte operation limit and distinguishes a getter name, the last
+assigned name and a copy made before a later assignment. See
+[research](research.md#data-descriptors-publication-and-lexical-reachability).
+
+The fork passed 119 core tests and focused pre-commit checks. All 29
+new single-file cases passed both integer policies at O0 and O3 under
+combined ASan and UBSan with the local fork. A separate two-module
+test installs, reads and deletes a builtin override. The pinned build
+passed 205 Rust tests, strict Clippy on the rewrite targets, all 30
+new CPython comparisons and a two-round Black equivalence self-check.
+All 14 application executables remained
+byte-identical to the preceding checkpoint, two policies each for Go,
+primes, float, N-body, spectral norm, Fannkuch and sum.
+The [Black inventory](../../benchmarks/rewrite/README.md#property-access-on-the-black-dependency-graph)
+records both coverage gains and new failures.

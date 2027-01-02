@@ -25,6 +25,432 @@ def lines(*rows):
 
 
 SAME = {
+    "global-reader-writer": """
+        def read(): return len("abc")
+        def write():
+            global len
+            def len(x): return 19
+        print(read())
+        write()
+        print(read())
+    """,
+    "global-via-method": """
+        class A:
+            def change(self):
+                global len
+                def len(x): return 20
+            def size(self):
+                return len("xx")
+        a = A()
+        print(a.size())
+        a.change()
+        print(a.size())
+    """,
+    "global-private-name": """
+        print(__name__, __package__)
+        __name__ = "assigned"
+        __package__ = "new"
+        print(__name__, __package__)
+    """,
+    "global-conditional-name": """
+        def rename(flag):
+            global __name__
+            print(__name__)
+            if flag:
+                __name__ = "other"
+            print(__name__)
+        rename(False)
+        rename(True)
+        print(__name__)
+    """,
+    "property-published": """
+        def read(self): return 2
+        def change(self): return 3
+        p = property(read)
+        before = p.getter(change)
+        print(p.__name__, before.__name__)
+        class First:
+            one = p
+            two = p
+        print(p.__name__, before.__name__)
+        after = p.getter(change)
+        class Last:
+            last = p
+        print(First.one.__name__, Last.last.__name__, after.__name__)
+        print(First().one, Last().last, after.fget(First()))
+        try:
+            First().one=3
+        except AttributeError as e:
+            print(e)
+    """,
+    "property-unnamed": """
+        p = property()
+        try:
+            print(p.__name__)
+        except AttributeError as e:
+            print(e)
+        class C:
+            x=p
+        print(p.__name__)
+        try:
+            print(C().x)
+        except AttributeError as e:
+            print(e)
+    """,
+    "property-factory-names": """
+        def get(self):
+            return 7
+        def make():
+            return property(get)
+        first = make()
+        second = make()
+        print(first.__name__, second.__name__)
+        class One:
+            left = first
+        print(first.__name__, second.__name__)
+        class Two:
+            right = second
+        print(One.left.__name__, Two.right.__name__, One().left, Two().right)
+        try:
+            Two().right=3
+        except AttributeError as e:
+            print(e)
+    """,
+    "property-copy-sequence": """
+        def read(self):
+            return 2
+        def replace(self):
+            return 3
+        base = property(read)
+        class One:
+            x = base
+        def copy(p):
+            return p.getter(replace)
+        a=copy(base)
+        class Two:
+            y = base
+        b=copy(base)
+        print(a.__name__, b.__name__, base.__name__)
+        class Three:
+            z = a
+        print(a.__name__, b.__name__, base.__name__)
+    """,
+    "global-fallback-delete": """
+        print(len("abc"))
+        def len(obj): return 88
+        def clear():
+            global len
+            del len
+        print(len("abc"))
+        clear()
+        print(len("abc"))
+    """,
+    "global-fallback-conditional": """
+        def f(on):
+            global len
+            if on:
+                def len(x): return 42
+            print(len("ab"))
+        f(False)
+        f(True)
+    """,
+    "global-shadow-rebound": """
+        def len(x): return 5
+        def set_len():
+            global len
+            def len(x): return 7
+        print(len("a"))
+        set_len()
+        print(len("a"))
+    """,
+    "global-shadow-exception": """
+        def missing():
+            raise ValueError("test")
+        try:
+            missing()
+            def len(x): return 88
+        except ValueError:
+            print(len("xyz"))
+    """,
+    "property-get": """
+        class Counter:
+            def __init__(self, value):
+                self.value = value
+                self.calls = 0
+            @property
+            def doubled(self):
+                self.calls += 1
+                return self.value * 2
+        c = Counter(21)
+        print(c.doubled, c.calls)
+        c.value += 2
+        print(c.doubled, c.doubled, c.calls)
+        print(type(Counter.doubled) is property, Counter.doubled.fget(c), c.calls)
+    """,
+    "property-write": """
+        class Item:
+            def __init__(self, x):
+                self.amount = x
+            @property
+            def amount(self):
+                return self._amount
+            @amount.setter
+            def amount(self, value):
+                self._amount = value + 1
+                print("set", value)
+                return 200
+            @amount.deleter
+            def amount(self):
+                print("delete", self._amount)
+                self._amount = -1
+        a = Item(4)
+        print(a.amount)
+        a.amount += 10
+        print(a.amount)
+        del a.amount
+        print(a.amount)
+    """,
+    "property-inherited": """
+        class Base:
+            @property
+            def size(self):
+                return self._n
+        class Child(Base):
+            @Base.size.setter
+            def size(self, x):
+                self._n = x * 3
+        c = Child()
+        c.size = 14
+        print(c.size, Child.size.fget is Base.size.fget)
+        print(Base.size.fset is None, Child.size.fset.__name__)
+        print(Base.size is Child.size)
+    """,
+    "property-closure": """
+        def factory(offset):
+            def read(item):
+                return item.number + offset
+            def write(item, value):
+                item.number = value - offset
+            class Item:
+                x = property(read)
+                x = x.setter(write)
+            return Item
+        C = factory(5)
+        a = C()
+        a.x = 44
+        print(a.x, a.number, C.x.fget(a))
+        C.x.fset(a, 19)
+        print(a.number, a.x)
+    """,
+    "property-alias": """
+        from builtins import property as field
+        def old(obj):
+            return obj.value+1
+        def new(obj):
+            return obj.value*3
+        decl = field(old)
+        class C:
+            before = decl
+            after = decl.getter(new)
+            value = 8
+        print(C().before, C().after)
+        print(C.before.fget is old, C.after.fget is new)
+        print(C.before.fset is None, C.after.fdel is None)
+        print(C.before.__name__, C.after.__name__)
+    """,
+    "property-no-write": """
+        class A:
+            @property
+            def p(self):
+                return 4
+        class Child(A):
+            pass
+        a = Child()
+        try:
+            a.p = 6
+        except AttributeError as exc:
+            print(exc)
+        try:
+            del a.p
+        except AttributeError as exc:
+            print(exc)
+        print(a.p)
+    """,
+    "property-no-read": """
+        class A:
+            def put(self, value):
+                self.number = value
+            x = property(fset=put)
+        a = A()
+        a.x = 13
+        print(a.number)
+        try:
+            print(a.x)
+        except AttributeError as exc:
+            print(exc)
+    """,
+    "property-arguments": """
+        def field_read(obj):
+            return obj.val + 1
+        def field_write(obj, n):
+            obj.val = n
+        def field_delete(obj):
+            obj.val = 0
+        class C:
+            age = property(field_read, fdel=field_delete, doc="age", fset=field_write)
+        a = C()
+        a.age = 42
+        print(a.age)
+        del a.age
+        print(a.age)
+        print(C.age.fget.__name__, C.age.fset.__name__, C.age.fdel.__name__)
+    """,
+    "property-throws": """
+        class C:
+            @property
+            def value(self):
+                raise ValueError("read")
+            @value.setter
+            def value(self, n):
+                raise IndexError(n)
+            @value.deleter
+            def value(self):
+                raise ValueError("clear")
+        x = C()
+        try: print(x.value)
+        except ValueError as e: print(e)
+        try: x.value = 9
+        except IndexError as e: print(e)
+        try: del x.value
+        except ValueError as e: print(e)
+    """,
+    "property-order": """
+        class C:
+            def __init__(self):
+                self.n = 2
+            @property
+            def size(self):
+                print("read")
+                return self.n
+            @size.setter
+            def size(self, x):
+                print("write")
+                self.n = x
+        def get(c):
+            print("object")
+            return c
+        def value(n):
+            print("value")
+            return n
+        c = C()
+        get(c).size = value(4)
+        get(c).size += value(6)
+        print(c.size)
+    """,
+    "property-union": """
+        class A:
+            @property
+            def n(self):
+                return 10
+        class B:
+            def __init__(self, n):
+                self.n = n
+        class C:
+            @property
+            def n(self):
+                return 30
+        for obj in [A(),B(20),C()]:
+            print(obj.n)
+    """,
+    "property-override": """
+        class Base:
+            @property
+            def tag(self):
+                return 101
+        class Child(Base):
+            tag = 102
+        a = Child()
+        a.tag = 103
+        print(Base().tag, Child().tag, a.tag)
+    """,
+    "property-edit-copy": """
+        def a(item):
+            return 1
+        def b(item):
+            return 2
+        x = property(a)
+        edit = x.getter
+        y = edit(b)
+        print(edit.__self__ is x, x is not y)
+        class C:
+            left = x
+            right = y
+        print(C().left, C().right)
+        print(C.right.getter(None).fget is b)
+    """,
+    "property-dynamic-prefix": """
+        class Item:
+            def __init__(self, text):
+                self._prefix = text
+            @property
+            def prefix(self):
+                return self._prefix
+            @prefix.setter
+            def prefix(self, text):
+                self._prefix = text
+        class Group:
+            def __init__(self, children):
+                self.children = children
+            @property
+            def prefix(self):
+                if self.children:
+                    return self.children[0].prefix
+                return ""
+            @prefix.setter
+            def prefix(self, text):
+                if self.children:
+                    self.children[0].prefix = text
+        a = Item("start")
+        b = Group([a])
+        print(b.prefix)
+        b.prefix = "end"
+        print(a.prefix, b.prefix)
+    """,
+    "property-ambient": """
+        import sys
+        class C:
+            @property
+            def message(self):
+                return str(sys.exception())
+            @message.setter
+            def message(self, ignored):
+                print(str(sys.exception()))
+        a = C()
+        try:
+            raise ValueError("inside")
+        except ValueError:
+            print(a.message)
+            a.message = "x"
+    """,
+    "property-shadow": """
+        def property(fn):
+            return fn
+        class X:
+            @property
+            def x(self):
+                return 3
+        print(X().x())
+    """,
+    "property-blocked-call": """
+        class C:
+            @property
+            def x(self):
+                return 3
+        try:
+            print(C.x(C()))
+        except TypeError as exc:
+            print(exc)
+    """,
     "descriptor-not-present": """
         def run(x):
             return x

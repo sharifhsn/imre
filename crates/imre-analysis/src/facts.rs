@@ -42,6 +42,8 @@ pub enum Place {
     Cell(Site),
     Field(Class, Symbol),
     ClassMember(Class, Symbol),
+    Accessor(crate::Property, imre_ir::Accessor),
+    PropertyName(crate::Property),
     Element(Site),
     Component(Site, u32),
     Key(Site),
@@ -239,6 +241,7 @@ pub struct Analysis {
     pub cursor_classes: BTreeMap<Site, crate::ClassShape>,
     pub adapters: BTreeMap<Site, crate::Adapter>,
     pub projections: BTreeMap<Site, Projection>,
+    pub properties: crate::Properties,
     pub sections: BTreeMap<Site, Section>,
     pub memory: BTreeMap<Place, Fact>,
     /// All observed record allocations, grouped independently of their
@@ -276,6 +279,7 @@ impl Analysis {
             cursor_classes: BTreeMap::new(),
             adapters: BTreeMap::new(),
             projections: BTreeMap::new(),
+            properties: crate::Properties::default(),
             rejected: BTreeMap::new(),
             sections: BTreeMap::new(),
             memory: BTreeMap::new(),
@@ -306,6 +310,7 @@ impl Analysis {
     pub fn singleton(&self, kind: Kind) -> bool {
         match kind {
             Kind::Function(f) => self.unique_functions.contains(&f),
+            Kind::Property(id) => self.properties.info(id).unique,
             _ => kind.singleton(),
         }
     }

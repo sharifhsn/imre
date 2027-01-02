@@ -300,3 +300,31 @@ fn delegation_evaluates_once_and_keeps_the_cursor_live() {
     assert_eq!(points.len(), 1);
     assert!(points[0].saved.contains(&it));
 }
+
+#[test]
+fn builtin_shortcut_tracks_edits_to_nested_writes() {
+    let mut session = Session::new().unwrap();
+    for (statement, conditional) in [
+        ("return len", false),
+        ("global len\n if x:\n  def len(a): return 42", true),
+        ("global len\n return len", false),
+        ("global len\n del len", true),
+        ("len = 1", false),
+    ] {
+        let text =
+            format!("def read(): return len('abc')\ndef change(x):\n {statement}\nprint(read())\n");
+        let p = session.compile(source(&text)).unwrap();
+        verify(&p).unwrap();
+        let body = &p.function(Func::new(1)).body;
+        let lookup = body
+            .values()
+            .find(|&v| matches!(body.op(v),Op::LoadGlobal(n) if p.name(n)=="len"));
+        assert_eq!(lookup.is_some(), conditional, "{statement}");
+        if let Some(v) = lookup {
+            assert!(matches!(
+                body.op(body.args(v)[0]),
+                Op::Builtin(Builtin::Len)
+            ));
+        }
+    }
+}

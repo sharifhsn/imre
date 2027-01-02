@@ -15,6 +15,7 @@ import statistics
 import subprocess
 import sys
 import time
+from collections import Counter
 from pathlib import Path
 
 ENTRY = Path(__file__).with_name("black_entry.py").resolve()
@@ -111,7 +112,53 @@ def probe(opts, compiler, dump):
             raise ValueError("Missing analysis dump")
         info["dump"] = digest(facts)
         info["dump_bytes"] = len(facts)
-    return {**measures, "wall_ns": wall}, stats, info
+    return {**measures, "wall_ns": wall}, stats, info, diagnostics
+
+
+def diagnostic_changes(before, after):
+    """Preserve both source locations and repeats from specialized bodies."""
+    a, b = Counter(before), Counter(after)
+    return {
+        "distinct_before": len(a),
+        "distinct_after": len(b),
+        "unchanged_distinct": len(a.keys() & b.keys()),
+        "disappeared": {line: a[line] for line in sorted(a.keys() - b.keys())},
+        "appeared": {line: b[line] for line in sorted(b.keys() - a.keys())},
+        "changed_multiplicity": {
+            line: [a[line], b[line]]
+            for line in sorted(a.keys() & b.keys())
+            if a[line] != b[line]
+        },
+    }
+
+
+def check_inputs(opts, builds, result):
+    if opts.stdlib and result["stdlib"] != fingerprint(opts.stdlib):
+        raise ValueError("standard library changed during measurement")
+    if result["site"] != fingerprint(opts.site) or any(
+        digest(c.read_bytes()) != result["compilers"][k] for k, c in builds.items()
+    ):
+        raise ValueError("input changed during measurement")
+    if result["entry"] != digest(ENTRY.read_bytes()):
+        raise ValueError("entry point changed during measurement")
+
+
+def inventory(opts, builds, result):
+    """One analysis per build. Make no timing or equivalence claims."""
+    result["mode"] = "diagnostic inventory"
+    del result["rounds"]
+    messages = {}
+    for label, compiler in builds.items():
+        _, stats, info, diagnostics = probe(opts, compiler, False)
+        result["observations"][label] = {**info, "statistics": stats}
+        messages[label] = [line.decode("utf-8") for line in diagnostics]
+        print(label, info["counts"], flush=True)
+    changes = diagnostic_changes(messages["before"], messages["after"])
+    result["changes"] = changes
+    check_inputs(opts, builds, result)
+    opts.output.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    for group in ("appeared", "disappeared", "changed_multiplicity"):
+        print(group, len(changes[group]))
 
 
 def main():
@@ -120,7 +167,13 @@ def main():
     parser.add_argument("--after", required=True, type=Path)
     parser.add_argument("--site", required=True, type=Path)
     parser.add_argument("--stdlib", type=Path, help="CPython source library root")
-    parser.add_argument("--rounds", type=int, default=4)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--rounds", type=int, default=4)
+    mode.add_argument(
+        "--inventory",
+        action="store_true",
+        help="Record diagnostic changes once, without testing equivalence or timing",
+    )
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--time", default="/usr/bin/time")
     opts = parser.parse_args()
@@ -144,13 +197,16 @@ def main():
     }
     if opts.stdlib:
         result["stdlib"] = fingerprint(opts.stdlib)
+    if opts.inventory:
+        inventory(opts, builds, result)
+        return
     for k, c in builds.items():
-        _, stats, info = probe(opts, c, True)
+        _, stats, info, _ = probe(opts, c, True)
         result["observations"][k] = {**info, "statistics": stats}
     for i in range(opts.rounds):
         batch = {}
         for k in reversed(builds) if i % 2 else builds:
-            row, stats, info = probe(opts, builds[k], False)
+            row, stats, info, _ = probe(opts, builds[k], False)
             checks = {**info, "statistics": stats}
             if any(result["observations"][k][name] != x for name, x in checks.items()):
                 raise ValueError(f"Unstable result for {k} in round {i}")
@@ -168,12 +224,7 @@ def main():
     result["equivalent"] = all(
         before[field] == after[field] for field in ("counts", "diagnostics", "dump")
     )
-    if opts.stdlib and result["stdlib"] != fingerprint(opts.stdlib):
-        raise ValueError("standard library changed during measurement")
-    if result["site"] != fingerprint(opts.site) or any(
-        digest(c.read_bytes()) != result["compilers"][k] for k, c in builds.items()
-    ):
-        raise ValueError("input changed during measurement")
+    check_inputs(opts, builds, result)
     opts.output.write_text(json.dumps(result, indent=2) + "\n")
     print(result["medians"])
     if not result["equivalent"]:

@@ -1567,3 +1567,42 @@ The named GC_malloc counts (23 and 19) and executable sizes (31,944 and
 from avoiding whole eligible calls. The compiler still constructs and
 traverses trees on a miss. Workloads with no repeated keys can pay the
 extra key comparisons without gaining a hit.
+
+### Property access on the Black dependency graph
+
+The [diagnostic inventory](black-properties.json) compares the compiler
+at `4dd4db9ca` with the property and global-binding revision. Both use
+the same Black 26.12.0 source installation and CPython 3.14.5 library.
+The reference executes the unmodified formatter in safe mode. Imre
+still stops in analysis. This report measures coverage, not formatting
+time.
+
+```sh
+python3.14 -IB benchmarks/rewrite/black_graph.py \
+  --before "$BEFORE" --after "$AFTER" --site "$BLACK_SITE" \
+  --stdlib "$(python3.14 -IB -c 'import sysconfig; print(sysconfig.get_path("stdlib"))')" \
+  --time /usr/bin/time --inventory --output black-properties.json
+```
+
+| Observation | Before | After |
+|---|---:|---:|
+| Functions reached | 367 | 406 |
+| Blocks reached | 1,682 | 1,896 |
+| Calls | 1,983 | 2,038 |
+| Issues | 903 | 990 |
+| Distinct diagnostic lines | 853 | 937 |
+| Unresolved global `property` | 23 | 0 |
+
+Forty-five distinct messages disappeared and 129 appeared. Three
+messages had a different multiplicity. Each count includes the complete
+diagnostic text and source location after substituting the input roots.
+Internal IDs in a diagnostic can change between builds. An issue
+disappearing is not by itself proof of a fix. Check the newly reached
+functions and differential tests. In particular the new graph exposes
+37 unresolved property accessors, including uses of
+`abc.abstractmethod` in `typing`, Click and platformdirs.
+
+For timed compiler comparisons omit `--inventory`. The default path
+still checks stable summaries, complete fact dumps, diagnostic digests
+and input fingerprints, and fails on nonequivalent builds. An inventory
+performs one probe per compiler and records differences explicitly.

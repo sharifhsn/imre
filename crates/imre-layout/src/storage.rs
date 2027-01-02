@@ -162,6 +162,7 @@ pub struct Types {
     rows: Vec<Layout>,
     intern: HashMap<Layout, Ty>,
     pub(crate) direct_env: HashMap<Func, Ty>,
+    pub(crate) properties: HashMap<imre_analysis::Property, crate::PropertyShape>,
 }
 
 impl Default for Types {
@@ -170,6 +171,7 @@ impl Default for Types {
             rows: vec![],
             intern: HashMap::new(),
             direct_env: HashMap::new(),
+            properties: HashMap::new(),
         };
         for layout in [
             Layout::Erased,

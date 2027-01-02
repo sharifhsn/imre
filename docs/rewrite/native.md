@@ -869,3 +869,64 @@ custom metaclass lookup and general identity of a freshly created bound
 method require more capabilities. Supporting the implicit wrapper for
 `__new__` does not authorize bypassing a custom allocator during a
 constructor call. The existing construction checks still apply.
+
+## Property descriptors
+
+Construction is a regular call with evaluated arguments. A definition
+is interned by construction site. The three logical slots hold the
+getter, setter and deleter. A bound editor such as `p.setter` captures
+the descriptor. Invoking the editor creates an independent definition,
+retains the other functions and preserves any closed-over cells. The
+selected representation is empty for three closed targets and a typed
+aggregate for captured environments.
+
+A property is a data descriptor even if one or more accessors are
+absent. Class lookup returns the descriptor. For an instance, use the
+resolved class slot with its inheritance and presence proof. Each
+guarded receiver arm selects the raw function using `Getter`, `Setter`
+or `Deleter`, then invokes it with the instance explicitly. These three
+opcodes keep the header within eight bytes. The call retains the
+lexical exception context and ordinary evaluated argument order.
+A missing accessor raises AttributeError at the projection. Analysis
+runs again, so effects, mutation, exception edges and call bindings
+come from the executed body. Physical lowering rejects a remaining
+implicit property access that would bypass the descriptor.
+
+Property names illustrate demand-driven state. The name can be
+observed explicitly or in a missing-accessor error. A class publishes
+the final values of its members. Publishing a descriptor records its
+name, including through an alias held elsewhere. Editing a descriptor
+copies just the last explicit name at that point. Without one, the
+getter supplies its own name. Propagate demand backwards along copies,
+then propagate possible explicit names forward. Unobserved names need
+no runtime state. A single-visit site can use one static label.
+Repeated, separately published descriptors share a typed name cell
+only with their own aliases. A second object from the same source
+site receives a fresh cell.
+
+The current model requires stable Python-function targets or absent
+accessors. Custom descriptors, dynamic mutation of `__name__`,
+reflection on `__doc__`, replacement of a live descriptor, arbitrary
+class namespace ordering after deletion and re-insertion, and
+`__getattr__` recovery from a failing getter need further work.
+
+## Conditional global lookup
+
+The ty index returns the names that nested scopes reference and the
+smaller set that nested scopes can write. Both sets participate in
+incremental equality. Only a private script can fold a builtin when
+the name has no binding in the module and no possible nested write.
+A visible module can receive new attributes through aliases, even
+without a lexical definition. Its builtin remains a fallback. The
+source solver subscribes to the module slot and physical selection
+forwards the builtin directly if the closed program never supplies
+a value.
+
+Conversely a global store that dominates a lookup on the successful
+path excludes the fallback when no supported operation can delete
+the name. Exclude direct global deletions and possible attribute
+deletions through module aliases before applying that proof. The
+rewrite keeps the actual load, including its exceptional edge.
+Callbacks can still change the binding. A script that can replace
+importer-supplied metadata receives the original values before its
+first statement.

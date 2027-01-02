@@ -15,6 +15,7 @@ mod mapping;
 pub use mapping::function_map;
 mod native;
 mod numeric;
+mod properties;
 mod reflection;
 mod regions;
 mod reuse;

@@ -301,8 +301,11 @@ pub fn specialize(
     policy: Policy,
     budget: Option<Budget>,
 ) -> Result<(Analysis, Statistics), String> {
+    let mut stats = Statistics {
+        revised_bodies: crate::bindings::resolve(p)?,
+        ..Statistics::default()
+    };
     let mut a = analyze(p, policy)?;
-    let mut stats = Statistics::default();
     let mut budget = budget.unwrap_or_else(|| Budget::for_program(p, &a));
     let mut cache = BTreeMap::new();
     let mut guarded = false;

@@ -482,6 +482,17 @@ impl Builder {
         self.body.op(v)
     }
 
+    /// Keep the original global read and its exceptional edge, removing
+    /// only the fallback operand after proving the binding present.
+    pub fn require_global(&mut self, v: Value) -> Result<(), String> {
+        let inst = &mut self.body.insts[v.index()];
+        if !matches!(inst.op, Op::LoadGlobal(_)) || inst.args.end - inst.args.start != 1 {
+            return Err("expected a global read with a fallback".into());
+        }
+        inst.args.end = inst.args.start;
+        Ok(())
+    }
+
     /// Redirect a proved single operand and retire its original producer.
     /// Keep row IDs and source locations stable for independent rewrites.
     /// A local handler edge cannot be silently orphaned.

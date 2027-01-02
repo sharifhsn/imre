@@ -142,6 +142,8 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                             }
                             Action::Direct(call) => call.target == kind,
                             Action::Native(b) => kind == Kind::Native(*b),
+                            Action::PropertyMember(member) => matches!(body.op(v),Op::Get(n)
+                                if imre_analysis::PropertyMember::resolve(kind,p.program.name(n))==Some(*member)),
                             Action::FunctionAttribute(view) => matches!(body.op(v), Op::Get(n)
                                 if imre_analysis::FunctionView::attribute(kind, p.program.name(n)) == Some(*view)),
                             Action::Member(m) => kind == Kind::Member(*m),
@@ -212,6 +214,7 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                                 p.types.get(inst.ty),
                                 Layout::DictView { identity: true, .. }
                             ))
+                        || matches!(inst.action,Action::MakeProperty(id) if p.types.property_shape(id).is_ok_and(|shape|shape.name_cell.is_some()))
                         || matches!(inst.action,Action::Cell if matches!(p.types.get(inst.ty),Layout::Cell(_)))
                         || matches!(inst.action,Action::Function(target) if a.needs_environment(p.program,target)&&!p.direct_environment(target));
                     if allocates == (inst.allocation == crate::Allocation::None) {
@@ -522,6 +525,11 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                             {
                                 return Err(err("invalid rejected signature".into()));
                             }
+                        }
+                        Action::MakeProperty(_)
+                        | Action::PropertyMember(_)
+                        | Action::PropertyAccess { .. } => {
+                            p.verify_property(site, input_type(), inst).map_err(err)?;
                         }
                         Action::FunctionAttribute(view) => {
                             let (Op::Get(n), Layout::Target(k, _)) =

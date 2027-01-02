@@ -527,3 +527,23 @@ only one dependency's source has changed. Reuse the same target
 directory and pin once. The ty algorithm tests and one descriptor
 Markdown file were the first checks. The full Markdown run remained
 a separate integration check because this change also affects ty users.
+
+### Editing a query in ty
+
+For the nested-write change in `ty_python_core`, the fork's 119 core
+tests took 59.66 s including rebuilding on CPUs 2 and 3. The corresponding
+local Imre edit build using `tools/ruff_dev.py` with the core package at
+opt-level zero took 61.99 s and peaked at 801,864 KiB. This included
+several changed Imre crates and some time waiting on another Cargo
+command. Rebuilding from the [new public pin](https://github.com/sharifhsn/ruff/commit/5a00796626f55dfc5cfd52919f4afabce90c42a4)
+took 752.05 s with 752,824 KiB peak RSS on CPUs 0 and 1. The full
+differential suite was active on the other two CPUs during most of the
+latter build. These are individual developer observations with different
+load and compiler settings, not a controlled speedup estimate.
+
+The two binaries report identical coverage and issue counts on the
+[Black probe](../benchmarks/rewrite/README.md#property-access-on-the-black-dependency-graph).
+Use the unoptimized local dependency build for small reproducers. Its
+full graph construction took 126 s on one shared CPU. On the optimized
+dependency build even a fresh process can construct this graph in
+seconds. Keep the optimized dependency artifacts for full applications.

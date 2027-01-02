@@ -86,3 +86,63 @@ fn implicit_call_in_a_consumer_keeps_both_exception_environments() {
     }
     assert_eq!(calls, 1);
 }
+
+#[test]
+fn property_rewrites_publish_ordinary_call_effects() {
+    let (p, a, s) = run(
+        "class Item:\n @property\n def x(self): return self.n\n @x.setter\n def x(self,value): self.n=value\n @x.deleter\n def x(self): self.n=-1\na=Item()\na.x=9\nprint(a.x)\ndel a.x",
+    );
+    assert_eq!(s.expanded_protocols, 3);
+    let frame = a.frame(imre_ir::Program::ENTRY);
+    let code = &p.function(imre_ir::Program::ENTRY).body;
+    let class = imre_ir::Class::at(0);
+    let name = p.names.find("x").unwrap();
+    assert!(!a.memory.contains_key(&Place::Field(class, name)));
+    assert!(frame.may_write(Place::Field(class, p.names.find("n").unwrap())));
+    let mut parts = vec![];
+    for b in code.blocks().filter(|&b| frame.live(b)) {
+        for &v in code.ops(b) {
+            if let Some((n, part)) = imre_ir::Accessor::selected(code.op(v)) {
+                assert_eq!(name, n);
+                assert!(matches!(frame.fact(v).kind(), Some(Kind::Function(_))));
+                parts.push(part);
+            }
+        }
+    }
+    parts.sort();
+    assert_eq!(parts, imre_ir::Accessor::ALL);
+}
+
+#[test]
+fn property_class_access_does_not_call_the_getter() {
+    let (_, a, s) = run("class A:\n @property\n def x(self): print(5)\nprint(type(A.x).__name__)");
+    assert_eq!(s.expanded_protocols, 0);
+    assert!(!a.frame(Func::new(1)).reachable());
+}
+
+#[test]
+fn successful_global_store_excludes_only_the_outer_alternative() {
+    for (text, expected) in [
+        ("def len(x): return 5\nprint(len('x'))", vec![false]),
+        (
+            "print(len('x'))\ndef len(x): return 5\nprint(len('x'))",
+            vec![true, false],
+        ),
+        (
+            "def len(x): return 5\ndef clear():\n global len\n del len\nclear()\nprint(len('x'))",
+            vec![true],
+        ),
+    ] {
+        // A reader in another scope keeps the name shared with the module.
+        let (p, _, _) = run(&format!("def other():return len\n{text}"));
+        let code = &p.function(imre_ir::Program::ENTRY).body;
+        let actual = code
+            .values()
+            .filter_map(|v| match code.op(v) {
+                Op::LoadGlobal(n) if p.name(n) == "len" => Some(!code.args(v).is_empty()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(actual, expected, "{text}");
+    }
+}

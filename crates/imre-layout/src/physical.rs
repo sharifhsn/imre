@@ -78,6 +78,13 @@ pub enum Action {
     Loaded(Symbol),
     DefineClass(Class),
     FunctionAttribute(imre_analysis::FunctionView),
+    MakeProperty(imre_analysis::Property),
+    PropertyMember(imre_analysis::PropertyMember),
+    PropertyAccess {
+        owner: Class,
+        slot: Place,
+        field: imre_ir::Accessor,
+    },
     Lookup {
         name: Symbol,
         candidates: Box<[Place]>,
@@ -497,6 +504,15 @@ impl Selector<'_> {
         if self.a.rejected.contains_key(&(site, kind)) {
             return Ok(Action::Rejected(kind));
         }
+        if matches!(
+            kind,
+            Kind::Native(Builtin::Property) | Kind::PropertyEditor(..)
+        ) {
+            let Some(Kind::Property(id)) = self.a.value(site).kind() else {
+                return Err("unstable property construction".into());
+            };
+            return Ok(Action::MakeProperty(id));
+        }
         if let Some(name) = kind.noncallable() {
             return Ok(Action::NotCallable(name));
         }
@@ -598,6 +614,12 @@ impl Selector<'_> {
                         .ok_or("missing special name")?,
                 ),
                 (Op::Get(n), k)
+                    if let Some(member) =
+                        imre_analysis::PropertyMember::resolve(k, self.p.name(n)) =>
+                {
+                    Action::PropertyMember(member)
+                }
+                (Op::Get(n), k)
                     if let Some(view) =
                         imre_analysis::FunctionView::attribute(k, self.p.name(n)) =>
                 {
@@ -695,6 +717,13 @@ impl Selector<'_> {
             Op::Format(mode) => Action::Format(mode),
             Op::Output => Action::Output,
             Op::Require(contract) => Action::Require(contract),
+            access @ (Op::Getter(_) | Op::Setter(_) | Op::Deleter(_)) => {
+                let (n, part) = imre_ir::Accessor::selected(access).unwrap();
+                let Some(Kind::Record(owner)) = frame.fact(args[0]).kind() else {
+                    return Err("accessor requires a record".into());
+                };
+                self.property_action(owner, n, part)?
+            }
             Op::Special(hook) => {
                 let Some(Kind::Record(c)) = frame.fact(args[0]).without(Kind::None).kind() else {
                     return Err("special lookup needs a record".into());
@@ -737,6 +766,12 @@ impl Selector<'_> {
             }
             Op::StoreGlobal(n) => Action::Store(Place::Global(owner, n)),
             Op::DeleteGlobal(n) => Action::Delete(Place::Global(owner, n)),
+            Op::Get(n)
+                if let Some(k) = frame.fact(args[0]).kind()
+                    && let Some(m) = imre_analysis::PropertyMember::resolve(k, self.p.name(n)) =>
+            {
+                Action::PropertyMember(m)
+            }
             Op::Get(n)
                 if let Some(k) = frame.fact(args[0]).kind()
                     && let Some(view) =

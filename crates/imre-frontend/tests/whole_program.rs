@@ -2139,3 +2139,74 @@ fn raw_descriptors_do_not_bind_from_instance_storage() {
     ));
     imre_layout::lower(&p, &a).unwrap();
 }
+
+#[test]
+fn only_property_environments_need_a_native_payload() {
+    use imre_layout::Ty;
+    for (text, erased) in [
+        (
+            "class C:\n @property\n def x(self): return 4\nprint(C.x.fset is None)",
+            true,
+        ),
+        (
+            "def make(k):\n class C:\n  @property\n  def x(self): return k\n return C\nC=make(2)\nprint(C.x.fset is None)",
+            false,
+        ),
+    ] {
+        let p = program(text);
+        let a = solve(&p, Integers::Python);
+        let (slot, id) = a
+            .property(&p, Class::at(0), p.names.find("x").unwrap())
+            .unwrap();
+        let plan = imre_layout::lower(&p, &a).unwrap();
+        let shape = plan.types.property_shape(id).unwrap();
+        assert_eq!(shape.payload == Ty::ERASED, erased);
+        assert_eq!(plan.types.payload(plan.slot(slot)), shape.payload);
+        assert_eq!(shape.fields[Accessor::Set.index()], Ty::NONE);
+        assert_eq!(shape.fields[Accessor::Delete.index()], Ty::NONE);
+    }
+}
+
+#[test]
+fn implicit_property_access_cannot_reach_direct_storage() {
+    for op in ["print(a.x)", "a.x = 5", "del a.x"] {
+        let p = program(&format!(
+            "class A:\n @property\n def x(self): return 4\na=A()\n{op}"
+        ));
+        let a = solve(&p, Integers::Python);
+        let Err(problem) = imre_layout::lower(&p, &a) else {
+            panic!("bypassed property in {op}")
+        };
+        assert!(problem.message.contains("property"), "{problem:?}");
+    }
+}
+
+#[test]
+fn property_name_storage_requires_publication_and_observation() {
+    use imre_layout::Ty;
+    for (body, observed, cell) in [
+        ("p=make()\nprint(p.__name__)", false, false),
+        (
+            "p=make()\nclass A: x=p\nprint(A.x.fget is read)",
+            false,
+            false,
+        ),
+        ("p=make()\nclass A: x=p\nprint(A.x.__name__)", true, false),
+        (
+            "p=make()\nq=make()\nclass A: x=p\nprint(q.__name__)",
+            true,
+            true,
+        ),
+    ] {
+        let p = program(&format!(
+            "def read(self): return 4\ndef make(): return property(read)\n{body}"
+        ));
+        let a = solve(&p, Integers::Python);
+        let plan = imre_layout::lower(&p, &a).unwrap();
+        let (id, info) = a.properties.iter().next().unwrap();
+        assert_eq!(info.tracks_name(), observed, "{body}");
+        let shape = plan.types.property_shape(id).unwrap();
+        assert_eq!(shape.name_cell.is_some(), cell, "{body}");
+        assert_eq!(shape.payload != Ty::ERASED, cell, "{body}");
+    }
+}

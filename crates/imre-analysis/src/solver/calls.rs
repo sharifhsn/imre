@@ -98,6 +98,15 @@ impl Solver<'_> {
         let mut results = Fact::default();
         for &kind in kinds {
             let result = match kind {
+                Kind::Native(Builtin::Property) | Kind::PropertyEditor(..) => {
+                    if kinds.len() != 1 {
+                        return self.unknown(
+                            site,
+                            "property construction requires one active constructor",
+                        );
+                    }
+                    self.make_property(site, kind, &args[1..], keywords)
+                }
                 Kind::Class(c) => {
                     self.effect(Obs::Allocate(site));
                     let instance = Fact::object(Kind::Record(c), site);

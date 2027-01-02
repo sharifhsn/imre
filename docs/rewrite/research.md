@@ -1236,3 +1236,54 @@ reuse before supporting those features.
   Keyword conflicts precede excess positional arguments. Positional
   omissions precede keyword-only omissions. The receiver counts as an
   argument even if its complete physical representation is erased.
+
+## Data descriptors, publication and lexical reachability
+
+The [discussion of ty's protocol members](https://github.com/astral-sh/ruff/pull/25332)
+revives [an earlier approach](https://github.com/astral-sh/ruff/pull/19936)
+with four independent capabilities. A class read, class write,
+instance read and instance write have different types and can be
+missing independently. Imre must also model deletion. In particular a
+missing setter still blocks writing the instance namespace.
+[ty #27832](https://github.com/astral-sh/ruff/pull/27832) closed in
+favor of [#27833](https://github.com/astral-sh/ruff/pull/27833),
+which retains the specialized descriptor class when the standard
+implementation is inherited. Rewriting every subclass to the builtin
+would lose observable behavior.
+
+[Codon #499](https://github.com/exaloop/codon/pull/499) and
+[#501](https://github.com/exaloop/codon/pull/501) lower a decorated
+setter to a separate method name and recognize a direct getter call.
+The direct call is valuable once lookup has succeeded. Deriving the
+target from the syntax of a definition misses a descriptor copied,
+renamed, imported or edited before publication. In
+[CPython 3.14.5](https://github.com/python/cpython/blob/v3.14.5/Objects/descrobject.c),
+`property_copy` snapshots an explicit name and preserves missing
+replacement accessors. `__set_name__` can then change the name through
+all aliases. An earlier edit must retain its own snapshot. Even
+[CPython's specialized getter](https://github.com/python/cpython/pull/163961)
+needs normal call accounting. Imre exposes the call to the same binding,
+effect and exception machinery as a written call. CPython's exact
+recursion limit remains a separate compatibility issue.
+
+The nested-write investigation involved four ty changes.
+
+* [#24279](https://github.com/astral-sh/ruff/pull/24279) follows
+  declarations through forwarding scopes.
+* [#25387](https://github.com/astral-sh/ruff/pull/25387) includes
+  possible nested writes whether or not the writer is called. The
+  discussion covers both eager class execution and the cost of
+  reachability. An unconditional binding inferred from this information
+  would be unsound for compilation.
+* [#31143](https://github.com/astral-sh/ruff/pull/31143) and
+  [#31205](https://github.com/astral-sh/ruff/pull/31205) explain why
+  a nested write can affect a read in a class body without contributing
+  a class member, and when use-def maps can safely be finalized.
+
+Accordingly ty summarizes lexical targets at the writing scopes. Imre
+uses these as exclusions for builtin folding, then uses verified SSA
+dominance and possible deletions to refine each lookup. The two proofs
+run in opposite directions. A conditional nested store precludes a
+permanent builtin. A successful dominating store with no deletion
+precludes falling back to that builtin. Neither proves which value a
+callback will leave in the slot.

@@ -22,6 +22,9 @@ impl Solver<'_> {
                     .map(crate::Real::point)
                     .unwrap_or_default(),
             ),
+            Op::Getter(n) => self.accessor(site, &args[0], n, imre_ir::Accessor::Get),
+            Op::Setter(n) => self.accessor(site, &args[0], n, imre_ir::Accessor::Set),
+            Op::Deleter(n) => self.accessor(site, &args[0], n, imre_ir::Accessor::Delete),
             Op::Special(protocol) => self.special_method(site, protocol, &args[0]),
             Op::Require(imre_ir::Contract::Delimiter { .. }) => Fact::of(Kind::Str),
             Op::Require(imre_ir::Contract::Text(mode)) => {
@@ -105,6 +108,12 @@ impl Solver<'_> {
                     let published = crate::FunctionView::publish(self.p.name(n))
                         .project(value.without(Kind::Unbound), None);
                     if !published.bottom() {
+                        for &kind in alternatives(&published) {
+                            if let Kind::Property(id) = kind {
+                                self.out.properties.publish(id, n);
+                                self.effect(Obs::Write(Place::PropertyName(id)));
+                            }
+                        }
                         self.observe_roots(&published, Obs::Escape);
                         self.write(key, &published);
                     }
@@ -532,6 +541,9 @@ impl Solver<'_> {
         for &k in tags {
             let item = match k {
                 Kind::Iterator if label == "__class__" => self.cursor_types(site, object),
+                k if let Some(m) = crate::PropertyMember::resolve(k, label) => {
+                    self.property_member(k, m)
+                }
                 k if let Some(view) = crate::FunctionView::attribute(k, label) => {
                     let mut result = Fact::of(view.apply(k));
                     if matches!(result.kind(), Some(Kind::Record(_))) {

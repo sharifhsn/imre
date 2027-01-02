@@ -7,7 +7,7 @@ use imre_analysis::{Place, Resolution};
 use imre_ir::{Class, Op, Symbol};
 
 impl Selector<'_> {
-    fn ordinary(&self, c: Class, hooks: &[&str]) -> Result<(), String> {
+    pub(super) fn ordinary(&self, c: Class, hooks: &[&str]) -> Result<(), String> {
         for hook in hooks {
             if self.a.special(self.p, c, hook) != Resolution::Absent {
                 return Err(format!(
@@ -75,6 +75,14 @@ impl Selector<'_> {
             }
         }
         for key in self.a.class_path(self.p, c, n) {
+            if self.a.memory.get(&key).is_some_and(|fact| {
+                fact.kinds.as_slice().is_none_or(|ks| {
+                    ks.iter()
+                        .any(|k| matches!(k, imre_analysis::Kind::Property(_)))
+                })
+            }) {
+                return Err(format!("{} requires property dispatch", self.p.name(n)));
+            }
             if self.a.has_hook(self.p, key, hook)
                 || (!matches!(op, Op::Get(_))
                     && (self.a.has_hook(self.p, key, "__set__")

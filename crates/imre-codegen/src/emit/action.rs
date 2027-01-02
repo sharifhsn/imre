@@ -109,6 +109,8 @@ impl Emit<'_> {
                 " {dest}=&stack_{dest}; memset({dest},0,sizeof(*{dest}));"
             )
             .unwrap(),
+            // The allocated cell is a field of a value, not its result address.
+            Allocation::Managed if matches!(inst.action, MakeProperty(_)) => (),
             Allocation::Managed => {
                 writeln!(out, " {dest}=(__typeof__({dest}))heap(sizeof(*{dest}));").unwrap()
             }
@@ -192,7 +194,8 @@ impl Emit<'_> {
                     let publish = |arm: &View| {
                         let view = imre_analysis::FunctionView::publish(text(n));
                         let binding = self.p.types.binding(view, arm.ty, storage)?;
-                        self.function_view(binding, arm, None, storage)
+                        let rhs = self.function_view(binding, arm, None, storage)?;
+                        Ok::<_, String>(self.publish_name(n, arm, rhs))
                     };
                     if self.p.needs_flag(key) {
                         let present = self.each(value, |arm| {
@@ -593,6 +596,11 @@ impl Emit<'_> {
                 }
             }
             Truncate => format!("(word)({})", args[1].code),
+            MakeProperty(id) => self.make_property(*id, args)?,
+            PropertyMember(member) => self.property_member(*member, &args[0], dst)?,
+            PropertyAccess { owner, slot, field } => {
+                self.property_access(out, *owner, *slot, *field, dst)?
+            }
             FunctionAttribute(view) => {
                 let binding = self.p.types.binding(*view, args[0].ty, dst)?;
                 self.function_view(binding, &args[0], None, dst)?

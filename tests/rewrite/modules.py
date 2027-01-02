@@ -8,6 +8,22 @@ import textwrap
 from pathlib import Path
 
 CASES = {
+    "module-overrides-builtin": {
+        "lib.py": """
+            def size():
+                return len("abc")
+        """,
+        "app.py": """
+            import lib
+            def new_len(s):
+                return 8
+            print(lib.size())
+            lib.len = new_len
+            print(lib.size())
+            del lib.len
+            print(lib.size())
+        """,
+    },
     "qualified-import": {
         "lib.py": """
             class Box:

@@ -40,6 +40,13 @@ impl Budget {
         slots: &BTreeMap<Place, Ty>,
     ) -> Allocation {
         let bytes = match inst.action {
+            Action::MakeProperty(id)
+                if types
+                    .property_shape(id)
+                    .is_ok_and(|s| s.name_cell.is_some()) =>
+            {
+                return Allocation::Managed;
+            }
             Action::Member(imre_analysis::Member::View(_))
                 if matches!(types.get(inst.ty), Layout::DictView { identity: true, .. }) =>
             {

@@ -475,6 +475,11 @@ impl Modules {
                 _ => (),
             }
         }
+        for (id, info) in p.analysis.properties.iter() {
+            if info.unique && info.tracks_name() {
+                writeln!(out, "static word property_label_{};", id.index()).unwrap();
+            }
+        }
         for (&key, &ty) in &p.slots {
             if !matches!(key, Place::Field(..) | Place::Capture(..))
                 && !matches!(key,Place::Default(f,_) if p.environment(f).is_some())

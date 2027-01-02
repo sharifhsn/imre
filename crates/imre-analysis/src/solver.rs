@@ -3,6 +3,7 @@ use imre_ir::{BlockId, Body, EdgeId, Func, Op, Policy, Program, Symbol, Term, Un
 mod comparison;
 mod dependencies;
 mod predicate;
+mod property;
 mod protocol;
 mod sequence;
 mod signature;
@@ -210,6 +211,7 @@ fn propagate(
     s.out.constructors = crate::classes::constructors(p, &s.out, &s.local_effects);
     s.out.calls.propagate(p, s.local_effects, &mut s.out.frames);
     s.out.unique_functions = crate::frequency::solve(p, &mut s.out.frames);
+    s.out.properties.finish(&s.out.frames);
     s.out.exposure = crate::lifetime::summarize(p, &s.out)?;
     s.out.initialized = crate::presence::summarize(p, &s.out);
     s.out.immutable_cells = crate::bindings::prove(p, &s.out)?;

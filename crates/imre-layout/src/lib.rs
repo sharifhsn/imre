@@ -10,6 +10,8 @@ mod physical;
 mod placement;
 mod predication;
 pub use predication::StoreChoice;
+mod properties;
+pub use properties::PropertyShape;
 mod protocol;
 mod reuse;
 pub use placement::{Allocation, Buffer, Region};

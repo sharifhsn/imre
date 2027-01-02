@@ -10,6 +10,7 @@ mod collect;
 mod collections;
 mod convert;
 mod cursor;
+mod generator;
 mod mapping;
 pub use mapping::function_map;
 mod native;
@@ -118,6 +119,12 @@ fn translate(
     modules
         .declare(p, &mut out)
         .map_err(|s| Problem::new(p.program.function(Program::ENTRY).file, Span::default(), s))?;
+    for (&f, g) in &p.generators {
+        let sig = Emit { p, f }
+            .resume_signature(g)
+            .map_err(|s| Problem::new(p.program.function(f).file, Span::default(), s))?;
+        writeln!(out, "{sig};").unwrap();
+    }
     Emit {
         p,
         f: Program::ENTRY,
@@ -209,7 +216,7 @@ impl<'a> Emit<'a> {
     fn signature(&self) -> String {
         let params = self.code().params(Body::ENTRY);
         let mut args = Vec::new();
-        if self.p.analysis.frame(self.f).observes_handler() {
+        if !self.code().is_generator() && self.p.analysis.frame(self.f).observes_handler() {
             args.push("const im_error *handled".to_string());
         }
         if self.p.result_buffer(self.f).is_some() {
@@ -238,12 +245,24 @@ impl<'a> Emit<'a> {
         let body = self.code();
         let frame = self.p.analysis.frame(self.f);
         writeln!(out, "\n{} {{", self.signature()).unwrap();
-        if self
-            .plan()
-            .values
-            .iter()
-            .flatten()
-            .any(|i| matches!(i.action, Action::Exception))
+        let generator = self.p.generators.get(&self.f);
+        let entry_error = |s| {
+            Problem::new(
+                self.p.program.function(self.f).file,
+                body.end_span(Body::ENTRY),
+                s,
+            )
+        };
+        if let Some(g) = generator {
+            self.start_generator(g, out).map_err(entry_error)?;
+        }
+        if generator.is_some()
+            || self
+                .plan()
+                .values
+                .iter()
+                .flatten()
+                .any(|i| matches!(i.action, Action::Exception))
         {
             out.push_str(" im_error pending;\n");
         }
@@ -273,7 +292,7 @@ impl<'a> Emit<'a> {
             .unwrap();
         }
         for b in body.blocks().filter(|&b| frame.live(b)) {
-            let params = if b == Body::ENTRY {
+            let params = if b == Body::ENTRY && generator.is_none() {
                 &[][..]
             } else {
                 body.params(b)
@@ -291,6 +310,9 @@ impl<'a> Emit<'a> {
                 writeln!(out, " {} {};", t(inst.ty), local(v)).unwrap();
             }
         }
+        if generator.is_some() {
+            self.resume_switch(out).map_err(entry_error)?;
+        }
         for b in body.blocks().filter(|&b| frame.live(b)) {
             writeln!(out, "b{}: {{", b.index()).unwrap();
             for &v in body.ops(b) {
@@ -303,11 +325,27 @@ impl<'a> Emit<'a> {
                 if catch.is_some() {
                     out.push_str(" try {\n");
                 }
+                let ambient = frame.resumes.get(&v).is_some_and(|targets| {
+                    targets
+                        .iter()
+                        .any(|&f| self.p.analysis.frame(f).observes_handler())
+                });
+                if ambient {
+                    writeln!(
+                        out,
+                        " {{ const im_error *im_iter_handled={};",
+                        self.handled(v)
+                    )
+                    .unwrap();
+                }
                 self.action(v, inst, out).map_err(|s| {
                     self.p
                         .program
                         .at(self.f, v, format!("{s} ({:?})", inst.action))
                 })?;
+                if ambient {
+                    out.push_str(" }\n");
+                }
                 if let Some(e) = catch {
                     out.push_str(" } catch (const im_error& ex) { pending=ex;\n");
                     self.edge(e, out)
@@ -326,7 +364,7 @@ impl<'a> Emit<'a> {
                 }
             }
             let start = out.len();
-            self.end(body.term(b), out).map_err(|s| {
+            self.end(b, body.term(b), out).map_err(|s| {
                 Problem::new(self.p.program.function(self.f).file, body.end_span(b), s)
             })?;
             if let Some(rows) = origins
@@ -341,11 +379,14 @@ impl<'a> Emit<'a> {
             }
             out.push_str("}\n");
         }
+        if generator.is_some() {
+            self.finish_generator(out);
+        }
         out.push_str("}\n");
         Ok(())
     }
 
-    fn end(&self, term: Term, out: &mut String) -> ResultC<()> {
+    fn end(&self, b: BlockId, term: Term, out: &mut String) -> ResultC<()> {
         let frame = self.p.analysis.frame(self.f);
         match term {
             Term::Jump(edge) => self.edge(edge, out)?,
@@ -363,6 +404,15 @@ impl<'a> Emit<'a> {
                 (false, true) => self.edge(no, out)?,
                 _ => return Err("reachable branch with no live successors".into()),
             },
+            Term::Return(v) if self.code().is_generator() => {
+                let g = &self.p.generators[&self.f];
+                let value = self.convert(&self.view(v), g.completion)?;
+                writeln!(
+                    out,
+                    " if (completed) {{ completed->value={value}; completed->returned=true; }} x->state=UINT32_MAX; return result;"
+                )
+                .unwrap();
+            }
             Term::Return(v) => writeln!(
                 out,
                 " return {};",
@@ -378,7 +428,7 @@ impl<'a> Emit<'a> {
                     writeln!(out, " raise_error({ex});").unwrap();
                 }
             }
-            Term::Yield { .. } => return Err("suspension has no native ABI yet".into()),
+            Term::Yield { value, .. } => self.suspend(b, value, out)?,
         }
         Ok(())
     }

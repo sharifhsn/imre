@@ -25,6 +25,382 @@ def lines(*rows):
 
 
 SAME = {
+    "generator-send": """
+        def values(n):
+            x=yield n
+            if x is not None:
+                yield x+7
+            y=yield n+2
+            print("last",y)
+        g=values(10)
+        send=g.send
+        print(send(None),send(7),g.__next__())
+        print(next(g,33))
+    """,
+    "generator-throw-before": """
+        def values():
+            print("no")
+            yield 42
+        g=values()
+        try:
+            g.throw(ValueError("early"))
+        except ValueError as e:
+            print(e)
+        print(next(g,-1))
+        try:
+            g.throw(TypeError("done"))
+        except TypeError as e:
+            print(e)
+    """,
+    "generator-close": """
+        def items(n):
+            try:
+                yield n
+                print("not reached")
+            finally:
+                print("cleanup",n)
+        a=items(5)
+        print(a.close(),next(a,0))
+        b=items(8)
+        print(next(b))
+        print(b.close(),b.close(),next(b,-1))
+    """,
+    "generator-close-value": """
+        def items():
+            try:
+                yield 1
+            except GeneratorExit:
+                return 41
+        a=items()
+        print(next(a),a.close(),a.close())
+    """,
+    "generator-close-yields": """
+        def items():
+            try:
+                yield 1
+            except GeneratorExit:
+                yield 2
+            yield 3
+        g=items()
+        print(next(g))
+        try:
+            g.close()
+        except RuntimeError as e:
+            print(e)
+        print(next(g),next(g,-1))
+    """,
+    "generator-close-raise": """
+        def items():
+            try:
+                yield 1
+            finally:
+                raise ValueError("failed")
+        g=items()
+        print(next(g))
+        try:
+            g.close()
+        except ValueError as e:
+            print(e)
+        print(g.close(),next(g,-1))
+    """,
+    "generator-send-start": """
+        def seq():
+            n=yield 3
+            yield n
+        g=seq()
+        try:
+            g.send(7)
+        except TypeError as e:
+            print(e)
+        print(next(g),g.send(2),next(g,5))
+    """,
+    "generator-return": """
+        def numbers():
+            yield 11
+            return 413
+        g=numbers()
+        print(g.__iter__() is g,next(g))
+        for i in range(3):
+            try:
+                print(next(g))
+            except StopIteration as e:
+                print("end",i,str(e))
+    """,
+    "generator-return-tuple": """
+        def numbers():
+            yield "warm"
+            return "word", 3
+        g=numbers()
+        print(next(g))
+        try:
+            g.send(None)
+        except StopIteration as e:
+            print(str(e))
+    """,
+    "generator-throw": """
+        import sys
+        def items():
+            try:
+                yield 1
+            except ValueError as e:
+                print("caught",e)
+                yield 2
+                print(sys.exception() is e)
+            finally:
+                print("finished")
+            yield 3
+        g=items()
+        print(next(g),g.throw(ValueError("detail")))
+        print(next(g), next(g,-1))
+    """,
+    "generator-throw-class": """
+        def items():
+            try:
+                yield 1
+            except TypeError:
+                yield 2
+            yield 3
+        g=items()
+        print(next(g))
+        print(g.throw(TypeError))
+        g.close()
+        print(next(g,-1))
+    """,
+    "generator-reenter": """
+        def items():
+            try:
+                yield next(g)
+            except ValueError as e:
+                print(e)
+                yield 10
+        g=items()
+        print(next(g),next(g,-1))
+    """,
+    "generator-channel-merges": """
+        def items():
+            for i in range(4):
+                value=yield i
+                print(value)
+        g=items()
+        print(next(g))
+        print(g.send(3),g.send("hi"),g.send(None))
+        print(next(g,8))
+    """,
+    "generator-send-outer-error": """
+        import sys
+        def child():
+            print("first",sys.exception())
+            yield 2
+            print("next",sys.exception())
+            yield 3
+        try:
+            raise RuntimeError("before")
+        except RuntimeError:
+            g=child()
+        print(g.send(None))
+        try:
+            raise ValueError("now")
+        except ValueError:
+            print(g.send(None))
+        g.close()
+    """,
+    "generator-creation": """
+        def seq(n):
+            print("enter",n)
+            yield n
+            print("after",n)
+            yield n+1
+            print("done")
+            return 12
+        a=seq(4)
+        print("created")
+        print(iter(a) is a, next(a))
+        print(next(a),next(a,-1),next(a,-1))
+    """,
+    "generator-range": """
+        def seq(n):
+            t=0
+            for i in range(n):
+                t+=i
+                if i%3==0:
+                    yield t
+                    yield i
+            yield t
+        for x in seq(9):
+            print(x)
+        print(sum(seq(12)), sum(seq(0)))
+    """,
+    "generator-multiple": """
+        def seq(n):
+            for j in range(n,0,-1):
+                yield j
+        x=seq(4)
+        y=seq(7)
+        print(x is y,type(x).__name__,type(x) is type(y))
+        print(next(y), next(x), next(x),next(y))
+        for a,b in zip(x,y):
+            print(a,b)
+        print(next(y,-1),next(x,-1))
+    """,
+    "generator-dead": """
+        def dead():
+            print("started")
+            return
+            yield 1
+        it=dead()
+        print("before")
+        print(next(it,3),next(it,4))
+    """,
+    "generator-list": """
+        def runs(n):
+            a=[]
+            for i in range(n):
+                a.append(i)
+                if len(a)==3:
+                    yield a
+                    a=[]
+            if len(a)>0:
+                yield a
+        for a in runs(11):
+            print(len(a),sum(a))
+    """,
+    "generator-factory-alias": """
+        def source(lst):
+            yield lst[0]
+            yield lst[1]
+        def build(i):
+            a=[i,i+1]
+            g=source(a)
+            a[1]=7
+            return g
+        print(sum(build(4)))
+    """,
+    "generator-lambda": """
+        fn=lambda x: (yield x*2)
+        q=fn(6)
+        print(next(q))
+        print(next(q,"default"))
+    """,
+    "generator-default": """
+        def factory():
+            print("default")
+            return 5
+        def items(n=factory()):
+            yield n
+            yield n+1
+        print(sum(items()),sum(items(n=4)))
+    """,
+    "generator-recursive": """
+        def descend(n):
+            if n>0:
+                for y in descend(n-1):
+                    yield y+1
+            yield 0
+        for i,y in enumerate(descend(5)):
+            print(i,y)
+    """,
+    "generator-closure": """
+        def outer(x):
+            def seq(t):
+                yield x+t
+                yield x+t+1
+            return seq(4)
+        a=outer(10)
+        b=outer(20)
+        print(next(a),next(b),next(a),next(b))
+    """,
+    "generator-unwind": """
+        def values(n):
+            try:
+                yield n
+                yield n//(n-n)
+            except ZeroDivisionError:
+                yield n+2
+            finally:
+                print("cleanup",n)
+        for x in values(7):
+            print(x)
+    """,
+    "generator-escaping-error": """
+        def values():
+            yield 4
+            raise ValueError("broken")
+        g=values()
+        print(next(g))
+        try:
+            print(next(g,8))
+        except ValueError as e:
+            print("caught",e)
+        print(next(g,9))
+    """,
+    "generator-stop": """
+        def values():
+            yield 4
+            raise StopIteration("done")
+        g=values()
+        print(next(g))
+        try:
+            print(next(g,8))
+        except RuntimeError as e:
+            print("caught",e)
+        print(next(g,9))
+    """,
+    "generator-none": """
+        def values():
+            a=yield
+            print(a)
+            yield a
+        g=values()
+        print(next(g,2),next(g,3),next(g,4))
+    """,
+    "generator-active-exception": """
+        import sys
+        def seq():
+            print("initial",sys.exception())
+            try:
+                raise KeyError("inside")
+            except KeyError as e:
+                yield 3
+                print(sys.exception() is e)
+                yield 5
+            print("resumed",sys.exception())
+        q=seq()
+        try:
+            raise ValueError("one")
+        except ValueError as outer:
+            print(next(q),sys.exception() is outer)
+        print(next(q),sys.exception())
+        try:
+            raise ValueError("two")
+        except ValueError as outer:
+            print(next(q,8),sys.exception() is outer)
+    """,
+    "generator-handler-consumer": """
+        import sys
+        def values():
+            print(sys.exception())
+            yield 4
+            print(sys.exception())
+        def get(g):
+            for i,v in enumerate(g):
+                print(i,v)
+        q=values()
+        try:
+            raise ValueError("active")
+        except ValueError:
+            get(q)
+    """,
+    "generator-catch-end": """
+        def values():
+            yield 42
+        g=values()
+        print(next(g))
+        try:
+            print(next(g))
+        except StopIteration:
+            print("done")
+        print(next(g,7))
+    """,
     "choice-add": """
         def update(a,n):
             if n>=a[0]:

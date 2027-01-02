@@ -49,7 +49,8 @@ impl<'a> Replay<'a> {
             {
                 let f = component.members[0];
                 let blocks = p.function(f).body.blocks().filter(|&b| a.frame(f).live(b));
-                result.safe[f.index()] = result.check(f, blocks, |_| true);
+                result.safe[f.index()] =
+                    !p.function(f).body.is_generator() && result.check(f, blocks, |_| true);
             }
         }
         result

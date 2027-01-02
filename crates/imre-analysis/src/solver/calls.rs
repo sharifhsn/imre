@@ -100,6 +100,10 @@ impl Solver<'_> {
                         .find("__init__")
                         .map_or_else(Fact::default, |n| self.class_member(c, n, None));
                     if let Some(Kind::Function(f)) = initializer.kind() {
+                        if p.function(f).body.is_generator() {
+                            return self
+                                .unknown(site, "__init__ must return None, not a generator");
+                        }
                         match bind(p, kind, f, Some(Input::Instance), operands, keywords) {
                             Ok(call) => {
                                 self.invoke(site, call, &instance);
@@ -201,6 +205,12 @@ impl Solver<'_> {
                     }
                     Fact::boolean(matched)
                 }
+                Kind::Member(Member::Generator(action)) => {
+                    if !keywords.is_empty() || operands.len() != action.arity() {
+                        return self.unknown(site, "invalid generator method arguments");
+                    }
+                    self.resume_call(site, action, target, &args[1..])
+                }
                 Kind::Member(m) => self.container_call(site, m, target, &args[1..]),
                 _ => return self.unknown(site, format!("unresolved call to {kind:?}")),
             };
@@ -270,6 +280,9 @@ impl Solver<'_> {
         if !calls.contains(&call) {
             calls.push(call);
         }
+        if body.is_generator() {
+            return self.generator(site, callee);
+        }
         self.watch(Key::Return(callee));
         let result = self.out.frame(callee).result.clone();
         if result.bottom() && self.out.value(site).bottom() {
@@ -299,7 +312,7 @@ impl Solver<'_> {
         let element = match m {
             Member::Extend if args.len() == 1 => {
                 if args[0].has(Kind::Iterator) {
-                    self.observe_roots(&args[0], Obs::Advance);
+                    self.advance(&args[0]);
                 }
                 Some(self.items(&args[0]))
             }
@@ -439,7 +452,7 @@ impl Solver<'_> {
             Int => int(),
             Sum if (1..=2).contains(&args.len()) => {
                 if args[0].has(Kind::Iterator) {
-                    self.observe_roots(&args[0], Obs::Advance);
+                    self.advance(&args[0]);
                 }
                 let items = self.items(&args[0]);
                 // The unchanged start can reach the consumer on exhaustion.
@@ -498,7 +511,7 @@ impl Solver<'_> {
                 .unwrap_or_default(),
             All | Any if args.len() == 1 => {
                 if args[0].has(Kind::Iterator) {
-                    self.observe_roots(&args[0], Obs::Advance);
+                    self.advance(&args[0]);
                 }
                 self.items(&args[0]);
                 Fact::boolean(None)
@@ -514,7 +527,7 @@ impl Solver<'_> {
                         return src.clone();
                     }
                     if src.has(Kind::Iterator) {
-                        self.observe_roots(src, Obs::Advance);
+                        self.advance(src);
                     }
                     if !src.kind().is_some_and(Kind::integer) {
                         self.items(src);
@@ -544,7 +557,7 @@ impl Solver<'_> {
                 }
                 if let Some(arg) = args.first() {
                     if arg.has(Kind::Iterator) {
-                        self.observe_roots(arg, Obs::Advance);
+                        self.advance(arg);
                     }
                     let item = self.items(arg);
                     self.write(Place::Element(site), &item);
@@ -590,7 +603,7 @@ impl Solver<'_> {
             }
             Iter if args.len() == 1 => self.iterator(site, &args[0]),
             Next if (1..=2).contains(&args.len()) => {
-                self.observe_roots(&args[0], Obs::Advance);
+                self.advance(&args[0]);
                 let mut value = self.items(&args[0]);
                 if let Some(fallback) = args.get(1) {
                     value.join(fallback, false, wrap);

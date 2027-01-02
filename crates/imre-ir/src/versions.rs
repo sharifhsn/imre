@@ -49,6 +49,7 @@ impl Versions {
                 || v.params != d.params
                 || v.defaults != d.defaults
                 || v.captures != d.captures
+                || v.body.is_generator() != d.body.is_generator()
             {
                 return Err("version and source signatures differ".into());
             }

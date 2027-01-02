@@ -1309,3 +1309,37 @@ use the same separate trace procedure. A value selection removes a
 branch at the price of executing the small update on both paths.
 This evidence covers input 9 on this host. It does not establish a
 benefit for all branches or hardware.
+
+## Synchronous generator frames
+
+[Six alternating development-profile pairs](black-generators.json)
+compare `ea228aa01` with the new ty pin and native suspension work.
+Use the same `black_graph.py` invocation, CPython 3.14.5 library, Black
+26.12.0 source environment and affinity to CPU 4 as above. Rust checking
+and native tests were running on other cores. These are engineering
+measurements, not evidence of faster formatting.
+
+| Median | Before | With frames |
+| --- | ---: | ---: |
+| Frontend | 2.397 s | 2.476 s |
+| Verify | 108 ms | 111 ms |
+| Analyze | 2.355 s | 2.180 s |
+| Wall | 5.148 s | 4.880 s |
+| Peak RSS | 192008 KiB | 193582 KiB |
+
+The probe intentionally exits nonzero for differing facts or diagnostics.
+Reachable functions remain 360, blocks rise from 1644 to 1656 and
+unresolved sites fall from 891 to 889 (845 to 843 distinct diagnostics).
+Comparing sorted diagnostics after normalizing generated IDs shows four
+removed unsupported yield diagnostics in `types.py` and
+`_collections_abc.py` and two new unresolved calls for asynchronous
+generators. Their unsupported async entry diagnostics remain.
+The CPython formatting reference succeeds. Imre stops during analysis.
+
+The Clang 18 O3 no-cache matrix for Go, primes, float, n-body, spectral
+norm, Fannkuch and sum produced byte-identical executables for all 14
+comparisons, seven for each integer policy. Changing the pinned dependency
+required a 210 s edit build with two build jobs on this host. The following
+test build took 25 s and checking the new dependency for Clippy took 52 s.
+Those costs include recompiling fork dependencies. A source edit within
+the same dependency revision reuses them.

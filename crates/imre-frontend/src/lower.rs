@@ -148,6 +148,19 @@ impl<'ast> Unit<'ast, '_> {
                 .ok_or_else(|| Problem::new(self.file, loc, "missing callable name"))?
         };
         let mut ssa = Ssa::new();
+        use ty_python_core::scope::FunctionExecutionKind;
+        let execution = if module {
+            FunctionExecutionKind::Regular
+        } else {
+            let asynchronous = matches!(code,Code::Function(f) if f.is_async());
+            scope.function_execution_kind(self.index, asynchronous)
+        };
+        if matches!(
+            execution,
+            FunctionExecutionKind::Generator | FunctionExecutionKind::AsyncGenerator
+        ) {
+            ssa.builder.mark_generator();
+        }
         let mut params = vec![];
         let mut defaults = vec![];
         if let Some(parameters) = code.parameters() {
@@ -225,7 +238,10 @@ impl<'ast> Unit<'ast, '_> {
             loops: vec![],
             cleanup: vec![],
         };
-        if matches!(code, Code::Function(f) if f.is_async()) {
+        if matches!(
+            execution,
+            FunctionExecutionKind::Coroutine | FunctionExecutionKind::AsyncGenerator
+        ) {
             lower.unsupported(loc, "async function entry");
         }
         match code {

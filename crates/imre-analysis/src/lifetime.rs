@@ -46,6 +46,21 @@ pub(super) fn summarize(p: &Program, a: &Analysis) -> Result<BTreeMap<Site, Expo
         let function = Func::at(i);
         let body = &p.function(function).body;
         expose(&f.result, &|_, x| x.returned = true);
+        // An initial argument is retained until the first resume. Later
+        // points carry exactly the roots in the verified live set, even
+        // when the only use is through an exceptional continuation.
+        if body.is_generator() {
+            for &v in body
+                .params(Body::ENTRY)
+                .iter()
+                .chain(f.suspensions.iter().flat_map(|point| &point.saved))
+            {
+                expose(f.fact(v), &|_, x| {
+                    x.carried = true;
+                    x.stored = true;
+                });
+            }
+        }
         for b in body.blocks().filter(|&b| f.live(b)) {
             for &v in body.params(b) {
                 expose(f.fact(v), &|s, x| {
@@ -84,7 +99,7 @@ pub(super) fn summarize(p: &Program, a: &Analysis) -> Result<BTreeMap<Site, Expo
                 Observation::DynamicRead(s) | Observation::DynamicWrite(s) => {
                     result.entry(s).or_default().unknown = true
                 }
-                Observation::Opaque | Observation::Suspend => opaque = true,
+                Observation::Opaque => opaque = true,
                 _ => (),
             }
         }
@@ -152,6 +167,7 @@ fn destinations(
         };
         if a.calls.order[group.index()].recursive
             || returned.get(&root).map(Vec::as_slice) != Some(&[producer][..])
+            || p.function(producer).body.is_generator()
             || a.frame(producer).result.sites.only() != Some(root)
         {
             continue;

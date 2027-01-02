@@ -200,6 +200,9 @@ fn report(p: &Program, a: &imre_analysis::Analysis, dump: bool) {
         let fun = &p.functions[i];
         if dump {
             println!("fn {i} {} -> {:?}", p.name(fun.name), f.result);
+            for (at, targets) in &f.resumes {
+                println!("  {at:?} resumes {targets:?}");
+            }
             for b in fun.body.blocks().filter(|&b| f.live(b)) {
                 println!("  {b:?}");
                 for &v in fun.body.params(b).iter().chain(fun.body.ops(b)) {
@@ -239,6 +242,14 @@ fn layout(p: &imre_layout::Plan<'_>, dump: bool) {
     if dump {
         for (id, ty) in p.types.rows() {
             println!("{id:?} {ty:?}");
+        }
+        for (&f, g) in &p.generators {
+            let fun = p.program.function(f);
+            println!("generator {f:?} {} {g:?}", p.program.name(fun.name));
+            println!("  state 0 {:?}", fun.body.params(ir::Body::ENTRY));
+            for (i, point) in p.analysis.frame(f).suspensions.iter().enumerate() {
+                println!("  state {} {:?} {:?}", i + 1, point.block, point.saved);
+            }
         }
         for (site, choice) in &p.store_choices {
             println!("conditional {site:?} {choice:?}");

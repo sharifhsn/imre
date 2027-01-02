@@ -154,7 +154,7 @@ impl Solver<'_> {
                 if let Some(value) = args.get(2)
                     && value.has(Kind::Iterator)
                 {
-                    self.observe_roots(value, Obs::Advance);
+                    self.advance(value);
                 }
                 let replacement = args.get(2).map(|value| self.items(value));
                 for &owner in owners {

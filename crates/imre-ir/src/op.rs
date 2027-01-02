@@ -341,6 +341,8 @@ impl Op {
         matches!(
             self,
             Self::Call
+                | Self::Advance
+                | Self::SetIndex
                 | Self::CallNamed(_)
                 | Self::Import(_)
                 | Self::ImportChild(_)

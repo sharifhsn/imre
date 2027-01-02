@@ -221,3 +221,52 @@ fn registry_capabilities_follow_edits_without_spilling_argv_users() {
         );
     }
 }
+
+#[test]
+fn ty_assigns_dead_yields_and_nested_generators_to_the_right_scope() {
+    let p = checked(
+        "def outer(x):\n def inner():\n  return x\n  yield 1\n return inner\nf=lambda n:(yield n)\n",
+    );
+    let found = |name: &str| {
+        p.functions
+            .iter()
+            .find(|fun| p.name(fun.name) == name)
+            .unwrap()
+            .body
+            .is_generator()
+    };
+    assert!(!found("outer"));
+    assert!(found("outer.<locals>.inner"));
+    assert!(found("<lambda>"));
+    assert!(!p.function(Program::ENTRY).body.is_generator());
+}
+
+#[test]
+fn exception_and_close_resume_at_the_original_cleanup() {
+    let p = checked("def values(x):\n try:\n  a=yield x\n  yield\n finally:\n  print(x)\n");
+    let b = &p.functions[1].body;
+    let g = verify_body(b).unwrap();
+    let points = g.suspensions(b, |_| true);
+    assert_eq!(points.len(), 2);
+    for point in points {
+        let Term::Yield {
+            resume,
+            throw,
+            close,
+            ..
+        } = b.term(point.block)
+        else {
+            unreachable!()
+        };
+        assert_ne!(throw, close);
+        assert!(b.ops(b.target(resume)).iter().any(|&v| b.op(v) == Op::Sent));
+        let target = |e| match b.term(b.target(e)) {
+            Term::Raise {
+                handler: Some(h), ..
+            } => b.target(h),
+            _ => panic!("missing cleanup"),
+        };
+        assert_eq!(target(throw), target(close));
+        assert!(point.saved.contains(&b.params(Body::ENTRY)[0]));
+    }
+}

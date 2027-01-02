@@ -228,7 +228,7 @@ impl Emit<'_> {
                 self.convert(&x, dst.ty)?
             }
             Iterator => return self.iterator(args, dst, out),
-            Advance => format!("advance_{}({})", t(src().ty), src().code),
+            Advance => self.advance(src().ty, &src().code),
             Ready => format!("{}.ready", src().code),
             Item => {
                 let Layout::Step(ty) = self.layout(src().ty) else {

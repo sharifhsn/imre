@@ -17,6 +17,9 @@ impl Emit<'_> {
         };
         let v = &dst.code;
         let lanes = match source {
+            Traversal::Generator(_) => {
+                return Err("generator creation requires a function binding".into());
+            }
             Traversal::Sequence(_) => &args[args.len() - 1..],
             Traversal::Zip(_) => &args[1..],
             Traversal::Enumerate { counter, .. } => {
@@ -77,9 +80,15 @@ impl Emit<'_> {
             };
             let cursor = t(ty);
             let result = t(self.step_ty(*item)?);
+            let context = self.cursor_context(ty);
+            let formal = if context {
+                ", const im_error *im_iter_handled"
+            } else {
+                ""
+            };
             writeln!(
                 out,
-                "static inline {result} advance_{cursor}({cursor} x) {{ {result} step={{0}};"
+                "static inline {result} advance_{cursor}({cursor} x{formal}) {{ {result} step={{0}};"
             )
             .unwrap();
             let part = |i: usize| -> ResultC<View> {
@@ -90,6 +99,17 @@ impl Emit<'_> {
                 Ok(View::new(*ty, format!("step.item.a{i}")))
             };
             match source {
+                Traversal::Generator(f) => {
+                    let extra = if context { ", im_iter_handled" } else { "" };
+                    let sent =
+                        self.convert(&View::new(Ty::NONE, "0"), self.p.generators[f].sent)?;
+                    writeln!(
+                        out,
+                        " return resume_{cursor}(x,{sent},NULL,false,NULL{extra}); }}"
+                    )
+                    .unwrap();
+                    continue;
+                }
                 Traversal::Sequence(input) => {
                     self.pull(0, *input, View::new(*item, "step.item"), out)?
                 }
@@ -182,7 +202,12 @@ impl Emit<'_> {
             Layout::Iterator { item, .. } => {
                 let step = t(self.step_ty(*item)?);
                 let next = value(*item, format!("nested{lane}.item"))?;
-                writeln!(out," {step} nested{lane}=advance_{}({s}); if (!nested{lane}.ready) return step; {v}={next};",t(input)).unwrap();
+                writeln!(
+                    out,
+                    " {step} nested{lane}={}; if (!nested{lane}.ready) return step; {v}={next};",
+                    self.advance(input, &s)
+                )
+                .unwrap();
             }
             _ => return Err(format!("no iterator for {:?}", self.layout(input))),
         }

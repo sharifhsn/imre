@@ -48,6 +48,7 @@ impl Ty {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Traversal {
+    Generator(Func),
     Sequence(Ty),
     Enumerate { input: Ty, counter: Ty },
     Zip(Box<[Ty]>),
@@ -56,6 +57,7 @@ impl Traversal {
     pub fn inputs(&self) -> &[Ty] {
         match self {
             Self::Sequence(t) | Self::Enumerate { input: t, .. } => std::slice::from_ref(t),
+            Self::Generator(_) => &[],
             Self::Zip(inputs) => inputs,
         }
     }

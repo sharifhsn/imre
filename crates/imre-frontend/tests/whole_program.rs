@@ -1747,3 +1747,67 @@ fn conditional_update_needs_an_available_load_and_identical_join() {
         }
     }
 }
+
+#[test]
+fn lazy_function_channels_and_abi_are_independent() {
+    use imre_layout::{Layout, Traversal, Ty};
+    let p = program(
+        "def gen(n):\n x=yield n\n print(x)\n return 'done'\ng=gen(9)\nprint(next(g))\ng.send(True)",
+    );
+    let f = Func::new(1);
+    let a = solve(&p, Integers::Python);
+    assert_eq!(a.frame(f).result.kind(), Some(Kind::Str));
+    assert_eq!(a.slot(Place::Yielded(f)).exact_int(), Some(9));
+    let sent = a.slot(Place::Sent(f));
+    assert!(sent.has(Kind::None) && sent.has(Kind::Bool));
+    let mut plan = imre_layout::lower(&p, &a).unwrap();
+    let g = &plan.generators[&f];
+    assert_eq!((g.item, g.completion), (Ty::WORD, Ty::TEXT));
+    assert!(matches!(plan.types.get(g.sent), Layout::Variant(_)));
+    assert!(
+        matches!(plan.types.get(plan.body(f).result), Layout::Iterator {
+        source: Traversal::Generator(target), item: Ty::WORD, ..
+    } if *target==f)
+    );
+    let gen_plan = plan.generators.get_mut(&f).unwrap();
+    gen_plan.fields = Box::default();
+    assert!(imre_layout::check(&plan).is_err());
+}
+
+#[test]
+fn suspended_arguments_and_locals_escape_the_current_machine_stack() {
+    let p = program(
+        "def values(a):\n b=[2]\n yield 1\n yield a[0]+b[0]\ndef make():\n x=[9]\n return values(x)\nprint(sum(make()))",
+    );
+    let a = solve(&p, Integers::Python);
+    let mut seen = 0;
+    for (&s, e) in &a.exposure {
+        if a.value(s).kind() == Some(Kind::List) {
+            seen += 1;
+            assert!(e.stored && e.carried && !e.frame_local());
+            assert!(e.destination.is_none());
+        }
+    }
+    assert_eq!(seen, 2);
+    let mut a = a;
+    let f = Func::new(1);
+    assert!(!a.frame(f).suspensions[0].saved.is_empty());
+    a.frames[f.index()].suspensions[0].saved.clear();
+    assert!(imre_layout::lower(&p, &a).is_err());
+}
+
+#[test]
+fn ambient_error_flows_to_the_consumer_not_the_factory() {
+    let p = program(
+        "import sys\ndef values():\n print(sys.exception())\n yield 1\ndef make(): return values()\ndef run(it):\n for i,x in enumerate(it): print(i,x)\nrun(make())",
+    );
+    let a = solve(&p, Integers::Python);
+    let f = Func::new(1);
+    assert!(a.frame(f).observes_handler());
+    assert!(!a.frame(Func::new(2)).observes_handler());
+    let consume = a.frame(Func::new(3));
+    assert!(consume.observes_handler());
+    assert_eq!(consume.resumes.len(), 1);
+    assert!(consume.resumes.values().all(|targets| targets.contains(&f)));
+    assert!(imre_layout::lower(&p, &a).is_ok());
+}

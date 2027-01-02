@@ -31,6 +31,10 @@ pub enum Section {
 pub enum Place {
     /// Immutable implicit input to the current activation.
     HandledError,
+    /// The output stream and the completion value have different types.
+    /// All call sites for one native version share its stream contract.
+    Yielded(Func),
+    Sent(Func),
     Global(imre_ir::File, Symbol),
     Registered(Symbol),
     Default(Func, Symbol),
@@ -119,6 +123,10 @@ pub struct Frame {
     pub result: Fact,
     pub effects: crate::Effects,
     pub calls: BTreeMap<Value, Vec<Call>>,
+    /// Lazy calls execute their bodies at consumption. Each step can
+    /// also resume nested producers through an iterator adapter.
+    pub resumes: BTreeMap<Value, BTreeSet<Func>>,
+    pub suspensions: Box<[imre_ir::Suspension]>,
     /// Native call results before joining with other target alternatives.
     /// Only polymorphic calls need a row.
     pub native_results: BTreeMap<(Value, imre_ir::Builtin), Fact>,

@@ -119,6 +119,17 @@ impl Emit<'_> {
                 unwind::error(k, &detail)
             }
             (Slice, _) => self.slice_value(args, ty)?,
+            (Next, [cursor])
+                if matches!(
+                    self.layout(cursor.ty),
+                    Layout::Iterator {
+                        source: Traversal::Generator(_),
+                        ..
+                    }
+                ) =>
+            {
+                self.resume_method(imre_analysis::GeneratorOp::Next, args, dst, out)?
+            }
             (Next, [cursor] | [cursor, _]) => {
                 let Layout::Iterator { item, .. } = self.layout(cursor.ty) else {
                     return Err("next requires an iterator".into());
@@ -127,10 +138,9 @@ impl Emit<'_> {
                 let name = format!("step_{}", dst.code);
                 writeln!(
                     out,
-                    " {} {name}=advance_{}({});",
+                    " {} {name}={};",
                     t(step),
-                    t(cursor.ty),
-                    cursor.code
+                    self.advance(cursor.ty, &cursor.code)
                 )
                 .unwrap();
                 let value = self.convert(&View::new(*item, format!("{name}.item")), ty)?;

@@ -132,6 +132,34 @@ impl Ssa {
         self.terminate(Term::Jump(edge), at);
     }
 
+    /// All three edges see the bindings at the yield. Throw and close
+    /// inject an exception at that point, so the existing lexical unwind
+    /// stack owns finally clauses and handler selection on every route.
+    pub fn suspend(&mut self, value: Value, at: Span) -> Value {
+        let next = self.block();
+        let error = self.block();
+        let exit = self.block();
+        let resume = self.edge(next, &[]);
+        let throw = self.edge(error, &[]);
+        let close = self.edge(exit, &[]);
+        self.terminate(
+            Term::Yield {
+                value,
+                resume,
+                throw,
+                close,
+            },
+            at,
+        );
+        for b in [error, exit] {
+            self.enter(b);
+            let exception = self.emit(Op::Exception, &[], at);
+            self.raise(exception, at);
+        }
+        self.enter(next);
+        self.emit(Op::Sent, &[], at)
+    }
+
     pub fn branch(&mut self, condition: Value, yes: BlockId, no: BlockId, at: Span) {
         let yes = self.edge(yes, &[]);
         let no = self.edge(no, &[]);

@@ -15,6 +15,8 @@ mod graph;
 mod names;
 mod op;
 mod policy;
+mod suspension;
+pub use suspension::Suspension;
 mod verify;
 mod versions;
 

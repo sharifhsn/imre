@@ -1,9 +1,9 @@
 //! Iterator constructors do not consume inputs. Stepping a product pulls
 //! sources in order. A nested cursor is shared, and a sequence supplies
 //! private traversal state. Each product has a separate tuple root.
-use super::{Obs, Solver};
+use super::{Key, Obs, Solver};
 use crate::{Adapter, Fact, Interval, Kind, Place, Site};
-use imre_ir::Binary;
+use imre_ir::{Binary, Func, Term};
 
 impl Solver<'_> {
     /// A view keeps its mapping alive and reuses its storage. Subscribe
@@ -42,6 +42,120 @@ impl Solver<'_> {
         Fact::object(Kind::DictView(view), site)
     }
 
+    pub(super) fn generator(&mut self, site: Site, callee: Func) -> Fact {
+        let kind = Adapter::Generator(callee);
+        if self
+            .out
+            .adapters
+            .insert(site, kind)
+            .is_some_and(|old| old != kind)
+        {
+            return self.unknown(site, "incompatible generator targets at one creation");
+        }
+        self.effect(Obs::Allocate(site));
+        // iter(), next() and for resume with None. A later send may
+        // contribute further types. Neither channel is the return value.
+        self.publish(Key::Memory(Place::Sent(callee)), &Fact::of(Kind::None));
+        let output = Place::Yielded(callee);
+        self.watch(Key::Memory(output));
+        let mut item = self.out.slot(output);
+        if item.bottom() {
+            let body = &self.p.function(callee).body;
+            if !body
+                .blocks()
+                .any(|b| matches!(body.term(b), Term::Yield { .. }))
+            {
+                // Only syntactically dead yields, so no step can be ready.
+                // Give the unobservable payload a unit representation.
+                item = Fact::of(Kind::None);
+            }
+        }
+        self.write(Place::Element(site), &item);
+        Fact::object(Kind::Iterator, site)
+    }
+
+    pub(super) fn resume_call(
+        &mut self,
+        site: Site,
+        action: crate::GeneratorOp,
+        target: &Fact,
+        args: &[Fact],
+    ) -> Fact {
+        use crate::GeneratorOp::*;
+        let cursor = Fact {
+            sites: target.sites.clone(),
+            ..Fact::of(Kind::Iterator)
+        };
+        if action == Iter {
+            return cursor;
+        }
+        self.advance(&cursor);
+        let mut result = Fact::of(Kind::None);
+        let Some(roots) = target.sites.as_slice() else {
+            return self.unknown(site, "unknown resume target");
+        };
+        for &s in roots {
+            let Some(&Adapter::Generator(f)) = self.out.adapters.get(&s) else {
+                return self.unknown(site, "resume target is not a generator");
+            };
+            match action {
+                Send => self.publish(Key::Memory(Place::Sent(f)), &args[0]),
+                Close => {
+                    // Closing an already closed generator or propagating
+                    // GeneratorExit yields None. A return in the close
+                    // continuation may supply a value since Python 3.13.
+                    self.watch(Key::Return(f));
+                    result.join(&self.out.frame(f).result, false, self.out.policy.wrap());
+                }
+                _ => {}
+            }
+        }
+        if action == Close {
+            result
+        } else {
+            self.items(&cursor)
+        }
+    }
+
+    /// Register actual consumption apart from binding a lazy function.
+    /// Source lanes are stored once and can alias other consumers.
+    pub(super) fn advance(&mut self, source: &Fact) {
+        let Some(roots) = source.sites.as_slice() else {
+            return self.effect(Obs::Opaque);
+        };
+        let mut pending = roots.to_vec();
+        let mut seen = std::collections::BTreeSet::new();
+        while let Some(root) = pending.pop() {
+            if !seen.insert(root) {
+                continue;
+            }
+            self.effect(Obs::Advance(root));
+            let n = match self.out.adapters.get(&root) {
+                Some(Adapter::Generator(f)) => {
+                    self.out.frames[self.current.function.index()]
+                        .resumes
+                        .entry(self.instruction)
+                        .or_default()
+                        .insert(*f);
+                    continue;
+                }
+                Some(Adapter::Enumerate) => 1,
+                Some(Adapter::Zip(n)) => *n,
+                None => continue,
+            };
+            for i in 0..n {
+                let lane = self.read(Place::Lane(root, i));
+                if lane.has(Kind::Iterator) {
+                    if let Some(children) = lane.sites.as_slice() {
+                        pending.extend(children);
+                    } else {
+                        self.effect(Obs::Opaque);
+                    }
+                }
+            }
+        }
+    }
+
     pub(super) fn iterator(&mut self, site: Site, source: &Fact) -> Fact {
         if source.kind() == Some(Kind::Iterator) {
             return source.clone();
@@ -61,10 +175,6 @@ impl Solver<'_> {
     fn lane(&mut self, site: Site, index: u32, value: &Fact) -> Fact {
         let source = value.without(Kind::None);
         self.write(Place::Lane(site, index), &source);
-        if source.has(Kind::Iterator) {
-            // A later step may mutate this same cursor through an alias.
-            self.observe_roots(&source, Obs::Advance);
-        }
         self.items(&source)
     }
     pub(super) fn adapt(&mut self, site: Site, adapter: Adapter, args: &[Fact]) -> Fact {
@@ -78,6 +188,7 @@ impl Solver<'_> {
         }
         let tuple = site.product();
         let n = match adapter {
+            Adapter::Generator(_) => unreachable!("separate function binding"),
             Adapter::Enumerate => {
                 let item = self.lane(site, 0, &args[0]);
                 let start = if let Some(f) = args.get(1) {
@@ -136,6 +247,7 @@ impl Solver<'_> {
         use imre_ir::Builtin;
         if let Some(adapter) = self.out.adapters.get(&root) {
             return Some(S::Fixed(Kind::Native(match adapter {
+                Adapter::Generator(_) => return Some(S::Fixed(Kind::Implicit(I::Generator))),
                 Adapter::Zip(_) => Builtin::Zip,
                 Adapter::Enumerate => Builtin::Enumerate,
             })));

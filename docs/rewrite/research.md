@@ -978,3 +978,49 @@ Predictability and critical path length matter. Keep the eligible arm
 small, emit a value choice, allow target selection to decide the machine
 instruction, and check actual timings on the workload. Dynamic instruction
 count increased on Fannkuch while its elapsed time fell.
+
+## Callable execution, transport and suspension state
+
+* Ruff [#32014](https://github.com/astral-sh/ruff/pull/32014)
+  caches execution kind with the callable, keeping syntax lookups off
+  repeated uses. [#31766](https://github.com/astral-sh/ruff/pull/31766)
+  collects yields separately from checking reachability. Compare
+  [#30812](https://github.com/astral-sh/ruff/pull/30812) on recursive
+  return inference. Keep the syntactic classification even if all
+  yields disappear. Our fork exposes it from the indexed scope, reuses
+  it at definition inference and still caches it on signatures.
+  [#27598](https://github.com/astral-sh/ruff/pull/27598) explains why
+  extracting protocol constraints from annotations needs care with
+  variance. Imre propagates actual sends towards producers and yielded
+  values towards consumers. An annotation alone cannot pin either ABI.
+* Mypy [#1137](https://github.com/python/mypy/pull/1137) models yields
+  as expressions. [#12048](https://github.com/python/mypy/pull/12048)
+  distinguishes illegal comprehension placement from a legal nested
+  scope. A lambda must own its body yields while its defaults execute
+  outside that scope. The fork's lambda inference therefore checks a
+  contextual generator signature independently of a containing function.
+* Codon's [#724](https://github.com/exaloop/codon/pull/724) discusses
+  the hazard of probing a completed coroutine. Its
+  `stdlib/internal/types/generator.codon` checks completion around
+  resumption. Imre keeps that distinction inside the cursor. Exhaustion
+  is idempotent, and attempts to reenter a running body fail before
+  touching saved fields. CPython's
+  [gen_send_ex2 and gen_close](https://github.com/python/cpython/blob/v3.14.5/Objects/genobject.c)
+  also distinguish fresh, suspended, executing and finished generators.
+  [#107563](https://github.com/python/cpython/pull/107563) motivates
+  clearing suspended exception roots. [#154492](https://github.com/python/cpython/pull/154492)
+  illustrates a version-sensitive edge of PEP 479 for fresh generators.
+* Rust [#120168](https://github.com/rust-lang/rust/pull/120168)
+  and [#135527](https://github.com/rust-lang/rust/pull/135527)
+  explore sharing coroutine inputs with later locals. Imre overlaps
+  whole mutually exclusive states. Within a state each live SSA value
+  gets its own field. A saved cell remains a pointer to the same cell.
+  The compiler never keeps an interior reference to a reused frame slot.
+* LLVM [#88806](https://github.com/llvm/llvm-project/pull/88806)
+  and [#127653](https://github.com/llvm/llvm-project/pull/127653)
+  show how missing lifetime markers and copies of arguments complicate
+  recovering frame membership after lowering. [#133918](https://github.com/llvm/llvm-project/pull/133918)
+  shows why an apparently dead store may be visible across suspension.
+  Imre computes liveness on the semantic CFG with explicit normal,
+  throw and close successors and emits ordinary typed transfers.
+  LLVM can still eliminate unused loads or stores after inlining.

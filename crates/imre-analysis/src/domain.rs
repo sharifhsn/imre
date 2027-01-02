@@ -112,6 +112,7 @@ impl Site {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Adapter {
+    Generator(Func),
     Enumerate,
     Zip(u32),
 }
@@ -135,7 +136,32 @@ pub enum ProjectionKind {
     Items,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum GeneratorOp {
+    Iter,
+    Next,
+    Send,
+    Throw,
+    Close,
+}
+impl GeneratorOp {
+    pub fn named(name: &str) -> Option<Self> {
+        Some(match name {
+            "__iter__" => Self::Iter,
+            "__next__" => Self::Next,
+            "send" => Self::Send,
+            "throw" => Self::Throw,
+            "close" => Self::Close,
+            _ => return None,
+        })
+    }
+    pub fn arity(self) -> usize {
+        usize::from(matches!(self, Self::Send | Self::Throw))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Member {
+    Generator(GeneratorOp),
     View(ProjectionKind),
     Affix(Affix),
     Append,

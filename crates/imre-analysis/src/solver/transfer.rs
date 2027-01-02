@@ -405,7 +405,7 @@ impl Solver<'_> {
             }
             Op::Iter => self.iterator(site, &args[0]),
             Op::Advance => {
-                self.observe_roots(&args[0], Obs::Advance);
+                self.advance(&args[0]);
                 Fact {
                     sites: args[0].sites.clone(),
                     ..Fact::of(Kind::Step)
@@ -439,7 +439,7 @@ impl Solver<'_> {
             }
             Op::Exception => Fact::of(Kind::Exception),
             Op::Handles => Fact::boolean(None),
-            Op::Sent => self.unknown(site, "unresolved continuation payload"),
+            Op::Sent => self.read(Place::Sent(site.function)),
             Op::Unsupported(s) => self.unknown(site, format!("unsupported {}", self.p.name(s))),
             Op::Param => unreachable!(),
         }
@@ -539,6 +539,23 @@ impl Solver<'_> {
                     };
                     self.write(Place::Receiver(site), object);
                     Fact::object(Kind::Member(Member::Affix(direction)), site)
+                }
+                Kind::Iterator if let Some(op) = crate::GeneratorOp::named(label) => {
+                    if !object.sites.as_slice().is_some_and(|roots| {
+                        !roots.is_empty()
+                            && roots.iter().all(|s| {
+                                matches!(
+                                    self.out.adapters.get(s),
+                                    Some(crate::Adapter::Generator(_))
+                                )
+                            })
+                    }) {
+                        return self.unknown(site, format!("unresolved iterator method {label}"));
+                    }
+                    Fact {
+                        sites: object.sites.clone(),
+                        ..Fact::of(Kind::Member(Member::Generator(op)))
+                    }
                 }
                 Kind::Set | Kind::List | Kind::Dict => {
                     let method = match label {

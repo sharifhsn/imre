@@ -11,11 +11,41 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
         let fun = p.program.function(f);
         let body = &fun.body;
         let plan = p.body(f);
+        let generator = p.generators.get(&f);
+        let invalid = |s: &str| Problem::new(fun.file, body.end_span(Body::ENTRY), s);
+        if body.is_generator() != generator.is_some() {
+            return Err(invalid("generator execution kind differs from its plan"));
+        }
+        if let Some(g) = generator {
+            let graph = imre_ir::verify_body(body).map_err(|s| invalid(&s))?;
+            let points = graph.suspensions(body, |e| frame.taken(e));
+            if points != frame.suspensions.as_ref()
+                || g.fields != crate::GeneratorPlan::fields(body, &points)
+                || !matches!(p.types.get(plan.result), Layout::Iterator {
+                    source:crate::Traversal::Generator(target), item, ..
+                } if *target==f && *item==g.item)
+            {
+                return Err(invalid("generator cursor or saved value mismatch"));
+            }
+            for &v in &g.fields {
+                if matches!(
+                    plan.inst(v).allocation,
+                    crate::Allocation::Frame | crate::Allocation::Buffer
+                ) {
+                    return Err(invalid("suspended frame would retain automatic storage"));
+                }
+            }
+        }
         for b in body.blocks().filter(|&b| frame.live(b)) {
             let at_end = |s: String| Problem::new(fun.file, body.end_span(b), s);
             let term = body.term(b);
             if let Term::Return(v) = term {
-                conversion(p, plan.ty(v), plan.result).map_err(at_end)?;
+                let target = generator.map_or(plan.result, |g| g.completion);
+                conversion(p, plan.ty(v), target).map_err(at_end)?;
+            }
+            if let Term::Yield { value, .. } = term {
+                let g = generator.ok_or_else(|| invalid("yield requires a generator"))?;
+                conversion(p, plan.ty(value), g.item).map_err(at_end)?;
             }
             if let Term::Branch { condition, .. } = term
                 && plan.ty(condition) != Ty::BOOL
@@ -34,13 +64,25 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                 let err = |msg: String| p.program.at(f, v, msg);
                 let args = body.args(v);
                 let root = plan.inst(v);
+                if matches!(root.action, Action::Sent) != (body.op(v) == Op::Sent)
+                    || body.op(v) == Op::Sent && generator.is_none_or(|g| g.sent != root.ty)
+                {
+                    return Err(err("invalid resume payload".into()));
+                }
                 if let Some(error) = body.context(v) {
                     if plan.ty(error) != Ty::EXCEPTION {
                         return Err(err("wrong active exception type".into()));
                     }
                 } else if !frame.observes_handler()
                     && (frame.calls.get(&v).is_some_and(|calls| {
-                        calls.iter().any(|c| a.frame(c.callee).observes_handler())
+                        calls.iter().any(|c| {
+                            !p.program.function(c.callee).body.is_generator()
+                                && a.frame(c.callee).observes_handler()
+                        })
+                    }) || frame.resumes.get(&v).is_some_and(|targets| {
+                        targets
+                            .iter()
+                            .any(|&target| a.frame(target).observes_handler())
                     }) || root.leaves().iter().any(|i| {
                         matches!(i.action, Action::Native(imre_ir::Builtin::SysException))
                     }))
@@ -272,6 +314,37 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                                 || !matches!(p.types.get(inst.ty), Layout::Target(Kind::Member(imre_analysis::Member::Affix(method)),payload) if *payload == Ty::affix_receiver(*method) && *payload == input_type())
                             {
                                 return Err(err("bad bound sequence receiver".into()));
+                            }
+                        }
+                        Action::Member(imre_analysis::Member::Generator(action)) => {
+                            let Layout::Iterator {
+                                source: crate::Traversal::Generator(target),
+                                item,
+                                ..
+                            } = p.types.get(input_type())
+                            else {
+                                return Err(err("generator method requires a native frame".into()));
+                            };
+                            let g = p
+                                .generators
+                                .get(target)
+                                .ok_or_else(|| err("missing generator target".into()))?;
+                            if args.len() != action.arity() + 1 {
+                                return Err(err("invalid generator method arity".into()));
+                            }
+                            use imre_analysis::GeneratorOp::*;
+                            match action {
+                                Iter => conversion(p, input_type(), inst.ty).map_err(err)?,
+                                Close => {
+                                    conversion(p, g.completion, inst.ty).map_err(err)?;
+                                    conversion(p, Ty::NONE, inst.ty).map_err(err)?;
+                                }
+                                Next | Throw | Send => {
+                                    conversion(p, *item, inst.ty).map_err(err)?;
+                                    if *action == Send {
+                                        conversion(p, plan.ty(args[1]), g.sent).map_err(err)?;
+                                    }
+                                }
                             }
                         }
                         Action::Member(imre_analysis::Member::View(which)) => {

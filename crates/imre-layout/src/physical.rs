@@ -118,6 +118,7 @@ pub enum Action {
     Handles,
     Exception,
     ActiveError,
+    Sent,
     Matches(imre_ir::Alternative),
     FitsIndex(u32),
     Tuple,
@@ -175,6 +176,28 @@ impl BodyPlan {
     }
 }
 
+/// A generator has a factory result and three distinct channels. Its
+/// frame owns initial arguments plus values crossing a suspension.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GeneratorPlan {
+    pub item: Ty,
+    pub sent: Ty,
+    pub completion: Ty,
+    pub fields: Box<[Value]>,
+}
+
+impl GeneratorPlan {
+    pub(super) fn fields(body: &imre_ir::Body, points: &[imre_ir::Suspension]) -> Box<[Value]> {
+        let mut fields = body.params(imre_ir::Body::ENTRY).to_vec();
+        for point in points {
+            fields.extend_from_slice(&point.saved);
+        }
+        fields.sort_unstable();
+        fields.dedup();
+        fields.into_boxed_slice()
+    }
+}
+
 /// Semantic IDs also index the physical arrays. New physical control flow
 /// may be introduced when expanding a checked action or a conversion.
 #[derive(Debug)]
@@ -185,6 +208,7 @@ pub struct Plan<'a> {
     pub bodies: Vec<Option<BodyPlan>>,
     pub slots: BTreeMap<Place, Ty>,
     pub buffers: BTreeMap<Site, crate::Buffer>,
+    pub generators: BTreeMap<Func, GeneratorPlan>,
     pub store_choices: BTreeMap<Site, crate::StoreChoice>,
 }
 
@@ -292,6 +316,7 @@ pub fn lower<'a>(p: &'a Program, a: &'a Analysis) -> Result<Plan<'a>, Problem> {
             slots.insert(slot, select.choose(fact).map_err(global)?);
         }
     }
+    let mut generators = BTreeMap::new();
     let mut bodies = Vec::with_capacity(p.functions.len());
     let mut budgets = Vec::with_capacity(p.functions.len());
     for (index, frame) in a.frames.iter().enumerate() {
@@ -306,6 +331,24 @@ pub fn lower<'a>(p: &'a Program, a: &'a Analysis) -> Result<Plan<'a>, Problem> {
             Ty::NONE
         } else {
             select.choose(&frame.result).map_err(global)?
+        };
+        let result = if body.is_generator() {
+            let (cursor, item) = select.generator(function).map_err(global)?;
+            let sent = select
+                .choose(&a.slot(Place::Sent(function)))
+                .map_err(global)?;
+            generators.insert(
+                function,
+                GeneratorPlan {
+                    item,
+                    sent,
+                    completion: result,
+                    fields: GeneratorPlan::fields(body, &frame.suspensions),
+                },
+            );
+            cursor
+        } else {
+            result
         };
         let budget = &mut budgets[index];
         let mut values = vec![None; body.values().len()];
@@ -330,6 +373,7 @@ pub fn lower<'a>(p: &'a Program, a: &'a Analysis) -> Result<Plan<'a>, Problem> {
         bodies.push(Some(BodyPlan { values, result }));
     }
     let mut plan = Plan {
+        generators,
         buffers: BTreeMap::new(),
         store_choices: BTreeMap::new(),
         program: p,
@@ -828,6 +872,7 @@ impl Selector<'_> {
             Op::Handles => Action::Handles,
             Op::Exception => Action::Exception,
             Op::ActiveError => Action::ActiveError,
+            Op::Sent => Action::Sent,
             _ => return Err(format!("no physical operation for {op:?}")),
         };
         if matches!(self.types.get(ty),Layout::Variant(tags) if tags.iter().filter(|(_,ty)|*ty==Ty::ERASED).count()>1)

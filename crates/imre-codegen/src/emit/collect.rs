@@ -88,9 +88,9 @@ impl Emit<'_> {
                 };
                 writeln!(
                     out,
-                    " for (;;) {{ {} step=advance_{}({s}); if(!step.ready) break; {apply} }}",
+                    " for (;;) {{ {} step={}; if(!step.ready) break; {apply} }}",
                     t(step),
-                    t(x.ty)
+                    self.advance(x.ty, s)
                 )
                 .unwrap();
             }

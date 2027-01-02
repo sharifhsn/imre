@@ -177,6 +177,21 @@ fn propagate(
     // Values, calls and abstract memory determine reachability. Observation
     // sets cannot currently change a transfer or prune an exceptional edge.
     // Close them once before publishing any proof that depends on them.
+    for (i, frame) in s
+        .out
+        .frames
+        .iter_mut()
+        .enumerate()
+        .filter(|(_, fr)| fr.reachable())
+    {
+        let body = &p.functions[i].body;
+        if body.is_generator() {
+            let graph = imre_ir::verify_body(body)?;
+            frame.suspensions = graph
+                .suspensions(body, |e| frame.taken(e))
+                .into_boxed_slice();
+        }
+    }
     s.out.calls = crate::CallGraph::new(&s.out.frames);
     s.out.calls.propagate(p, s.local_effects, &mut s.out.frames);
     s.out.unique_functions = crate::frequency::solve(p, &mut s.out.frames);
@@ -412,6 +427,7 @@ impl<'a> Solver<'a> {
             } => {
                 self.effect(Obs::Suspend);
                 let fact = self.operand(value);
+                self.publish(Key::Memory(Place::Yielded(function)), &fact);
                 self.observe_roots(&fact, Obs::Escape);
                 for e in [resume, throw, close] {
                     self.take(body, e, None);

@@ -22,24 +22,28 @@ impl Modules {
         use Layout::*;
         // Explicit raises to a lexical handler lower to ordinary edges.
         // Only a potentially throwing instruction needs native unwinding.
-        let handlers = functions(p).any(|f| {
-            let body = &p.program.function(f).body;
-            let frame = p.analysis.frame(f);
-            body.blocks().filter(|&b| frame.live(b)).any(|b| {
-                body.ops(b)
-                    .iter()
-                    .any(|&v| matches!(body.inst(v).unwind,Unwind::Handler(e) if frame.taken(e)))
-            })
-        });
+        let handlers = !p.generators.is_empty()
+            || functions(p).any(|f| {
+                let body = &p.program.function(f).body;
+                let frame = p.analysis.frame(f);
+                body.blocks().filter(|&b| frame.live(b)).any(|b| {
+                    body.ops(b).iter().any(
+                        |&v| matches!(body.inst(v).unwind,Unwind::Handler(e) if frame.taken(e)),
+                    )
+                })
+            });
         let mut caught_literals = false;
-        let mut heap = p
-            .bodies
-            .iter()
-            .flatten()
-            .flat_map(|b| b.values.iter().flatten())
-            .flat_map(Inst::leaves)
-            .any(|i| i.allocation == Allocation::Managed);
-        let mut wide = p.uses(Ty::INTEGER);
+        let mut heap = !p.generators.is_empty()
+            || p.bodies
+                .iter()
+                .flatten()
+                .flat_map(|b| b.values.iter().flatten())
+                .flat_map(Inst::leaves)
+                .any(|i| i.allocation == Allocation::Managed);
+        let mut wide = p.uses(Ty::INTEGER)
+            || p.generators
+                .values()
+                .any(|g| [g.item, g.sent, g.completion].contains(&Ty::INTEGER));
         for (_, layout) in p.types.rows() {
             heap |= matches!(layout, List(..) | Set(_) | Dict(..));
             wide |= match layout {
@@ -154,6 +158,41 @@ impl Modules {
                             );
                         }
                         Action::Member(Member::Affix(_)) => slices = true,
+                        Action::Member(Member::Generator(
+                            imre_analysis::GeneratorOp::Send
+                            | imre_analysis::GeneratorOp::Throw
+                            | imre_analysis::GeneratorOp::Next,
+                        ))
+                        | Action::Native(Builtin::Next) => {
+                            // Direct next/send/throw can expose the string
+                            // of a generator's nonempty StopIteration.
+                            let args = body.args(Value::at(index));
+                            let operand = if matches!(i.action, Action::Native(_)) {
+                                (args.len() == 2).then(|| args[1])
+                            } else {
+                                args.first().copied()
+                            };
+                            if let Some(v) = operand
+                                && let Iterator {
+                                    source: Traversal::Generator(f),
+                                    ..
+                                } = p.types.get(plan.ty(v))
+                            {
+                                let completion = p.generators[f].completion;
+                                if completion != Ty::NONE {
+                                    strings = true;
+                                    quote_bytes |= completion == Ty::BYTES;
+                                    tuple_format(
+                                        &p.types,
+                                        completion,
+                                        false,
+                                        &mut strings,
+                                        &mut repr,
+                                        &mut quote_bytes,
+                                    );
+                                }
+                            }
+                        }
                         Action::Require(Contract::Text(Presentation::Ascii))
                         | Action::Format(Presentation::Ascii | Presentation::Repr)
                         | Action::Native(Builtin::Repr | Builtin::Ascii) => {
@@ -343,6 +382,10 @@ impl Modules {
                     table,
                     ..
                 } => writeln!(out, "struct obj_{id} {{ {} table; }};", t(*table)).unwrap(),
+                Iterator {
+                    source: Traversal::Generator(f),
+                    ..
+                } => generator::frame(p, *f, &id, out),
                 Iterator { source, class, .. } => {
                     writeln!(out, "struct obj_{id} {{").unwrap();
                     if *class == Some(imre_analysis::ClassShape::Range) {

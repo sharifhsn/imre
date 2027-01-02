@@ -841,3 +841,20 @@ deliberate duplicate was rejected before execution. The 15 bounds
 cases and 12 distinct update cases passed with both sanitizers.
 [Fannkuch timings](../../benchmarks/rewrite/README.md#same-address-word-stores)
 include a 48-round repetition without other compiler or test jobs.
+
+## Synchronous generators and shared ty scope classification
+
+The [ty change](https://github.com/sharifhsn/ruff/commit/4b200d0dcd12c0ea7733ceda1c861e98e1909d6d)
+passes 118 core tests and 1346 semantic Markdown cases. It unifies
+callable execution kinds and corrects generator lambdas. Imre uses
+the same scope information to preserve lazy execution across edits,
+unreachable code elimination and cloning. See the [native frame
+contract](native.md#synchronous-generator-functions).
+
+170 Rust tests and strict Clippy passed. The full public dependency
+build passed 493 single-file and 25 package comparisons under UBSan.
+The 31 generator programs also passed both ASan and UBSan together
+on the development build preceding the dependency pin. These compare
+with CPython 3.14.5 at O0 and O3 under each integer policy.
+[Application and Black results](../../benchmarks/rewrite/README.md#synchronous-generator-frames)
+cover the unchanged executable matrix and remaining analysis gaps.

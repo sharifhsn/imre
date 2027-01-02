@@ -103,6 +103,8 @@ struct Edge {
 /// block parameters and effect-only instructions returning None.
 #[derive(Debug, Clone)]
 pub struct Body {
+    /// Decided by the source scope, even when no yield is reachable.
+    generator: bool,
     insts: Vec<Instruction>,
     locations: Vec<Span>,
     blocks: Vec<Block>,
@@ -116,6 +118,9 @@ pub struct Body {
 
 impl Body {
     pub const ENTRY: BlockId = BlockId::new(0);
+    pub fn is_generator(&self) -> bool {
+        self.generator
+    }
     /// Test uses in all three operand spaces. Dead rows can only prevent
     /// elimination. The caller still evaluates every argument.
     pub fn reads(&self, v: Value) -> bool {
@@ -223,6 +228,7 @@ impl Builder {
             let new = builder.alloc(inst.op, body.args(v), body.span(v), inst.unwind);
             debug_assert_eq!(v, new);
         }
+        builder.body.generator = body.generator;
         builder.body.contexts.clone_from(&body.contexts);
         builder.blocks = body
             .blocks()
@@ -328,6 +334,7 @@ impl Builder {
     pub fn new() -> Self {
         Self {
             body: Body {
+                generator: false,
                 insts: vec![],
                 locations: vec![],
                 blocks: vec![],
@@ -340,6 +347,11 @@ impl Builder {
             blocks: vec![Draft::default()],
             edges: vec![],
         }
+    }
+
+    /// Source-level yields in dead statements still change the call ABI.
+    pub fn mark_generator(&mut self) {
+        self.body.generator = true;
     }
 
     pub fn block(&mut self) -> BlockId {
@@ -457,6 +469,9 @@ impl Builder {
     }
 
     pub fn end(&mut self, b: BlockId, term: Term, span: Span) {
+        if matches!(term, Term::Yield { .. }) {
+            self.mark_generator();
+        }
         assert!(
             self.blocks[b.index()].end.replace((term, span)).is_none(),
             "duplicate terminator"
@@ -537,9 +552,7 @@ impl Body {
             || self
                 .values()
                 .any(|v| matches!(self.inst(v).unwind, Unwind::Handler(_)))
-            || self
-                .blocks()
-                .any(|b| matches!(self.term(b), Term::Yield { .. }))
+            || self.is_generator()
         {
             return Ok(None);
         }

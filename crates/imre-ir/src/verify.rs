@@ -47,10 +47,18 @@ pub fn verify_body(body: &Body) -> Result<Graph, String> {
             handler[e.index()] = true;
         }
         if let Term::Yield {
-            resume: ok, throw, ..
+            resume: ok,
+            throw,
+            close,
+            ..
         } = body.term(b)
         {
+            if !body.is_generator() {
+                return Err(format!("yield in non-generator at {b:?}"));
+            }
             handler[throw.index()] = true;
+            // close() injects GeneratorExit at the suspension.
+            handler[close.index()] = true;
             resume[ok.index()] = true;
         }
     }
@@ -128,7 +136,10 @@ fn item_edge(body: &Body, graph: &Graph, b: BlockId, step: Value) -> bool {
 pub fn verify(program: &Program) -> Result<(), String> {
     program.versions.verify(program)?;
     let names = &program.names;
-    if program.functions.is_empty() || !program.function(Program::ENTRY).params.is_empty() {
+    if program.functions.is_empty()
+        || !program.function(Program::ENTRY).params.is_empty()
+        || program.function(Program::ENTRY).body.is_generator()
+    {
         return Err("missing parameterless module entry".into());
     }
     let mut seen = std::collections::HashSet::new();
@@ -138,6 +149,7 @@ pub fn verify(program: &Program) -> Result<(), String> {
             && program.functions.get(m.init.index()).is_some_and(|fun| {
                 fun.file == m.file
                     && fun.name == name
+                    && !fun.body.is_generator()
                     && fun.params.is_empty()
                     && fun.captures.is_empty()
             })

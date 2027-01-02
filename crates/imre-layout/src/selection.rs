@@ -246,6 +246,9 @@ impl<'a> Selector<'a> {
                         let candidate = self.a.value(s).kind();
                         match k {
                             Kind::Step => candidate == Some(Kind::Iterator),
+                            Kind::Member(imre_analysis::Member::Generator(_)) => {
+                                candidate == Some(Kind::Iterator)
+                            }
                             Kind::Member(_) => {
                                 matches!(candidate, Some(Kind::Set | Kind::Dict | Kind::List))
                             }
@@ -278,6 +281,26 @@ impl<'a> Selector<'a> {
             return Ok(Ty::ERASED);
         }
         self.choose(&combined)
+    }
+
+    /// Every call of a generator version has one ABI, including when
+    /// only some sites observe the class of the cursor.
+    pub(super) fn generator(&mut self, f: imre_ir::Func) -> Result<(Ty, Ty), String> {
+        let output = self.a.slot(Place::Yielded(f));
+        let item = if output.bottom() {
+            Ty::NONE
+        } else {
+            self.choose(&output)?
+        };
+        self.types.insert(Layout::Step(item));
+        let ty = self.types.insert(Layout::Iterator {
+            source: Traversal::Generator(f),
+            item,
+            class: Some(imre_analysis::ClassShape::Fixed(Kind::Implicit(
+                imre_analysis::Implicit::Generator,
+            ))),
+        });
+        Ok((ty, item))
     }
 
     fn aggregate(&mut self, root: Site) -> Result<Ty, String> {
@@ -378,6 +401,12 @@ impl<'a> Selector<'a> {
                 }
                 let item = self.slot_type(root, Place::Element)?;
                 let source = match kind {
+                    Some(Adapter::Generator(f)) => {
+                        let (ty, _) = self.generator(f)?;
+                        self.aggregates.insert(root, ty);
+                        self.active.remove(&root);
+                        return Ok(ty);
+                    }
                     None => Traversal::Sequence(self.slot_type(root, Place::IteratorSource)?),
                     Some(Adapter::Enumerate) => {
                         let input = self.slot_type(root, |s| Place::Lane(s, 0))?;

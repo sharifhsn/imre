@@ -97,6 +97,7 @@ impl Emit<'_> {
             Metadata(imre_analysis::Metadata::Class) => self.type_of(&args[0], dst)?,
             Metadata(key) => self.metadata_text(*key, &args[0])?,
             Exception => "pending".into(),
+            Sent => "sent".into(),
             ActiveError => {
                 let text = "No active exception to reraise";
                 let absent = unwind::error(
@@ -580,6 +581,9 @@ impl Emit<'_> {
                 return Ok(());
             }
             ReuseIterator => self.convert(args.last().unwrap(), dst)?,
+            Member(imre_analysis::Member::Generator(op)) => {
+                self.resume_method(*op, args, result, out)?
+            }
             Member(m) => self.member(*m, args, result, out)?,
             Unary(op) => self.unary(*op, &args[0], dst)?,
             Binary(op, path) => self.planned_binary(*op, *path, &args[0], &args[1], dst)?,
@@ -629,7 +633,7 @@ impl Emit<'_> {
         Ok(())
     }
 
-    fn handled(&self, v: Value) -> String {
+    pub(super) fn handled(&self, v: Value) -> String {
         self.code()
             .context(v)
             .map_or_else(|| "handled".into(), |x| format!("&{}", local(x)))
@@ -643,7 +647,9 @@ impl Emit<'_> {
         out: &mut String,
     ) -> ResultC<String> {
         let mut args = vec![];
-        if self.p.analysis.frame(binding.callee).observes_handler() {
+        if !self.p.program.function(binding.callee).body.is_generator()
+            && self.p.analysis.frame(binding.callee).observes_handler()
+        {
             args.push(self.handled(v));
         }
         if let Some(space) = self.p.result_buffer(binding.callee) {

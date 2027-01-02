@@ -96,6 +96,7 @@ impl CallGraph {
         {
             let callees = &mut targets[i];
             callees.extend(frame.calls.values().flatten().map(|call| call.callee));
+            callees.extend(frame.resumes.values().flatten().copied());
             callees.sort_unstable();
             callees.dedup();
         }
@@ -170,7 +171,16 @@ impl CallGraph {
             for (&v, targets) in &frame.calls {
                 if body.context(v).is_none() {
                     for target in targets {
-                        callers[target.callee.index()].push(i);
+                        if !p.function(target.callee).body.is_generator() {
+                            callers[target.callee.index()].push(i);
+                        }
+                    }
+                }
+            }
+            for (&v, targets) in &frame.resumes {
+                if body.context(v).is_none() {
+                    for target in targets {
+                        callers[target.index()].push(i);
                     }
                 }
             }

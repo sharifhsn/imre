@@ -73,6 +73,16 @@ impl<'ast> Lower<'_, 'ast, '_> {
         let at = span(e);
         match e.classify() {
             E::Name(n) => self.load(n.id(), at),
+            E::Yield(node) => {
+                if self.scope == ty_python_core::FileScopeId::global() || self.namespace.is_some() {
+                    return self.unsupported(at, "yield outside a function");
+                }
+                let value = match node.value() {
+                    Some(x) => self.expr(x),
+                    None => self.ssa.emit(Op::None, &[], at),
+                };
+                self.ssa.suspend(value, at)
+            }
             E::Lambda(n) => self.define(super::Code::Lambda(n), at).1,
             E::EllipsisLiteral(_) => self.ssa.emit(Op::Builtin(Builtin::Ellipsis), &[], at),
             E::NoneLiteral(_) => self.ssa.emit(Op::None, &[], at),

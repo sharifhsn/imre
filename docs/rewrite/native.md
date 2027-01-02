@@ -53,9 +53,9 @@ and saved defaults. Edge copies use a two-phase assignment so loop
 rotations have parallel semantics. A single receiver can be carried as a
 pointer. A nullable receiver uses a null pointer. Wider finite alternatives
 carry a tag and one typed union payload. The conversion back to a concrete
-alternative is checked. A failure with no local handler reports the error
-and exits. Local exception handling and generator continuations still
-need an executable lowering.
+alternative is checked. A language exception follows explicit unwind edges, including
+from a suspended function. Only exceptions escaping the program entry
+produce a terminal error.
 
 A Python integer can use a plain signed word, or a full-width word and
 optional immutable GMP payload when the range is unknown. Results fitting
@@ -587,3 +587,50 @@ of the same value relies on the current single-threaded private native
 storage model. This rule cannot be applied to externally observable
 writes, atomic storage, user-defined item protocols or shared-memory
 parallel operations.
+
+## Synchronous generator functions
+
+The fork's `ty_python_core` index classifies callable scopes, including
+lambdas. A yield in dead code still makes a generator. A yield in a
+default belongs to the enclosing execution. An optimizer removing all
+suspensions cannot turn a lazy factory into an eager function.
+
+Binding obeys ordinary call semantics. The factory snapshots the input
+environment and parameters. A cursor has a state word and a union of
+mutually exclusive states. State zero is the unstarted input. Each
+live suspension has its own typed struct. Two reserved states detect
+reentrancy and remember exhaustion. A backwards SSA walk starts from
+uses, stops at definitions, includes edge arguments, implicit handler
+operands and exceptional snapshots, and records only values live across
+a suspension. Saved references are lifetime roots. Moving fields back
+to stack locals clears the inactive storage, including larger states.
+The plan verifier recomputes the saved sets and checks the types.
+
+The solver records binding and consumption separately. Allocating a
+generator establishes a call signature. Actual steps, including steps
+through zip and enumerate, carry the current caller's exception context
+to producers that need it. A lexical handler surviving suspension
+takes precedence. Producer versions have separate send, yield and
+return facts. The send cell starts with None. Only observed sends add
+more alternatives. `analyze --dump` shows resumption dependencies and
+`plan --dump` shows the saved SSA values.
+
+Each version has one native resume routine. A loop receives a ready
+flag and a typed item. Exhaustion is an ordinary branch. A distinct
+completion channel can carry the return value. Injected exceptions use
+the throw or close edge of the suspended yield. The two continuations
+enter the same lexical unwind machinery used by raise. An escaping
+user StopIteration becomes RuntimeError. A close that yields raises
+RuntimeError and leaves the generator suspended. An explicit return
+during close can supply a value as in Python 3.13 and later.
+
+This checkpoint supports synchronous functions and lambdas, iteration,
+next with and without defaults, bound methods, send, single-argument
+throw with a supported exception class or instance, and explicit close.
+Consumers must exhaust or close a generator when cleanup matters.
+Collection of an abandoned frame does not deterministically run finally
+clauses. General exception attributes (including StopIteration.value),
+traceback preservation, arbitrary generator introspection, asynchronous
+execution and open sets of factory targets remain outside this subset.
+Observable exception text for supported scalar and tuple returns is
+covered separately from typed inter-generator completion.

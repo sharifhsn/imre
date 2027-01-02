@@ -1,4 +1,4 @@
-use crate::{Layout, Ty, Types};
+use crate::{Layout, Traversal, Ty, Types};
 use imre_analysis::{Analysis, Fact, Kind, Place, Site};
 use imre_ir::Program;
 use std::collections::{BTreeMap, BTreeSet};
@@ -289,16 +289,36 @@ impl<'a> Selector<'a> {
                 Layout::Range(ty)
             }
             Some(Kind::Iterator) => {
-                let mut inputs = Fact::default();
-                for &s in self.groups.members(root) {
-                    inputs.join(
-                        &self.a.slot(Place::IteratorSource(s)),
-                        false,
-                        self.a.policy.wrap(),
-                    );
+                use imre_analysis::Adapter;
+                let kind = self.a.adapters.get(&root).copied();
+                if self
+                    .groups
+                    .members(root)
+                    .iter()
+                    .any(|s| self.a.adapters.get(s).copied() != kind)
+                {
+                    return Err("distinct iterator adapters share one unresolved cursor".into());
                 }
-                let source = self.choose(&inputs)?;
                 let item = self.slot_type(root, Place::Element)?;
+                let source = match kind {
+                    None => Traversal::Sequence(self.slot_type(root, Place::IteratorSource)?),
+                    Some(Adapter::Enumerate) => {
+                        let input = self.slot_type(root, |s| Place::Lane(s, 0))?;
+                        let Layout::Tuple(parts) = self.types.get(item) else {
+                            return Err("enumerate product must be a tuple".into());
+                        };
+                        Traversal::Enumerate {
+                            input,
+                            counter: parts[0],
+                        }
+                    }
+                    Some(Adapter::Zip(n)) => Traversal::Zip(
+                        (0..n)
+                            .map(|i| self.slot_type(root, |s| Place::Lane(s, i)))
+                            .collect::<Result<Box<_>, _>>()?,
+                    ),
+                };
+                self.types.insert(Layout::Step(item));
                 Layout::Iterator { source, item }
             }
             _ => return Err("cannot determine aggregate layout".into()),

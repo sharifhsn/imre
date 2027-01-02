@@ -17,6 +17,8 @@ from native_instructions import assembly
 from native_profile import digest
 
 CASES = {"primes": ["5000"], "fannkuch": ["9"], "set_partition": ["12"], "go": []}
+# Longer applications are opt-in. Keep the short integer run unchanged.
+APPLICATIONS = {"spectral_norm": []}
 # Opt-in compiler probes have no bearing on the application standings.
 PROBES = {
     name: Path(__file__).resolve().parent / "kernels" / f"{name}.py"
@@ -160,7 +162,7 @@ def case(name, options):
     # Go port declares types and includes the same deterministic checksum.
     source = PROBES.get(name, options.apps / name / "python.py")
     native = options.apps / name / "codon.codon" if name == "go" else source
-    operands = CASES.get(name, [])
+    operands = CASES.get(name, APPLICATIONS.get(name, []))
     inputs = [sys.executable, "-IB", source, *operands]
     reference, python = memory(output, "cpython", inputs, options.time)
     record = {
@@ -249,7 +251,7 @@ def main():
     for option in ("compiler", "codon", "clang", "output"):
         parser.add_argument("--" + option, type=Path, required=True)
     parser.add_argument("--rounds", type=int, default=12)
-    parser.add_argument("--case", action="append", choices=[*CASES, *PROBES])
+    parser.add_argument("--case", action="append", choices=[*CASES, *APPLICATIONS, *PROBES])
     parser.add_argument("--valgrind", default="valgrind")
     parser.add_argument("--time", default="/usr/bin/time")
     parser.add_argument("--skip-instructions", action="store_true")

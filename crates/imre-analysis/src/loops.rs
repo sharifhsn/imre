@@ -51,10 +51,7 @@ impl CursorGate {
             return None;
         }
         let cursor = body.args(advance)[0];
-        let site = Site {
-            function: f,
-            value: cursor,
-        };
+        let site = Site::new(f, cursor);
         let source = a.slot(Place::IteratorSource(site)).kind()?;
         if body.op(cursor) != Op::Iter
             || !a.exposure.get(&site)?.frame_local()
@@ -84,10 +81,7 @@ impl CursorGate {
             Kind::List | Kind::Str | Kind::Argv => Some(i64::MAX),
             Kind::Tuple(n) => Some(i64::from(n)),
             Kind::Range => {
-                let elements = a.slot(Place::Element(Site {
-                    function: f,
-                    value: self.cursor,
-                }));
+                let elements = a.slot(Place::Element(Site::new(f, self.cursor)));
                 if elements.kind() != Some(Kind::Int) {
                     return None;
                 }

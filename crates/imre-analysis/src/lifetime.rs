@@ -62,7 +62,7 @@ pub(super) fn summarize(p: &Program, a: &Analysis) -> Result<BTreeMap<Site, Expo
             }
             for &v in body.ops(b) {
                 let fact = f.fact(v);
-                if fact.sites.only() == Some(Site { function, value: v }) {
+                if fact.sites.only() == Some(Site::new(function, v)) {
                     expose(fact, &|_, _| {});
                 }
             }
@@ -133,7 +133,7 @@ fn destinations(
         for (&value, calls) in &frame.calls {
             for c in calls {
                 incoming[c.callee.index()].push((
-                    Site { function, value },
+                    Site::new(function, value),
                     calls.len() == 1 && matches!(c.target, Kind::Function(_) | Kind::Method(..)),
                 ));
             }

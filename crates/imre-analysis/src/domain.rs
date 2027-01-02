@@ -74,6 +74,33 @@ impl<T: Copy + Ord> Choices<T> {
 pub struct Site {
     pub function: Func,
     pub value: Value,
+    product: bool,
+}
+impl Site {
+    pub const fn new(function: Func, value: Value) -> Self {
+        Self {
+            function,
+            value,
+            product: false,
+        }
+    }
+    /// A tuple produced by an adapter has its own fields and identity,
+    /// independent of the producing cursor and the SSA consumer(s).
+    pub(crate) fn product(self) -> Self {
+        Self {
+            product: true,
+            ..self
+        }
+    }
+    pub(crate) fn producer(self) -> Option<Self> {
+        self.product.then_some(Self::new(self.function, self.value))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Adapter {
+    Enumerate,
+    Zip(u32),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]

@@ -113,6 +113,7 @@ pub enum Action {
     Unpack(u32),
     Project(u32),
     Iterator,
+    ReuseIterator,
     Advance,
     Ready,
     Item,
@@ -286,7 +287,7 @@ pub fn lower<'a>(p: &'a Program, a: &'a Analysis) -> Result<Plan<'a>, Problem> {
         let mut values = vec![None; body.values().len()];
         for b in body.blocks().filter(|&b| frame.live(b)) {
             for &v in body.params(b).iter().chain(body.ops(b)) {
-                let site = Site { function, value: v };
+                let site = Site::new(function, v);
                 let mut inst = select.instruction(site).map_err(|s| p.at(function, v, s))?;
                 inst.allocation = match inst.action {
                     Action::Function(f)
@@ -297,7 +298,7 @@ pub fn lower<'a>(p: &'a Program, a: &'a Analysis) -> Result<Plan<'a>, Problem> {
                     Action::Cell if matches!(select.types.get(inst.ty), Layout::Cell(_)) => {
                         crate::Allocation::Managed
                     }
-                    _ => budget.select(&inst.action, site, a, &select.types, &slots),
+                    _ => budget.select(&inst, site, a, &select.types, &slots),
                 };
                 values[v.index()] = Some(inst);
             }
@@ -440,10 +441,21 @@ impl Selector<'_> {
                 self.construct(c)?;
                 Action::New(c, self.binding(site, kind)?)
             }
+            Kind::Native(Builtin::Zip | Builtin::Enumerate) => Action::Iterator,
             Kind::Native(Builtin::Iter)
                 if body.args(site.value).len() == 2 && body.op(site.value) == Op::Call =>
             {
-                Action::Iterator
+                if self
+                    .a
+                    .frame(site.function)
+                    .fact(body.args(site.value)[1])
+                    .kind()
+                    == Some(Kind::Iterator)
+                {
+                    Action::ReuseIterator
+                } else {
+                    Action::Iterator
+                }
             }
             Kind::Native(b) => Action::Native(b),
             Kind::Member(m) => Action::Member(m),
@@ -664,6 +676,7 @@ impl Selector<'_> {
             Op::SetIndex => Action::SetIndex,
             Op::Unpack(n) => Action::Unpack(n),
             Op::Project(i) => Action::Project(i),
+            Op::Iter if frame.fact(args[0]).kind() == Some(Kind::Iterator) => Action::ReuseIterator,
             Op::Iter => Action::Iterator,
             Op::Advance => Action::Advance,
             Op::Ready => Action::Ready,

@@ -50,10 +50,7 @@ impl Emit<'_> {
             .unwrap(),
             Allocation::Managed => writeln!(out, " {dest}=heap(sizeof(*{dest}));").unwrap(),
             Allocation::Buffer => {
-                let root = imre_analysis::Site {
-                    function: self.f,
-                    value: v,
-                };
+                let root = imre_analysis::Site::new(self.f, v);
                 let owner = self.p.buffers[&root].owner;
                 if root == owner {
                     writeln!(out, " {dest}=&room_{dest};").unwrap()
@@ -464,6 +461,7 @@ impl Emit<'_> {
                 )?;
                 return Ok(());
             }
+            ReuseIterator => self.convert(args.last().unwrap(), dst)?,
             Member(m) => self.member(*m, args, result, out)?,
             Unary(op) => self.unary(*op, &args[0], dst)?,
             Binary(op, path) => self.planned_binary(*op, *path, &args[0], &args[1], dst)?,

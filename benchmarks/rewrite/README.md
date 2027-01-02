@@ -631,3 +631,26 @@ executables differ by 647,111,961 → 475,955,389 guest instructions.
 Both occupy 25,960 bytes and peak at 1,280 KiB in the separate RSS run.
 This run compares default Imre revisions only. The machine was slower
 than in the preceding batch. Use paired samples within a batch.
+
+## Spectral norm with typed cursors
+
+Stage the serial Python sources with the pinned Codon suite and run
+the same integer-mode harness with `--case spectral_norm --rounds 12`,
+CPU 4. The [raw measurements](cursor-initial/spectral_norm/summary.json)
+use the same Python source digest on all backends. All paths returned
+`127974219556.68478`. The CPython 3.14.5 reference ran once in 43.78 s.
+[Interleaved samples](cursor-initial/spectral_norm/samples.json) include
+process and program timings. The compiler snapshot was taken before
+the additional step-payload verifier check.
+
+| Mode | Median wall ms | Median program ms | Guest instructions | Peak KiB | Bytes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Python | 1376.03 | 1373.35 | 17,920,276,608 | 1536 | 21928 |
+| wrap64 | 690.62 | 685.82 | 7,786,831,360 | 1408 | 20904 |
+| Codon | 493.59 | 478.04 | 5,117,027,458 | 8076 | 28848 |
+
+The instruction column uses the portable Codon build, other Codon
+columns the ordinary release. Each Imre mode reached 16,199 calls to
+GC_malloc_kind, compared with 4,004 in the portable program. Calls to
+nested APIs overlap. The initial default binary still uses wide checks
+on the integer denominator inside the matrix-vector products.

@@ -320,10 +320,13 @@ impl Solver<'_> {
                 }
             }
             Op::Iter => self.iterator(site, &args[0]),
-            Op::Advance => Fact {
-                sites: args[0].sites.clone(),
-                ..Fact::of(Kind::Step)
-            },
+            Op::Advance => {
+                self.observe_roots(&args[0], Obs::Advance);
+                Fact {
+                    sites: args[0].sites.clone(),
+                    ..Fact::of(Kind::Step)
+                }
+            }
             Op::Ready => Fact::boolean(None),
             Op::Item => self.each(&args[0], Place::Element),
             Op::Exception | Op::Sent => self.unknown(site, "unresolved continuation payload"),
@@ -334,13 +337,6 @@ impl Solver<'_> {
 
     fn intrinsic_module(&self, name: Symbol) -> bool {
         matches!(self.p.name(name), "time" | "sys" | "math" | "random")
-    }
-
-    pub(super) fn iterator(&mut self, site: Site, source: &Fact) -> Fact {
-        self.write(Place::IteratorSource(site), source);
-        let value = self.items(source);
-        self.write(Place::Element(site), &value);
-        Fact::object(Kind::Iterator, site)
     }
 
     pub(super) fn items(&mut self, source: &Fact) -> Fact {

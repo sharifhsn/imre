@@ -130,7 +130,7 @@ pub(super) fn cuts(
         for (value, interval) in candidates {
             if interval.word()
                 && let std::collections::hash_map::Entry::Vacant(e) =
-                    limits.values.entry(crate::Site { function, value })
+                    limits.values.entry(crate::Site::new(function, value))
             {
                 e.insert(interval);
                 changed = true;

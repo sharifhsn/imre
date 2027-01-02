@@ -34,6 +34,21 @@ impl Ty {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Traversal {
+    Sequence(Ty),
+    Enumerate { input: Ty, counter: Ty },
+    Zip(Box<[Ty]>),
+}
+impl Traversal {
+    pub fn inputs(&self) -> &[Ty] {
+        match self {
+            Self::Sequence(t) | Self::Enumerate { input: t, .. } => std::slice::from_ref(t),
+            Self::Zip(inputs) => inputs,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Layout {
     /// Static data such as a unique direct call target.
     Erased,
@@ -67,7 +82,7 @@ pub enum Layout {
     Dict(Ty, Ty),
     Range(Ty),
     Iterator {
-        source: Ty,
+        source: Traversal,
         item: Ty,
     },
     Step(Ty),

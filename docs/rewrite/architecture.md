@@ -410,3 +410,28 @@ entries. Checked multiplication accounts for nesting. Header work can
 run once more on exhaustion. A fixed depth budget returns unknown for
 deeper cycles. Both scalar and memory limits feed the same fresh solve
 before layout, so they reach loads, stores, calls and result types.
+
+### Typed iterator products
+
+Iteration has a cursor identity and a separate logical result site for
+products such as tuples from zip and enumerate. Component slots, aggregate
+element facts, writes and projections refer to the product. Constructor
+effects and cursor consumption refer to the producer. A cursor input to
+iter is returned by identity. The allocation plan gives a cursor a local
+slot only under the ordinary exposure proof and frame budget.
+
+Traversal selects a concrete source layout for every input. An existing
+iterator is a pointer to its current state. An independent traversal of
+a sequence has a private position. Each distinct layout gets a native step
+routine returning a readiness flag and a typed value. Zip requests inputs
+in order, including when the same iterator occupies several positions.
+Exhaustion can consume an earlier lane without delivering a tuple.
+Enumerate advances its counter after the source succeeds. Wide starts and
+unbounded counters use Python integers under the default policy. A final
+word increment uses defined modular arithmetic even when no further item
+can observe it. Cursor consumers share the routines, including next with
+or without a default and list materialization.
+
+The first adapters cover positional zip and positional enumerate with an
+optional start keyword. Strict zip, custom iterator methods, generator
+resumption and observable tuple identity require further work.

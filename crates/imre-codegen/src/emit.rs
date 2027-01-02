@@ -7,6 +7,7 @@ mod abi;
 mod action;
 mod collections;
 mod convert;
+mod cursor;
 mod native;
 mod numeric;
 mod sequence;
@@ -93,6 +94,12 @@ pub fn generate(p: &Plan<'_>) -> Result<Translation, Problem> {
     modules
         .declare(p, &mut out)
         .map_err(|s| Problem::new(p.program.function(Program::ENTRY).file, Span::default(), s))?;
+    Emit {
+        p,
+        f: Program::ENTRY,
+    }
+    .cursor_helpers(&mut out)
+    .map_err(|s| Problem::new(p.program.function(Program::ENTRY).file, Span::default(), s))?;
     for f in functions(p) {
         writeln!(out, "{};", Emit { p, f }.signature()).unwrap();
     }

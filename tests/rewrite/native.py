@@ -23,6 +23,60 @@ def lines(*rows):
 
 
 SAME = {
+    "enumerate-start": """
+        def pairs(items, start):
+            for i,v in enumerate(items,start=start):
+                print(i,v)
+        pairs("x🦄z",-3)
+        pairs("x🦄z",0)
+        for i,v in enumerate(range(9,-1,-2), True):
+            print(i,v)
+    """,
+    "shared-iterator": """
+        a=iter([10,20,30,40,50])
+        print(a is iter(a))
+        print(next(a))
+        for x,y in zip(a,a):
+            print(x,y)
+            break
+        print(next(a),next(a),next(a,-1))
+    """,
+    "partial-zip": """
+        a=iter(range(9))
+        z=zip(a,[2])
+        for i,j in z: print(i,j)
+        print(next(a))
+        for i,j in z: print(i,j)
+        print(next(a))
+        for i in a: print(i)
+    """,
+    "nested-products": """
+        def make():
+            return enumerate(zip("abc", [1,2], [True,False]),-1)
+        pairs=make()
+        for n,(a,b,c) in pairs: print(n,c,b,a)
+        for x in zip(range(3)):
+            print(x[0])
+        for a,b in zip((1,3), (7,8)):
+            print(a,b)
+    """,
+    "materialize-cursor": """
+        data=[1,2,3]
+        it=iter(data)
+        print(next(it,0))
+        data.append(4)
+        tail=list(it)
+        print(len(tail), tail[-1])
+        data.append(5)
+        print(next(it,0), next(it,9))
+        p=list(enumerate([10,20,30]))
+        print(p[2][0],p[0][1])
+    """,
+    "cursor-fallback": """
+        it=iter(range(2))
+        print(next(it,None),next(it,None),next(it,None))
+        print(len(list(zip())))
+    """,
     "bounded-motion": """
         def reverse(a, i,j):
             while not j<=i:
@@ -950,6 +1004,14 @@ SAME = {
 X = 2**63 - 1
 MIN = -(2**63)
 CASES = {
+    "enumerate-cross-word": (
+        """
+        for i,j in enumerate([3,4,5],9223372036854775807): print(i,j)
+        for i,j in enumerate([6,7],2**73+1): print(i,j)
+        """,
+        (),
+        lines((X, 3), (MIN, 4), (MIN + 1, 5), (1, 6), (2, 7)),
+    ),
     "counter-wide-escape": (
         """
         def make():
@@ -1144,6 +1206,14 @@ CASES = {
     ),
 }
 ERRORS = {
+    "exhausted-iterator": (
+        """
+        it=iter([1])
+        next(it)
+        next(it)
+    """,
+        "StopIteration",
+    ),
     "negative-power-range": (
         """
         import sys

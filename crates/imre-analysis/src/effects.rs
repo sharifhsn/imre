@@ -142,10 +142,7 @@ mod tests {
     use imre_ir::{Func, Value};
 
     fn item(id: usize) -> Observation {
-        Observation::Allocate(Site {
-            function: Func::at(id / 17),
-            value: Value::at(id % 17),
-        })
+        Observation::Allocate(Site::new(Func::at(id / 17), Value::at(id % 17)))
     }
     #[test]
     fn repeated_diamonds_match_sorted_set_union() {

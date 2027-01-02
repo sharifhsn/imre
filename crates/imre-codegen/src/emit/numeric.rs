@@ -206,7 +206,10 @@ impl Emit<'_> {
             && (matches!(left, L::Record(_) | L::Nullable(_))
                 && matches!(right, L::Record(_) | L::Nullable(_))
                 || matches!(op, Is | IsNot)
-                    && matches!(left, L::List(_) | L::Set(_) | L::Dict(..))
+                    && matches!(
+                        left,
+                        L::List(_) | L::Set(_) | L::Dict(..) | L::Iterator { .. }
+                    )
                     && left == right)
         {
             return Ok(format!("((void*)({a}){symbol}(void*)({b}))"));

@@ -155,6 +155,19 @@ impl Solver<'_> {
                         Err(e) => return self.unknown(site, e),
                     }
                 }
+                Kind::Native(Builtin::Zip | Builtin::Next | Builtin::Iter)
+                    if !keywords.is_empty() =>
+                {
+                    return self.unknown(site, "unsupported iterator keyword");
+                }
+                Kind::Native(Builtin::Enumerate)
+                    if !keywords.is_empty()
+                        && !(keywords.len() == 1
+                            && operands.len() == 2
+                            && p.name(keywords[0]) == "start") =>
+                {
+                    return self.unknown(site, "unsupported enumerate keyword");
+                }
                 Kind::Native(b) => self.builtin(site, b, &args[1..]),
                 Kind::Member(m) => self.container_call(site, m, target, &args[1..]),
                 _ => return self.unknown(site, format!("unresolved call to {kind:?}")),
@@ -180,10 +193,7 @@ impl Solver<'_> {
             // Packed arguments are new objects for each activation. Use the
             // implementation's formal as their allocation site. They then
             // participate in the ordinary alias, storage and lifetime solve.
-            let root = Site {
-                function: callee,
-                value: param,
-            };
+            let root = Site::new(callee, param);
             let fact = match input {
                 Input::Varargs => {
                     let items = call.positional();
@@ -385,7 +395,18 @@ impl Solver<'_> {
                 Fact::object(Kind::Range, site)
             }
             Iter if args.len() == 1 => self.iterator(site, &args[0]),
-            Next if !args.is_empty() => self.items(&args[0]),
+            Next if (1..=2).contains(&args.len()) => {
+                self.observe_roots(&args[0], Obs::Advance);
+                let mut value = self.items(&args[0]);
+                if let Some(fallback) = args.get(1) {
+                    value.join(fallback, false, wrap);
+                }
+                value
+            }
+            Enumerate if (1..=2).contains(&args.len()) => {
+                self.adapt(site, crate::Adapter::Enumerate, args)
+            }
+            Zip => self.adapt(site, crate::Adapter::Zip(args.len() as u32), args),
             GetAttr | HasAttr if args.len() >= 2 => {
                 if let Some(n) = args[1].text {
                     let mut member = self.get(site, &args[0], n);

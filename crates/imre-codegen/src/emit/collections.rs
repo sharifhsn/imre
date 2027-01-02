@@ -20,62 +20,6 @@ impl Emit<'_> {
         })
     }
 
-    pub(super) fn iterator(&self, source: &View, dst: &View, out: &mut String) -> ResultC<String> {
-        let Layout::Iterator { source: ty, .. } = self.layout(dst.ty) else {
-            return Err("expected an iterator".into());
-        };
-        let v = &dst.code;
-        let src = self.convert(source, *ty)?;
-        writeln!(out, " {v}->source={src};").unwrap();
-        Ok(v.clone())
-    }
-
-    fn advance(&self, cursor: &View, dst: &View, out: &mut String) -> ResultC<()> {
-        let Layout::Iterator { source, item } = self.layout(cursor.ty) else {
-            return Err("advance requires a cursor".into());
-        };
-        let v = &dst.code;
-        let i = &cursor.code;
-        let s = format!("{i}->source");
-        writeln!(out, " {v}=({}){{0}};", t(dst.ty)).unwrap();
-        match self.layout(*source) {
-            Layout::Range(number) => {
-                let ready = self.truth(&View::new(*source, &s))?;
-                let next = self.convert(&View::new(*number, format!("{s}.start")), *item)?;
-                writeln!(out, " if ({ready}) {{ {v}.ready=true; {v}.item={next};").unwrap();
-                if *number == Ty::WORD {
-                    // An overflowing induction reaches or crosses every
-                    // representable stop in this direction. Never wrap back.
-                    writeln!(out," if (__builtin_add_overflow({s}.start,{s}.step,&{s}.start)) {s}.start={s}.stop;").unwrap();
-                } else {
-                    writeln!(out, " {s}.start=int_add({s}.start,{s}.step);").unwrap();
-                }
-                out.push_str(" }\n");
-            }
-            Layout::List(elem) => {
-                let next =
-                    self.convert(&View::new(*elem, format!("{s}->data[{i}->index]")), *item)?;
-                writeln!(out," if ({s} && {i}->index<{s}->n) {{ {v}.ready=true; {v}.item={next}; {i}->index++; }} else {s}=NULL;").unwrap();
-            }
-            Layout::Text => {
-                let next = self.convert(
-                    &View::new(Ty::TEXT, format!("text_next({s},&{i}->index)")),
-                    *item,
-                )?;
-                writeln!(
-                    out,
-                    " if ({i}->index<{s}.n) {{ {v}.ready=true; {v}.item={next}; }}"
-                )
-                .unwrap();
-            }
-            Layout::Argv => {
-                writeln!(out," if ({i}->index<im_argc) {{ {v}.ready=true; {v}.item=argument({i}->index++); }}").unwrap();
-            }
-            _ => return Err(format!("no iterator for {:?}", self.layout(*source))),
-        }
-        Ok(())
-    }
-
     pub(super) fn collection(
         &self,
         action: &Action,
@@ -238,8 +182,8 @@ impl Emit<'_> {
                 };
                 self.convert(&x, dst.ty)?
             }
-            Iterator => self.iterator(args.last().unwrap(), dst, out)?,
-            Advance => return self.advance(src(), dst, out),
+            Iterator => return self.iterator(args, dst, out),
+            Advance => format!("advance_{}({})", t(src().ty), src().code),
             Ready => format!("{}.ready", src().code),
             Item => {
                 let Layout::Step(ty) = self.layout(src().ty) else {
@@ -293,6 +237,11 @@ impl Emit<'_> {
                     Layout::List(a) => {
                         let value = self.convert(&View::new(*a, format!("{s}->data[i]")), *elem)?;
                         writeln!(out," {v}=new_{id}({s}->n); {v}->n={s}->n; for (word i=0;i<{s}->n;i++) {v}->data[i]={value};").unwrap();
+                    }
+                    Layout::Iterator { item, .. } => {
+                        let step = self.step_ty(*item)?;
+                        let value = self.convert(&View::new(*item, "step.item"), *elem)?;
+                        writeln!(out, " {v}=new_{id}(0); for (;;) {{ {} step=advance_{}({s}); if (!step.ready) break; append_{id}({v},{value}); }}",t(step),t(x.ty)).unwrap();
                     }
                     _ => return Err("unsupported input to list".into()),
                 }

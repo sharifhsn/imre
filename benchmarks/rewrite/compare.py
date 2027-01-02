@@ -15,6 +15,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from integer_modes import (
+    APPLICATIONS,
+    CASES,
     attribution,
     callgrind,
     describe,
@@ -143,7 +145,7 @@ def main():
         "--case",
         action="append",
         required=True,
-        choices=["primes", "go", "fannkuch", "set_partition"],
+        choices=[*CASES, *APPLICATIONS],
     )
     parser.add_argument("--mode", action="append", choices=["python", "wrap64"])
     parser.add_argument("--rounds", type=int, default=12)

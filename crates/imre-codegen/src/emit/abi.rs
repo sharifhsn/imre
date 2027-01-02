@@ -200,12 +200,17 @@ impl Modules {
                     out.push_str("};\n");
                 }
                 Iterator { source, .. } => {
-                    writeln!(
-                        out,
-                        "struct obj_{id} {{ {} source; word index; }};",
-                        t(*source)
-                    )
-                    .unwrap();
+                    writeln!(out, "struct obj_{id} {{").unwrap();
+                    for (i, &input) in source.inputs().iter().enumerate() {
+                        writeln!(out, " {} source{i}; word index{i};", t(input)).unwrap();
+                    }
+                    if let Traversal::Enumerate { counter, .. } = source {
+                        writeln!(out, " {} count;", t(*counter)).unwrap();
+                    }
+                    if source.inputs().is_empty() {
+                        out.push_str(" uint8_t empty;\n");
+                    }
+                    out.push_str("};\n");
                 }
                 List(item) => list(out, &id, &t(*item), pointer_free(&p.types, *item)),
                 Set(item) => table(out, &id, *item, Option::None)?,

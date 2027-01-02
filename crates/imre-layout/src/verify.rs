@@ -77,10 +77,7 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                             return Err(err("mismatched dispatch alternative".into()));
                         }
                     }
-                    let site = imre_analysis::Site {
-                        function: f,
-                        value: v,
-                    };
+                    let site = imre_analysis::Site::new(f, v);
                     if (inst.allocation == crate::Allocation::Buffer)
                         != p.buffers.contains_key(&site)
                         || p.buffers
@@ -159,10 +156,9 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                             if matches!(storage, Layout::Frozen(_))
                                 && (matches!(inst.action, Action::DeleteCell)
                                     || matches!(inst.action, Action::StoreCell)
-                                        && a.immutable_cells.get(&imre_analysis::Site {
-                                            function: f,
-                                            value: args[0],
-                                        }) != Some(&v))
+                                        && a.immutable_cells
+                                            .get(&imre_analysis::Site::new(f, args[0]))
+                                            != Some(&v))
                             {
                                 return Err(err("invalid mutation of a frozen binding".into()));
                             }
@@ -442,18 +438,61 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                                 return Err(err("unproved native integer operation".into()));
                             }
                         }
-                        Action::Iterator
-                            if !matches!(p.types.get(inst.ty), Layout::Iterator { .. }) =>
-                        {
-                            return Err(err("invalid iterator storage".into()));
+                        Action::Iterator => {
+                            use crate::Traversal;
+                            use imre_analysis::Adapter;
+                            let Layout::Iterator { source, item } = p.types.get(inst.ty) else {
+                                return Err(err("invalid iterator storage".into()));
+                            };
+                            let lanes = match (a.adapters.get(&site), source) {
+                                (None, Traversal::Sequence(_)) => &args[args.len() - 1..],
+                                (Some(Adapter::Zip(n)), Traversal::Zip(inputs))
+                                    if *n as usize == inputs.len()
+                                        && matches!(p.types.get(*item),Layout::Tuple(ts) if ts.len()==inputs.len()) =>
+                                {
+                                    &args[1..]
+                                }
+                                (
+                                    Some(Adapter::Enumerate),
+                                    Traversal::Enumerate { counter, .. },
+                                ) if matches!(args.len(), 2 | 3)
+                                    && matches!(*counter, Ty::WORD | Ty::INTEGER)
+                                    && matches!(p.types.get(*item),Layout::Tuple(ts) if ts.len()==2 && ts[0]==*counter) =>
+                                {
+                                    &args[1..2]
+                                }
+                                _ => {
+                                    return Err(err(
+                                        "cursor storage differs from the analyzed adapter".into(),
+                                    ));
+                                }
+                            };
+                            if lanes.len() != source.inputs().len() {
+                                return Err(err("inconsistent cursor inputs".into()));
+                            }
+                            for (&v, &ty) in lanes.iter().zip(source.inputs()) {
+                                conversion(p, plan.ty(v), ty).map_err(err)?;
+                            }
                         }
-                        Action::Advance
-                            if !matches!(
-                                p.types.get(plan.ty(args[0])),
-                                Layout::Iterator { .. }
-                            ) =>
-                        {
-                            return Err(err("advance without an iterator".into()));
+                        Action::ReuseIterator => {
+                            if !matches!(p.types.get(inst.ty), Layout::Iterator { .. })
+                                || args.last().is_none_or(|&v| plan.ty(v) != inst.ty)
+                            {
+                                return Err(err(
+                                    "iter of an iterator must preserve its storage".into()
+                                ));
+                            }
+                        }
+                        Action::Advance => {
+                            let Layout::Iterator { item, .. } = p.types.get(plan.ty(args[0]))
+                            else {
+                                return Err(err("advance without an iterator".into()));
+                            };
+                            if !matches!(p.types.get(inst.ty),Layout::Step(t) if t==item) {
+                                return Err(
+                                    err("step payload differs from its cursor item".into()),
+                                );
+                            }
                         }
                         Action::Parameter if body.op(v) != Op::Param => {
                             return Err(err("invalid block parameter".into()));

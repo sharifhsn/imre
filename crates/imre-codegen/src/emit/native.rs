@@ -76,6 +76,28 @@ impl Emit<'_> {
         }
         let word = |s: String| self.convert(&View::new(Ty::WORD, s), ty);
         Ok(match (b, args) {
+            (Next, [cursor] | [cursor, _]) => {
+                let Layout::Iterator { item, .. } = self.layout(cursor.ty) else {
+                    return Err("next requires an iterator".into());
+                };
+                let step = self.step_ty(*item)?;
+                let name = format!("step_{}", dst.code);
+                writeln!(
+                    out,
+                    " {} {name}=advance_{}({});",
+                    t(step),
+                    t(cursor.ty),
+                    cursor.code
+                )
+                .unwrap();
+                let value = self.convert(&View::new(*item, format!("{name}.item")), ty)?;
+                if let Some(fallback) = args.get(1) {
+                    format!("({name}.ready?({value}):({}))", self.convert(fallback, ty)?)
+                } else {
+                    writeln!(out, " if (!{name}.ready) fail(\"StopIteration\",\"\");").unwrap();
+                    value
+                }
+            }
             (Print, _) => {
                 self.print_call(args, keys, out)?;
                 "0".into()

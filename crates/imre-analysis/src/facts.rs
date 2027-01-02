@@ -20,6 +20,7 @@ pub enum Place {
     Length(Site),
     /// Cursors keep their source alive independently of item provenance.
     IteratorSource(Site),
+    Lane(Site, u32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -32,6 +33,7 @@ pub enum Observation {
     DynamicWrite(Site),
     Escape(Site),
     Allocate(Site),
+    Advance(Site),
     Raise,
     Suspend,
     External,
@@ -139,6 +141,7 @@ pub struct Analysis {
     pub hierarchy: crate::Hierarchy,
     pub deleted: BTreeSet<Place>,
     pub frames: Vec<Frame>,
+    pub adapters: BTreeMap<Site, crate::Adapter>,
     pub memory: BTreeMap<Place, Fact>,
     /// All instructions that can write elements after initial construction.
     pub element_writers: BTreeMap<Site, BTreeSet<Site>>,
@@ -164,6 +167,7 @@ impl Analysis {
             deleted: BTreeSet::new(),
             calls: crate::CallGraph::default(),
             frames,
+            adapters: BTreeMap::new(),
             memory: BTreeMap::new(),
             element_writers: BTreeMap::new(),
             exposure: BTreeMap::new(),
@@ -198,7 +202,11 @@ impl Analysis {
         &self.frames[f.index()]
     }
     pub fn value(&self, s: Site) -> &Fact {
-        self.frame(s.function).fact(s.value)
+        if let Some(producer) = s.producer() {
+            &self.memory[&Place::Element(producer)]
+        } else {
+            self.frame(s.function).fact(s.value)
+        }
     }
     pub fn slot(&self, place: Place) -> Fact {
         self.memory.get(&place).cloned().unwrap_or_default()

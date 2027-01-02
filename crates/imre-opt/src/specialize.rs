@@ -137,10 +137,7 @@ fn inputs(p: &Program, a: &Analysis) -> Vec<Entries> {
                 if Some(group) == owner {
                     continue;
                 }
-                let site = Site {
-                    function: f,
-                    value: v,
-                };
+                let site = Site::new(f, v);
                 let row = &mut groups[group.index()];
                 if calls.len() == 1
                     && matches!(body.op(v), Op::Call | Op::CallNamed(_))

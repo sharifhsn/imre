@@ -193,10 +193,7 @@ fn cursor_source_retention_is_independent_of_the_item() {
             })
             .unwrap();
         assert_eq!(inst.allocation, allocation);
-        let origin = a.slot(Place::IteratorSource(Site {
-            function: f,
-            value: Value::at(index),
-        }));
+        let origin = a.slot(Place::IteratorSource(Site::new(f, Value::at(index))));
         assert!(matches!(origin.kind(), Some(Kind::List | Kind::Range)));
         assert!(a.exposure[&origin.sites.only().unwrap()].stored);
     }
@@ -837,4 +834,42 @@ fn caller_storage_does_not_survive_resize_escape_or_live_aliases() {
         let plan = imre_layout::lower(&p, &a).unwrap();
         assert!(plan.result_buffer(Func::new(1)).is_none(), "{rest}");
     }
+}
+
+#[test]
+fn cursor_products_are_independent_of_the_producing_iterator() {
+    use imre_layout::{Action, Ty};
+    let p = program(
+        "def make():\n return enumerate(zip([1,2], 'ab'), -1)\nfor n,(a,b) in make(): print(n,a,b)",
+    );
+    let a = solve(&p, Integers::Python);
+    assert_eq!(a.adapters.len(), 2);
+    for &site in a.adapters.keys() {
+        let item = a.slot(Place::Element(site));
+        let tuple = item.sites.only().unwrap();
+        assert_ne!(tuple, site);
+        assert_eq!(a.value(site).kind(), Some(Kind::Iterator));
+        assert_eq!(a.value(tuple).kind(), Some(Kind::Tuple(2)));
+        assert!(!a.slot(Place::Component(tuple, 1)).bottom());
+    }
+    let mut plan = imre_layout::lower(&p, &a).unwrap();
+    let mut steps = 0;
+    for inst in plan
+        .bodies
+        .iter_mut()
+        .flatten()
+        .flat_map(|b| b.values.iter_mut().flatten())
+    {
+        if matches!(inst.action, Action::Advance) {
+            inst.ty = Ty::BOOL;
+            steps += 1
+        }
+    }
+    assert_eq!(steps, 1);
+    assert!(
+        imre_layout::check(&plan)
+            .unwrap_err()
+            .message
+            .contains("step payload")
+    );
 }

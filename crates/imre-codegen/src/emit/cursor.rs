@@ -1,0 +1,148 @@
+//! Emit one typed step routine per distinct traversal. Each source is
+//! evaluated once. Composite cursors advance their lanes from left to right,
+//! returning on the first exhausted input without restoring earlier ones.
+use super::*;
+
+impl Emit<'_> {
+    pub(super) fn step_ty(&self, item: Ty) -> ResultC<Ty> {
+        self.p
+            .types
+            .lookup(&Layout::Step(item))
+            .ok_or_else(|| "missing cursor step type".into())
+    }
+
+    pub(super) fn iterator(&self, args: &[View], dst: &View, out: &mut String) -> ResultC<()> {
+        let Layout::Iterator { source, .. } = self.layout(dst.ty) else {
+            return Err("expected an iterator".into());
+        };
+        let v = &dst.code;
+        let lanes = match source {
+            Traversal::Sequence(_) => &args[args.len() - 1..],
+            Traversal::Zip(_) => &args[1..],
+            Traversal::Enumerate { counter, .. } => {
+                let mut start = args
+                    .get(2)
+                    .cloned()
+                    .unwrap_or_else(|| View::new(Ty::WORD, "0"));
+                if start.ty == Ty::BOOL {
+                    start.ty = Ty::WORD
+                }
+                writeln!(out, " {v}->count={};", self.convert(&start, *counter)?).unwrap();
+                &args[1..2]
+            }
+        };
+        if source.inputs().len() != lanes.len() {
+            return Err("iterator lane count mismatch".into());
+        }
+        for (i, (lane, &ty)) in lanes.iter().zip(source.inputs()).enumerate() {
+            if let Layout::Variant(tags) = self.layout(lane.ty)
+                && let Some(tag) = tags.iter().position(|(_, ty)| *ty == Ty::NONE)
+            {
+                writeln!(
+                    out,
+                    " if ({}.tag=={tag}) fail(\"TypeError\",\"None is not iterable\");",
+                    lane.code
+                )
+                .unwrap();
+            }
+            writeln!(out, " {v}->source{i}={};", self.convert(lane, ty)?).unwrap();
+        }
+        Ok(())
+    }
+
+    pub(super) fn cursor_helpers(&self, out: &mut String) -> ResultC<()> {
+        for (ty, layout) in self.p.types.rows() {
+            let Layout::Iterator { source, item } = layout else {
+                continue;
+            };
+            let cursor = t(ty);
+            let result = t(self.step_ty(*item)?);
+            writeln!(
+                out,
+                "static inline {result} advance_{cursor}({cursor} x) {{ {result} step={{0}};"
+            )
+            .unwrap();
+            let part = |i: usize| -> ResultC<View> {
+                let Layout::Tuple(fields) = self.layout(*item) else {
+                    return Err("expected a product item".into());
+                };
+                let ty = fields.get(i).ok_or("missing product field")?;
+                Ok(View::new(*ty, format!("step.item.a{i}")))
+            };
+            match source {
+                Traversal::Sequence(input) => {
+                    self.pull(0, *input, View::new(*item, "step.item"), out)?
+                }
+                Traversal::Enumerate { input, counter } => {
+                    self.pull(0, *input, part(1)?, out)?;
+                    let index = part(0)?;
+                    let advance = if *counter == Ty::WORD {
+                        "add64(x->count,1)"
+                    } else {
+                        "int_add(x->count,small(1))"
+                    };
+                    writeln!(out, " {}=x->count; x->count={advance};", index.code).unwrap();
+                }
+                Traversal::Zip(lanes) => {
+                    for (i, &input) in lanes.iter().enumerate() {
+                        self.pull(i, input, part(i)?, out)?;
+                    }
+                }
+            }
+            if !source.inputs().is_empty() {
+                out.push_str(" step.ready=true;\n")
+            }
+            out.push_str(" return step; }\n");
+        }
+        Ok(())
+    }
+
+    fn pull(&self, lane: usize, input: Ty, dst: View, out: &mut String) -> ResultC<()> {
+        let s = format!("x->source{lane}");
+        let i = format!("x->index{lane}");
+        let v = &dst.code;
+        let value = |ty, code: String| self.convert(&View::new(ty, code), dst.ty);
+        match self.layout(input) {
+            Layout::Range(number) => {
+                let ready = self.truth(&View::new(input, &s))?;
+                let next = value(*number, format!("{s}.start"))?;
+                writeln!(out, " if (!({ready})) return step; {v}={next};").unwrap();
+                if *number == Ty::WORD {
+                    writeln!(out," if (__builtin_add_overflow({s}.start,{s}.step,&{s}.start)) {s}.start={s}.stop;").unwrap();
+                } else {
+                    writeln!(out, " {s}.start=int_add({s}.start,{s}.step);").unwrap();
+                }
+            }
+            Layout::List(elem) => {
+                let next = value(*elem, format!("{s}->data[{i}]"))?;
+                writeln!(
+                    out,
+                    " if (!{s} || {i}>={s}->n) {{ {s}=NULL; return step; }} {v}={next}; {i}++;"
+                )
+                .unwrap();
+            }
+            Layout::Text => {
+                let next = value(Ty::TEXT, format!("text_next({s},&{i})"))?;
+                writeln!(out, " if ({i}>={s}.n) return step; {v}={next};").unwrap();
+            }
+            Layout::Argv => {
+                writeln!(out, " if ({i}>=im_argc) return step; {v}=argument({i}++);").unwrap();
+            }
+            Layout::Tuple(parts) => {
+                writeln!(out, " switch ({i}) {{").unwrap();
+                for (index, &ty) in parts.iter().enumerate() {
+                    let next = value(ty, format!("{s}.a{index}"))?;
+                    writeln!(out, " case {index}: {v}={next}; break;").unwrap();
+                }
+                writeln!(out, " default: return step; }} {i}++;").unwrap();
+            }
+            Layout::Iterator { item, .. } => {
+                let step = t(self.step_ty(*item)?);
+                let next = value(*item, format!("nested{lane}.item"))?;
+                writeln!(out," {step} nested{lane}=advance_{}({s}); if (!nested{lane}.ready) return step; {v}={next};",t(input)).unwrap();
+            }
+            _ => return Err(format!("no iterator for {:?}", self.layout(input))),
+        }
+        Ok(())
+    }
+}

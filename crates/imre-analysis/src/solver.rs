@@ -4,6 +4,7 @@ mod dependencies;
 use dependencies::{Dependencies, Queue};
 
 mod calls;
+mod cursor;
 mod transfer;
 
 /// A revision owns its subscriptions. Changes inside a solve are monotone.
@@ -153,7 +154,7 @@ fn propagate(
                 .chain(f.body.ops(block))
                 .find(|&&v| frame.fact(v).bottom())
             {
-                let site = Site { function, value };
+                let site = Site::new(function, value);
                 s.issue(
                     site,
                     format!("unresolved {:?} in {}", f.body.op(value), p.name(f.name)),
@@ -175,10 +176,7 @@ fn propagate(
 
 impl<'a> Solver<'a> {
     fn site(&self, value: Value) -> Site {
-        Site {
-            function: self.current.function,
-            value,
-        }
+        Site::new(self.current.function, value)
     }
     fn activate(&mut self, key: Task) {
         let frame = &mut self.out.frames[key.function.index()];
@@ -270,7 +268,7 @@ impl<'a> Solver<'a> {
     fn write(&mut self, slot: Place, fact: &Fact) {
         if let Place::Element(root) = slot {
             let writer = self.site(self.instruction);
-            if root != writer {
+            if root != writer && root.producer() != Some(writer) {
                 self.out
                     .element_writers
                     .entry(root)

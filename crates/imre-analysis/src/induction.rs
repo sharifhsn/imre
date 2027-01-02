@@ -107,7 +107,7 @@ pub(super) fn derive(p: &Program, a: &Analysis) -> Result<Limits, String> {
             for index in 0..body.params(header).len() {
                 if let Some(proofs) = counter(frame, body, &graph, &r, index, n) {
                     for (value, bounds) in proofs {
-                        result.values.insert(Site { function: f, value }, bounds);
+                        result.values.insert(Site::new(f, value), bounds);
                     }
                 }
             }

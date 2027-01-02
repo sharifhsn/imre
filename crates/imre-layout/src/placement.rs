@@ -23,16 +23,29 @@ pub(super) struct Budget(usize);
 impl Budget {
     pub(super) fn select(
         &mut self,
-        action: &Action,
+        inst: &crate::Inst,
         site: Site,
         a: &Analysis,
         types: &Types,
         slots: &BTreeMap<Place, Ty>,
     ) -> Allocation {
-        let bytes = match *action {
-            // A supported cursor has a range triple or one source pointer
-            // and a word position. Larger sources need a separate decision.
-            Action::Iterator => 64,
+        let bytes = match inst.action {
+            Action::Iterator => {
+                let Layout::Iterator { source, .. } = types.get(inst.ty) else {
+                    return Allocation::Managed;
+                };
+                // A wide range needs three 16-byte integers plus a position.
+                // Tuple and variant source values have no fixed upper bound.
+                if source.inputs().iter().any(|&ty| {
+                    matches!(
+                        types.get(ty),
+                        Layout::Tuple(_) | Layout::Variant(_) | Layout::Step(_)
+                    )
+                }) {
+                    return Allocation::Managed;
+                }
+                16usize.saturating_add(source.inputs().len().saturating_mul(56))
+            }
             Action::New(class, _) => {
                 let mut size = 8usize;
                 for (&place, &ty) in slots {

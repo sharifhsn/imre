@@ -166,6 +166,8 @@ def case(name, options):
     source = PROBES.get(name, options.apps / name / "python.py")
     native = options.apps / name / "codon.codon" if name in NATIVE_PORTS else source
     operands = CASES.get(name, APPLICATIONS.get(name, []))
+    if name == "set_partition":
+        operands = [str(options.partition_size)]
     if name == "nbody":
         operands = [str(options.nbody_steps)]
     if name == "binary_trees":
@@ -194,6 +196,8 @@ def case(name, options):
         commands[policy] = binary
     portable = ["--disable-native", "--mcpu=x86-64", "--mattr=+sse2"]
     for key, flags in (("codon", []), ("portable", portable)):
+        if key == "portable" and options.skip_instructions:
+            continue
         binary = output / key
         subprocess.run(
             [options.codon, "build", "-release", *flags, native, "-o", binary],
@@ -259,12 +263,15 @@ def main():
         parser.add_argument("--" + option, type=Path, required=True)
     parser.add_argument("--rounds", type=int, default=12)
     parser.add_argument("--tree-depth", type=int, default=10)
+    parser.add_argument("--partition-size", type=int, default=int(CASES["set_partition"][0]))
     parser.add_argument("--nbody-steps", type=int, default=10000)
     parser.add_argument("--case", action="append", choices=[*CASES, *APPLICATIONS, *PROBES])
     parser.add_argument("--valgrind", default="valgrind")
     parser.add_argument("--time", default="/usr/bin/time")
     parser.add_argument("--skip-instructions", action="store_true")
     args = parser.parse_args()
+    if args.partition_size < 2:
+        parser.error("partition size must provide at least one element")
     if args.tree_depth < 1:
         parser.error("tree depth must be positive")
     if args.nbody_steps < 1:

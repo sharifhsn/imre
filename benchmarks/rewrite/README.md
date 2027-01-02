@@ -1831,3 +1831,29 @@ slice boundary. Instructions fell from 315.62M to 306.93M. Candidate
 process wins were 7/12 against placement alone, insufficient to isolate a
 runtime improvement. Allowing the extra widening step adds at most one
 threshold per endpoint. Overflow beyond signed bounds still opens it.
+
+### Full set partition
+
+At c7ca999fe, use the original Python source and the `integer_modes.py`
+command above with `--partition-size 15 --rounds 6 --skip-instructions`
+and a fresh output path. The option was added in this measurement
+commit. Use that harness with the c7ca999fe compiler. This is the
+Codon e0cf82cc6 suite's full input. The source digest, policy-specific
+binaries, hardware affinity and compiler digests are in the
+[summary](partition-15/set_partition/summary.json) and
+[tools](partition-15/tools.json). All native outputs matched CPython's
+58443593 byte for byte, excluding each program's self-reported timer.
+
+| Engine | Process s | Timed section s | Peak KiB | Bytes excluding shared libraries |
+|---|---:|---:|---:|---:|
+| CPython 3.14.5 | 112.14 | — | 7,040 | — |
+| Default Imre | 14.650 | 14.641 | 2,432 | 31,208 |
+| wrap64 Imre | 12.446 | 12.438 | 2,432 | 26,288 |
+| Codon 0.20.9 | 21.276 | 21.249 | 7,984 | 121,464 |
+
+Timings are medians over [all six orders](partition-15/set_partition/samples.json)
+after one warmup cycle. Both Imre policies won all six pairs. Median paired
+process ratios to Codon were 0.639 and 0.562. CPython and RSS came from
+separate single runs. Timing used CPU 4. Frontend development continued
+on other logical CPUs sharing this host. The instruction and allocation
+profiles above apply only to input 12.

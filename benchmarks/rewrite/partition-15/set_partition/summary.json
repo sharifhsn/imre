@@ -1,0 +1,85 @@
+{
+  "args": [
+    "15"
+  ],
+  "expected": "58443593",
+  "cpython": {
+    "wall_s": 112.14,
+    "user_s": 111.03,
+    "sys_s": 0.23,
+    "peak_kib": 7040
+  },
+  "python_source": "613ef399703dfdabef82c8ef4f3b8a851fd740926ff5225b0da4829715d0be49",
+  "codon_source": "613ef399703dfdabef82c8ef4f3b8a851fd740926ff5225b0da4829715d0be49",
+  "native": {
+    "default": {
+      "bytes": 31208,
+      "sha256": "f0a276931f71f881e069d54ecfbd96ee41a2eabce23526c240efb5c1edb2edcc",
+      "ir_calls": {
+        "low_word": 0,
+        "wrap_word": 0,
+        "imre_int_retain": 0,
+        "imre_int_release": 0,
+        "malloc": 0,
+        "calloc": 0,
+        "realloc": 0,
+        "free": 0,
+        "GC_malloc": 4,
+        "GC_malloc_atomic": 1,
+        "GC_realloc": 1,
+        "__gmpz_init": 7,
+        "int_add": 0,
+        "int_mul": 0,
+        "int_sub": 0,
+        "int_rem": 0
+      },
+      "process": {
+        "wall_s": 14.07,
+        "user_s": 13.84,
+        "sys_s": 0.09,
+        "peak_kib": 2432
+      }
+    },
+    "wrap64": {
+      "bytes": 26288,
+      "sha256": "c7f4cde6d9e43b388fff93429ee491818899c07d358ca78bba39e5ba84e9a5ef",
+      "ir_calls": {
+        "low_word": 0,
+        "wrap_word": 0,
+        "imre_int_retain": 0,
+        "imre_int_release": 0,
+        "malloc": 0,
+        "calloc": 0,
+        "realloc": 0,
+        "free": 0,
+        "GC_malloc": 0,
+        "GC_malloc_atomic": 1,
+        "GC_realloc": 0,
+        "__gmpz_init": 0,
+        "int_add": 0,
+        "int_mul": 0,
+        "int_sub": 0,
+        "int_rem": 0
+      },
+      "process": {
+        "wall_s": 10.79,
+        "user_s": 10.74,
+        "sys_s": 0.04,
+        "peak_kib": 2432
+      }
+    },
+    "codon": {
+      "bytes": 121464,
+      "sha256": "237dd5f13a16fb623c3f5a446aa90265f861890a641da78a27e295cafc8cf336",
+      "process": {
+        "wall_s": 21.74,
+        "user_s": 21.62,
+        "sys_s": 0.04,
+        "peak_kib": 7984
+      }
+    }
+  },
+  "profiles": {},
+  "wrap_wins": 6,
+  "paired_wall_ratio": 0.8164186546006242
+}

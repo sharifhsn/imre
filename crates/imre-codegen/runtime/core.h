@@ -140,21 +140,24 @@ static inline void print_text(text s) {
     if (s.n) fwrite(s.p, 1, (size_t)s.n, stdout);
 }
 static inline void print_word(word n) { printf("%" PRId64,n); }
-static inline void print_float(double x) {
-    if (isnan(x)) { fputs("nan",stdout); return; }
-    if (!isfinite(x)) { fputs(x < 0 ? "-inf" : "inf",stdout); return; }
+static inline void float_digits(double x,char buf[static 64]) {
+    if (isnan(x)) { strcpy(buf,"nan"); return; }
+    if (!isfinite(x)) { strcpy(buf,x < 0 ? "-inf" : "inf"); return; }
     // The first precision which round-trips gives the significant digits.
-    char buf[64];
     int digits = 1;
     for (; digits <= 17; ++digits) {
-        snprintf(buf, sizeof(buf), "%.*e", digits-1, x);
+        snprintf(buf, 64, "%.*e", digits-1, x);
         if (strtod(buf,NULL)==x) break;
     }
     int exponent = atoi(strchr(buf,'e')+1);
     if (exponent >= -4 && exponent < 16) {
         int fractional = digits - 1 - exponent;
-        snprintf(buf,sizeof(buf),"%.*f",fractional > 0 ? fractional : 1,x);
+        snprintf(buf,64,"%.*f",fractional > 0 ? fractional : 1,x);
     }
+}
+static inline void print_float(double x) {
+    char buf[64];
+    float_digits(x,buf);
     fputs(buf,stdout);
 }
 

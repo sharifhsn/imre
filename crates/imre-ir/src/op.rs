@@ -10,6 +10,9 @@ pub enum Op {
     Int(Symbol),
     Float(Symbol),
     Str(Symbol),
+    /// Convert one expression before evaluating the next one.
+    Format(Presentation),
+    JoinText,
     Function(Func),
     /// Internal lexical references are SSA values. Reading one is a
     /// separate memory operation. Capturing an empty cell is legal.
@@ -65,6 +68,14 @@ pub enum Op {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Presentation {
+    Default,
+    Str,
+    Repr,
+    Ascii,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Builtin {
     Print,
     Object,
@@ -74,6 +85,8 @@ pub enum Builtin {
     Bool,
     Float,
     Str,
+    Repr,
+    Ascii,
     Abs,
     Min,
     Max,
@@ -206,16 +219,16 @@ impl Op {
             Param | None | Bool(_) | Int(_) | Float(_) | Str(_) | Import(_) | ImportChild(_)
             | Builtin(_) | Unbound(_) | LoadGlobal(_) | DeleteGlobal(_) | Sent | Exception
             | Unsupported(_) | Cell(_) | Capture(_) => arity == 0,
-            ListBuilder | ReadLocal(_) | StoreGlobal(_) | Get(_) | From(_) | Delete(_)
-            | Unary(_) | Truth | Unpack(_) | Iter | Advance | Ready | Item | Project(_)
-            | ReadCell | DeleteCell => arity == 1,
+            Format(_) | ListBuilder | ReadLocal(_) | StoreGlobal(_) | Get(_) | From(_)
+            | Delete(_) | Unary(_) | Truth | Unpack(_) | Iter | Advance | Ready | Item
+            | Project(_) | ReadCell | DeleteCell => arity == 1,
             Set(_) | Binary(_) | Augment(_) | Compare(_) | Index | DeleteIndex | StoreCell => {
                 arity == 2
             }
             SetIndex => arity == 3,
             Call | CallNamed(_) => arity >= 1,
             Dict => arity.is_multiple_of(2),
-            Tuple | List | SetLiteral | Function(_) | Class(_) => true,
+            JoinText | Tuple | List | SetLiteral | Function(_) | Class(_) => true,
         }
     }
 

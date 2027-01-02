@@ -72,6 +72,10 @@ impl Emit<'_> {
                 self.print_call(args, keys, out)?;
                 "0".into()
             }
+            (Str, []) => "(text){\"\",0}".into(),
+            (Str, [x]) => self.formatted(Presentation::Str, x)?,
+            (Repr, [x]) => self.formatted(Presentation::Repr, x)?,
+            (Ascii, [x]) => self.formatted(Presentation::Ascii, x)?,
             (Int, []) => word("INT64_C(0)".into())?,
             (Float, []) => "0.0".into(),
             (Bool, []) => "false".into(),

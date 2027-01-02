@@ -23,6 +23,34 @@ def lines(*rows):
 
 
 SAME = {
+    "format-fields": """
+        small=-83
+        what="月 = \\x00 café"
+        print(f"v{small} {small!s} {small!r} {small!a}")
+        print(f"{small = } {what=} { what = !s} {what:}")
+        print("pre" f" {{ {what} }}" " post" f"{-8.125} {True} {None}")
+        print(f"{str()}:{bool()}:{42/5}:{2**61+1}")
+    """,
+    "format-quotes": """
+        for s in ["", "café", "mañana", "🙂", "墨", "'", "'\\"", "\\v\\n\\r\\t\\f\\x7f\\x1f\\u009f", "\\u00a0\\u2028\\u2029\\u200d\\u3000\\u0378\\U000e0001", "\\\\"]:
+            print(f"{s!s}:{s!a}:{s!r}:{s=}")
+            print(s, repr(s), ascii(s), len(repr(s)))
+    """,
+    "format-order": """
+        def mark(n):
+            print(n)
+            return n*10
+        print(f"{{{mark(1)}{mark(2)}{mark(3)}}}")
+        x="ha"
+        x += "!"
+        print(3*x, x * -5, x*True, x * 0)
+        x*=2
+        print(x+" ends", len(x))
+    """,
+    "format-variant": """
+        for x in [True, 1, 3.18, "no", None]:
+            print(f"{x!r}?", str(x), ascii(x))
+    """,
     "math-primitives": """
         import math
         from time import monotonic, perf_counter
@@ -781,6 +809,14 @@ SAME = {
 X = 2**63 - 1
 MIN = -(2**63)
 CASES = {
+    "format-big": (
+        """
+        for x in [2**99,-(2**99),2**63,2**63-1]:
+            print(f"[{x}] {str(x)} {x!r} {x!a}")
+    """,
+        [],
+        "".join(f"[{v}] {v} {v} {v}\n" for v in [0, 0, MIN, X]).encode(),
+    ),
     "factorial-policies": (
         """
         import math

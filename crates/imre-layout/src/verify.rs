@@ -353,6 +353,24 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                         Action::Local(_) if plan.ty(args[0]) != Ty::UNBOUND => {
                             conversion(p, plan.ty(args[0]), inst.ty).map_err(err)?;
                         }
+                        Action::Format(mode) => {
+                            if body.op(v) != Op::Format(*mode) || inst.ty != Ty::TEXT {
+                                return Err(err("invalid formatted value".into()));
+                            }
+                        }
+                        Action::JoinText => {
+                            if inst.ty != Ty::TEXT || args.iter().any(|&v| plan.ty(v) != Ty::TEXT) {
+                                return Err(err("joined strings require text components".into()));
+                            }
+                        }
+                        Action::RepeatText => {
+                            if inst.ty != Ty::TEXT
+                                || args.len() != 2
+                                || !matches!((plan.ty(args[0]),plan.ty(args[1])),(Ty::TEXT,n)|(n,Ty::TEXT) if n.integer())
+                            {
+                                return Err(err("expected one text and one integer".into()));
+                            }
+                        }
                         Action::ListBuilder(hint) => {
                             if body.op(v) != Op::ListBuilder
                                 || !matches!(p.types.get(inst.ty), Layout::List(_))

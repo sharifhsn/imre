@@ -29,6 +29,7 @@ impl<'ast> Lower<'_, 'ast, '_> {
             }
             E::NoneLiteral(_) => self.ssa.emit(Op::None, &[], at),
             E::BooleanLiteral(b) => self.ssa.emit(Op::Bool(b.value()), &[], at),
+            E::FString(f) => self.fstring(f),
             E::StringLiteral(s) => {
                 let text = self.intern(s.value().to_str());
                 self.ssa.emit(Op::Str(text), &[], at)
@@ -175,6 +176,62 @@ impl<'ast> Lower<'_, 'ast, '_> {
                 v
             }
             _ => self.unsupported(at, "expression"),
+        }
+    }
+
+    fn fstring(&mut self, f: ast::ExprFString<'ast>) -> Value {
+        use ast::{ConversionFlag as C, FStringPartView as P, InterpolatedStringElementKind as E};
+        let mut args = Vec::new();
+        for part in f.value().iter() {
+            match part {
+                P::Literal(s) => {
+                    let text = self.intern(s.value());
+                    args.push(self.ssa.emit(Op::Str(text), &[], span(s)));
+                }
+                P::FString(inner) => {
+                    for element in inner.elements().iter() {
+                        match element.classify() {
+                            E::Literal(s) => {
+                                let text = self.intern(s.value());
+                                args.push(self.ssa.emit(Op::Str(text), &[], span(s)));
+                            }
+                            E::Interpolation(field) => {
+                                let at = span(field);
+                                if let Some(debug) = field.debug_text() {
+                                    let prefix = self.intern(
+                                        &[debug.leading(), debug.expression(), debug.trailing()]
+                                            .concat(),
+                                    );
+                                    args.push(self.ssa.emit(Op::Str(prefix), &[], at));
+                                }
+                                let v = self.expr(field.expression());
+                                let spec = field.format_spec();
+                                if spec.is_some_and(|s| !s.elements().is_empty()) {
+                                    return self.unsupported(at, "nonempty format specifier");
+                                }
+                                let mode = match field.conversion() {
+                                    C::None if field.debug_text().is_some() && spec.is_none() => {
+                                        Presentation::Repr
+                                    }
+                                    C::None => Presentation::Default,
+                                    C::Str => Presentation::Str,
+                                    C::Ascii => Presentation::Ascii,
+                                    C::Repr => Presentation::Repr,
+                                };
+                                args.push(self.ssa.emit(Op::Format(mode), &[v], at));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        match args.as_slice() {
+            [only] => *only,
+            [] => {
+                let empty = self.intern("");
+                self.ssa.emit(Op::Str(empty), &[], span(f))
+            }
+            _ => self.ssa.emit(Op::JoinText, &args, span(f)),
         }
     }
 

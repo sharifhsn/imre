@@ -561,3 +561,30 @@ Mixed `divmod` no longer fabricates a pair of integer slots.
 passed, with separate wrapping results and UBSan. The primitive numeric
 driver passed 5,646 pairs × 33 checks at O0, O3 and under UBSan. The
 complex-number and general user-defined operator paths are incomplete.
+
+## Arithmetic, storage and text boundaries
+
+The range and comprehension [measurements](../../benchmarks/rewrite/README.md#range-and-comprehension-allocation)
+use signed endpoints, unsigned distances and exact allocation only for
+a materialized immutable range. A comprehension carries a distinct
+builder operation. A size hint never invokes a Python method, skips a
+filter or fixes the iteration bound. Hints reserve at most 4 KiB.
+Targeted tests include wide GMP endpoints, a signed-minimum step, a
+growing source list and a huge range whose first evaluation raises.
+
+Module primitives include monotonic clocks, trigonometry and factorial.
+The solver proves a word result through 20!, with a wide default path
+above it. Wrap64 returns its signed low word. From 66! onward that word
+is zero. Negative inputs still fail.
+
+F-string fields from the flat AST now become ordered conversion
+operations followed by a join. Native scalar formatting, debug fields,
+`str`, `repr`, `ascii`, repetition and concatenation respect byte lengths.
+Regenerate `runtime/printable.h` in `crates/imre-codegen` with
+`python3.14 -IB tools/printable.py > runtime/printable.h`. The Unicode
+16 table comes from CPython's `str.isprintable` over all code points.
+Custom formatters, nonempty specifiers and container representations
+still need work. The primitive suite and scoped Rust and Clippy checks
+passed. Native cases matched CPython or the wrap oracle at O0 and O3
+with UBSan. Black analysis still rejects 1,146 sites, 1,103 distinct
+diagnostics, with 333 of 12,215 functions reached.

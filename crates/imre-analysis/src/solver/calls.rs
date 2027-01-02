@@ -348,7 +348,10 @@ impl Solver<'_> {
                 Fact::int(Interval::LENGTH)
             }
             Bool | All | Any | IsInstance => Fact::boolean(None),
-            Str => Fact::of(Kind::Str),
+            Str | Repr | Ascii => {
+                self.effect(Obs::Allocate(site));
+                Fact::of(Kind::Str)
+            }
             List | Set | Dict => {
                 if let Some(arg) = args.first() {
                     let item = self.items(arg);

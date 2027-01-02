@@ -372,6 +372,8 @@ fn builtin(name: &str) -> Option<Builtin> {
         "bool" => Bool,
         "float" => Float,
         "str" => Str,
+        "repr" => Repr,
+        "ascii" => Ascii,
         "abs" => Abs,
         "min" => Min,
         "max" => Max,

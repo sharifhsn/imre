@@ -67,6 +67,9 @@ pub enum Action {
     Integer(Symbol),
     Float(Symbol),
     Text(Symbol),
+    Format(imre_ir::Presentation),
+    JoinText,
+    RepeatText,
     Argv,
     Local(Symbol),
     Loaded(Symbol),
@@ -523,6 +526,8 @@ impl Selector<'_> {
             Op::Int(n) => Action::Integer(n),
             Op::Float(n) => Action::Float(n),
             Op::Str(n) => Action::Text(n),
+            Op::Format(mode) => Action::Format(mode),
+            Op::JoinText => Action::JoinText,
             Op::Bool(b) => Action::Flag(b),
             Op::Function(f) => Action::Function(f),
             Op::Cell(_) => Action::Cell,
@@ -586,7 +591,13 @@ impl Selector<'_> {
             Op::Binary(bin) | Op::Augment(bin) => {
                 let x = self.choose(frame.fact(args[0]))?;
                 let y = self.choose(frame.fact(args[1]))?;
-                Action::Binary(bin, self.types.binary_path(bin, x, y, ty)?)
+                match (bin, x, y) {
+                    (Binary::Add, Ty::TEXT, Ty::TEXT) => Action::JoinText,
+                    (Binary::Mul, Ty::TEXT, n) | (Binary::Mul, n, Ty::TEXT) if n.integer() => {
+                        Action::RepeatText
+                    }
+                    _ => Action::Binary(bin, self.types.binary_path(bin, x, y, ty)?),
+                }
             }
             Op::Unary(u) => Action::Unary(u),
             Op::Compare(_)

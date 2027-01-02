@@ -186,6 +186,16 @@ impl Emit<'_> {
                 let value = text(*n).parse::<f64>().map_err(|_| "bad float literal")?;
                 format!("from_bits(UINT64_C({}))", value.to_bits())
             }
+            Format(mode) => self.formatted(*mode, &args[0])?,
+            JoinText => self.join_text(args),
+            RepeatText => {
+                let (s, n) = if args[0].ty == Ty::TEXT {
+                    (&args[0].code, &args[1])
+                } else {
+                    (&args[1].code, &args[0])
+                };
+                format!("repeat_text({s},{})", self.as_int(n, Ty::WORD)?)
+            }
             Text(s) => format!("(text){{{},{}}}", quoted(text(*s)), text(*s).len()),
             Local(n) => {
                 let x = &args[0];

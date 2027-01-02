@@ -242,3 +242,9 @@ static inline integer int_factorial(integer n) {
     mpz_fac_ui(result,(unsigned long)n.w);
     return normalize(result);
 }
+
+// Kept here so programs with only word-sized fields need no GMP declarations.
+static inline text wide_decimal(integer x) {
+    char *digits=mpz_get_str(NULL,10,as_z(x));
+    return (text){digits,(word)strlen(digits)};
+}

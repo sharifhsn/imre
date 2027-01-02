@@ -16,6 +16,10 @@ impl Solver<'_> {
                 literal_word(self.p.name(n), policy).map_or(Interval::full(wrap), Interval::point),
             ),
             Op::Float(_) => Fact::of(Kind::Float),
+            Op::JoinText | Op::Format(_) => {
+                self.effect(Obs::Allocate(site));
+                Fact::of(Kind::Str)
+            }
             Op::Str(s) => Fact {
                 text: Some(s),
                 ..Fact::of(Kind::Str)
@@ -442,6 +446,7 @@ impl Solver<'_> {
                     || (op == Mul
                         && ((x == Kind::Str && y.integer()) || (y == Kind::Str && x.integer())))
                 {
+                    self.effect(Obs::Allocate(site));
                     Fact::of(Kind::Str)
                 } else if matches!(x, Kind::None) || matches!(y, Kind::None) {
                     continue;

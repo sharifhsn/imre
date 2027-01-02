@@ -6,6 +6,8 @@ pub(super) struct Modules {
     pub(super) heap: bool,
     pub(super) wide: bool,
     random: bool,
+    strings: bool,
+    repr: bool,
 }
 
 impl Modules {
@@ -47,8 +49,32 @@ impl Modules {
                     Action::Native(Builtin::Seed | Builtin::Random | Builtin::RandRange)
                 )
             });
+        let mut strings = false;
+        let mut repr = false;
+        for i in p
+            .bodies
+            .iter()
+            .flatten()
+            .flat_map(|b| b.values.iter().flatten())
+            .flat_map(Inst::leaves)
+        {
+            match i.action {
+                Action::Format(Presentation::Ascii | Presentation::Repr)
+                | Action::Native(Builtin::Repr | Builtin::Ascii) => {
+                    repr = true;
+                    strings = true;
+                }
+                Action::Format(_)
+                | Action::JoinText
+                | Action::RepeatText
+                | Action::Native(Builtin::Str) => strings = true,
+                _ => {}
+            }
+        }
         Self {
-            heap: heap || wide,
+            strings,
+            repr,
+            heap: heap || wide || strings,
             wide,
             random,
         }
@@ -64,6 +90,13 @@ impl Modules {
         if self.wide {
             out.push_str(include_str!("../../runtime/integer.h"));
             libraries.push("-lgmp");
+        }
+        if self.strings {
+            out.push_str(include_str!("../../runtime/text.h"));
+        }
+        if self.repr {
+            out.push_str(include_str!("../../runtime/printable.h"));
+            out.push_str(include_str!("../../runtime/repr.h"));
         }
         if self.random {
             out.push_str(include_str!("../../runtime/random.h"));

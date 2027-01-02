@@ -343,6 +343,7 @@ impl Emit<'_> {
                     }
                 }
             }
+            Forward => self.convert(&args[0], dst)?,
             Receiver => self.convert(&args[0], self.p.types.payload(dst))?,
             Cell => return Ok(()),
             Capture(_) if self.p.direct_environment(self.f) => "env".into(),
@@ -493,6 +494,7 @@ impl Emit<'_> {
                     format!("((bits)({s})<=UINT64_C({limit}))")
                 }
             }
+            Section(plan) => return self.section(plan, args, result, out),
             Tuple | List | ListBuilder(_) | Set | Dict | Index | SetIndex | Unpack(_)
             | Project(_) | Iterator | Advance | Ready | Item => {
                 return self.collection(

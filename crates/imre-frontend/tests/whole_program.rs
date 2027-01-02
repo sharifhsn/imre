@@ -971,3 +971,60 @@ fn widening_a_stored_text_receiver_reopens_the_call() {
     );
     solve(&p, Integers::Python);
 }
+
+#[test]
+fn slice_bounds_follow_aliases_and_invalidate_unit_stride() {
+    let p =
+        program("def cut(k): return 'abcdef'[k]\nprint(cut(slice(3)),cut(slice(None,None,-1)))");
+    let a = solve(&p, Integers::Python);
+    assert_eq!(a.sections.len(), 1);
+    let (&site, section) = a.sections.iter().next().unwrap();
+    assert_eq!(section, &Section::Text { contiguous: false });
+    let mut plan = imre_layout::lower(&p, &a).unwrap();
+    let body = plan.bodies[site.function.index()].as_mut().unwrap();
+    body.values[site.value.index()].as_mut().unwrap().action =
+        imre_layout::Action::Section(Box::new(Section::Text { contiguous: true }));
+    assert!(imre_layout::check(&plan).is_err());
+}
+
+#[test]
+fn tuple_slice_keeps_selected_fields_and_unbounded_shapes_fail_closed() {
+    let p = program("def select(t): return t[::-2]\nx=select(('é',0,3.5,True,5))");
+    let a = solve(&p, Integers::Python);
+    let root = a.frames[1].result.sites.only().unwrap();
+    let kinds = [0, 1, 2].map(|i| a.slot(Place::Component(root, i)).kind().unwrap());
+    assert_eq!(kinds, [Kind::Int, Kind::Float, Kind::Str]);
+    let p = program("def select(k): return (1,2,3)[:k]\na=select(1)\nb=select(2)");
+    let a = analyze(
+        &p,
+        Policy {
+            integers: Integers::Python,
+        },
+    )
+    .unwrap();
+    assert!(
+        a.issues
+            .iter()
+            .any(|problem| problem.message.contains("variable-length tuple slice"))
+    );
+}
+
+#[test]
+fn builtin_fallback_keeps_the_logical_target() {
+    let p = program("abs: int\ndef apply(x): return abs(x)\nprint(apply(-5))");
+    let a = solve(&p, Integers::Python);
+    let mut plan = imre_layout::lower(&p, &a).unwrap();
+    let inst = plan
+        .bodies
+        .iter_mut()
+        .flatten()
+        .flat_map(|body| body.values.iter_mut().flatten())
+        .find(|v| matches!(v.action, imre_layout::Action::Forward))
+        .unwrap();
+    assert!(matches!(
+        plan.types.get(inst.ty),
+        imre_layout::Layout::Target(Kind::Native(Builtin::Abs), _)
+    ));
+    inst.action = imre_layout::Action::Receiver;
+    assert!(imre_layout::check(&plan).is_err());
+}

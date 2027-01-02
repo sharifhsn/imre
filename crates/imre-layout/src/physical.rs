@@ -91,6 +91,9 @@ pub enum Action {
     Load(Place),
     Store(Place),
     Delete(Place),
+    /// A builtin fallback keeps the complete callable identity.
+    Forward,
+    /// Bind a method by carrying the receiver as its payload.
     Receiver,
     Function(Func),
     Cell,
@@ -115,6 +118,7 @@ pub enum Action {
     Dict,
     Index,
     TupleBoundsError,
+    Section(Box<imre_analysis::Section>),
     SetIndex,
     Unpack(u32),
     Project(u32),
@@ -603,7 +607,7 @@ impl Selector<'_> {
             Op::LoadGlobal(n) => {
                 let slot = Place::Global(owner, n);
                 if !args.is_empty() && !self.a.memory.contains_key(&slot) {
-                    Action::Receiver
+                    Action::Forward
                 } else {
                     Action::Load(slot)
                 }
@@ -708,6 +712,17 @@ impl Selector<'_> {
                     Op::SetIndex => Action::Store(slot),
                     _ => Action::Delete(slot),
                 }
+            }
+            Op::Index | Op::SetIndex | Op::DeleteIndex
+                if frame.fact(args[1]).kind() == Some(Kind::Slice) =>
+            {
+                Action::Section(Box::new(
+                    self.a
+                        .sections
+                        .get(&site)
+                        .ok_or("missing slice plan")?
+                        .clone(),
+                ))
             }
             Op::Index => match (frame.fact(args[0]).kind(), frame.fact(args[1]).exact_int()) {
                 (Some(Kind::Tuple(len)), Some(index)) => {

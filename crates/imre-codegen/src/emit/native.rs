@@ -80,6 +80,7 @@ impl Emit<'_> {
         }
         let word = |s: String| self.convert(&View::new(Ty::WORD, s), ty);
         Ok(match (b, args) {
+            (Slice, _) => self.slice_value(args, ty)?,
             (Next, [cursor] | [cursor, _]) => {
                 let Layout::Iterator { item, .. } = self.layout(cursor.ty) else {
                     return Err("next requires an iterator".into());

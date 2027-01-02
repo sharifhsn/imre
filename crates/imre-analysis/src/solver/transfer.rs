@@ -262,6 +262,14 @@ impl Solver<'_> {
                 self.effect(Obs::Allocate(site));
                 Fact::object(kind, site)
             }
+            Op::Index | Op::SetIndex | Op::DeleteIndex
+                if args[1]
+                    .kinds
+                    .as_slice()
+                    .is_some_and(|k| k.contains(&Kind::Slice)) =>
+            {
+                self.section(site, op, args)
+            }
             Op::Index => {
                 let obj = &args[0];
                 match obj.kind() {
@@ -420,6 +428,7 @@ impl Solver<'_> {
                 Kind::Namespace(id) => self.static_field(site, id, name).unwrap_or_else(|| {
                     self.unknown(site, format!("unresolved namespace member {label}"))
                 }),
+                Kind::Slice => self.slice_field(site, object, label),
                 Kind::Tuple(_) if let Some(field) = self.named_index(site, object, name) => field,
                 Kind::Module(m) => match (self.p.name(m), label) {
                     ("sys", "argv") => Fact::of(Kind::Argv),

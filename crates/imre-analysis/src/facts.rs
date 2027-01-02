@@ -10,6 +10,20 @@ pub enum Projection {
     Element(u32),
 }
 
+/// Successful native sequence operations. Tuple projections are stable
+/// only while all relevant bounds are exact. Unknown list counts remain
+/// independent of the representation of their elements.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Section {
+    Text { contiguous: bool },
+    List,
+    Arguments,
+    Tuple(Box<[u32]>),
+    Replace,
+    Delete,
+    InvalidStep,
+}
+
 /// Abstract memory. All writes to an aliased location feed one cell.
 /// Fields are logical slots shared by all instances of a class. Collections
 /// keep allocation-site precision, including distinct tuple components.
@@ -158,6 +172,7 @@ pub struct Analysis {
     pub frames: Vec<Frame>,
     pub adapters: BTreeMap<Site, crate::Adapter>,
     pub projections: BTreeMap<Site, Projection>,
+    pub sections: BTreeMap<Site, Section>,
     pub memory: BTreeMap<Place, Fact>,
     /// All instructions that can write elements after initial construction.
     pub element_writers: BTreeMap<Site, BTreeSet<Site>>,
@@ -188,6 +203,7 @@ impl Analysis {
             frames,
             adapters: BTreeMap::new(),
             projections: BTreeMap::new(),
+            sections: BTreeMap::new(),
             memory: BTreeMap::new(),
             element_writers: BTreeMap::new(),
             exposure: BTreeMap::new(),

@@ -9,6 +9,8 @@ pub(super) struct Modules {
     strings: bool,
     repr: bool,
     slices: bool,
+    strided_text: bool,
+    list_mutation: bool,
 }
 
 impl Modules {
@@ -26,7 +28,7 @@ impl Modules {
             heap |= matches!(layout, List(_) | Set(_) | Dict(..));
             wide |= match layout {
                 Variant(tags) => tags.iter().any(|(_, ty)| *ty == Ty::INTEGER),
-                Tuple(ts) => ts.contains(&Ty::INTEGER),
+                Tuple(ts) | Slice(ts) => ts.contains(&Ty::INTEGER),
                 Frozen(t)
                 | Cell(t)
                 | List(t)
@@ -53,6 +55,8 @@ impl Modules {
         let mut strings = false;
         let mut repr = false;
         let mut slices = false;
+        let mut strided_text = false;
+        let mut list_mutation = false;
         for i in p
             .bodies
             .iter()
@@ -61,6 +65,17 @@ impl Modules {
             .flat_map(Inst::leaves)
         {
             match i.action {
+                Action::Section(ref section) => {
+                    slices = true;
+                    list_mutation |= matches!(
+                        **section,
+                        imre_analysis::Section::Replace | imre_analysis::Section::Delete
+                    );
+                    strided_text |= matches!(
+                        **section,
+                        imre_analysis::Section::Text { contiguous: false }
+                    );
+                }
                 Action::Member(Member::Affix(_)) => slices = true,
                 Action::Format(Presentation::Ascii | Presentation::Repr)
                 | Action::Native(Builtin::Repr | Builtin::Ascii) => {
@@ -77,8 +92,10 @@ impl Modules {
         Self {
             strings,
             slices,
+            strided_text,
+            list_mutation,
             repr,
-            heap: heap || wide || strings,
+            heap: heap || wide || strings || strided_text,
             wide,
             random,
         }
@@ -97,6 +114,12 @@ impl Modules {
         }
         if self.slices {
             out.push_str(include_str!("../../runtime/slice.h"));
+        }
+        if self.list_mutation {
+            out.push_str(include_str!("../../runtime/list_section.h"));
+        }
+        if self.strided_text {
+            out.push_str(include_str!("../../runtime/text_stride.h"));
         }
         if self.strings {
             out.push_str(include_str!("../../runtime/text.h"));
@@ -133,7 +156,7 @@ impl Modules {
                     format!("struct {{ {} receiver; {} env; }}", t(*receiver), t(*env))
                 }
                 Record(class) | Nullable(class) => format!("struct record{} *", class.index()),
-                Tuple(parts) => {
+                Tuple(parts) | Slice(parts) => {
                     let mut fields = String::new();
                     for (i, &part) in parts.iter().enumerate() {
                         write!(fields, " {} a{i};", t(part)).unwrap();
@@ -244,7 +267,7 @@ fn pointer_free(types: &Types, ty: Ty) -> bool {
     use Layout::*;
     match types.get(ty) {
         None | Erased | Bool | Word | Float | Unbound | Argv => true,
-        Tuple(ts) => ts.iter().all(|&t| pointer_free(types, t)),
+        Tuple(ts) | Slice(ts) => ts.iter().all(|&t| pointer_free(types, t)),
         Variant(tags) => tags.iter().all(|&(_, t)| pointer_free(types, t)),
         Frozen(t) | Target(_, t) | Range(t) | Step(t) => pointer_free(types, *t),
         _ => false,

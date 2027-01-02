@@ -102,6 +102,7 @@ pub enum Builtin {
     Hash,
     List,
     Tuple,
+    Slice,
     Set,
     Dict,
     Enumerate,
@@ -194,6 +195,7 @@ impl Builtin {
             "hash" => Hash,
             "list" => List,
             "tuple" => Tuple,
+            "slice" => Slice,
             "set" => Set,
             "dict" => Dict,
             "enumerate" => Enumerate,
@@ -343,4 +345,16 @@ impl Op {
             _ => Option::None,
         }
     }
+}
+
+/// Arguments of the built-in slice constructor, in start/stop/step
+/// order. Subscription syntax evaluates the same three raw values.
+/// Index conversion is intentionally deferred to the consumer.
+pub fn slice_fields<T>(args: &[T]) -> Option<[Option<&T>; 3]> {
+    Some(match args {
+        [stop] => [None, Some(stop), None],
+        [start, stop] => [Some(start), Some(stop), None],
+        [start, stop, step] => [Some(start), Some(stop), Some(step)],
+        _ => return None,
+    })
 }

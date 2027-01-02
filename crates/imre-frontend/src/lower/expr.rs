@@ -62,6 +62,18 @@ impl<'ast> Lower<'_, 'ast, '_> {
                 let id = self.intern(get.attr().as_str());
                 self.ssa.emit(Op::Get(id), &[base], at)
             }
+            E::Slice(slice) => {
+                // This operation is intrinsic even when a local shadows slice.
+                // The descriptor holds the unconverted operands in Python order.
+                let constructor = self.ssa.emit(Op::Builtin(Builtin::Slice), &[], at);
+                let [start, stop, step] =
+                    [slice.lower(), slice.upper(), slice.step()].map(|part| match part {
+                        Some(v) => self.expr(v),
+                        None => self.ssa.emit(Op::None, &[], at),
+                    });
+                self.ssa
+                    .emit(Op::Call, &[constructor, start, stop, step], at)
+            }
             E::Subscript(get) => {
                 let base = self.expr(get.value());
                 let index = self.expr(get.slice());

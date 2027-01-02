@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 
@@ -23,6 +24,180 @@ def lines(*rows):
 
 
 SAME = {
+    "slice-insert-delete": """
+        def mutate(a,b,step):
+            x=list(range(6))
+            x[a:b]=[7,8,9]
+            alias=x
+            original=alias[a:b:step]
+            x[a:b:step]=original[::-1]
+            for v in alias: print(v)
+            print(len(alias))
+        for p in range(-8,9):
+            for q in range(-8,9):
+                mutate(p,q,-3)
+                mutate(p,q,2)
+    """,
+    "slice-optional": """
+        x=[None,None,None]
+        a=x[1:]
+        a.append("ok")
+        print(a[0] is None,a[1] is None,a[2])
+        a[:]=x
+        print(len(a),a[0] is None)
+        x=[]
+        y=x[:]
+        y.append(1)
+        print(y[0])
+    """,
+    "slice-raw": """
+        def indices(values, key):
+            print(key.start,key.stop,key.step)
+            for x in values[key]:print(x)
+        indices([1,2,3],slice(-99,99,2))
+        indices([1,2,3],slice(None,None,-2))
+        a=slice("bad",0,0)
+        print(a.start,a.stop,a.step)
+    """,
+    "slice-assignment": """
+        def dump(x):
+            print(len(x))
+            for v in x:print(v)
+        x=[1,2,3,4,5]
+        alias=x
+        x[::-1]=alias
+        dump(x)
+        x[1:3]=x
+        dump(alias)
+        alias[4:2]=(9,8)
+        dump(x)
+        x[2:8:2]=[77,88,99]
+        dump(alias)
+        x[8:1:-3]=range(3)
+        dump(alias)
+        x[1:-2]=[]
+        dump(alias)
+        x[:]=[1,3,5]
+        dump(x)
+        x[:]=[]
+        dump(alias)
+    """,
+    "slice-delete": """
+        def remove(lo,hi,step):
+            x=[1,2,3,4,5]
+            del x[lo:hi:step]
+            print(len(x))
+            for v in x:print(v)
+        for lo in range(-6,7):
+            for hi in range(-6,7):
+                for step in (1,-1,2,-2,3,-3):
+                    remove(lo,hi,step)
+        x=[5,6,7]
+        del x[::-1]
+        print(len(x))
+        x.append(42)
+        print(x[0])
+    """,
+    "slice-record-alias": """
+        class Item:
+            def __init__(self,n):self.n=n
+        x=[Item(1),Item(2),Item(3)]
+        y=x[::-1]
+        y[0].n=4
+        print(x[2].n,y[0] is x[-1])
+        x[1:]=y
+        print(x[0].n,x[1].n,x[2].n,x[3].n,x[0] is x[3])
+        del y[:]
+        print(x[1].n,len(y))
+    """,
+    "slice-iterator": """
+        x=[1,2,3,4]
+        x[1:3]=iter(x)
+        for v in x:print(v)
+        y=["a","b","c"]
+        y[0:2]="Ω🐍"
+        print(y[0],y[1],y[2])
+        x[2:5]+=x[3:]
+        for v in x:print(v)
+    """,
+    "slice-limits": """
+        x=[1,2,3,4]
+        n=-9223372036854775808
+        m=9223372036854775807
+        s='é🐍🐈z'
+        print(s[n:m],s[m:n:n],s[::n],s[::m])
+        print(x[m:n:n][0],x[::m][0],x[::n][0])
+        del x[m:n:n]
+        print(len(x),x[-1])
+        x[::n]=[8]
+        print(x[-1])
+    """,
+    "slice-utf8": """
+        def show(text):
+            for lo in range(-6,7):
+                for hi in range(-6,7):
+                    for n in (1,2,3,-1,-2,-3):
+                        print(text[lo:hi:n])
+            print(text[:],text[::-1],text[1:-1],text[-2::-2],text[:0:-1],text[1::2])
+        show("a🐍é\\0z")
+        show("èéàa")
+        show("")
+    """,
+    "slice-list": """
+        def show(values):
+            a=values[::-1]
+            a[0]=101
+            print(a[0],values[-1],len(values[1:3]),len(values[4:1]))
+            for lo in range(-6,7):
+                for hi in range(-6,7):
+                    for step in (1,2,3,-1,-2,-3):
+                        result=values[lo:hi:step]
+                        print(len(result))
+                        for item in result: print(item)
+        show([10,20,30,40,50])
+    """,
+    "slice-tuple": """
+        v=('red', 100, 2.5, True, 'blue')
+        a,b,c=v[::-2]
+        print(a,b,c,len(v[4:1]),len(v[:0:-1]))
+        print(v[1:3][0],v[-4::-1][1])
+        print(v[False:True][0],v[None:None:-2][0])
+    """,
+    "slice-descriptor": """
+        def f(s,k):
+            print(k.start,k.stop,k.step,bool(k),s[k])
+        f("déjà",slice(3))
+        f("déjà",slice(1,3))
+        f("déjà",slice(None,None,-1))
+        f("déjà",slice(2,None,None))
+        def local(slice):
+            print(slice,slice[1:])
+        local("shadow")
+    """,
+    "slice-order": """
+        def mark(n):
+            print(n)
+            return n
+        def source():
+            print("source")
+            return [1,2,3,4]
+        def data():
+            print("data")
+            return [8,9]
+        print(source()[mark(0):mark(2):mark(1)][0])
+        source()[mark(0):mark(2):mark(1)]=data()
+        del source()[mark(1):mark(3):mark(2)]
+    """,
+    "slice-widen": """
+        def cut(k):
+            return "aéΩ"[k]
+        print(cut(slice(None,2)),cut(slice(1,None)),cut(slice(None,None,-1)))
+        def result(x):
+            return x[-1::-1]
+        a=result([1,2,3])
+        a.append(7)
+        print(a[0],a[3])
+    """,
     "affix-gates": """
         import sys
         if not sys.platform.startswith(("freebsd", "lin")):
@@ -1426,6 +1601,27 @@ SAME = {
 X = 2**63 - 1
 MIN = -(2**63)
 CASES = {
+    "slice-huge": (
+        """
+        n=2**120+1
+        k=slice(-n,n,n)
+        print(k.start,k.stop,k.step)
+        print("abé"[k],"abc"[::n],"abc"[::-n])
+        x=[0,1,2,3]
+        print(len(x[k]),len(x[::n]))
+        """,
+        (),
+        lines((-1, 1, 1), ("", "abc", "cba"), (0, 4)),
+    ),
+    "slice-argv": (
+        """
+        import sys
+        print(len(sys.argv[1:]))
+        for arg in sys.argv[:0:-1]: print(arg)
+        """,
+        ("foo", "bar", "🍌"),
+        None,
+    ),
     "affix-huge": (
         """
         n=2**120
@@ -1665,6 +1861,61 @@ CASES = {
     ),
 }
 ERRORS = {
+    "len-none": (
+        """
+        print(len(None))
+    """,
+        "TypeError",
+    ),
+    "len-scalar": (
+        """
+        print(len(1+2))
+    """,
+        "TypeError",
+    ),
+    "len-slice": (
+        """
+        print(len(slice(1,2)))
+    """,
+        "TypeError",
+    ),
+    "slice-zero-str": (
+        """
+        print("abc"[::0])
+    """,
+        "ValueError",
+    ),
+    "slice-zero-tuple": (
+        """
+        print(len((1,2)[::0]))
+    """,
+        "ValueError",
+    ),
+    "slice-zero-list": (
+        """
+        del [1,2][::0]
+    """,
+        "ValueError",
+    ),
+    "slice-zero-priority": (
+        """
+        print("abc"["bad":"bad":0])
+    """,
+        "ValueError",
+    ),
+    "slice-length-mismatch": (
+        """
+        x=[1,2,3]
+        x[::2]=[1]
+    """,
+        "ValueError",
+    ),
+    "slice-invalid": (
+        """
+        print("abc"["bad":1])
+    """,
+        "TypeError",
+    ),
     "affix-prefix-miss": (
         """
         print("test".startswith(("no",2,"te")))
@@ -2072,23 +2323,37 @@ def main():
     ap.add_argument("--clang", default="clang")
     ap.add_argument("--level", action="append", choices=["0", "1", "2", "3"])
     ap.add_argument("--ubsan", action="store_true")
+    ap.add_argument(
+        "--jobs", type=int, default=1, help="Concurrent independent case directories"
+    )
     ap.add_argument("--case", action="append", choices=[*SAME, *CASES, *ERRORS])
     opts = ap.parse_args()
+    if opts.jobs < 1:
+        ap.error("--jobs must be positive")
     if not opts.level:
         opts.level = ["0", "3"]
     failed = 0
     cases = {k: (s,) for k, s in SAME.items()}
     cases.update(CASES)
     cases.update({k: (s, (), None, e) for k, (s, e) in ERRORS.items()})
-    with tempfile.TemporaryDirectory() as td:
-        for name in opts.case or cases:
+
+    def run(name):
+        with tempfile.TemporaryDirectory() as td:
             try:
                 check(opts, Path(td), name, *cases[name])
-            except (ValueError, subprocess.SubprocessError) as e:
-                print("FAIL", name, e, flush=True)
-                failed += 1
-            else:
+            except (ValueError, subprocess.SubprocessError) as error:
+                return name, error
+        return name, None
+
+    # Keep per-case policy and optimization order fixed. Isolate source
+    # resolution, executables and cleanup even for repeated --case names.
+    with ThreadPoolExecutor(max_workers=opts.jobs) as pool:
+        for name, error in pool.map(run, opts.case or cases):
+            if error is None:
                 print("ok", name, flush=True)
+            else:
+                print("FAIL", name, error, flush=True)
+                failed += 1
     if failed:
         raise SystemExit(f"{failed} failed cases")
 

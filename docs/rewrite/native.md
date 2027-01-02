@@ -177,3 +177,56 @@ before and after specialization. Their TypeError occurs after evaluating
 the operands. The native integration run at `debbf31be` passed 177
 single-file and 22 package cases with UBSan. The floating expansion
 passed a separate 17-case differential run and 102 scoped Rust tests.
+
+## Sequence descriptors and native slices
+
+Both a slice expression and a call to the built-in `slice` construct
+a fixed three-field value. The syntax always uses the intrinsic,
+including when a local shadows the builtin. Fields retain their logical
+types until subscription. Reading `.start`, `.stop` or `.step`
+does no conversion. The solver subscribes to the fields at each
+consumer. If a second call supplies a different step, that can revoke
+a contiguous-text proof. The physical verifier rejects a stale proof.
+
+CPython [PR 144590](https://github.com/python/cpython/pull/144590)
+discusses redundant type checks, index unpacking, omitted operands and
+why the proposed extra interpreter operation was dropped.
+[PR 132626](https://github.com/python/cpython/pull/132626) improved
+specialization counts without a corresponding time improvement.
+[PR 162785](https://github.com/python/cpython/pull/162785) raised the
+question of how widely a small fixed-size replacement buffer would
+help. Imre uses existing SSA values, a shared adjustment routine and
+the solved element layouts. The fast path has no length cutoff.
+
+- The tuple plan stores selected positions in source order of traversal.
+  An unknown shape still requires another representation and produces
+  a diagnostic. Named tuple fields remain on the source.
+- Contiguous text produces a borrowed UTF-8 window with code point
+  boundaries. A strided copy traverses at most twice and allocates its
+  exact output size. The forward case has no dependency on that allocator.
+- List reads produce independent headers and arrays of shallow references.
+  Assignment to the same header snapshots input before resizing. Separate
+  lists with matching representations can copy directly. Other supported
+  iterables materialize before mutation. Extended assignments require
+  matching cardinalities. Deletion compacts retained runs in source order
+  and clears the unused tail so the collector can release discarded objects.
+
+Under default semantics an enormous index saturates only at consumption.
+Under wrap64 the raw operands have already wrapped. Avoid negating the
+minimum word by clipping the stride as in
+[CPython 3.14.5](https://github.com/python/cpython/blob/v3.14.5/Objects/sliceobject.c#L217-L295).
+An omitted negative stop differs from `-1`. Zero step is checked before
+converting the endpoints. Custom `__index__`, general range slicing,
+dynamic tuple shapes, and arbitrary user subscript methods remain open.
+
+Use `--jobs 2` on `tests/rewrite/native.py` to run independent programs
+concurrently. Each case gets an isolated source tree, compares with the
+reference and runs its policies and optimization levels in the original
+order. Completed temporary directories are freed as jobs finish.
+
+This integration run passed 228 single-file cases and 22 package
+cases with UBSan. The first run caught an annotated builtin fallback
+losing its target. Forwarding and binding a method now have separate
+verified operations. A focused run with AddressSanitizer also passed
+seven cases covering read, replacement, deletion, Unicode and huge
+bounds. The system collector itself was not instrumented.

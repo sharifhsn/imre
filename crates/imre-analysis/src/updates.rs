@@ -101,7 +101,7 @@ fn envelope(
     for &writer in writers {
         let body = &p.function(writer.function).body;
         let frame = a.frame(writer.function);
-        if body.op(writer.value) != Op::SetIndex {
+        if body.op(writer.value) != Op::SetIndex || a.sections.contains_key(&writer) {
             return None;
         }
         let args = body.args(writer.value);

@@ -110,6 +110,20 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                         return Err(err("missing exceptional edge".into()));
                     }
                     match &inst.action {
+                        Action::Forward => {
+                            if !matches!(body.op(v),Op::LoadGlobal(n) if !a.memory.contains_key(&Place::Global(fun.file,n)))
+                                || args.len() != 1
+                            {
+                                return Err(err("forward requires an unshadowed builtin".into()));
+                            }
+                            conversion(p, input_type(), inst.ty).map_err(err)?;
+                        }
+                        Action::Receiver
+                            if !matches!(body.op(v), Op::Get(_) | Op::From(_))
+                                || args.len() != 1 =>
+                        {
+                            return Err(err("a method needs one receiver".into()));
+                        }
                         Action::Receiver
                             if matches!(
                                 p.types.get(inst.ty),
@@ -387,6 +401,55 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                                 conversion(p, target.result, inst.ty).map_err(err)?;
                             }
                         }
+                        Action::Section(plan_section) => {
+                            use imre_analysis::Section;
+                            if a.sections.get(&site) != Some(plan_section.as_ref())
+                                || args.len() < 2
+                                || !matches!(p.types.get(plan.ty(args[1])), Layout::Slice(fields) if fields.len()==3)
+                            {
+                                return Err(err("missing section proof".into()));
+                            }
+                            let valid = match (
+                                plan_section.as_ref(),
+                                body.op(v),
+                                p.types.get(plan.ty(args[0])),
+                                p.types.get(inst.ty),
+                            ) {
+                                (Section::List, Op::Index, Layout::List(_), Layout::List(_))
+                                | (Section::Arguments, Op::Index, Layout::Argv, Layout::List(_))
+                                | (Section::Text { .. }, Op::Index, Layout::Text, Layout::Text)
+                                | (Section::Replace, Op::SetIndex, Layout::List(_), Layout::None)
+                                | (
+                                    Section::Delete,
+                                    Op::DeleteIndex,
+                                    Layout::List(_),
+                                    Layout::None,
+                                )
+                                | (
+                                    Section::InvalidStep,
+                                    Op::Index,
+                                    Layout::Tuple(_),
+                                    Layout::None,
+                                ) => true,
+                                (
+                                    Section::Tuple(indices),
+                                    Op::Index,
+                                    Layout::Tuple(src),
+                                    Layout::Tuple(dst),
+                                ) => {
+                                    indices.len() == dst.len()
+                                        && indices.iter().zip(dst).all(|(&i, &to)| {
+                                            src.get(i as usize).is_some_and(|&from| {
+                                                p.types.bridge(from, to).is_some()
+                                            })
+                                        })
+                                }
+                                _ => false,
+                            };
+                            if !valid {
+                                return Err(err("invalid section layout".into()));
+                            }
+                        }
                         Action::Constant(c) => {
                             if !matches!(body.op(v), Op::Get(_) | Op::From(_))
                                 || a.projections.get(&site)
@@ -399,8 +462,12 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                             check_constant(p, *c, inst.ty).map_err(err)?;
                         }
                         Action::Project(i) if matches!(body.op(v), Op::Get(_)) => {
-                            let Layout::Tuple(fields) = p.types.get(plan.ty(args[0])) else {
-                                return Err(err("named projection requires a tuple".into()));
+                            let (Layout::Tuple(fields) | Layout::Slice(fields)) =
+                                p.types.get(plan.ty(args[0]))
+                            else {
+                                return Err(err(
+                                    "named projection requires a fixed field layout".into()
+                                ));
                             };
                             let Some(&field) = fields.get(*i as usize) else {
                                 return Err(err("named projection is out of bounds".into()));

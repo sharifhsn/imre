@@ -32,3 +32,39 @@ static inline bool has_affix(text window, text needle, bool suffix) {
     word offset = suffix ? window.n - needle.n : 0;
     return !memcmp(window.p+offset, needle.p, (size_t)needle.n);
 }
+
+// Convert in the subscription operation. For an empty positive slice,
+// first is still the insertion point. Saturation preserves all valid
+// element indices. The negative stop sentinel differs from an explicit -1.
+typedef struct { word first, count, stride; } section;
+static inline word clip_index(word index, word length, bool reverse) {
+    if (index < 0) {
+        index += length;
+        if (index < 0) return reverse ? -1 : 0;
+    }
+    if (index >= length) return reverse ? length-1 : length;
+    return index;
+}
+static inline word slice_stride(word step) {
+    if (!step) fail("ValueError","slice step cannot be zero");
+    // No representable sequence can take a second step of this magnitude.
+    return step == INT64_MIN ? -INT64_MAX : step;
+}
+static inline section section_of(word length, word start, word stop, word step) {
+    bool reverse = step < 0;
+    word first = clip_index(start,length,reverse);
+    word last = clip_index(stop,length,reverse);
+    word delta = reverse ? first-last : last-first;
+    word span = reverse ? -step : step;
+    word count = delta <= 0 ? 0 : 1+(delta-1)/span;
+    return (section){first,count,step};
+}
+// The caller supplies 0 <= k < count. This product is the difference
+// between two nonnegative offsets, including for a negative stride.
+static inline word section_offset(section r, word k) {
+    return r.first+k*r.stride;
+}
+static inline text text_contiguous(text s, word start, word stop) {
+    text result = affix_window(s,start,stop);
+    return result.n < 0 ? (text){"",0} : result;
+}

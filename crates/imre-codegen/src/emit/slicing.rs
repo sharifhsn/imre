@@ -74,18 +74,10 @@ impl Emit<'_> {
                         .collect::<ResultC<Vec<_>>>()?;
                     return Ok(format!("({})", conditions.join(" || ")));
                 }
-                Layout::Tuple(_) => "tuple",
-                Layout::None => "NoneType",
-                Layout::Word | Layout::Integer => "int",
-                Layout::Bool => "bool",
-                Layout::Float => "float",
-                Layout::Argv | Layout::List(_) => "list",
-                Layout::Set(_) => "set",
-                Layout::Dict(..) => "dict",
-                Layout::Range(_) => "range",
-                unsupported => {
-                    return Err(format!("unsupported {method} argument {unsupported:?}"));
-                }
+                other => other
+                    .exact_kind()
+                    .and_then(imre_analysis::Kind::noncallable)
+                    .ok_or_else(|| format!("unsupported {method} argument {other:?}"))?,
             };
             let msg = if in_tuple {
                 format!("tuple for {method} must only contain str, not {kind}")
@@ -94,5 +86,160 @@ impl Emit<'_> {
             };
             Ok(format!(r#"(fail("TypeError","{msg}"),false)"#))
         })
+    }
+}
+
+impl Emit<'_> {
+    pub(super) fn slice_value(&self, args: &[View], ty: Ty) -> ResultC<String> {
+        let Layout::Slice(fields) = self.layout(ty) else {
+            return Err("slice result layout".into());
+        };
+        let inputs = slice_fields(args).ok_or("slice constructor arity")?;
+        let none = View::new(Ty::NONE, "0");
+        let values = inputs
+            .into_iter()
+            .zip(fields)
+            .map(|(input, &target)| self.convert(input.unwrap_or(&none), target))
+            .collect::<ResultC<Vec<_>>>()?;
+        Ok(format!("({}){{{}}}", t(ty), values.join(",")))
+    }
+
+    pub(super) fn section(
+        &self,
+        how: &imre_analysis::Section,
+        args: &[View],
+        dst: &View,
+        out: &mut String,
+    ) -> ResultC<()> {
+        use imre_analysis::Section;
+        let (src, key) = (&args[0], &args[1]);
+        let (x, y) = (&src.code, &dst.code);
+        let Layout::Slice(fields) = self.layout(key.ty) else {
+            return Err("missing slice descriptor".into());
+        };
+        if let Section::Tuple(indices) = how {
+            let (Layout::Tuple(items), Layout::Tuple(target)) =
+                (self.layout(src.ty), self.layout(dst.ty))
+            else {
+                return Err("invalid tuple slice".into());
+            };
+            writeln!(out, " {y}=({}){{0}};", t(dst.ty)).unwrap();
+            for (j, (&index, &target)) in indices.iter().zip(target).enumerate() {
+                let field = View::new(items[index as usize], format!("{x}.a{index}"));
+                writeln!(out, " {y}.a{j}={};", self.convert(&field, target)?).unwrap();
+            }
+            return Ok(());
+        }
+        if *how == Section::InvalidStep {
+            out.push_str(" fail(\"ValueError\",\"slice step cannot be zero\");\n");
+            return Ok(());
+        }
+        // Validate step before start or stop, after evaluation of all raw
+        // operands. Each expression names an SSA temporary or a field of one.
+        let value = |i: usize, default: &str| {
+            self.bound(
+                Some(&View::new(fields[i], format!("{}.a{i}", key.code))),
+                default,
+            )
+        };
+        let step = value(2, "1")?;
+        let lo = value(0, "(stride<0 ? INT64_MAX : 0)")?;
+        let hi = value(1, "(stride<0 ? INT64_MIN : INT64_MAX)")?;
+        writeln!(
+            out,
+            " {{ word stride=slice_stride({step}); word lo={lo}; word hi={hi};"
+        )
+        .unwrap();
+        if let Section::Text { contiguous } = how {
+            if *contiguous {
+                writeln!(out, " {y}=text_contiguous({x},lo,hi); }}").unwrap();
+            } else {
+                writeln!(out, " {y}=text_section({x},lo,hi,stride); }}").unwrap();
+            }
+            return Ok(());
+        }
+        writeln!(
+            out,
+            " section part=section_of({},lo,hi,stride);",
+            self.length(src)?
+        )
+        .unwrap();
+        match how {
+            Section::List | Section::Arguments => self.read_section(src, dst, out)?,
+            Section::Delete => {
+                writeln!(out," delete_items({x}->data,sizeof(*{x}->data),{x}->n,part); {x}->n-=part.count; {y}=0;").unwrap();
+            }
+            Section::Replace => {
+                self.replace_section(src, &args[2], out)?;
+                writeln!(out, " {y}=0;").unwrap();
+            }
+            _ => unreachable!(),
+        }
+        out.push_str(" }\n");
+        Ok(())
+    }
+
+    fn read_section(&self, src: &View, dst: &View, out: &mut String) -> ResultC<()> {
+        let Layout::List(to) = self.layout(dst.ty) else {
+            return Err("expected list slice".into());
+        };
+        let (x, y) = (&src.code, &dst.code);
+        writeln!(
+            out,
+            " {y}=new_{}(part.count); {y}->n=part.count;",
+            t(dst.ty)
+        )
+        .unwrap();
+        let element = match self.layout(src.ty) {
+            Layout::Argv => View::new(Ty::TEXT, "argument(section_offset(part,i))"),
+            Layout::List(from) => {
+                if from == to {
+                    writeln!(out," if(part.stride==1) {{ if(part.count) memcpy({y}->data,{x}->data+part.first,(size_t)part.count*sizeof(*{y}->data)); }} else").unwrap();
+                } else if *from == Ty::ERASED {
+                    writeln!(
+                        out,
+                        " if(part.count) fail(\"RuntimeError\",\"missing slice element\");"
+                    )
+                    .unwrap();
+                    return Ok(());
+                }
+                View::new(*from, format!("{x}->data[section_offset(part,i)]"))
+            }
+            _ => return Err("invalid list slice input".into()),
+        };
+        writeln!(
+            out,
+            " for (word i=0; i<part.count; ++i) {y}->data[i]={};",
+            self.convert(&element, *to)?
+        )
+        .unwrap();
+        Ok(())
+    }
+
+    fn replace_section(&self, src: &View, values: &View, out: &mut String) -> ResultC<()> {
+        let x = &src.code;
+        let id = t(src.ty);
+        writeln!(out, " {id} replacement;").unwrap();
+        if src.ty == values.ty {
+            // Preserve self-assignment without charging disjoint lists for
+            // a second array. All mutations of a list share its header.
+            writeln!(out, " replacement={}; if(replacement=={x}) {{", values.code).unwrap();
+            writeln!(out," replacement=new_{id}({x}->n); replacement->n={x}->n; if({x}->n) memcpy(replacement->data,{x}->data,(size_t){x}->n*sizeof(*{x}->data)); }}").unwrap();
+        } else if matches!(self.layout(values.ty),Layout::List(item) if *item==Ty::ERASED) {
+            writeln!(out," if({}->n) fail(\"RuntimeError\",\"missing replacement payload\"); replacement=new_{id}(0);",values.code).unwrap();
+        } else {
+            self.construct(
+                std::slice::from_ref(values),
+                &View::new(src.ty, "replacement"),
+                out,
+            )?;
+        }
+        writeln!(
+            out,
+            " word total=replacement_length({x}->n,part,replacement->n); reserve_{id}({x},total);"
+        )
+        .unwrap();
+        writeln!(out," replace_items({x}->data,sizeof(*{x}->data),{x}->n,part,replacement->data,replacement->n); {x}->n=total;").unwrap();
+        Ok(())
     }
 }

@@ -37,6 +37,7 @@ impl Groups {
                     k,
                     Kind::Cell
                         | Kind::Tuple(_)
+                        | Kind::Slice
                         | Kind::List
                         | Kind::Set
                         | Kind::Dict
@@ -197,6 +198,7 @@ impl<'a> Selector<'a> {
             | Kind::Cell
             | Kind::Iterator
             | Kind::Tuple(_)
+            | Kind::Slice
             | Kind::List
             | Kind::Set
             | Kind::Dict
@@ -252,6 +254,12 @@ impl<'a> Selector<'a> {
             return Err("self-referential container requires a named recursive layout".into());
         }
         let layout = match self.a.value(root).kind() {
+            Some(Kind::Slice) => {
+                let fields = (0..3)
+                    .map(|i| self.slot_type(root, |s| Place::Component(s, i)))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Layout::Slice(fields)
+            }
             Some(Kind::Tuple(n)) => {
                 let parts = (0..n)
                     .map(|i| self.slot_type(root, |s| Place::Component(s, i)))

@@ -77,6 +77,7 @@ pub enum Layout {
     Record(Class),
     Nullable(Class),
     Tuple(Vec<Ty>),
+    Slice(Vec<Ty>),
     List(Ty),
     Set(Ty),
     Dict(Ty, Ty),
@@ -87,6 +88,31 @@ pub enum Layout {
     },
     Step(Ty),
     Variant(Vec<(Kind, Ty)>),
+}
+
+impl Layout {
+    /// An exact logical kind when no discriminant or external metadata
+    /// is needed. The integer representation is deliberately invisible.
+    pub fn exact_kind(&self) -> Option<Kind> {
+        Some(match self {
+            Self::None => Kind::None,
+            Self::Bool => Kind::Bool,
+            Self::Word | Self::Integer => Kind::Int,
+            Self::Float => Kind::Float,
+            Self::Text => Kind::Str,
+            Self::Argv => Kind::Argv,
+            Self::Target(k, _) => *k,
+            Self::Slice(_) => Kind::Slice,
+            Self::Tuple(parts) => Kind::Tuple(parts.len().try_into().ok()?),
+            Self::List(_) => Kind::List,
+            Self::Set(_) => Kind::Set,
+            Self::Dict(..) => Kind::Dict,
+            Self::Range(_) => Kind::Range,
+            Self::Record(class) => Kind::Record(*class),
+            Self::Iterator { .. } => Kind::Iterator,
+            _ => return None,
+        })
+    }
 }
 
 #[derive(Debug)]

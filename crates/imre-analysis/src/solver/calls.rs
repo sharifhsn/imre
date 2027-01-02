@@ -158,10 +158,10 @@ impl Solver<'_> {
                         Err(e) => return self.unknown(site, e),
                     }
                 }
-                Kind::Native(Builtin::Zip | Builtin::Next | Builtin::Iter)
+                Kind::Native(Builtin::Zip | Builtin::Next | Builtin::Iter | Builtin::Slice)
                     if !keywords.is_empty() =>
                 {
-                    return self.unknown(site, "unsupported iterator keyword");
+                    return self.unknown(site, "unexpected keyword on a positional builtin");
                 }
                 Kind::Native(Builtin::Enumerate)
                     if !keywords.is_empty()
@@ -321,6 +321,7 @@ impl Solver<'_> {
         let wrap = self.out.policy.wrap();
         let int = || Fact::int(Interval::full(wrap));
         match b {
+            Slice => self.make_slice(site, args),
             Print | Seed => {
                 self.effect(Obs::External);
                 Fact::of(Kind::None)

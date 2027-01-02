@@ -16,6 +16,13 @@ impl Emit<'_> {
                 format!("{f}(({s}).start,({s}).stop,({s}).step)")
             }
             Layout::Text => format!("text_len({})", x.code),
+            other
+                if let Some(name) = other
+                    .exact_kind()
+                    .and_then(imre_analysis::Kind::noncallable) =>
+            {
+                format!(r#"(fail("TypeError","object of type '{name}' has no len()"),(word)0)"#)
+            }
             _ => return Err(format!("unsupported length for {:?}", self.layout(x.ty))),
         })
     }
@@ -171,7 +178,7 @@ impl Emit<'_> {
             Project(i) => {
                 let s = &src().code;
                 let x = match self.layout(src().ty) {
-                    Layout::Tuple(parts) => View::new(
+                    Layout::Tuple(parts) | Layout::Slice(parts) => View::new(
                         *parts
                             .get(*i as usize)
                             .ok_or("tuple projection out of range")?,

@@ -39,7 +39,7 @@ impl Budget {
                 if source.inputs().iter().any(|&ty| {
                     matches!(
                         types.get(ty),
-                        Layout::Tuple(_) | Layout::Variant(_) | Layout::Step(_)
+                        Layout::Tuple(_) | Layout::Slice(_) | Layout::Variant(_) | Layout::Step(_)
                     )
                 }) {
                     return Allocation::Managed;
@@ -51,7 +51,10 @@ impl Budget {
                 for (&place, &ty) in slots {
                     if matches!(place,Place::Field(c,_) if c==class) {
                         let cost = match types.get(ty) {
-                            Layout::Tuple(_) | Layout::Variant(_) | Layout::Step(_) => {
+                            Layout::Tuple(_)
+                            | Layout::Slice(_)
+                            | Layout::Variant(_)
+                            | Layout::Step(_) => {
                                 return Allocation::Managed;
                             }
                             Layout::Range(_) => 56,

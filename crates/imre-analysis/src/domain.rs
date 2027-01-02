@@ -135,6 +135,7 @@ pub enum Kind {
     List,
     Set,
     Tuple(u32),
+    Slice,
     Dict,
     Cell,
     Argv,
@@ -164,6 +165,7 @@ impl Kind {
             Self::Range => "range",
             Self::List | Self::Argv => "list",
             Self::Tuple(_) => "tuple",
+            Self::Slice => "slice",
             Self::Set => "set",
             Self::Dict | Self::ModuleRegistry => "dict",
             Self::Module(_) => "module",
@@ -261,6 +263,7 @@ impl Fact {
             }
             Kind::Tuple(n) => Some(n != 0),
             Kind::Class(_)
+            | Kind::Slice
             | Kind::Function(_)
             | Kind::Method(..)
             | Kind::Native(_)

@@ -4,6 +4,15 @@ impl Emit<'_> {
     pub(super) fn print(&self, x: &View) -> ResultC<String> {
         self.each(x, |x| {
             let s = &x.code;
+            if let Some(k) = self.layout(x.ty).exact_kind()
+                && k.is_class()
+            {
+                return Ok(if k == imre_analysis::Kind::ExceptionType {
+                    format!("(void)printf(\"<class '%s'>\",({s}).p)")
+                } else {
+                    format!("print_text({})", self.class_text(k, x, Presentation::Str)?)
+                });
+            }
             Ok(match x.ty {
                 Ty::NONE => "(void)fputs(\"None\",stdout)".into(),
                 Ty::BOOL => format!("(void)fputs(({s}) ? \"True\" : \"False\",stdout)"),

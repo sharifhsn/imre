@@ -8,6 +8,22 @@ import textwrap
 from pathlib import Path
 
 CASES = {
+    "qualified-import": {
+        "lib.py": """
+            class Box:
+                class Nested:
+                    def read(self): return self
+            def run():
+                return Box.Nested()
+        """,
+        "app.py": """
+            from lib import Box as Container, run as alias
+            print(Container,Container.__module__,Container.__name__)
+            print(alias.__module__,alias.__name__,alias.__qualname__)
+            item=alias()
+            print(item.read.__module__,item.read.__qualname__,type(item))
+        """,
+    },
     "active-import": {
         "dep.py": "import sys\nprint(sys.exception())",
         "app.py": """

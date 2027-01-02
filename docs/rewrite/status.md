@@ -763,3 +763,18 @@ has a distinct static identity with an empty runtime payload. Its
 import and its parent slot must have that same token. All 24 package
 comparisons passed after fixing the verifier. Both suites use both
 integer policies at O0 and O3 with undefined behavior checks.
+
+### Lexical identity in ty and Imre
+
+[The fork](https://github.com/sharifhsn/ruff/commit/6886333cd7916427f2e44840c9c3466e468b8b6b)
+exposes borrowed named scopes, uses them in ty diagnostics, and supplies
+runtime paths for Imre. The core's 116 tests, 1,346 ty Markdown tests
+and changed-file checks passed. The [Black graph comparison](../../benchmarks/rewrite/README.md#lexical-metadata-on-the-black-graph)
+shows 917 remaining reports at 857 distinct sites. One more function
+and five more basic blocks are reachable.
+
+The Imre checkpoint passed 142 Rust tests and strict Clippy, 410
+single-file and 25 package comparisons against CPython 3.14.5 at
+O0 and O3 with UBSan and both integer policies. The 35 focused
+reflection and iterator cases also passed with address checking
+added. Leak detection was disabled for the latter run.

@@ -24,6 +24,82 @@ def lines(*rows):
 
 
 SAME = {
+    "qualified-global": """
+        def outer():
+            global Published
+            class Published:
+                class Local:
+                    def local(self):
+                        def nested(): return 1
+                        return nested
+            return Published
+        T=outer()
+        print(T, T.Local.__qualname__,T.Local().local().__qualname__)
+        print(Published is T)
+    """,
+    "qualified-closures": """
+        def f(x):
+            return lambda: lambda: x
+        foo=f(1)
+        print(foo.__name__,foo.__qualname__,foo().__qualname__,foo()())
+    """,
+    "qualified-class": """
+        class Outer:
+            class Inner:
+                def method(self):
+                    return type(self)
+            def method(self):
+                return self.Inner()
+        instance=Outer.Inner()
+        print(Outer,Outer.__name__,Outer.__qualname__,Outer.__module__)
+        print(type(instance),type(instance).__name__,Outer.Inner.__qualname__)
+        print(instance.method.__qualname__,instance.method.__module__,instance.method.__name__)
+        print(Outer.method.__qualname__,Outer.Inner.method.__qualname__)
+        print(str(Outer.Inner),repr(Outer.Inner),f"{instance.method()}")
+    """,
+    "qualified-functions": """
+        def outer(x):
+            def inner():
+                return x
+            return inner
+        f=outer(41)
+        g=lambda n:n+1
+        print(outer.__name__,outer.__qualname__,outer.__module__)
+        print(f.__name__,f.__qualname__,f.__module__,g(f()))
+        print(g.__name__,g.__qualname__)
+    """,
+    "qualified-lexical": """
+        def create():
+            class Tree:
+                class Leaf:
+                    def name(self): return self.__class__.__qualname__
+            return Tree.Leaf()
+        leaf=create()
+        print(leaf.name(),leaf.name.__qualname__)
+        print(type(leaf),leaf.__class__.__module__)
+    """,
+    "qualified-unicode": """
+        class É:
+            class Α: pass
+        print(É.__name__, É.__qualname__, É.Α.__qualname__,ascii(É),repr(É.Α),ascii(É.Α))
+    """,
+    "qualified-builtin": """
+        import sys
+        print(type(None),int,bool,bytes,list,type,type(len),type(sys.implementation))
+        print(type(None).__module__,str.__qualname__,TypeError.__name__)
+        print(type(sys.implementation).__module__,type(sys.implementation).__qualname__)
+        try:
+            raise ZeroDivisionError("zero")
+        except Exception as e:
+            print(type(e),repr(type(e)),type(e).__qualname__,type(e).__module__)
+    """,
+    "qualified-class-choice": """
+        class Left:pass
+        class Right:pass
+        for x in [Left(),Right(),1, None]:
+            obj=type(x)
+            print(obj,obj.__name__,obj.__qualname__,obj.__module__)
+    """,
     "cursor-set": """
         s={0,1,-4,5,6,7,8,9,10,120,421,0,-4}
         print(sum(s),len(s),all(s),any(s))

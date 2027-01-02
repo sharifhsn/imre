@@ -36,7 +36,8 @@ struct Unit<'ast, 'db> {
     db: &'db Database,
     origin: Option<ty_module_resolver::Module<'db>>,
     index: &'db SemanticIndex<'db>,
-    definitions: Vec<(Code<'ast>, Symbol)>,
+    module: &'ast ruff_db::parsed::ParsedModuleRef,
+    definitions: Vec<Code<'ast>>,
     shared: Option<HashSet<Symbol>>,
     lexical: HashMap<FileScopeId, cells::Lexical>,
 }
@@ -77,7 +78,7 @@ struct Lower<'a, 'ast, 'db> {
 pub(super) fn translate<'ast, 'db>(
     ir: &'ast mut Program,
     module_name: Symbol,
-    suite: ast::Suite<'ast>,
+    module: &'ast ruff_db::parsed::ParsedModuleRef,
     index: &'db SemanticIndex<'db>,
     nested: Option<&[ast::name::Name]>,
     db: &'db Database,
@@ -89,6 +90,7 @@ pub(super) fn translate<'ast, 'db>(
     let shared = nested.map(|names| names.iter().map(|n| ir.names.intern(n.as_str())).collect());
     let lexical = cells::collect(index, &mut ir.names);
     let mut unit = Unit {
+        module,
         lexical,
         ir,
         index,
@@ -99,17 +101,22 @@ pub(super) fn translate<'ast, 'db>(
         shared,
         definitions: vec![],
     };
-    unit.function(Code::Module(suite), module_name)?;
+    unit.function(Code::Module(module.suite()))?;
     let mut i = 0;
-    while let Some(&(node, name)) = unit.definitions.get(i) {
-        unit.function(node, name)?;
+    while let Some(&node) = unit.definitions.get(i) {
+        unit.function(node)?;
         i += 1;
     }
     Ok(())
 }
 
 impl<'ast> Unit<'ast, '_> {
-    fn function(&mut self, code: Code<'ast>, name: Symbol) -> Result<(), Problem> {
+    fn qualified(&mut self, scope: FileScopeId) -> Option<Symbol> {
+        let path = self.index.runtime_qualname(self.module, scope)?;
+        Some(self.ir.names.intern(&path))
+    }
+
+    fn function(&mut self, code: Code<'ast>) -> Result<(), Problem> {
         let module = matches!(code, Code::Module(_));
         let (loc, owner) = match code {
             Code::Module(_) => (
@@ -125,6 +132,12 @@ impl<'ast> Unit<'ast, '_> {
             self.index
                 .try_node_scope(owner)
                 .ok_or_else(|| Problem::new(self.file, loc, "missing callable scope"))?
+        };
+        let name = if module {
+            self.module_name
+        } else {
+            self.qualified(scope)
+                .ok_or_else(|| Problem::new(self.file, loc, "missing callable name"))?
         };
         let mut ssa = Ssa::new();
         let mut params = vec![];
@@ -328,21 +341,21 @@ impl<'ast> Lower<'_, 'ast, '_> {
         self.ssa.emit(Op::LoadGlobal(key), outer.as_slice(), at)
     }
 
-    fn callable(&mut self, f: ast::StmtFunctionDef<'ast>, qualified: Symbol) -> (Func, Value) {
+    fn callable(&mut self, f: ast::StmtFunctionDef<'ast>) -> (Func, Value) {
         let at = span(f);
         let decorators: Vec<_> = f
             .decorator_list()
             .iter()
             .map(|d| self.expr(d.expression()))
             .collect();
-        let (id, mut v) = self.define(Code::Function(f), qualified, at);
+        let (id, mut v) = self.define(Code::Function(f), at);
         for d in decorators.into_iter().rev() {
             v = self.ssa.emit(Op::Call, &[d, v], at);
         }
         (id, v)
     }
 
-    fn define(&mut self, code: Code<'ast>, name: Symbol, at: Span) -> (Func, Value) {
+    fn define(&mut self, code: Code<'ast>, at: Span) -> (Func, Value) {
         let mut defaults = vec![];
         if let Some(parameters) = code.parameters() {
             for expr in parameters.items().iter().filter_map(|p| p.default()) {
@@ -366,7 +379,7 @@ impl<'ast> Lower<'_, 'ast, '_> {
                 defaults.push(self.cells[name]);
             }
         }
-        self.unit.definitions.push((code, name));
+        self.unit.definitions.push(code);
         (id, self.ssa.emit(Op::Function(id), &defaults, at))
     }
 }

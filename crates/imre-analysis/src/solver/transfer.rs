@@ -166,7 +166,8 @@ impl Solver<'_> {
             Op::Set(n) | Op::Delete(n) => {
                 for &k in alternatives(&args[0]) {
                     if self.p.name(n) == "__class__"
-                        || (k.is_class() && matches!(self.p.name(n), "__name__" | "__qualname__"))
+                        || (k.has_name()
+                            && matches!(self.p.name(n), "__name__" | "__qualname__" | "__module__"))
                     {
                         return self.unknown(site, "mutation of intrinsic class metadata");
                     }

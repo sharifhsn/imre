@@ -1120,3 +1120,27 @@ time includes host contention from separate builds and tests on other
 cores. This experiment establishes coverage and cost together. It
 does not isolate the cost of an individual compiler pass or measure
 formatter throughput.
+
+### Lexical metadata on the Black graph
+
+[Four alternating pairs](black-qualified.json), same entry and
+dependencies, Linux CPU 4, Python 3.14.5, edit profile, standard library
+enabled. Before is `44905aebf`, after uses Ruff and ty `6886333cd`.
+The harness reports different facts and exits nonzero as expected. Both
+compilers reject the incomplete graph. Separate builds and sanitizer
+tests were running on other cores.
+
+| Measure | Before | After |
+|---|---:|---:|
+| Live functions | 359 | 360 |
+| Live blocks | 1,580 | 1,585 |
+| Diagnostics | 931 | 917 |
+| Frontend median ms | 2,615.8 | 2,653.6 |
+| Verification median ms | 536.2 | 541.1 |
+| Analysis median ms | 2,250.7 | 2,293.8 |
+| Process median ms | 5,569.7 | 5,655.9 |
+| Peak RSS median KiB | 192,644 | 192,928 |
+
+Median process time rose 1.5% in this sample. The workload changed,
+and the process observations overlap. No speed claim follows from this
+comparison.

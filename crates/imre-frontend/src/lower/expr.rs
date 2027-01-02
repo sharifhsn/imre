@@ -73,10 +73,7 @@ impl<'ast> Lower<'_, 'ast, '_> {
         let at = span(e);
         match e.classify() {
             E::Name(n) => self.load(n.id(), at),
-            E::Lambda(n) => {
-                let name = self.intern("<lambda>");
-                self.define(super::Code::Lambda(n), name, at).1
-            }
+            E::Lambda(n) => self.define(super::Code::Lambda(n), at).1,
             E::EllipsisLiteral(_) => self.ssa.emit(Op::Builtin(Builtin::Ellipsis), &[], at),
             E::NoneLiteral(_) => self.ssa.emit(Op::None, &[], at),
             E::BooleanLiteral(b) => self.ssa.emit(Op::Bool(b.value()), &[], at),

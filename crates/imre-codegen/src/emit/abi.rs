@@ -100,7 +100,14 @@ impl Modules {
                                 repr = true;
                                 strings = true;
                             }
-                            strings |= inputs(Ty::WORD)
+                            strings |= p
+                                .types
+                                .lookup(&Layout::Target(
+                                    imre_analysis::Kind::ExceptionType,
+                                    Ty::TEXT,
+                                ))
+                                .is_some_and(inputs)
+                                || inputs(Ty::WORD)
                                 || inputs(Ty::FLOAT)
                                 || inputs(Ty::INTEGER)
                                 || inputs(Ty::BYTES);

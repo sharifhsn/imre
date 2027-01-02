@@ -181,7 +181,7 @@ pub(super) fn compile(
         }
         let shared = (id == ENTRY && !main_visible)
             .then(|| ty_python_core::nested_module_references(db, input));
-        lower::translate(p, unit.name, parsed.suite(), index, shared, db, unit.origin)?;
+        lower::translate(p, unit.name, &parsed, index, shared, db, unit.origin)?;
     }
     Ok(())
 }

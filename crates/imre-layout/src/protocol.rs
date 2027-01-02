@@ -33,6 +33,9 @@ impl Selector<'_> {
             }
         }
         for &n in &info.members {
+            if matches!(self.p.name(n), "__qualname__" | "__module__" | "__class__") {
+                return Err(format!("class body overrides intrinsic {}", self.p.name(n)));
+            }
             if self
                 .a
                 .has_hook(self.p, Place::ClassMember(c, n), "__set_name__")

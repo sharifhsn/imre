@@ -228,8 +228,7 @@ impl<'ast> Lower<'_, 'ast, '_> {
                 }
             }
             S::FunctionDef(f) => {
-                let key = self.intern(f.name().as_str());
-                let (_, v) = self.callable(f, key);
+                let (_, v) = self.callable(f);
                 self.bind(f.name().as_str(), v, at);
             }
             S::ClassDef(c) => self.class(c),
@@ -301,6 +300,15 @@ impl<'ast> Lower<'_, 'ast, '_> {
     fn class(&mut self, c: ast::StmtClassDef<'ast>) {
         let at = span(c);
         let name = self.intern(c.name().as_str());
+        let Some(qualname) = self
+            .unit
+            .index
+            .try_node_scope(super::NodeWithScopeRef::Class(c))
+            .and_then(|scope| self.unit.qualified(scope))
+        else {
+            self.unsupported(at, "missing class scope");
+            return;
+        };
         let mut bindings = vec![];
         let decorators: Vec<_> = c
             .decorator_list()
@@ -319,13 +327,8 @@ impl<'ast> Lower<'_, 'ast, '_> {
         let outer = self.namespace.replace(super::Namespace::default());
         for statement in c.body() {
             match statement.classify() {
-                S::FunctionDef(method) => {
-                    let qualified =
-                        self.intern(&format!("{}.{}", c.name().as_str(), method.name().as_str()));
-                    let (_, value) = self.callable(method, qualified);
-                    self.bind(method.name().as_str(), value, span(method));
-                }
-                S::Pass(_)
+                S::FunctionDef(_)
+                | S::Pass(_)
                 | S::Assign(_)
                 | S::AnnAssign(_)
                 | S::AugAssign(_)
@@ -351,6 +354,7 @@ impl<'ast> Lower<'_, 'ast, '_> {
         self.unit.ir.classes.push(ClassDef {
             file: self.unit.file,
             name,
+            qualname,
             base_count,
             members,
         });

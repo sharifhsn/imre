@@ -601,6 +601,11 @@ impl Selector<'_> {
         if let Op::Get(n) = op
             && let Some(m) = imre_analysis::Metadata::resolve(self.p.name(n), frame.fact(args[0]))
         {
+            for &kind in frame.fact(args[0]).kinds.as_slice().unwrap() {
+                if let Kind::Record(c) = kind {
+                    self.direct_member(c, n, op)?;
+                }
+            }
             return Ok(Inst {
                 ty,
                 action: Action::Metadata(m),

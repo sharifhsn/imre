@@ -4,6 +4,11 @@ impl Emit<'_> {
     pub(super) fn formatted(&self, mode: Presentation, x: &View) -> ResultC<String> {
         self.each(x, |x| {
             let s = &x.code;
+            if let Some(k) = self.layout(x.ty).exact_kind()
+                && k.is_class()
+            {
+                return self.class_text(k, x, mode);
+            }
             Ok(match x.ty {
                 _ if matches!(
                     self.layout(x.ty),

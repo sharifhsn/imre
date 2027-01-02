@@ -178,18 +178,23 @@ impl Hierarchy {
 pub enum Metadata {
     Class,
     Name,
+    QualifiedName,
+    Module,
 }
 
 impl Kind {
+    pub fn has_name(self) -> bool {
+        self.is_class() || matches!(self, Self::Function(_) | Self::Method(..))
+    }
+
     pub fn metadata(self, label: &str) -> Option<Metadata> {
         match label {
             "__class__" if self == Self::Iterator || self.python_type().is_some() => {
                 Some(Metadata::Class)
             }
-            "__name__" if self.is_class() => Some(Metadata::Name),
-            "__qualname__" if self.is_class() && !matches!(self, Self::Class(_)) => {
-                Some(Metadata::Name)
-            }
+            "__name__" if self.has_name() => Some(Metadata::Name),
+            "__qualname__" if self.has_name() => Some(Metadata::QualifiedName),
+            "__module__" if self.has_name() => Some(Metadata::Module),
             _ => None,
         }
     }
@@ -199,7 +204,40 @@ impl Metadata {
     pub fn result(self, kind: Kind) -> Option<Kind> {
         match self {
             Self::Class => kind.python_type(),
-            Self::Name => kind.is_class().then_some(Kind::Str),
+            Self::Name | Self::QualifiedName | Self::Module => kind.has_name().then_some(Kind::Str),
+        }
+    }
+    pub fn text(self, kind: Kind, p: &Program) -> Option<&str> {
+        match kind {
+            Kind::Function(f) | Kind::Method(f, _) => {
+                let def = p.function(p.versions.definition(f));
+                let qualified = p.name(def.name);
+                match self {
+                    Self::Name => qualified.rsplit('.').next(),
+                    Self::QualifiedName => Some(qualified),
+                    Self::Module => p.module_name(def.file),
+                    Self::Class => None,
+                }
+            }
+            Kind::Class(c) => {
+                let def = p.class(c);
+                match self {
+                    Self::Name => Some(p.name(def.name)),
+                    Self::QualifiedName => Some(p.name(def.qualname)),
+                    Self::Module => p.module_name(def.file),
+                    Self::Class => None,
+                }
+            }
+            k if k.is_class() => match self {
+                Self::Name | Self::QualifiedName => k.class_name(p),
+                Self::Module => Some(if k == Kind::Implicit(Implicit::SimpleNamespace) {
+                    "types"
+                } else {
+                    "builtins"
+                }),
+                Self::Class => None,
+            },
+            _ => None,
         }
     }
     pub fn resolve(label: &str, subject: &crate::Fact) -> Option<Self> {

@@ -132,6 +132,7 @@ impl Function {
 pub struct ClassDef {
     pub file: File,
     pub name: Symbol,
+    pub qualname: Symbol,
     /// The operands of Op::Class begin with the evaluated bases in
     /// declaration order. Each remaining operand is the final binding of
     /// one member. Runtime identity and dispatch are solved after linking.
@@ -169,6 +170,12 @@ impl Program {
 
     pub fn function(&self, f: Func) -> &Function {
         &self.functions[f.index()]
+    }
+    pub fn module_name(&self, file: File) -> Option<&str> {
+        self.modules
+            .iter()
+            .find(|(_, m)| m.file == file)
+            .map(|(&n, _)| self.name(n))
     }
     pub fn class(&self, c: Class) -> &ClassDef {
         &self.classes[c.index()]

@@ -492,3 +492,21 @@ of a packed set. Construction checks no elements. Each step checks the
 initial size and exhaustion is permanent. Conversion to a list uses
 the same occupied-key primitive. Set order is unspecified and need not
 match a particular CPython hash seed or table layout.
+
+### Names and paths
+
+ty supplies the path for each function, lambda and class. The frontend
+interns the path once per spelling and keeps the short class name for
+binding. A specialized function refers back to its lexical definition.
+A bound method takes its name from the function, even if bound on a
+subclass. A source file identifies its module. The main file uses
+`__main__`. No instance or closure gets additional fields for
+`__name__`, `__module__` or `__qualname__`. A class choice uses its
+existing selector. A caught exception can supply a name at runtime.
+
+A qualified name describes a definition site. Re-executed class bodies,
+writable metadata, custom `__class__` descriptors and changes to a
+module's own name need further modeling. A body that explicitly replaces
+intrinsic class metadata currently fails layout. User functions and
+methods, builtin classes and source classes support lexical observations.
+A runtime class reference can be printed without a generic object model.

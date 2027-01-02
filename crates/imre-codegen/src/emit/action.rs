@@ -64,7 +64,7 @@ impl Emit<'_> {
         }
         let rhs = match &inst.action {
             Metadata(imre_analysis::Metadata::Class) => self.type_of(&args[0], dst)?,
-            Metadata(imre_analysis::Metadata::Name) => self.class_name(&args[0])?,
+            Metadata(key) => self.metadata_text(*key, &args[0])?,
             Exception => "pending".into(),
             ActiveError => {
                 let text = "No active exception to reraise";

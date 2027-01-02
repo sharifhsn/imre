@@ -73,14 +73,53 @@ impl Emit<'_> {
         })
     }
 
-    pub(super) fn class_name(&self, x: &View) -> ResultC<String> {
+    pub(super) fn metadata_text(&self, key: imre_analysis::Metadata, x: &View) -> ResultC<String> {
         self.logical(x, |k, arm| {
-            if k == Kind::ExceptionType {
+            if k == Kind::ExceptionType && key != imre_analysis::Metadata::Module {
                 return Ok(arm.code.clone());
             }
-            let name = k.class_name(self.p.program).ok_or("class lacks a name")?;
+            let name = key
+                .text(k, self.p.program)
+                .ok_or("missing lexical metadata")?;
             Ok(format!("(text){{{},{}}}", quoted(name), name.len()))
         })
+    }
+
+    pub(super) fn class_text(&self, kind: Kind, x: &View, mode: Presentation) -> ResultC<String> {
+        use imre_analysis::Metadata;
+        if kind == Kind::ExceptionType {
+            return Ok(self.join_text(&[
+                View::new(Ty::TEXT, "(text){\"<class '\",8}"),
+                x.clone(),
+                View::new(Ty::TEXT, "(text){\"'>\",2}"),
+            ]));
+        }
+        let module = Metadata::Module
+            .text(kind, self.p.program)
+            .ok_or("missing class module")?;
+        let path = Metadata::QualifiedName
+            .text(kind, self.p.program)
+            .ok_or("missing class path")?;
+        let qualified = if module == "builtins" {
+            format!("<class '{path}'>")
+        } else {
+            format!("<class '{module}.{path}'>")
+        };
+        let mut repr = String::new();
+        if mode == Presentation::Ascii && !qualified.is_ascii() {
+            for ch in qualified.chars() {
+                let code = u32::from(ch);
+                match code {
+                    0..=127 => repr.push(ch),
+                    128..=255 => write!(repr, "\\x{code:02x}").unwrap(),
+                    256..=65535 => write!(repr, "\\u{code:04x}").unwrap(),
+                    _ => write!(repr, "\\U{code:08x}").unwrap(),
+                }
+            }
+        } else {
+            repr = qualified;
+        }
+        Ok(format!("(text){{{},{}}}", quoted(&repr), repr.len()))
     }
 
     pub(super) fn class_check(&self, x: &View, info: &View, subclass: bool) -> ResultC<String> {

@@ -872,3 +872,23 @@ against the target interpreter. A short range can still need a long
 cursor because of the potential one-past update. The visible class of
 a Unicode iterator distinguishes compact ASCII. Test the program both
 before and after advancing the same iterator.
+
+## Lexical paths are shared, rendering depends on the consumer
+
+[ty 27814](https://github.com/astral-sh/ruff/pull/27814) and the wider
+[27830 proposal](https://github.com/astral-sh/ruff/pull/27830) discuss
+how much context a diagnostic needs to distinguish two bindings.
+[Inlay hints](https://github.com/astral-sh/ruff/pull/29820) must in turn
+match what an edit inserts. Neither policy gives Python's runtime
+qualified name. The fork shares a borrowed iterator over named scopes
+between the diagnostic renderer and the compiler. It leaves diagnostic
+qualification decisions to ty.
+
+[CPython 10307](https://github.com/python/cpython/pull/10307) shows
+the ambiguities of finding nested classes by text. The [PEP 695
+implementation](https://github.com/python/cpython/pull/103764)
+introduced type parameter scopes. Use the real lexical parents, skipping
+those scopes. Follow [CPython 3.14.5's compiler_set_qualname](https://github.com/python/cpython/blob/v3.14.5/Python/compile.c)
+for local function separators and explicit global declarations. Keep the
+path separate from the module and the definition's identity. Even two
+objects with the same qualified name need not be interchangeable.

@@ -161,6 +161,7 @@ pub fn verify(program: &Program) -> Result<(), String> {
     for class in &program.classes {
         let mut seen = std::collections::HashSet::new();
         if !names.contains(class.name)
+            || !names.contains(class.qualname)
             || class.file.index() >= program.files.len()
             || class
                 .members

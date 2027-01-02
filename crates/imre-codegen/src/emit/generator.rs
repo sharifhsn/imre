@@ -116,9 +116,7 @@ impl Emit<'_> {
             writeln!(out, " {} env;", t(env)).unwrap();
         }
         if g.sent != Ty::NONE {
-            let actual = self.each(&View::new(g.sent, "sent"), |x| {
-                Ok((x.ty != Ty::NONE).to_string())
-            })?;
+            let actual = self.not_none(&View::new(g.sent, "sent"))?;
             writeln!(out, r#" if (!x->state && ({actual})) fail("TypeError","can't send non-None value to a just-started generator");"#).unwrap();
         }
         out.push_str(
@@ -130,6 +128,14 @@ impl Emit<'_> {
 "#,
         );
         Ok(())
+    }
+
+    // A nullable record encodes None in the pointer itself. This test
+    // must not dispatch __bool__ or assume every non-unit ABI is present.
+    fn not_none(&self, x: &View) -> ResultC<String> {
+        self.logical(x, |kind, _| {
+            Ok((kind != imre_analysis::Kind::None).to_string())
+        })
     }
 
     /// Validate throw's argument before entering the target. A TypeError
@@ -250,7 +256,7 @@ impl Emit<'_> {
                 return Ok(());
             }
             if payload.ty != Ty::NONE {
-                let nonempty = self.each(payload, |x| Ok((x.ty != Ty::NONE).to_string()))?;
+                let nonempty = self.not_none(payload)?;
                 let message = self.class_of(cursor, |k, _| {
                     let name = k
                         .class_name(self.p.program)

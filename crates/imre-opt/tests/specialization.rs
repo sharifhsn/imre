@@ -291,3 +291,54 @@ fn guard_a_trip_count_without_asserting_the_hot_domain() {
         assert_eq!(s.guarded_regions, 0);
     }
 }
+
+#[test]
+fn every_live_initializer_must_guarantee_a_field() {
+    let mut p = program(
+        "class Node:\n def __init__(self,child=None):\n  self.child=child\n  if child is not None:self.extra=child\ndef other():yield 1\na=Node()\nb=Node(a)\nprint(next(other()))",
+    );
+    let (a, _) = specialize(&mut p, Policy::default(), None).unwrap();
+    assert!(a.issues.is_empty(), "{:?}", a.issues);
+    assert!(
+        p.versions
+            .iter()
+            .any(|(_, f)| p.name(p.function(f).name) == "Node.__init__")
+    );
+    let field = |name| Place::Field(imre_ir::Class::at(0), p.names.find(name).unwrap());
+    assert!(a.initialized.contains(&field("child")));
+    assert!(!a.initialized.contains(&field("extra")));
+}
+
+#[test]
+fn publishing_an_unstarted_generator_does_not_initialize_fields() {
+    let mut p = program(
+        "def helper(s):\n s.value=2\n yield 3\nclass A:\n def __init__(self):\n  self.safe=1\n  self.g=helper(self)\na=A()\nnext(a.g)",
+    );
+    let (a, _) = specialize(&mut p, Policy::default(), None).unwrap();
+    assert!(a.issues.is_empty(), "{:?}", a.issues);
+    let field = |name| Place::Field(imre_ir::Class::at(0), p.names.find(name).unwrap());
+    assert!(a.initialized.contains(&field("safe")));
+    assert!(!a.initialized.contains(&field("value")));
+}
+
+#[test]
+fn deferred_body_reads_matter_at_the_first_possible_execution() {
+    for constructor in ["yielding()", "map(callback,[1])"] {
+        for (order, ready) in [("next(it)\nlate=7", false), ("late=7\nnext(it)", true)] {
+            let mut p = program(&format!(
+                "def callback(x):return late\ndef yielding():yield late\nit={constructor}\n{order}"
+            ));
+            let (a, _) = specialize(&mut p, Policy::default(), None).unwrap();
+            assert!(a.issues.is_empty(), "{:?}", a.issues);
+            let slot = Place::Global(
+                p.function(Program::ENTRY).file,
+                p.names.find("late").unwrap(),
+            );
+            assert_eq!(
+                a.initialized.contains(&slot),
+                ready,
+                "{constructor} {order}"
+            );
+        }
+    }
+}

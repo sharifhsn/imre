@@ -168,18 +168,13 @@ impl CallGraph {
                 pending.push(i);
             }
             let body = &p.functions[i].body;
-            for (&v, targets) in &frame.calls {
+            let deferred = frame
+                .resumes
+                .keys()
+                .filter(|v| !frame.calls.contains_key(v));
+            for &v in frame.calls.keys().chain(deferred) {
                 if body.context(v).is_none() {
-                    for target in targets {
-                        if !p.function(target.callee).body.is_generator() {
-                            callers[target.callee.index()].push(i);
-                        }
-                    }
-                }
-            }
-            for (&v, targets) in &frame.resumes {
-                if body.context(v).is_none() {
-                    for target in targets {
+                    for target in frame.executions(p, v) {
                         callers[target.index()].push(i);
                     }
                 }

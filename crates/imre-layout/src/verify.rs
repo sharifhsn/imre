@@ -88,18 +88,12 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                         return Err(err("wrong active exception type".into()));
                     }
                 } else if !frame.observes_handler()
-                    && (frame.calls.get(&v).is_some_and(|calls| {
-                        calls.iter().any(|c| {
-                            !p.program.function(c.callee).body.is_generator()
-                                && a.frame(c.callee).observes_handler()
-                        })
-                    }) || frame.resumes.get(&v).is_some_and(|targets| {
-                        targets
-                            .iter()
-                            .any(|&target| a.frame(target).observes_handler())
-                    }) || root.leaves().iter().any(|i| {
-                        matches!(i.action, Action::Native(imre_ir::Builtin::SysException))
-                    }))
+                    && (frame
+                        .executions(p.program, v)
+                        .any(|target| a.frame(target).observes_handler())
+                        || root.leaves().iter().any(|i| {
+                            matches!(i.action, Action::Native(imre_ir::Builtin::SysException))
+                        }))
                 {
                     return Err(err("missing ambient exception parameter".into()));
                 }

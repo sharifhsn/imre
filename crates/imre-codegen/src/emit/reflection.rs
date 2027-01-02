@@ -4,7 +4,11 @@ use super::*;
 use imre_analysis::{ClassTest, Kind};
 
 impl Emit<'_> {
-    fn logical(&self, x: &View, f: impl Fn(Kind, &View) -> ResultC<String>) -> ResultC<String> {
+    pub(super) fn logical(
+        &self,
+        x: &View,
+        f: impl Fn(Kind, &View) -> ResultC<String>,
+    ) -> ResultC<String> {
         self.each(x, |arm| {
             if let Layout::Nullable(c) = self.layout(arm.ty) {
                 let yes = f(Kind::Record(*c), arm)?;

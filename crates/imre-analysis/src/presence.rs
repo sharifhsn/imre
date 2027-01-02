@@ -14,10 +14,7 @@ pub(super) fn summarize(p: &Program, a: &Analysis) -> Slots {
         || effects.iter().any(|e| {
             matches!(
                 e,
-                Observation::Opaque
-                    | Observation::Suspend
-                    | Observation::DynamicRead(_)
-                    | Observation::DynamicWrite(_)
+                Observation::Opaque | Observation::DynamicRead(_) | Observation::DynamicWrite(_)
             )
         })
     {
@@ -81,23 +78,28 @@ pub(super) fn summarize(p: &Program, a: &Analysis) -> Slots {
                     }
                     _ => None,
                 });
-            let init = constructors.entry(c).or_insert(target);
-            if *init != target {
-                *init = None;
-            }
+            constructors
+                .entry(c)
+                .or_insert_with(BTreeSet::new)
+                .insert(target);
         }
     }
-    for (class, init) in constructors {
-        let (Some(init), Some(slots)) = (init, classes.get(&class)) else {
+    // Distinct versions can see different argument facts and take
+    // different paths. A class has one layout. Intersect guarantees
+    // across every reachable implementation and reject unknown entries.
+    for (class, targets) in constructors {
+        let Some(slots) = classes.get(&class) else {
             continue;
         };
-        let summary = proof.receiver(init, 0, class, slots);
-        module.extend(
-            slots
-                .difference(&summary.observed)
-                .filter(|s| !summary.unwritten.contains(s))
-                .copied(),
-        );
+        if targets.contains(&None) {
+            continue;
+        }
+        let mut safe = slots.clone();
+        for init in targets.into_iter().flatten() {
+            let summary = proof.receiver(init, 0, class, slots);
+            safe.retain(|s| !summary.observed.contains(s) && !summary.unwritten.contains(s));
+        }
+        module.extend(safe);
     }
     module
 }
@@ -244,7 +246,11 @@ impl Proof<'_> {
                     }
                 }
             }
-            for &effect in &self.a.frame(call.callee).effects {
+        }
+        // A callback can observe globals without being a direct call
+        // operand. Handle consumption here, including next through zip.
+        for target in frame.executions(self.p, v) {
+            for &effect in &self.a.frame(target).effects {
                 if let Observation::Read(place) = effect
                     && remaining.contains(&place)
                 {
@@ -300,6 +306,12 @@ impl Proof<'_> {
                     observed.extend(&*remaining);
                     return;
                 };
+                // Generator creation publishes the input to a suspended
+                // frame. A write in its body has not happened yet.
+                if self.p.function(call.callee).body.is_generator() {
+                    observed.extend(&*remaining);
+                    return;
+                }
                 let input = match (i, frame.fact(arg).kind()) {
                     (0, Some(Kind::Method(f, _)))
                         if f == self.p.versions.definition(call.callee) =>

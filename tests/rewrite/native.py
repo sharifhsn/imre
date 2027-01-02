@@ -25,6 +25,142 @@ def lines(*rows):
 
 
 SAME = {
+    "record-send-to-sequence": """
+        class FalseRecord:
+            def __bool__(self):
+                print("not a truth test")
+                return False
+        def g():
+            yield from [1,2,3]
+        p=g()
+        print(next(p),p.send(None))
+        try:p.send(FalseRecord())
+        except AttributeError as e:print(e)
+        print(next(p,None))
+    """,
+    "record-send-first": """
+        class Node:
+            def __init__(self,x):self.x=x
+            def __bool__(self):raise ValueError("truth called")
+        def gen():
+            child=yield None
+            if child is not None:yield child.x
+        it=gen()
+        try:it.send(Node(0))
+        except TypeError as e:print(e)
+        print(it.send(None),it.send(Node(8)))
+    """,
+    "generator-late-field-via-bound-call": """
+        class Entry:
+            def __init__(self):self.cursor=self.begin()
+            def begin(self):
+                self.x=23
+                yield self
+        obj=Entry()
+        try:print(obj.x)
+        except AttributeError:print("absent")
+        print(next(obj.cursor) is obj,obj.x)
+    """,
+    "map-early-in-generator": """
+        def gen():
+            yield next(map(read,[9]))
+        def read(i):return i*factor
+        it=gen()
+        try:print(next(it))
+        except NameError:print("missing")
+        factor=7
+        print(next(gen()))
+    """,
+    "map-early-via-method": """
+        class C:
+            def get(self,x):return x+offset
+        read=map(C().get,[5,6]).__next__
+        try:print(read())
+        except NameError:print("unknown")
+        offset=8
+        print(read())
+    """,
+    "map-early-global": """
+        def f(x):return late+x
+        p=map(f,[1,2])
+        try:print(next(p))
+        except NameError:print("missing")
+        late=7
+        print(next(p))
+    """,
+    "map-early-global-indirect": """
+        def value():return late
+        def f(x):return value()
+        p=map(f,range(2))
+        try:print(list(zip(p)))
+        except NameError:print("missing")
+        late=7
+        print(list(p))
+    """,
+    "generator-early-global": """
+        def f():
+            yield late
+        p=f()
+        try:print(next(p))
+        except NameError:print("missing")
+        late=8
+        print(next(f()))
+    """,
+    "generator-late-global": """
+        def f():
+            yield late
+        p=f()
+        late=5
+        print(next(p))
+    """,
+    "generator-published-self": """
+        def publish(s):
+            s.value=42
+            yield 3
+        class A:
+            def __init__(self):
+                self.g=publish(self)
+        a=A()
+        try:print(a.value)
+        except AttributeError:print("missing")
+        print(next(a.g),a.value)
+    """,
+    "generator-sends-self": """
+        def f():
+            s=yield 1
+            try:print(s.x)
+            except AttributeError:print("missing")
+            yield 2
+        p=f()
+        class Box:
+            def __init__(self):
+                print(p.send(self))
+                self.x=3
+        print(next(p))
+        print(Box().x)
+    """,
+    "map-captured-self": """
+        class Box:
+            def __init__(self):
+                try:print(next(map(self.read,[0])))
+                except AttributeError:print("missing")
+                self.x=4
+            def read(self,i):return self.x+i
+        print(Box().x)
+    """,
+    "constructor-alternatives": """
+        class Node:
+            def __init__(self,child=None):
+                self.child=child
+                if child is not None:
+                    self.extra=child
+        def walk(node):
+            while node is not None:
+                try:print(node.extra is node.child)
+                except AttributeError:print("leaf")
+                node=node.child
+        walk(Node(Node()))
+    """,
     "map-bare-next": """
         it=iter([3])
         def f(x):

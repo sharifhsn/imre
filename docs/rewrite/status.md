@@ -907,3 +907,27 @@ issues, 843 distinct diagnostic lines. The four unresolved map lookups
 in collections and textwrap are gone. Newly exposed errors include
 tuple construction, eval, ord and a dependent parameter. Full Black
 and its equivalence checks still do not compile.
+
+## Readiness across delayed execution
+
+A new negative test caught an incorrect read of an uninitialized global
+on public revision `7072e15a5`. A callback invoked through map returned
+a zero-derived value instead of raising NameError. The same error
+occurred through zip. Another test found that the initial None send
+was rejected for a nullable record channel. Both are corrected.
+
+The binding proof and ambient handler propagation now share a query for
+the bodies that can actually execute at a site. Defaults are read at
+binding. Generator bodies and other lazy callbacks contribute reads at
+consumption. A generator receiving an unpublished instance may retain
+it. Its future writes give no immediate initialization guarantee.
+An unrelated suspension no longer disables every proof in the program.
+Take the intersection across all specialized initializers. A missing
+implementation, premature observation, possible deletion or absent
+assignment still requires a presence check. Generator entry and
+delegation test logical None, even for nullable raw pointers, without
+invoking truth hooks.
+
+All 13 added cases passed ASan and UBSan under both policies at O0 and
+O3. All 187 Rust tests and Clippy passed. [Binary tree measurements](../../benchmarks/rewrite/README.md#readiness-through-specialization)
+show a smaller record, with unchanged allocation counts.

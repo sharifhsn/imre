@@ -137,6 +137,18 @@ pub struct Frame {
 }
 
 impl Frame {
+    /// Bodies that may run at this instruction. Calling a generator
+    /// binds its inputs. The first execution is at a consuming instruction,
+    /// which can also advance producers nested inside adapters.
+    pub fn executions<'a>(&'a self, p: &'a Program, at: Value) -> impl Iterator<Item = Func> + 'a {
+        self.calls
+            .get(&at)
+            .into_iter()
+            .flatten()
+            .filter_map(|c| (!p.function(c.callee).body.is_generator()).then_some(c.callee))
+            .chain(self.resumes.get(&at).into_iter().flatten().copied())
+    }
+
     pub fn can_raise_stop(&self) -> bool {
         self.effects.contains(&Observation::RaiseStop)
             || self.effects.contains(&Observation::Opaque)

@@ -1464,3 +1464,24 @@ All four pairs had identical diagnostic and full analysis dump hashes.
 Median analysis time changed from 2.760 to 2.072 s, median wall time from
 5.289 to 4.528 s and median peak RSS from 198,526 to 194,854 KiB.
 Both schedules still report 889 issues. This measures compilation only.
+
+### Readiness through specialization
+
+Repeat the binary trees depth 10 comparison with `--rounds 36` and
+`--previous` pointing at the first rewrite results above. Use a fresh
+output directory. The same CPU and toolchain were used. Each row gives
+the prior and current rewrite and Codon program medians, followed by wins
+against the prior rewrite and Codon, and candidate instruction count.
+
+| Policy | Program ms | Wins / 36 | Instructions |
+| --- | --- | --- | ---: |
+| [Python](trees-presence/binary_trees/python) | 3.934 / 3.446 / 4.414 | 27 / 32 | 29,101,357 |
+| [wrap64](trees-presence/binary_trees/wrap64) | 3.339 / 3.340 / 4.755 | 18 / 33 | 26,386,771 |
+
+Removing two field flags makes the node two pointers on this LP64 target.
+All 19 generated field and global readiness tests or flag stores counted
+by `rg -c '(->has_f|if \(!has_g)'` on the previous Python-mode C source
+disappeared. Allocation counts are unchanged. Instruction counts fell
+by 6.3% and 7.4%. The wrapping times offer no evidence of a speedup.
+All 14 previously measured non-tree application executables were
+byte-identical to the preceding rewrite.

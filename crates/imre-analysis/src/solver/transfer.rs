@@ -296,7 +296,10 @@ impl Solver<'_> {
                     }
                     return none();
                 }
-                for &s in args[0].sites.as_slice().unwrap_or_default() {
+                let Some(sites) = args[0].sites.as_slice() else {
+                    return self.unknown(site, "unbounded mutable item roots");
+                };
+                for &s in sites {
                     if let Some(v) = args.get(2) {
                         self.write(Place::Element(s), v);
                         if args[0].has(Kind::Dict) {

@@ -21,6 +21,7 @@ mod lifetime;
 pub mod loops;
 mod presence;
 mod safety;
+mod updates;
 pub use lifetime::Exposure;
 mod solver;
 pub use solver::{analyze, analyze_verified};

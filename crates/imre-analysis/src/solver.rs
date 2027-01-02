@@ -31,6 +31,7 @@ struct Solver<'a> {
     limits: crate::induction::Limits,
     out: Analysis,
     current: Task,
+    instruction: Value,
     queue: Queue,
     subscriptions: Dependencies,
     unresolved: std::collections::BTreeMap<Site, Pending>,
@@ -56,13 +57,15 @@ fn solve(p: &Program, policy: Policy) -> Result<Analysis, String> {
         return Ok(coarse);
     }
     let preliminary_transfers = coarse.stats.transfers;
-    let bounded_values = limits.len();
+    let bounded_values = limits.values.len();
+    let bounded_elements = limits.elements.len();
     drop(coarse);
     // Recompute dependent effects, liveness, slots and return values
     // from bottom, with the same immutable program and policy.
     let mut out = propagate(p, policy, limits)?;
     out.stats.preliminary_transfers = preliminary_transfers;
     out.stats.bounded_values = bounded_values;
+    out.stats.bounded_elements = bounded_elements;
     Ok(out)
 }
 
@@ -80,6 +83,7 @@ fn propagate(
         limits,
         out: Analysis::new(p, policy),
         current: entry,
+        instruction: Value::at(0),
         queue: Queue::new(p.functions.len()),
         subscriptions: Dependencies::new(p.functions.len()),
         unresolved: Default::default(),
@@ -211,8 +215,11 @@ impl<'a> Solver<'a> {
         };
         let mut bounded;
         let fact = if !self.limits.is_empty()
-            && let Key::Value(site) = key
-            && let Some(&interval) = self.limits.get(&site)
+            && let Some(&interval) = (match key {
+                Key::Value(site) => self.limits.values.get(&site),
+                Key::Memory(Place::Element(site)) => self.limits.elements.get(&site),
+                _ => None,
+            })
             && fact.kind() == Some(Kind::Int)
         {
             // This interval encloses every concrete visit. Publish the
@@ -255,6 +262,16 @@ impl<'a> Solver<'a> {
         self.out.slot(slot)
     }
     fn write(&mut self, slot: Place, fact: &Fact) {
+        if let Place::Element(root) = slot {
+            let writer = self.site(self.instruction);
+            if root != writer {
+                self.out
+                    .element_writers
+                    .entry(root)
+                    .or_default()
+                    .insert(writer);
+            }
+        }
         self.effect(Obs::Write(slot));
         self.publish(Key::Memory(slot), fact);
     }
@@ -293,6 +310,7 @@ impl<'a> Solver<'a> {
                 continue;
             }
             let inst = body.inst(value);
+            self.instruction = value;
             let fact = self.transfer(site, inst.op, &args);
             if inst.op.fallible() {
                 match inst.unwind {

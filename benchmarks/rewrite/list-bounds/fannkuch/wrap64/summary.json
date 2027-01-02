@@ -1,0 +1,101 @@
+{
+  "case": "fannkuch",
+  "policy": "wrap64",
+  "expected": "Pfannkuchen(9) = 30",
+  "cpu": [
+    4
+  ],
+  "source": "84ae6cd2d2c0a80999a00fbaeeca789df1cc9ebef5acb81228d3c563a2c1edfe",
+  "args": [
+    "9"
+  ],
+  "compiler": "509284daf937cb69e08345f73dd8bba0046a5ee90ae7873478876ee04e9d89b4",
+  "clang": "7965eca808fd8808a3825e361d85dd4cfa086e8593bcbd9bb9518753c65be3de",
+  "candidate": {
+    "bytes": 20976,
+    "sha256": "b38bedf6cfa421c83a0fe52ac0ebdb442e62bbe8d6ed769cf4ce13c244bca0a7",
+    "ir_calls": {
+      "low_word": 0,
+      "wrap_word": 0,
+      "imre_int_retain": 0,
+      "imre_int_release": 0,
+      "GC_malloc": 1,
+      "GC_malloc_atomic": 4,
+      "GC_realloc": 0,
+      "__gmpz_init": 0,
+      "int_add": 0,
+      "int_mul": 0,
+      "int_sub": 0,
+      "int_rem": 0
+    }
+  },
+  "process": {
+    "wall_s": 0.08,
+    "user_s": 0.08,
+    "sys_s": 0.0,
+    "peak_kib": 1152
+  },
+  "baseline": "e80997767f846be7331e529215f5cb9501dea6b87014fdace99579943a9bd09b",
+  "codon": "a697347c980d129b3b7a729e50d291a78bc5e8d4971bb1e1e1bd679a40307ce7",
+  "median": {
+    "wall_ns": {
+      "candidate": 86524734.0,
+      "baseline": 119816418.0,
+      "codon": 79990899.0
+    },
+    "execution_ns": {
+      "candidate": 84192753.0,
+      "baseline": 115611553.0,
+      "codon": 69153309.0
+    }
+  },
+  "profile": {
+    "instructions": 473349739,
+    "observed_calls": {
+      "GC_malloc_atomic": 2,
+      "GC_malloc_kind": 2
+    },
+    "top_self": [
+      [
+        "main",
+        456310731
+      ],
+      [
+        "0x0000000000162880",
+        16330908
+      ],
+      [
+        "0x0000000000163280",
+        114882
+      ],
+      [
+        "0x000000000000f230",
+        73844
+      ],
+      [
+        "0x000000000000a220",
+        67661
+      ],
+      [
+        "0x0000000000064ff0",
+        49876
+      ],
+      [
+        "0x000000000000ae90",
+        39567
+      ],
+      [
+        "0x000000000000e870",
+        37912
+      ],
+      [
+        "0x0000000000013780",
+        36146
+      ],
+      [
+        "__strtoul_internal",
+        24622
+      ]
+    ]
+  }
+}

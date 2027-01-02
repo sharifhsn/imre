@@ -602,3 +602,21 @@ shows 1,197,776,750 → 1,057,704,886 guest instructions, 120.27 →
 117.17 ms process median and 13/18 wins, at a binary cost of 4,096 bytes.
 This measures only the guard and induced specialization. The unknown
 maximum for updated list elements still forces a wide list.
+
+## Bounded updates to mutable lists
+
+Repeat the list destination experiment on CPU 4 with the same binaries,
+input 9 and 18 interleaved samples per policy. Every executable returns
+30. The guarded producer has a maximum of 20 × 19 inner turns, with an
+independent initial bound of 20! − 1. The update proof admits word
+elements through the call and tuple swaps. The other path remains wide.
+
+| Mode | First rewrite ms | Current ms | Codon ms | Wins vs first | Wins vs Codon | Current instructions |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| [Python](list-bounds/fannkuch/python/summary.json) | 169.30 | 91.79 | 76.13 | 18/18 | 4/18 | 647,108,726 |
+| [wrap64](list-bounds/fannkuch/wrap64/summary.json) | 119.82 | 86.53 | 79.99 | 17/18 | 4/18 | 473,349,739 |
+
+The previous default instruction count was 1,057,704,886 in the guard
+experiment. The wall time columns compare the first rewrite with the
+cumulative changes. The list proof is off for wrap64. Both modes still
+lose to Codon here.

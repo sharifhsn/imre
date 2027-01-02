@@ -89,3 +89,43 @@ fn initial_bias_unbounded_range_and_non_affine_updates_remain_checked() {
         assert!(!result(&src).word(), "{src}");
     }
 }
+
+#[test]
+fn element_growth_is_charged_per_writer_and_per_nested_turn() {
+    let src = "def f():\n a=[5,6]\n for i in range(7):\n  for j in range(4,-1,-1):\n   if j: a[0]+=3\n   a[1]=a[0]-1\n return a[0]\nprint(f())";
+    let (_, a) = analyze(src);
+    assert_eq!(a.stats.bounded_elements, 1);
+    let i = a.frame(Func::new(1)).result.interval;
+    assert_eq!(i, Interval::new(5 - 35, 6 + 35 * 3));
+}
+
+#[test]
+fn a_permutation_after_a_fresh_return_cannot_expand_the_domain() {
+    let (_, a) = analyze(
+        "def f():\n a=3*[2]\n for i in range(14): a[i%3]+=1\n return a\na=f()\ni=10\nwhile i:\n a[0],a[2]=a[2],a[0]\n i-=1\nprint(a[2])",
+    );
+    let result = &a.frame(Func::new(1)).result;
+    assert_eq!(a.stats.bounded_elements, 1);
+    assert_eq!(a.elements(&result.sites).interval, Interval::new(2, 16));
+}
+
+#[test]
+fn no_element_proof_across_unbounded_growth_aliases_and_overflow() {
+    for code in [
+        "i=0\n while i<15:\n  a[0]+=1\n  i+=1",
+        "for i in range(7): a[0]*=2",
+        "for i in range(7): a[0]+=2000000000000000000",
+        "for i in range(7): a[0]-=2000000000000000000",
+        "a.append(1)\n for i in range(7): a[0]+=2",
+        "for i in range(10000000000):\n  for j in range(10000000000): a[0]+=1",
+        "for i in range(6):\n  j=9\n  while j:\n   a[0]-=2\n   j-=1",
+        "for i in range(6):\n  if i: b=a\n  else: b=[2]\n  b[0]+=1",
+        "for i in range(7):\n  a[0]+=1\n  if i: bump(a)",
+    ] {
+        let src =
+            format!("def f():\n a=[3]\n {code}\n return a[0]\ndef bump(x): x[0]+=1\nprint(f())");
+        let (_, a) = analyze(&src);
+        assert_eq!(a.stats.bounded_elements, 0, "{src}");
+        assert!(!a.frame(Func::new(1)).result.interval.word(), "{src}");
+    }
+}

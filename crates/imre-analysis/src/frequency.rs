@@ -2,8 +2,8 @@
 //! initializers run at most once. A callee inherits that bound only from
 //! a unique, non-repeating call. Count sites rather than distinct callers.
 
-use crate::{Components, Frame};
-use imre_ir::{BlockId, Func, Op, Program};
+use crate::{Analysis, Components, Frame, loops::CursorGate};
+use imre_ir::{BlockId, Body, Func, Graph, Op, Program};
 use std::collections::BTreeSet;
 
 pub(super) fn solve(p: &Program, frames: &mut [Frame]) -> BTreeSet<Func> {
@@ -21,14 +21,7 @@ pub(super) fn solve(p: &Program, frames: &mut [Frame]) -> BTreeSet<Func> {
             continue;
         }
         let body = &p.function(f).body;
-        let mut edges = vec![vec![]; body.blocks().len()];
-        for b in body.blocks().filter(|&b| frame.live(b)) {
-            edges[b.index()].extend(
-                body.outgoing(b)
-                    .filter(|&e| frame.taken(e))
-                    .map(|e| body.target(e)),
-            );
-        }
+        let edges = live_edges(body, frame);
         let graph = Components::build(
             body.blocks().filter(|&b| frame.live(b)),
             &edges,
@@ -74,4 +67,93 @@ pub(super) fn solve(p: &Program, frames: &mut [Frame]) -> BTreeSet<Func> {
         }
     }
     unique
+}
+
+fn live_edges(body: &Body, frame: &Frame) -> Vec<Vec<BlockId>> {
+    let mut edges = vec![vec![]; body.blocks().len()];
+    for b in body.blocks().filter(|&b| frame.live(b)) {
+        edges[b.index()].extend(
+            body.outgoing(b)
+                .filter(|&e| frame.taken(e))
+                .map(|e| body.target(e)),
+        );
+    }
+    edges
+}
+
+/// Bound visits per activation. Peel all single-entry cyclic regions one
+/// level at a time. A success enters the remaining graph at most once.
+/// Incoming edges for the next level are checked in the *original* CFG
+/// (including exceptional edges). An unrecognized region gets no bound.
+pub(super) fn visits(body: &Body, graph: &Graph, a: &Analysis, f: Func) -> Vec<Option<i64>> {
+    let frame = a.frame(f);
+    let mut out = vec![None; body.values().len()];
+    let mut assign = |b, count| {
+        for &v in body.ops(b) {
+            out[v.index()] = count;
+        }
+    };
+    let mut edges = live_edges(body, frame);
+    let mut factors = vec![None; edges.len()];
+    for b in body.blocks().filter(|&b| frame.live(b)) {
+        factors[b.index()] = Some(1i64);
+    }
+    // Cap depth to keep compilation work linear in CFG size.
+    for _ in 0..32 {
+        let nodes = body.blocks().filter(|b| factors[b.index()].is_some());
+        let regions = Components::build(nodes, &edges, BlockId::index);
+        let mut next = vec![None; edges.len()];
+        for region in regions.order {
+            let first = region.members[0];
+            let parent = factors[first.index()].unwrap();
+            if !region.recursive {
+                assign(first, Some(parent));
+                continue;
+            }
+            let inside = |b| region.members.binary_search(&b).is_ok();
+            let mut entries = region.members.iter().copied().filter(|&b| {
+                b == Body::ENTRY
+                    || graph
+                        .incoming(b)
+                        .iter()
+                        .any(|&e| frame.taken(e) && !inside(graph.source(e)))
+            });
+            let Some(header) = entries.next() else {
+                continue;
+            };
+            if entries.next().is_some() || header == Body::ENTRY {
+                continue;
+            }
+            let Some(gate) = CursorGate::discover(body, graph, a, f, header) else {
+                continue;
+            };
+            if region
+                .members
+                .iter()
+                .any(|&b| body.ops(b).contains(&gate.cursor))
+                || body
+                    .outgoing(header)
+                    .any(|e| e != gate.yes && frame.taken(e) && inside(body.target(e)))
+            {
+                continue;
+            }
+            let Some(count) = gate.steps(a, f).and_then(|n| n.checked_mul(parent)) else {
+                continue;
+            };
+            assign(header, count.checked_add(parent));
+            for b in region.members {
+                if b != header {
+                    next[b.index()] = Some(count);
+                }
+            }
+        }
+        if next.iter().all(Option::is_none) {
+            break;
+        }
+        for targets in &mut edges {
+            targets.retain(|b| next[b.index()].is_some());
+        }
+        factors = next;
+    }
+    out
 }

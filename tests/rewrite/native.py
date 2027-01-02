@@ -23,6 +23,34 @@ def lines(*rows):
 
 
 SAME = {
+    "nested-updates": """
+        def fresh():
+            a=3*[3]
+            for i in range(7):
+                for j in range(10, -1, -1):
+                    if j==i: continue
+                    a[j%3]+=4
+                    a[i%3]=a[1]-2
+            return a
+        for i in range(8):
+            a=fresh()
+            while i>0:
+                a[0],a[1],a[2]=a[2],a[0],a[1]
+                i-=1
+            print(a[0], a[1], a[2])
+    """,
+    "growth-alias": """
+        def change(a): a[-1]+=7
+        def f():
+            a=[2]+[4]
+            for i in range(20):
+                b=a if i%2 else [5,6]
+                b[0]+=3
+                change(b)
+            a.append(a[0])
+            print(a[0],a[1],a[2])
+        f()
+    """,
     "return-buffer": """
         def data(n):
             return [-3]*n
@@ -902,6 +930,20 @@ SAME = {
 X = 2**63 - 1
 MIN = -(2**63)
 CASES = {
+    "nested-update-overflow": (
+        """
+        def f():
+            a=[9223372036854775790, -9223372036854775790]
+            for i in range(8):
+                for j in range(6):
+                    a[0]+=1
+                    a[1]-=1
+            print(a[0],a[1])
+        f()
+        """,
+        (),
+        lines((signed(X + 31), signed(-X - 31))),
+    ),
     **{
         f"guard-{n}": (
             """

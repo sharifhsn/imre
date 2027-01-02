@@ -5,6 +5,7 @@ use imre_ir::{Binary, BlockId, Body, EdgeId, Func, Graph, Op, Term, Unwind, Valu
 use std::collections::{BTreeMap, VecDeque};
 
 pub struct CursorLoop {
+    pub steps: Option<i64>,
     pub source: Kind,
     pub header: BlockId,
     pub advance: Value,
@@ -15,7 +16,17 @@ pub struct CursorLoop {
     pub order: Vec<BlockId>,
 }
 
-impl CursorLoop {
+/// Shared proof that every successful turn consumes one distinct cursor
+/// position and that no other operation can consume or reset this cursor.
+pub(super) struct CursorGate {
+    pub source: Kind,
+    pub cursor: Value,
+    pub advance: Value,
+    pub yes: EdgeId,
+    pub exit: EdgeId,
+}
+
+impl CursorGate {
     pub fn discover(
         body: &Body,
         g: &Graph,
@@ -57,6 +68,55 @@ impl CursorLoop {
         if !g.available_before(cursor, advance) {
             return None;
         }
+        Some(Self {
+            source,
+            cursor,
+            advance,
+            yes,
+            exit,
+        })
+    }
+
+    /// Lists and strings have machine-sized lengths even if extended.
+    /// A range can be longer but its values never repeat.
+    pub fn steps(&self, a: &Analysis, f: Func) -> Option<i64> {
+        match self.source {
+            Kind::List | Kind::Str | Kind::Argv => Some(i64::MAX),
+            Kind::Tuple(n) => Some(i64::from(n)),
+            Kind::Range => {
+                let elements = a.slot(Place::Element(Site {
+                    function: f,
+                    value: self.cursor,
+                }));
+                if elements.kind() != Some(Kind::Int) {
+                    return None;
+                }
+                let Interval { min, max } = elements.interval;
+                (i128::from(max?) - i128::from(min?) + 1).try_into().ok()
+            }
+            _ => None,
+        }
+    }
+}
+
+impl CursorLoop {
+    pub fn discover(
+        body: &Body,
+        g: &Graph,
+        a: &Analysis,
+        f: Func,
+        header: BlockId,
+    ) -> Option<Self> {
+        let frame = a.frame(f);
+        let gate = CursorGate::discover(body, g, a, f, header)?;
+        let steps = gate.steps(a, f);
+        let CursorGate {
+            source,
+            advance,
+            yes,
+            exit,
+            ..
+        } = gate;
         let mut back = vec![];
         let mut enter = None;
         for &e in g.incoming(header) {
@@ -83,6 +143,7 @@ impl CursorLoop {
         }
         Some(Self {
             source,
+            steps,
             header,
             advance,
             enter: enter?,
@@ -186,31 +247,41 @@ pub fn offsets(
             if frame.fact(v).kind() != Some(Kind::Int) {
                 continue;
             }
-            let args = body.args(v);
-            let translated = |x: Value, y: Value, op| {
-                let offset = values.get(&x)?;
-                if !frame.fact(y).kind()?.integer() {
-                    return None;
-                }
-                let d = frame.fact(y).interval;
-                let sum = offset.binary(op, d, Default::default());
-                sum.word().then_some(sum)
-            };
-            let next = match body.op(v) {
-                Op::ReadLocal(_) => values.get(&args[0]).copied(),
-                Op::Augment(Binary::Add) | Op::Binary(Binary::Add) => {
-                    translated(args[0], args[1], Binary::Add)
-                        .or_else(|| translated(args[1], args[0], Binary::Add))
-                }
-                Op::Augment(Binary::Sub) | Op::Binary(Binary::Sub) => {
-                    translated(args[0], args[1], Binary::Sub)
-                }
-                _ => None,
-            };
+            let next = translate(body, frame, v, |x| values.get(&x).copied());
             if let Some(delta) = next {
                 values.insert(v, delta);
             }
         }
     }
     values
+}
+
+/// Transfer an offset relative to an abstract base through a pure expression.
+/// The caller supplies the base relation for SSA counters or memory reads.
+pub(super) fn translate(
+    body: &Body,
+    frame: &Frame,
+    v: Value,
+    base: impl Fn(Value) -> Option<Interval>,
+) -> Option<Interval> {
+    let args = body.args(v);
+    let translated = |x: Value, y: Value, op| {
+        let fact = frame.fact(y);
+        if !fact.kind()?.integer() || !fact.interval.word() {
+            return None;
+        }
+        let sum = base(x)?.binary(op, fact.interval, Default::default());
+        sum.word().then_some(sum)
+    };
+    match body.op(v) {
+        Op::ReadLocal(_) => base(args[0]),
+        Op::Augment(Binary::Add) | Op::Binary(Binary::Add) => {
+            translated(args[0], args[1], Binary::Add)
+                .or_else(|| translated(args[1], args[0], Binary::Add))
+        }
+        Op::Augment(Binary::Sub) | Op::Binary(Binary::Sub) => {
+            translated(args[0], args[1], Binary::Sub)
+        }
+        _ => None,
+    }
 }

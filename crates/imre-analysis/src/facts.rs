@@ -125,6 +125,7 @@ pub struct Statistics {
     /// Additional block transfers in the coarse solve, if replayed.
     pub preliminary_transfers: usize,
     pub bounded_values: usize,
+    pub bounded_elements: usize,
     pub changes: usize,
     pub subscriptions: usize,
     pub widenings: usize,
@@ -139,6 +140,8 @@ pub struct Analysis {
     pub deleted: BTreeSet<Place>,
     pub frames: Vec<Frame>,
     pub memory: BTreeMap<Place, Fact>,
+    /// All instructions that can write elements after initial construction.
+    pub element_writers: BTreeMap<Site, BTreeSet<Site>>,
     pub exposure: BTreeMap<Site, crate::Exposure>,
     /// All possible reads occur after successful initialization.
     pub initialized: BTreeSet<Place>,
@@ -162,6 +165,7 @@ impl Analysis {
             calls: crate::CallGraph::default(),
             frames,
             memory: BTreeMap::new(),
+            element_writers: BTreeMap::new(),
             exposure: BTreeMap::new(),
             initialized: BTreeSet::new(),
             unique_functions: BTreeSet::new(),

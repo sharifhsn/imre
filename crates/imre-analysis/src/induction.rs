@@ -4,41 +4,30 @@
 //! The proof depends on logical operations, never the chosen integer ABI.
 
 use crate::loops::{CursorLoop, offsets};
-use crate::{Analysis, Frame, Interval, Kind, Place, Site};
+use crate::{Analysis, Frame, Interval, Kind, Site};
 use imre_ir::{Body, Func, Graph, Op, Program, Value, verify_body};
 use std::collections::HashMap;
 
-pub(super) type Limits = HashMap<Site, Interval>;
-
-/// A native sequence index cannot advance more than Py_ssize_t::MAX
-/// times, even if a callback extends the sequence. No length hint, exact
-/// initial list length, or absence of mutation is assumed. Ranges are
-/// different: their length can exceed Py_ssize_t::MAX, but their
-/// yielded integers never repeat. Use the span of the values instead.
-fn steps(a: &Analysis, body: &Body, f: Func, r: &CursorLoop) -> Option<i64> {
-    match r.source {
-        Kind::List | Kind::Str | Kind::Argv => Some(i64::MAX),
-        Kind::Tuple(n) => Some(i64::from(n)),
-        Kind::Range => {
-            let cursor = body.args(r.advance)[0];
-            let elements = a.slot(Place::Element(Site {
-                function: f,
-                value: cursor,
-            }));
-            if elements.kind() != Some(Kind::Int) {
-                return None;
-            }
-            let Interval { min, max } = elements.interval;
-            (i128::from(max?) - i128::from(min?) + 1).try_into().ok()
-        }
-        _ => None,
+#[derive(Default)]
+pub(super) struct Limits {
+    pub values: HashMap<Site, Interval>,
+    pub elements: HashMap<Site, Interval>,
+}
+impl Limits {
+    pub fn is_empty(&self) -> bool {
+        self.values.is_empty() && self.elements.is_empty()
     }
 }
 
 /// The feedback delta includes zero, accounting for any iteration
 /// count from zero up to the limit. Intermediates need their own
 /// displacement; the counter may temporarily exceed its final bound.
-fn project(start: Interval, delta: Interval, n: i64, extra: Interval) -> Option<Interval> {
+pub(super) fn project(
+    start: Interval,
+    delta: Interval,
+    n: i64,
+    extra: Interval,
+) -> Option<Interval> {
     let endpoint = |seed: i64, d: i64, x: i64| {
         i64::try_from(i128::from(seed) + i128::from(n) * i128::from(d) + i128::from(x)).ok()
     };
@@ -112,17 +101,18 @@ pub(super) fn derive(p: &Program, a: &Analysis) -> Result<Limits, String> {
             let Some(r) = CursorLoop::discover(body, &graph, a, f, header) else {
                 continue;
             };
-            let Some(n) = steps(a, body, f, &r) else {
+            let Some(n) = r.steps else {
                 continue;
             };
             for index in 0..body.params(header).len() {
                 if let Some(proofs) = counter(frame, body, &graph, &r, index, n) {
                     for (value, bounds) in proofs {
-                        result.insert(Site { function: f, value }, bounds);
+                        result.values.insert(Site { function: f, value }, bounds);
                     }
                 }
             }
         }
     }
+    crate::updates::derive(p, a, &mut result.elements)?;
     Ok(result)
 }

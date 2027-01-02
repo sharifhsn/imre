@@ -390,3 +390,23 @@ Growth is charged against the call specialization budget. The pass
 currently excludes recursive groups, large bodies, a second guard,
 exceptional resumptions and tails with new definitions or cells. It
 re-verifies and re-solves a candidate revision before accepting it.
+
+### Bounds on mutation
+
+The shared store operation records instructions that write through an
+alias. For fresh integer lists with complete writer sets, the solver
+can bound the contents after convergence. Independent assignments and
+construction determine the seed interval. A copy from the same root,
+including a tuple permutation, contributes zero growth. A translated
+read contributes its displacement times an upper bound on dynamic writes
+in this activation. Every index may alias every other index. A single
+unclassified writer, an escape or an unrepresentable endpoint vetoes
+the proof.
+
+The visit analysis peels strongly connected regions with a unique entry,
+an exclusive finite cursor and a mandatory successful step on every path
+back to the header. It keeps original incoming edges when checking nested
+entries. Checked multiplication accounts for nesting. Header work can
+run once more on exhaustion. A fixed depth budget returns unknown for
+deeper cycles. Both scalar and memory limits feed the same fresh solve
+before layout, so they reach loads, stores, calls and result types.

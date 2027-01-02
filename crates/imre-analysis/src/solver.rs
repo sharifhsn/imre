@@ -71,7 +71,7 @@ fn solve(p: &Program, policy: Policy) -> Result<Analysis, String> {
     // An element proof can unlock a comparison on the following pass.
     // Bound the cost of narrowing independently of the number of loops.
     for round in 0..2 {
-        let changed = !policy.wrap() && crate::constraint::cuts(p, &out, &mut limits);
+        let changed = out.stats.widenings != 0 && crate::constraint::cuts(p, &out, &mut limits);
         if limits.is_empty() || (round != 0 && !changed) {
             break;
         }

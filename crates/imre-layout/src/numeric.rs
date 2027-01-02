@@ -85,6 +85,13 @@ impl NumberPath {
             {
                 Self::UnsignedDivision
             }
+            (Self::WordRatio, Binary::TrueDiv) if x.lossless_real() && y.lossless_real() => {
+                if y.interval.excludes(0) {
+                    Self::NonzeroFloatDivision
+                } else {
+                    Self::Float
+                }
+            }
             (Self::Float, Binary::TrueDiv)
                 if y.kind().is_some_and(Kind::integer) && y.interval.excludes(0) =>
             {

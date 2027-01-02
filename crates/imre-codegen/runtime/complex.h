@@ -59,6 +59,22 @@ static inline double cx_abs(im_complex z) {
     if (isinf(r)) fail("OverflowError","absolute value too large");
     return r;
 }
+// Conditional magnitude. The threshold square stays in the normal
+// range. Outside the guard band two nonnegative products, their sum,
+// and the rounded hypot cannot reverse the comparison. Underflow of
+// a component at this scale is smaller than the band. Re-evaluate the
+// original operation on overflow, nonfinite inputs and near equality.
+static inline bool cx_test(im_complex z,double limit,
+                           bool below,bool same,bool above,bool unordered) {
+    if (limit>=0x1p-450 && limit<=0x1p450) {
+        double d=z.real*z.real+z.imag*z.imag;
+        double scale=limit*limit;
+        if (d<scale*(1-32*DBL_EPSILON)) return below;
+        if (d>scale*(1+32*DBL_EPSILON) && isfinite(d)) return above;
+    }
+    double m=cx_abs(z);
+    return m<limit ? below : m>limit ? above : m==limit ? same : unordered;
+}
 static inline im_complex cx_power(im_complex a, im_complex b) {
     im_complex p=cx(1,0);
     if (b.imag==0 && fabs(b.real)<=100 && b.real==trunc(b.real)) {

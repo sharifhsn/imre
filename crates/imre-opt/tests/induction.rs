@@ -285,3 +285,14 @@ fn stepping_past_zero_reopens_the_end() {
         assert!(!a.frame(f).fact(update).interval.word());
     }
 }
+
+#[test]
+fn a_machine_word_can_still_need_narrowing() {
+    let interval = result(
+        "def f(done):\n i=0\n while not done and i<1000:\n  i+=1\n return int(255*i/1000)\nfor done in [True,False]: print(f(done))",
+    );
+    assert_eq!(interval, Interval::new(0, 255));
+    // Converting both operands to double first can change this quotient.
+    let (_, a) = analyze("def f():return 9007199254740993/3\nprint(f())");
+    assert_eq!(a.frame(Func::new(1)).result.reals.truncated(), None);
+}

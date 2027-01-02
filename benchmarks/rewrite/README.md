@@ -1857,3 +1857,33 @@ process ratios to Codon were 0.639 and 0.562. CPython and RSS came from
 separate single runs. Timing used CPU 4. Frontend development continued
 on other logical CPUs sharing this host. The instruction and allocation
 profiles above apply only to input 12.
+
+### Comparing a magnitude
+
+The [small input](magnitude) uses the serial Mandelbrot source at
+Codon `e0cf82cc6`, with N changed from 4096 to 64 and its original
+timer. Use `integer_modes.py --case mandelbrot --apps DIR --rounds 6`
+on a single CPU with `DIR/mandelbrot/python.py` staged as above.
+The comparison driver then checks the hashes before alternating three
+binaries on the same CPU. These are development snapshots before and
+after predicate fusion, preceding the narrower numeric bounds. See
+the manifests for exact compiler, source, Clang and executable hashes.
+An independent CPython reference ran on another core.
+
+Default mode fell from 143.86M instructions (58.18M in hypot) to 49.91M.
+Median inner times were 17.45 and 9.56 ms, versus Codon 15.08 ms.
+Wrap64 fell from 143.54M to 50.74M instructions, with times of 19.10
+and 10.76 ms versus Codon 16.11 ms. All produced 292705. Use the
+production size for the standings.
+
+A sole comparison of a complex magnitude to an exactly convertible
+scalar can reuse squared components. The common path compares with a
+guard band of 32 binary64 epsilons. Each normal product, the sum and
+the normal squared threshold contribute at most one rounding each.
+A subnormal component product at the smallest admitted threshold is
+below 2^-120 of that squared scale. Near equality, nonfinite sums,
+extreme thresholds and overflow retain the original hypot operation
+and exception. Shared results, local handlers and intervening effects
+block the rewrite. The same exact-conversion proof permits one rounded
+division when both integer inputs fit 53 bits. After widening, the
+solver recovers tighter machine-word bounds from every incoming edge.

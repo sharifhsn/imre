@@ -87,6 +87,32 @@ def widened_calls():
 
 
 SAME = {
+    "magnitude-bounds": """
+        from math import inf,nan
+        def check(z,r):
+            print(abs(z)<r,abs(z)<=r,abs(z)==r,abs(z)!=r,abs(z)>=r,abs(z)>r)
+            print(r<abs(z),r<=abs(z),r==abs(z),r!=abs(z),r>=abs(z),r>abs(z))
+            a=abs(z)
+            print(a,a < r,a >= r)
+            print(abs(z)==9007199254740993,abs(z)<9007199254740993)
+        for z in [0j, -2j, -0j, complex(3,4), complex(1.9999999999999998,-0.0), complex(2.0000000000000004,0.0),complex(1.2,1.6),complex(9007199254740992,0),complex(1e-280,1e-280),complex(1e240,1e240),complex(nan,0),complex(inf,nan),complex(1e308,1e308)]:
+            for r in [-1.,0.,1.9999999999999998,2.,2.0000000000000004,5.,1e-280,1e300,inf,nan]:
+                check(z,r)
+    """,
+    "magnitude-order": """
+        def mark():
+            print("limit")
+            return 2
+        def below(z):
+            return abs(z) <= 2
+        for z in [complex(1,1),complex(1.5e308,-1.5e308)]:
+            for mode in range(3):
+                try:
+                    if mode==0:print(abs(z)<2)
+                    if mode==1:print(abs(z)<mark())
+                    if mode==2:print(below(z))
+                except OverflowError as error:print(error)
+    """,
     "complex-private": (
         Path(__file__).parents[1] / "fixtures" / "floats" / "private_complex.py"
     ).read_text(),

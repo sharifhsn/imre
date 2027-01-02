@@ -13,6 +13,7 @@ mod expand;
 mod folds;
 mod guards;
 mod inline;
+mod predicates;
 mod protocols;
 mod specialize;
 pub use specialize::{Budget, specialize};
@@ -30,6 +31,7 @@ pub struct Statistics {
     pub shortened_reductions: usize,
     pub repeated_regions: usize,
     pub forwarded_copies: usize,
+    pub fused_predicates: usize,
     pub streamed_collections: usize,
     pub revised_bodies: usize,
     pub versions: usize,
@@ -78,6 +80,7 @@ pub fn optimize(p: &mut VerifiedProgram, policy: Policy) -> Result<(Analysis, St
         if shortened == 0 {
             report.repeated_regions += repeat::rewrite(code, &a, &replay, f, &graph, &mut revision);
         }
+        report.fused_predicates += predicates::rewrite(code, a.frame(f), &graph, &mut revision)?;
         report.forwarded_copies += copies::rewrite(code, a.frame(f), &graph, &mut revision)?;
         if let Some(edit) = revision {
             report.revised_bodies += 1;

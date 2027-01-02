@@ -740,6 +740,18 @@ impl Emit<'_> {
             Unary(op) => self.unary(*op, &args[0], dst)?,
             Binary(op, path) => self.planned_binary(*op, *path, &args[0], &args[1], dst)?,
             Compare(op) => self.compare(*op, &args[0], &args[1])?,
+            Magnitude(op) => {
+                use imre_ir::Compare::*;
+                format!(
+                    "cx_test({},{},{},{},{},{})",
+                    args[0].code,
+                    self.as_float(&args[1])?,
+                    matches!(op, Lt | Le | Ne),
+                    matches!(op, Eq | Le | Ge),
+                    matches!(op, Gt | Ge | Ne),
+                    *op == Ne
+                )
+            }
             Truth => self.truth(&args[0])?,
             Matches(tag) => self.each(&args[0], |x| {
                 let expected = imre_analysis::Kind::from(*tag);

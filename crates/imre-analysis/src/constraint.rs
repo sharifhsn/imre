@@ -104,7 +104,9 @@ pub(super) fn refine(
 
 /// Widening can forget a finite bound even when a comparison limits
 /// every visit. Re-evaluate the incoming edges using converged peers.
-/// Only publish a cut if *all* live predecessors justify a word.
+/// A word-sized value can still be too wide to multiply or convert
+/// exactly. Retain a strictly tighter enclosure when *every* incoming
+/// path justifies it. Never loosen an independent induction proof.
 pub(super) fn cuts(
     p: &imre_ir::Program,
     a: &crate::Analysis,
@@ -115,11 +117,14 @@ pub(super) fn cuts(
     for (i, frame) in a.frames.iter().enumerate().filter(|(_, f)| f.reachable()) {
         let function = Func::at(i);
         let body = &p.function(function).body;
+        let tighter = |next: crate::Interval, old: crate::Interval| {
+            next.word() && next != old && next.union(old, false, false) == old
+        };
         // Return cells are interprocedural joins, too. A sequence of
         // ever wider exit ranges can exhaust the return budget even
         // after all the operands themselves have become bounded.
         if frame.result.kind() == Some(Kind::Int)
-            && !frame.result.interval.word()
+            && frame.result.interval.single().is_none()
             && let std::collections::hash_map::Entry::Vacant(e) = limits.results.entry(function)
         {
             let result = body
@@ -137,7 +142,7 @@ pub(super) fn cuts(
                     })
                 })
                 .reduce(|a, b| a.union(b, false, false));
-            if let Some(interval) = result.filter(|i| i.word()) {
+            if let Some(interval) = result.filter(|&i| tighter(i, frame.result.interval)) {
                 e.insert(interval);
                 changed = true;
             }
@@ -151,7 +156,7 @@ pub(super) fn cuts(
                 }
                 for (&input, &param) in body.inputs(edge).iter().zip(body.params(target)) {
                     let old = frame.fact(param);
-                    if old.kind() != Some(Kind::Int) || old.interval.word() {
+                    if old.kind() != Some(Kind::Int) || old.interval.single().is_some() {
                         continue;
                     }
                     let mut fact = frame.fact(input).clone();
@@ -180,7 +185,7 @@ pub(super) fn cuts(
             }
         }
         for (value, interval) in candidates {
-            if interval.word()
+            if tighter(interval, frame.fact(value).interval)
                 && let std::collections::hash_map::Entry::Vacant(e) =
                     limits.values.entry(crate::Site::new(function, value))
             {

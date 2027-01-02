@@ -229,6 +229,10 @@ impl Solver<'_> {
                 }
                 self.binary(site, bin, &args[0], &args[1])
             }
+            Op::Magnitude(_) => {
+                self.effect(Obs::Raise);
+                Fact::boolean(None)
+            }
             Op::Compare(c) => {
                 // A singleton sentinel tests the tag, not the identity of
                 // another object. If the operand widens the solver revisits
@@ -856,9 +860,13 @@ impl Solver<'_> {
                     }
                     Fact::of(Kind::Complex)
                 } else if x.numeric() && y.numeric() {
-                    // The ratio of two integers may be rounded directly.
-                    // Model floating arithmetic only when a float is present.
-                    if x == Kind::Float || y == Kind::Float {
+                    // Integer true division rounds the mathematical ratio
+                    // exactly once. Converting both operands first agrees
+                    // only with a proof of exact binary64 representation.
+                    if x == Kind::Float
+                        || y == Kind::Float
+                        || op == TrueDiv && a.lossless_real() && b.lossless_real()
+                    {
                         Fact::real(a.as_real(x).binary(op, b.as_real(y)))
                     } else {
                         Fact::of(Kind::Float)

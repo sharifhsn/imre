@@ -64,6 +64,9 @@ pub enum Op {
     Binary(Binary),
     Augment(Binary),
     Compare(Compare),
+    /// Compare abs(complex) to a real threshold, preserving all
+    /// exceptional and rounding behavior of the materialized operation.
+    Magnitude(Compare),
     Truth,
     /// Exact type test. It never runs an instance check hook.
     Matches(Alternative),
@@ -456,7 +459,7 @@ impl Op {
             | Unpack(_) | Iter | Advance | Ready | Item | Completion | CloseDelegate
             | Project(_) | ReadCell | DeleteCell => arity == 1,
             Delegate(_) | Handles | Fallback | Set(_) | Binary(_) | Augment(_) | Compare(_)
-            | Index | DeleteIndex | StoreCell => arity == 2,
+            | Magnitude(_) | Index | DeleteIndex | StoreCell => arity == 2,
             LoadGlobal(_) => arity <= 1,
             SetIndex => arity == 3,
             Map(_) => arity >= 3,

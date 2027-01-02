@@ -49,3 +49,26 @@ fn loop_and_copy_edits_share_the_original_graph() {
     assert_eq!(s.forwarded_copies, 1);
     assert_eq!(s.revised_bodies, 1);
 }
+
+#[test]
+fn magnitude_predicates_require_exclusive_use_exact_limit_and_order() {
+    for expr in [
+        "abs(z)<2",
+        "abs(z)!=1.5",
+        "3.0>=abs(z)",
+        "abs(z)==9007199254740992",
+    ] {
+        let s = format!("z=3+4j\nprint({expr})");
+        assert_eq!(run(&s).fused_predicates, 1, "{expr}");
+    }
+    for expr in [
+        "print(abs(z)<9007199254740993)",
+        "print(abs(z)<limit())",
+        "r=abs(z)\nprint(r<2,r)",
+        "try:\n print(abs(z)<1)\nexcept OverflowError: print(0)",
+        "print(abs(-1)<5)",
+    ] {
+        let s = format!("def limit():\n print('limit')\n return 2\nz=3+4j\n{expr}");
+        assert_eq!(run(&s).fused_predicates, 0, "{expr}");
+    }
+}

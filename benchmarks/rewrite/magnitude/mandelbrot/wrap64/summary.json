@@ -1,0 +1,109 @@
+{
+  "case": "mandelbrot",
+  "policy": "wrap64",
+  "expected": "292705",
+  "cpu": [
+    4
+  ],
+  "source": "54e492b8cba68ddcd131662dc28f83044334c8bb660bd227050222382faf4d7d",
+  "args": [],
+  "compiler": "87016392c6c9092f259f81379e153f160f5498acefb70af5ffd586c3203eda29",
+  "clang": "7965eca808fd8808a3825e361d85dd4cfa086e8593bcbd9bb9518753c65be3de",
+  "candidate": {
+    "bytes": 20952,
+    "sha256": "7ebf69cca6cf6d496cd3642234703fd5b53fcdf19466e1adb97ed60b101c4cfe",
+    "ir_calls": {
+      "low_word": 0,
+      "wrap_word": 0,
+      "imre_int_retain": 0,
+      "imre_int_release": 0,
+      "malloc": 0,
+      "calloc": 0,
+      "realloc": 0,
+      "free": 0,
+      "GC_malloc": 1,
+      "GC_malloc_atomic": 1,
+      "GC_realloc": 1,
+      "__gmpz_init": 0,
+      "int_add": 0,
+      "int_mul": 0,
+      "int_sub": 0,
+      "int_rem": 0
+    }
+  },
+  "process": {
+    "wall_s": 0.01,
+    "user_s": 0.01,
+    "sys_s": 0.0,
+    "peak_kib": 1152
+  },
+  "baseline": "85d7c0d3dfa570faad117e42e874cd788778ca5a4b2b9e3bc869fef72bffa9e8",
+  "codon": "1e7b2314e6576da4dffcbb4d6d012d6edd0b847e1799fc6cde3ad6629cfc681a",
+  "median": {
+    "wall_ns": {
+      "candidate": 13409679.5,
+      "baseline": 21415797.5,
+      "codon": 26574734.0
+    },
+    "execution_ns": {
+      "candidate": 10755897.0,
+      "baseline": 19095778.5,
+      "codon": 16109228.0
+    }
+  },
+  "profile": {
+    "instructions": 50737677,
+    "observed_calls": {
+      "GC_malloc": 0,
+      "GC_malloc_atomic": 0,
+      "GC_malloc_kind": 4,
+      "GC_realloc": 2,
+      "calloc": 1,
+      "free": 6,
+      "malloc": 6,
+      "realloc": 3
+    },
+    "top_self": [
+      [
+        "main",
+        49958393
+      ],
+      [
+        "0x0000000000163280",
+        114882
+      ],
+      [
+        "0x000000000000f230",
+        73239
+      ],
+      [
+        "0x000000000000a220",
+        68623
+      ],
+      [
+        "0x0000000000064ff0",
+        49876
+      ],
+      [
+        "0x000000000000ae90",
+        40307
+      ],
+      [
+        "0x000000000000e870",
+        37927
+      ],
+      [
+        "0x0000000000013780",
+        35538
+      ],
+      [
+        "0x0000000000162880",
+        34751
+      ],
+      [
+        "hypot",
+        26000
+      ]
+    ]
+  }
+}

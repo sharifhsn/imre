@@ -361,6 +361,18 @@ pub struct Fact {
 }
 
 impl Fact {
+    /// All possible real values at this use are exactly representable
+    /// as binary64. Large integers require an integral comparison.
+    pub fn lossless_real(&self) -> bool {
+        match self.kind() {
+            Some(Kind::Float | Kind::Bool) => true,
+            Some(Kind::Int) => {
+                self.interval.min.is_some_and(|x| x >= -(1 << 53))
+                    && self.interval.max.is_some_and(|x| x <= 1 << 53)
+            }
+            _ => false,
+        }
+    }
     pub fn string(id: Symbol) -> Self {
         Self {
             literal: Literal::one(id.raw()),

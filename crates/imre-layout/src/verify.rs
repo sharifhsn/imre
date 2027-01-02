@@ -1,6 +1,6 @@
 use crate::{Action, Bounds, Evidence, Layout, NumberPath, Plan, Ty};
 use imre_analysis::{Input, Kind, Place};
-use imre_ir::{Body, Func, Op, Problem, Term, Unwind};
+use imre_ir::{Body, Compare, Func, Op, Problem, Term, Unwind};
 
 /// Fail before handing an incompatible edge, ABI, or partial machine
 /// operation to the backend. Any narrower conversion remains checked.
@@ -1054,6 +1054,25 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                         Action::Matches(c) => {
                             if body.op(v) != Op::Matches(*c) || inst.ty != Ty::BOOL {
                                 return Err(err("invalid alternative test".into()));
+                            }
+                        }
+                        Action::Magnitude(c) => {
+                            if body.op(v) != Op::Magnitude(*c)
+                                || !matches!(
+                                    c,
+                                    Compare::Eq
+                                        | Compare::Ne
+                                        | Compare::Lt
+                                        | Compare::Le
+                                        | Compare::Gt
+                                        | Compare::Ge
+                                )
+                                || plan.ty(args[0]) != Ty::COMPLEX
+                                || !frame.fact(args[1]).lossless_real()
+                                || !(plan.ty(args[1]) == Ty::FLOAT || plan.ty(args[1]).integer())
+                                || inst.ty != Ty::BOOL
+                            {
+                                return Err(err("invalid magnitude predicate".into()));
                             }
                         }
                         Action::FitsIndex(max) => {

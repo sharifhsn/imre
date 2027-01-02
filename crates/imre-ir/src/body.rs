@@ -530,6 +530,32 @@ impl Builder {
         Ok(())
     }
 
+    /// Fold a single-use unary call into its comparison. Callers prove
+    /// that the inputs are scalar, with no intervening effects. Preserve
+    /// the location of the potentially raising computation.
+    pub fn fuse_predicate(&mut self, call: Value, consumer: Value, op: Op) -> Result<(), String> {
+        let (Op::Call, [_, source]) = (self.body.op(call), self.body.args(call)) else {
+            return Err("expected unary call".into());
+        };
+        if !matches!(self.body.op(consumer), Op::Compare(_))
+            || [call, consumer].iter().any(|&v| {
+                self.body.inst(v).unwind != Unwind::Propagate || self.body.context(v).is_some()
+            })
+        {
+            return Err("expected propagating scalar comparison".into());
+        }
+        let source = *source;
+        let reverse = self.body.args(consumer)[1] == call;
+        self.forward(call, source, consumer)?;
+        let inst = &mut self.body.insts[consumer.index()];
+        inst.op = op;
+        if reverse {
+            self.body.pool[inst.args.start as usize..inst.args.end as usize].reverse();
+        }
+        self.body.locations[consumer.index()] = self.body.locations[call.index()];
+        Ok(())
+    }
+
     /// Redirect a proved single operand and retire its original producer.
     /// Keep row IDs and source locations stable for independent rewrites.
     /// A local handler edge cannot be silently orphaned.

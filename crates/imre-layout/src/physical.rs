@@ -124,6 +124,7 @@ pub enum Action {
     Unary(Unary),
     Binary(Binary, NumberPath),
     Compare(Compare),
+    Magnitude(Compare),
     Truth,
     Handles,
     Exception,
@@ -1011,6 +1012,7 @@ impl Selector<'_> {
                 Action::Flag(fact.truth().unwrap())
             }
             Op::Compare(c) => Action::Compare(c),
+            Op::Magnitude(c) => Action::Magnitude(c),
             Op::Truth => Action::Truth,
             Op::Matches(c) => Action::Matches(c),
             Op::FitsIndex(max) => Action::FitsIndex(max),

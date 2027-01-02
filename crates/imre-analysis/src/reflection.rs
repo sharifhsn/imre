@@ -14,6 +14,7 @@ pub enum Implicit {
     NativeFunction,
     Module,
     View(ProjectionKind),
+    Stream(crate::Stream),
     SimpleNamespace,
     Traceback,
     Generator,
@@ -36,6 +37,7 @@ impl Implicit {
             Self::Method => "method",
             Self::NativeFunction => "builtin_function_or_method",
             Self::Module => "module",
+            Self::Stream(kind) => kind.name(),
             Self::SimpleNamespace => "SimpleNamespace",
             Self::Traceback => "traceback",
             Self::Generator => "generator",
@@ -317,8 +319,10 @@ impl Metadata {
                     Self::Class => None,
                 }
             }
+            Kind::Native(Builtin::Error(e)) if self == Self::Module => Some(e.module()),
             k if k.is_class() => match self {
                 Self::Name | Self::QualifiedName => k.class_name(p),
+                Self::Module if matches!(k, Kind::Implicit(Implicit::Stream(_))) => Some("_io"),
                 Self::Module => Some(if k == Kind::Implicit(Implicit::SimpleNamespace) {
                     "types"
                 } else {

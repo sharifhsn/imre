@@ -253,6 +253,7 @@ pub struct Analysis {
     /// Generators whose completion can escape through explicit iteration.
     pub raised_completions: BTreeSet<Func>,
     pub adapters: BTreeMap<Site, crate::Adapter>,
+    pub(crate) files: BTreeMap<Site, crate::FileOpen>,
     pub projections: BTreeMap<Site, Projection>,
     pub properties: crate::Properties,
     pub sections: BTreeMap<Site, Section>,
@@ -310,6 +311,7 @@ impl Analysis {
             ordered: BTreeSet::new(),
             cursor_classes: BTreeMap::new(),
             adapters: BTreeMap::new(),
+            files: BTreeMap::new(),
             projections: BTreeMap::new(),
             properties: crate::Properties::default(),
             rejected: BTreeMap::new(),

@@ -86,7 +86,7 @@ impl Emit<'_> {
         if matches!(
             self.layout(ty),
             Layout::Iterator {
-                source: Traversal::Sequence(_),
+                source: Traversal::Sequence(_) | Traversal::File(_),
                 ..
             }
         ) {

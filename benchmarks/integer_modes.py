@@ -11,14 +11,14 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-from codon_applications import reference as oracle, time_case
+from codon_applications import prepare_input, reference as oracle, time_case
 from dependency_profile import callgrind
 from native_instructions import assembly
 from native_profile import digest
 
 CASES = {"primes": ["5000"], "fannkuch": ["9"], "set_partition": ["12"], "go": []}
 # Longer applications are opt-in. Keep the short integer run unchanged.
-APPLICATIONS = {"spectral_norm": [], "float": [], "nbody": ["10000"], "binary_trees": ["10"], "mandelbrot": []}
+APPLICATIONS = {"spectral_norm": [], "float": [], "nbody": ["10000"], "binary_trees": ["10"], "mandelbrot": [], "word_count": []}
 # The suite's native ports declare field types for recursive records.
 NATIVE_PORTS = {"go", "binary_trees"}
 # Opt-in compiler probes have no bearing on the application standings.
@@ -172,9 +172,14 @@ def case(name, options):
         operands = [str(options.nbody_steps)]
     if name == "binary_trees":
         operands = [str(options.tree_depth)]
+    input_digest = None
+    if name == "word_count":
+        words = prepare_input(options.word_source, output, True, options.quick_words)
+        input_digest = digest(words)
+        operands = [words.name]
     inputs = [sys.executable, "-IB", source, *operands]
     if options.oracles:
-        reference, image = oracle(source, operands, output, options.oracles, None)
+        reference, image = oracle(source, operands, output, options.oracles, input_digest)
         if image is not None:
             raise ValueError("integer modes expects a text-only result")
         # Keep reference reuse distinct from process timings.
@@ -186,6 +191,8 @@ def case(name, options):
         "python_source": digest(source), "codon_source": digest(native),
         "native": {}, "profiles": {},
     }
+    if input_digest:
+        record.update(input_sha256=input_digest, input_bytes=words.stat().st_size)
     commands = {}
     for policy, mode in (("default", "python"), ("wrap64", "wrap64")):
         binary = output / policy
@@ -270,6 +277,8 @@ def main():
     for option in ("compiler", "codon", "clang", "output"):
         parser.add_argument("--" + option, type=Path, required=True)
     parser.add_argument("--rounds", type=int, default=12)
+    parser.add_argument("--word-source", type=Path, help="Source corpus for Codon's word_count")
+    parser.add_argument("--quick-words", action="store_true", help="Use the suite's 64 KiB prefix for profiling")
     parser.add_argument("--tree-depth", type=int, default=10)
     parser.add_argument("--partition-size", type=int, default=int(CASES["set_partition"][0]))
     parser.add_argument("--nbody-steps", type=int, default=10000)
@@ -278,6 +287,8 @@ def main():
     parser.add_argument("--time", default="/usr/bin/time")
     parser.add_argument("--skip-instructions", action="store_true")
     args = parser.parse_args()
+    if "word_count" in (args.case or []) and args.word_source is None:
+        parser.error("word_count requires --word-source")
     if args.partition_size < 2:
         parser.error("partition size must provide at least one element")
     if args.tree_depth < 1:

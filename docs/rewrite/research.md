@@ -1588,3 +1588,30 @@ the original key and position. Evaluate the Python default before lookup.
 Only a missing key stores it. A returned mutable default must alias the
 stored value. The mapping and table regressions exercise both ordered and
 unordered storage and packed set membership.
+
+### Typed streams
+
+[Codon's file implementation](https://github.com/exaloop/codon/blob/e0cf82cc/stdlib/internal/file.codon)
+illustrates why lookahead belongs to the stream. Sharing offsets across
+direct reads and iterator pulls also preserves aliases. [Codon #859](https://github.com/exaloop/codon/pull/859)
+addresses flushing. Use an explicit close on lexical exits and a finalizer
+only as a backstop. [CPython #161200](https://github.com/python/cpython/pull/161200)
+discusses two-character newline searches. Use libc memchr for single-byte
+terminators. Preserve a terminal CR across fills when pairing matters.
+Do not perform unchecked wide loads past a buffer boundary.
+
+The compiler emits the stream module only for a live file layout.
+The opening site chooses access, codec and newline policy. The result
+shares one typed iterator ABI and resource token across bound methods,
+iteration and context exits. A line in one buffer borrows immutable
+bytes. A crossing line collects only its own pieces. The file tests
+compare isolated directory contents as well as stdout. They found a
+qualification discrepancy in printing a caught native exception class.
+
+The supported subset uses blocking regular files with text paths,
+known r/w/a/x modes, optional t or b, standard buffering, strict UTF-8,
+ASCII or Latin-1, and all five newline settings. Nonblocking I/O,
+read/write update modes, seek cookies, custom openers, rich error payloads,
+exact decoder error offsets and deterministic destruction outside explicit
+close or context exit remain open. Importing all of Python's io.py needs
+additional native types and ABC registration.

@@ -1,0 +1,87 @@
+{
+  "args": [
+    "words.txt"
+  ],
+  "expected": "136001",
+  "cpython": {
+    "wall_s": 2.58,
+    "user_s": 2.46,
+    "sys_s": 0.1,
+    "peak_kib": 21668
+  },
+  "python_source": "783c5625a72623c1b2856ccbe8ec8241f0a807937ac0334d3942ca67b1d5272f",
+  "codon_source": "783c5625a72623c1b2856ccbe8ec8241f0a807937ac0334d3942ca67b1d5272f",
+  "native": {
+    "default": {
+      "bytes": 39680,
+      "sha256": "f7ff8048dd675e7d7c021acae446d278ef932706262a7c938d3c200bab6acf5e",
+      "ir_calls": {
+        "low_word": 0,
+        "wrap_word": 0,
+        "imre_int_retain": 0,
+        "imre_int_release": 0,
+        "malloc": 0,
+        "calloc": 0,
+        "realloc": 0,
+        "free": 0,
+        "GC_malloc": 5,
+        "GC_malloc_atomic": 3,
+        "GC_realloc": 1,
+        "__gmpz_init": 3,
+        "int_add": 0,
+        "int_mul": 0,
+        "int_sub": 0,
+        "int_rem": 0
+      },
+      "process": {
+        "wall_s": 1.05,
+        "user_s": 0.9,
+        "sys_s": 0.14,
+        "peak_kib": 38528
+      }
+    },
+    "wrap64": {
+      "bytes": 39184,
+      "sha256": "2cf930c05e7f816a04f1bd2f478762188cdda34d0b1c93d955597b0c292a4b92",
+      "ir_calls": {
+        "low_word": 0,
+        "wrap_word": 0,
+        "imre_int_retain": 0,
+        "imre_int_release": 0,
+        "malloc": 0,
+        "calloc": 0,
+        "realloc": 0,
+        "free": 0,
+        "GC_malloc": 1,
+        "GC_malloc_atomic": 3,
+        "GC_realloc": 0,
+        "__gmpz_init": 0,
+        "int_add": 0,
+        "int_mul": 0,
+        "int_sub": 0,
+        "int_rem": 0
+      },
+      "process": {
+        "wall_s": 0.8,
+        "user_s": 0.75,
+        "sys_s": 0.04,
+        "peak_kib": 32256
+      }
+    },
+    "codon": {
+      "bytes": 236616,
+      "sha256": "94ef0367b04337d0fe6a61fb6ab465c6701b19d64748222ee137a7156b7df93d",
+      "process": {
+        "wall_s": 0.91,
+        "user_s": 0.77,
+        "sys_s": 0.06,
+        "peak_kib": 35228
+      }
+    }
+  },
+  "profiles": {},
+  "input_sha256": "064c5894b1b848f1a1eb6dbb05821235233bb40b8faf77329bf20d9f9abc4239",
+  "input_bytes": 16777211,
+  "wrap_wins": 2,
+  "paired_wall_ratio": 1.0613005309472894
+}

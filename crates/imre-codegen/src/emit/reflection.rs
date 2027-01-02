@@ -88,7 +88,10 @@ impl Emit<'_> {
             if matches!(k, Kind::SyntaxType(_)) && key != imre_analysis::Metadata::Module {
                 return Ok(format!("im_syntax_name({})", arm.code));
             }
-            if k == Kind::ExceptionType && key != imre_analysis::Metadata::Module {
+            if k == Kind::ExceptionType {
+                if key == imre_analysis::Metadata::Module {
+                    return Ok(error_metadata(&arm.code, false));
+                }
                 return Ok(arm.code.clone());
             }
             let name = key
@@ -103,7 +106,7 @@ impl Emit<'_> {
         if kind == Kind::ExceptionType {
             return Ok(self.join_text(&[
                 View::new(Ty::TEXT, "(text){\"<class '\",8}"),
-                x.clone(),
+                View::new(Ty::TEXT, error_metadata(&x.code, true)),
                 View::new(Ty::TEXT, "(text){\"'>\",2}"),
             ]));
         }
@@ -207,6 +210,30 @@ impl Emit<'_> {
             )
         })
     }
+}
+
+/// Native extensions can export their own classes. Caught exceptions
+/// carry an unqualified name. Resolve its module only on observation.
+pub(super) fn error_metadata(name: &str, qualified: bool) -> String {
+    let mut text = if qualified {
+        name.to_string()
+    } else {
+        r#"(text){"builtins",8}"#.into()
+    };
+    for &e in ErrorClass::ALL.iter().filter(|e| e.module() != "builtins") {
+        let label = if qualified {
+            format!("{}.{}", e.module(), e.name())
+        } else {
+            e.module().to_string()
+        };
+        text = format!(
+            "(!strcmp(({name}).p,{})?(text){{{},{}}}:({text}))",
+            quoted(e.name()),
+            quoted(&label),
+            label.len()
+        );
+    }
+    text
 }
 
 /// Two independently selected exception types require the ancestor

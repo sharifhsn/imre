@@ -23,6 +23,9 @@ macro_rules! errors {
                 match self{Self::$root=>None,$(Self::$name=>Some(Self::$parent)),+}
             }
             pub fn is_a(mut self,base:Self)->bool{
+                // io.UnsupportedOperation has the two builtin bases
+                // OSError and ValueError. Both participate in catching.
+                if self==Self::UnsupportedOperation && base==Self::ValueError {return true;}
                 while self!=base{
                     let Some(parent)=self.parent()else{return false;};
                     self=parent;
@@ -43,7 +46,7 @@ errors! {
     EOFError:Exception, ImportError:Exception, ModuleNotFoundError:ImportError,
     LookupError:Exception, IndexError:LookupError, KeyError:LookupError,
     MemoryError:Exception, NameError:Exception, UnboundLocalError:NameError,
-    OSError:Exception, BlockingIOError:OSError,ChildProcessError:OSError,
+    OSError:Exception, UnsupportedOperation:OSError, BlockingIOError:OSError,ChildProcessError:OSError,
     ConnectionError:OSError,BrokenPipeError:ConnectionError,
     ConnectionAbortedError:ConnectionError, ConnectionRefusedError:ConnectionError,
     ConnectionResetError:ConnectionError,FileExistsError:OSError,FileNotFoundError:OSError,
@@ -59,6 +62,15 @@ errors! {
     RuntimeWarning:Warning, SyntaxWarning:Warning, UnicodeWarning:Warning,UserWarning:Warning,
 }
 
+impl ErrorClass {
+    pub const fn module(self) -> &'static str {
+        match self {
+            Self::UnsupportedOperation => "io",
+            _ => "builtins",
+        }
+    }
+}
+
 #[test]
 fn exception_tags_are_distinct_and_rooted() {
     use ErrorClass::*;
@@ -68,6 +80,8 @@ fn exception_tags_are_distinct_and_rooted() {
         assert!(e.is_a(BaseException));
     }
     assert!(IndexError.is_a(LookupError));
+    assert!(UnsupportedOperation.is_a(OSError) && UnsupportedOperation.is_a(ValueError));
+    assert_eq!(crate::Builtin::named("UnsupportedOperation"), None);
     assert!(!KeyError.is_a(IndexError));
     assert!(!KeyboardInterrupt.is_a(Exception));
 }

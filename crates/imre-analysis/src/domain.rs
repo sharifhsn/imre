@@ -112,6 +112,7 @@ impl Site {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Adapter {
+    File(crate::Stream),
     Generator(Func),
     Enumerate,
     Zip(u32),
@@ -150,6 +151,7 @@ impl CursorOp {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Member {
+    File(crate::FileMethod),
     Cursor(CursorOp),
     View(ProjectionKind),
     DictGet,

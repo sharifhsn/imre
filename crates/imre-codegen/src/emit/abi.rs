@@ -13,6 +13,7 @@ pub(super) struct Modules {
     pub(super) wide: bool,
     random: bool,
     syntax: bool,
+    files: bool,
     complex: bool,
     strings: bool,
     writer: bool,
@@ -234,6 +235,21 @@ impl Modules {
                 );
             }
         }
+        let files = p.types.rows().any(|(_, layout)| {
+            matches!(
+                layout,
+                Layout::Iterator {
+                    source: Traversal::File(_),
+                    ..
+                }
+            )
+        });
+        if files {
+            strings = true;
+            writer = true;
+            slices = true;
+            repr = true;
+        }
         let capture_stop = p.stop_value.is_some();
         Self {
             capture_stop,
@@ -250,6 +266,7 @@ impl Modules {
             spans,
             pack,
             syntax,
+            files,
             complex:p.uses(Ty::COMPLEX)||p.types.rows().any(|(_,layout)|matches!(layout,Layout::Variant(arms) if arms.iter().any(|&(_,t)|t==Ty::COMPLEX))),
             heap: heap
                 || syntax
@@ -286,8 +303,10 @@ impl Modules {
             out.push_str(include_str!("../../runtime/memory.h"));
             libraries.push("-l:libgc.so.1");
         }
-        if self.syntax {
+        if self.syntax || self.files {
             out.push_str(include_str!("../../runtime/resource.h"));
+        }
+        if self.syntax {
             out.push_str(include_str!("../../runtime/syntax.h"));
             libraries.extend(["-l:libimre_syntax.a", "-ldl", "-lpthread"]);
         }
@@ -337,6 +356,9 @@ impl Modules {
         if self.repr {
             out.push_str(include_str!("../../runtime/printable.h"));
             out.push_str(include_str!("../../runtime/repr.h"));
+        }
+        if self.files {
+            out.push_str(include_str!("../../runtime/file.h"));
         }
         if self.random {
             out.push_str(include_str!("../../runtime/random.h"));
@@ -474,6 +496,10 @@ impl Modules {
                     table,
                     ..
                 } => writeln!(out, "struct obj_{id} {{ {} table; }};", t(*table)).unwrap(),
+                Iterator {
+                    source: Traversal::File(_),
+                    ..
+                } => writeln!(out, "struct obj_{id} {{ im_file file; }};").unwrap(),
                 Iterator {
                     source: Traversal::Generator(f),
                     ..

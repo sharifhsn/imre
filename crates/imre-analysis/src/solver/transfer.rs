@@ -534,7 +534,7 @@ impl Solver<'_> {
     fn intrinsic_module(&self, name: Symbol) -> bool {
         matches!(
             self.p.name(name),
-            "time" | "sys" | "math" | "random" | "builtins"
+            "time" | "sys" | "math" | "random" | "builtins" | "_io"
         )
     }
 
@@ -718,6 +718,19 @@ impl Solver<'_> {
                 kind if let Some(method) = crate::SpanMethod::named(kind, label) => {
                     self.write(Place::Receiver(site), object);
                     Fact::object(Kind::Member(Member::Span(method)), site)
+                }
+                Kind::Iterator if label == "closed" && self.out.stream(object).is_some() => {
+                    self.effect(Obs::External);
+                    Fact::boolean(None)
+                }
+                Kind::Iterator
+                    if let Some(method) = crate::FileMethod::named(label)
+                        && self.out.stream(object).is_some() =>
+                {
+                    Fact {
+                        sites: object.sites.clone(),
+                        ..Fact::of(Kind::Member(Member::File(method)))
+                    }
                 }
                 Kind::Iterator if let Some(op) = crate::CursorOp::named(label) => {
                     if !matches!(op, crate::CursorOp::Iter | crate::CursorOp::Next)

@@ -442,6 +442,80 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                             }
                             conversion(p, input_type(), inst.ty).map_err(err)?;
                         }
+                        Action::Native(imre_ir::Builtin::Open) => {
+                            let keys = match body.op(v) {
+                                Op::Call => &[][..],
+                                Op::CallNamed(k) => p.program.keywords[k.index()].as_slice(),
+                                _ => return Err(err("open without a call".into())),
+                            };
+                            let values = args[1..]
+                                .iter()
+                                .map(|&v| frame.fact(v).clone())
+                                .collect::<Vec<_>>();
+                            let spec = imre_analysis::FileOpen::resolve(p.program, &values, keys)
+                                .map_err(err)?;
+                            if a.file_open(site) != Some(spec)
+                                || !matches!(p.types.get(inst.ty),Layout::Iterator{source:crate::Traversal::File(s),item,..} if *s==spec.stream() && p.types.get(*item).exact_kind()==Some(s.item()))
+                            {
+                                return Err(err("inconsistent stream policy".into()));
+                            }
+                        }
+                        Action::FileClosed
+                            if inst.ty != Ty::BOOL
+                                || args.len() != 1
+                                || !matches!(body.op(v),Op::Get(n) if p.program.name(n)=="closed")
+                                || !matches!(
+                                    p.types.get(input_type()),
+                                    Layout::Iterator {
+                                        source: crate::Traversal::File(_),
+                                        ..
+                                    }
+                                ) =>
+                        {
+                            return Err(err("invalid file state read".into()));
+                        }
+                        Action::Receiver
+                            if matches!(
+                                frame.fact(v).kind(),
+                                Some(Kind::Member(imre_analysis::Member::File(_)))
+                            ) =>
+                        {
+                            let name = match body.op(v) {
+                                Op::Get(n) => p.program.name(n),
+                                Op::Special(op) => op.members()[0],
+                                _ => return Err(err("invalid file descriptor".into())),
+                            };
+                            if args.len() != 1
+                                || Some(inst.ty) != args.first().map(|&x| plan.ty(x))
+                                || !matches!(
+                                    p.types.get(inst.ty),
+                                    Layout::Iterator {
+                                        source: crate::Traversal::File(_),
+                                        ..
+                                    }
+                                )
+                                || imre_analysis::FileMethod::named(name)
+                                    .map(|m| Kind::Member(imre_analysis::Member::File(m)))
+                                    != frame.fact(v).kind()
+                            {
+                                return Err(err("invalid bound stream method".into()));
+                            }
+                        }
+                        Action::Member(imre_analysis::Member::File(method)) => {
+                            let Layout::Iterator {
+                                source: crate::Traversal::File(stream),
+                                ..
+                            } = p.types.get(input_type())
+                            else {
+                                return Err(err("file method requires a stream".into()));
+                            };
+                            if body.op(v) != Op::Call
+                                || !method.accepts(args.len() - 1)
+                                || p.types.get(inst.ty).exact_kind() != Some(method.result(*stream))
+                            {
+                                return Err(err("invalid file method result".into()));
+                            }
+                        }
                         Action::Receiver
                             if !matches!(body.op(v), Op::Get(_) | Op::From(_))
                                 || args.len() != 1 =>

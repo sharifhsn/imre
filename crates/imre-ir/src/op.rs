@@ -135,6 +135,7 @@ pub enum Builtin {
     Print,
     Sorted,
     Compile,
+    Open,
     Property,
     StaticMethod,
     ClassMethod,
@@ -236,6 +237,7 @@ impl Builtin {
             "print" => Print,
             "sorted" => Sorted,
             "compile" => Compile,
+            "open" => Open,
             "object" => Object,
             "property" => Property,
             "staticmethod" => StaticMethod,
@@ -279,7 +281,7 @@ impl Builtin {
             "type" => Type,
             "isinstance" => IsInstance,
             "issubclass" => IsSubclass,
-            _ => Error(crate::ErrorClass::named(name)?),
+            _ => Error(crate::ErrorClass::named(name).filter(|e| e.module() == "builtins")?),
         })
     }
 
@@ -382,6 +384,9 @@ impl Builtin {
         Some(match (module, name) {
             ("builtins", name) => return Self::named(name),
             ("sys", "exception") => SysException,
+            ("_io", "open") => Open,
+            ("_io", "UnsupportedOperation") => Error(crate::ErrorClass::UnsupportedOperation),
+            ("_io", "BlockingIOError") => Error(crate::ErrorClass::BlockingIOError),
             ("time", "time") => Time,
             ("time", "perf_counter") => PerfCounter,
             ("time", "monotonic") => Monotonic,

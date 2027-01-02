@@ -10,7 +10,8 @@ impl Emit<'_> {
                 return Ok(if matches!(k,imre_analysis::Kind::SyntaxType(_)){
                     format!("(void)printf(\"<class 'ast.%.*s'>\",(int)im_syntax_name({s}).n,im_syntax_name({s}).p)")
                 } else if k == imre_analysis::Kind::ExceptionType {
-                    format!("(void)printf(\"<class '%s'>\",({s}).p)")
+                    let label=super::reflection::error_metadata(s,true);
+                    format!("(void)printf(\"<class '%s'>\",({label}).p)")
                 } else {
                     format!("print_text({})", self.class_text(k, x, Presentation::Str)?)
                 });

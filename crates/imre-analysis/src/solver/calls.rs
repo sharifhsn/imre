@@ -246,6 +246,20 @@ impl Solver<'_> {
                             let list = self.builtin(site, Builtin::List, &args[1..2]);
                             self.observe_order(self.out.slot(Place::Element(site)));
                             list
+                        } else if b == Builtin::Open {
+                            let spec = match crate::FileOpen::resolve(self.p, &args[1..], keywords)
+                            {
+                                Ok(open) => open,
+                                Err(reason) => return self.unknown(site, reason),
+                            };
+                            self.out.files.insert(site, spec);
+                            let stream = spec.stream();
+                            self.out.adapters.insert(site, crate::Adapter::File(stream));
+                            self.write(Place::Element(site), &Fact::of(stream.item()));
+                            self.effect(Obs::Allocate(site));
+                            self.effect(Obs::External);
+                            self.effect(Obs::Raise);
+                            Fact::object(Kind::Iterator, site)
                         } else if b == Builtin::Compile {
                             self.compile_ast(site, operands, keywords)
                         } else {
@@ -302,6 +316,25 @@ impl Solver<'_> {
                             self.effect(Obs::Raise);
                             Fact::object(Kind::List, site)
                         }
+                    }
+                }
+                Kind::Member(Member::File(method)) => {
+                    let Some(stream) = self.out.stream(target) else {
+                        return self.unknown(site, "unresolved file receiver");
+                    };
+                    if !keywords.is_empty() || !method.accepts(operands.len()) {
+                        return self.unknown(site, "unsupported arguments on file method");
+                    }
+                    self.effect(Obs::Raise);
+                    self.effect(Obs::External);
+                    match method.result(stream) {
+                        Kind::Iterator => Fact {
+                            sites: target.sites.clone(),
+                            ..Fact::of(Kind::Iterator)
+                        },
+                        Kind::Int => Fact::int(Interval::LENGTH),
+                        Kind::Bool => Fact::boolean(None),
+                        k => Fact::of(k),
                     }
                 }
                 Kind::Member(Member::Cursor(action)) => {

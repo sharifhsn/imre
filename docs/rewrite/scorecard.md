@@ -1,7 +1,7 @@
 # Compiler scorecard
 
 Use the [survey driver](../../benchmarks/rewrite/score.py) on the working
-tree. The application counts below use the span methods at `c4e39579f`.
+tree. The application counts below use the native file implementation.
 The applications use CPython 3.14.5 sources. A locally clear function
 has no issue attributed to its own live operations, unsupported operation,
 unresolved result or unbounded kind set. A clear module meets that test for
@@ -10,8 +10,8 @@ physical plan requires the complete program to pass layout verification.
 
 | Probe | Live modules / locally clear | Live functions / locally clear | Bottom / unbounded SSA values | Issues | Verified bodies |
 |---|---:|---:|---:|---:|---:|
-| Black 26.12.0 safe format | 180 / 24 | 410 / 86 | 2,666 / 3,132 | 1,025 | 0 |
-| pytest 9.2.0 fixture and parameters | 218 / 24 | 567 / 115 | 2,789 / 6,137 | 1,273 | 0 |
+| Black 26.12.0 safe format | 177 / 23 | 407 / 86 | 2,639 / 3,076 | 1,010 | 0 |
+| pytest 9.2.0 fixture and parameters | 218 / 24 | 577 / 117 | 2,790 / 6,136 | 1,274 | 0 |
 | ast.parse | 3 / 3 | 4 / 4 | 0 / 0 | 0 | 4 |
 
 CPython formatted `x = 1` and ran two tests. Neither application links on
@@ -34,9 +34,9 @@ The probe caught a disjoint AST family surviving a positive class test.
 A smaller join check caught a missing length field on inline lists.
 
 
-Black and pytest reach five native providers (`_ast`, builtins, math,
+Black and pytest reach six native providers (`_ast`, `_io`, builtins, math,
 sys and time), each with partial coverage. Both have unresolved itertools,
-platform and threading imports. Class creation accounts for 178 and
+platform and threading imports. Class creation accounts for 177 and
 233 reported sites respectively. Both resolve all 15 currently reached
 math members. Full random.py still requires native dependencies.
 
@@ -83,9 +83,9 @@ A plan alone never establishes a runtime win.
 | Spectral norm | 8 | 6.01 / 494.94 | 5.69 / 496.35 | Private computation reuse won |
 | Set partition | 3 | 14,650 / 21,276 | 12,446 / 21,276 | [Full size 15](../../benchmarks/rewrite/partition-15/set_partition/summary.json), both won 6/6 after earlier size-12 loss |
 | Mandelbrot | 2 | unscored | — | Full checksum matched 1189854432. Profile the threshold and pixel storage |
-| Chaos | 0 | blocked | — | File contexts and arithmetic. [Codon pixel mismatch](../../benchmarks/codon_native/results/2027-01-01/chaos.json) |
-| Word count | 0 | blocked | — | File contexts, text iteration and mapping |
-| TAQ | 0 | blocked | — | File contexts and statistics dependencies |
+| Chaos | 0 | blocked | — | String interpolation, unary and binary operations. [Codon pixel mismatch](../../benchmarks/codon_native/results/2027-01-01/chaos.json) |
+| Word count | 1 | 940 / 961 | 966 / 961 | [16 MiB corpus](../../benchmarks/rewrite/words/baseline). Inconclusive. Temporary lists dominate allocations |
+| TAQ | 0 | blocked | — | Python statistics and its dependencies |
 | Sum (historical) | 1 | unscored | — | Separate process and tiny kernel. [Old kernel loss](../../benchmarks/codon_native/results/2027-01-01/README.md) |
 
 The 53 NPBench cases are tracked individually in the survey output.

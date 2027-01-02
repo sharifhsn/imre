@@ -1897,3 +1897,27 @@ other cores matched 1189854432. Peak KiB went from 526,464 to 33,920
 to 17,664. Use these for attribution only. The last step reserves once
 and skips the final identity product for squares with two finite,
 nonzero components. Zero and exceptional results keep the original path.
+
+## Buffered input and word counting
+
+The unmodified [source](https://github.com/exaloop/codon/blob/e0cf82cc/bench/codon/word_count.py)
+counts 136,001 distinct tokens in the pinned 16,777,211-byte input.
+For a fresh output path and the same tool setup as above, use
+
+```sh
+python3.14 benchmarks/codon_native/word_corpus.py --codon-checkout "$CHECKOUT" \
+  --ruff-checkout "$RUFF" --output "$WORDS"
+taskset -c 1 python3.14 -B benchmarks/integer_modes.py --checkout "$CHECKOUT" \
+  --compiler "$IMRE" --clang "$CLANG" --codon "$CODON" --output "$OUT" \
+  --case word_count --word-source "$WORDS" --rounds 6 --skip-instructions
+```
+
+Use a Ruff checkout containing c91f079db. For [Callgrind](words/profile),
+replace `--skip-instructions` with `--quick-words` and change the output.
+This uses Codon's 64 KiB complete-line prefix, 1,849 lines. The [baseline](words/baseline)
+uses the first stream build before the native error metadata change. Its
+default, wrap64 and Codon median process times were 940, 966 and 961 ms.
+Internal times were 926, 956 and 940 ms. The small differences are
+inconclusive. The prefix profiles counted 3,709 GC_malloc and 533
+GC_realloc calls in either Imre policy. Separate corpus runs from TAQ
+as words and from the program that computes statistics.

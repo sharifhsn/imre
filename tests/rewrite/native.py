@@ -87,6 +87,106 @@ def widened_calls():
 
 
 SAME = {
+    "file_context": """
+        with open("text", "x", encoding="utf-8") as w:
+            print(w.write("a\\r\\nb\\rc\\n🚀 👋"))
+            w.flush()
+        print(w.closed)
+        with open("text", "a") as a:
+            print(a.write("é\\0!"))
+        def consume(f):
+            it=iter(f)
+            print(type(f), it is f, f.closed, f.readable(), f.writable())
+            print(next(it), repr(f.read(1)))
+            rest=list(it)
+            print(rest)
+            print(next(f,"END"))
+        with open("text") as f:
+            consume(f)
+        print(f.closed, f.close())
+        with open("text", newline="\\r") as g:
+            consume(g)
+        with open("text", newline="") as h:
+            line=h.readline
+            part=h.read
+            print(repr(line(2)),repr(part(3)),repr(line()), repr(part()))
+    """,
+    "file_boundaries": """
+        with open("data","w") as f:
+            print(f.write("é"*4095 + "a\\r\\n" + "a"*8191 + "🚀more\\rhello\\n"))
+        with open("data",newline="") as g:
+            print(len(g.readline()))
+            print(g.readline(8192)[-3:])
+            print(repr(g.read(3)), repr(g.readline(2)), repr(g.read()))
+        with open("data",newline="\\r\\n") as h:
+            print(len(h.readline()),len(h.readline()),h.read(0))
+        with open("data") as z:
+            print(repr(z.readline()[-4:]),z.read()[-13:])
+    """,
+    "file_binary": """
+        with open("ø", "w", encoding="latin1", newline="\\r\\n") as w:
+            print(w.write("éø\\n\\0\\n"))
+        with open("ø","ab") as a:
+            print(a.write(b"\\xff\\x00"))
+        with open("ø","rb") as f:
+            try: f.read(-2)
+            except ValueError as e: print(str(e))
+            print(type(f), f.readline(1), f.read(0), list(f), f.read(None))
+        try: f.readline()
+        except ValueError as e: print(str(e))
+        with open("ø",encoding="latin1") as g:
+            print(repr(g.read()))
+        try:
+            with open("ø",encoding="ascii") as h:
+                h.read()
+        except UnicodeError:
+            print(h.closed)
+    """,
+    "file_errors": """
+        from _io import open, UnsupportedOperation
+        try:
+            open("not here")
+        except FileNotFoundError as exc:
+            print(type(exc),str(exc))
+        try:
+            with open("target","w") as out:
+                out.write("ok")
+                raise RuntimeError("stop")
+        except RuntimeError:
+            print(out.closed)
+        try:
+            open("target","x")
+        except FileExistsError:
+            print("exists")
+        with open("target") as f:
+            try:
+                f.write("oops")
+            except OSError as e:
+                print(type(e).__name__,type(e).__module__,type(e), str(e))
+                print(isinstance(e,ValueError), isinstance(e,UnsupportedOperation))
+        try:
+            f.read()
+        except ValueError as e: print(str(e))
+        print(f.writable())
+        try:
+            f.readable()
+        except ValueError as e: print(str(e))
+        print(UnsupportedOperation.__module__,issubclass(UnsupportedOperation,ValueError))
+    """,
+    "file_retention": """
+        with open("data","w") as f:
+            for i in range(5000):
+                f.write(str(i)+" "+("a"*64)+"\\n")
+        with open("data") as g:
+            saved={}
+            for line in g:
+                parts=line.split()
+                saved[parts[0]]=line
+        print(len(saved),saved["15"],saved["4999"])
+        with open("data","rb") as h:
+            whole=h.read()
+            print(len(whole),whole[:8],whole[-4:])
+    """,
     "mapping-count": """
         def count(lines):
             wc={}
@@ -9104,12 +9204,20 @@ def check(opts, folder, name, code, args=(), wrap=None, error=None):
     # a same-named module on the script search path.
     path = folder / ("case_" + name + ".py")
     path.write_text(textwrap.dedent(code))
-    ref = subprocess.run(
-        [sys.executable, "-IB", path, *args],
-        capture_output=True,
-        check=False,
-        timeout=10,
-    )
+    # Each run starts with the same empty working directory. Output
+    # files, including their contents, are observable program results.
+    def execute(command, label):
+        cwd = folder / label
+        cwd.mkdir()
+        result = subprocess.run(
+            command, cwd=cwd, capture_output=True, check=False, timeout=10
+        )
+        return result, {
+            str(p.relative_to(cwd)): p.read_bytes()
+            for p in cwd.rglob("*") if p.is_file()
+        }
+
+    ref, files = execute([sys.executable, "-IB", path, *args], "reference")
     if error:
         # Message-less exceptions such as MemoryError have no colon.
         assert ref.returncode == 1
@@ -9143,9 +9251,10 @@ def check(opts, folder, name, code, args=(), wrap=None, error=None):
                 dynamic = subprocess.check_output(["readelf", "-d", dest])
                 if b"libgmp" in dynamic:
                     raise ValueError("wrap64 linked GMP")
-            proc = subprocess.run(
-                [dest, *args], capture_output=True, check=False, timeout=10
-            )
+            proc, actual = execute([dest, *args], f"{mode}-{level}")
+            if files != actual:
+                changed = sorted(k for k in set(files) | set(actual) if files.get(k) != actual.get(k))
+                raise ValueError((mode, level, "output file mismatch", changed))
             # An explicit word oracle also covers a Python exception
             # avoided by the different integer contract in wrap64.
             if error and (mode == "python" or wrap is None):

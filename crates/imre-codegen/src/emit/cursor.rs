@@ -33,8 +33,8 @@ impl Emit<'_> {
         };
         let v = &dst.code;
         let lanes = match source {
-            Traversal::Generator(_) => {
-                return Err("generator creation requires a function binding".into());
+            Traversal::File(_) | Traversal::Generator(_) => {
+                return Err("cursor requires a dedicated factory".into());
             }
             Traversal::Sequence(_) => &args[args.len() - 1..],
             Traversal::Zip(_) => &args[1..],
@@ -120,7 +120,7 @@ impl Emit<'_> {
     pub(super) fn forwards_stop(&self, source: &Traversal) -> bool {
         match source {
             Traversal::Generator(_) | Traversal::Map { .. } => true,
-            Traversal::Sequence(_) => false,
+            Traversal::File(_) | Traversal::Sequence(_) => false,
             Traversal::Enumerate { .. } | Traversal::Zip(_) => source
                 .inputs()
                 .iter()
@@ -201,6 +201,9 @@ impl Emit<'_> {
                     }
                     continue;
                 }
+                Traversal::File(_) => out.push_str(
+                    " step.item=im_file_read(&x->file,-1,true); step.ready=step.item.n!=0;\n",
+                ),
                 Traversal::Sequence(input) => {
                     self.pull(0, *input, View::new(*item, "step.item"), finish, out)?
                 }

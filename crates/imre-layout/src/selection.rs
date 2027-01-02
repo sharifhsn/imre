@@ -275,9 +275,9 @@ impl<'a> Selector<'a> {
                         let candidate = self.a.value(s).kind();
                         match k {
                             Kind::Step => candidate == Some(Kind::Iterator),
-                            Kind::Member(imre_analysis::Member::Cursor(_)) => {
-                                candidate == Some(Kind::Iterator)
-                            }
+                            Kind::Member(
+                                imre_analysis::Member::Cursor(_) | imre_analysis::Member::File(_),
+                            ) => candidate == Some(Kind::Iterator),
                             Kind::Member(_) => {
                                 matches!(candidate, Some(Kind::Set | Kind::Dict | Kind::List))
                             }
@@ -442,6 +442,7 @@ impl<'a> Selector<'a> {
                 }
                 let item = self.slot_type(root, Place::Element)?;
                 let source = match kind {
+                    Some(Adapter::File(stream)) => Traversal::File(stream),
                     Some(Adapter::Generator(f)) => {
                         let (ty, _) = self.generator(f)?;
                         self.aggregates.insert(root, ty);

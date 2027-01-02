@@ -83,6 +83,7 @@ pub enum Action {
     Fallback,
     Loaded(Symbol),
     DefineClass(Class),
+    FileClosed,
     HandleField(imre_ir::native::Projection),
     EditField(Symbol),
     FunctionAttribute(imre_analysis::FunctionView),
@@ -844,6 +845,9 @@ impl Selector<'_> {
                 };
                 self.property_action(owner, n, part)?
             }
+            Op::Special(_) if matches!(fact.kind(), Some(Kind::Member(Member::File(_)))) => {
+                Action::Receiver
+            }
             Op::Special(hook) => {
                 let Some(Kind::Record(c)) = frame.fact(args[0]).without(Kind::None).kind() else {
                     return Err("special lookup needs a record".into());
@@ -889,6 +893,11 @@ impl Selector<'_> {
                 } else {
                     Action::Load(slot)
                 }
+            }
+            Op::Get(n)
+                if self.p.name(n) == "closed" && self.a.stream(frame.fact(args[0])).is_some() =>
+            {
+                Action::FileClosed
             }
             Op::Get(n)
                 if frame.fact(args[0]).kind() == Some(Kind::Complex)

@@ -86,6 +86,22 @@ pub const COMPILE: Signature<7> = Signature {
     positional: 6,
 };
 
+pub const OPEN: Signature<8> = Signature {
+    name: "open",
+    names: [
+        "file",
+        "mode",
+        "buffering",
+        "encoding",
+        "errors",
+        "newline",
+        "closefd",
+        "opener",
+    ],
+    required: 1,
+    positional: 8,
+};
+
 pub const ONLY_AST: i64 = 1024;
 pub const TYPE_COMMENTS: i64 = 4096;
 pub const TOP_LEVEL_AWAIT: i64 = 8192;

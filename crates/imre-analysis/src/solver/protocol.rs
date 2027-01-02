@@ -4,6 +4,15 @@ use imre_ir::Protocol;
 
 impl Solver<'_> {
     pub(super) fn special_method(&mut self, site: Site, op: Protocol, src: &Fact) -> Fact {
+        if src.kind() == Some(Kind::Iterator)
+            && self.out.stream(src).is_some()
+            && let Some(method) = crate::FileMethod::named(op.members()[0])
+        {
+            return Fact {
+                sites: src.sites.clone(),
+                ..Fact::of(Kind::Member(crate::Member::File(method)))
+            };
+        }
         let p = self.p;
         let Some(kinds) = src.kinds.as_slice() else {
             return Fact::unknown();

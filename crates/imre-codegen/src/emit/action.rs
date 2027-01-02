@@ -719,6 +719,11 @@ impl Emit<'_> {
                     let binding = self.p.types.binding(view, arm.ty, dst)?;
                     self.function_view(binding, arm, None, dst)
                 })?,
+            Native(Builtin::Open) => self.open_file(v, &args[1..], result, out)?,
+            FileClosed => format!("(({})->file.owner.payload==NULL)", args[0].code),
+            Member(imre_analysis::Member::File(method)) => {
+                self.file_method(*method, args, result)?
+            }
             Native(b) => {
                 let named = match self.code().op(v) {
                     Op::CallNamed(keys) => self.p.program.keywords[keys.index()].as_slice(),

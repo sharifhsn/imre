@@ -20,6 +20,8 @@ mod domain;
 pub use calls::*;
 
 pub use domain::*;
+mod stream;
+pub use stream::*;
 mod span;
 pub use span::*;
 mod real;

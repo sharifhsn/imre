@@ -212,7 +212,7 @@ impl Emit<'_> {
                 })?;
             }
             Layout::Bytes if count.is_some() => {
-                out.push_str(" char *data=count ? atomic_heap((size_t)count) : NULL;\n");
+                out.push_str(" char *data=count ? (char*)atomic_heap((size_t)count) : NULL;\n");
                 self.traverse(x, count, out, |src, i| {
                     Ok(format!("data[{i}]={};", self.octet(&src)?))
                 })?;

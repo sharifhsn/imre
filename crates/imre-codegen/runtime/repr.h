@@ -26,7 +26,7 @@ static text ascii_repr(text s) {
     while (pos<s.n && (unsigned char)s.p[pos]<128) ++pos;
     if (pos==s.n) return s;
     if (s.n>INT64_MAX/4) fail("OverflowError","repr string too long");
-    char *dst=atomic_heap((size_t)s.n*4);
+    char *dst=(char*)atomic_heap((size_t)s.n*4);
     memcpy(dst,s.p,(size_t)pos);
     word used=pos;
     while(pos<s.n){
@@ -40,7 +40,7 @@ static text quote_text(text s,bool ascii) {
     char q=quote_mark(s);
     if (s.n>(INT64_MAX-2)/4) fail("OverflowError","repr string too long");
     // The longest expansion per UTF-8 byte is \xNN for an ASCII byte.
-    char *p=atomic_heap((size_t)s.n*4+2);
+    char *p=(char*)atomic_heap((size_t)s.n*4+2);
     word used=0;
     p[used++]=q;
     for (word i=0;i<s.n;) {

@@ -1,0 +1,50 @@
+{
+  "case": "go",
+  "policy": "wrap64",
+  "expected": "3162",
+  "cpu": [
+    0
+  ],
+  "source": "12ace3a9a23259542b2f2bd77b55e5f5953f4bf2d19a15fdf877ae9c3764fbff",
+  "args": [],
+  "compiler": "ec7913acb25e5d931b8e79118dc9d40129912cc47c843ce656c7ea69a6a601b8",
+  "clang": "7965eca808fd8808a3825e361d85dd4cfa086e8593bcbd9bb9518753c65be3de",
+  "candidate": {
+    "bytes": 30048,
+    "sha256": "50e3b533db1ff92499f3e1b081547f08822385a8efb19b1111599f352bcca071",
+    "ir_calls": {
+      "low_word": 0,
+      "wrap_word": 0,
+      "imre_int_retain": 0,
+      "imre_int_release": 0,
+      "GC_malloc": 29,
+      "GC_malloc_atomic": 10,
+      "GC_realloc": 8,
+      "__gmpz_init": 0,
+      "int_add": 0,
+      "int_mul": 0,
+      "int_sub": 0,
+      "int_rem": 0
+    }
+  },
+  "process": {
+    "wall_s": 1.67,
+    "user_s": 1.66,
+    "sys_s": 0.0,
+    "peak_kib": 2048
+  },
+  "baseline": "2b714dce15b0adbf802dcb4431c5b9b968ffdaeac04d06638c8b2aa237642ea9",
+  "codon": "fd33881a63a43bda5de7693bb745f002f0635995b1695dca6f7314369039f978",
+  "median": {
+    "wall_ns": {
+      "candidate": 1665953996.0,
+      "baseline": 1697066006.0,
+      "codon": 1934709601.5
+    },
+    "execution_ns": {
+      "candidate": 1661467433.0,
+      "baseline": 1691620827.0,
+      "codon": 1902912259.0
+    }
+  }
+}

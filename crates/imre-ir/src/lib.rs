@@ -7,6 +7,8 @@ mod catalog;
 pub use catalog::*;
 mod diagnostics;
 pub use diagnostics::Diagnostics;
+mod errors;
+pub use errors::ErrorClass;
 mod graph;
 mod names;
 mod op;

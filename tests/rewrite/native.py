@@ -24,6 +24,258 @@ def lines(*rows):
 
 
 SAME = {
+    "exception-incoming-slot": """
+        def f(v):
+            if v: x=11
+            else: x=7
+            try:
+                print(4//v)
+                x=3
+            except ZeroDivisionError:
+                print("prior",x)
+            return x
+        print(f(0),f(2))
+    """,
+    "exception-phi-loop": """
+        def step(n):
+            result=0
+            for i in range(n):
+                try:
+                    j=9//(i-2)
+                    result+=j
+                    if i==3:continue
+                    if i==4:break
+                except ArithmeticError:
+                    result+=20
+                finally:
+                    result+=2
+            else:
+                result-=1
+            return result
+        print(step(0),step(3),step(9))
+    """,
+    "exception-record-write": """
+        class Box:
+            def __init__(self):
+                self.v=1
+        def mutate(box):
+            box.v=2
+            raise RuntimeError("change")
+        def test():
+            b=Box()
+            try:
+                mutate(b)
+            except RuntimeError as exc:
+                print(exc,b.v)
+            return b.v
+        print(test())
+    """,
+    "exception-array-write": """
+        def update(a):
+            a[0]=84
+            a[2]=7
+            a[0]=2
+        def test():
+            items=[3,5]
+            try:update(items)
+            except (IndexError,TypeError):print(items[0])
+            return items[1]
+        print(test())
+    """,
+    "exception-redirect": """
+        try:
+            try:
+                raise RuntimeError("discard")
+            finally:
+                raise ValueError("new")
+        except ValueError as e:
+            print(e)
+    """,
+    "exception-delete-name": """
+        def f():
+            err=1
+            try:
+                1//0
+            except Exception as err:
+                print("caught")
+            try:
+                print(err)
+            except UnboundLocalError:
+                print("deleted")
+        f()
+    """,
+    "exception-hierarchy": """
+        def test(n):
+            try:
+                if n==0: raise KeyError
+                if n==1: raise IndexError
+                if n==2: raise KeyboardInterrupt
+                if n==3: raise FileNotFoundError
+                raise ZeroDivisionError
+            except LookupError:print("lookup")
+            except IOError:print("io")
+            except Exception:print("regular")
+            except BaseException:print("base")
+        for i in range(5):test(i)
+    """,
+    "exception-invalid-target": """
+        def run(x):
+            try:
+                try:
+                    raise ValueError
+                except (Exception,x):
+                    print("bad")
+            except TypeError:print("invalid type")
+        run(42)
+    """,
+    "exception-identity": """
+        exc=RuntimeError("first")
+        try:
+            raise exc
+        except RuntimeError as e:
+            print(e is exc, e is RuntimeError("first"))
+            kept=e
+        print(kept is exc,str(kept))
+    """,
+    "exception-string-conversion": """
+        for src in ["222","bad","23"]:
+            try: print(int(src))
+            except ValueError as exc:print(str(exc))
+        try: print(int(b"a\\x00"))
+        except ValueError as msg: print(msg)
+    """,
+    "exception-late-name": """
+        try:
+            try:
+                raise ValueError("late")
+            except not_bound:
+                print("wrong")
+        except NameError:
+            print("name error")
+        not_bound=ValueError
+    """,
+    "exception-container-mutation": """
+        def mutate():
+            d={3:5,4:8}
+            try:
+                for k,v in d.items():
+                    print(k,v)
+                    d[6]=7
+            except RuntimeError:print("changed")
+            try:
+                a=[1,2,3,4]
+                a[1::2]=[6]
+            except ValueError as err:print(err)
+        mutate()
+    """,
+    "exception-repr": """
+        try:
+            raise ValueError(42)
+        except ValueError as e:
+            print(str(e),f"{e}")
+    """,
+    "exception-exit-nested": """
+        def f(x):
+            try:
+                try:
+                    return 12
+                finally:
+                    for k in range(x):
+                        if k==2:break
+                        print(k)
+            finally:
+                print("done")
+        print(f(4))
+    """,
+    "exception-local-versions": """
+        def f(n):
+            x=0
+            try:
+                x=1
+                print(18//n)
+                x=2
+                print(21//(n-1))
+                x=3
+            except ArithmeticError:
+                print("caught",x)
+            else:
+                print("ok",x)
+            return x
+        for n in range(3):print(f(n))
+    """,
+    "exception-callee": """
+        def divide(x):
+            return 42//x
+        def run(n):
+            try:
+                print(divide(n))
+            except (KeyError,OverflowError):
+                print("unexpected")
+            except ZeroDivisionError:
+                print("zero")
+            except:
+                print("other")
+        for i in [0,2]:run(i)
+    """,
+    "exception-raise": """
+        def bad(text):
+            raise ValueError(text)
+        try:
+            bad("bad")
+        except LookupError:
+            print("lookup")
+        except ValueError as e:
+            print("caught",e,str(e))
+    """,
+    "exception-nested-else": """
+        def step(x):
+            try:
+                try:
+                    if x==1:raise IndexError
+                    print("normal")
+                except LookupError:
+                    print("caught")
+                else:
+                    raise ValueError("else")
+            except ValueError as e:
+                print(e)
+            finally:
+                print("finally")
+        for k in [0,1]:step(k)
+    """,
+    "exception-assert": """
+        def message():
+            print("message")
+            return "oops"
+        def f(x):
+            assert x>3,message()
+            return x+2
+        for i in [5,0]:
+            try:print(f(i))
+            except AssertionError as e:print(str(e))
+    """,
+    "exception-return-finally": """
+        def f(x):
+            try:
+                if x>1:return 3*x
+                raise ValueError("raised")
+            finally:
+                print("cleanup",x)
+                if x==0:return 17
+        for i in [0,1,2]:
+            try:print(f(i))
+            except ValueError as e: print(str(e))
+    """,
+    "exception-reraise": """
+        try:
+            try:
+                raise TypeError("inner")
+            except Exception as e:
+                print(e)
+                raise
+        except TypeError as outer:
+            print("outer",outer)
+    """,
     "power-nonfinite": """
         inf=1e999
         nan=inf-inf

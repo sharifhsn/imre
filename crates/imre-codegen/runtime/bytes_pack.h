@@ -9,7 +9,7 @@ static inline text zero_bytes(word n) {
     if (!n) return (text){"",0};
     // CPython 3.14 LP64 includes its 33-byte basicsize in this check.
     if (n>INT64_MAX-33) fail("OverflowError","byte string is too large");
-    char *p=atomic_heap((size_t)n);
+    char *p=(char*)atomic_heap((size_t)n);
     memset(p,0,(size_t)n);
     return (text){p,n};
 }
@@ -18,7 +18,7 @@ static inline void push_octet(byte_builder *b, char value) {
     if (b->size==b->capacity) {
         if (b->size>INT64_MAX/2) fail("MemoryError","byte string too large");
         b->capacity=b->size ? b->size*2 : 16;
-        b->p=b->size ? resize(b->p,(size_t)b->capacity) : atomic_heap((size_t)b->capacity);
+        b->p=(char*)(b->size ? resize(b->p,(size_t)b->capacity) : atomic_heap((size_t)b->capacity));
     }
     b->p[b->size++]=value;
 }

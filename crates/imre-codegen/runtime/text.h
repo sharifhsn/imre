@@ -7,7 +7,7 @@ static text join_text(size_t n,const text parts[]) {
             fail("OverflowError","joined string is too long");
     }
     if (!total) return (text){"",0};
-    char *p=atomic_heap((size_t)total);
+    char *p=(char*)atomic_heap((size_t)total);
     size_t offset=0;
     for (size_t i=0;i<n;i++) {
         if (parts[i].n) memcpy(p+offset,parts[i].p,(size_t)parts[i].n);
@@ -21,7 +21,7 @@ static text repeat_text(text s,word count,bool binary) {
     word total;
     if (__builtin_mul_overflow(s.n,count,&total))
         fail("OverflowError",binary ? "repeated bytes are too long" : "repeated string is too long");
-    char *p=atomic_heap((size_t)total);
+    char *p=(char*)atomic_heap((size_t)total);
     memcpy(p,s.p,(size_t)s.n);
     for (word done=s.n;done<total;) {
         word copy=done<total-done ? done : total-done;
@@ -31,12 +31,12 @@ static text repeat_text(text s,word count,bool binary) {
     return (text){p,total};
 }
 static text word_text(word x) {
-    char *p=atomic_heap(21);
+    char *p=(char*)atomic_heap(21);
     int length=snprintf(p,21,"%" PRId64,x);
     return (text){p,length};
 }
 static text float_text(double x) {
-    char *p=atomic_heap(64);
+    char *p=(char*)atomic_heap(64);
     float_digits(x,p);
     return (text){p,(word)strlen(p)};
 }

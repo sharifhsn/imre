@@ -3,6 +3,8 @@ use super::*;
 /// Dependencies of this program, determined after layout. In particular
 /// word-only code does not need declarations, startup or linkage for GMP.
 pub(super) struct Modules {
+    pub(super) handlers: bool,
+    caught_literals: bool,
     pub(super) heap: bool,
     pub(super) wide: bool,
     random: bool,
@@ -18,6 +20,18 @@ pub(super) struct Modules {
 impl Modules {
     pub(super) fn select(p: &Plan<'_>) -> Self {
         use Layout::*;
+        // Explicit raises to a lexical handler lower to ordinary edges.
+        // Only a potentially throwing instruction needs native unwinding.
+        let handlers = functions(p).any(|f| {
+            let body = &p.program.function(f).body;
+            let frame = p.analysis.frame(f);
+            body.blocks().filter(|&b| frame.live(b)).any(|b| {
+                body.ops(b)
+                    .iter()
+                    .any(|&v| matches!(body.inst(v).unwind,Unwind::Handler(e) if frame.taken(e)))
+            })
+        });
+        let mut caught_literals = false;
         let mut heap = p
             .bodies
             .iter()
@@ -78,6 +92,16 @@ impl Modules {
                 };
                 for i in inst.leaves() {
                     match i.action {
+                        Action::Native(Builtin::Int) if handlers => {
+                            caught_literals |= inputs(Ty::TEXT) || inputs(Ty::BYTES);
+                        }
+                        Action::Native(Builtin::Error(_)) => {
+                            strings |= inputs(Ty::WORD)
+                                || inputs(Ty::FLOAT)
+                                || inputs(Ty::INTEGER)
+                                || inputs(Ty::BYTES);
+                            quote_bytes |= inputs(Ty::BYTES);
+                        }
                         Action::Native(Builtin::Bytes) => {
                             pack |= body
                                 .args(Value::at(index))
@@ -117,6 +141,8 @@ impl Modules {
             }
         }
         Self {
+            handlers,
+            caught_literals,
             strings,
             slices,
             strided_text,
@@ -124,7 +150,7 @@ impl Modules {
             repr,
             quote_bytes,
             pack,
-            heap: heap || wide || strings || strided_text || quote_bytes || pack,
+            heap: heap || caught_literals || wide || strings || strided_text || quote_bytes || pack,
             wide,
             random,
         }
@@ -132,6 +158,13 @@ impl Modules {
 
     pub(super) fn headers(&self, out: &mut String) -> Vec<&'static str> {
         let mut libraries = vec![];
+        if self.handlers {
+            out.push_str("#define IM_HANDLERS 1\n");
+            libraries.push("-lstdc++");
+        }
+        if self.caught_literals {
+            out.push_str("#define IM_CAUGHT_LITERALS 1\n");
+        }
         out.push_str(include_str!("../../runtime/core.h"));
         if self.heap {
             out.push_str(include_str!("../../runtime/memory.h"));
@@ -192,6 +225,7 @@ impl Modules {
                 Float => "double".into(),
                 Text | Bytes => "text".into(),
                 Bool => "bool".into(),
+                Exception => "im_error".into(),
                 Environment(_) | Cell(_) => format!("struct obj_{id} *"),
                 Bound { receiver, env } => {
                     format!("struct {{ {} receiver; {} env; }}", t(*receiver), t(*env))
@@ -335,9 +369,9 @@ fn list(out: &mut String, id: &str, item: &str, atomic: bool) {
         r#"
 struct obj_{id} {{ word n, capacity; {item} *data; }};
 static inline {id} new_{id}(word reserve) {{
-    {id} r=heap(sizeof(*r));
+    {id} r=({id})heap(sizeof(*r));
     if (reserve) {{
-        r->data={alloc}(bytes_for(reserve,sizeof(*r->data)));
+        r->data=({item}*){alloc}(bytes_for(reserve,sizeof(*r->data)));
         r->capacity=reserve;
     }}
     return r;
@@ -348,7 +382,7 @@ static inline void reserve_{id}({id} r, word n) {{
     if (cap<=(INT64_MAX/2) && cap<n) cap*=2;
     if (cap<n) cap=n;
     size_t bytes=bytes_for(cap,sizeof(*r->data));
-    r->data=r->data ? resize(r->data,bytes) : {alloc}(bytes);
+    r->data=({item}*)(r->data ? resize(r->data,bytes) : {alloc}(bytes));
     r->capacity=cap;
 }}
 static inline void append_{id}({id} r,{item} item) {{
@@ -439,7 +473,7 @@ fn table(out: &mut String, id: &str, layout: &Layout) -> ResultC<()> {
         format!(
             r#"
     size_t nbytes=bytes_for(r->cap,sizeof(*r->indices));
-    r->indices=atomic_heap(nbytes);
+    r->indices=(word*)atomic_heap(nbytes);
     memset(r->indices,0,nbytes);
     if (r->n) memcpy(r->entries,entries,(size_t)r->n*sizeof(*entries));
     for (word j=0;j<r->n;j++) {{
@@ -464,7 +498,7 @@ fn table(out: &mut String, id: &str, layout: &Layout) -> ResultC<()> {
         r#"
 struct entry_{id} {{ {k} key; {field} {flag} }};
 struct obj_{id} {{ word n, cap; struct entry_{id} *entries; {meta} }};
-static inline {id} new_{id}(void) {{ return heap(sizeof(struct obj_{id})); }}
+static inline {id} new_{id}(void) {{ return ({id})heap(sizeof(struct obj_{id})); }}
 static inline word slot_{id}({id} r, word i) {{ return {slot}; }}
 static inline word locate_{id}({id} r, {k} key) {{
     bits mask=(bits)r->cap-1;
@@ -490,7 +524,7 @@ static void grow_{id}({id} r) {{
     struct entry_{id} *entries=r->entries;
     r->cap=old ? old*2 : 8;
     size_t bytes=bytes_for({count},sizeof(*entries));
-    r->entries={alloc};
+    r->entries=(struct entry_{id}*){alloc};
     {rehash}
 }}
 static inline void insert_{id}({id} r,{k} key{input}) {{

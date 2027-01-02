@@ -40,6 +40,12 @@ pub fn verify_body(body: &Body) -> Result<Graph, String> {
         for e in body.term(b).edges() {
             edge(e)?;
         }
+        if let Term::Raise {
+            handler: Some(e), ..
+        } = body.term(b)
+        {
+            handler[e.index()] = true;
+        }
         if let Term::Yield {
             resume: ok, throw, ..
         } = body.term(b)

@@ -177,7 +177,14 @@ fn generator_resume_throw_and_close_are_distinct() {
     let sent = b.emit(normal, Op::Sent, &[], S);
     b.end(normal, Term::Return(sent), S);
     let exception = b.emit(error, Op::Exception, &[], S);
-    b.end(error, Term::Raise(exception), S);
+    b.end(
+        error,
+        Term::Raise {
+            value: exception,
+            handler: None,
+        },
+        S,
+    );
     b.end(done, Term::Return(value), S);
     verify_body(&b.finish().unwrap()).unwrap();
 }

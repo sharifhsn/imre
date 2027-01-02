@@ -1,10 +1,16 @@
 // Minimal public libgc ABI. Scanned storage can contain pointers. Atomic
 // regions are for proven pointer-free payloads and require initialization.
+#ifdef __cplusplus
+extern "C" {
+#endif
 extern void GC_init(void);
 extern void *GC_malloc(size_t);
 extern void *GC_malloc_atomic(size_t);
 extern void *GC_realloc(void *,size_t);
 extern void GC_free(void *);
+#ifdef __cplusplus
+}
+#endif
 static inline void *nonnull(void *p) {
     if (!p) fail("MemoryError","native allocation failed");
     return p;

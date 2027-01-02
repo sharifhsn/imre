@@ -386,3 +386,37 @@ portability concerns when changing math libraries. The native target
 retains the same libm algorithm at runtime. No algebraic approximation,
 reassociation or math errno check is used. A target lacking the pole
 behavior needs a different rule.
+
+## Native protected regions
+
+The SSA builder attaches a handler to each potentially throwing
+instruction in a protected region. Unobserved local names need no
+handler parameters. A small edit history supplies the last **prior**
+definition of each demanded name. The graph verifier rejects an
+instruction result on its own error edge. Logical `Raise` now carries
+its local continuation when one exists. Assertions use the same path
+and evaluate the message only on failure. The assertion class is
+independent of a shadowed global name.
+
+The solver can omit an edge for an infallible scalar truth operation
+or a definitely bound local. A call retains its edge even if its only
+failure effect comes from the callee. Physical verification checks
+the omitted edge proof, handler payload type and filter result. A
+closed set of builtin exception classes shares a hierarchy across
+lookup, explicit construction and matching. Clause expressions run
+in order, with tuple validation before the first match. The caught
+value is a fixed record with class name, length-bearing detail and a
+per-creation identity. Copies preserve that identity. Unsupported
+user hierarchies and multiple arguments require further work. This
+does not yet reproduce Python traceback objects, all diagnostic
+strings, dynamic argument formatting or exception groups.
+
+A direct local raise transfers control without an unwinder. Only live
+native catches require Clang GNU++20 with exceptions and libstdc++.
+There are no jump buffers. Calls outside a local region unwind through
+their callers. Scratch diagnostics must outlive stack unwinding.
+With numeric conversion handlers, invalid integer formatting writes an
+owned span instead of sending the exception directly to stderr. Dead
+handler programs and programs with only local jumps still compile
+as GNU C11. The debug source output uses the selected dialect. The
+`#define IM_HANDLERS 1` line identifies a native-unwind translation.

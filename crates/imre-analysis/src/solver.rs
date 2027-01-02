@@ -362,8 +362,18 @@ impl<'a> Solver<'a> {
             let fact = self.transfer(site, inst.op, &args);
             if inst.op.fallible() {
                 match inst.unwind {
-                    Unwind::Handler(e) => self.take(body, e, None),
-                    Unwind::Propagate if self.can_fail(inst.op, &args) => self.effect(Obs::Raise),
+                    Unwind::Handler(e) if crate::may_unwind(inst.op, args.first()) => {
+                        self.take(body, e, None)
+                    }
+                    // Ordinary function bodies contribute transitive effects through
+                    // the call graph. A local catch must still keep the call edge.
+                    Unwind::Propagate
+                        if crate::may_unwind(inst.op, args.first())
+                            && !(matches!(inst.op, Op::Call | Op::CallNamed(_))
+                                && matches!(args[0].kind(), Some(Kind::Function(_)))) =>
+                    {
+                        self.effect(Obs::Raise)
+                    }
                     _ => (),
                 }
             }
@@ -389,7 +399,10 @@ impl<'a> Solver<'a> {
                 let result = self.operand(v);
                 self.publish(Key::Return(function), &result);
             }
-            Term::Raise(_) => self.effect(Obs::Raise),
+            Term::Raise {
+                handler: Some(e), ..
+            } => self.take(body, e, None),
+            Term::Raise { handler: None, .. } => self.effect(Obs::Raise),
             Term::Yield {
                 value,
                 resume,
@@ -445,23 +458,6 @@ impl<'a> Solver<'a> {
             }
         } else {
             self.effect(Obs::Opaque);
-        }
-    }
-
-    fn can_fail(&self, op: Op, args: &[Fact]) -> bool {
-        match op {
-            Op::ReadLocal(_) => args[0].has(Kind::Unbound),
-            Op::Truth => !args[0].kinds.as_slice().is_some_and(|kinds| {
-                kinds
-                    .iter()
-                    .all(|k| matches!(k, Kind::Int | Kind::Bool | Kind::Float | Kind::None))
-            }),
-            Op::StoreGlobal(_) => false,
-            // An ordinary resolved function contributes its own raises via
-            // the call edge. Native, constructor and dynamic binding can
-            // additionally fail in the caller.
-            Op::Call | Op::CallNamed(_) => !matches!(args[0].kind(), Some(Kind::Function(_))),
-            _ => true,
         }
     }
 }

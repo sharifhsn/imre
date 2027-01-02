@@ -791,3 +791,47 @@ escaping array with three known elements can still eliminate its
 backing pointer, capacity and count. Small homogeneous literals test
 that distinction independently of stack promotion. Larger shapes keep
 the general ABI to limit type proliferation and stack use.
+
+### Exceptions, SSA and unwinding
+
+[CPython 25729](https://github.com/python/cpython/pull/25729) moves
+protected intervals out of the normal bytecode path. Imre has an
+exceptional successor before each fallible instruction. A handler may
+read locals that were last written at different points of the same
+basic block. Record overwritten bindings only after a protected edge
+exists and resolve the demanded block parameters from that history.
+The verifier checks dominance at the throw point. See the related
+[CPython discussion of lasti](https://github.com/python/cpython/pull/100467).
+
+Retain the semantic edges until physical lowering. A resolved local
+raise can branch directly with its typed payload. For a fallible call
+with a live local handler use Clang's native exception lowering. This
+choice is specific to our current Linux target. See the invoke and
+landing-pad logic in [Codon's LLVM visitor](https://github.com/exaloop/codon/blob/develop/codon/cir/llvm/llvisitor.cpp),
+the platform issues in [Codon 823](https://github.com/exaloop/codon/pull/823)
+and the verifier discussion in [LLVM 87198](https://github.com/llvm/llvm-project/pull/87198).
+We emit a single family of typed functions. A translation unit with
+native catches uses the C++ frontend to generate the LLVM exception
+tables. C-only units retain the lighter toolchain and linkage. Keep
+the same floating-point flags and allocation semantics.
+
+A jump buffer around a whole suite risks losing writes to local storage
+on the exceptional return. [Julia 65827](https://github.com/JuliaLang/julia/pull/65827)
+identifies the C language rule. [Julia 65963](https://github.com/JuliaLang/julia/pull/65963)
+shows how even a singleton discriminant can go stale.
+[Julia 66324](https://github.com/JuliaLang/julia/pull/66324) illustrates
+the separate danger for previously written mutable aliases.
+Returning a status through every callee would instead require a branch
+at every nested helper and an ABI for the extra result. Typed error
+results have target-specific constraints as [Swift 92169](https://github.com/swiftlang/swift/pull/92169)
+illustrates. Measure the cost of the chosen native tables as the number
+of protected sites grows.
+
+An explicit return, break or continue can override a pending exception.
+[MyPy 19353](https://github.com/python/mypy/pull/19353) describes
+lost exceptions in a suspended finally suite. Imre joins only exits
+that require the same continuation. A cleanup executes outside its own
+region and forwards the original exit only if cleanup completed normally.
+Normal completion enters the else suite outside the sibling handlers.
+The current design may duplicate a finally body for dissimilar exits.
+Generators require additional saved state before this can span suspension.

@@ -19,11 +19,36 @@ typedef struct { const char *p; word n; } text;
 static int im_argc;
 static char **im_argv;
 
-// Only emitted for an uncaught exception. A local handler needs a typed
-// exceptional edge and must never reach this terminal operation.
-static _Noreturn __attribute__((cold)) void fail(const char *type, const char *detail) {
-    fprintf(stderr, "%s: %s\n", type, detail);
+// Only translation units with live catch regions use the unwind ABI.
+// A detail is a length-bearing text span. Never capture a scratch array.
+typedef struct { const char *name; text detail; bits identity; } im_error;
+static inline im_error make_error(const char *name,text detail) {
+    static bits serial;
+    return (im_error){name,detail,++serial};
+}
+static _Noreturn __attribute__((cold)) void uncaught(im_error error) {
+    fputs(error.name,stderr);
+    if (error.detail.n) {
+        fputs(": ",stderr);
+        fwrite(error.detail.p,1,(size_t)error.detail.n,stderr);
+    }
+    fputc('\n',stderr);
     exit(1);
+}
+static _Noreturn __attribute__((cold)) void raise_error(im_error error) {
+#ifdef IM_HANDLERS
+    throw error;
+#else
+    uncaught(error);
+#endif
+}
+static _Noreturn __attribute__((cold)) void fail(const char *name, const char *detail) {
+#ifdef IM_HANDLERS
+    raise_error(make_error(name,(text){detail,(word)strlen(detail)}));
+#else
+    fprintf(stderr, "%s: %s\n", name, detail);
+    exit(1);
+#endif
 }
 
 static inline word signed_bits(bits u) {
@@ -145,7 +170,7 @@ static inline void print_text(text s) {
     if (s.n) fwrite(s.p, 1, (size_t)s.n, stdout);
 }
 static inline void print_word(word n) { printf("%" PRId64,n); }
-static inline void float_digits(double x,char buf[static 64]) {
+static inline void float_digits(double x,char buf[64]) {
     if (isnan(x)) { strcpy(buf,"nan"); return; }
     if (!isfinite(x)) { strcpy(buf,x < 0 ? "-inf" : "inf"); return; }
     // The first precision which round-trips gives the significant digits.
@@ -217,7 +242,27 @@ static inline word quote_octet(char *p, word n, unsigned char v, char q) {
     }
     return n;
 }
+#ifdef IM_CAUGHT_LITERALS
+static inline void *atomic_heap(size_t n);
+#endif
 static _Noreturn void invalid_int(text s, bool binary) {
+#ifdef IM_CAUGHT_LITERALS
+    const char prefix[]="invalid literal for int() with base 10: ";
+    if(s.n>(INT64_MAX-64)/4) fail("MemoryError","integer literal too large");
+    char *p=(char*)atomic_heap((size_t)s.n*4+64);
+    word n=(word)sizeof(prefix)-1;
+    memcpy(p,prefix,(size_t)n);
+    if(binary) p[n++]='b';
+    char q=quote_mark(s);
+    p[n++]=q;
+    for(word i=0;i<s.n;i++){
+        unsigned char c=(unsigned char)s.p[i];
+        if(!binary && c>=128) p[n++]=(char)c;
+        else n=quote_octet(p,n,c,q);
+    }
+    p[n++]=q;
+    raise_error(make_error("ValueError",(text){p,n}));
+#else
     fputs("ValueError: invalid literal for int() with base 10: ",stderr);
     if (binary) {
         char q=quote_mark(s);
@@ -236,6 +281,7 @@ static _Noreturn void invalid_int(text s, bool binary) {
     }
     fputc('\n',stderr);
     exit(1);
+#endif
 }
 static inline bool ascii_space(char c) { return c==' ' || ('\t'<=c && c<='\r'); }
 static inline decimal parse_decimal(text s, bool binary) {
@@ -376,7 +422,7 @@ static inline bool span_contains(text s, text part) {
     if (part.n>s.n) return false;
     word last=s.n-part.n;
     for (word i=0; i<=last;) {
-        const char *p=memchr(s.p+i,(unsigned char)part.p[0],(size_t)(last-i+1));
+        const char *p=(const char*)memchr(s.p+i,(unsigned char)part.p[0],(size_t)(last-i+1));
         if (!p) return false;
         if (part.n==1 || !memcmp(p+1,part.p+1,(size_t)part.n-1)) return true;
         i=(p-s.p)+1;

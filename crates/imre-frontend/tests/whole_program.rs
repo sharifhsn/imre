@@ -1373,3 +1373,105 @@ fn inline_payloads_require_one_invariant_extent_for_the_entire_group() {
             .contains("invariant literal shape")
     );
 }
+
+#[test]
+fn exceptions_capture_the_state_before_each_instruction() {
+    let p = program(
+        "def run(k):\n x=1\n try:\n  a=12//k\n  x=2\n  b=18//k\n  x=3\n except ArithmeticError:\n  return x\n return a+b\nprint(run(0),run(3))",
+    );
+    let f = Func::new(1);
+    let body = &p.function(f).body;
+    let graph = verify_body(body).unwrap();
+    let mut assignments = Vec::new();
+    for v in body
+        .values()
+        .filter(|&v| body.op(v) == Op::Binary(Binary::FloorDiv))
+    {
+        let Unwind::Handler(e) = body.inst(v).unwind else {
+            panic!()
+        };
+        assert!(!graph.available_on(v, e));
+        let [x] = body.inputs(e) else {
+            panic!("expected exactly one demanded binding")
+        };
+        assert!(graph.available_on(*x, e));
+        let Op::Int(n) = body.op(*x) else { panic!() };
+        assignments.push(p.name(n));
+    }
+    assert_eq!(assignments, ["1", "2"]);
+    let a = solve(&p, Integers::Python);
+    let mut plan = imre_layout::lower(&p, &a).unwrap();
+    let filter = plan.bodies[1]
+        .as_mut()
+        .unwrap()
+        .values
+        .iter_mut()
+        .flatten()
+        .find(|i| matches!(i.action, imre_layout::Action::Handles))
+        .unwrap();
+    filter.ty = imre_layout::Ty::WORD;
+    assert!(
+        imre_layout::check(&plan)
+            .unwrap_err()
+            .message
+            .contains("branch requires a boolean")
+    );
+    let b = plan.bodies[1].as_mut().unwrap();
+    let v = b
+        .values
+        .iter_mut()
+        .flatten()
+        .find(|i| matches!(i.action, imre_layout::Action::Handles))
+        .unwrap();
+    v.ty = imre_layout::Ty::BOOL;
+    let caught = b
+        .values
+        .iter_mut()
+        .flatten()
+        .find(|i| matches!(i.action, imre_layout::Action::Exception))
+        .unwrap();
+    caught.action = imre_layout::Action::Handles;
+    assert!(
+        imre_layout::check(&plan)
+            .unwrap_err()
+            .message
+            .contains("exception filter")
+    );
+}
+
+#[test]
+fn dead_handler_needs_a_local_proof() {
+    let p = program(
+        "def read(x):\n try:\n  y=x\n except Exception:\n  return 2\n return y\nprint(read(1))",
+    );
+    let a = solve(&p, Integers::Python);
+    let f = Func::new(1);
+    let body = &p.function(f).body;
+    let mut edges = 0;
+    for v in body.values() {
+        if let Unwind::Handler(e) = body.inst(v).unwind {
+            assert!(matches!(body.op(v), Op::ReadLocal(_)));
+            assert!(!a.frame(f).taken(e));
+            assert!(!a.frame(f).live(body.target(e)));
+            edges += 1;
+        }
+    }
+    assert_eq!(edges, 1);
+    imre_layout::lower(&p, &a).unwrap();
+    let p = program(
+        "def fail(x):\n try:\n  return 10//x\n except ArithmeticError:\n  return -1\nprint(fail(0))",
+    );
+    let mut a = solve(&p, Integers::Python);
+    let body = &p.function(f).body;
+    for v in body.values() {
+        if let Unwind::Handler(e) = body.inst(v).unwind {
+            a.frames[1].edges[e.index()] = false;
+        }
+    }
+    assert!(
+        imre_layout::lower(&p, &a)
+            .unwrap_err()
+            .message
+            .contains("exceptional edge")
+    );
+}

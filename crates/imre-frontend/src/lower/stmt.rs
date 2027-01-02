@@ -1,4 +1,4 @@
-use super::{Lower, binary, span};
+use super::{Lower, binary, span, unwind::Exit};
 use imre_ir::*;
 use ruff_python_ast::{self as ast, Expr, ExprKind as E, StmtKind as S};
 use ty_module_resolver::ModuleName;
@@ -136,7 +136,7 @@ impl<'ast> Lower<'_, 'ast, '_> {
                     Some(expr) => self.expr(expr),
                     None => self.ssa.emit(Op::None, &[], at),
                 };
-                self.ssa.terminate(Term::Return(value), at);
+                self.transfer(Exit::Return, Some(value), at);
             }
             S::Assign(assign) => {
                 let value = self.expr(assign.value());
@@ -181,18 +181,8 @@ impl<'ast> Lower<'_, 'ast, '_> {
                 self.ssa.enter(body);
                 self.loop_body(head, w.body(), done, w.orelse(), at);
             }
-            S::Continue(_) if !self.loops.is_empty() => {
-                self.ssa.jump(self.loops.last().unwrap().0, &[], at);
-            }
-            S::Break(_) if !self.loops.is_empty() => {
-                let target = *self
-                    .loops
-                    .last_mut()
-                    .unwrap()
-                    .1
-                    .get_or_insert_with(|| self.ssa.block());
-                self.ssa.jump(target, &[], at);
-            }
+            S::Continue(_) if !self.loops.is_empty() => self.transfer(Exit::Continue, None, at),
+            S::Break(_) if !self.loops.is_empty() => self.transfer(Exit::Break, None, at),
             S::ImportFrom(import) => {
                 let db = self.unit.db;
                 let Ok(name) = ModuleName::from_source_import(db, self.unit.origin, import) else {
@@ -243,10 +233,9 @@ impl<'ast> Lower<'_, 'ast, '_> {
                 self.bind(f.name().as_str(), v, at);
             }
             S::ClassDef(c) => self.class(c),
-            S::Raise(r) if r.cause().is_none() && r.exc().is_some() => {
-                let v = self.expr(r.exc().unwrap());
-                self.ssa.terminate(Term::Raise(v), at);
-            }
+            S::Try(t) if !t.handlers().iter().any(|h| h.is_star()) => self.protected(t),
+            S::Assert(a) => self.assertion(a),
+            S::Raise(r) if r.cause().is_none() => self.raise(r),
             _ => {
                 self.unsupported_node(stmt, "statement");
             }

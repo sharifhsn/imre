@@ -1082,3 +1082,12 @@ All energy lines matched the reference.
 Other workloads ran on separate cores of the same quota during these
 trials. Compare within each interleaved run. The small margin over
 Codon needs independent repeats.
+
+A [24-round Go repeat on CPU 0](go-shape-cpu0) used `go-packed` as
+`--previous` and `--skip-instructions`. It includes the final guards
+for empty storage. In default mode the process medians in milliseconds
+were 2,598.896 prior, 2,670.894 candidate and 2,869.633 Codon.
+In wrap64 the corresponding numbers were 1,697.066, 1,665.954 and
+1,934.710. Execution and wall wins were identical, 14/24 and 13/24
+against the predecessor, 16/24 and 21/24 against Codon. CPU 0 was
+substantially slower during this trial. Do not pool its times with CPU 4.

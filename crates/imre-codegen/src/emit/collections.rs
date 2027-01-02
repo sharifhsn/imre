@@ -78,7 +78,7 @@ impl Emit<'_> {
                                     } else {
                                         "heap"
                                     };
-                                    writeln!(out, " {v}={alloc}(sizeof(*{v}));").unwrap();
+                                    writeln!(out, " {v}=({id}){alloc}(sizeof(*{v}));").unwrap();
                                 }
                                 Extent::Resizable => {
                                     writeln!(out, " {v}=new_{id}({});", args.len()).unwrap()

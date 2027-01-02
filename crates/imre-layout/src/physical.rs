@@ -114,6 +114,8 @@ pub enum Action {
     Binary(Binary, NumberPath),
     Compare(Compare),
     Truth,
+    Handles,
+    Exception,
     Matches(imre_ir::Alternative),
     FitsIndex(u32),
     Tuple,
@@ -818,6 +820,8 @@ impl Selector<'_> {
             Op::Advance => Action::Advance,
             Op::Ready => Action::Ready,
             Op::Item => Action::Item,
+            Op::Handles => Action::Handles,
+            Op::Exception => Action::Exception,
             _ => return Err(format!("no physical operation for {op:?}")),
         };
         if matches!(self.types.get(ty),Layout::Variant(tags) if tags.iter().filter(|(_,ty)|*ty==Ty::ERASED).count()>1)

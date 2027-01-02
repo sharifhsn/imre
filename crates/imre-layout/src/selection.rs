@@ -188,6 +188,7 @@ impl<'a> Selector<'a> {
             Kind::Float => Ty::FLOAT,
             Kind::Str => Ty::TEXT,
             Kind::Bytes => Ty::BYTES,
+            Kind::Exception => Ty::EXCEPTION,
             Kind::Argv => Ty::ARGV,
             Kind::Record(c) => self.types.insert(Layout::Record(c)),
             Kind::Method(f, c) => self.method(f, c)?,

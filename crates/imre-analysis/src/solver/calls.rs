@@ -271,7 +271,19 @@ impl Solver<'_> {
             calls.push(call);
         }
         self.watch(Key::Return(callee));
-        self.out.frame(callee).result.clone()
+        let result = self.out.frame(callee).result.clone();
+        if result.bottom() && self.out.value(site).bottom() {
+            // A function with no syntactic return has no normal payload.
+            // Cycles with unresolved returns must still be diagnosed.
+            let body = &self.p.function(callee).body;
+            if !body
+                .blocks()
+                .any(|b| matches!(body.term(b), imre_ir::Term::Return(_)))
+            {
+                self.unresolved.insert(site, super::Pending::Failure);
+            }
+        }
+        result
     }
 
     fn container_call(&mut self, site: Site, m: Member, target: &Fact, args: &[Fact]) -> Fact {
@@ -333,6 +345,13 @@ impl Solver<'_> {
         let wrap = self.out.policy.wrap();
         let int = || Fact::int(Interval::full(wrap));
         match b {
+            Error(_) => {
+                if args.len() > 1 {
+                    return self.unknown(site, "multiple exception arguments");
+                }
+                self.effect(Obs::Allocate(site));
+                Fact::of(Kind::Exception)
+            }
             Slice => self.make_slice(site, args),
             Print | Seed => {
                 self.effect(Obs::External);

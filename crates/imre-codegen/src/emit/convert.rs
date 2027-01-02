@@ -133,7 +133,9 @@ impl Emit<'_> {
             Integer => format!("int_truth({s})"),
             Text | Bytes => format!("(({s}).n!=0)"),
             Argv => "(im_argc!=0)".into(),
-            Record(_) | Iterator { .. } | Target(..) | Slice(_) | Erased => "true".into(),
+            Exception | Record(_) | Iterator { .. } | Target(..) | Slice(_) | Erased => {
+                "true".into()
+            }
             Tuple(ts) => (!ts.is_empty()).to_string(),
             List(_, Extent::Inline(_)) => "true".into(),
             List(..) | Set(_) | Dict(..) => format!("(({s})->n!=0)"),

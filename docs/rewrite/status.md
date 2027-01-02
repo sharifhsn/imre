@@ -736,3 +736,13 @@ Unmodified N-body now produces both CPython energy lines at 10,000
 and 200,000 steps. The initial view implementation wins the short process
 measurement against Codon but loses the timed computation. See the
 [comparison and raw samples](../../benchmarks/rewrite/README.md).
+
+### Protected regions
+
+The Black graph no longer reports the 91 unsupported try statements or
+eight unsupported assertions from the earlier run. Analysis reaches
+341 functions and 1,425 blocks, up from 303 and 768. It now reports
+1,016 issues at 966 distinct sites. This includes newly visible class
+bases, platform imports and three raises with explicit causes. This
+remains a failing analysis. The safety and idempotence checks in the
+unmodified formatter remain mandatory.

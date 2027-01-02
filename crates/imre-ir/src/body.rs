@@ -16,7 +16,10 @@ pub enum Term {
         no: EdgeId,
     },
     Return(Value),
-    Raise(Value),
+    Raise {
+        value: Value,
+        handler: Option<EdgeId>,
+    },
     Yield {
         value: Value,
         resume: EdgeId,
@@ -30,7 +33,9 @@ impl Term {
         match self {
             Self::Jump(_) => None,
             Self::Branch { condition, .. } => Some(condition),
-            Self::Return(v) | Self::Raise(v) | Self::Yield { value: v, .. } => Some(v),
+            Self::Return(v) | Self::Raise { value: v, .. } | Self::Yield { value: v, .. } => {
+                Some(v)
+            }
         }
     }
 
@@ -44,7 +49,8 @@ impl Term {
                 close,
                 ..
             } => [Some(resume), Some(throw), Some(close)],
-            Self::Return(_) | Self::Raise(_) => [None; 3],
+            Self::Raise { handler, .. } => [handler, None, None],
+            Self::Return(_) => [None; 3],
         }
         .into_iter()
         .flatten()
@@ -517,7 +523,10 @@ impl Body {
                     no: edge(no),
                 },
                 Term::Return(v) => Term::Return(val(v)),
-                Term::Raise(v) => Term::Raise(val(v)),
+                Term::Raise { value, handler } => Term::Raise {
+                    value: val(value),
+                    handler: handler.map(edge),
+                },
                 Term::Yield { .. } => unreachable!(),
             };
             edit.end(blocks[b.index()], term, self.end_span(b));

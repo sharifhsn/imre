@@ -7,6 +7,7 @@ use ty_python_core::{FileScopeId, SemanticIndex, scope::NodeWithScopeRef};
 mod cells;
 mod expr;
 mod stmt;
+mod unwind;
 
 /// Keep handles into Ruff's source arena until each body is lowered.
 /// Function identities are allocated before visiting the body, so a
@@ -70,6 +71,8 @@ struct Lower<'a, 'ast, 'db> {
     cells: HashMap<Symbol, Value>,
     namespace: Option<Namespace>,
     loops: Vec<(BlockId, Option<BlockId>)>,
+    cleanup: Vec<unwind::Cleanup>,
+    active: Vec<Value>,
 }
 
 pub(super) fn translate<'ast, 'db>(
@@ -200,6 +203,8 @@ impl<'ast> Unit<'ast, '_> {
             cells,
             namespace: None,
             loops: vec![],
+            cleanup: vec![],
+            active: vec![],
         };
         if matches!(code, Code::Function(f) if f.is_async()) {
             lower.unsupported(loc, "async function entry");

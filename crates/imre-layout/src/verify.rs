@@ -133,6 +133,10 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                     }
                     if let Unwind::Handler(edge) = body.inst(v).unwind
                         && !frame.taken(edge)
+                        && imre_analysis::may_unwind(
+                            body.op(v),
+                            args.first().map(|&x| frame.fact(x)),
+                        )
                     {
                         return Err(err("missing exceptional edge".into()));
                     }
@@ -175,6 +179,19 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                             {
                                 return Err(err("unpacking lacks an exact size".into()));
                             }
+                        }
+                        Action::Exception
+                            if body.op(v) != Op::Exception || inst.ty != Ty::EXCEPTION =>
+                        {
+                            return Err(err("invalid exception payload".into()));
+                        }
+                        Action::Handles
+                            if body.op(v) != Op::Handles
+                                || args.len() != 2
+                                || plan.ty(args[0]) != Ty::EXCEPTION
+                                || inst.ty != Ty::BOOL =>
+                        {
+                            return Err(err("invalid exception filter".into()));
                         }
                         Action::Truncate => {
                             if body.op(v) != Op::Call

@@ -48,7 +48,9 @@ impl Emit<'_> {
                 " {dest}=&stack_{dest}; memset({dest},0,sizeof(*{dest}));"
             )
             .unwrap(),
-            Allocation::Managed => writeln!(out, " {dest}=heap(sizeof(*{dest}));").unwrap(),
+            Allocation::Managed => {
+                writeln!(out, " {dest}=(__typeof__({dest}))heap(sizeof(*{dest}));").unwrap()
+            }
             Allocation::Buffer => {
                 let root = imre_analysis::Site::new(self.f, v);
                 let owner = self.p.buffers[&root].owner;
@@ -61,6 +63,8 @@ impl Emit<'_> {
             Allocation::None => (),
         }
         let rhs = match &inst.action {
+            Exception => "pending".into(),
+            Handles => self.handles(&args[0], &args[1])?,
             Dispatch(_) => return Err("nested dispatch in physical plan".into()),
             NotCallable(name) => {
                 let message = quoted(&format!("'{name}' object is not callable"));

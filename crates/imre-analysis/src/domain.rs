@@ -150,6 +150,7 @@ pub enum Member {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Kind {
     Unbound,
+    Exception,
     None,
     Bool,
     Int,
@@ -325,6 +326,7 @@ impl Fact {
     pub fn truth(&self) -> Option<bool> {
         match self.kind()? {
             Kind::None => Some(false),
+            Kind::Exception => Some(true),
             Kind::Int | Kind::Bool => {
                 if self.interval.excludes(0) {
                     Some(true)

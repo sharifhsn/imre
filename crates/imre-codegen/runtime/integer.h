@@ -24,7 +24,7 @@ static inline word int_index(integer x) {
     return x.w;
 }
 static mpz_ptr fresh_z(void) {
-    mpz_ptr out = heap(sizeof(*out));
+    mpz_ptr out = (mpz_ptr)heap(sizeof(*out));
     mpz_init(out);
     return out;
 }
@@ -232,7 +232,7 @@ static inline double as_double(integer x) {
 static inline integer parse_integer(text s, bool binary) {
     decimal d=parse_decimal(s,binary);
     if (!d.overflow) return small(d.low);
-    char *buf=atomic_heap((size_t)s.n+1);
+    char *buf=(char*)atomic_heap((size_t)s.n+1);
     size_t n=0;
     for (word i=0;i<s.n;i++) {
         char c=s.p[i];

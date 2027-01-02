@@ -210,6 +210,9 @@ impl Emit<'_> {
         let equal = matches!(op, Eq | Is);
         let left = self.layout(x.ty);
         let right = self.layout(y.ty);
+        if equality && x.ty == Ty::EXCEPTION && y.ty == Ty::EXCEPTION {
+            return Ok(format!("(({a}).identity{symbol}({b}).identity)"));
+        }
         if !matches!(op, Is | IsNot)
             && let (L::Tuple(xs), L::Tuple(ys)) = (left, right)
         {

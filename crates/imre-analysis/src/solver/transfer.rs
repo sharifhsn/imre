@@ -414,7 +414,9 @@ impl Solver<'_> {
                 Fact::boolean(None)
             }
             Op::Item => self.each(&args[0], Place::Element),
-            Op::Exception | Op::Sent => self.unknown(site, "unresolved continuation payload"),
+            Op::Exception => Fact::of(Kind::Exception),
+            Op::Handles => Fact::boolean(None),
+            Op::Sent => self.unknown(site, "unresolved continuation payload"),
             Op::Unsupported(s) => self.unknown(site, format!("unsupported {}", self.p.name(s))),
             Op::Param => unreachable!(),
         }

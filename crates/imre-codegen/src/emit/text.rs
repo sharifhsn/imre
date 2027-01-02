@@ -11,6 +11,9 @@ impl Emit<'_> {
                 Ty::FLOAT => format!("float_text({s})"),
                 Ty::INTEGER => format!("(fits({s}) ? word_text(({s}).w) : wide_decimal({s}))"),
                 Ty::BYTES => format!("quote_bytes({s})"),
+                Ty::EXCEPTION if matches!(mode, Presentation::Str | Presentation::Default) => {
+                    format!("({s}).detail")
+                }
                 Ty::TEXT => match mode {
                     Presentation::Str | Presentation::Default => s.clone(),
                     Presentation::Repr | Presentation::Ascii => {

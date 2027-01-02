@@ -344,3 +344,24 @@ impl Fact {
 pub(crate) fn alternatives(f: &Fact) -> &[Kind] {
     f.kinds.as_slice().unwrap_or_default()
 }
+
+/// Conservative local failure proof. It may become weaker as the solver
+/// discovers new alternatives, so an omitted edge is always revisited with
+/// its operands. Calls keep their handler even without a local raise effect.
+pub fn may_unwind(op: imre_ir::Op, first: Option<&Fact>) -> bool {
+    use imre_ir::Op;
+    match op {
+        Op::ReadLocal(_) => first.is_none_or(|x| x.has(Kind::Unbound)),
+        Op::Truth => !first.and_then(|x| x.kinds.as_slice()).is_some_and(|kinds| {
+            !kinds.is_empty()
+                && kinds.iter().all(|k| {
+                    matches!(
+                        k,
+                        Kind::Int | Kind::Bool | Kind::Float | Kind::None | Kind::Exception
+                    )
+                })
+        }),
+        Op::StoreGlobal(_) => false,
+        _ => op.fallible(),
+    }
+}

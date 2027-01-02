@@ -16,6 +16,7 @@ impl Ty {
     pub const ARGV: Self = Self(7);
     pub const UNBOUND: Self = Self(8);
     pub const BYTES: Self = Self(9);
+    pub const EXCEPTION: Self = Self(10);
 
     pub fn span(self) -> bool {
         matches!(self, Self::TEXT | Self::BYTES)
@@ -85,6 +86,7 @@ pub enum Layout {
     Float,
     Text,
     Bytes,
+    Exception,
     Argv,
     Unbound,
     Record(Class),
@@ -120,6 +122,7 @@ impl Layout {
             Self::Float => Kind::Float,
             Self::Text => Kind::Str,
             Self::Bytes => Kind::Bytes,
+            Self::Exception => Kind::Exception,
             Self::Argv => Kind::Argv,
             Self::Target(k, _) => *k,
             Self::Slice(_) => Kind::Slice,
@@ -161,6 +164,7 @@ impl Default for Types {
             Layout::Argv,
             Layout::Unbound,
             Layout::Bytes,
+            Layout::Exception,
         ] {
             types.insert(layout);
         }

@@ -2,7 +2,7 @@
 //! creates an incomplete parameter. Link it to each predecessor's final
 //! definition once all control flow is present. The queue also handles loops
 //! and long chains without recursive calls or copying entire environments.
-use imre_ir::{BlockId, Body, Builder, EdgeId, Op, Span, Symbol, Term, Value};
+use imre_ir::{BlockId, Body, Builder, EdgeId, Op, Span, Symbol, Term, Unwind, Value};
 use std::collections::HashMap;
 
 #[derive(Default)]
@@ -11,10 +11,23 @@ struct State {
     incoming: Vec<(BlockId, EdgeId)>,
 }
 
+/// Earlier bindings are needed only for an unwind edge followed by a
+/// write in the same block. Log overwritten values, never clone an
+/// environment at each instruction. A missing prior value is a read
+/// of the block's incoming parameter, even if the block later writes it.
+#[derive(Default)]
+struct History {
+    edits: Vec<(Symbol, Option<Value>)>,
+    incoming: HashMap<Symbol, Value>,
+}
+
 pub(crate) struct Ssa {
     pub builder: Builder,
     pub current: Option<BlockId>,
     states: Vec<State>,
+    handlers: Vec<Option<BlockId>>,
+    snapshots: HashMap<EdgeId, usize>,
+    history: HashMap<BlockId, History>,
     pending: Vec<(BlockId, Symbol, Span)>,
 }
 
@@ -24,6 +37,9 @@ impl Ssa {
             builder: Builder::new(),
             current: Some(Body::ENTRY),
             states: vec![State::default()],
+            handlers: vec![],
+            snapshots: HashMap::new(),
+            history: HashMap::new(),
             pending: vec![],
         }
     }
@@ -41,8 +57,39 @@ impl Ssa {
         assert!(self.current.replace(block).is_none());
     }
 
+    pub fn protect(&mut self) {
+        // A pure protected body needs no dead handler block.
+        self.handlers.push(None);
+    }
+    pub fn handler(&mut self) -> Option<BlockId> {
+        self.handlers.pop().expect("unbalanced protected region")
+    }
+    fn unwind(&mut self) -> Option<EdgeId> {
+        let target = match *self.handlers.last()? {
+            Some(block) => block,
+            None => {
+                let block = self.block();
+                *self.handlers.last_mut().unwrap() = Some(block);
+                block
+            }
+        };
+        Some(self.edge(target, &[]))
+    }
+    pub fn raise(&mut self, value: Value, at: Span) {
+        let handler = self.unwind();
+        self.terminate(Term::Raise { value, handler }, at);
+    }
     pub fn emit(&mut self, op: Op, args: &[Value], at: Span) -> Value {
-        self.builder.emit(self.here(), op, args, at)
+        let b = self.here();
+        if op.fallible()
+            && let Some(edge) = self.unwind()
+        {
+            let offset = self.history.entry(b).or_default().edits.len();
+            self.snapshots.insert(edge, offset);
+            self.builder.invoke(b, op, args, at, Unwind::Handler(edge))
+        } else {
+            self.builder.emit(b, op, args, at)
+        }
     }
 
     pub fn terminate(&mut self, term: Term, at: Span) {
@@ -90,7 +137,10 @@ impl Ssa {
     }
     pub fn put(&mut self, key: Symbol, v: Value) {
         let b = self.here();
-        self.states[b.index()].end.insert(key, v);
+        let old = self.states[b.index()].end.insert(key, v);
+        if let Some(log) = self.history.get_mut(&b) {
+            log.edits.push((key, old));
+        }
     }
 
     pub fn read(&mut self, key: Symbol, at: Span) -> Value {
@@ -105,6 +155,20 @@ impl Ssa {
         })
     }
 
+    fn on_edge(&mut self, block: BlockId, edge: EdgeId, key: Symbol, at: Span) -> Value {
+        if let Some(&cut) = self.snapshots.get(&edge) {
+            let log = self.history.get_mut(&block).unwrap();
+            if let Some(&(_, old)) = log.edits[cut..].iter().find(|(n, _)| *n == key) {
+                return old.unwrap_or_else(|| {
+                    *log.incoming.entry(key).or_insert_with(|| {
+                        self.pending.push((block, key, at));
+                        self.builder.param(block, at)
+                    })
+                });
+            }
+        }
+        self.request(block, key, at)
+    }
     pub fn finish(mut self) -> Result<Body, String> {
         let mut i = 0;
         while let Some(&(block, key, at)) = self.pending.get(i) {
@@ -113,7 +177,7 @@ impl Ssa {
             }
             for j in 0..self.states[block.index()].incoming.len() {
                 let (pred, edge) = self.states[block.index()].incoming[j];
-                let value = self.request(pred, key, at);
+                let value = self.on_edge(pred, edge, key, at);
                 self.builder.argument(edge, value);
             }
             i += 1;

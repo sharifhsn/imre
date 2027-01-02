@@ -12,6 +12,7 @@ impl Emit<'_> {
                 Ty::FLOAT => format!("print_float({s})"),
                 Ty::BYTES => format!("print_text(quote_bytes({s}))"),
                 Ty::TEXT => format!("print_text({s})"),
+                Ty::EXCEPTION => format!("print_text(({s}).detail)"),
                 _ => return Err(format!("no print support for {:?}", self.layout(x.ty))),
             })
         })
@@ -81,6 +82,11 @@ impl Emit<'_> {
         }
         let word = |s: String| self.convert(&View::new(Ty::WORD, s), ty);
         Ok(match (b, args) {
+            (Error(k), []) => unwind::error(k, "(text){\"\",0}"),
+            (Error(k), [x]) => {
+                let detail = self.formatted(Presentation::Str, x)?;
+                unwind::error(k, &detail)
+            }
             (Slice, _) => self.slice_value(args, ty)?,
             (Next, [cursor] | [cursor, _]) => {
                 let Layout::Iterator { item, .. } = self.layout(cursor.ty) else {

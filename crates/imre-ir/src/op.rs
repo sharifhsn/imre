@@ -78,6 +78,8 @@ pub enum Op {
     Item,
     /// Read the pending exception at a handler entry.
     Exception,
+    /// Evaluate an except clause against the current exception.
+    Handles,
     /// Read the incoming value on a generator resume edge.
     Sent,
     /// A reachable source construct without native semantics is a diagnostic.
@@ -94,6 +96,7 @@ pub enum Presentation {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Builtin {
+    Error(crate::ErrorClass),
     Print,
     Object,
     Range,
@@ -224,7 +227,7 @@ impl Builtin {
             "id" => Id,
             "type" => Type,
             "isinstance" => IsInstance,
-            _ => return None,
+            _ => Error(crate::ErrorClass::named(name)?),
         })
     }
 
@@ -334,8 +337,8 @@ impl Op {
             | ListBuilder | ReadLocal(_) | StoreGlobal(_) | Get(_) | From(_) | Delete(_)
             | Unary(_) | Truth | Unpack(_) | Iter | Advance | Ready | Item | Project(_)
             | ReadCell | DeleteCell => arity == 1,
-            Fallback | Set(_) | Binary(_) | Augment(_) | Compare(_) | Index | DeleteIndex
-            | StoreCell => arity == 2,
+            Handles | Fallback | Set(_) | Binary(_) | Augment(_) | Compare(_) | Index
+            | DeleteIndex | StoreCell => arity == 2,
             LoadGlobal(_) => arity <= 1,
             SetIndex => arity == 3,
             Call | CallNamed(_) => arity >= 1,

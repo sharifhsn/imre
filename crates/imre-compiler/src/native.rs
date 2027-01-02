@@ -125,10 +125,18 @@ fn save(from: &Path, to: &Path) -> Result<(), String> {
 
 fn clang(tr: &Translation, opts: &Options, output: &Path, llvm: bool) -> Result<(), String> {
     let mut cc = Command::new(&opts.clang);
+    // Let Clang generate target-specific invoke and landing-pad metadata
+    // only when the solved program contains a live exception handler.
+    if tr.unwind {
+        cc.args(["-std=gnu++20", "-x", "c++", "-fexceptions"]);
+        // C math headers suffice. GMP includes <iosfwd> in C++ mode.
+        if !tr.libraries.contains(&"-lgmp") {
+            cc.arg("-nostdinc++");
+        }
+    } else {
+        cc.args(["-std=gnu11", "-x", "c"]);
+    }
     cc.args([
-        "-std=gnu11",
-        "-x",
-        "c",
         "-",
         "-ffp-contract=off",
         "-fno-fast-math",

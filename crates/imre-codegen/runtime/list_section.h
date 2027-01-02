@@ -2,8 +2,8 @@
 // its backing allocation and snapshots overlapping input before reserve.
 static inline word replacement_length(word old, section r, word n) {
     if (r.stride != 1 && n != r.count) {
-        char detail[160];
-        snprintf(detail,sizeof detail,
+        char *detail=(char*)atomic_heap(160);
+        snprintf(detail,160,
             "attempt to assign sequence of size %" PRId64 " to extended slice of size %" PRId64,
             n,r.count);
         fail("ValueError",detail);
@@ -15,8 +15,8 @@ static inline word replacement_length(word old, section r, word n) {
 }
 static inline void replace_items(void *data, size_t width, word old,
         section r, const void *source, word n) {
-    char *dst = data;
-    const char *src = source;
+    char *dst = (char*)data;
+    const char *src = (const char*)source;
     if (r.stride == 1) {
         word tail = old - r.first - r.count;
         if (tail && n != r.count) {
@@ -41,7 +41,7 @@ static inline void delete_items(void *data, size_t width, word old, section r) {
     }
     // Move each retained run once in increasing address order. Live
     // elements preserve identity. Clear the scanned tail after compaction.
-    char *dst = data;
+    char *dst = (char*)data;
     for (word i=0; i<r.count; ++i) {
         word from = section_offset(r,i)+1;
         word stop = i+1 == r.count ? old : section_offset(r,i+1);

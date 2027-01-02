@@ -17,11 +17,13 @@ mod numeric;
 mod sequence;
 mod slicing;
 mod text;
+mod unwind;
 
 /// The backend consumes one immutable plan. Clang sees a serialization of
 /// the physical program, including only the selected support modules.
 pub struct Translation {
     pub c: String,
+    pub unwind: bool,
     pub libraries: Vec<&'static str>,
     /// Present only for an explicit source-map request.
     pub source_map: Option<String>,
@@ -132,7 +134,18 @@ fn translate(
             continue;
         }
         let i = m.file.index();
-        writeln!(out,"static uint8_t im_state_{i};\nstatic void im_import_{i}(void) {{\n if (im_state_{i}) return;\n im_state_{i}=1;\n {}();\n im_state_{i}=2;", name(m.init)).unwrap();
+        writeln!(out,"static uint8_t im_state_{i};\nstatic void im_import_{i}(void) {{\n if (im_state_{i}) return;\n im_state_{i}=1;").unwrap();
+        if modules.handlers {
+            writeln!(
+                out,
+                " try {{ {}(); }} catch(const im_error&) {{ im_state_{i}=0; throw; }}",
+                name(m.init)
+            )
+            .unwrap();
+        } else {
+            writeln!(out, " {}();", name(m.init)).unwrap();
+        }
+        writeln!(out, " im_state_{i}=2;").unwrap();
         if let Some((parent, leaf)) = m.parent {
             let s = slot(Place::Global(parent, leaf));
             writeln!(out, " {s}=0; has_{s}=true;").unwrap();
@@ -149,10 +162,21 @@ fn translate(
     if modules.wide {
         out.push_str(" integer_init();\n");
     }
-    writeln!(out, " {}(); return 0;\n}}", name(Program::ENTRY)).unwrap();
+    if modules.handlers {
+        writeln!(
+            out,
+            " try {{ {}(); }} catch (const im_error& ex) {{ uncaught(ex); }}",
+            name(Program::ENTRY)
+        )
+        .unwrap();
+    } else {
+        writeln!(out, " {}();", name(Program::ENTRY)).unwrap();
+    }
+    out.push_str(" return 0;\n}\n");
     let source_map = origins.map(|rows| mapping::render(p, &out, rows));
     Ok(Translation {
         c: out,
+        unwind: modules.handlers,
         libraries,
         source_map,
     })
@@ -200,6 +224,15 @@ impl<'a> Emit<'a> {
         let body = self.code();
         let frame = self.p.analysis.frame(self.f);
         writeln!(out, "\n{} {{", self.signature()).unwrap();
+        if self
+            .plan()
+            .values
+            .iter()
+            .flatten()
+            .any(|i| matches!(i.action, Action::Exception))
+        {
+            out.push_str(" im_error pending;\n");
+        }
         for space in self
             .p
             .buffers
@@ -247,20 +280,26 @@ impl<'a> Emit<'a> {
         for b in body.blocks().filter(|&b| frame.live(b)) {
             writeln!(out, "b{}: {{", b.index()).unwrap();
             for &v in body.ops(b) {
-                if let Unwind::Handler(_) = body.inst(v).unwind {
-                    return Err(self.p.program.at(
-                        self.f,
-                        v,
-                        "local exception handlers need a native unwind path",
-                    ));
-                }
                 let inst = self.plan().inst(v);
                 let start = out.len();
+                let catch = match body.inst(v).unwind {
+                    Unwind::Handler(e) if frame.taken(e) => Some(e),
+                    _ => None,
+                };
+                if catch.is_some() {
+                    out.push_str(" try {\n");
+                }
                 self.action(v, inst, out).map_err(|s| {
                     self.p
                         .program
                         .at(self.f, v, format!("{s} ({:?})", inst.action))
                 })?;
+                if let Some(e) = catch {
+                    out.push_str(" } catch (const im_error& ex) { pending=ex;\n");
+                    self.edge(e, out)
+                        .map_err(|s| self.p.program.at(self.f, v, s))?;
+                    out.push_str(" }\n");
+                }
                 if let Some(rows) = origins
                     && out.len() != start
                 {
@@ -314,9 +353,16 @@ impl<'a> Emit<'a> {
                 self.convert(&self.view(v), self.plan().result)?
             )
             .unwrap(),
-            Term::Raise(_) | Term::Yield { .. } => {
-                return Err("explicit exception or suspension has no native ABI yet".into());
+            Term::Raise { value, handler } => {
+                let ex = self.as_error(&self.view(value))?;
+                if let Some(edge) = handler {
+                    writeln!(out, " pending={ex};").unwrap();
+                    self.edge(edge, out)?;
+                } else {
+                    writeln!(out, " raise_error({ex});").unwrap();
+                }
             }
+            Term::Yield { .. } => return Err("suspension has no native ABI yet".into()),
         }
         Ok(())
     }

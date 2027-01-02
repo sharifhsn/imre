@@ -1,0 +1,109 @@
+{
+  "case": "set_partition",
+  "policy": "python",
+  "expected": "220958",
+  "cpu": [
+    4
+  ],
+  "source": "613ef399703dfdabef82c8ef4f3b8a851fd740926ff5225b0da4829715d0be49",
+  "args": [
+    "12"
+  ],
+  "compiler": "485e2b953c4c91ed3b087bf5ed1c7b9dca2dea9a16e6aa0c6bf4eac9651fd34f",
+  "clang": "7965eca808fd8808a3825e361d85dd4cfa086e8593bcbd9bb9518753c65be3de",
+  "candidate": {
+    "bytes": 31208,
+    "sha256": "f0a276931f71f881e069d54ecfbd96ee41a2eabce23526c240efb5c1edb2edcc",
+    "ir_calls": {
+      "low_word": 0,
+      "wrap_word": 0,
+      "imre_int_retain": 0,
+      "imre_int_release": 0,
+      "malloc": 0,
+      "calloc": 0,
+      "realloc": 0,
+      "free": 0,
+      "GC_malloc": 4,
+      "GC_malloc_atomic": 1,
+      "GC_realloc": 1,
+      "__gmpz_init": 7,
+      "int_add": 0,
+      "int_mul": 0,
+      "int_sub": 0,
+      "int_rem": 0
+    }
+  },
+  "process": {
+    "wall_s": 0.06,
+    "user_s": 0.06,
+    "sys_s": 0.0,
+    "peak_kib": 2432
+  },
+  "baseline": "ea2765b1007665503b8b70327bf97c14c1b56ec55f7837b05a5c4c041ea9bfe2",
+  "codon": "237dd5f13a16fb623c3f5a446aa90265f861890a641da78a27e295cafc8cf336",
+  "median": {
+    "wall_ns": {
+      "candidate": 66579476.5,
+      "baseline": 68116428.0,
+      "codon": 97366268.5
+    },
+    "execution_ns": {
+      "candidate": 60047507.0,
+      "baseline": 63483953.5,
+      "codon": 79098463.0
+    }
+  },
+  "profile": {
+    "instructions": 306934543,
+    "observed_calls": {
+      "GC_malloc": 805606,
+      "GC_malloc_kind": 805606,
+      "calloc": 1,
+      "free": 6,
+      "malloc": 6,
+      "realloc": 3
+    },
+    "top_self": [
+      [
+        "advance_t23(obj_t23*, bool)",
+        66073467
+      ],
+      [
+        "GC_malloc_kind",
+        46192765
+      ],
+      [
+        "0x000000000000f230",
+        38038578
+      ],
+      [
+        "advance_t23(obj_t23*, bool)'2",
+        28938956
+      ],
+      [
+        "main",
+        23999472
+      ],
+      [
+        "0x0000000000162880",
+        16759813
+      ],
+      [
+        "0x0000000000163280",
+        11458838
+      ],
+      [
+        "0x000000000000e860",
+        10701087
+      ],
+      [
+        "__tls_get_addr",
+        8861710
+      ],
+      [
+        "0x00000000000083b0",
+        8009764
+      ]
+    ]
+  }
+}

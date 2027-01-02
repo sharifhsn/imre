@@ -1820,3 +1820,14 @@ taskset -c "$CPU" python3.14 -B benchmarks/rewrite/compare.py \
   --compiler "$IMRE" --clang "$CLANG" --time "$TIME" --base "$tmp/partition" \
   --apps "$tmp/apps" --output "$tmp/placement" --case set_partition --rounds 12
 ```
+
+For [a separate widening experiment](partition-indices/set_partition/python/summary.json)
+repeat that command with `--mode python --previous "$tmp/placement"`
+and a new output directory. A growing list can reach sys.maxsize but
+its greatest valid index stays one below that limit. The solver now
+retains this last finite step at recursive storage joins. Default code
+uses native addition for the enumeration counter and the successor
+slice boundary. Instructions fell from 315.62M to 306.93M. Candidate
+process wins were 7/12 against placement alone, insufficient to isolate a
+runtime improvement. Allowing the extra widening step adds at most one
+threshold per endpoint. Overflow beyond signed bounds still opens it.

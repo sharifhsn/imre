@@ -39,6 +39,25 @@ impl Interval {
         self.min.is_some_and(|m| m > x) || self.max.is_some_and(|m| m < x)
     }
 
+    /// At a recursive storage join, keep room for a unit step before
+    /// opening the endpoint. A length may reach MAX, but its last legal
+    /// index is at most MAX-1. Propagate that property through arbitrary
+    /// alias, component, parameter and return joins, even when the length
+    /// itself grew many times. Each extra threshold can be crossed once.
+    /// A real overflow (an absent endpoint) still reaches infinity.
+    pub(crate) fn widen_storage(self, joined: Self, wrap: bool) -> Self {
+        let mut cut = self.union(joined, true, wrap);
+        if !wrap {
+            if cut.min.is_none() && joined.min.is_some_and(|x| x > i64::MIN) {
+                cut.min = Some(i64::MIN + 1);
+            }
+            if cut.max.is_none() && joined.max.is_some_and(|x| x < i64::MAX) {
+                cut.max = Some(i64::MAX - 1);
+            }
+        }
+        cut
+    }
+
     pub fn union(self, rhs: Self, widen: bool, wrap: bool) -> Self {
         let mut min = self.min.zip(rhs.min).map(|(a, b)| a.min(b));
         let mut max = self.max.zip(rhs.max).map(|(a, b)| a.max(b));
@@ -350,5 +369,35 @@ impl Growth {
             return None;
         }
         Some(Interval::new(self.at(lo)?, self.at(hi)?))
+    }
+}
+
+#[cfg(test)]
+mod storage_tests {
+    use super::*;
+
+    #[test]
+    fn a_remaining_unit_of_headroom_survives_until_exceeded() {
+        let mut cell = Interval::new(-5, 5);
+        for (incoming, expected) in [
+            (
+                Interval::new(-6, 6),
+                Interval::new(i64::MIN + 1, i64::MAX - 1),
+            ),
+            (
+                Interval::new(0, 9),
+                Interval::new(i64::MIN + 1, i64::MAX - 1),
+            ),
+            (
+                Interval::new(0, i64::MAX),
+                Interval::new(i64::MIN + 1, i64::MAX),
+            ),
+            (Interval::point(i64::MIN), Interval::WORD),
+            (Interval::ALL, Interval::ALL),
+            (Interval::point(4), Interval::ALL),
+        ] {
+            cell = cell.widen_storage(cell.union(incoming, false, false), false);
+            assert_eq!(cell, expected);
+        }
     }
 }

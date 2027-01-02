@@ -307,7 +307,7 @@ impl<'a> Solver<'a> {
                 && !matches!(key, Key::Value(site) if self.p.function(site.function).body.op(site.value) != Op::Param)
             {
                 let [lo, hi] = &mut self.subscriptions.cell(key).expansions;
-                let widened = previous.union(old.interval, true, wrap);
+                let widened = previous.widen_storage(old.interval, wrap);
                 // A moving lower end must never consume the budget of
                 // a stable upper end, or vice versa.
                 for (before, next, cut, count) in [

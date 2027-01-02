@@ -194,11 +194,7 @@ impl<'ast> Lower<'_, 'ast, '_> {
             }
             S::ImportFrom(import) => {
                 let db = self.unit.db;
-                let Ok(name) = ModuleName::from_import_statement(
-                    db,
-                    self.unit.input.as_importing_file(db),
-                    import,
-                ) else {
+                let Ok(name) = ModuleName::from_source_import(db, self.unit.origin, import) else {
                     self.unsupported(at, "unresolved relative import");
                     return;
                 };

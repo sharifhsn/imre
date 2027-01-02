@@ -524,3 +524,41 @@ and its type checker's tuple and named tuple packing illustrate why
 evaluation, binding and representation should be separate. Preserve
 evaluation in SSA and bind once per selected callee. Python's keyword
 pack is a fresh mutable dictionary whenever a callee observes it.
+
+### Source identity and relative imports
+
+[ty #21745](https://github.com/astral-sh/ruff/pull/21745) and
+[#21817](https://github.com/astral-sh/ruff/pull/21817) explain fallback
+searches from the importing file in underspecified workspaces.
+[#30743](https://github.com/astral-sh/ruff/pull/30743) distinguishes
+runtime searches from searches that might find a stub. The unmerged
+[Ruff #32314](https://github.com/astral-sh/ruff/pull/32314) illustrates
+the hazards of guessing sibling names around namespace packages.
+Imre already has the runtime identity. Pass it to the [resolver and
+dependency query](https://github.com/sharifhsn/ruff/commit/4dd93d3a70369e7ce5f5f76e99ae6376a32bd016).
+Reverse typing lookup lost relative imports in e.g. `tomllib` outside
+the project root. The same script executed as a file has no parent
+package. The loader context must participate in the query key.
+
+### Lexical ownership
+
+[ty #29815](https://github.com/astral-sh/ruff/pull/29815) and
+[#29813](https://github.com/astral-sh/ruff/pull/29813) give counterexamples
+to copying the type or value visible when a lambda is defined. An alias
+can run after another loop iteration or an intervening nonlocal write.
+[ty #28423](https://github.com/astral-sh/ruff/pull/28423) considers the
+costs of recording reaching definitions. The lexical owner question
+can be answered on the shared semantic index before inferring types.
+[ty #31561](https://github.com/astral-sh/ruff/pull/31561) illustrates
+the special case of implicit class cells. They require explicit support.
+
+[Julia #60567](https://github.com/JuliaLang/julia/pull/60567) discusses
+when a captured binding can avoid indirection and the limits of a
+syntactic assignment count. [#60577](https://github.com/JuliaLang/julia/pull/60577)
+adds runtime checks for cases that IR tests alone missed. Codon's
+`ScopingVisitor::processChildCaptures` propagates dependencies through
+intervening functions. Its type checker initializes captured parameters
+at entry before retrying inference. Keep one lexical owner per cell,
+forward the actual reference across each intervening callable and
+distinguish evaluated defaults from live references. Require a proof
+before replacing a mutable cell with the value at definition time.

@@ -8,6 +8,23 @@ import textwrap
 from pathlib import Path
 
 CASES = {
+    "runtime-library": {
+        "library/tomllib/__init__.py": "from .vendor.helper import total",
+        "library/tomllib/vendor/__init__.py": "",
+        "library/tomllib/vendor/helper.py": "from ..data import n\ntotal=n+1",
+        "library/tomllib/data.py": "n=41",
+        "project/app.py": "import tomllib\nprint(tomllib.total)",
+    },
+    "relative-under-stub": {
+        "pkg/__init__.pyi": "result: str",
+        "pkg/__init__.py": "from .sub.run import result",
+        "pkg/answer.py": "value = 31",
+        "pkg/sub/__init__.py": "",
+        "pkg/sub/run.pyi": "result: str",
+        "pkg/sub/run.py": "from ..answer import value\nfrom .extra import more\nresult = value + more",
+        "pkg/sub/extra.py": "more = 11",
+        "app.py": "import pkg\nprint(pkg.result)",
+    },
     "inherited": {
         "base.py": """
             class Parent:
@@ -275,9 +292,13 @@ def main():
                 path = folder / file
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(textwrap.dedent(src))
-            app = folder / "app.py"
+            # Exercise the stdlib resolver with a small replacement source
+            # package. Give CPython the same sources ahead of its library.
+            library = folder / "library"
+            app = (folder / "project" if library.exists() else folder) / "app.py"
             ref = subprocess.run(
-                [sys.executable, "-BESs", app],
+                [sys.executable, "-BSs" if library.exists() else "-BESs", app],
+                env={"PYTHONPATH": str(library)} if library.exists() else None,
                 capture_output=True,
                 check=False,
                 timeout=10,
@@ -308,6 +329,8 @@ def main():
                     "-o",
                     binary,
                 ]
+                if library.exists():
+                    cmd += ["--stdlib", library]
                 if opts.ubsan:
                     cmd.append("--ubsan")
                 built = subprocess.run(

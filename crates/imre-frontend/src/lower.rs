@@ -32,7 +32,7 @@ struct Unit<'ast, 'db> {
     file: File,
     module_name: Symbol,
     db: &'db Database,
-    input: ty_python_core::ProgramFile<'db>,
+    origin: Option<ty_module_resolver::Module<'db>>,
     index: &'db SemanticIndex<'db>,
     definitions: Vec<(Code<'ast>, Symbol)>,
     shared: Option<HashSet<Symbol>>,
@@ -76,7 +76,7 @@ pub(super) fn translate<'ast, 'db>(
     index: &'db SemanticIndex<'db>,
     nested: Option<&[ast::name::Name]>,
     db: &'db Database,
-    input: ty_python_core::ProgramFile<'db>,
+    origin: Option<ty_module_resolver::Module<'db>>,
 ) -> Result<(), Problem> {
     let file = ir.modules[&module_name].file;
     // Only a private script can exclude names proven local to its initializer.
@@ -88,7 +88,7 @@ pub(super) fn translate<'ast, 'db>(
         file,
         module_name,
         db,
-        input,
+        origin,
         shared,
         definitions: vec![],
     };

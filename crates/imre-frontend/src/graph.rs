@@ -14,6 +14,7 @@ use ty_python_core::{ProgramFile, program::ProgramSettings};
 struct Unit<'db> {
     name: Symbol,
     input: Option<ProgramFile<'db>>,
+    origin: Option<ty_module_resolver::Module<'db>>,
 }
 
 pub(super) fn compile(
@@ -43,6 +44,7 @@ pub(super) fn compile(
     let mut units = vec![Unit {
         name,
         input: Some(entry),
+        origin: None,
     }];
     let mut seen = HashSet::new();
     let mut main_visible = false;
@@ -50,9 +52,10 @@ pub(super) fn compile(
     let mut next = 0;
     while next < units.len() {
         let input = units[next].input;
+        let origin = units[next].origin;
         next += 1;
         let Some(input) = input else { continue };
-        let targets = ty_python_core::source_imports(db, input);
+        let targets = ty_python_core::source_imports(db, input, origin);
         for target in targets.modules.iter().chain(&targets.possible_children) {
             // Built-in modules precede filesystem imports. Extension and
             // ordinary Python modules can be shadowed by the project.
@@ -115,7 +118,11 @@ pub(super) fn compile(
                         parent,
                     },
                 );
-                units.push(Unit { name, input });
+                units.push(Unit {
+                    name,
+                    input,
+                    origin: Some(found),
+                });
             }
         }
     }
@@ -165,7 +172,7 @@ pub(super) fn compile(
         }
         let shared = (id == ENTRY && !main_visible)
             .then(|| ty_python_core::nested_module_references(db, input));
-        lower::translate(p, unit.name, parsed.suite(), index, shared, db, input)?;
+        lower::translate(p, unit.name, parsed.suite(), index, shared, db, unit.origin)?;
     }
     Ok(())
 }

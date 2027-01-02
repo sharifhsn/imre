@@ -1144,3 +1144,25 @@ tests were running on other cores.
 Median process time rose 1.5% in this sample. The workload changed,
 and the process observations overlap. No speed claim follows from this
 comparison.
+
+### Go after class and lexical metadata
+
+[Raw samples and profiles](go-classes) for public `49441a8e1`. Repeat
+`compare.py --case go --rounds 12` on Linux CPU 4 with `go-shape`
+as the previous directory and the same saved `first-native` reference.
+One candidate at a time, exact output checks, no competing compiler or
+test jobs during timed samples. The clock times include machine noise.
+The baseline and Codon were rerun in this experiment.
+
+| Policy | Previous process ms | Process ms | Codon ms | Execution ms vs Codon | Process wins vs previous / Codon | Instructions | Peak KiB | Bytes |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Python | 900.388 | 906.637 | 970.692 | 904.621 vs 959.520 | 6 / 12 | 4,010,897,249 | 2,176 | 35,352 |
+| wrap64 | 869.478 | 880.006 | 976.351 | 877.022 vs 962.561 | 5 / 12 | 3,539,171,691 | 2,048 | 30,048 |
+
+Median time went up against the previous Imre binary. The instruction
+differences were +4,668 and +1,048. Allocation calls stayed at 323,201
+`GC_malloc`, 232,461 `GC_malloc_atomic` and 123,000 `GC_realloc` in
+both policies. The executable sizes were unchanged. This is strong
+evidence against a large new cost on this graph. Earlier measurements
+under a shared quota include losses to Codon, and this run alone does
+not establish superiority under every machine condition.

@@ -68,20 +68,26 @@ impl Ssa {
         self.terminate(Term::Branch { condition, yes, no }, at);
     }
 
-    pub fn short_circuit(&mut self, value: Value, when_true: bool, join: BlockId, at: Span) {
+    pub fn choose(
+        &mut self,
+        value: Value,
+        yes: BlockId,
+        no: BlockId,
+        carry: Option<BlockId>,
+        at: Span,
+    ) {
         let condition = self.emit(Op::Truth, &[value], at);
-        let next = self.block();
-        let keep = self.edge(join, &[value]);
-        let onward = self.edge(next, &[]);
-        let (yes, no) = if when_true {
-            (keep, onward)
-        } else {
-            (onward, keep)
+        let payload = |target| {
+            if Some(target) == carry {
+                std::slice::from_ref(&value)
+            } else {
+                &[][..]
+            }
         };
+        let yes = self.edge(yes, payload(yes));
+        let no = self.edge(no, payload(no));
         self.terminate(Term::Branch { condition, yes, no }, at);
-        self.enter(next);
     }
-
     pub fn put(&mut self, key: Symbol, v: Value) {
         let b = self.here();
         self.states[b.index()].end.insert(key, v);

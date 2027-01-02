@@ -16,6 +16,20 @@ impl Solver<'_> {
                 literal_word(self.p.name(n), policy).map_or(Interval::full(wrap), Interval::point),
             ),
             Op::Float(_) => Fact::of(Kind::Float),
+            Op::Special(protocol) => self.special_method(site, protocol, &args[0]),
+            Op::Require(imre_ir::Contract::Delimiter { .. }) => Fact::of(Kind::Str),
+            Op::Require(imre_ir::Contract::Text(mode)) => {
+                if mode == imre_ir::Presentation::Ascii {
+                    self.effect(Obs::Allocate(site));
+                }
+                Fact::of(Kind::Str)
+            }
+            Op::Require(imre_ir::Contract::Length) => Fact::int(Interval::LENGTH),
+            Op::Require(imre_ir::Contract::Bool) => Fact::boolean(None),
+            Op::Output => {
+                self.effect(Obs::External);
+                none()
+            }
             Op::JoinText | Op::Format(_) => {
                 self.effect(Obs::Allocate(site));
                 Fact::of(Kind::Str)
@@ -213,6 +227,14 @@ impl Solver<'_> {
                     self.tuple_compare(c, &args[0], &args[1])
                 };
                 Fact::boolean(truth)
+            }
+            Op::Matches(tag) => {
+                let kind = Kind::from(tag);
+                Fact::boolean(if !args[0].has(kind) {
+                    Some(false)
+                } else {
+                    args[0].kind().map(|k| k == kind)
+                })
             }
             Op::FitsIndex(limit) => {
                 let i = args[0].interval;

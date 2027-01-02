@@ -1,0 +1,100 @@
+{
+  "case": "float",
+  "policy": "wrap64",
+  "expected": "<Point: x=0.8944271909997111, y=1.0, z=0.44721359549984097>",
+  "cpu": [
+    4
+  ],
+  "source": "9048d147ef211e0ccdde178b05f22f2e9a894ce6a525afc37ef6ff1c2e85c173",
+  "args": [],
+  "compiler": "cdb7f8279c213dcfae796e851bb8606e4808aae044a202c2b98c8c77dc24678a",
+  "clang": "7965eca808fd8808a3825e361d85dd4cfa086e8593bcbd9bb9518753c65be3de",
+  "candidate": {
+    "bytes": 16936,
+    "sha256": "a00bb29e175e1572de7cb1968f6fdff06a919801c0fa1b049ef76f0cfb0fd08a",
+    "ir_calls": {
+      "low_word": 0,
+      "wrap_word": 0,
+      "imre_int_retain": 0,
+      "imre_int_release": 0,
+      "GC_malloc": 5,
+      "GC_malloc_atomic": 4,
+      "GC_realloc": 0,
+      "__gmpz_init": 0,
+      "int_add": 0,
+      "int_mul": 0,
+      "int_sub": 0,
+      "int_rem": 0
+    }
+  },
+  "process": {
+    "wall_s": 0.88,
+    "user_s": 0.66,
+    "sys_s": 0.22,
+    "peak_kib": 496640
+  },
+  "baseline": "6bf9315ac210978efd4334b267130e353f643210a02cf2ef3e7500c5fbfa2043",
+  "codon": "d8ef5c9990cdcf1f03cb50a8c87066537c90f9d280719af8656feddcd5b4c882",
+  "median": {
+    "wall_ns": {
+      "candidate": 2105546977.0,
+      "baseline": 383128473.0,
+      "codon": 2076184696.5
+    },
+    "execution_ns": {
+      "candidate": 2047653913.5,
+      "baseline": 378080249.0,
+      "codon": 2003134250.5
+    }
+  },
+  "profile": {
+    "instructions": 5736975187,
+    "observed_calls": {
+      "GC_malloc": 10000003,
+      "GC_malloc_atomic": 3,
+      "GC_malloc_kind": 10000007
+    },
+    "top_self": [
+      [
+        "0x000000000000f230",
+        1329483961
+      ],
+      [
+        "0x0000000000081f50",
+        985440817
+      ],
+      [
+        "0x0000000000081740",
+        945441209
+      ],
+      [
+        "main",
+        660000409
+      ],
+      [
+        "0x000000000000ee30",
+        606003821
+      ],
+      [
+        "GC_malloc_kind",
+        571407258
+      ],
+      [
+        "0x0000000000013380",
+        170256732
+      ],
+      [
+        "__tls_get_addr",
+        110000099
+      ],
+      [
+        "0x00000000000083b0",
+        92345662
+      ],
+      [
+        "0x0000000000013cc0",
+        53551304
+      ]
+    ]
+  }
+}

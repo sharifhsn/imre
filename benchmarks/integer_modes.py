@@ -18,7 +18,7 @@ from native_profile import digest
 
 CASES = {"primes": ["5000"], "fannkuch": ["9"], "set_partition": ["12"], "go": []}
 # Longer applications are opt-in. Keep the short integer run unchanged.
-APPLICATIONS = {"spectral_norm": []}
+APPLICATIONS = {"spectral_norm": [], "float": []}
 # Opt-in compiler probes have no bearing on the application standings.
 PROBES = {
     name: Path(__file__).resolve().parent / "kernels" / f"{name}.py"

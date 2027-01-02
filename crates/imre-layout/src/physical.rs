@@ -73,6 +73,8 @@ pub enum Action {
     Float(Symbol),
     Text(Symbol),
     Format(imre_ir::Presentation),
+    Require(imre_ir::Contract),
+    Output,
     JoinText,
     RepeatText,
     Argv,
@@ -109,6 +111,7 @@ pub enum Action {
     Binary(Binary, NumberPath),
     Compare(Compare),
     Truth,
+    Matches(imre_ir::Alternative),
     FitsIndex(u32),
     Tuple,
     List,
@@ -329,6 +332,27 @@ pub fn lower<'a>(p: &'a Program, a: &'a Analysis) -> Result<Plan<'a>, Problem> {
 }
 
 impl Selector<'_> {
+    fn special_method(&mut self, c: Class, op: imre_ir::Protocol) -> Result<Action, String> {
+        let imre_analysis::Resolution::Fixed(slot @ Place::ClassMember(_, name)) =
+            self.a.protocol(self.p, c, op)
+        else {
+            return Err(format!(
+                "no fixed {op:?} implementation on {}",
+                self.p.name(self.p.class(c).name)
+            ));
+        };
+        let Some(Kind::Function(f)) = self.a.slot(slot).kind() else {
+            return Err(format!(
+                "{} requires descriptor dispatch",
+                self.p.name(name)
+            ));
+        };
+        let bound = Some(self.method(f, c)?);
+        Ok(Action::Lookup {
+            name,
+            candidates: Box::new([Candidate { slot, bound }]),
+        })
+    }
     fn attribute(&mut self, c: Class, name: Symbol, instance: bool) -> Result<Action, String> {
         let mut candidates = Vec::new();
         let field = Place::Field(c, name);
@@ -517,6 +541,13 @@ impl Selector<'_> {
                     allocation = crate::Allocation::Managed;
                     self.call_action(site, kind)?
                 }
+                (Op::Special(hook), Kind::Record(c)) => self.special_method(c, hook)?,
+                (Op::Special(hook), Kind::None) => Action::MissingAttribute(
+                    hook.members()
+                        .iter()
+                        .find_map(|name| self.p.names.find(name))
+                        .ok_or("missing special name")?,
+                ),
                 (Op::Get(n), Kind::Record(c)) => self.attribute(c, n, true)?,
                 (Op::Get(n), Kind::Class(c)) => self.attribute(c, n, false)?,
                 (Op::Get(n) | Op::Set(n) | Op::Delete(n), Kind::None) => {
@@ -559,7 +590,7 @@ impl Selector<'_> {
         };
         if matches!(
             op,
-            Op::Get(_) | Op::Set(_) | Op::Delete(_) | Op::Call | Op::CallNamed(_)
+            Op::Get(_) | Op::Special(_) | Op::Set(_) | Op::Delete(_) | Op::Call | Op::CallNamed(_)
         ) && frame.fact(args[0]).kind().is_none()
         {
             let operand = self.choose(frame.fact(args[0]))?;
@@ -578,6 +609,14 @@ impl Selector<'_> {
             Op::Float(n) => Action::Float(n),
             Op::Str(n) => Action::Text(n),
             Op::Format(mode) => Action::Format(mode),
+            Op::Output => Action::Output,
+            Op::Require(contract) => Action::Require(contract),
+            Op::Special(hook) => {
+                let Some(Kind::Record(c)) = frame.fact(args[0]).without(Kind::None).kind() else {
+                    return Err("special lookup needs a record".into());
+                };
+                self.special_method(c, hook)?
+            }
             Op::JoinText => Action::JoinText,
             Op::Bool(b) => Action::Flag(b),
             Op::Function(f) => Action::Function(f),
@@ -691,6 +730,7 @@ impl Selector<'_> {
             }
             Op::Compare(c) => Action::Compare(c),
             Op::Truth => Action::Truth,
+            Op::Matches(c) => Action::Matches(c),
             Op::FitsIndex(max) => Action::FitsIndex(max),
             Op::Tuple => Action::Tuple,
             Op::List => Action::List,

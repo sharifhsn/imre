@@ -759,3 +759,33 @@ The second used the same compiler as the full comparison, with
 36,508,099 and 36,508,260 instructions against 64,339,406 for portable
 Codon. Separate per-run timings, compiler digests and RSS probes are
 provided alongside the samples.
+
+## Float record baseline
+
+Run the upstream serial float source with `integer_modes.py` and
+`rewrite/compare.py` using `--case float --rounds 6`, the saved
+reference compiler and runtime for the former, and the latter's
+`--base` set to the first result directory. Both programs take the
+same `--apps` directory. Compare every coordinate byte for byte to
+CPython 3.14.5 and check the positive timing line separately. No change
+to the ten million input count or the ordered floating-point operations.
+
+[Baseline](baseline-float/float/summary.json) and CPU 4 paired samples
+from the first working protocol implementation, before the final print
+delimiter check. Times are wall medians in ms. Both policies had a
+16,936 byte executable and peak RSS of 496,640 KiB.
+
+| Policy | Saved Imre | Rewrite | Codon | Rewrite wins vs Codon | Rewrite instructions |
+|---|---:|---:|---:|---:|---:|
+| [Python](protocol-dispatch/float/python/samples.json) | 254.95 | 1492.10 | 1341.77 | 2/6 | 5,737,026,494 |
+| [wrap64](protocol-dispatch/float/wrap64/samples.json) | 383.13 | 2105.55 | 2076.19 | 4/6 | 5,736,975,187 |
+
+The host was shared with verification. The two series have identical
+candidate executable hashes. Substantial changes across series affect
+the baseline and Codon as well. Compare within a series. Neither is an
+established win. Both traces report 10,000,003 calls to `GC_malloc`.
+Do not add the nested allocator counts. The pre-rewrite compiler
+streamed this input with 1,818,236,318 instructions in default mode and
+3,232 KiB peak RSS. Portable Codon retired 5,650,273,916 instructions
+under Callgrind. Ordinary release Codon used 502,472 KiB. CPython
+used 2,045,824 KiB.

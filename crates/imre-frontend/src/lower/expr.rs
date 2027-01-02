@@ -19,6 +19,56 @@ fn compare(op: ast::CmpOp) -> Compare {
 }
 
 impl<'ast> Lower<'_, 'ast, '_> {
+    /// Feed short-circuit exits directly to the consumer. A false
+    /// object in `a and b or c` must not be tested a second time.
+    /// Only edges to a value join carry an argument. Its final operand
+    /// needs no truth conversion, even if that conversion could raise.
+    fn logical(&mut self, e: Expr<'ast>, yes: BlockId, no: BlockId, carry: Option<BlockId>) {
+        let at = span(e);
+        match e.classify() {
+            E::BoolOp(op) => {
+                let mut parts = op.values().iter().peekable();
+                while let Some(part) = parts.next() {
+                    if parts.peek().is_none() {
+                        self.logical(part, yes, no, carry);
+                        break;
+                    }
+                    let next = self.ssa.block();
+                    if op.op() == ast::BoolOp::And {
+                        self.logical(part, next, no, carry);
+                    } else {
+                        self.logical(part, yes, next, carry);
+                    }
+                    self.ssa.enter(next);
+                }
+            }
+            E::UnaryOp(u) if carry.is_none() && u.op() == ast::UnaryOp::Not => {
+                self.condition(u.operand(), no, yes);
+            }
+            E::If(choice) if carry.is_none() => {
+                let a = self.ssa.block();
+                let b = self.ssa.block();
+                self.condition(choice.test(), a, b);
+                self.ssa.enter(a);
+                self.condition(choice.body(), yes, no);
+                self.ssa.enter(b);
+                self.condition(choice.orelse(), yes, no);
+            }
+            _ => {
+                let value = self.expr(e);
+                if yes == no && carry == Some(yes) {
+                    self.ssa.jump(yes, &[value], at);
+                } else {
+                    self.ssa.choose(value, yes, no, carry, at);
+                }
+            }
+        }
+    }
+
+    pub(super) fn condition(&mut self, test: Expr<'ast>, yes: BlockId, no: BlockId) {
+        self.logical(test, yes, no, None);
+    }
+
     pub(super) fn expr(&mut self, e: Expr<'ast>) -> Value {
         let at = span(e);
         match e.classify() {
@@ -99,23 +149,10 @@ impl<'ast> Lower<'_, 'ast, '_> {
                 };
                 self.ssa.emit(op, &args, at)
             }
-            E::BoolOp(boolop) => {
+            E::BoolOp(_) => {
                 let join = self.ssa.block();
                 let out = self.ssa.builder.param(join, at);
-                let mut iter = boolop.values().iter().peekable();
-                while let Some(node) = iter.next() {
-                    let value = self.expr(node);
-                    if iter.peek().is_some() {
-                        self.ssa.short_circuit(
-                            value,
-                            boolop.op() == ast::BoolOp::Or,
-                            join,
-                            span(node),
-                        );
-                    } else {
-                        self.ssa.jump(join, &[value], at);
-                    }
-                }
+                self.logical(e, join, join, Some(join));
                 self.ssa.enter(join);
                 out
             }
@@ -137,19 +174,19 @@ impl<'ast> Lower<'_, 'ast, '_> {
                         let target = self.ssa.block();
                         (target, self.ssa.builder.param(target, at))
                     });
-                    self.ssa.short_circuit(v, false, target, at);
+                    let next = self.ssa.block();
+                    self.ssa.choose(v, next, target, Some(target), at);
+                    self.ssa.enter(next);
                     left = right;
                 }
                 unreachable!("valid comparison has an operator")
             }
             E::If(choice) => {
-                let v = self.expr(choice.test());
-                let condition = self.truth(v, span(choice.test()));
                 let yes = self.ssa.block();
                 let no = self.ssa.block();
                 let join = self.ssa.block();
                 let out = self.ssa.builder.param(join, at);
-                self.ssa.branch(condition, yes, no, at);
+                self.condition(choice.test(), yes, no);
                 for (block, node) in [(yes, choice.body()), (no, choice.orelse())] {
                     self.ssa.enter(block);
                     let value = self.expr(node);
@@ -320,10 +357,8 @@ impl<'ast> Lower<'_, 'ast, '_> {
         let at = span(gen_);
         let (header, exhausted) = self.begin_for(source, gen_.target(), at);
         for test in gen_.ifs() {
-            let value = self.expr(test);
-            let truth = self.truth(value, span(test));
             let keep = self.ssa.block();
-            self.ssa.branch(truth, keep, header, span(test));
+            self.condition(test, keep, header);
             self.ssa.enter(keep);
         }
         if let Some(next) = c.generators().get(i + 1) {

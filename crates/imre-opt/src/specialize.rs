@@ -302,6 +302,7 @@ pub fn specialize(
 ) -> Result<(Analysis, Statistics), String> {
     let mut a = analyze(p, policy)?;
     let mut stats = Statistics::default();
+    expand_semantics(p, &mut a, &mut stats, policy)?;
     let mut budget = budget.unwrap_or_else(|| Budget::for_program(p, &a));
     crate::guards::specialize(p, &mut a, &mut budget, &mut stats)?;
     let mut cache = BTreeMap::new();
@@ -313,12 +314,35 @@ pub fn specialize(
         stats.specialization_rounds += 1;
         a = analyze(p, policy)?;
     }
-    if a.issues.is_empty() {
-        stats.expanded_folds = crate::folds::expand(p, &a)?;
-        if stats.expanded_folds != 0 {
-            drop(a);
-            a = analyze(p, policy)?;
-        }
+    if stats.specialization_rounds != 0 || stats.guarded_regions != 0 {
+        expand_semantics(p, &mut a, &mut stats, policy)?;
     }
     Ok((a, stats))
+}
+
+/// A hook can reach another hook, and a consumer such as any can
+/// introduce more truth tests. Every edit consumes a semantic operation
+/// or removes a class from the remaining alternatives of that operation.
+fn expand_semantics(
+    p: &mut VerifiedProgram,
+    a: &mut Analysis,
+    stats: &mut Statistics,
+    policy: Policy,
+) -> Result<(), String> {
+    loop {
+        let methods = crate::protocols::expand(p, a)?;
+        stats.expanded_protocols += methods;
+        if methods == 0 {
+            if !a.issues.is_empty() {
+                break;
+            }
+            let folds = crate::folds::expand(p, a)?;
+            stats.expanded_folds += folds;
+            if folds == 0 {
+                break;
+            }
+        }
+        *a = analyze(p, policy)?;
+    }
+    Ok(())
 }

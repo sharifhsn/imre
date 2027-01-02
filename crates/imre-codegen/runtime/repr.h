@@ -19,6 +19,30 @@ static uint32_t codepoint(text c) {
     for (word i=1;i<c.n;i++) v=(v<<6)|(b[i]&63u);
     return v;
 }
+static word escape_code(char *p, word used, uint32_t v) {
+    p[used++]='\\';
+    p[used++]=v<256 ? 'x' : v<65536 ? 'u' : 'U';
+    int digits=v<256 ? 2 : v<65536 ? 4 : 8;
+    while(digits) p[used++]="0123456789abcdef"[(v>>(4*--digits))&15];
+    return used;
+}
+// A user __repr__ already produced the punctuation. ascii() escapes
+// non-ASCII characters only, including inside an unquoted result.
+static text ascii_repr(text s) {
+    word pos=0;
+    while (pos<s.n && (unsigned char)s.p[pos]<128) ++pos;
+    if (pos==s.n) return s;
+    if (s.n>INT64_MAX/4) fail("OverflowError","repr string too long");
+    char *dst=atomic_heap((size_t)s.n*4);
+    memcpy(dst,s.p,(size_t)pos);
+    word used=pos;
+    while(pos<s.n){
+        text c=text_next(s,&pos);
+        if(c.n==1) dst[used++]=*c.p;
+        else used=escape_code(dst,used,codepoint(c));
+    }
+    return (text){dst,used};
+}
 static text quote_text(text s,bool ascii) {
     bool single=false, pair=false;
     for (word i=0; i<s.n; i++) {
@@ -38,10 +62,7 @@ static text quote_text(text s,bool ascii) {
             p[used++]='\\';
             p[used++]=v=='\t'?'t':v=='\n'?'n':v=='\r'?'r':(char)v;
         } else if ((ascii && v>=128) || !printable_code(v)) {
-            p[used++]='\\';
-            p[used++]=v<256 ? 'x' : v<65536 ? 'u' : 'U';
-            int digits=v<256 ? 2 : v<65536 ? 4 : 8;
-            while(digits) p[used++]="0123456789abcdef"[(v>>(4*--digits))&15];
+            used=escape_code(p,used,v);
         } else {
             memcpy(p+used,c.p,(size_t)c.n);
             used+=c.n;

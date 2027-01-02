@@ -588,3 +588,52 @@ fixed lengths and the Unicode comparison window in the fork's
 This crate has no parser or database dependency. Only valid offsets
 are evaluated, even at a signed minimum step. The algorithms can
 therefore be used without assuming the machine layout of Python values.
+
+## Implicit operations and type slots
+
+An implicit call and a user-written attribute access have different
+receivers for lookup. [CPython 31863](https://github.com/python/cpython/pull/31863)
+gives a small case involving `str`. The API debate in
+[144990](https://github.com/python/cpython/pull/144990) distinguishes
+retrieving a descriptor from binding it, and
+[148432](https://github.com/python/cpython/pull/148432) explores folding
+a lookup when the type is stable. The compiler must still observe a
+later change of the class or a builtin alias. Reading the same symbol
+on the instance would incorrectly admit an instance shadow.
+
+ty [26711](https://github.com/astral-sh/ruff/pull/26711) and
+[26713](https://github.com/astral-sh/ruff/pull/26713) explain why a
+blanket callable-as-descriptor rule loses information during specialization.
+[28833](https://github.com/astral-sh/ruff/pull/28833) and
+[28214](https://github.com/astral-sh/ruff/pull/28214) preserve narrowed
+receivers and unions of results. [27090](https://github.com/astral-sh/ruff/pull/27090)
+emphasizes diagnostics for implicit calls. Use the operation's source
+span throughout expansion. Bind a specific receiver at the class slot,
+reuse normal argument binding and verify the return contract **after**
+calling. A guard may split a receiver without implying a single return
+type. This rule applies even if all observed calls use one class.
+
+## Streaming a private collection
+
+[Codon 862](https://github.com/exaloop/codon/pull/862) expands array
+fusion to reductions. [794](https://github.com/exaloop/codon/pull/794)
+and [703](https://github.com/exaloop/codon/pull/703) show how residual
+helpers and coercion mistakes can defeat that approach. Keep arithmetic
+in the ordinary checked semantic operations. Verify the generated code
+for allocation traffic and surviving helper calls. Julia
+[49228](https://github.com/JuliaLang/julia/pull/49228) discusses duplicated
+work from excessive fusion, while
+[31300](https://github.com/JuliaLang/julia/pull/31300) considers evaluating
+an aliased destination once. Each stage must visit each input exactly
+once, even when a subsequent stage has no use for a field.
+
+[LLVM 203460](https://github.com/llvm/llvm-project/pull/203460) illustrates
+the danger of moving a call across iterations, including calls that do
+not write memory. [254127](https://github.com/llvm/llvm-project/pull/254127)
+considers the cost of complete chains when neighboring loops in isolation
+show little reuse. MLIR's [alias discussion](https://github.com/llvm/llvm-project/pull/257965)
+and [non-affine counterexample](https://github.com/llvm/llvm-project/pull/258085)
+motivate accounting for **every** collection use. Reject an unclassified
+alias or call. Even in a private region two fallible stages can reverse
+the first visible exception. Preserve stage-local order and require a
+proof that all but at most one stage are total on the proposed inputs.

@@ -366,10 +366,6 @@ impl<'ast> Lower<'_, 'ast, '_> {
         self.unit.definitions.push((code, name));
         (id, self.ssa.emit(Op::Function(id), &defaults, at))
     }
-
-    fn truth(&mut self, v: Value, at: Span) -> Value {
-        self.ssa.emit(Op::Truth, &[v], at)
-    }
 }
 
 fn binary(op: ast::Operator) -> Binary {

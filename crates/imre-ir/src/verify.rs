@@ -237,6 +237,11 @@ fn verify_function(program: &Program, fun: &crate::Function) -> Result<(), Strin
                 return Err("invalid callee".into());
             }
             Op::Function(f) => references |= !program.function(f).captures.is_empty(),
+            Op::Matches(crate::Alternative::Record(c))
+                if program.classes.get(c.index()).is_none() =>
+            {
+                return Err("invalid record test".into());
+            }
             Op::Class(c)
                 if program.classes.get(c.index()).is_none_or(|class| {
                     class.file != fun.file

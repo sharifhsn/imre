@@ -125,3 +125,22 @@ impl Analysis {
         })
     }
 }
+
+impl Analysis {
+    /// One source of truth for static protocol selection. The solver
+    /// subscribes to every relevant class slot, including absent ones.
+    pub fn protocol(&self, p: &Program, class: Class, op: imre_ir::Protocol) -> Resolution {
+        if let Some(higher) = op.prerequisite()
+            && self.special(p, class, higher) != Resolution::Absent
+        {
+            return Resolution::Guarded;
+        }
+        for &member in op.members() {
+            let result = self.special(p, class, member);
+            if result != Resolution::Absent {
+                return result;
+            }
+        }
+        Resolution::Absent
+    }
+}

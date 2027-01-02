@@ -669,3 +669,33 @@ analysis with the Python 3.14 library went from 1,019 reports at 979
 distinct sites to 972 at 933 distinct sites. Six fewer functions are
 reachable after resolving platform gates. Counts depend on what is
 reachable and can increase when more code is understood.
+
+## Implicit calls
+
+The semantic optimizer now opens non-handler operations into ordinary
+blocks and calls. Type-slot lookup has its own operation. Python
+argument binding, target resolution, effects and result flow are shared
+with explicit calls. Each finite class arm uses a refined receiver.
+Unmatched values retain the original operation. A newly reached method
+may change globals, collection contents or another builtin alias.
+Re-solve to expose those paths, including calls introduced by `any`
+and `all`. The physical verifier independently checks class slots
+and return contracts. A method with unstable binding or unsupported
+descriptor behavior can still prevent code generation.
+
+The first clients are `__bool__`, `__len__`, `__repr__`,
+`__str__` and empty-spec `__format__` in formatted strings. Implicit
+lookup ignores instance shadows. Printing evaluates arguments before
+converting the first item, then interleaves conversions and writes.
+The frontend preserves short-circuit destinations so a condition need
+not invoke an effectful truth hook twice. The tests include a truth
+method replacing a global alias for `any`, expanding a collection in a
+representation method, inherited methods, compound conditions, invalid
+returns, and a divergent overflow oracle.
+
+The original float program now runs and gives the exact CPython answer
+in both policies. [Measurements](../../benchmarks/rewrite/README.md#float-record-baseline)
+show that the rewrite currently retains the full private list.
+Black with the Python library reaches 297 of 12,214 functions and has
+960 reports at 921 distinct sites. Some functions became unreachable
+with the new short-circuit edges. This is a diagnostic sample only.

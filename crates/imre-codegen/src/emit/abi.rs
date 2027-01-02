@@ -77,7 +77,8 @@ impl Modules {
                     );
                 }
                 Action::Member(Member::Affix(_)) => slices = true,
-                Action::Format(Presentation::Ascii | Presentation::Repr)
+                Action::Require(Contract::Text(Presentation::Ascii))
+                | Action::Format(Presentation::Ascii | Presentation::Repr)
                 | Action::Native(Builtin::Repr | Builtin::Ascii) => {
                     repr = true;
                     strings = true;

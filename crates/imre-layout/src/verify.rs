@@ -267,6 +267,22 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                             }
                         }
                         Action::Lookup { candidates, .. } => {
+                            if let Op::Special(op) = body.op(v) {
+                                let (Layout::Record(c) | Layout::Nullable(c)) =
+                                    p.types.get(input_type())
+                                else {
+                                    return Err(err("protocol on non-record".into()));
+                                };
+                                if candidates.len() != 1
+                                    || candidates[0].bound.is_none()
+                                    || a.protocol(p.program, *c, op)
+                                        != imre_analysis::Resolution::Fixed(candidates[0].slot)
+                                {
+                                    return Err(err(
+                                        "implicit method does not match its class slot".into(),
+                                    ));
+                                }
+                            }
                             if candidates.is_empty() {
                                 return Err(err("empty lookup".into()));
                             }
@@ -502,6 +518,20 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                         Action::Local(_) if plan.ty(args[0]) != Ty::UNBOUND => {
                             conversion(p, plan.ty(args[0]), inst.ty).map_err(err)?;
                         }
+                        Action::Output if body.op(v) != Op::Output || inst.ty != Ty::NONE => {
+                            return Err(err("invalid output action".into()));
+                        }
+                        Action::Require(rule) => {
+                            let expected = match rule {
+                                imre_ir::Contract::Bool => Ty::BOOL,
+                                imre_ir::Contract::Length => Ty::WORD,
+                                imre_ir::Contract::Text(_)
+                                | imre_ir::Contract::Delimiter { .. } => Ty::TEXT,
+                            };
+                            if body.op(v) != Op::Require(*rule) || inst.ty != expected {
+                                return Err(err("invalid protocol result check".into()));
+                            }
+                        }
                         Action::Format(mode) => {
                             if body.op(v) != Op::Format(*mode) || inst.ty != Ty::TEXT {
                                 return Err(err("invalid formatted value".into()));
@@ -518,6 +548,11 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                                 || !matches!((plan.ty(args[0]),plan.ty(args[1])),(Ty::TEXT,n)|(n,Ty::TEXT) if n.integer())
                             {
                                 return Err(err("expected one text and one integer".into()));
+                            }
+                        }
+                        Action::Matches(c) => {
+                            if body.op(v) != Op::Matches(*c) || inst.ty != Ty::BOOL {
+                                return Err(err("invalid alternative test".into()));
                             }
                         }
                         Action::FitsIndex(max) => {

@@ -1,7 +1,7 @@
 use super::*;
 
 impl Emit<'_> {
-    fn print(&self, x: &View) -> ResultC<String> {
+    pub(super) fn print(&self, x: &View) -> ResultC<String> {
         self.each(x, |x| {
             let s = &x.code;
             Ok(match x.ty {

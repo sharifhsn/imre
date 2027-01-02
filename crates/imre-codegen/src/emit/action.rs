@@ -198,6 +198,8 @@ impl Emit<'_> {
                 format!("from_bits(UINT64_C({}))", value.to_bits())
             }
             Format(mode) => self.formatted(*mode, &args[0])?,
+            Require(rule) => self.require(*rule, &args[0])?,
+            Output => format!("({},0)", self.print(&args[0])?),
             JoinText => self.join_text(args),
             RepeatText => {
                 let (s, n) = if args[0].ty == Ty::TEXT {
@@ -486,6 +488,15 @@ impl Emit<'_> {
             Binary(op, path) => self.planned_binary(*op, *path, &args[0], &args[1], dst)?,
             Compare(op) => self.compare(*op, &args[0], &args[1])?,
             Truth => self.truth(&args[0])?,
+            Matches(tag) => self.each(&args[0], |x| {
+                let expected = imre_analysis::Kind::from(*tag);
+                Ok(match self.layout(x.ty) {
+                    Layout::Nullable(c) if expected == imre_analysis::Kind::Record(*c) => {
+                        format!("({}!=NULL)", x.code)
+                    }
+                    other => (other.exact_kind() == Some(expected)).to_string(),
+                })
+            })?,
             FitsIndex(limit) => {
                 let s = &args[0].code;
                 if args[0].ty == Ty::INTEGER {

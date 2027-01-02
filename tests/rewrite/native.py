@@ -24,6 +24,182 @@ def lines(*rows):
 
 
 SAME = {
+    "hook-delimiter": """
+        class T:
+            def __repr__(self): return '#'
+        for s in [None,"!"]:
+            print(T(),T(),sep=s,end=s)
+            print(1,2,sep=s,end=s)
+    """,
+    "hook-alias-change": """
+        def instead(x):
+            print("alternate")
+        show=print
+        class X:
+            def __repr__(self):
+                global show
+                show=instead
+                return "first"
+        x=X()
+        show(x)
+        show(x)
+    """,
+    "hook-change-arity": """
+        def other(values): return False
+        test=any
+        class X:
+            def __bool__(self):
+                global test
+                test=other
+                return True
+        values=[X()]
+        print(test(values),test(values))
+    """,
+    "hook-late-kind": """
+        class A:
+            def __init__(self): self.values=[self]
+            def __bool__(self):
+                self.values.append("new")
+                return True
+            def __str__(self): return "old"
+        a=A()
+        print(a.values[0])
+        if a: print(a.values[1])
+    """,
+    "hook-mixed-payloads": """
+        class Zero:
+            def __len__(self): return 0
+            def __str__(self): return "zero"
+        class Yes:
+            def __bool__(self): return True
+            def __repr__(self): return "yes"
+            def __format__(self,spec): return "formatted"
+        for x in [Zero(), True, 0, Yes(), "a", None]:
+            print(x, f"{x}", bool(x), not x)
+            if x: print("taken")
+    """,
+    "hook-consumers": """
+        class A:
+            def __init__(self,x): self.x=x
+            def __bool__(self):
+                print('bool',self.x)
+                return self.x
+        class B:
+            def __len__(self):
+                print('len')
+                return 1
+        x=[A(False), B(), A(True)]
+        print(any(x), all(x))
+        print(all([B(),B()]))
+    """,
+    "hook-bool-order": """
+        class A:
+            def __init__(self,x): self.x=x
+            def __bool__(self):
+                print('test', self.x)
+                return self.x
+            def __repr__(self): return str(self.x)
+        a,b = A(False), A(True)
+        if a and b or a: print("failed")
+        print((a and b) or a)
+        print(not (a and b))
+        if not (a and b): print("ok")
+        print(2 if (b or a) and b else 9)
+        print(len([x for x in [a,b] if x and b]))
+        while a and b: print("failed")
+    """,
+    "hook-side-effect": """
+        class Appender:
+            def __init__(self): self.items=[self]
+            def __repr__(self):
+                self.items.append(None)
+                return "x"
+        a=Appender()
+        print(a.items[0])
+        print(a.items[1])
+    """,
+    "hook-implicit": """
+        class Parent:
+            def __repr__(self): return f"é{self.n}😊'"
+            def __init__(self, n): self.n=n
+        class Child(Parent):
+            def __str__(self): return "child"
+        for a in [Parent(1), Child(2)]:
+            print(a, str(a), repr(a), ascii(a), f"({a}){a!s} {a!a} {a!r}")
+    """,
+    "hook-shadow": """
+        class Tag:
+            def __str__(self): return "class"
+            def __len__(self): return 0
+        def shadow(): return "instance"
+        v=Tag()
+        v.__str__=shadow
+        v.__len__=shadow
+        print(str(v), v.__str__(), len(v), bool(v), v.__len__())
+    """,
+    "hook-order": """
+        class Echo:
+            def __init__(self,n): self.n=n
+            def __str__(self):
+                print('see',self.n,end='.')
+                return str(self.n)
+        def arg(n):
+            print("arg",n,end='!')
+            return Echo(n)
+        print("a",arg(1),arg(2),123,sep="+",end="?")
+        print(arg(3),sep=None,end=None)
+    """,
+    "hook-format": """
+        class Example:
+            def __str__(self): return "str"
+            def __format__(self, spec): return "fmt" + spec
+            def __repr__(self): return "repr"
+        x=Example()
+        print(f"{x} {x!s} {x!r} {x!a}")
+    """,
+    "hook-boolean": """
+        class Maybe:
+            def __init__(self,n): self.n=n
+            def __len__(self):
+                print('length')
+                return self.n
+            def __bool__(self):
+                print('bool')
+                return self.n == 0
+        for m in [Maybe(0), Maybe(1)]:
+            print(len(m), bool(m), not m)
+            if m: print('yes')
+            print(m and 4 or 1)
+    """,
+    "hook-optional": """
+        class OnlyLen:
+            def __init__(self,n): self.n=n
+            def __len__(self): return self.n
+            def __repr__(self): return str(self.n)
+        def show(item):
+            print(item, bool(item), not item, f"{item!a}")
+            if item: print('yes')
+        show(OnlyLen(0))
+        show(None)
+        show(OnlyLen(4))
+    """,
+    "hook-aliased": """
+        class A:
+            def __len__(self): return True
+            def __repr__(self): return "💻"
+        a=A()
+        f=len
+        g=ascii
+        print(f(a),g(a),repr(a),not a)
+    """,
+    "hook-expansion-chain": """
+        class A:
+            def __init__(self,x): self.x=x
+            def __str__(self): return str(self.x)
+        class B:
+            def __str__(self): return 'B'
+        print(A(B()))
+    """,
     "slice-insert-delete": """
         def mutate(a,b,step):
             x=list(range(6))
@@ -1601,6 +1777,16 @@ SAME = {
 X = 2**63 - 1
 MIN = -(2**63)
 CASES = {
+    "hook-wide-len": (
+        """
+        class C:
+            def __len__(self): return (1 << 80)+7
+        print(len(C()))
+    """,
+        (),
+        b"7\n",
+        "OverflowError",
+    ),
     "slice-huge": (
         """
         n=2**120+1
@@ -1861,6 +2047,76 @@ CASES = {
     ),
 }
 ERRORS = {
+    "hook-delimiter-error": (
+        """
+        class T:
+            def __repr__(self): return '#'
+        print(T(),sep=4)
+    """,
+        "TypeError",
+    ),
+    "hook-object-error": (
+        """
+        class T:
+            def __repr__(self): return self
+        print(T())
+    """,
+        "TypeError",
+    ),
+    "hook-bad-str": (
+        """
+        class A:
+            def __str__(self): return 1
+        a=A()
+        print(str(a))
+    """,
+        "TypeError",
+    ),
+    "hook-bad-repr": (
+        """
+        class A:
+            def __repr__(self): return None
+        a=A()
+        print(ascii(a))
+    """,
+        "TypeError",
+    ),
+    "hook-bad-format": (
+        """
+        class A:
+            def __format__(self,spec): return 0
+        a=A()
+        print(f"{a}")
+    """,
+        "TypeError",
+    ),
+    "hook-bad-bool": (
+        """
+        class A:
+            def __bool__(self): return 1
+        a=A()
+        print(not a)
+    """,
+        "TypeError",
+    ),
+    "hook-bad-len": (
+        """
+        class A:
+            def __len__(self): return -1
+        a=A()
+        print(bool(a))
+    """,
+        "ValueError",
+    ),
+    "hook-bad-length": (
+        """
+        class A:
+            def __len__(self): return None
+        a=A()
+        print(len(a))
+    """,
+        "TypeError",
+    ),
     "len-none": (
         """
         print(len(None))

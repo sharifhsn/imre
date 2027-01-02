@@ -231,15 +231,24 @@ impl Builder {
         next
     }
 
-    /// Expand a call into explicit control flow after all arguments have
-    /// been evaluated. Existing uses now refer to the continuation parameter.
-    /// Work backwards for multiple calls in one original block.
     pub fn open_call(&mut self, block: BlockId, value: Value) -> Result<BlockId, String> {
         let inst = self.body.inst(value);
-        if !matches!(inst.op, Op::Call | Op::CallNamed(_))
-            || matches!(inst.unwind, Unwind::Handler(_))
-        {
+        if !matches!(inst.op, Op::Call | Op::CallNamed(_)) {
             return Err("expected a call without a local handler".into());
+        }
+        self.open_operation(block, value)
+    }
+
+    /// Replace a value-producing operation by explicit control flow.
+    /// Arguments remain before the split. Uses refer to the continuation
+    /// parameter. Work backwards for edits in the same original block.
+    pub fn open_operation(&mut self, block: BlockId, value: Value) -> Result<BlockId, String> {
+        let inst = self.body.inst(value);
+        if matches!(inst.unwind, Unwind::Handler(_))
+            || inst.op == Op::Param
+            || !self.blocks[block.index()].ops.contains(&value)
+        {
+            return Err("expected an operation without a local handler".into());
         }
         let continuation = self.split_after(block, value);
         self.blocks[block.index()].ops.pop();

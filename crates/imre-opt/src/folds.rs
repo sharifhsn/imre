@@ -14,6 +14,7 @@ enum Consumer {
     Stop(bool),
 }
 struct Fold {
+    builtin: Builtin,
     source: Value,
     consumer: Consumer,
     empty: bool,
@@ -99,6 +100,7 @@ fn resolve(p: &Program, a: &Analysis, frame: &Frame, body: &Body, v: Value) -> O
         _ => return None,
     };
     Some(Fold {
+        builtin: operation,
         source,
         consumer,
         empty,
@@ -117,7 +119,7 @@ pub(super) fn expand(p: &mut VerifiedProgram, a: &Analysis) -> Result<usize, Str
             for &v in body.ops(b).iter().rev() {
                 if let Some(fold) = resolve(p, a, frame, body, v) {
                     let builder = edit.get_or_insert_with(|| Builder::edit(body));
-                    let exit = builder.open_call(b, v)?;
+                    let (b, exit) = crate::open_builtin(builder, body, b, v, fold.builtin)?;
                     fold.apply(builder, b, exit, constants, body.span(v));
                     count += 1;
                 }

@@ -121,6 +121,14 @@ impl Emit<'_> {
         Ok(match self.layout(x.ty) {
             Variant(_) => self.each(x, |arm| self.truth(arm))?,
             None => "false".into(),
+            Record(c) | Nullable(c)
+                if ["__bool__", "__len__"].into_iter().any(|hook| {
+                    self.p.analysis.special(self.p.program, *c, hook)
+                        != imre_analysis::Resolution::Absent
+                }) =>
+            {
+                return Err("unresolved truth protocol".into());
+            }
             Bool | Word | Float | Nullable(_) => format!("(({s})!=0)"),
             Integer => format!("int_truth({s})"),
             Text => format!("(({s}).n!=0)"),

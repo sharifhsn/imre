@@ -175,11 +175,9 @@ impl<'ast> Lower<'_, 'ast, '_> {
                 let head = self.ssa.block();
                 self.ssa.jump(head, &[], at);
                 self.ssa.enter(head);
-                let v = self.expr(w.test());
-                let test = self.truth(v, span(w.test()));
                 let body = self.ssa.block();
                 let done = self.ssa.block();
-                self.ssa.branch(test, body, done, at);
+                self.condition(w.test(), body, done);
                 self.ssa.enter(body);
                 self.loop_body(head, w.body(), done, w.orelse(), at);
             }
@@ -268,11 +266,9 @@ impl<'ast> Lower<'_, 'ast, '_> {
                 self.suite(suite);
                 break;
             };
-            let v = self.expr(test);
-            let cond = self.truth(v, span(test));
             let yes = self.ssa.block();
             let no = self.ssa.block();
-            self.ssa.branch(cond, yes, no, span(test));
+            self.condition(test, yes, no);
             self.ssa.enter(yes);
             self.suite(suite);
             if self.ssa.current.is_some() {

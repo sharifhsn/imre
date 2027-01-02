@@ -26,7 +26,14 @@ pub(super) fn refine(
         }
         v == input
     };
-    if truth
+    if let Op::Matches(tag) = body.op(test)
+        && same(body.args(test)[0])
+    {
+        fact.kinds = fact.kinds.filtered(|k| (k == Kind::from(tag)) == truth);
+        if fact.bottom() {
+            *fact = Fact::default();
+        }
+    } else if truth
         && let Op::FitsIndex(limit) = body.op(test)
         && same(body.args(test)[0])
         && fact.kind() == Some(Kind::Int)

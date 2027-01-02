@@ -12,6 +12,13 @@ pub enum Op {
     Str(Symbol),
     /// Convert one expression before evaluating the next one.
     Format(Presentation),
+    /// Implicit method binding starts at the type and never consults
+    /// the instance namespace. The invocation remains an ordinary Call.
+    Special(Protocol),
+    /// Validate the result of an implicit method after the call.
+    Require(Contract),
+    /// A single already-evaluated component of standard output.
+    Output,
     JoinText,
     Function(Func),
     /// Internal lexical references are SSA values. Reading one is a
@@ -46,6 +53,8 @@ pub enum Op {
     Augment(Binary),
     Compare(Compare),
     Truth,
+    /// Exact type test. It never runs an instance check hook.
+    Matches(Alternative),
     /// Pure inclusive test for a nonnegative integer within a finite domain.
     FitsIndex(u32),
     Call,
@@ -301,6 +310,7 @@ impl Op {
                 | Builtin(_)
                 | Unbound(_)
                 | Fallback
+                | Matches(_)
                 | FitsIndex(_)
                 | Ready
                 | Item
@@ -316,9 +326,10 @@ impl Op {
             Param | None | Bool(_) | Int(_) | Float(_) | Str(_) | Import(_) | ImportChild(_)
             | Builtin(_) | Unbound(_) | DeleteGlobal(_) | Sent | Exception | Unsupported(_)
             | Cell(_) | Capture(_) => arity == 0,
-            FitsIndex(_) | Format(_) | ListBuilder | ReadLocal(_) | StoreGlobal(_) | Get(_)
-            | From(_) | Delete(_) | Unary(_) | Truth | Unpack(_) | Iter | Advance | Ready
-            | Item | Project(_) | ReadCell | DeleteCell => arity == 1,
+            Matches(_) | FitsIndex(_) | Format(_) | Special(_) | Require(_) | Output
+            | ListBuilder | ReadLocal(_) | StoreGlobal(_) | Get(_) | From(_) | Delete(_)
+            | Unary(_) | Truth | Unpack(_) | Iter | Advance | Ready | Item | Project(_)
+            | ReadCell | DeleteCell => arity == 1,
             Fallback | Set(_) | Binary(_) | Augment(_) | Compare(_) | Index | DeleteIndex
             | StoreCell => arity == 2,
             LoadGlobal(_) => arity <= 1,
@@ -357,4 +368,53 @@ pub fn slice_fields<T>(args: &[T]) -> Option<[Option<&T>; 3]> {
         [start, stop, step] => [Some(start), Some(stop), Some(step)],
         _ => return None,
     })
+}
+
+/// Implicit lookup is an ordered choice of hooks. Different signatures
+/// use distinct operations, even when the called function is shared.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Protocol {
+    Str,
+    DefaultStr,
+    Repr,
+    Format,
+    Length,
+    Bool,
+    TruthLength,
+}
+impl Protocol {
+    pub fn members(self) -> &'static [&'static str] {
+        match self {
+            Self::Str | Self::DefaultStr => &["__str__", "__repr__"],
+            Self::Repr => &["__repr__"],
+            Self::Format => &["__format__"],
+            Self::Length | Self::TruthLength => &["__len__"],
+            Self::Bool => &["__bool__"],
+        }
+    }
+    /// This fallback has a different signature or result requirement
+    /// from the operation which precedes it. Recheck absence after edits.
+    pub fn prerequisite(self) -> Option<&'static str> {
+        match self {
+            Self::DefaultStr => Some("__format__"),
+            Self::TruthLength => Some("__bool__"),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Contract {
+    Delimiter { end: bool },
+    Text(Presentation),
+    Length,
+    Bool,
+}
+
+/// Observable identities in a closed set of native alternatives.
+/// The test has no Python calls or user-defined equality semantics.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Alternative {
+    Record(Class),
+    Builtin(Builtin),
 }

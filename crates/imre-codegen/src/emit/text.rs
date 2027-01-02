@@ -37,4 +37,90 @@ impl Emit<'_> {
             .join(",");
         format!("join_text({},(text[]){{{parts}}})", args.len())
     }
+
+    fn result_kind(&self, ty: Ty) -> ResultC<&str> {
+        use imre_analysis::Kind;
+        let layout = self.layout(ty);
+        match layout.exact_kind() {
+            Some(Kind::Record(c)) => Ok(self.p.program.name(self.p.program.class(c).name)),
+            Some(Kind::Function(_)) => Ok("function"),
+            Some(Kind::Class(_)) => Ok("type"),
+            Some(Kind::Method(..)) => Ok("method"),
+            Some(Kind::Native(_) | Kind::Member(_)) => Ok("builtin_function_or_method"),
+            k => k
+                .and_then(Kind::noncallable)
+                .ok_or_else(|| format!("unresolved result type {layout:?}")),
+        }
+    }
+
+    pub(super) fn require(&self, rule: Contract, input: &View) -> ResultC<String> {
+        self.each(input, |x| self.require_arm(rule, x))
+    }
+
+    fn require_arm(&self, rule: Contract, x: &View) -> ResultC<String> {
+        let s = &x.code;
+        let invalid = |message: String, result: &str| -> ResultC<String> {
+            Ok(format!(
+                "(fail(\"TypeError\",{}),{result})",
+                quoted(&message)
+            ))
+        };
+        match rule {
+            Contract::Delimiter { end } => match x.ty {
+                Ty::TEXT => Ok(s.clone()),
+                Ty::NONE if end => Ok("(text){\"\\n\",1}".into()),
+                Ty::NONE => Ok("(text){\" \",1}".into()),
+                _ => {
+                    let name = if end { "end" } else { "sep" };
+                    let kind = self.result_kind(x.ty)?;
+                    invalid(
+                        format!("{name} must be None or a string, not {kind}"),
+                        "(text){0}",
+                    )
+                }
+            },
+            Contract::Bool if x.ty == Ty::BOOL => Ok(s.clone()),
+            Contract::Bool => {
+                let kind = self.result_kind(x.ty)?;
+                invalid(
+                    format!("__bool__ should return bool, returned {kind}"),
+                    "false",
+                )
+            }
+            Contract::Length => {
+                let value = match x.ty {
+                    Ty::INTEGER => format!(
+                        r#"(fits({s}) ? ({s}).w : (fail("OverflowError","cannot fit 'int' into an index-sized integer"),(word)0))"#
+                    ),
+                    Ty::WORD | Ty::BOOL => format!("(word)({s})"),
+                    _ => {
+                        let kind = self.result_kind(x.ty)?;
+                        return invalid(
+                            format!("'{kind}' object cannot be interpreted as an integer"),
+                            "(word)0",
+                        );
+                    }
+                };
+                Ok(format!(
+                    r#"(({value})<0 ? (fail("ValueError","__len__() should return >= 0"),(word)0) : {value})"#
+                ))
+            }
+            Contract::Text(mode) if x.ty == Ty::TEXT => Ok(if mode == Presentation::Ascii {
+                format!("ascii_repr({s})")
+            } else {
+                s.clone()
+            }),
+            Contract::Text(mode) => {
+                let kind = self.result_kind(x.ty)?;
+                let message = match mode {
+                    Presentation::Default => format!("__format__ must return a str, not {kind}"),
+                    Presentation::Repr | Presentation::Ascii => {
+                        format!("__repr__ returned non-string (type {kind})")
+                    }
+                    Presentation::Str => format!("__str__ returned non-string (type {kind})"),
+                };
+                invalid(message, "(text){0}")
+            }
+        }
+    }
 }

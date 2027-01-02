@@ -275,12 +275,11 @@ static inline word quote_octet(char *p, word n, unsigned char v, char q) {
 #ifdef IM_CAUGHT_LITERALS
 static inline void *atomic_heap(size_t n);
 #endif
-static _Noreturn void invalid_int(text s, bool binary) {
+static _Noreturn void invalid_literal(text s, bool binary, const char *prefix) {
 #ifdef IM_CAUGHT_LITERALS
-    const char prefix[]="invalid literal for int() with base 10: ";
-    if(s.n>(INT64_MAX-64)/4) fail("MemoryError","integer literal too large");
+    if(s.n>(INT64_MAX-64)/4) fail("MemoryError","numeric literal too large");
     char *p=(char*)atomic_heap((size_t)s.n*4+64);
-    word n=(word)sizeof(prefix)-1;
+    word n=(word)strlen(prefix);
     memcpy(p,prefix,(size_t)n);
     if(binary) p[n++]='b';
     char q=quote_mark(s);
@@ -293,7 +292,7 @@ static _Noreturn void invalid_int(text s, bool binary) {
     p[n++]=q;
     raise_error(make_error("ValueError",(text){p,n}));
 #else
-    fputs("ValueError: invalid literal for int() with base 10: ",stderr);
+    fprintf(stderr,"ValueError: %s",prefix);
     if (binary) {
         char q=quote_mark(s);
         fputc('b',stderr);
@@ -312,6 +311,9 @@ static _Noreturn void invalid_int(text s, bool binary) {
     fputc('\n',stderr);
     exit(1);
 #endif
+}
+static _Noreturn void invalid_int(text s, bool binary) {
+    invalid_literal(s,binary,"invalid literal for int() with base 10: ");
 }
 static inline bool ascii_space(char c) { return c==' ' || ('\t'<=c && c<='\r'); }
 static inline decimal parse_decimal(text s, bool binary) {
@@ -351,7 +353,7 @@ static inline int word_float_cmp(word x, double y) {
     return ((double)n>y)-((double)n<y);
 }
 static inline double float_divmod(double a,double b,bool quotient) {
-    if (!b) fail("ZeroDivisionError",quotient?"float floor division by zero":"float modulo");
+    if (!b) fail("ZeroDivisionError","division by zero");
     double r=fmod(a,b), d=(a-r)/b;
     if (r) {
         if ((b<0)!=(r<0)) {r+=b;d-=1;}
@@ -393,6 +395,14 @@ static inline text text_next(text s, word *offset) {
     *offset = end;
     return (text){s.p + first, end - first};
 }
+static uint32_t codepoint(text c) {
+    const unsigned char *b=(const unsigned char *)c.p;
+    if (c.n==1) return b[0];
+    if (c.n<2 || c.n>4) fail("UnicodeError","invalid code point");
+    uint32_t v=b[0] & (0x7fu>>c.n);
+    for (word i=1;i<c.n;i++) v=(v<<6)|(b[i]&63u);
+    return v;
+}
 static inline text text_at(text s, word index) {
     if (index < 0) {
         // Walk backwards without negating the minimum signed index.
@@ -410,15 +420,6 @@ static inline text text_at(text s, word index) {
         index--;
     }
     return text_next(s, &pos);
-}
-
-static double math_sqrt(double x) {
-    if (x<0) fail("ValueError","math domain error");
-    return sqrt(x);
-}
-static double math_log(double x) {
-    if (x<=0) fail("ValueError","math domain error");
-    return log(x);
 }
 
 // From 66! onward at least 64 factors of two divide the product.
@@ -440,11 +441,6 @@ static inline word factorial64(word n) {
     for (word i=21;i<=n;i++) result*=(bits)i;
     return signed_bits(result);
 }
-static inline double checked_angle(double x) {
-    if (isinf(x)) fail("ValueError","math domain error");
-    return x;
-}
-
 // Length-delimited spans can contain any byte, including 0x00. For
 // UTF-8 text a valid needle can only match at code point boundaries.
 static inline bool span_contains(text s, text part) {

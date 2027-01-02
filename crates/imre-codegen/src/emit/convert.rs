@@ -126,6 +126,7 @@ impl Emit<'_> {
             {
                 return Err("unresolved truth protocol".into());
             }
+            Complex=>format!("(({s}).real!=0 || ({s}).imag!=0)"),
             Bool | Word | Float | Nullable(_) => format!("(({s})!=0)"),
             Integer => format!("int_truth({s})"),
             Text | Bytes => format!("(({s}).n!=0)"),

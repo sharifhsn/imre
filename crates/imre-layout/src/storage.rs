@@ -17,6 +17,7 @@ impl Ty {
     pub const UNBOUND: Self = Self(8);
     pub const BYTES: Self = Self(9);
     pub const EXCEPTION: Self = Self(10);
+    pub const COMPLEX: Self = Self(11);
 
     pub fn span(self) -> bool {
         matches!(self, Self::TEXT | Self::BYTES)
@@ -95,6 +96,7 @@ pub enum Layout {
     Word,
     Integer,
     Float,
+    Complex,
     Text,
     Bytes,
     Exception,
@@ -139,6 +141,7 @@ impl Layout {
             Self::Bool => Kind::Bool,
             Self::Word | Self::Integer => Kind::Int,
             Self::Float => Kind::Float,
+            Self::Complex => Kind::Complex,
             Self::Text => Kind::Str,
             Self::Bytes => Kind::Bytes,
             Self::Exception => Kind::Exception,
@@ -189,6 +192,7 @@ impl Default for Types {
             Layout::Unbound,
             Layout::Bytes,
             Layout::Exception,
+            Layout::Complex,
         ] {
             types.insert(layout);
         }

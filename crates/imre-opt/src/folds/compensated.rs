@@ -105,7 +105,7 @@ impl Start {
         jump(w.e, residual, head, &[next, carry], loc);
 
         let changed = w.e.emit(finish, Op::Truth, &[lo], loc);
-        let finite = w.unary(finish, Builtin::IsFinite, lo);
+        let finite = w.unary(finish, Builtin::Math(imre_ir::native::Math::IsFinite), lo);
         let mut condition = w.bin(finish, And, changed, finite);
         // CPython uses ordinary addition when the initial integer
         // does not fit in Py_ssize_t. The high part already is that sum.

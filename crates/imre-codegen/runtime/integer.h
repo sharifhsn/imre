@@ -2,6 +2,7 @@
 // for normalized values outside the word interval. No heap mutation is ever
 // applied to an integer already visible to source code.
 #include <gmp.h>
+#define IM_WIDE 1
 typedef struct { word w; mpz_srcptr z; } integer;
 static void *gmp_grow(void *p, size_t old, size_t n) { (void)old; return resize(p,n); }
 static void gmp_drop(void *p, size_t n) { (void)n; GC_free(p); }

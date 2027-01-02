@@ -379,6 +379,17 @@ impl Emit<'_> {
                     return Err("integer literal incompatible with layout".into());
                 }
             }
+            Imaginary(n) => {
+                let im = text(*n)
+                    .parse::<f64>()
+                    .map_err(|_| "bad imaginary literal")?;
+                format!("cx(0,from_bits(UINT64_C({})))", im.to_bits())
+            }
+            ComplexPart { imaginary } => format!(
+                "({}).{}",
+                args[0].code,
+                if *imaginary { "imag" } else { "real" }
+            ),
             Float(n) => {
                 let value = text(*n).parse::<f64>().map_err(|_| "bad float literal")?;
                 format!("from_bits(UINT64_C({}))", value.to_bits())

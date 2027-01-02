@@ -113,7 +113,12 @@ impl<'ast> Lower<'_, 'ast, '_> {
                 let op = match n.value() {
                     ast::Number::Int(i) => Op::Int(self.intern(&i.to_string())),
                     ast::Number::Float(x) => Op::Float(self.intern(&x.to_string())),
-                    ast::Number::Complex { .. } => return self.unsupported(at, "complex literal"),
+                    ast::Number::Complex { real: 0.0, imag } => {
+                        Op::Imaginary(self.intern(&imag.to_string()))
+                    }
+                    ast::Number::Complex { .. } => {
+                        return self.unsupported(at, "non-imaginary numeric token");
+                    }
                 };
                 self.ssa.emit(op, &[], at)
             }

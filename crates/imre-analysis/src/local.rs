@@ -89,7 +89,11 @@ impl Analysis {
                             && number(frame, args[1])
                             && matches!(
                                 frame.fact(args[0]).kind(),
-                                Some(Kind::Native(Builtin::Sin | Builtin::Cos | Builtin::Sqrt))
+                                Some(Kind::Native(Builtin::Math(
+                                    imre_ir::native::Math::Sin
+                                        | imre_ir::native::Math::Cos
+                                        | imre_ir::native::Math::Sqrt
+                                )))
                             ) =>
                     {
                         result.may_raise = true;

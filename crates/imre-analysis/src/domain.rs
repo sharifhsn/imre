@@ -192,6 +192,7 @@ pub enum Kind {
     Bool,
     Int,
     Float,
+    Complex,
     Str,
     Bytes,
     Range,
@@ -240,6 +241,7 @@ impl Kind {
             Self::Bool => "bool",
             Self::Int => "int",
             Self::Float => "float",
+            Self::Complex => "complex",
             Self::Str => "str",
             Self::Bytes => "bytes",
             Self::Range => "range",
@@ -267,6 +269,7 @@ impl Kind {
             | Self::Bool
             | Self::Int
             | Self::Float
+            | Self::Complex
             | Self::Slice
             | Self::Module(_) => self.noncallable(),
             Self::Function(_) => Some("function"),

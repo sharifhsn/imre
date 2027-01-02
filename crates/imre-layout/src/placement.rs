@@ -231,7 +231,7 @@ impl Types {
             | Layout::Set(_)
             | Layout::DictView { .. }
             | Layout::Dict(..) => 8,
-            Layout::Integer | Layout::Text | Layout::Bytes => 16,
+            Layout::Integer | Layout::Text | Layout::Bytes | Layout::Complex => 16,
             _ => return None,
         })
     }

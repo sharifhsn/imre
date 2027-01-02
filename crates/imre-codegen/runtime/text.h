@@ -40,3 +40,11 @@ static text float_text(double x) {
     float_digits(x,p);
     return (text){p,(word)strlen(p)};
 }
+
+#ifdef IM_COMPLEX
+static inline text complex_text(im_complex z) {
+    char *buf=(char*)atomic_heap(136);
+    int n=cx_format(buf,z);
+    return (text){buf,n};
+}
+#endif

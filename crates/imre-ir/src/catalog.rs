@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Constant {
     Integer(i64),
+    Float(u64),
     Text(Symbol),
     Object(DataId),
 }
@@ -53,6 +54,19 @@ impl Catalog {
         BUILTIN_TEXT
             .into_iter()
             .find_map(|(n, text)| (n == name).then_some(text))
+    }
+    pub fn math(&mut self, names: &mut Names) {
+        use std::f64::consts::{E, PI, TAU};
+        let fields = [
+            ("pi", PI),
+            ("e", E),
+            ("tau", TAU),
+            ("inf", f64::INFINITY),
+            ("nan", f64::NAN),
+        ]
+        .map(|(name, x)| (name, Constant::Float(x.to_bits())));
+        let id = self.add(names, false, &fields);
+        self.modules.insert(names.intern("math"), id);
     }
     pub fn builtins(&mut self, names: &mut Names) {
         let fields = BUILTIN_TEXT.map(|(name, text)| (name, Constant::Text(names.intern(text))));

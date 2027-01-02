@@ -1532,3 +1532,16 @@ Atomic storage is valid only when the payload has no outgoing pointers.
 Short local slices can instead use budgeted caller or frame storage,
 with an exact managed allocation on spill. Resized aliases, unknown
 effects and builders with approximate sizes keep their growable buffers.
+
+## Complex numbers and scalar extension calls
+
+[CPython #124829](https://github.com/python/cpython/pull/124829)
+distinguishes adding a real scalar from adding a pair containing positive
+zero. Preserve operand direction, signed zeros and infinity recovery.
+[Codon](https://github.com/exaloop/codon/blob/e0cf82cc62ac48e70a458a2d4c6886410482be51/stdlib/internal/types/complex.codon)
+also specializes integral powers. Keep Python's final identity product
+where dropping it can change zero signs. [CPython #101492](https://github.com/python/cpython/pull/101492)
+and [#124299](https://github.com/python/cpython/pull/124299) illustrate
+the transition to argument-specific math errors. Preserve the special
+case for logarithms of large integers. Use the same evaluation order
+and Lanczos coefficients as CPython 3.14.5 for lgamma.

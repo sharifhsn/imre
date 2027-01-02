@@ -175,6 +175,14 @@ pub(super) fn compile(
     }
     // A module can re-export sys under any name. A read in another file
     // can then expose __main__ without a corresponding import statement.
+    if seen.iter().any(|m| m.as_str() == "math")
+        && !p
+            .names
+            .find("math")
+            .is_some_and(|m| p.modules.contains_key(&m))
+    {
+        p.catalog.math(&mut p.names);
+    }
     if imports_builtins {
         p.catalog.builtins(&mut p.names);
     }

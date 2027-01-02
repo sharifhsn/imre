@@ -15,6 +15,7 @@ impl Solver<'_> {
             Op::Int(n) => Fact::int(
                 literal_word(self.p.name(n), policy).map_or(Interval::full(wrap), Interval::point),
             ),
+            Op::Imaginary(_) => Fact::of(Kind::Complex),
             Op::Float(n) => Fact::real(
                 self.p
                     .name(n)
@@ -210,6 +211,9 @@ impl Solver<'_> {
             Op::Get(n) | Op::From(n) => self.get(site, &args[0], n),
             Op::Set(n) | Op::Delete(n) => self.write_attribute(site, &args[0], n, args.get(1)),
             Op::Unary(Unary::Not) => Fact::boolean(args[0].truth().map(|v| !v)),
+            Op::Unary(Unary::Pos | Unary::Neg) if args[0].kind() == Some(Kind::Complex) => {
+                Fact::of(Kind::Complex)
+            }
             Op::Unary(u) if args[0].kind() == Some(Kind::Float) => {
                 Fact::real(args[0].reals.unary(u))
             }
@@ -646,6 +650,7 @@ impl Solver<'_> {
                 k if let Some(result) = k.metadata(label).and_then(|m| m.result(k)) => {
                     Fact::of(result)
                 }
+                Kind::Complex if matches!(label, "real" | "imag") => Fact::of(Kind::Float),
                 k if let Some(projection) = k.native_projection(self.p, label) => {
                     use imre_ir::native::Projection;
                     match projection {
@@ -842,6 +847,14 @@ impl Solver<'_> {
                     } else {
                         Fact::int(a.interval.binary(op, b.interval, policy))
                     }
+                } else if (x == Kind::Complex && (y == Kind::Complex || y.numeric())
+                    || y == Kind::Complex && x.numeric())
+                    && matches!(op, Add | Sub | Mul | TrueDiv | Pow)
+                {
+                    if matches!(op, TrueDiv | Pow) || x.integer() || y.integer() {
+                        self.effect(Obs::Raise);
+                    }
+                    Fact::of(Kind::Complex)
                 } else if x.numeric() && y.numeric() {
                     // The ratio of two integers may be rounded directly.
                     // Model floating arithmetic only when a float is present.

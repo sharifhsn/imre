@@ -87,6 +87,7 @@ impl Kind {
             Self::Bool => Self::Native(B::Bool),
             Self::Int => Self::Native(B::Int),
             Self::Float => Self::Native(B::Float),
+            Self::Complex => Self::Native(B::Complex),
             Self::Str => Self::Native(B::Str),
             Self::Bytes => Self::Native(B::Bytes),
             Self::Range => Self::Native(B::Range),

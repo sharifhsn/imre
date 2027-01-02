@@ -5,6 +5,7 @@ use imre_ir::{Constant, DataId, Symbol};
 impl Solver<'_> {
     fn scalar(&self, value: Constant) -> Fact {
         match value {
+            Constant::Float(bits) => Fact::real(crate::Real::point(f64::from_bits(bits))),
             Constant::Integer(i) => Fact::int(Interval::point(i)),
             Constant::Text(s) => Fact::string(s),
             Constant::Object(id) => Fact::of(Kind::Namespace(id)),

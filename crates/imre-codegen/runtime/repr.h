@@ -11,14 +11,6 @@ static bool printable_code(uint32_t cp) {
     }
     return true;
 }
-static uint32_t codepoint(text c) {
-    const unsigned char *b=(const unsigned char *)c.p;
-    if (c.n==1) return b[0];
-    if (c.n<2 || c.n>4) fail("UnicodeError","invalid code point");
-    uint32_t v=b[0] & (0x7fu>>c.n);
-    for (word i=1;i<c.n;i++) v=(v<<6)|(b[i]&63u);
-    return v;
-}
 // A user __repr__ already produced the punctuation. ascii() escapes
 // non-ASCII characters only, including inside an unquoted result.
 static text ascii_repr(text s) {

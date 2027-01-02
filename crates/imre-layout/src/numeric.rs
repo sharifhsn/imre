@@ -29,6 +29,16 @@ impl Types {
         if x == Ty::NONE || y == Ty::NONE {
             return Ok(TypeError);
         }
+        if x == Ty::COMPLEX || y == Ty::COMPLEX {
+            return if matches!(op, Add | Sub | Mul | TrueDiv | Pow)
+                && [x, y].iter().all(|&t| t == Ty::COMPLEX || t.numeric())
+                && self.bridge(Ty::COMPLEX, result).is_some()
+            {
+                Ok(Complex)
+            } else {
+                Err(format!("unsupported complex {op:?} operation"))
+            };
+        }
         if !x.numeric() || !y.numeric() {
             return Err(format!(
                 "unsupported operation {:?} {op:?} {:?}",

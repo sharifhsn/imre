@@ -20,6 +20,14 @@ impl Emit<'_> {
             if op == Unary::Not {
                 return Ok(format!("!({})", self.truth(x)?));
             }
+            if x.ty == Ty::COMPLEX {
+                let e = match op {
+                    Unary::Pos => s.clone(),
+                    Unary::Neg => format!("cx(-({s}).real,-({s}).imag)"),
+                    _ => return Err("invalid complex unary operation".into()),
+                };
+                return self.convert(&View::new(Ty::COMPLEX, e), dst);
+            }
             if x.ty == Ty::FLOAT {
                 let e = match op {
                     Unary::Pos => s.clone(),
@@ -67,6 +75,10 @@ impl Emit<'_> {
                 "(fail(\"TypeError\",\"unsupported operand types\"),({}){{0}})",
                 t(dst)
             ));
+        }
+        if path == P::Complex {
+            let e = self.complex_binary(op, x, y)?;
+            return self.convert(&View::new(Ty::COMPLEX, e), dst);
         }
         if matches!(path, P::WordRatio | P::WideRatio) {
             let e = if path == P::WordRatio {
@@ -158,6 +170,46 @@ impl Emit<'_> {
             return Ok(format!("({neg} ? {float} : {value})"));
         }
         Ok(value)
+    }
+
+    fn complex_binary(&self, op: Binary, x: &View, y: &View) -> ResultC<String> {
+        use Binary::*;
+        let cx = |v: &View| -> ResultC<String> {
+            if v.ty == Ty::COMPLEX {
+                Ok(v.code.clone())
+            } else {
+                Ok(format!("cx({},0)", self.as_float(v)?))
+            }
+        };
+        if op == Pow {
+            return Ok(format!("cx_power({},{})", cx(x)?, cx(y)?));
+        }
+        if x.ty == Ty::COMPLEX && y.ty == Ty::COMPLEX {
+            let fun = match op {
+                Add => "cx_add",
+                Sub => "cx_sub",
+                Mul => "cx_mul",
+                TrueDiv => "cx_div",
+                _ => return Err("invalid complex operation".into()),
+            };
+            let suffix = if op == TrueDiv { ",false" } else { "" };
+            return Ok(format!("{fun}({},{}{suffix})", x.code, y.code));
+        }
+        let left = x.ty == Ty::COMPLEX;
+        let (z, s) = if left {
+            (&x.code, self.as_float(y)?)
+        } else {
+            (&y.code, self.as_float(x)?)
+        };
+        Ok(match op {
+            Add => format!("cx(({z}).real+({s}),({z}).imag)"),
+            Sub if left => format!("cx(({z}).real-({s}),({z}).imag)"),
+            Sub => format!("cx(({s})-({z}).real,-({z}).imag)"),
+            Mul => format!("cx_scale({z},{s})"),
+            TrueDiv if left => format!("cx_by_real({z},{s})"),
+            TrueDiv => format!("cx_div(cx({s},0),{z},true)"),
+            _ => return Err("invalid mixed complex operation".into()),
+        })
     }
 
     pub(super) fn compare(&self, op: Compare, l: &View, r: &View) -> ResultC<String> {
@@ -387,6 +439,20 @@ impl Emit<'_> {
                 return Ok((!equal).to_string());
             }
             return Err("identity requires an observable identity representation".into());
+        }
+        if (x.ty == Ty::COMPLEX || y.ty == Ty::COMPLEX) && matches!(op, Eq | Ne) {
+            let (z, other) = if x.ty == Ty::COMPLEX { (a, y) } else { (b, x) };
+            let other_code = &other.code;
+            let eq = if other.ty == Ty::COMPLEX {
+                format!("(({z}).real==({other_code}).real && ({z}).imag==({other_code}).imag)")
+            } else if other.ty.numeric() {
+                let real =
+                    self.cmp_pair(Eq, &View::new(Ty::FLOAT, format!("({z}).real")), other)?;
+                format!("(({z}).imag==0 && ({real}))")
+            } else {
+                return Err("unresolved complex comparison".into());
+            };
+            return Ok(if equal { eq } else { format!("!{eq}") });
         }
         if x.ty.numeric() && y.ty.numeric() {
             if (x.ty.small() && y.ty.small()) || (x.ty == Ty::FLOAT && y.ty == Ty::FLOAT) {

@@ -6,10 +6,14 @@ pub(super) struct Modules {
     pub(super) handlers: bool,
     capture_stop: bool,
     caught_literals: bool,
+    parse_float: bool,
+    math: bool,
+    lgamma: bool,
     pub(super) heap: bool,
     pub(super) wide: bool,
     random: bool,
     syntax: bool,
+    complex: bool,
     strings: bool,
     writer: bool,
     repr: bool,
@@ -39,6 +43,7 @@ impl Modules {
                 })
             });
         let mut caught_literals = false;
+        let (mut parse_float, mut math, mut lgamma) = (false, false, false);
         let mut heap = !p.generators.is_empty()
             || p.bodies
                 .iter()
@@ -128,8 +133,19 @@ impl Modules {
                         }
                     }
                     match i.action {
-                        Action::Native(Builtin::Int) if handlers => {
-                            caught_literals |= inputs(Ty::TEXT) || inputs(Ty::BYTES);
+                        Action::Native(Builtin::Int | Builtin::Float) => {
+                            let literal = inputs(Ty::TEXT) || inputs(Ty::BYTES);
+                            caught_literals |= handlers && literal;
+                            parse_float |=
+                                literal && matches!(i.action, Action::Native(Builtin::Float));
+                        }
+                        Action::Native(Builtin::Math(op)) => {
+                            use imre_ir::native::Math::*;
+                            lgamma |= op == Lgamma;
+                            math |= matches!(
+                                op,
+                                Sin | Cos | Acos | Lgamma | Exp | Sqrt | Log | Log2 | Log10
+                            );
                         }
                         Action::Native(Builtin::Error(k)) => {
                             if k == ErrorClass::KeyError && inputs(Ty::TEXT) {
@@ -145,6 +161,7 @@ impl Modules {
                                 .is_some_and(inputs)
                                 || inputs(Ty::WORD)
                                 || inputs(Ty::FLOAT)
+                                || inputs(Ty::COMPLEX)
                                 || inputs(Ty::INTEGER)
                                 || inputs(Ty::BYTES);
                             quote_bytes |= inputs(Ty::BYTES);
@@ -208,6 +225,7 @@ impl Modules {
             capture_stop,
             handlers,
             caught_literals,
+            parse_float, math, lgamma,
             strings,
             writer,
             slices,
@@ -217,10 +235,12 @@ impl Modules {
             quote_bytes,
             pack,
             syntax,
+            complex:p.uses(Ty::COMPLEX)||p.types.rows().any(|(_,layout)|matches!(layout,Layout::Variant(arms) if arms.iter().any(|&(_,t)|t==Ty::COMPLEX))),
             heap: heap
                 || syntax
                 || capture_stop
                 || caught_literals
+                || (math && handlers)
                 || wide
                 || strings
                 || strided_text
@@ -244,6 +264,9 @@ impl Modules {
             out.push_str("#define IM_CAPTURE_STOP 1\n");
         }
         out.push_str(include_str!("../../runtime/core.h"));
+        if self.complex {
+            out.push_str(include_str!("../../runtime/complex.h"));
+        }
         if self.heap {
             out.push_str(include_str!("../../runtime/memory.h"));
             libraries.push("-l:libgc.so.1");
@@ -256,6 +279,16 @@ impl Modules {
         if self.wide {
             out.push_str(include_str!("../../runtime/integer.h"));
             libraries.push("-lgmp");
+        }
+        if self.math {
+            out.push_str(include_str!("../../runtime/math.h"));
+        }
+        if self.lgamma {
+            out.push_str(include_str!("../../runtime/lgamma.h"));
+        }
+        if self.parse_float {
+            out.push_str(include_str!("../../runtime/decimal.h"));
+            out.push_str(include_str!("../../runtime/parse_float.h"));
         }
         if self.slices {
             out.push_str(include_str!("../../runtime/slice.h"));
@@ -309,6 +342,8 @@ impl Modules {
                 Integer if !self.wide => continue,
                 Integer => "integer".into(),
                 Float => "double".into(),
+                Complex if !self.complex => continue,
+                Complex => "im_complex".into(),
                 Text | Bytes => "text".into(),
                 Handle(imre_ir::native::Handle::Names) => {
                     super::schema::names(p, out);
@@ -564,6 +599,7 @@ pub(super) fn pointer_free(types: &Types, ty: Ty) -> bool {
         | Bool
         | Word
         | Float
+        | Complex
         | Unbound
         | Argv
         | Handle(imre_ir::native::Handle::Names) => true,

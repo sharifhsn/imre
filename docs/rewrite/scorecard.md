@@ -10,8 +10,8 @@ physical plan requires the complete program to pass layout verification.
 
 | Probe | Live modules / locally clear | Live functions / locally clear | Bottom / unbounded SSA values | Issues | Verified bodies |
 |---|---:|---:|---:|---:|---:|
-| Black 26.12.0 safe format | 180 / 24 | 407 / 81 | 2,672 / 3,274 | 1,044 | 0 |
-| pytest 9.2.0 fixture and parameters | 218 / 24 | 564 / 107 | 2,798 / 6,382 | 1,320 | 0 |
+| Black 26.12.0 safe format | 180 / 24 | 408 / 81 | 2,666 / 3,260 | 1,035 | 0 |
+| pytest 9.2.0 fixture and parameters | 218 / 24 | 565 / 107 | 2,789 / 6,366 | 1,310 | 0 |
 | ast.parse | 3 / 3 | 4 / 4 | 0 / 0 | 0 | 4 |
 
 CPython formatted `x = 1` and ran two tests. Neither application links on
@@ -24,8 +24,8 @@ formatting remain separate milestones.
 Black and pytest reach five native providers (`_ast`, builtins, math,
 sys and time), each with partial coverage. Both have unresolved itertools,
 platform and threading imports. Class creation accounts for 178 and
-233 reported sites respectively. Module discovery is especially expensive
-for the AST probe, where 288 modules and 10,069 functions are discovered.
+233 reported sites respectively. Both resolve all 15 currently reached
+math members. Full random.py still requires native dependencies.
 
 ## Demand discovery
 
@@ -69,7 +69,7 @@ A plan alone never establishes a runtime win.
 | Primes | 2 | 7.82 / 34.18 | 8.42 / 67.53 | Recorded reduced input won |
 | Spectral norm | 8 | 6.01 / 494.94 | 5.69 / 496.35 | Private computation reuse won |
 | Set partition | 3 | 14,650 / 21,276 | 12,446 / 21,276 | [Full size 15](../../benchmarks/rewrite/partition-15/set_partition/summary.json), both won 6/6 after earlier size-12 loss |
-| Mandelbrot | 0 | blocked | — | Native complex scalars |
+| Mandelbrot | 2 | unscored | — | Full checksum matched 1189854432. Profile the threshold and pixel storage |
 | Chaos | 0 | blocked | — | File contexts and arithmetic. [Codon pixel mismatch](../../benchmarks/codon_native/results/2027-01-01/chaos.json) |
 | Word count | 0 | blocked | — | File contexts, text iteration and mapping |
 | TAQ | 0 | blocked | — | File contexts and statistics dependencies |

@@ -14,6 +14,7 @@ mod function;
 mod generator;
 mod mapping;
 pub use mapping::function_map;
+mod math;
 mod native;
 mod numeric;
 mod order;

@@ -187,6 +187,7 @@ impl<'a> Selector<'a> {
                 }
             }
             Kind::Float => Ty::FLOAT,
+            Kind::Complex => Ty::COMPLEX,
             Kind::Handle(h) => {
                 if let imre_ir::native::Handle::Node(c) | imre_ir::native::Handle::Family(c) = h {
                     self.types

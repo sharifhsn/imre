@@ -63,7 +63,9 @@ impl Frame {
                 _ => false,
             },
             Op::Call if args.len() == 2 => match self.fact(args[0]).kind() {
-                Some(Kind::Native(imre_ir::Builtin::Sin | imre_ir::Builtin::Cos)) => {
+                Some(Kind::Native(imre_ir::Builtin::Math(
+                    imre_ir::native::Math::Sin | imre_ir::native::Math::Cos,
+                ))) => {
                     let input = self.fact(args[1]);
                     input.kind().is_some_and(Kind::integer) && input.interval.word()
                 }

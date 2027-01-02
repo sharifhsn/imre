@@ -25,6 +25,7 @@ pub enum NumberPath {
     Checked,
     Boolean,
     Float,
+    Complex,
     WordRatio,
     WideRatio,
     /// A finite set of operand layouts. Specialize again after projection.
@@ -65,6 +66,10 @@ pub enum Action {
     Flag(bool),
     Integer(Symbol),
     Float(Symbol),
+    Imaginary(Symbol),
+    ComplexPart {
+        imaginary: bool,
+    },
     Text(Symbol),
     Bytes(imre_ir::Blob),
     Format(imre_ir::Presentation),
@@ -810,6 +815,7 @@ impl Selector<'_> {
             Op::Param => Action::Parameter,
             Op::Int(n) => Action::Integer(n),
             Op::Float(n) => Action::Float(n),
+            Op::Imaginary(n) => Action::Imaginary(n),
             Op::Str(n) => Action::Text(n),
             Op::Bytes(id) => Action::Bytes(id),
             Op::Format(mode) => Action::Format(mode),
@@ -866,6 +872,14 @@ impl Selector<'_> {
                     Action::Forward
                 } else {
                     Action::Load(slot)
+                }
+            }
+            Op::Get(n)
+                if frame.fact(args[0]).kind() == Some(Kind::Complex)
+                    && matches!(self.p.name(n), "real" | "imag") =>
+            {
+                Action::ComplexPart {
+                    imaginary: self.p.name(n) == "imag",
                 }
             }
             Op::StoreGlobal(n) => Action::Store(Place::Global(owner, n)),

@@ -9,6 +9,7 @@ pub enum Op {
     Bool(bool),
     Int(Symbol),
     Float(Symbol),
+    Imaginary(Symbol),
     Str(Symbol),
     Bytes(crate::Blob),
     /// Convert one expression before evaluating the next one.
@@ -139,6 +140,7 @@ pub enum Builtin {
     Int,
     Bool,
     Float,
+    Complex,
     Str,
     Bytes,
     Repr,
@@ -176,11 +178,7 @@ pub enum Builtin {
     PerfCounter,
     Monotonic,
     Factorial,
-    IsFinite,
-    Sin,
-    Cos,
-    Sqrt,
-    Log,
+    Math(crate::native::Math),
     Seed,
     Random,
     RandRange,
@@ -243,6 +241,7 @@ impl Builtin {
             "int" => Int,
             "bool" => Bool,
             "float" => Float,
+            "complex" => Complex,
             "str" => Str,
             "bytes" => Bytes,
             "repr" => Repr,
@@ -292,6 +291,7 @@ impl Builtin {
             Bool => "bool",
             Int => "int",
             Float => "float",
+            Complex => "complex",
             Str => "str",
             Bytes => "bytes",
             Range => "range",
@@ -317,6 +317,7 @@ impl Builtin {
         keys: &[Symbol],
     ) -> Result<(), String> {
         match self {
+            Self::Math(op) => op.bind(count, keys)?,
             Self::Map => {
                 if keys.len() > 1 {
                     return Err(format!(
@@ -379,11 +380,7 @@ impl Builtin {
             ("time", "perf_counter") => PerfCounter,
             ("time", "monotonic") => Monotonic,
             ("math", "factorial") => Factorial,
-            ("math", "isfinite") => IsFinite,
-            ("math", "log") => Log,
-            ("math", "sqrt") => Sqrt,
-            ("math", "sin") => Sin,
-            ("math", "cos") => Cos,
+            ("math", name) => Math(crate::native::Math::named(name)?),
             ("random", "seed") => Seed,
             ("random", "random") => Random,
             ("random", "randrange") => RandRange,
@@ -425,6 +422,7 @@ impl Op {
                 | Bool(_)
                 | Int(_)
                 | Float(_)
+                | Imaginary(_)
                 | Str(_)
                 | Bytes(_)
                 | Function(_)
@@ -449,9 +447,9 @@ impl Op {
     pub fn accepts(self, arity: usize) -> bool {
         use Op::*;
         match self {
-            Param | None | Bool(_) | Int(_) | Float(_) | Str(_) | Bytes(_) | Import(_)
-            | ImportChild(_) | Builtin(_) | Unbound(_) | DeleteGlobal(_) | Sent | Exception
-            | ActiveError | Unsupported(_) | Cell(_) | Capture(_) => arity == 0,
+            Param | None | Bool(_) | Int(_) | Float(_) | Imaginary(_) | Str(_) | Bytes(_)
+            | Import(_) | ImportChild(_) | Builtin(_) | Unbound(_) | DeleteGlobal(_) | Sent
+            | Exception | ActiveError | Unsupported(_) | Cell(_) | Capture(_) => arity == 0,
             Matches(_) | FitsIndex(_) | Format(_) | Special(_) | Getter(_) | Setter(_)
             | Deleter(_) | Require(_) | Output | ListBuilder | ReadLocal(_) | ReadName(_)
             | StoreGlobal(_) | Get(_) | From(_) | ImportAll | Delete(_) | Unary(_) | Truth
@@ -478,7 +476,7 @@ impl Op {
     pub fn symbol(self) -> Option<Symbol> {
         use Op::*;
         match self {
-            Int(n) | Float(n) | Str(n) | Unbound(n) | ReadLocal(n) | ReadName(n)
+            Int(n) | Float(n) | Imaginary(n) | Str(n) | Unbound(n) | ReadLocal(n) | ReadName(n)
             | LoadGlobal(n) | Import(n) | StoreGlobal(n) | DeleteGlobal(n) | Get(n) | Getter(n)
             | Setter(n) | Deleter(n) | From(n) | ImportChild(n) | Set(n) | Delete(n)
             | Unsupported(n) | Cell(n) | Capture(n) => Some(n),

@@ -1331,6 +1331,7 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
 fn check_constant(p: &Plan<'_>, value: imre_ir::Constant, ty: Ty) -> Result<(), String> {
     use imre_ir::Constant::*;
     match value {
+        Float(_) => conversion(p, Ty::FLOAT, ty),
         Integer(_) => conversion(p, Ty::WORD, ty),
         Text(_) => conversion(p, Ty::TEXT, ty),
         Object(id) => {

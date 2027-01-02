@@ -218,7 +218,26 @@ impl Solver<'_> {
                 }
                 Kind::Native(b) => {
                     let value = if b.bind_consumer(p, operands.len(), keywords).is_ok() {
-                        if b == Builtin::Sorted {
+                        if b == Builtin::Complex {
+                            self.effect(Obs::Raise);
+                            match imre_ir::native::COMPLEX.bind(self.p, &args[1..], keywords) {
+                                Ok([real, imag])
+                                    if real.is_none_or(|v| {
+                                        v.kind().is_some_and(|k| {
+                                            k.numeric() || (k == Kind::Complex && imag.is_none())
+                                        })
+                                    }) && imag
+                                        .is_none_or(|v| v.kind().is_some_and(Kind::numeric)) =>
+                                {
+                                    Fact::of(Kind::Complex)
+                                }
+                                Ok(_) => self.unknown(
+                                    site,
+                                    "complex constructor needs real numbers or one complex value",
+                                ),
+                                Err(e) => self.unknown(site, e),
+                            }
+                        } else if b == Builtin::Sorted {
                             if args.len() != 2 + keywords.len() {
                                 return self
                                     .unknown(site, "sorted requires one positional iterable");
@@ -578,7 +597,19 @@ impl Solver<'_> {
                     .unwrap_or_default(),
             ),
             Float if args.is_empty() => Fact::real(crate::Real::point(0.0)),
-            Float | Log | Sqrt | Sin | Cos => Fact::of(Kind::Float),
+            Float => Fact::of(Kind::Float),
+            Math(op) => {
+                use imre_ir::native::Scalar;
+                self.effect(Obs::Raise);
+                match op.result() {
+                    Scalar::Integer if args[0].kind().is_some_and(Kind::integer) => {
+                        Fact::int(args[0].interval)
+                    }
+                    Scalar::Integer => int(),
+                    Scalar::Real => Fact::of(Kind::Float),
+                    Scalar::Predicate => Fact::boolean(None),
+                }
+            }
             Factorial if args.len() == 1 => {
                 let mut input = args[0].interval;
                 input.min = Some(input.min.unwrap_or(0).max(0));
@@ -631,6 +662,10 @@ impl Solver<'_> {
                 }
                 Fact::int(Interval::WORD)
             }
+            Abs if args.first().and_then(Fact::kind) == Some(Kind::Complex) => {
+                self.effect(Obs::Raise);
+                Fact::of(Kind::Float)
+            }
             Abs if args.first().and_then(Fact::kind) == Some(Kind::Float) => {
                 Fact::real(args[0].reals.abs())
             }
@@ -666,7 +701,7 @@ impl Solver<'_> {
                 self.items(&args[0]);
                 Fact::boolean(None)
             }
-            Bool | IsFinite => Fact::boolean(None),
+            Bool => Fact::boolean(None),
             Str | Repr | Ascii => {
                 self.effect(Obs::Allocate(site));
                 Fact::of(Kind::Str)

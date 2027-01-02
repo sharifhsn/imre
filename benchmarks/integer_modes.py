@@ -11,14 +11,14 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-from codon_applications import time_case
+from codon_applications import reference as oracle, time_case
 from dependency_profile import callgrind
 from native_instructions import assembly
 from native_profile import digest
 
 CASES = {"primes": ["5000"], "fannkuch": ["9"], "set_partition": ["12"], "go": []}
 # Longer applications are opt-in. Keep the short integer run unchanged.
-APPLICATIONS = {"spectral_norm": [], "float": [], "nbody": ["10000"], "binary_trees": ["10"]}
+APPLICATIONS = {"spectral_norm": [], "float": [], "nbody": ["10000"], "binary_trees": ["10"], "mandelbrot": []}
 # The suite's native ports declare field types for recursive records.
 NATIVE_PORTS = {"go", "binary_trees"}
 # Opt-in compiler probes have no bearing on the application standings.
@@ -144,11 +144,11 @@ def payload(output):
     return text
 
 
-def memory(directory, key, command, timer):
+def memory(directory, key, command, timer, timeout=600):
     record = directory / f"{key}.time"
     proc = subprocess.run(
         [timer, "-o", record, "-f", "%e %U %S %M", *command],
-        cwd=directory, capture_output=True, check=True, timeout=600,
+        cwd=directory, capture_output=True, check=True, timeout=timeout,
     )
     if proc.stderr:
         raise ValueError(proc.stderr)
@@ -173,7 +173,14 @@ def case(name, options):
     if name == "binary_trees":
         operands = [str(options.tree_depth)]
     inputs = [sys.executable, "-IB", source, *operands]
-    reference, python = memory(output, "cpython", inputs, options.time)
+    if options.oracles:
+        reference, image = oracle(source, operands, output, options.oracles, None)
+        if image is not None:
+            raise ValueError("integer modes expects a text-only result")
+        # Keep reference reuse distinct from process timings.
+        python = {"oracle": digest(options.oracles / (name + ".json"))}
+    else:
+        reference, python = memory(output, "cpython", inputs, options.time, timeout=4000)
     record = {
         "args": operands, "expected": reference.decode(), "cpython": python,
         "python_source": digest(source), "codon_source": digest(native),
@@ -258,6 +265,7 @@ def main():
     inputs = parser.add_mutually_exclusive_group(required=True)
     inputs.add_argument("--checkout", type=Path, help="Trusted Codon checkout with bench/refresh.py")
     inputs.add_argument("--apps", type=Path, help="Previously staged codon_applications sources")
+    parser.add_argument("--oracles", type=Path, help="Cache CPython outputs by exact source, arguments and interpreter instead of timing Python")
     parser.add_argument("--runtime", type=Path, help="Archive for the tagged reference compiler")
     for option in ("compiler", "codon", "clang", "output"):
         parser.add_argument("--" + option, type=Path, required=True)

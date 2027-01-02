@@ -185,8 +185,14 @@ impl Postconditions {
                 };
                 let (input, bounds) = match (body.op(v), args) {
                     (Op::Call, [target, x]) => match frame.fact(*target).kind() {
-                        Some(Kind::Native(Builtin::Factorial | Builtin::Sqrt)) => (*x, since(0)),
-                        Some(Kind::Native(Builtin::Log)) => (*x, since(1)),
+                        Some(Kind::Native(
+                            Builtin::Factorial | Builtin::Math(imre_ir::native::Math::Sqrt),
+                        )) => (*x, since(0)),
+                        Some(Kind::Native(Builtin::Math(
+                            imre_ir::native::Math::Log
+                            | imre_ir::native::Math::Log2
+                            | imre_ir::native::Math::Log10,
+                        ))) => (*x, since(1)),
                         _ => continue,
                     },
                     (

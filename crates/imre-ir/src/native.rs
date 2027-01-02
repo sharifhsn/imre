@@ -153,9 +153,85 @@ impl Program {
     }
 }
 
+pub const COMPLEX: Signature<2> = Signature {
+    name: "complex",
+    names: ["real", "imag"],
+    required: 0,
+    positional: 2,
+};
+
 pub const ORDER: Signature<2> = Signature {
     name: "sort",
     names: ["key", "reverse"],
     required: 0,
     positional: 0,
 };
+
+/// Native scalar signatures must agree at export resolution, abstract
+/// application and code generation. These functions accept positional
+/// arguments only. The scalar result is independent of input layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scalar {
+    Real,
+    Integer,
+    Predicate,
+}
+
+macro_rules! math {
+    ($($op:ident: $name:literal ($min:literal, $max:literal) -> $result:ident,)+) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        pub enum Math { $($op,)+ }
+        impl Math {
+            pub fn named(name:&str)->Option<Self>{
+                match name { $($name => Some(Self::$op),)+ _=>None }
+            }
+            pub fn name(self)->&'static str {
+                match self { $(Self::$op => $name,)+ }
+            }
+            pub fn result(self)->Scalar {
+                match self { $(Self::$op=> Scalar::$result,)+ }
+            }
+            fn arity(self)->(usize,usize) {
+                match self { $(Self::$op=> ($min,$max),)+ }
+            }
+        }
+    }
+}
+
+math! {
+    Sqrt: "sqrt"(1,1) -> Real,
+    Sin: "sin"(1,1) -> Real,
+    Cos: "cos"(1,1) -> Real,
+    Acos: "acos"(1,1) -> Real,
+    Exp: "exp"(1,1) -> Real,
+    Lgamma: "lgamma"(1,1) -> Real,
+    Log: "log"(1,2) -> Real,
+    Log2: "log2"(1,1) -> Real,
+    Log10: "log10"(1,1) -> Real,
+    Fabs: "fabs"(1,1) -> Real,
+    Copysign: "copysign"(2,2) -> Real,
+    Floor: "floor"(1,1) -> Integer,
+    Ceil: "ceil"(1,1) -> Integer,
+    IsFinite: "isfinite"(1,1) -> Predicate,
+    IsNan: "isnan"(1,1) -> Predicate,
+    IsInf: "isinf"(1,1) -> Predicate,
+}
+
+impl Math {
+    pub fn bind(self, count: usize, keys: &[Symbol]) -> Result<(), String> {
+        let name = self.name();
+        if !keys.is_empty() {
+            return Err(format!("math.{name}() takes no keyword arguments"));
+        }
+        let (min, max) = self.arity();
+        if (min..=max).contains(&count) {
+            return Ok(());
+        }
+        Err(match (min, max) {
+            (1, 1) => format!("math.{name}() takes exactly one argument ({count} given)"),
+            (a, b) if a == b => format!("{name} expected {a} arguments, got {count}"),
+            _ if count < min => format!("{name} expected at least {min} argument, got {count}"),
+            _ => format!("{name} expected at most {max} arguments, got {count}"),
+        })
+    }
+}

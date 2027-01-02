@@ -4,6 +4,10 @@ impl Emit<'_> {
     pub(super) fn constant(&self, value: imre_ir::Constant, dst: Ty) -> ResultC<String> {
         use imre_ir::Constant::*;
         match value {
+            Float(bits) => self.convert(
+                &View::new(Ty::FLOAT, format!("from_bits(UINT64_C({bits}))")),
+                dst,
+            ),
             Integer(n) => self.convert(
                 &View::new(Ty::WORD, format!("signed_bits(UINT64_C({}))", n as u64)),
                 dst,

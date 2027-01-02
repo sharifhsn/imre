@@ -87,6 +87,102 @@ def widened_calls():
 
 
 SAME = {
+    "complex-private": (
+        Path(__file__).parents[1] / "fixtures" / "floats" / "private_complex.py"
+    ).read_text(),
+    "complex-scalar": """
+        from math import copysign
+        def pair(z):
+            print(z, repr(z), str(z), z.real, z.imag, abs(z), bool(z), not z)
+            print(z == 1, z != 0, -2 == z, 1.0 != z, z == complex(z))
+            print(z*2, -0.5-z, 1+z, z+(-1), z-3.25, z/4, 4*z)
+            if z:
+                print(z/complex(2, 3), 1/z, z**(-3), z**(1+2j))
+            print(z**0,z**2,z**3,z**2.5, copysign(1.0,(z*0).imag))
+        pair(complex())
+        pair(complex(real=-0.0,imag=-0.0))
+        pair(-2j)
+        pair(complex(1))
+        pair(1.0+0j)
+        pair(3.25+2j)
+        pair(complex(2,-1))
+        print(complex(9007199254740993)==9007199254740993)
+    """,
+    "complex-exceptions": """
+        for z in [0j,1j,complex(-0.0,-0.0)]:
+            try:
+                print(1/z)
+            except ZeroDivisionError as e:
+                print(e)
+            try:
+                print(z**(-1))
+            except ZeroDivisionError as e:
+                print(e)
+            try:
+                print(z**(1+1j))
+            except ZeroDivisionError as e:
+                print(e)
+    """,
+    "math-scalars": """
+        import math
+        from math import pi, e, tau, log, exp, acos, lgamma, ceil, floor, sqrt, fabs, log2
+        print(pi,e,tau,log(e),log2(2),exp(1),sqrt(4),acos(-1.0),math.acos(0))
+        for x in [-0.0,0.25,1.0,1.5,2.0,5.0,-2.125,-3.25,51.25,1e-35]:
+            print(fabs(x),ceil(x),floor(x),math.copysign(1,x))
+            if x>0.0:
+                print(log(x,2),log(x),log2(x),math.log10(x))
+            if x:
+                print(lgamma(x))
+        for y in [math.nan,math.inf,-math.inf,1.5]:
+            print(math.isfinite(y),math.isnan(y),math.isinf(y),math.lgamma(y))
+        print(floor(9007199254740993),ceil(-9007199254740993),ceil(True))
+    """,
+    "math-domain": """
+        import math
+        for x in [-1.5,0.0,-2.0,math.inf,math.nan]:
+            try:
+                print(math.sqrt(x))
+            except ValueError as e:
+                print(e)
+            try:
+                print(math.lgamma(x))
+            except ValueError as e:
+                print(e)
+            try:
+                print(math.acos(x))
+            except ValueError as e:
+                print(e)
+            try:
+                print(math.sin(x))
+            except ValueError as e:
+                print(e)
+            try:
+                print(math.log(x))
+            except ValueError as e:
+                print(e)
+        try:
+            print(math.log(-1))
+        except ValueError as e:
+            print(e)
+        try:
+            print(math.log(2,1))
+        except ZeroDivisionError as e:
+            print(e)
+    """,
+    "float-literals": """
+        for s in ['.2', '2.', '345.21e-07', ' -1_23.4_5e-1_1 ', '０.１٢', '１_٢٣e４', ' 12 ', '-INFinity','-NaN','+inf','2e400','1e-500', '1234567890123456789012345678901234567890' * 4]:
+            print(float(s))
+        for s in ['x','', ' ', '1.2__3','3e_5','._4','+','0x1.1p2','NaN(0)','3\\x005','3_','_2','1_ 2','𐀀']:
+            try:
+                print(float(s))
+            except ValueError as e:
+                print(e)
+        for b in [b'1e2',b'-inf',b'2_3.4',b'\\xff',b'1\\x000']:
+            try:
+                print(float(b))
+            except ValueError as e:
+                print(e)
+    """,
     "slice-storage": """
         def piece(items, n):
             return items[:n]
@@ -7563,6 +7659,17 @@ def signed_order():
 
 
 CASES = {
+    "math-wide": (
+        """
+        import math
+        for bits in [1023, 1024, 1025, 4097]:
+            x = (1 << bits) + 3
+            print(math.log2(x), math.log(x), math.log10(x))
+            print(math.ceil(x) == x, math.floor(-x) == -x)
+        """,
+        (),
+        lines(*[(math.log2(3), math.log(3), math.log10(3)), (True, True)] * 4),
+    ),
     "reuse-wide-input": (
         """
         def rec(n):
@@ -8743,12 +8850,18 @@ def check(opts, folder, name, code, args=(), wrap=None, error=None):
                 ):
                     raise ValueError((mode, level, error, proc))
             elif proc.returncode or proc.stderr or proc.stdout != expected:
+                first = next(
+                    (i for i, (a, b) in enumerate(zip(expected, proc.stdout)) if a != b),
+                    min(len(expected), len(proc.stdout)),
+                )
+                start = max(0, first - 80)
                 raise ValueError(
                     (
                         mode,
                         level,
-                        expected[:500],
-                        proc.stdout[:500],
+                        f"offset {first}",
+                        expected[start : start + 500],
+                        proc.stdout[start : start + 500],
                         proc.stderr[:300],
                         proc.returncode,
                     )

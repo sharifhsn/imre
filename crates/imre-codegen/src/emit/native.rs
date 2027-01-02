@@ -21,6 +21,7 @@ impl Emit<'_> {
                 Ty::WORD => format!("print_word({s})"),
                 Ty::INTEGER => format!("print_integer({s})"),
                 Ty::FLOAT => format!("print_float({s})"),
+                Ty::COMPLEX=>format!("print_complex({s})"),
                 Ty::BYTES => format!("print_text(quote_bytes({s}))"),
                 Ty::TEXT => format!("print_text({s})"),
                 _ if matches!(
@@ -100,6 +101,18 @@ impl Emit<'_> {
         if let Err(message) = b.bind_consumer(self.p.program, args.len(), keys) {
             writeln!(out, " fail(\"TypeError\",{});", quoted(&message)).unwrap();
             return Ok(format!("({}){{0}}", t(ty)));
+        }
+        if b == Complex {
+            let [real, imag] = imre_ir::native::COMPLEX.bind(self.p.program, args, keys)?;
+            if let Some(x) = real
+                && x.ty == Ty::COMPLEX
+                && imag.is_none()
+            {
+                return Ok(x.code.clone());
+            }
+            let scalar =
+                |arg: Option<&View>| arg.map_or_else(|| Ok("0.0".into()), |x| self.as_float(x));
+            return Ok(format!("cx({},{})", scalar(real)?, scalar(imag)?));
         }
         if b == Sorted {
             let value = self.construct(&args[..1], dst, out)?;
@@ -227,14 +240,13 @@ impl Emit<'_> {
                     }
                 })
             })?,
-            (Float, [x]) => self.each(x, |x| self.as_float(x))?,
-            (IsFinite, [x]) => self.each(x, |x| Ok(format!("isfinite({})", self.as_float(x)?)))?,
+            (Float, [x]) => self.each(x, |x| match x.ty {
+                Ty::TEXT | Ty::BYTES => Ok(format!("parse_float({},{})",x.code,x.ty==Ty::BYTES)),
+                _ => self.as_float(x),
+            })?,
+            (Math(op), _) => self.math(op,args,dst,out)?,
             (Time, []) => "clock_seconds(CLOCK_REALTIME)".into(),
             (PerfCounter | Monotonic, []) => "clock_seconds(CLOCK_MONOTONIC)".into(),
-            (Sin | Cos, [x]) => self.each(x, |x| {
-                let op = if b == Sin { "sin" } else { "cos" };
-                Ok(format!("{op}(checked_angle({}))", self.as_float(x)?))
-            })?,
             (Factorial, [x]) => self.each(x, |x| {
                 if !x.ty.integer() {
                     if x.ty == Ty::FLOAT {
@@ -252,10 +264,6 @@ impl Emit<'_> {
                 };
                 Ok(format!("{op}({})", self.as_int(x, ty)?))
             })?,
-            (Sqrt, [x]) | (Log, [x]) => self.each(x, |x| {
-                let op = if b == Log { "math_log" } else { "math_sqrt" };
-                Ok(format!("{op}({})", self.as_float(x)?))
-            })?,
             (Hash, [x]) if x.ty.integer() => {
                 if x.ty == Ty::INTEGER {
                     format!("int_hash({})", x.code)
@@ -263,6 +271,8 @@ impl Emit<'_> {
                     format!("hash64({})", x.code)
                 }
             }
+            (Abs,[x]) if x.ty==Ty::COMPLEX=>format!("cx_abs({})",x.code),
+            (Pow,[x,y]) if x.ty==Ty::COMPLEX||y.ty==Ty::COMPLEX=>self.binary(Binary::Pow,x,y,ty)?,
             (Abs, [x]) if x.ty == Ty::FLOAT => format!("fabs({})", x.code),
             (Abs, [x]) if x.ty.integer() => {
                 if ty == Ty::INTEGER {

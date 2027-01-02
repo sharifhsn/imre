@@ -439,3 +439,28 @@ differences between rows do not isolate the effect of the second change.
 Both comparisons retained the same complete analysis dump and diagnostics,
 including the 1,264 unresolved sites. Compact effects saved analysis time
 in five of six pairs. The combined change saved analysis time in all six.
+
+### Black compiler profile with a standard library
+
+Use the exact compilers from [the combined comparison](paired_effect_cells.json)
+and the earlier Callgrind command, adding `--stdlib "$STDLIB"` and pinning
+the process to CPU 2. Both Valgrind 3.24.0 runs reported its brk segment
+limit. Both commands completed with the expected rejection, the same
+sorted diagnostic multiset and identical analysis summaries. These are
+guest instruction counts. Inclusive rows overlap.
+
+| Region | Before | After |
+| --- | ---: | ---: |
+| Whole command | 24,181,500,655 | 13,452,398,441 |
+| Frontend compile_path | 6,324,925,442 | 6,325,452,251 |
+| IR verification | 1,656,960,937 | 1,656,881,339 |
+| Solve | 15,743,812,564 | 5,013,747,671 |
+| Call graph effect propagation | 8,256,897,560 | 496,298,438 |
+| Block evaluation | 7,010,226,395 | 3,994,181,523 |
+| Fact publication | 3,055,212,873 | 1,334,841,599 |
+
+The total fell by 44.4%. The frontend now represents 47.0% of this command.
+The detailed effect comparison should use `callgrind_annotate --auto=no
+--inclusive=yes --threshold=100` and select the function for the
+condensation graph's `propagate` method. The identically named solver
+function includes nearly the entire solve.

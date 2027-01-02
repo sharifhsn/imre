@@ -1,7 +1,7 @@
 # Compiler scorecard
 
 Use the [survey driver](../../benchmarks/rewrite/score.py) on the working
-tree. This snapshot includes the runtime parser after `ada6b3398`.
+tree. The application counts below use the span methods at `c4e39579f`.
 The applications use CPython 3.14.5 sources. A locally clear function
 has no issue attributed to its own live operations, unsupported operation,
 unresolved result or unbounded kind set. A clear module meets that test for
@@ -10,8 +10,8 @@ physical plan requires the complete program to pass layout verification.
 
 | Probe | Live modules / locally clear | Live functions / locally clear | Bottom / unbounded SSA values | Issues | Verified bodies |
 |---|---:|---:|---:|---:|---:|
-| Black 26.12.0 safe format | 180 / 24 | 408 / 81 | 2,666 / 3,260 | 1,035 | 0 |
-| pytest 9.2.0 fixture and parameters | 218 / 24 | 565 / 107 | 2,789 / 6,366 | 1,310 | 0 |
+| Black 26.12.0 safe format | 180 / 24 | 410 / 86 | 2,666 / 3,132 | 1,025 | 0 |
+| pytest 9.2.0 fixture and parameters | 218 / 24 | 567 / 115 | 2,789 / 6,137 | 1,273 | 0 |
 | ast.parse | 3 / 3 | 4 / 4 | 0 / 0 | 0 | 4 |
 
 CPython formatted `x = 1` and ran two tests. Neither application links on

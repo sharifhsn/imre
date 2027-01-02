@@ -160,6 +160,7 @@ impl Emit<'_> {
             Metadata(key) => self.metadata_text(*key, &args[0])?,
             FunctionField(f) => self.function_field(*f, self.code().op(v), args, dst, out)?,
             Exception => "pending".into(),
+            Traceback => "0".into(),
             StopValue => self.convert(
                 &View::new(
                     self.p.stop_value.ok_or("missing StopIteration payload")?,

@@ -101,6 +101,9 @@ pub enum Op {
     Item,
     /// Read the pending exception at a handler entry.
     Exception,
+    /// Traceback of a currently handled error. Can be erased if only
+    /// presence and class are observable.
+    Traceback,
     /// Dynamic bare raise outside a lexical handler. Resolve the inherited
     /// exception, or synthesize RuntimeError if there is none.
     ActiveError,
@@ -442,6 +445,7 @@ impl Op {
                 | Item
                 | Exception
                 | ActiveError
+                | Traceback
                 | Sent
                 | Compare(crate::Compare::Is | crate::Compare::IsNot)
         )
@@ -453,11 +457,11 @@ impl Op {
             Param | None | Bool(_) | Int(_) | Float(_) | Imaginary(_) | Str(_) | Bytes(_)
             | Import(_) | ImportChild(_) | Builtin(_) | Unbound(_) | DeleteGlobal(_) | Sent
             | Exception | ActiveError | Unsupported(_) | Cell(_) | Capture(_) => arity == 0,
-            Matches(_) | FitsIndex(_) | Format(_) | Special(_) | Getter(_) | Setter(_)
-            | Deleter(_) | Require(_) | Output | ListBuilder | ReadLocal(_) | ReadName(_)
-            | StoreGlobal(_) | Get(_) | From(_) | ImportAll | Delete(_) | Unary(_) | Truth
-            | Unpack(_) | Iter | Advance | Ready | Item | Completion | CloseDelegate
-            | Project(_) | ReadCell | DeleteCell => arity == 1,
+            Traceback | Matches(_) | FitsIndex(_) | Format(_) | Special(_) | Getter(_)
+            | Setter(_) | Deleter(_) | Require(_) | Output | ListBuilder | ReadLocal(_)
+            | ReadName(_) | StoreGlobal(_) | Get(_) | From(_) | ImportAll | Delete(_)
+            | Unary(_) | Truth | Unpack(_) | Iter | Advance | Ready | Item | Completion
+            | CloseDelegate | Project(_) | ReadCell | DeleteCell => arity == 1,
             Delegate(_) | Handles | Fallback | Set(_) | Binary(_) | Augment(_) | Compare(_)
             | Magnitude(_) | Index | DeleteIndex | StoreCell => arity == 2,
             LoadGlobal(_) => arity <= 1,
@@ -574,6 +578,8 @@ pub fn slice_fields<T>(args: &[T]) -> Option<[Option<&T>; 3]> {
 /// use distinct operations, even when the called function is shared.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Protocol {
+    Enter,
+    Exit,
     Str,
     DefaultStr,
     Repr,
@@ -585,6 +591,8 @@ pub enum Protocol {
 impl Protocol {
     pub fn members(self) -> &'static [&'static str] {
         match self {
+            Self::Enter => &["__enter__"],
+            Self::Exit => &["__exit__"],
             Self::Str | Self::DefaultStr => &["__str__", "__repr__"],
             Self::Repr => &["__repr__"],
             Self::Format => &["__format__"],

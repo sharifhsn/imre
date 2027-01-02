@@ -226,6 +226,7 @@ impl<'ast> Lower<'_, 'ast, '_> {
                 self.bind(f.name().as_str(), v, at);
             }
             S::ClassDef(c) => self.class(c),
+            S::With(w) if !w.is_async() => self.context(w, 0),
             S::Try(t) if !t.handlers().iter().any(|h| h.is_star()) => self.protected(t),
             S::Assert(a) => self.assertion(a),
             S::Raise(r) if r.cause().is_none() => self.raise(r),

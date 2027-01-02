@@ -398,6 +398,14 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                         {
                             return Err(err("missing active exception input".into()));
                         }
+                        Action::Traceback
+                            if body.op(v) != Op::Traceback
+                                || !matches!(args,[x] if body.op(*x)==Op::Exception && plan.ty(*x)==Ty::EXCEPTION)
+                                || p.types.get(inst.ty)
+                                    != &Layout::Target(Kind::Traceback, Ty::ERASED) =>
+                        {
+                            return Err(err("traceback requires a caught exception".into()));
+                        }
                         Action::Exception
                             if body.op(v) != Op::Exception || inst.ty != Ty::EXCEPTION =>
                         {

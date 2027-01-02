@@ -87,6 +87,118 @@ def widened_calls():
 
 
 SAME = {
+    "with-simple": """
+        class M:
+            def __enter__(self):
+                print("enter")
+                return 42
+            def __exit__(self,typ,exc,tb):
+                print("leave",typ is None,exc is None,tb is None)
+        with M() as x:
+            print(x)
+    """,
+    "with-nested": """
+        class Manager:
+            def __init__(self,name,suppress):
+                self.name=name
+                self.suppress=suppress
+            def __enter__(self):
+                print("enter",self.name)
+                return self.name
+            def __exit__(self,cls,value,tb):
+                print("leave",self.name,cls is ValueError, value is None,tb is not None)
+                return self.suppress
+        def run(c):
+            with Manager("outer",False) as one, Manager("inner",c) as two:
+                print(one,two)
+                if c:
+                    raise ValueError("body")
+                return 12
+            return 4
+        print(run(True),run(False))
+    """,
+    "with-unpack": """
+        class M:
+            def __enter__(self):
+                return (1,2)
+            def __exit__(self,typ,value,tb):
+                print(typ.__name__,str(value),type(tb).__name__)
+                return True
+        with M() as (x,y,z):
+            print("never")
+        print("ok")
+    """,
+    "with-loop": """
+        class M:
+            def __enter__(self): return 7
+            def __exit__(self,t,e,b): print("leave")
+        for x in range(8):
+            with M() as i:
+                if x%2: continue
+                if x>4: break
+                print(i,x)
+            print(x)
+    """,
+    "with-generator": """
+        class M:
+            def __enter__(self):
+                print("in")
+                return "v"
+            def __exit__(self,t,v,b):
+                print("out",t is GeneratorExit,t is None)
+        def gen():
+            with M() as val:
+                yield val
+                yield "more"
+        g=gen()
+        print(next(g))
+        g.close()
+        print(list(gen()))
+    """,
+    "with-fail": """
+        class Outer:
+            def __enter__(self):
+                print("outer enter")
+            def __exit__(self,t,e,tb):
+                print("outer",t is ValueError,tb is not None)
+                return True
+        class Inner:
+            def __enter__(self):
+                print("inner enter")
+                raise ValueError("no")
+            def __exit__(self,t,e,tb): print("inner",t is None)
+        with Outer(), Inner(): print("never")
+        print("ok")
+    """,
+    "with-other": """
+        def target(seq):
+            try:
+                a,b=seq
+                print(a,b)
+            except ValueError as e:
+                print(str(e))
+        for x in [[1,2],[3],[4,5,6]]:
+            target(x)
+        a,b="è☀"
+        print(a,b)
+        try:
+            a,b=(1,2,3)
+        except ValueError as e:
+            print(str(e))
+    """,
+    "with-exit": """
+        class Manager:
+            def __enter__(self):
+                print("start")
+                return self
+            def __exit__(self,t,e,tb):
+                print("finish",tb is not None)
+                raise TypeError("raised by exit")
+        try:
+            with Manager():
+                raise ValueError("original")
+        except TypeError as exc: print(str(exc))
+    """,
     "span-normalize": """
         def normalize(s):
             return "\\n".join([i.strip() for i in s.splitlines()]).strip()

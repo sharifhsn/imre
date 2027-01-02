@@ -245,6 +245,7 @@ impl<'a> Selector<'a> {
             Kind::SyntaxType(_) => self.types.insert(Layout::Target(k, Ty::WORD)),
             Kind::ExceptionType => self.types.insert(Layout::Target(k, Ty::TEXT)),
             Kind::Implicit(_)
+            | Kind::Traceback
             | Kind::Ellipsis
             | Kind::NotImplemented
             | Kind::Module(_)

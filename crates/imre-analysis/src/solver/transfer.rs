@@ -441,7 +441,12 @@ impl Solver<'_> {
             }
             Op::Unpack(_) => args[0].clone(),
             Op::Project(i) => {
-                if matches!(args[0].kind(), Some(Kind::Tuple(_))) {
+                if let Some(Kind::Tuple(n)) = args[0].kind() {
+                    // The length guard necessarily raised before any out-of-range
+                    // assignment. Keep a unit placeholder on the dead normal edge.
+                    if i >= n {
+                        return none();
+                    }
                     self.each(&args[0], |s| Place::Component(s, i))
                 } else {
                     self.items(&args[0])
@@ -517,6 +522,7 @@ impl Solver<'_> {
                 self.effect(Obs::Read(Place::HandledError));
                 Fact::of(Kind::Exception)
             }
+            Op::Traceback => Fact::of(Kind::Traceback),
             Op::Exception => Fact::of(Kind::Exception),
             Op::Handles => Fact::boolean(None),
             Op::Sent => self.read(Place::Sent(site.function)),

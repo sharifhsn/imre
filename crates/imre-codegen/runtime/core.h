@@ -272,9 +272,27 @@ static inline word quote_octet(char *p, word n, unsigned char v, char q) {
     }
     return n;
 }
-#ifdef IM_CAUGHT_LITERALS
+#ifdef IM_HANDLERS
 static inline void *atomic_heap(size_t n);
 #endif
+
+// A failing binding reports the count before dispatching any destination
+// stores. CPython 3.14 reports the excess count only for known sequences.
+static inline void check_unpack(word n,word expected,bool known) {
+    if (n==expected) return;
+#ifdef IM_HANDLERS
+    char *msg=(char*)atomic_heap(128);
+#else
+    char msg[128];
+#endif
+    if (n>expected && !known)
+        snprintf(msg,128,"too many values to unpack (expected %" PRId64 ")",expected);
+    else
+        snprintf(msg,128,"%s values to unpack (expected %" PRId64 ", got %" PRId64 ")",
+                 n<expected?"not enough":"too many",expected,n);
+    fail("ValueError",msg);
+}
+
 static _Noreturn void invalid_literal(text s, bool binary, const char *prefix) {
 #ifdef IM_CAUGHT_LITERALS
     if(s.n>(INT64_MAX-64)/4) fail("MemoryError","numeric literal too large");

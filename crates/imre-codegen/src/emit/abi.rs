@@ -174,6 +174,7 @@ impl Modules {
                                 .get(1)
                                 .is_some_and(|&v| plan.ty(v) != Ty::BYTES);
                         }
+                        Action::Unpack { exact: false, .. } => heap |= handlers,
                         Action::Section(ref section) => {
                             slices = true;
                             list_mutation |= matches!(

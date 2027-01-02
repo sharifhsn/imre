@@ -100,6 +100,12 @@ pub fn verify_body(body: &Body) -> Result<Graph, String> {
                 Op::Exception if preds.is_empty() || !preds.iter().all(|e| handler[e.index()]) => {
                     return Err(format!("exception outside handler in {b:?}"));
                 }
+                Op::Traceback if body.op(args[0]) != Op::Exception => {
+                    return Err(format!("traceback without handler error at {v:?}"));
+                }
+                Op::Project(i) if !matches!(body.op(args[0]),Op::Unpack(n) if i<n) => {
+                    return Err(format!("projection outside guarded unpack at {v:?}"));
+                }
                 Op::Sent if preds.is_empty() || !preds.iter().all(|e| resume[e.index()]) => {
                     return Err(format!("sent value outside resume in {b:?}"));
                 }

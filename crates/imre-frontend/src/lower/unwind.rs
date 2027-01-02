@@ -88,7 +88,7 @@ impl<'ast> Lower<'_, 'ast, '_> {
         &mut self,
         at: Span,
         body: impl FnOnce(&mut Self),
-        cleanup: impl Fn(&mut Self),
+        cleanup: impl Fn(&mut Self, Option<Value>) -> Option<Value>,
     ) {
         self.cleanup.push(Cleanup {
             loops: self.loops.len(),
@@ -100,14 +100,14 @@ impl<'ast> Lower<'_, 'ast, '_> {
         let exits = self.cleanup.pop().unwrap().targets;
         let mut join = None;
         if self.ssa.current.is_some() {
-            cleanup(self);
+            cleanup(self, None);
             self.converge(&mut join, at);
         }
         for reason in [Exit::Return, Exit::Break, Exit::Continue] {
             if let Some(target) = exits[reason as usize] {
                 self.ssa.enter(target);
                 let result = (reason == Exit::Return).then(|| self.ssa.builder.param(target, at));
-                cleanup(self);
+                cleanup(self, None);
                 if self.ssa.current.is_some() {
                     self.transfer(reason, result, at);
                 }
@@ -117,8 +117,14 @@ impl<'ast> Lower<'_, 'ast, '_> {
             self.ssa.enter(target);
             let pending = self.ssa.emit(Op::Exception, &[], at);
             self.ssa.active.push(pending);
-            cleanup(self);
+            let suppress = cleanup(self, Some(pending));
             self.ssa.active.pop();
+            if let Some(test) = suppress {
+                let success = *join.get_or_insert_with(|| self.ssa.block());
+                let reraised = self.ssa.block();
+                self.ssa.branch(test, success, reraised, at);
+                self.ssa.enter(reraised);
+            }
             if self.ssa.current.is_some() {
                 self.ssa.raise(pending, at);
             }
@@ -128,6 +134,43 @@ impl<'ast> Lower<'_, 'ast, '_> {
         }
     }
 
+    /// Keep the exit method selected before entry. The protected region
+    /// starts only after entry succeeds and includes binding the as-target.
+    /// Multiple managers nest from left to right without a runtime stack.
+    pub(super) fn context(&mut self, stmt: ast::StmtWith<'ast>, index: usize) {
+        let Some(item) = stmt.items().get(index) else {
+            self.suite(stmt.body());
+            return;
+        };
+        let at = span(item);
+        let manager = self.expr(item.context_expr());
+        let leave = self.ssa.emit(Op::Special(Protocol::Exit), &[manager], at);
+        let enter = self.ssa.emit(Op::Special(Protocol::Enter), &[manager], at);
+        let value = self.ssa.emit(Op::Call, &[enter], at);
+        self.with_cleanup(
+            at,
+            |this| {
+                if let Some(target) = item.optional_vars() {
+                    this.store(target, value);
+                }
+                this.context(stmt, index + 1);
+            },
+            |this, pending| {
+                if let Some(error) = pending {
+                    let attr = this.intern("__class__");
+                    let class = this.ssa.emit(Op::Get(attr), &[error], at);
+                    let trace = this.ssa.emit(Op::Traceback, &[error], at);
+                    let result = this.ssa.emit(Op::Call, &[leave, class, error, trace], at);
+                    Some(this.ssa.emit(Op::Truth, &[result], at))
+                } else {
+                    let none = this.ssa.emit(Op::None, &[], at);
+                    this.ssa.emit(Op::Call, &[leave, none, none, none], at);
+                    None
+                }
+            },
+        );
+    }
+
     pub(super) fn protected(&mut self, t: ast::StmtTry<'ast>) {
         if t.finalbody().is_empty() {
             self.try_except(t)
@@ -135,7 +178,10 @@ impl<'ast> Lower<'_, 'ast, '_> {
             self.with_cleanup(
                 span(t),
                 |this| this.try_except(t),
-                |this| this.suite(t.finalbody()),
+                |this, _| {
+                    this.suite(t.finalbody());
+                    None
+                },
             )
         }
     }
@@ -178,7 +224,10 @@ impl<'ast> Lower<'_, 'ast, '_> {
                 self.with_cleanup(
                     here,
                     |this| this.suite(h.body()),
-                    |this| this.clear_name(name, false, here),
+                    |this, _| {
+                        this.clear_name(name, false, here);
+                        None
+                    },
                 );
             } else {
                 self.suite(h.body());

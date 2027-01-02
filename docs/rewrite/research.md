@@ -1556,3 +1556,24 @@ Keep line boundaries, Python whitespace and explicit delimiters distinct.
 Use the same typed traversal as sequence construction for joins, with a
 direct two-pass path over homogeneous native storage. A producer that
 raises after yielding an incompatible item must still run.
+
+### Synchronous context management
+
+[ty #23136](https://github.com/astral-sh/ruff/pull/23136) discusses why
+a possible boolean result is insufficient evidence of suppression.
+[CPython #131851](https://github.com/python/cpython/pull/131851) and
+[#150911](https://github.com/python/cpython/pull/150911) cover special
+lookup and the vulnerable interval at successful entry. CPython 3.14.5
+loads exit before enter. Codon
+[`a5c07f08`](https://github.com/exaloop/codon/blob/a5c07f08/codon/parser/visitors/typecheck/error.cpp)
+also saves the exit callable before entry, then protects assignment.
+
+Imre uses existing class protocol lookup and protected exits. Each manager
+adds a lexical cleanup region. Evaluate the return's truth only when an
+error is pending. A false result rethrows the captured error. Failure in
+the cleanup propagates to the enclosing handler. A traceback that is only
+inspected for presence or class needs no frame allocation. Native frame
+walks, traceback identity, asynchronous managers and unstable descriptors
+remain outside this implementation. The `with-*` differential cases cover
+normal, exceptional, loop and generator control flow, including a failed
+target binding before the suite runs.

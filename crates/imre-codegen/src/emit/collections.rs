@@ -242,17 +242,18 @@ impl Emit<'_> {
             } => {
                 if !*exact {
                     let n = self.length(src())?;
-                    writeln!(
-                        out,
-                        " if ({n}!={count}) fail(\"ValueError\",\"unpack count mismatch\");"
-                    )
-                    .unwrap();
+                    let known = matches!(
+                        self.layout(src().ty),
+                        Layout::List(..) | Layout::Tuple(_) | Layout::Handle(_) | Layout::Argv
+                    );
+                    writeln!(out, " check_unpack({n},{count},{known});").unwrap();
                 }
                 self.convert(src(), dst.ty)?
             }
             Project(i) => {
                 let s = &src().code;
                 let x = match self.layout(src().ty) {
+                    Layout::Tuple(parts) if *i as usize >= parts.len() => View::new(Ty::NONE, "0"),
                     Layout::Tuple(parts) | Layout::Slice(parts) => View::new(
                         *parts
                             .get(*i as usize)
@@ -260,6 +261,9 @@ impl Emit<'_> {
                         format!("{s}.a{i}"),
                     ),
                     Layout::List(ty, _) => View::new(*ty, format!("{s}->data[{i}]")),
+                    Layout::Text => View::new(Ty::TEXT, format!("text_at({s},{i})")),
+                    Layout::Bytes => View::new(Ty::WORD, format!("byte_at({s},{i})")),
+                    Layout::Argv => View::new(Ty::TEXT, format!("argument({i})")),
                     Layout::Handle(_) => self.sequence_item(src(), &i.to_string())?,
                     _ => return Err("unexpected projection".into()),
                 };

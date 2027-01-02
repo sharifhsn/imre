@@ -167,6 +167,7 @@ pub enum Member {
 pub enum Kind {
     Unbound,
     Exception,
+    Traceback,
     /// A class selected by the tag of a caught exception.
     ExceptionType,
     /// The family is known but the class token is a native row tag.
@@ -505,6 +506,7 @@ impl Fact {
         match self.kind()? {
             Kind::None => Some(false),
             Kind::Exception
+            | Kind::Traceback
             | Kind::ExceptionType
             | Kind::Implicit(_)
             | Kind::Ellipsis

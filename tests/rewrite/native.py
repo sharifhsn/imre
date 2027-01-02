@@ -87,6 +87,250 @@ def widened_calls():
 
 
 SAME = {
+    "eager_shapes": """
+        def mark(i):
+            print(i)
+            return i
+        xs = [3, 8, 2, 5]
+        d = {mark(i%3):mark(i*10) for i in xs if i > 2}
+        print(len(d),d[0],d[2])
+        s = {i+j for i in xs if i<4 for j in range(i) if j>0}
+        print(len(s),3 in s,5 in s,1 in s)
+    """,
+    "eager_unwind": """
+        def shadow():
+            x = "before"
+            try:
+                [1//x for x in [2,0]]
+            except ZeroDivisionError:
+                print(x)
+            print([[x+1 for x in range(x)] for x in range(4)])
+            print(x)
+        shadow()
+    """,
+    "genexpr_order": """
+        def source(x):
+            print("source", x)
+            return range(x)
+        def body(x):
+            print("body", x)
+            return x
+        def run(n):
+            delta = 1
+            g = (body(i+j+delta) for i in source(n) if i % 2 for j in source(i) if j != 1)
+            print("made")
+            delta = 3
+            print(next(g))
+            print(list(g))
+            print(sum(x*x for x in range(n)))
+        run(5)
+    """,
+    "genexpr_cells": """
+        def f(a):
+            ys = [(a*i+j for j in range(2)) for i in range(3)]
+            a = 9
+            for items in ys:
+                print(list(items))
+            callbacks = list(lambda: i for i in range(4))
+            print(callbacks[0](),callbacks[-1]())
+        f(3)
+    """,
+    "genexpr_walrus": """
+        def f(n):
+            last = -5
+            g = (last := i for i in range(n))
+            print(last)
+            print(next(g),last)
+            print(sum(g),last)
+            print([last := i for i in range(3)],last)
+        f(8)
+    """,
+    "genexpr_class": """
+        x=23
+        class K:
+            x=5
+            values=(x+i for i in range(x))
+            numbers={i:x for i in range(x)}
+        print(list(K.values))
+        print(K.numbers[3])
+    """,
+    "genexpr_forward": """
+        def f(a):
+            def make():
+                return (lambda: a+i for i in range(3))
+            it = make()
+            first = next(it)
+            print(first())
+            a = 41
+            print(first(),next(it)(),first())
+            for h in it:
+                print(h(),first())
+        f(5)
+    """,
+    "genexpr_outer": """
+        def f():
+            g = (x+y for x in range(2))
+            y = 10
+            print(next(g))
+            y = 20
+            print(next(g))
+            x = 42
+            g = (x+1 for x in (x,x+1))
+            x = 90
+            print(list(g))
+        f()
+    """,
+    "eager_walrus": """
+        def run(n):
+            t = -1
+            d = {i:t for i in range(n) if (t := i*2)}
+            print(d[1],d[2])
+            print(t)
+            print([[(t:=t+i+j) for j in range(2)] for i in range(n)])
+            print(t)
+        run(3)
+    """,
+    "genexpr_cleanup": """
+        def source():
+            try:
+                yield 2
+                yield 3
+            finally:
+                print("cleanup")
+        def test():
+            g = (n for n in source())
+            print(next(g))
+            g.close()
+            print("closed")
+        test()
+    """,
+    "genexpr_pep479": """
+        def take():
+            raise StopIteration()
+        def test():
+            g = (take() for x in [2])
+            try:
+                next(g)
+            except RuntimeError:
+                print("runtime")
+            except StopIteration:
+                print("bad")
+        test()
+    """,
+    "genexpr_borrow": """
+        def source():
+            try:
+                yield 2
+                yield 4
+            finally:
+                print("end")
+        def identity(value):
+            return value
+        def f():
+            s = source()
+            g = (x for x in identity(s))
+            print(next(g))
+            g.close()
+            print(next(s))
+            s.close()
+            t = source()
+            h = (x*x for x in t)
+            print(next(h))
+            h.close()
+            print(next(t))
+            t.close()
+        f()
+    """,
+    "genexpr_fail": """
+        def source():
+            try:
+                yield 1
+                yield 0
+            finally:
+                print("released")
+        def run():
+            g = (3//x for x in source())
+            print(next(g))
+            try:
+                print(next(g))
+            except ZeroDivisionError:
+                print("zero")
+            k = (x for x in (y for y in source()))
+            print(next(k))
+            try:
+                k.throw(ValueError("boom"))
+            except ValueError:
+                print("caught")
+            j = (x for x in source())
+            j.close()
+            print("never started")
+        run()
+    """,
+    "genexpr_handler": """
+        def source():
+            try:
+                yield 7
+                yield 4
+            finally:
+                print("finish")
+        def test(mode):
+            it = (x for x in source())
+            print(next(it))
+            try:
+                try:
+                    it.throw(ValueError("sent"))
+                except ValueError as error:
+                    print("inner")
+                    if mode == 0:
+                        raise
+                    if mode == 1:
+                        return 3
+                print("after")
+            except ValueError:
+                print("outer")
+            return 5
+        for i in range(3):
+            print(test(i))
+    """,
+    "genexpr_suppress": """
+        class Suppress:
+            def __enter__(self):
+                return self
+            def __exit__(self, typ, err, tb):
+                print("suppressed")
+                return True
+        def source():
+            try:
+                yield 1
+                yield 0
+            finally:
+                print("ended")
+        def run():
+            with Suppress():
+                g = (4//x for x in source())
+                print(next(g))
+                print(next(g))
+            print("after")
+        run()
+    """,
+    "genexpr_wrap": """
+        def source():
+            try:
+                yield 1
+                yield 3
+            finally:
+                print("ended")
+        def f(x):
+            raise StopIteration("bad")
+        def run():
+            g = (f(n) for n in source())
+            try:
+                next(g)
+            except RuntimeError as error:
+                print(error)
+            print("after")
+        run()
+    """,
     "error-class-base": """
         class A(Exception): pass
         class B(A): pass

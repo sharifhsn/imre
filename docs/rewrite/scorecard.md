@@ -1,7 +1,7 @@
 # Compiler scorecard
 
 Use the [survey driver](../../benchmarks/rewrite/score.py) on the working
-tree. The application counts below use the native exception hierarchy.
+tree. These counts include generator expressions and eager comprehensions.
 The applications use CPython 3.14.5 sources. A locally clear function
 has no issue attributed to its own live operations, unsupported operation,
 unresolved result or unbounded kind set. A clear module meets that test for
@@ -10,8 +10,8 @@ physical plan requires the complete program to pass layout verification.
 
 | Probe | Live modules / locally clear | Live functions / locally clear | Bottom / unbounded SSA values | Issues | Verified bodies |
 |---|---:|---:|---:|---:|---:|
-| Black 26.12.0 safe format | 177 / 25 | 407 / 88 | 2,639 / 2,940 | 959 | 0 |
-| pytest 9.2.0 fixture and parameters | 218 / 29 | 577 / 122 | 2,790 / 5,867 | 1,194 | 0 |
+| Black 26.12.0 safe format | 177 / 25 | 415 / 93 | 2,665 / 2,907 | 948 | 0 |
+| pytest 9.2.0 fixture and parameters | 218 / 29 | 594 / 126 | 2,860 / 5,882 | 1,179 | 0 |
 | ast.parse | 3 / 3 | 4 / 4 | 0 / 0 | 0 | 4 |
 
 CPython formatted `x = 1` and ran two tests. Neither application links on
@@ -108,8 +108,11 @@ The JSON has per-module counts, calls, unsupported operations, missing
 imports, bounded and unresolved native member reads, source and tool
 hashes, times and peak KiB. Times are single observations for triage.
 
-The last full Ruff pin took 200 s. The warm local checkout built with
-a changed ty query in 48 s. A schema-only library test rebuild took
+A cold Ruff pin took 200 s. Warm local checkout edits to ty took 48–54 s.
+A subsequent frontend plus driver rebuild took 7.1 s. Narrow checks
+caught two regressions in the comprehension checkpoint. One lost dense
+list reservation. The other grew every instruction from 24 to 28 bytes.
+Both are fixed. A schema-only library test rebuild took
 4 s and caught a misplaced attribute method after extraction. The
 unified import and metadata cases take seconds individually. Compare
 against the full library at capability boundaries. Keep broader

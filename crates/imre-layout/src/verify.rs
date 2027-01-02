@@ -37,6 +37,7 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
             if (g.item == Ty::ERASED) != points.is_empty()
                 || points != frame.suspensions.as_ref()
                 || g.fields != crate::GeneratorPlan::fields(body, &points)
+                || g.owned_cursor != a.owned_input_cursor(p.program, f)
                 || !matches!(p.types.get(plan.result), Layout::Iterator {
                     source:crate::Traversal::Generator(target), item, ..
                 } if *target==f && *item==g.item)
@@ -398,6 +399,13 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                                 || !frame.observes_handler() =>
                         {
                             return Err(err("missing active exception input".into()));
+                        }
+                        Action::EndHandler
+                            if body.op(v) != Op::EndHandler
+                                || inst.ty != Ty::NONE
+                                || !matches!(args,[x] if body.op(*x)==Op::Exception && plan.ty(*x)==Ty::EXCEPTION) =>
+                        {
+                            return Err(err("handler exit requires a caught exception".into()));
                         }
                         Action::Traceback
                             if body.op(v) != Op::Traceback
@@ -1239,7 +1247,7 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                             }
                         }
                         Action::Matches(c) => {
-                            if body.op(v) != Op::Matches(*c) || inst.ty != Ty::BOOL {
+                            if body.op(v).tested() != Some(*c) || inst.ty != Ty::BOOL {
                                 return Err(err("invalid alternative test".into()));
                             }
                         }

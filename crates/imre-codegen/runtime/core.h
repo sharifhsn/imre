@@ -25,10 +25,31 @@ typedef struct {
     const im_error_class *kind;
     text detail;
     bits identity;
+#ifdef IM_FRAME_RELEASE
+    struct im_release *frames;
+#endif
 #ifdef IM_CAPTURE_STOP
     struct im_stop *payload;
 #endif
 } im_error;
+// Exceptional unwinding can leave a private generator alive through a
+// traceback. Copies share a release record. Re-raising extends its lifetime.
+#ifdef IM_FRAME_RELEASE
+struct im_release {
+    void *owner;
+    void (*close)(void *);
+    struct im_release *next;
+};
+static inline void end_handler(im_error error) {
+    for (struct im_release *r = error.frames; r; r = r->next) {
+        void *owner = r->owner;
+        r->owner = NULL;
+        if (owner) r->close(owner);
+    }
+}
+#else
+#define end_handler(error) ((void)0)
+#endif
 static inline text im_error_text(const char *s) {return (text){s,(word)strlen(s)};}
 static inline im_error make_error(const im_error_class *kind,text detail) {
     static bits serial;
@@ -38,13 +59,16 @@ static inline im_error make_error(const im_error_class *kind,text detail) {
     e.identity=++serial;
     return e;
 }
-static _Noreturn __attribute__((cold)) void uncaught(im_error error) {
+static __attribute__((cold)) void report_error(im_error error) {
     fputs(error.kind->name,stderr);
     if (error.detail.n) {
         fputs(": ",stderr);
         fwrite(error.detail.p,1,(size_t)error.detail.n,stderr);
     }
     fputc('\n',stderr);
+}
+static _Noreturn __attribute__((cold)) void uncaught(im_error error) {
+    report_error(error);
     exit(1);
 }
 static _Noreturn __attribute__((cold)) void raise_error(im_error error) {

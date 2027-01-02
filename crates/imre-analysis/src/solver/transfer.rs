@@ -292,8 +292,8 @@ impl Solver<'_> {
                 };
                 Fact::boolean(truth)
             }
-            Op::Matches(tag) => {
-                let kind = Kind::from(tag);
+            test @ (Op::IsUnbound | Op::IsFunction(_) | Op::IsRecord(_) | Op::IsBuiltin(_)) => {
+                let kind = Kind::from(test.tested().unwrap());
                 Fact::boolean(if !args[0].has(kind) {
                     Some(false)
                 } else {
@@ -523,6 +523,7 @@ impl Solver<'_> {
                 Fact::of(Kind::Exception)
             }
             Op::Traceback => Fact::of(Kind::Traceback),
+            Op::EndHandler => Fact::of(Kind::None),
             Op::Exception => Fact::of(Kind::Exception),
             Op::Handles => Fact::boolean(None),
             Op::Sent => self.read(Place::Sent(site.function)),

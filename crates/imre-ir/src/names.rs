@@ -19,8 +19,29 @@ macro_rules! index {
 }
 
 index!(
-    File, Symbol, Func, Class, Keywords, BlockId, Value, EdgeId, DataId, Blob
+    File, Symbol, Func, Class, BlockId, Value, EdgeId, DataId, Blob
 );
+
+/// None is the common positional-only call. Reserve zero in the stored
+/// row so an optional keyword table index still takes just four bytes.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[repr(transparent)]
+pub struct Keywords(std::num::NonZeroU32);
+
+impl Keywords {
+    pub const fn new(id: u32) -> Self {
+        Self(std::num::NonZeroU32::new(id.wrapping_add(1)).expect("too many keyword rows"))
+    }
+    pub const fn index(self) -> usize {
+        self.raw() as usize
+    }
+    pub const fn raw(self) -> u32 {
+        self.0.get() - 1
+    }
+    pub fn at(index: usize) -> Self {
+        Self::new(index.try_into().expect("too many keyword rows"))
+    }
+}
 
 /// Text names and binary literals share the interning algorithm but
 /// have different typed IDs. Invalid UTF-8 never enters a Symbol.

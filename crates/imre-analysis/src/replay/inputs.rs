@@ -287,7 +287,10 @@ impl Demand {
                     | Op::Unbound(_)
                     | Op::Tuple
                     | Op::Truth
-                    | Op::Matches(_)
+                    | Op::IsUnbound
+                    | Op::IsFunction(_)
+                    | Op::IsRecord(_)
+                    | Op::IsBuiltin(_)
                     | Op::FitsIndex(_) => (),
                     _ => return None,
                 }

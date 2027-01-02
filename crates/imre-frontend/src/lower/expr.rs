@@ -1,6 +1,15 @@
-use super::{Lower, binary, span};
+use super::{Binding, Code, Lower, NodeWithScopeRef, binary, span};
 use imre_ir::*;
 use ruff_python_ast::{self as ast, Expr, ExprKind as E};
+
+type Clauses<'a> = ast::NodeList<'a, ast::kind::Comprehension>;
+
+#[derive(Clone, Copy)]
+enum Produce<'a> {
+    Push(Value, &'static str, Expr<'a>),
+    Insert(Value, Expr<'a>, Expr<'a>),
+    Yield(Expr<'a>),
+}
 
 fn compare(op: ast::CmpOp) -> Compare {
     use ast::CmpOp as C;
@@ -229,7 +238,49 @@ impl<'ast> Lower<'_, 'ast, '_> {
                 let args: Vec<_> = tuple.elts().iter().map(|e| self.expr(e)).collect();
                 self.ssa.emit(Op::Tuple, &args, at)
             }
-            E::ListComp(c) => self.list_comp(c),
+            E::ListComp(c) => self.comprehension(
+                NodeWithScopeRef::ListComprehension(c),
+                c.generators(),
+                at,
+                |this, first| {
+                    let list = if c.generators().get(1).is_none() {
+                        this.ssa.emit(Op::ListBuilder, &[first], at)
+                    } else {
+                        this.ssa.emit(Op::List, &[], at)
+                    };
+                    (list, Produce::Push(list, "append", c.elt()))
+                },
+            ),
+            E::SetComp(c) => self.comprehension(
+                NodeWithScopeRef::SetComprehension(c),
+                c.generators(),
+                at,
+                |this, _| {
+                    let set = this.ssa.emit(Op::SetLiteral, &[], at);
+                    (set, Produce::Push(set, "add", c.elt()))
+                },
+            ),
+            E::DictComp(c) => {
+                let Some(key) = c.key() else {
+                    return self.unsupported(at, "unpacking dict comprehension");
+                };
+                self.comprehension(
+                    NodeWithScopeRef::DictComprehension(c),
+                    c.generators(),
+                    at,
+                    |this, _| {
+                        let dict = this.ssa.emit(Op::Dict, &[], at);
+                        (dict, Produce::Insert(dict, key, c.value()))
+                    },
+                )
+            }
+            E::Generator(g) => {
+                let first = g.generators().at(0).iter();
+                let value = self.expr(first);
+                let iter = self.ssa.emit(Op::Iter, &[value], span(first));
+                let (_, factory) = self.define(Code::Generator(g), at);
+                self.ssa.emit(Op::Call, &[factory, iter], at)
+            }
             E::List(list) => {
                 let args: Vec<_> = list.elts().iter().map(|e| self.expr(e)).collect();
                 self.ssa.emit(Op::List, &args, at)
@@ -314,23 +365,22 @@ impl<'ast> Lower<'_, 'ast, '_> {
         }
     }
 
-    fn list_comp(&mut self, c: ast::ExprListComp<'ast>) -> Value {
-        let at = span(c);
-        if c.generators().iter().any(|g| g.is_async()) {
+    fn comprehension(
+        &mut self,
+        owner: NodeWithScopeRef<'ast>,
+        clauses: Clauses<'ast>,
+        at: Span,
+        create: impl FnOnce(&mut Self, Value) -> (Value, Produce<'ast>),
+    ) -> Value {
+        if clauses.iter().any(|g| g.is_async()) {
             return self.unsupported(at, "async comprehension");
         }
-        // The first iterable belongs to the enclosing scope. Save outer SSA
-        // definitions, including unbound locals, across the inlined scope.
-        let first = self.expr(c.generators().at(0).iter());
-        // Only the outermost iterable can see class-local names. The body
-        // has its own loop bindings and skips the class scope on lookup.
+        // The enclosing frame evaluates the leftmost iterable. The nested
+        // clauses skip any class namespace and own their loop bindings.
+        let first = clauses.at(0).iter();
+        let source = self.expr(first);
         let namespace = self.namespace.take();
-        let scope =
-            self.unit
-                .index
-                .node_scope(ty_python_core::scope::NodeWithScopeRef::ListComprehension(
-                    c,
-                ));
+        let scope = self.unit.index.node_scope(owner);
         let mut saved = vec![];
         for symbol in self
             .unit
@@ -340,11 +390,10 @@ impl<'ast> Lower<'_, 'ast, '_> {
             .filter(|s| s.is_local())
         {
             let key = self.intern(symbol.name().as_str());
-            let old = if self.locals.insert(key) {
-                None
-            } else {
-                Some(self.ssa.read(key, at))
-            };
+            // Qualify the slot instead of restoring an SSA value on just
+            // the success path. Unwind edges must see the outer binding.
+            let slot = Binding::Scoped(scope, key);
+            let old = self.locals.insert(key, slot);
             saved.push((key, old, self.cells.remove(&key)));
             if self
                 .unit
@@ -358,47 +407,70 @@ impl<'ast> Lower<'_, 'ast, '_> {
                 self.cells.insert(key, cell);
             } else {
                 let missing = self.ssa.emit(Op::Unbound(key), &[], at);
-                self.ssa.put(key, missing);
+                self.ssa.put(slot, missing);
             }
         }
-        let list = if c.generators().get(1).is_none() {
-            self.ssa.emit(Op::ListBuilder, &[first], at)
-        } else {
-            self.ssa.emit(Op::List, &[], at)
-        };
-        self.comp_loop(c, 0, first, list);
+        // Keep construction and traversal adjacent for the verified
+        // dense reservation proof. Neither evaluates the source again.
+        let (collection, produce) = create(self, source);
+        let iter = self.ssa.emit(Op::Iter, &[source], span(first));
+        self.comp_loop(clauses, 0, iter, produce);
         for (key, old, previous) in saved {
             self.cells.remove(&key);
             if let Some(cell) = previous {
                 self.cells.insert(key, cell);
             }
-            if let Some(value) = old {
-                self.ssa.put(key, value);
+            if let Some(slot) = old {
+                self.locals.insert(key, slot);
             } else {
                 self.locals.remove(&key);
             }
         }
         self.namespace = namespace;
-        list
+        collection
     }
 
-    fn comp_loop(&mut self, c: ast::ExprListComp<'ast>, i: usize, source: Value, list: Value) {
-        let gen_ = c.generators().at(i);
+    pub(super) fn generator_body(&mut self, g: ast::ExprGenerator<'ast>, iter: Value) {
+        if matches!(
+            g.generators().at(0).iter().classify(),
+            E::Call(_) | E::Generator(_)
+        ) {
+            self.ssa.builder.consume_cursor();
+        }
+        self.comp_loop(g.generators(), 0, iter, Produce::Yield(g.elt()));
+    }
+
+    fn comp_loop(&mut self, clauses: Clauses<'ast>, i: usize, iter: Value, produce: Produce<'ast>) {
+        let gen_ = clauses.at(i);
         let at = span(gen_);
-        let (header, exhausted) = self.begin_for(source, gen_.target(), at);
+        let (header, exhausted) = self.begin_cursor(iter, gen_.target(), at);
         for test in gen_.ifs() {
             let keep = self.ssa.block();
             self.condition(test, keep, header);
             self.ssa.enter(keep);
         }
-        if let Some(next) = c.generators().get(i + 1) {
+        if let Some(next) = clauses.get(i + 1) {
             let source = self.expr(next.iter());
-            self.comp_loop(c, i + 1, source, list);
+            let iter = self.ssa.emit(Op::Iter, &[source], span(next.iter()));
+            self.comp_loop(clauses, i + 1, iter, produce);
         } else {
-            let value = self.expr(c.elt());
-            let append = self.intern("append");
-            let target = self.ssa.emit(Op::Get(append), &[list], at);
-            self.ssa.emit(Op::Call, &[target, value], at);
+            match produce {
+                Produce::Push(collection, method, expr) => {
+                    let value = self.expr(expr);
+                    let name = self.intern(method);
+                    let target = self.ssa.emit(Op::Get(name), &[collection], at);
+                    self.ssa.emit(Op::Call, &[target, value], at);
+                }
+                Produce::Insert(dict, key, value) => {
+                    let k = self.expr(key);
+                    let v = self.expr(value);
+                    self.ssa.emit(Op::SetIndex, &[dict, k, v], at);
+                }
+                Produce::Yield(expr) => {
+                    let value = self.expr(expr);
+                    self.ssa.suspend(value, span(expr));
+                }
+            }
         }
         self.ssa.jump(header, &[], at);
         self.ssa.enter(exhausted);

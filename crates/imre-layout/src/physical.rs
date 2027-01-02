@@ -133,6 +133,7 @@ pub enum Action {
     Handles,
     Exception,
     Traceback,
+    EndHandler,
     ActiveError,
     StopValue,
     Sent,
@@ -200,6 +201,8 @@ impl BodyPlan {
 /// frame owns initial arguments plus values crossing a suspension.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GeneratorPlan {
+    /// A fresh iterator which needs finalization on exceptional exit.
+    pub owned_cursor: Option<Value>,
     pub item: Ty,
     pub sent: Ty,
     pub completion: Ty,
@@ -423,6 +426,7 @@ pub fn lower<'a>(p: &'a Program, a: &'a Analysis) -> Result<Plan<'a>, Problem> {
             generators.insert(
                 function,
                 GeneratorPlan {
+                    owned_cursor: a.owned_input_cursor(p, function),
                     item,
                     sent,
                     completion: result,
@@ -1063,7 +1067,9 @@ impl Selector<'_> {
             Op::Compare(c) => Action::Compare(c),
             Op::Magnitude(c) => Action::Magnitude(c),
             Op::Truth => Action::Truth,
-            Op::Matches(c) => Action::Matches(c),
+            test @ (Op::IsUnbound | Op::IsFunction(_) | Op::IsRecord(_) | Op::IsBuiltin(_)) => {
+                Action::Matches(test.tested().unwrap())
+            }
             Op::FitsIndex(max) => Action::FitsIndex(max),
             Op::Tuple => Action::Tuple,
             Op::List => Action::List,
@@ -1133,6 +1139,7 @@ impl Selector<'_> {
             Op::Handles => Action::Handles,
             Op::Exception => Action::Exception,
             Op::Traceback => Action::Traceback,
+            Op::EndHandler => Action::EndHandler,
             Op::ActiveError => Action::ActiveError,
             Op::Sent => Action::Sent,
             _ => return Err(format!("no physical operation for {op:?}")),

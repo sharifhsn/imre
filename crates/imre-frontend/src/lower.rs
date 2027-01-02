@@ -20,12 +20,13 @@ enum Code<'a> {
     Module(ast::Suite<'a>),
     Function(ast::StmtFunctionDef<'a>),
     Lambda(ast::ExprLambda<'a>),
+    Generator(ast::ExprGenerator<'a>),
 }
 
 impl<'a> Code<'a> {
     fn parameters(self) -> Option<ast::Parameters<'a>> {
         match self {
-            Self::Module(_) => None,
+            Self::Module(_) | Self::Generator(_) => None,
             Self::Function(n) => Some(n.parameters()),
             Self::Lambda(n) => n.parameters(),
         }
@@ -57,7 +58,7 @@ struct Namespace {
 
 impl Namespace {
     fn slot(&self, name: Symbol) -> Binding {
-        Binding::Class(self.scope, name)
+        Binding::Scoped(self.scope, name)
     }
 
     fn route(&self, name: Symbol) -> Option<RuntimeBinding> {
@@ -77,7 +78,7 @@ struct Lower<'a, 'ast, 'db> {
     unit: &'a mut Unit<'ast, 'db>,
     ssa: Ssa,
     scope: FileScopeId,
-    locals: HashSet<Symbol>,
+    locals: HashMap<Symbol, Binding>,
     cells: HashMap<Symbol, Value>,
     namespace: Option<Namespace>,
     loops: Vec<(BlockId, Option<BlockId>)>,
@@ -141,6 +142,7 @@ impl<'ast> Unit<'ast, '_> {
             ),
             Code::Function(f) => (span(f), NodeWithScopeRef::Function(f)),
             Code::Lambda(f) => (span(f), NodeWithScopeRef::Lambda(f)),
+            Code::Generator(g) => (span(g), NodeWithScopeRef::GeneratorExpression(g)),
         };
         let scope = if module {
             FileScopeId::global()
@@ -158,7 +160,7 @@ impl<'ast> Unit<'ast, '_> {
         let doc = match code {
             Code::Module(body) => ty_python_core::definition::runtime_docstring(body),
             Code::Function(f) => ty_python_core::definition::runtime_docstring(f.body()),
-            Code::Lambda(_) => None,
+            Code::Lambda(_) | Code::Generator(_) => None,
         };
         let documented = doc.is_some();
         if let Some(text) = doc {
@@ -201,6 +203,15 @@ impl<'ast> Unit<'ast, '_> {
                 ssa.put(key, v);
             }
         }
+        // Like Python's implicit .0 parameter, this receives the already
+        // acquired iterator. Everything else runs on demand in the frame.
+        let generator_input = matches!(code, Code::Generator(_)).then(|| {
+            params.push(Param {
+                name: self.ir.names.intern(".0"),
+                mode: ParamMode::PositionalOnly,
+            });
+            ssa.builder.param(Body::ENTRY, loc)
+        });
         let mut cells = HashMap::new();
         let mut captures = Vec::new();
         if let Some(lexical) = self.lexical.get(&scope) {
@@ -217,7 +228,7 @@ impl<'ast> Unit<'ast, '_> {
                 }
             }
         }
-        let mut locals = HashSet::new();
+        let mut locals = HashMap::new();
         for symbol in self.index.place_table(scope).symbols() {
             if !symbol.is_local() {
                 continue;
@@ -235,7 +246,7 @@ impl<'ast> Unit<'ast, '_> {
             if cells.contains_key(&key) {
                 continue;
             }
-            locals.insert(key);
+            locals.insert(key, Binding::Local(key));
             if !params.iter().any(|p| p.name == key) {
                 let empty = ssa.emit(Op::Unbound(key), &[], loc);
                 ssa.put(key, empty);
@@ -276,6 +287,7 @@ impl<'ast> Unit<'ast, '_> {
         match code {
             Code::Module(suite) => lower.source_body(suite, documented),
             Code::Function(f) => lower.source_body(f.body(), documented),
+            Code::Generator(g) => lower.generator_body(g, generator_input.unwrap()),
             Code::Lambda(node) => {
                 let value = lower.expr(node.body());
                 lower.ssa.terminate(Term::Return(value), span(node.body()));
@@ -380,8 +392,8 @@ impl<'ast> Lower<'_, 'ast, '_> {
         }
         if let Some(&cell) = self.cells.get(&id) {
             self.ssa.emit(Op::StoreCell, &[cell, value], at);
-        } else if self.locals.contains(&id) {
-            self.ssa.put(id, value);
+        } else if let Some(&slot) = self.locals.get(&id) {
+            self.ssa.put(slot, value);
         } else {
             self.ssa.emit(Op::StoreGlobal(id), &[value], at);
         }
@@ -404,9 +416,10 @@ impl<'ast> Lower<'_, 'ast, '_> {
         if let Some(&cell) = self.cells.get(&key) {
             return self.ssa.emit(Op::ReadCell, &[cell], at);
         }
-        if self.locals.contains(&key) {
-            let binding = self.ssa.read(key, at);
+        if let Some(&slot) = self.locals.get(&key) {
+            let binding = self.ssa.read(slot, at);
             if self.scope.is_global()
+                && matches!(slot, Binding::Local(_))
                 && let Some(builtin) = Builtin::named(name)
             {
                 let other = self.ssa.emit(Op::Builtin(builtin), &[], at);
@@ -435,9 +448,7 @@ impl<'ast> Lower<'_, 'ast, '_> {
             Op::Param => {}
             _ => return value,
         }
-        let absent = self
-            .ssa
-            .emit(Op::Matches(Alternative::Unbound), &[value], at);
+        let absent = self.ssa.emit(Op::IsUnbound, &[value], at);
         let missing = self.ssa.block();
         let present = self.ssa.block();
         let join = self.ssa.block();
@@ -509,8 +520,7 @@ impl<'ast> Lower<'_, 'ast, '_> {
             .as_ref()
             .filter(|_| route == Some(RuntimeBinding::ClassLocal))
             .map(|ns| ns.slot(key));
-        if class.is_some() || (!global && self.locals.contains(&key)) {
-            let slot = class.unwrap_or(Binding::Local(key));
+        if !global && let Some(slot) = class.or_else(|| self.locals.get(&key).copied()) {
             if required {
                 let bound = self.ssa.read(slot, at);
                 let read = if class.is_some() {
@@ -564,6 +574,7 @@ impl<'ast> Lower<'_, 'ast, '_> {
         let owner = match code {
             Code::Function(f) => NodeWithScopeRef::Function(f),
             Code::Lambda(f) => NodeWithScopeRef::Lambda(f),
+            Code::Generator(g) => NodeWithScopeRef::GeneratorExpression(g),
             Code::Module(_) => unreachable!(),
         };
         if let Some(scope) = self.unit.index.try_node_scope(owner)

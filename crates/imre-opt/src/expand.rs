@@ -131,7 +131,7 @@ fn open_guarded_call(
     }
     let success = e.block();
     let other = e.block();
-    let condition = e.emit(block, Op::Matches(target), &args[..1], loc);
+    let condition = e.emit(block, Op::matches(target), &args[..1], loc);
     let yes = e.edge(success, &[]);
     let no = e.edge(other, &args[..1]);
     e.end(block, Term::Branch { condition, yes, no }, loc);

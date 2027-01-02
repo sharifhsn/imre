@@ -1795,11 +1795,7 @@ fn class_entries_publish_values_and_presence_independently() {
 fn class_body_only_guards_reads_that_can_be_absent() {
     let p = program("class C:\n first=4\n second=first\n third=second\nprint(C.third)");
     let body = &p.function(Program::ENTRY).body;
-    assert!(
-        !body
-            .values()
-            .any(|v| matches!(body.op(v), Op::Matches(Alternative::Unbound)))
-    );
+    assert!(!body.values().any(|v| body.op(v) == Op::IsUnbound));
     let a = solve(&p, Integers::Python);
     assert_eq!(
         a.slot(Place::ClassMember(

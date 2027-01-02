@@ -106,6 +106,9 @@ struct Edge {
 pub struct Body {
     /// Decided by the source scope, even when no yield is reachable.
     generator: bool,
+    /// A compiler-controlled frame that consumes an unbound temporary
+    /// cursor until exhaustion. Semantic analysis must prove freshness.
+    consumes_cursor: bool,
     insts: Vec<Instruction>,
     locations: Vec<Span>,
     blocks: Vec<Block>,
@@ -121,6 +124,9 @@ impl Body {
     pub const ENTRY: BlockId = BlockId::new(0);
     pub fn is_generator(&self) -> bool {
         self.generator
+    }
+    pub fn consumes_cursor(&self) -> bool {
+        self.consumes_cursor
     }
     /// Test uses in all three operand spaces. Dead rows can only prevent
     /// elimination. The caller still evaluates every argument.
@@ -230,6 +236,7 @@ impl Builder {
             debug_assert_eq!(v, new);
         }
         builder.body.generator = body.generator;
+        builder.body.consumes_cursor = body.consumes_cursor;
         builder.body.contexts.clone_from(&body.contexts);
         builder.blocks = body
             .blocks()
@@ -336,6 +343,7 @@ impl Builder {
         Self {
             body: Body {
                 generator: false,
+                consumes_cursor: false,
                 insts: vec![],
                 locations: vec![],
                 blocks: vec![],
@@ -353,6 +361,12 @@ impl Builder {
     /// Source-level yields in dead statements still change the call ABI.
     pub fn mark_generator(&mut self) {
         self.body.generator = true;
+    }
+
+    /// The sole positional input is consumed by an implicit loop. This
+    /// records a source ownership boundary, not an unconditional close.
+    pub fn consume_cursor(&mut self) {
+        self.body.consumes_cursor = true;
     }
 
     pub fn block(&mut self) -> BlockId {

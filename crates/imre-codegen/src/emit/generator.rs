@@ -392,6 +392,10 @@ impl Emit<'_> {
 
     pub(super) fn resume_switch(&self, out: &mut String) -> ResultC<()> {
         let body = self.code();
+        if let Some(input) = self.p.generators[&self.f].owned_cursor {
+            // A close before the first step never enters the producer.
+            writeln!(out, " {}=NULL;", local(input)).unwrap();
+        }
         out.push_str(
             " try {\n uint32_t state=x->state; x->state=UINT32_MAX-1;\n switch(state) {\n",
         );
@@ -453,16 +457,36 @@ impl Emit<'_> {
         Ok(())
     }
 
-    pub(super) fn finish_generator(&self, out: &mut String) {
-        // StopIteration escaping user code differs from normal completion.
+    pub(super) fn finish_generator(&self, out: &mut String) -> ResultC<()> {
+        out.push_str(" } catch (const im_error& ex) {\n    memset(&x->saved,0,sizeof(x->saved)); x->state=UINT32_MAX;\n");
+        // The exceptional result retains a private producer through the
+        // handler, including any re-raise. Exhaustion needs no finalizer.
+        out.push_str(" im_error leaving=ex;\n");
+        if let Some(input) = self.p.generators[&self.f].owned_cursor {
+            let cursor = self.view(input);
+            writeln!(out, " if ({0} && {0}->state!=UINT32_MAX) retain_frame(&leaving,{0},+[](void *raw) {{ try {{",cursor.code).unwrap();
+            writeln!(out, " {} owned=({0})raw;", t(cursor.ty)).unwrap();
+            if self.cursor_context(cursor.ty) {
+                out.push_str(" const im_error *im_iter_handled=NULL;\n");
+            }
+            self.close_delegate(&View::new(cursor.ty, "owned"), out)?;
+            out.push_str(" } catch (const im_error& ignored) { fputs(\"Exception ignored while closing generator: \",stderr); report_error(ignored); end_handler(ignored); } });\n");
+        }
+        // Escaping user StopIteration becomes RuntimeError. The traceback
+        // retaining its private sources follows the replacement error.
         out.push_str(
-            r#" } catch (const im_error& ex) {
-    memset(&x->saved,0,sizeof(x->saved)); x->state=UINT32_MAX;
-    if (ex.kind->stop) fail(&IM_RuntimeError,"generator raised StopIteration");
-    if (closing && ex.kind->closing) return result;
-    throw;
+            r#"    if (ex.kind->stop) {
+        im_error replacement=make_error(&IM_RuntimeError, im_error_text("generator raised StopIteration"));
+#ifdef IM_FRAME_RELEASE
+        replacement.frames=leaving.frames;
+#endif
+        raise_error(replacement);
+    }
+    if (closing && ex.kind->closing) { end_handler(leaving); return result; }
+    throw leaving;
  }
 "#,
         );
+        Ok(())
     }
 }

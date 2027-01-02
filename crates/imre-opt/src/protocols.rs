@@ -244,7 +244,7 @@ impl Writer<'_> {
         for rule in route.rules {
             let accept = self.e.block();
             let reject = self.e.block();
-            let condition = self.emit(Op::Matches(Alternative::Record(rule.class)), &[src]);
+            let condition = self.emit(Op::IsRecord(rule.class), &[src]);
             let yes = self.e.edge(accept, &[src]);
             let no = self.e.edge(reject, &[src]);
             self.e

@@ -28,6 +28,49 @@ impl Exposure {
     }
 }
 
+impl Analysis {
+    /// Transfer a freshly allocated iterator to a consuming frame. The
+    /// caller must pass the allocation itself through iter(), with no
+    /// intermediate helper return, assignment, join or other user. A
+    /// generator returned by identity(existing) is a borrow.
+    pub fn owned_input_cursor(&self, p: &Program, f: Func) -> Option<imre_ir::Value> {
+        use crate::Adapter;
+        use imre_ir::Op;
+        let body = &p.function(f).body;
+        let [input] = *body.params(Body::ENTRY) else {
+            return None;
+        };
+        if !body.consumes_cursor() || !body.is_generator() {
+            return None;
+        }
+        let frame = self.frame(f);
+        let root = frame.fact(input).sites.only()?;
+        if !matches!(self.adapters.get(&root), Some(Adapter::Generator(_)))
+            || frame.suspensions.iter().any(|s| !s.saved.contains(&input))
+        {
+            return None;
+        }
+        let caller = &p.function(root.function).body;
+        let producer = root.value;
+        if caller.op(producer) != Op::Call {
+            return None;
+        }
+        let graph = imre_ir::verify_body(caller).ok()?;
+        let iter = graph.sole_user(producer)?;
+        if caller.op(iter) != Op::Iter {
+            return None;
+        }
+        let create = graph.sole_user(iter)?;
+        if caller.op(create) != Op::Call
+            || !matches!(caller.args(create), [_,cursor] if *cursor==iter)
+            || self.adapters.get(&Site::new(root.function, create)) != Some(&Adapter::Generator(f))
+        {
+            return None;
+        }
+        Some(input)
+    }
+}
+
 pub(super) fn summarize(p: &Program, a: &Analysis) -> Result<BTreeMap<Site, Exposure>, String> {
     let mut result = BTreeMap::<Site, Exposure>::new();
     let mut opaque = !a.issues.is_empty();

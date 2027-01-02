@@ -28,7 +28,7 @@ pub(super) fn collect(
             if id == capture.owner {
                 break;
             }
-            if matches!(scope.kind(), ScopeKind::Function | ScopeKind::Lambda) {
+            if scope.has_runtime_function_frame() {
                 let name = *captured.get_or_insert_with(|| names.intern(capture.name.as_str()));
                 scopes.entry(id).or_default().free.insert(name);
             }

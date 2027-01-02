@@ -16,6 +16,13 @@ static inline void *nonnull(void *p) {
     return p;
 }
 static inline void *heap(size_t n) { return nonnull(GC_malloc(n ? n : 1)); }
+#ifdef IM_FRAME_RELEASE
+static inline void retain_frame(im_error *error, void *owner, void (*close)(void *)) {
+    struct im_release *r = (struct im_release *)heap(sizeof(*r));
+    *r = (struct im_release){owner, close, error->frames};
+    error->frames = r;
+}
+#endif
 static inline void *atomic_heap(size_t n) { return nonnull(GC_malloc_atomic(n ? n : 1)); }
 static inline void *resize(void *ptr, size_t n) { return nonnull(GC_realloc(ptr,n ? n : 1)); }
 static inline size_t bytes_for(word n, size_t stride) {

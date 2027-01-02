@@ -5,6 +5,7 @@ use super::*;
 pub(super) struct Modules {
     pub(super) handlers: bool,
     capture_stop: bool,
+    retain_frames: bool,
     caught_literals: bool,
     parse_float: bool,
     math: bool,
@@ -254,6 +255,7 @@ impl Modules {
         let capture_stop = p.stop_value.is_some();
         Self {
             capture_stop,
+            retain_frames:p.generators.values().any(|g|g.owned_cursor.is_some()),
             handlers,
             caught_literals,
             parse_float, math, lgamma,
@@ -292,6 +294,9 @@ impl Modules {
         }
         if self.caught_literals {
             out.push_str("#define IM_CAUGHT_LITERALS 1\n");
+        }
+        if self.retain_frames {
+            out.push_str("#define IM_FRAME_RELEASE 1\n");
         }
         if self.capture_stop {
             out.push_str("#define IM_CAPTURE_STOP 1\n");

@@ -378,6 +378,15 @@ impl<'ast> Lower<'_, 'ast, '_> {
         at: Span,
     ) -> (BlockId, BlockId) {
         let iter = self.ssa.emit(Op::Iter, &[iterable], at);
+        self.begin_cursor(iter, target, at)
+    }
+
+    pub(super) fn begin_cursor(
+        &mut self,
+        iter: Value,
+        target: Expr<'ast>,
+        at: Span,
+    ) -> (BlockId, BlockId) {
         let header = self.ssa.block();
         self.ssa.jump(header, &[], at);
         self.ssa.enter(header);

@@ -26,7 +26,7 @@ pub(super) fn refine(
         }
         v == input
     };
-    if let Op::Matches(tag) = body.op(test)
+    if let Some(tag) = body.op(test).tested()
         && same(body.args(test)[0])
     {
         fact.kinds = fact.kinds.filtered(|k| (k == Kind::from(tag)) == truth);

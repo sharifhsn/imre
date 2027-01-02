@@ -69,7 +69,10 @@ pub enum Op {
     Magnitude(Compare),
     Truth,
     /// Exact type test. It never runs an instance check hook.
-    Matches(Alternative),
+    IsUnbound,
+    IsFunction(Func),
+    IsRecord(Class),
+    IsBuiltin(Builtin),
     /// Pure inclusive test for a nonnegative integer within a finite domain.
     FitsIndex(u32),
     Call,
@@ -107,6 +110,9 @@ pub enum Op {
     /// Traceback of a currently handled error. Can be erased if only
     /// presence and class are observable.
     Traceback,
+    /// A handler consumed this exception. Drop references retained solely
+    /// by its traceback, including privately owned suspended frames.
+    EndHandler,
     /// Dynamic bare raise outside a lexical handler. Resolve the inherited
     /// exception, or synthesize RuntimeError if there is none.
     ActiveError,
@@ -404,6 +410,27 @@ impl Builtin {
 }
 
 impl Op {
+    // Avoid embedding a second discriminant and a padded u32 in
+    // every instruction. Logical guard tags live at the API boundary.
+    pub const fn matches(tag: Alternative) -> Self {
+        match tag {
+            Alternative::Unbound => Self::IsUnbound,
+            Alternative::Function(f) => Self::IsFunction(f),
+            Alternative::Record(c) => Self::IsRecord(c),
+            Alternative::Builtin(b) => Self::IsBuiltin(b),
+        }
+    }
+
+    pub const fn tested(self) -> Option<Alternative> {
+        Some(match self {
+            Self::IsUnbound => Alternative::Unbound,
+            Self::IsFunction(f) => Alternative::Function(f),
+            Self::IsRecord(c) => Alternative::Record(c),
+            Self::IsBuiltin(b) => Alternative::Builtin(b),
+            _ => return None,
+        })
+    }
+
     /// Includes implicit calls that may become explicit after dispatch.
     pub const fn can_observe_context(self) -> bool {
         matches!(
@@ -447,7 +474,10 @@ impl Op {
                 | Builtin(_)
                 | Unbound(_)
                 | Fallback
-                | Matches(_)
+                | IsUnbound
+                | IsFunction(_)
+                | IsRecord(_)
+                | IsBuiltin(_)
                 | FitsIndex(_)
                 | Ready
                 | Completion
@@ -455,6 +485,7 @@ impl Op {
                 | Exception
                 | ActiveError
                 | Traceback
+                | EndHandler
                 | Sent
                 | Compare(crate::Compare::Is | crate::Compare::IsNot)
         )
@@ -466,11 +497,12 @@ impl Op {
             Param | None | Bool(_) | Int(_) | Float(_) | Imaginary(_) | Str(_) | Bytes(_)
             | Import(_) | ImportChild(_) | Builtin(_) | Unbound(_) | DeleteGlobal(_) | Sent
             | Exception | ActiveError | Unsupported(_) | Cell(_) | Capture(_) => arity == 0,
-            Traceback | Matches(_) | FitsIndex(_) | Format(_) | Special(_) | Getter(_)
-            | Setter(_) | Deleter(_) | Require(_) | Output | ListBuilder | ReadLocal(_)
-            | ReadName(_) | StoreGlobal(_) | Get(_) | From(_) | ImportAll | Delete(_)
-            | Unary(_) | Truth | Unpack(_) | Iter | Advance | Ready | Item | Completion
-            | CloseDelegate | Project(_) | ReadCell | DeleteCell => arity == 1,
+            EndHandler | Traceback | IsUnbound | IsFunction(_) | IsRecord(_) | IsBuiltin(_)
+            | FitsIndex(_) | Format(_) | Special(_) | Getter(_) | Setter(_) | Deleter(_)
+            | Require(_) | Output | ListBuilder | ReadLocal(_) | ReadName(_) | StoreGlobal(_)
+            | Get(_) | From(_) | ImportAll | Delete(_) | Unary(_) | Truth | Unpack(_) | Iter
+            | Advance | Ready | Item | Completion | CloseDelegate | Project(_) | ReadCell
+            | DeleteCell => arity == 1,
             Delegate(_) | Handles | Fallback | Set(_) | Binary(_) | Augment(_) | Compare(_)
             | Magnitude(_) | Index | DeleteIndex | StoreCell => arity == 2,
             LoadGlobal(_) => arity <= 1,

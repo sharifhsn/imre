@@ -635,6 +635,32 @@ execution and open sets of factory targets remain outside this subset.
 Observable exception text for supported scalar and tuple returns is
 covered separately from typed inter-generator completion.
 
+## Comprehensions and frame ownership
+
+All four synchronous forms share the same loop, filtering and target
+assignment machinery. The leftmost expression and iter() execute in the
+enclosing frame. List, set and dict bodies inline, with separate SSA
+bindings keyed by ty scope. Throwing out of a comprehension cannot
+overwrite the containing local. Dictionary keys precede their values.
+A generator expression takes one hidden cursor argument. Its remaining
+clauses, filters and result expression run lazily. Captured names are
+cells only across independent runtime frames.
+
+The solver uses allocation origins and the verifier's sole-user graph to
+recognize a private generator passed immediately through iter() into a
+consuming frame. The caller must have a single transfer, the frame must
+save its input at every suspension and the source must be an unbound
+temporary. A borrowed iterator remains open. When a private producer
+survives a failure, the exception retains its release until handler exit
+or suppression. A re-raise carries it forward. Only programs with proven
+transfers include the extra exception field and release callbacks.
+
+This covers the outermost direct temporary. Nested loop iterators,
+arbitrary returned aliases, abandoned frames and user retention of
+exceptions or tracebacks need more lifetime evidence. A hook replacing
+sys.unraisablehook is outside the supported subset. Async iteration and
+unpacking comprehensions remain unsupported.
+
 ## Delegation and exhaustion
 
 A `yield from` expression obtains its cursor once. It has one logical

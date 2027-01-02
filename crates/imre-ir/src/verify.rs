@@ -100,8 +100,10 @@ pub fn verify_body(body: &Body) -> Result<Graph, String> {
                 Op::Exception if preds.is_empty() || !preds.iter().all(|e| handler[e.index()]) => {
                     return Err(format!("exception outside handler in {b:?}"));
                 }
-                Op::Traceback if body.op(args[0]) != Op::Exception => {
-                    return Err(format!("traceback without handler error at {v:?}"));
+                Op::Traceback | Op::EndHandler if body.op(args[0]) != Op::Exception => {
+                    return Err(format!(
+                        "exception operation without handler error at {v:?}"
+                    ));
                 }
                 Op::Project(i) if !matches!(body.op(args[0]),Op::Unpack(n) if i<n) => {
                     return Err(format!("projection outside guarded unpack at {v:?}"));
@@ -326,15 +328,13 @@ fn verify_function(program: &Program, fun: &crate::Function) -> Result<(), Strin
                 return Err("invalid callee".into());
             }
             Op::Function(f) => references |= !program.function(f).captures.is_empty(),
-            Op::Matches(crate::Alternative::Function(f))
+            Op::IsFunction(f)
                 if program.functions.get(f.index()).is_none()
                     || program.versions.definition(f) != f =>
             {
                 return Err("invalid function test".into());
             }
-            Op::Matches(crate::Alternative::Record(c))
-                if program.classes.get(c.index()).is_none() =>
-            {
+            Op::IsRecord(c) if program.classes.get(c.index()).is_none() => {
                 return Err("invalid record test".into());
             }
             Op::Class(c)

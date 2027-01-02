@@ -87,6 +87,7 @@ impl<'ast> Lower<'_, 'ast, '_> {
     fn with_cleanup(
         &mut self,
         at: Span,
+        protect: bool,
         body: impl FnOnce(&mut Self),
         cleanup: impl Fn(&mut Self, Option<Value>) -> Option<Value>,
     ) {
@@ -94,9 +95,11 @@ impl<'ast> Lower<'_, 'ast, '_> {
             loops: self.loops.len(),
             targets: [None; 3],
         });
-        self.ssa.protect();
+        if protect {
+            self.ssa.protect();
+        }
         body(self);
-        let handler = self.ssa.handler();
+        let handler = if protect { self.ssa.handler() } else { None };
         let exits = self.cleanup.pop().unwrap().targets;
         let mut join = None;
         if self.ssa.current.is_some() {
@@ -120,9 +123,12 @@ impl<'ast> Lower<'_, 'ast, '_> {
             let suppress = cleanup(self, Some(pending));
             self.ssa.active.pop();
             if let Some(test) = suppress {
-                let success = *join.get_or_insert_with(|| self.ssa.block());
+                let success = self.ssa.block();
                 let reraised = self.ssa.block();
                 self.ssa.branch(test, success, reraised, at);
+                self.ssa.enter(success);
+                self.ssa.emit(Op::EndHandler, &[pending], at);
+                self.converge(&mut join, at);
                 self.ssa.enter(reraised);
             }
             if self.ssa.current.is_some() {
@@ -149,6 +155,7 @@ impl<'ast> Lower<'_, 'ast, '_> {
         let value = self.ssa.emit(Op::Call, &[enter], at);
         self.with_cleanup(
             at,
+            true,
             |this| {
                 if let Some(target) = item.optional_vars() {
                     this.store(target, value);
@@ -177,6 +184,7 @@ impl<'ast> Lower<'_, 'ast, '_> {
         } else {
             self.with_cleanup(
                 span(t),
+                true,
                 |this| this.try_except(t),
                 |this, _| {
                     this.suite(t.finalbody());
@@ -218,20 +226,27 @@ impl<'ast> Lower<'_, 'ast, '_> {
                 self.ssa.enter(yes);
                 no
             });
-            if let Some(name) = h.name() {
-                let name = name.as_str();
-                self.bind(name, pending, here);
-                self.with_cleanup(
-                    here,
-                    |this| this.suite(h.body()),
-                    |this, _| {
-                        this.clear_name(name, false, here);
-                        None
-                    },
-                );
-            } else {
-                self.suite(h.body());
+            let name = h.name();
+            if let Some(name) = name {
+                self.bind(name.as_str(), pending, here);
             }
+            // On a re-raise the exception retains its traceback. A bare
+            // handler needs no additional protected region, only cleanup
+            // on its normal, return, break and continue exits.
+            self.with_cleanup(
+                here,
+                name.is_some(),
+                |this| this.suite(h.body()),
+                |this, raised| {
+                    if let Some(name) = name {
+                        this.clear_name(name.as_str(), false, here);
+                    }
+                    if raised.is_none() {
+                        this.ssa.emit(Op::EndHandler, &[pending], here);
+                    }
+                    None
+                },
+            );
             self.converge(&mut join, here);
             if let Some(other) = next {
                 self.ssa.enter(other);

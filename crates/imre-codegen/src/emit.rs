@@ -416,7 +416,7 @@ impl<'a> Emit<'a> {
             out.push_str("}\n");
         }
         if generator.is_some() {
-            self.finish_generator(out);
+            self.finish_generator(out).map_err(entry_error)?;
         }
         out.push_str("}\n");
         Ok(())

@@ -6,12 +6,12 @@ use imre_ir::{BlockId, Body, Builder, EdgeId, Op, Resume, Span, Symbol, Term, Un
 use std::collections::HashMap;
 use ty_python_core::FileScopeId;
 
-/// Qualified only in the frontend. Class statements execute eagerly
-/// inside another body but have their own reaching definitions.
+/// Classes and eager comprehensions share a runtime frame but retain
+/// distinct lexical definitions, even along exceptional edges.
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(super) enum Binding {
     Local(Symbol),
-    Class(FileScopeId, Symbol),
+    Scoped(FileScopeId, Symbol),
 }
 
 impl From<Symbol> for Binding {

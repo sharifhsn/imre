@@ -1645,3 +1645,24 @@ exception groups and traceback objects still need work. Validation used
 three sanitized CPython ast cases and 100 Rust tests. The live function
 counts stayed fixed at 407 and 577. Class-site issues fell from 177 to
 121 on Black and from 233 to 149 on pytest.
+
+## Scopes shared with ty and precise exception exits
+
+[Ruff #26568](https://github.com/astral-sh/ruff/pull/26568) shows why the
+first clause alone cannot classify an async generator. [Ruff #27471](https://github.com/astral-sh/ruff/pull/27471)
+distinguishes actual exception points from possible definitions.
+[CPython #130235](https://github.com/python/cpython/pull/130235) explores
+the interaction of an inlined comprehension, cell bindings and locals.
+The [fork](https://github.com/sharifhsn/ruff/commit/9261dab98625b0068b4c55c7391769dbf41e054e)
+keeps the checker classification and exposes the independent runtime
+frame decision. Imre uses scope-qualified SSA definitions for eager
+bindings and existing generator frames for lazy ones.
+
+Minimal differential cases caught a lost finally, then a premature
+release while a traceback was active. The handler-exit cases cover
+re-raise, return, suppression, StopIteration conversion and borrowed
+aliases. The final checkpoint passed 23 native cases at O3 with ASan
+and UBSan in both policies, 134 targeted Rust tests and 125 ty core
+tests. The compactness check caught a padded guard and optional keyword
+index. Storing the guard in the operation tag and reserving zero for
+absent keywords restored the 8-byte operation and 24-byte instruction.

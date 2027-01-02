@@ -10,8 +10,8 @@ physical plan requires the complete program to pass layout verification.
 
 | Probe | Live modules / locally clear | Live functions / locally clear | Bottom / unbounded SSA values | Issues | Verified bodies |
 |---|---:|---:|---:|---:|---:|
-| Black 26.12.0 safe format | 177 / 25 | 414 / 93 | 2,665 / 2,893 | 933 | 0 |
-| pytest 9.2.0 fixture and parameters | 218 / 30 | 593 / 127 | 2,860 / 5,863 | 1,162 | 0 |
+| Black 26.12.0 safe format | 177 / 25 | 414 / 94 | 2,662 / 2,891 | 932 | 0 |
+| pytest 9.2.0 fixture and parameters | 218 / 30 | 593 / 128 | 2,846 / 5,862 | 1,160 | 0 |
 | ast.parse | 3 / 3 | 4 / 4 | 0 / 0 | 0 | 4 |
 
 CPython formatted `x = 1` and ran two tests. Neither application links on
@@ -83,7 +83,7 @@ A plan alone never establishes a runtime win.
 | Spectral norm | 8 | 6.01 / 494.94 | 5.69 / 496.35 | Private computation reuse won |
 | Set partition | 3 | 14,650 / 21,276 | 12,446 / 21,276 | [Full size 15](../../benchmarks/rewrite/partition-15/set_partition/summary.json), both won 6/6 after earlier size-12 loss |
 | Mandelbrot | 2 | 35,440 / 76,591 | 37,382 / 76,591 | [Original 4096](../../benchmarks/rewrite/mandelbrot-4096/mandelbrot). Both won 6/6. wrap64 still uses wider pixels |
-| Chaos | 0 | blocked | — | All 21 live functions pass physical planning. Emission stops at `min(iterable)`. [Codon pixel mismatch](../../benchmarks/codon_native/results/2027-01-01/chaos.json) |
+| Chaos | 21 | correct | pending | Full 2048² CPython image reproduced. Codon 0.20.9 differs by 1,083,171 pixels after decoding. [Codon pixel mismatch](../../benchmarks/codon_native/results/2027-01-01/chaos.json) |
 | Word count | 1 | 1,061 / 1,159 | 1,384 / 2,310 | [16 MiB corpus](../../benchmarks/rewrite/words/pull-full). Won 5/6 and 6/6 with high timing variance. Confirm on quieter host |
 | TAQ | 0 | blocked | — | Python statistics and its dependencies |
 | Sum (historical) | 1 | unscored | — | Separate process and tiny kernel. [Old kernel loss](../../benchmarks/codon_native/results/2027-01-01/README.md) |

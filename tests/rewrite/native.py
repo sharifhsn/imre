@@ -87,6 +87,150 @@ def widened_calls():
 
 
 SAME = {
+    "extrema_keys": """
+        def rank(x):
+            print("called",x)
+            return x % 3
+        print(max([2], key=rank))
+        print(min([8, 1, 4, 10], key=rank))
+        print(max(2,5,6,1, key=rank))
+        print(max([-0.0,0.0]))
+        print(min(3, -4, 1))
+        print(max(2.0, float("nan"), 1.0))
+        print(min("hello",key=None))
+    """,
+    "extrema_default": """
+        def report():
+            print("default")
+            return 77
+        def key(x):
+            print("key",x)
+            return -x
+        print(min(range(3),key=key,default=report()))
+        print(max(range(0),default=report(),key=key))
+        print(max([],default=None))
+        print(min([],default=0,key=key))
+        print(max((1,2,3), key=None))
+    """,
+    "extrema_error": """
+        try:
+            print(min([]))
+        except ValueError as e:
+            print(e)
+        try:
+            print(max(range(0)))
+        except ValueError as e:
+            print(e)
+        try:
+            print(min(1,2,default=None))
+        except TypeError as e:
+            print(e)
+        try:
+            print(max(key=None))
+        except TypeError as e:
+            print(e)
+        try:
+            print(min([],other=True))
+        except TypeError as e:
+            print(e)
+    """,
+    "extrema_record": """
+        class Score:
+            def __init__(self,n):
+                self.n=n
+            def __gt__(self,other):
+                print("cmp",self.n,other.n)
+                return self.n > other.n
+        a=Score(11)
+        b=Score(30)
+        c=Score(30)
+        print(max([a,b,c]) is b)
+        print(min(c,a,b) is a)
+        print(max([b,c],key=lambda x: x.n) is b)
+    """,
+    "extrema_generator": """
+        def rows():
+            for x in range(5):
+                print("row",x)
+                yield x
+        def rank(x):
+            if x == 2: raise ValueError("key")
+            return -x
+        it=rows()
+        try: print(min(it,key=rank))
+        except ValueError as exc: print(exc)
+        print(max(it))
+        print(min(it,default=None))
+    """,
+    "extrema_alias": """
+        def add(xs): xs.append(3)
+        xs=[]
+        print(min(xs,default=-1))
+        add(xs)
+        print(max(xs))
+        print(min((),default=23))
+        print(max(set(),default=9))
+        print(max({},default=0))
+    """,
+    "extrema_callback": """
+        def show(k):
+            return min([5,3,1,-2],key=k)
+        print(show(None))
+        print(show(abs))
+        f=min
+        if len("hello")==5:
+            f=max
+        print(f(1,2,3))
+    """,
+    "extrema_set": """
+        print(max({3,2,-1}))
+        print(min({"b": 1, "a": 2}))
+        print(max(b"abc"))
+        print(min((2,4,-1)))
+        print(max(1,3.2,-1))
+    """,
+    "extrema_choice": """
+        import sys
+        def select(debug):
+            pick = min if debug else max
+            return pick([3,2,9]),pick(2,9)
+        print(select(len(sys.argv) > 1))
+        print(select(len(sys.argv) < 5))
+    """,
+    "extrema_empty": """
+        print(min(set([]),default=45))
+        print(max(set(()),default=17))
+        print(min([],default=6,key=3))
+    """,
+    "builtin_choice": """
+        import sys
+        def trace(x):
+            print("eval")
+            return x
+        def f(k):
+            pick=all if k else any
+            return pick(trace([True,False]))
+        def g(k):
+            pick=min if k else sum
+            return pick(trace([3,4,5]))
+        print(f(len(sys.argv)>1))
+        print(f(len(sys.argv)<8))
+        print(g(len(sys.argv)>1))
+        print(g(len(sys.argv)<8))
+    """,
+    "hook_choice": """
+        import sys
+        class R:
+            def __str__(self):
+                return "str"
+            def __repr__(self):
+                return "repr"
+        def test(flag):
+            show=str if flag else repr
+            return show(R())
+        print(test(len(sys.argv)>1))
+        print(test(len(sys.argv)<8))
+    """,
     "percent_nonfinite": """
         for x in [float("inf"), -float("inf"), float("nan"), 9.8]:
             print("%+010g:%010f:% 010E" % (x,x,x))

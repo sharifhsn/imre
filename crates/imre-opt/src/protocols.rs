@@ -125,10 +125,18 @@ pub(super) fn resolve(
     fr: &Frame,
     body: &Body,
     v: Value,
+    target: Option<Builtin>,
 ) -> Option<ProtocolUse> {
-    expansion(p, a, fr, body, v).map(ProtocolUse)
+    expansion(p, a, fr, body, v, target).map(ProtocolUse)
 }
-fn expansion(p: &Program, a: &Analysis, fr: &Frame, body: &Body, v: Value) -> Option<Expansion> {
+fn expansion(
+    p: &Program,
+    a: &Analysis,
+    fr: &Frame,
+    body: &Body,
+    v: Value,
+    target: Option<Builtin>,
+) -> Option<Expansion> {
     let args = body.args(v);
     let direct = |goal: Goal, x| Some(Expansion::Value(x, goal.resolve(p, a, fr.fact(x))?));
     if let Some((name, field)) = Accessor::from_op(body.op(v)) {
@@ -148,9 +156,7 @@ fn expansion(p: &Program, a: &Analysis, fr: &Frame, body: &Body, v: Value) -> Op
         Op::CallNamed(k) => &p.keywords[k.index()],
         _ => return None,
     };
-    let Kind::Native(target) = fr.fact(args[0]).kind()? else {
-        return None;
-    };
+    let target = target?;
     let args = &args[1..];
     if target != Builtin::Print {
         let [x] = args else { return None };

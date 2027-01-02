@@ -255,3 +255,67 @@ impl Math {
         })
     }
 }
+
+/// Indices in the original operand vector, excluding the callable.
+/// Absence of default differs from an explicitly supplied None.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Extremum {
+    pub positional: usize,
+    pub key: Option<usize>,
+    pub default: Option<usize>,
+}
+
+impl Extremum {
+    pub fn bind(
+        p: &Program,
+        op: crate::Builtin,
+        count: usize,
+        keys: &[Symbol],
+    ) -> Result<Self, String> {
+        let name = match op {
+            crate::Builtin::Min => "min",
+            crate::Builtin::Max => "max",
+            _ => return Err("expected min or max".into()),
+        };
+        let positional = count
+            .checked_sub(keys.len())
+            .ok_or("malformed native call")?;
+        if positional == 0 {
+            return Err(format!("{name} expected at least 1 argument, got 0"));
+        }
+        if keys.len() > 2 {
+            return Err(format!(
+                "{name}() takes at most 2 keyword arguments ({} given)",
+                keys.len()
+            ));
+        }
+        let mut result = Self {
+            positional,
+            key: None,
+            default: None,
+        };
+        for (i, &id) in keys.iter().enumerate() {
+            let slot = match p.name(id) {
+                "key" => &mut result.key,
+                "default" => &mut result.default,
+                other => {
+                    return Err(format!(
+                        "{name}() got an unexpected keyword argument '{other}'"
+                    ));
+                }
+            };
+            if slot.replace(positional + i).is_some() {
+                return Err(format!(
+                    "{name}() got multiple values for keyword argument '{}'",
+                    p.name(id)
+                ));
+            }
+        }
+        if positional > 1 && result.default.is_some() {
+            return Err(format!(
+                "Cannot specify a default for {name}() with multiple positional arguments"
+            ));
+        }
+        Ok(result)
+    }
+}

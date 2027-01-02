@@ -2,7 +2,7 @@
 //! addition *after* the first mixed addition. Preserve that transition,
 //! empty-iterator results, checked integer conversions and signed zero.
 //! Express the arithmetic in the common IR so fast-math cannot slip in.
-use super::jump;
+use super::{Walker, jump};
 use imre_ir::{
     Binary, BlockId, Builder, Builtin, Compare, Op, Span, Symbol, Term, Unary, Value,
     VerifiedProgram,
@@ -28,33 +28,13 @@ impl Literals {
     }
 }
 
-struct Arithmetic<'a> {
-    e: &'a mut Builder,
-    loc: Span,
-}
-impl Arithmetic<'_> {
+impl Walker<'_> {
     fn unary(&mut self, b: BlockId, op: Builtin, x: Value) -> Value {
         let f = self.e.emit(b, Op::Builtin(op), &[], self.loc);
         self.e.emit(b, Op::Call, &[f, x], self.loc)
     }
     fn bin(&mut self, b: BlockId, op: Binary, x: Value, y: Value) -> Value {
         self.e.emit(b, Op::Binary(op), &[x, y], self.loc)
-    }
-    fn step(
-        &mut self,
-        b: BlockId,
-        it: Value,
-        exhausted: BlockId,
-        args: &[Value],
-    ) -> (BlockId, Value) {
-        let s = self.e.emit(b, Op::Advance, &[it], self.loc);
-        let condition = self.e.emit(b, Op::Ready, &[s], self.loc);
-        let live = self.e.block();
-        let yes = self.e.edge(live, &[]);
-        let no = self.e.edge(exhausted, args);
-        self.e.end(b, Term::Branch { condition, yes, no }, self.loc);
-        let item = self.e.emit(live, Op::Item, &[s], self.loc);
-        (live, item)
     }
 }
 
@@ -69,7 +49,7 @@ impl Start {
         loc: Span,
     ) {
         use Binary::{Add, And, Sub};
-        let mut w = Arithmetic { e, loc };
+        let mut w = Walker { e, loc };
         let zero = w.e.emit(entry, Op::Float(constants.zero), &[], loc);
         let (first, init) = match self {
             Self::Float => (entry, seed),

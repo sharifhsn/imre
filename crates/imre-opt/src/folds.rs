@@ -5,6 +5,31 @@ use imre_analysis::{Analysis, Fact, Frame, Kind, Place};
 use imre_ir::{Binary, BlockId, Body, Builder, Builtin, Op, Program, Span, Symbol, Term, Value};
 
 mod compensated;
+pub(super) mod selection;
+
+struct Walker<'a> {
+    e: &'a mut Builder,
+    loc: Span,
+}
+impl Walker<'_> {
+    fn step(
+        &mut self,
+        b: BlockId,
+        it: Value,
+        exhausted: BlockId,
+        args: &[Value],
+    ) -> (BlockId, Value) {
+        let s = self.e.emit(b, Op::Advance, &[it], self.loc);
+        let condition = self.e.emit(b, Op::Ready, &[s], self.loc);
+        let live = self.e.block();
+        let yes = self.e.edge(live, &[]);
+        let no = self.e.edge(exhausted, args);
+        self.e.end(b, Term::Branch { condition, yes, no }, self.loc);
+        let item = self.e.emit(live, Op::Item, &[s], self.loc);
+        (live, item)
+    }
+}
+
 pub(super) use compensated::Literals;
 use compensated::Start;
 enum Consumer {
@@ -36,16 +61,14 @@ pub(super) fn resolve(
     frame: &Frame,
     body: &Body,
     v: Value,
+    operation: Builtin,
 ) -> Option<Fold> {
     let keys: &[Symbol] = match body.op(v) {
         Op::Call => &[],
         Op::CallNamed(names) => &p.keywords[names.index()],
         _ => return None,
     };
-    let &[callee, source, ref rest @ ..] = body.args(v) else {
-        return None;
-    };
-    let Kind::Native(operation) = frame.fact(callee).kind()? else {
+    let &[_, source, ref rest @ ..] = body.args(v) else {
         return None;
     };
     if !matches!(operation, Builtin::Sum | Builtin::Any | Builtin::All) {
@@ -143,7 +166,6 @@ impl Fold {
             return start.expand(e, b, exit, [it, initial], constants, loc);
         }
         let head = e.block();
-        let live = e.block();
         let acc = match self.consumer {
             Consumer::Sum(..) => {
                 jump(e, b, head, &[initial], loc);
@@ -154,12 +176,7 @@ impl Fold {
                 initial
             }
         };
-        let step = e.emit(head, Op::Advance, &[it], loc);
-        let condition = e.emit(head, Op::Ready, &[step], loc);
-        let yes = e.edge(live, &[]);
-        let no = e.edge(exit, &[acc]);
-        e.end(head, Term::Branch { condition, yes, no }, loc);
-        let item = e.emit(live, Op::Item, &[step], loc);
+        let (live, item) = Walker { e, loc }.step(head, it, exit, &[acc]);
         match self.consumer {
             Consumer::Sum(..) => {
                 let add = e.emit(live, Op::Binary(Binary::Add), &[acc, item], loc);

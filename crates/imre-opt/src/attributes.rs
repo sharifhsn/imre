@@ -1,6 +1,6 @@
 //! Resolve constant names into ordinary semantic operations. Missing
 //! attributes are an exceptional edge, never a property of a type hint.
-use imre_analysis::{Frame, Kind};
+use imre_analysis::Frame;
 use imre_ir::{
     BlockId, Body, Builder, Builtin, Compare, CopyFlow, ErrorClass, Op, Span, Symbol, Term, Value,
 };
@@ -30,15 +30,13 @@ pub(super) fn resolve(
     fr: &Frame,
     body: &Body,
     v: Value,
+    id: Builtin,
     copies: &mut Option<CopyFlow>,
 ) -> Option<Attribute> {
     if body.op(v) != Op::Call {
         return None;
     }
-    let &[target, base, key, ref rest @ ..] = body.args(v) else {
-        return None;
-    };
-    let Kind::Native(id) = fr.fact(target).kind()? else {
+    let &[_, base, key, ref rest @ ..] = body.args(v) else {
         return None;
     };
     let operation = match (id, rest) {

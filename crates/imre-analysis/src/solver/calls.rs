@@ -782,17 +782,7 @@ impl Solver<'_> {
             }
             Abs => int(),
             Pow if args.len() == 2 => self.binary(site, Binary::Pow, &args[0], &args[1]),
-            Min | Max => {
-                if args.len() == 1 {
-                    self.items(&args[0])
-                } else {
-                    let mut out = Fact::default();
-                    for arg in args {
-                        out.join(arg, false, wrap);
-                    }
-                    out
-                }
-            }
+            Min | Max => self.needs_expansion(site, "extremum requires an ordered selection"),
             Divmod if args.len() == 2 => {
                 for (i, op) in [(0, Binary::FloorDiv), (1, Binary::Rem)] {
                     let value = self.binary(site, op, &args[0], &args[1]);
@@ -841,15 +831,21 @@ impl Solver<'_> {
                         Some(Interval::point(0))
                     };
                     self.init_length(site, n);
-                } else if b == Dict {
-                    self.init_length(
-                        site,
-                        Some(if args.is_empty() {
-                            Interval::point(0)
-                        } else {
-                            Interval::LENGTH
+                } else {
+                    // Duplicates may collapse. A successful construction
+                    // from an empty source is empty, and a nonempty one
+                    // cannot introduce more entries than its source.
+                    let n = match args.first() {
+                        None => Some(Interval::point(0)),
+                        Some(source) if b == Set => self.cardinality(source).map(|n| {
+                            Interval::new(
+                                i64::from(n.min.is_some_and(|x| x > 0)),
+                                n.max.unwrap_or(i64::MAX),
+                            )
                         }),
-                    );
+                        _ => Some(Interval::LENGTH),
+                    };
+                    self.init_length(site, n);
                 }
                 if let Some(arg) = args.first() {
                     if arg.has(Kind::Iterator) {

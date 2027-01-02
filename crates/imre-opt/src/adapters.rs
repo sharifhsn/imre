@@ -41,7 +41,7 @@ pub(super) struct Map {
 pub(super) fn resolve(
     p: &mut VerifiedProgram,
     file: File,
-    frame: &Frame,
+    target: Builtin,
     body: &Body,
     v: Value,
 ) -> Result<Option<Map>, String> {
@@ -51,9 +51,7 @@ pub(super) fn resolve(
         _ => return Ok(None),
     };
     let args = body.args(v);
-    if frame.fact(args[0]).kind() != Some(Kind::Native(Builtin::Map))
-        || Builtin::Map.bind_consumer(p, args.len() - 1, keys).is_err()
-    {
+    if target != Builtin::Map || Builtin::Map.bind_consumer(p, args.len() - 1, keys).is_err() {
         return Ok(None);
     }
     let end = args.len() - keys.len();

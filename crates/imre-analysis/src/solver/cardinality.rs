@@ -38,7 +38,7 @@ impl Solver<'_> {
                     Some(Interval::LENGTH)
                 }
             }
-            Some(Kind::Range | Kind::List | Kind::Dict) => {
+            Some(Kind::Range | Kind::List | Kind::Dict | Kind::Set) => {
                 let n = self.each(src, Place::Length);
                 if n.bottom() {
                     None

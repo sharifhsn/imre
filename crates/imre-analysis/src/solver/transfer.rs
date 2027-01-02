@@ -337,13 +337,10 @@ impl Solver<'_> {
             Op::Tuple | Op::List | Op::SetLiteral | Op::Dict => {
                 if op == Op::List {
                     self.init_length(site, Some(crate::Interval::point(args.len() as i64)))
-                } else if op == Op::Dict {
-                    let pairs = args.len() as i64 / 2;
-                    // Duplicate literal keys need not extend the dense prefix.
-                    self.init_length(
-                        site,
-                        Some(crate::Interval::new(i64::from(pairs != 0), pairs)),
-                    );
+                } else if matches!(op, Op::Dict | Op::SetLiteral) {
+                    let keys = args.len() as i64 / if op == Op::Dict { 2 } else { 1 };
+                    // Duplicate keys need not grow the container.
+                    self.init_length(site, Some(crate::Interval::new(i64::from(keys != 0), keys)));
                 }
                 let kind = match op {
                     Op::Tuple => Kind::Tuple(args.len() as u32),
@@ -498,11 +495,12 @@ impl Solver<'_> {
                 {
                     return Fact::boolean(Some(false));
                 }
-                // A mapping with no possible entries has no key or payload
-                // type, even when its items view has a product root. Filter
-                // only those cursors. An apparently empty induction range
-                // can still ground the element types of parallel lists until
-                // exceptional exits are modeled in the normal value lattice.
+                // A cursor over a provably empty container has no item
+                // ABI to materialize. Subscribe to both elements and
+                // length so a newly discovered mutation reopens the edge.
+                // Keep induction ranges and already typed loop sources:
+                // those can still ground the element type of a parallel
+                // builder even when the iteration count is zero.
                 if let Some(root) = args[0].sites.only()
                     && !self.out.adapters.contains_key(&root)
                 {
@@ -510,11 +508,8 @@ impl Solver<'_> {
                     let body = &self.p.function(site.function).body;
                     let delegate = matches!(body.op(body.args(site.value)[0]), Op::Delegate(_));
                     if matches!(source.kind(), Some(Kind::Dict | Kind::DictView(_)))
-                        || delegate
-                            && matches!(
-                                source.kind(),
-                                Some(Kind::List | Kind::Set | Kind::Tuple(_))
-                            )
+                        || (matches!(source.kind(), Some(Kind::List | Kind::Set | Kind::Tuple(_)))
+                            && (delegate || self.each(&args[0], Place::Element).bottom()))
                     {
                         let Some(n) = self.cardinality(&source) else {
                             return Fact::default();

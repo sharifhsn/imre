@@ -344,6 +344,9 @@ impl Builtin {
     ) -> Result<(), String> {
         match self {
             Self::Math(op) => op.bind(count, keys)?,
+            Self::Min | Self::Max => {
+                crate::native::Extremum::bind(p, self, count, keys)?;
+            }
             Self::Map => {
                 if keys.len() > 1 {
                     return Err(format!(

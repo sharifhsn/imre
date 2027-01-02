@@ -1711,3 +1711,31 @@ under both policies. The extra cases caught nonfinite zero padding
 and a disconnected normal continuation on argument count errors.
 57 focused Rust checks passed. Ruff's literal suite passed 29 tests
 with the defaults and 23 without them.
+
+## Selection and callback order
+
+[Codon #505](https://github.com/exaloop/codon/pull/505) and its
+[builtins](https://github.com/exaloop/codon/blob/e0cf82cc62ac48e70a458a2d4c6886410482be51/stdlib/internal/builtin.codon#L74)
+use an iterator seed and a comparison for each later candidate. Recomputing
+the prior winner's key would repeat observable Python calls. The CPython
+[proposal to skip singleton keys](https://github.com/python/cpython/pull/121294)
+was closed without merging. [Explicit key=None](https://github.com/python/cpython/pull/8328)
+is a separate case. CPython 3.14.5 executes one key per element, including
+the first. A throwing key leaves the next value of a shared iterator intact.
+
+The common expansion pass can now select a single native alternative from
+a finite call target set. Its guard narrows the remaining possibilities on
+the residual edge. Calls, conversions, projections, iterator steps and
+handler edges stay in semantic IR. The two extrema share the same step
+as the numeric and short-circuit folds. Only a projected loop carries a
+second accumulator. Literal set cardinality accounts for duplicate keys.
+Discovering an insertion by alias reopens a previously empty cursor.
+
+22 selected O3 sanitizer cases passed under both policies. 68 focused
+Rust tests passed. The full Chaos image matches CPython's SHA-256
+`02824530e4f075c38375c5681d6590977bd6ffb2ac93a651a15ea2d2bc286cbf`.
+The Codon program produced 22,890,191 bytes. Transcoding UTF-8 to Latin-1
+gives the correct length but still differs at 1,083,171 pixels. There is
+no comparable speed ratio. Callgrind on a 256², 15,625 iteration input
+counted 209,635,362 instructions. GC_malloc_kind alone accounted for
+44,441,698 exclusive instructions, and Spline.__call__ for 41,959,760.

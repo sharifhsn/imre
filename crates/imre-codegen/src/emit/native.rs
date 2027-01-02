@@ -267,22 +267,6 @@ impl Emit<'_> {
                     format!("abs64({})", self.as_int(x, ty)?)
                 }
             }
-            (Min | Max, [first, second, rest @ ..]) => {
-                let op = if b == Min { Compare::Lt } else { Compare::Gt };
-                let s = self.convert(first, ty)?;
-                writeln!(out, " {}={s};", dst.code).unwrap();
-                for other in std::iter::once(second).chain(rest) {
-                    let test = self.compare(op, other, dst)?;
-                    writeln!(
-                        out,
-                        " if ({test}) {}={};",
-                        dst.code,
-                        self.convert(other, ty)?
-                    )
-                    .unwrap();
-                }
-                dst.code.clone()
-            }
             (Pow, [x, y]) => self.binary(Binary::Pow, x, y, ty)?,
             (Divmod, [x, y]) => {
                 let Layout::Tuple(fields) = self.layout(ty) else {

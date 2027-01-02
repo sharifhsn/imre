@@ -402,6 +402,19 @@ impl Emit<'_> {
                 )
                 .unwrap();
             }
+            Layout::Handle(imre_ir::native::Handle::Children(c)) => {
+                let ty = self
+                    .p
+                    .types
+                    .lookup(&Layout::Handle(imre_ir::native::Handle::Family(*c)))
+                    .ok_or("missing child layout")?;
+                let next = value(ty, format!("im_child({s},{s}.slot,{i})"))?;
+                writeln!(
+                    out,
+                    " if ({i}>=im_children_len({s})) return step; {v}={next}; {i}++;"
+                )
+                .unwrap();
+            }
             Layout::Bytes => {
                 let next = value(Ty::WORD, format!("((word)(unsigned char){s}.p[{i}])"))?;
                 writeln!(out, " if ({i}>={s}.n) return step; {v}={next}; {i}++;").unwrap();

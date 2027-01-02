@@ -1,7 +1,7 @@
 # Compiler scorecard
 
 Use the [survey driver](../../benchmarks/rewrite/score.py) on the working
-tree. This snapshot includes demand discovery after `68ff53754`.
+tree. This snapshot includes the runtime parser after `ada6b3398`.
 The applications use CPython 3.14.5 sources. A locally clear function
 has no issue attributed to its own live operations, unsupported operation,
 unresolved result or unbounded kind set. A clear module meets that test for
@@ -12,11 +12,15 @@ physical plan requires the complete program to pass layout verification.
 |---|---:|---:|---:|---:|---:|
 | Black 26.12.0 safe format | 180 / 24 | 407 / 81 | 2,672 / 3,274 | 1,044 | 0 |
 | pytest 9.2.0 fixture and parameters | 218 / 24 | 564 / 107 | 2,798 / 6,382 | 1,320 | 0 |
-| ast.parse | 3 / 1 | 4 / 2 | 10 / 0 | 2 | 0 |
+| ast.parse | 3 / 3 | 4 / 4 | 0 / 0 | 0 | 4 |
 
 CPython formatted `x = 1` and ran two tests. Neither application links on
 Imre. No end-to-end speed comparison is available. A separate native
 metadata probe matched 131 lines of CPython output at O0 and O3.
+The [native parser](native.md#python-syntax) ran `ast.parse` on 24 Black and 81
+pytest sources. All 741 and 2,855 lines of root counts and top-level
+statement types and positions matched CPython. Nested traversal and
+formatting remain separate milestones.
 Black and pytest reach five native providers (`_ast`, builtins, math,
 sys and time), each with partial coverage. Both have unresolved itertools,
 platform and threading imports. Class creation accounts for 178 and

@@ -36,6 +36,7 @@ impl Default for Options {
 pub struct ParseError {
     pub message: String,
     pub range: TextRange,
+    pub indentation: bool,
 }
 
 impl ParseError {
@@ -43,7 +44,26 @@ impl ParseError {
         Self {
             message: message.into(),
             range,
+            indentation: false,
         }
+    }
+    fn from_parser(error: parser::ParseError) -> Self {
+        use parser::ParseErrorType as E;
+        let mut result = Self::at(error.range(), error.to_string());
+        match error.error {
+            E::UnexpectedIndentation => {
+                result.indentation = true;
+                result.message = "unexpected indent".into();
+            }
+            E::Lexical(parser::LexicalErrorType::IndentationError) => result.indentation = true,
+            // The parser currently reports a missing suite as OtherError.
+            E::OtherError(msg) if msg.starts_with("Expected an indented block after ") => {
+                result.indentation = true
+            }
+            E::ExpectedExpression => result.message = "invalid syntax".into(),
+            _ => {}
+        }
+        result
     }
     fn limit() -> Self {
         Self::at(
@@ -69,7 +89,7 @@ pub fn parse(source: &str, options: Options) -> Result<Arena> {
         source,
         ParseOptions::from(mode).with_target_version(version),
     )
-    .map_err(|err| ParseError::at(err.range(), err.to_string()))?;
+    .map_err(ParseError::from_parser)?;
     if let Some(error) = syntax.unsupported_syntax_errors().first() {
         return Err(ParseError::at(error.range(), error.to_string()));
     }

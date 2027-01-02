@@ -7,7 +7,9 @@ impl Emit<'_> {
             if let Some(k) = self.layout(x.ty).exact_kind()
                 && k.is_class()
             {
-                return Ok(if k == imre_analysis::Kind::ExceptionType {
+                return Ok(if matches!(k,imre_analysis::Kind::SyntaxType(_)){
+                    format!("(void)printf(\"<class 'ast.%.*s'>\",(int)im_syntax_name({s}).n,im_syntax_name({s}).p)")
+                } else if k == imre_analysis::Kind::ExceptionType {
                     format!("(void)printf(\"<class '%s'>\",({s}).p)")
                 } else {
                     format!("print_text({})", self.class_text(k, x, Presentation::Str)?)
@@ -98,6 +100,39 @@ impl Emit<'_> {
         if let Err(message) = b.bind_consumer(self.p.program, args.len(), keys) {
             writeln!(out, " fail(\"TypeError\",{});", quoted(&message)).unwrap();
             return Ok(format!("({}){{0}}", t(ty)));
+        }
+        if b == Compile {
+            let [
+                Some(source),
+                Some(filename),
+                Some(mode),
+                Some(flags),
+                _,
+                _,
+                minor,
+            ] = imre_ir::native::COMPILE.bind(self.p.program, args, keys)?
+            else {
+                return Err("missing validated compile arguments".into());
+            };
+            if [source, filename, mode].iter().any(|x| x.ty != Ty::TEXT)
+                || !matches!(
+                    self.layout(ty),
+                    Layout::Handle(imre_ir::native::Handle::Node(_))
+                )
+            {
+                return Err("invalid syntax ABI".into());
+            }
+            let minor = minor
+                .map(|x| self.as_index(x))
+                .transpose()?
+                .unwrap_or_else(|| "-1".into());
+            return Ok(format!(
+                "im_parse({},{},{},{},{minor})",
+                source.code,
+                filename.code,
+                mode.code,
+                self.as_index(flags)?
+            ));
         }
         if !keys.is_empty() && b != Print {
             return Err(format!("no keyword binding for {b:?}"));

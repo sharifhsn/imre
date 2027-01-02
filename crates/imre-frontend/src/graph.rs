@@ -192,30 +192,6 @@ pub(super) fn compile(
             .filter_map(|unit| unit.input)
             .any(|input| reads_modules_attribute(db, input));
     }
-    // Last, so native providers can inspect the names from every
-    // implementation file when selecting their reflection metadata.
-    for provider in providers {
-        let file = File::at(units.len());
-        let name = p.names.intern(provider.name());
-        p.files.push(Source {
-            name: format!("<built-in {}>", provider.name()),
-            text: "".into(),
-        });
-        p.modules.insert(
-            name,
-            Module {
-                file,
-                init: Program::ENTRY,
-                package: false,
-                parent: None,
-            },
-        );
-        units.push(Unit {
-            name,
-            input: None,
-            origin: None,
-        });
-    }
     for unit in units {
         let init = Func::at(p.functions.len());
         let module = p.modules.get_mut(&unit.name).unwrap();
@@ -231,23 +207,7 @@ pub(super) fn compile(
             p.star_sources.insert(id, explicit);
         }
         let Some(input) = unit.input else {
-            let mut body = Builder::new();
-            if let Some(provider) = Provider::named(p.name(unit.name)) {
-                provider.declare(p, id, &mut body);
-            }
-            let value = body.emit(BlockId::new(0), Op::None, &[], Span::default());
-            body.end(BlockId::new(0), Term::Return(value), Span::default());
-            p.functions.push(Function {
-                file: id,
-                name: unit.name,
-                params: vec![],
-                defaults: vec![],
-                captures: vec![],
-                body: body
-                    .finish()
-                    .map_err(|s| Problem::new(id, Span::default(), s))?
-                    .into(),
-            });
+            initializer(p, id, unit.name, Builder::new())?;
             continue;
         };
         let parsed = ruff_db::parsed::parsed_module(db, input.python_file(db)).load(db);
@@ -269,6 +229,59 @@ pub(super) fn compile(
             .then(|| ty_python_core::nested_module_references(db, input));
         lower::translate(p, unit.name, &parsed, index, shared, db, unit.origin)?;
     }
+    // compile(..., PyCF_ONLY_AST) produces native classes even without
+    // an explicit import. Declaring them does not execute the module.
+    if p.names.find("compile").is_some() {
+        providers.insert(Provider::Ast);
+    }
+    // Last, so native providers can inspect the names from every
+    // implementation file when selecting their reflection metadata.
+    for provider in providers {
+        let file = File::at(p.files.len());
+        let name = p.names.intern(provider.name());
+        p.files.push(Source {
+            name: format!("<built-in {}>", provider.name()),
+            text: "".into(),
+        });
+        p.modules.insert(
+            name,
+            Module {
+                file,
+                init: Func::at(p.functions.len()),
+                package: false,
+                parent: None,
+            },
+        );
+
+        let mut body = Builder::new();
+        if star_targets.contains(provider.name()) {
+            p.star_sources.insert(file, None);
+        }
+        provider.declare(p, file, &mut body);
+        initializer(p, file, name, body)?;
+    }
+    Ok(())
+}
+
+fn initializer(
+    p: &mut Program,
+    file: File,
+    name: Symbol,
+    mut body: Builder,
+) -> Result<(), Problem> {
+    let value = body.emit(BlockId::new(0), Op::None, &[], Span::default());
+    body.end(BlockId::new(0), Term::Return(value), Span::default());
+    p.functions.push(Function {
+        file,
+        name,
+        params: vec![],
+        defaults: vec![],
+        captures: vec![],
+        body: body
+            .finish()
+            .map_err(|s| Problem::new(file, Span::default(), s))?
+            .into(),
+    });
     Ok(())
 }
 

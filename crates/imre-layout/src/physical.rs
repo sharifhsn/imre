@@ -77,6 +77,7 @@ pub enum Action {
     Fallback,
     Loaded(Symbol),
     DefineClass(Class),
+    HandleField(imre_ir::native::Projection),
     FunctionAttribute(imre_analysis::FunctionView),
     /// Dictionary key or mutable docstring on a resolved function.
     FunctionField(Func),
@@ -697,6 +698,11 @@ impl Selector<'_> {
                         .find_map(|name| self.p.names.find(name))
                         .ok_or("missing special name")?,
                 ),
+                (Op::Get(n), Kind::Handle(h))
+                    if let Some(projection) = self.p.project_handle(h, self.p.name(n)) =>
+                {
+                    Action::HandleField(projection)
+                }
                 (Op::Get(n), k)
                     if let Some(member) =
                         imre_analysis::PropertyMember::resolve(k, self.p.name(n)) =>
@@ -864,6 +870,12 @@ impl Selector<'_> {
             }
             Op::StoreGlobal(n) => Action::Store(Place::Global(owner, n)),
             Op::DeleteGlobal(n) => Action::Delete(Place::Global(owner, n)),
+            Op::Get(n)
+                if let Some(Kind::Handle(h)) = frame.fact(args[0]).kind()
+                    && let Some(field) = self.p.project_handle(h, self.p.name(n)) =>
+            {
+                Action::HandleField(field)
+            }
             Op::Get(n)
                 if frame.fact(args[0]).kind() == Some(Kind::Exception)
                     && self.p.name(n) == "value" =>

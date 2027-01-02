@@ -130,6 +130,17 @@ impl Arena {
         self.rows.len()
     }
 
+    /// Managed bytes to charge to a host collector. This is a lower
+    /// bound for immutable parsed files (large literal payloads are extra).
+    pub fn reserved_bytes(&self) -> usize {
+        self.rows.capacity() * size_of::<Row>()
+            + self.ranges.capacity() * size_of::<TextRange>()
+            + (self.extra.capacity() + self.ends.capacity() + self.lines.capacity())
+                * size_of::<u32>()
+            + self.strings.capacity()
+            + self.literals.capacity() * size_of::<Literal>()
+    }
+
     /// Validate external IDs at the boundary. Internal edges were checked
     /// when their parent was built, and point only at earlier rows.
     pub fn view(&self, id: u32) -> Option<Node<'_>> {

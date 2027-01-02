@@ -31,7 +31,84 @@ def ast_metadata():
     )
 
 
-CASES = {"ast-metadata": ast_metadata}
+def ast_parse():
+    yield from r'''
+import ast
+def parse(src, mode):
+    return ast.parse(src, mode=mode)
+a = parse("x = 1\npass", "exec")
+b = parse("α + 2", "eval")
+c = parse("print(1)", "single")
+print(type(a) is ast.Module, isinstance(a, ast.AST), len(a.body))
+print(type(b).__name__, type(b.body).__name__, b.body.end_col_offset)
+print(type(c).__name__, len(c.body))
+print(type(parse("import os", "exec")).__name__)
+print(a.body is a.body, a.body[0] is a.body[0], a.body[1] is c.body[0])
+for node in a.body:
+    print(node.__class__, node.__class__.__module__)
+    print(type(node) is ast.Assign, isinstance(node, (ast.Assign, ast.Expr)))
+    print(issubclass(type(node), ast.stmt), issubclass(ast.Pass, type(node)))
+try:
+    print(a.body[-4].lineno)
+except IndexError:
+    print("empty")
+'''.splitlines()
+
+
+def ast_flags():
+    yield from r'''
+import ast
+for setting in [True, False]:
+    root = ast.parse("x=1  # type: ignore\n", type_comments=setting, feature_version=(3,14))
+    print(len(root.type_ignores))
+try:
+    ast.parse("match x:\n case 1: pass", feature_version=(3,9))
+except SyntaxError:
+    print("old grammar")
+try:
+    ast.parse("a=")
+except SyntaxError:
+    print("syntax")
+for src in ("  x=1", "if True:\npass", "x=\x00"):
+    try:
+        ast.parse(src)
+    except SyntaxError as exc:
+        print(type(exc).__name__)
+print(type(ast.parse("x", feature_version=(3, 256))).__name__)
+'''.splitlines()
+
+
+def ast_ownership():
+    yield from r'''
+def body(src):
+    return compile(src, mode="exec", filename="source", flags=1024).body
+first = body("α=2\npass")
+for i in range(2500):
+    other = body("x = 1\npass\nraise")
+print(len(first), len(other), first[-1].lineno)
+for i, stmt in enumerate(first):
+    print(i, type(stmt).__name__, stmt.lineno, stmt.col_offset, stmt.end_lineno, stmt.end_col_offset)
+'''.splitlines()
+
+
+def ast_corpus(paths):
+    """Whole files as data keep filesystem traversal out of the parser check."""
+    yield "import ast"
+    yield "def inspect(source):"
+    yield "    tree = ast.parse(source, type_comments=True)"
+    yield "    print(type(tree).__name__, len(tree.body), len(tree.type_ignores))"
+    yield "    for x in tree.body:"
+    yield "        print(type(x).__name__, x.lineno, x.col_offset, x.end_lineno, x.end_col_offset)"
+    for path in sorted(paths):
+        yield f"inspect({path.read_text(encoding='utf-8')!r})"
+
+
+CASES = {
+    "ast-metadata": ast_metadata,
+    "ast-parse": ast_parse,
+    "ast-flags": ast_flags,
+    "ast-ownership": ast_ownership,
+}
 
 
 def main():
@@ -41,13 +118,18 @@ def main():
     parser.add_argument("--case", action="append", choices=CASES)
     parser.add_argument("--opt-level", choices="0123", default="3")
     parser.add_argument("--ubsan", action="store_true")
+    parser.add_argument("--source", type=Path, action="append")
+    parser.add_argument("--int-overflow", choices=("python", "wrap64"), default="python")
     opts = parser.parse_args()
+    cases = {key: CASES[key] for key in opts.case or ([] if opts.source else CASES)}
+    if opts.source:
+        cases["ast-corpus"] = lambda: ast_corpus(opts.source)
     if sys.version_info[:2] != (3, 14):
         parser.error("use CPython 3.14 as the target reference")
     with tempfile.TemporaryDirectory() as tmp:
-        for name in opts.case or CASES:
+        for name in cases:
             source = Path(tmp) / f"{name}.py"
-            source.write_text("\n".join(CASES[name]()) + "\n", encoding="utf-8")
+            source.write_text("\n".join(cases[name]()) + "\n", encoding="utf-8")
             target = Path(tmp) / name
             expected = subprocess.check_output(
                 [sys.executable, "-IBS", source], timeout=20
@@ -64,6 +146,8 @@ def main():
                 opts.clang,
                 "--opt-level",
                 opts.opt_level,
+                "-C",
+                f"int-overflow={opts.int_overflow}",
             ]
             if opts.ubsan:
                 cmd.append("--ubsan")

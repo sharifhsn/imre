@@ -180,6 +180,8 @@ pub enum Kind {
     Exception,
     /// A class selected by the tag of a caught exception.
     ExceptionType,
+    /// The family is known but the class token is a native row tag.
+    SyntaxType(Class),
     /// A Python class lacking a named constructor in builtins.
     Implicit(crate::Implicit),
     Object,
@@ -204,6 +206,7 @@ pub enum Kind {
     Argv,
     Class(Class),
     Record(Class),
+    Handle(imre_ir::native::Handle),
     Function(Func),
     /// Raw wrappers can escape into variables before or after class creation.
     Property(crate::Property),

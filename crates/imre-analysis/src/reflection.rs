@@ -86,7 +86,10 @@ impl Kind {
             Self::Slice => Self::Native(B::Slice),
             Self::Dict | Self::ModuleRegistry => Self::Native(B::Dict),
             Self::DictView(k) => Self::Implicit(I::View(k)),
-            Self::Record(c) => Self::Class(c),
+            Self::Record(c) | Self::Handle(imre_ir::native::Handle::Node(c)) => Self::Class(c),
+            Self::Handle(imre_ir::native::Handle::Children(_)) => Self::Native(B::List),
+            Self::Handle(imre_ir::native::Handle::Family(c)) => Self::SyntaxType(c),
+            Self::SyntaxType(_) => Self::Native(B::Type),
             Self::Exception => Self::ExceptionType,
             Self::Function(_) => Self::Implicit(I::Function),
             Self::Method(..) | Self::BoundClass(..) => Self::Implicit(I::Method),
@@ -109,7 +112,7 @@ impl Kind {
 
     pub fn is_class(self) -> bool {
         match self {
-            Self::Class(_) | Self::Implicit(_) | Self::ExceptionType => true,
+            Self::Class(_) | Self::Implicit(_) | Self::SyntaxType(_) | Self::ExceptionType => true,
             Self::Native(b) => b.class_name().is_some(),
             _ => false,
         }
@@ -131,6 +134,8 @@ pub enum ClassTest {
     DerivedFrom(ErrorClass),
     BaseOf(ErrorClass),
     Dynamic,
+    /// One or both classes are selected by a parsed node.
+    Syntax,
     InvalidSubject,
     InvalidTarget,
     Unknown,
@@ -166,6 +171,9 @@ impl Hierarchy {
         }
         match (class, target) {
             (_, Native(Builtin::Object)) => Known(true),
+            (Kind::SyntaxType(a), Class(b)) if self.order(a).contains(&b) => Known(true),
+            (Kind::SyntaxType(_), Class(_) | Kind::SyntaxType(_))
+            | (Class(_), Kind::SyntaxType(_)) => Syntax,
             (ExceptionType, ExceptionType) => Dynamic,
             (ExceptionType, Native(Builtin::Error(e))) => DerivedFrom(e),
             (Native(Builtin::Error(e)), ExceptionType) => BaseOf(e),
@@ -229,6 +237,7 @@ impl Metadata {
                     Self::Class => None,
                 }
             }
+            Kind::SyntaxType(_) => (self == Self::Module).then_some("ast"),
             Kind::Class(c) => {
                 let def = p.class(c);
                 match self {

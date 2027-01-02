@@ -1,0 +1,148 @@
+//! The semantic ABI of native primitives. Argument binding is independent
+//! of evaluation order. Both the solver and the physical emitter use it
+//! after Python has evaluated the original argument vector.
+use crate::{Class, NativeClass, Program, Symbol, syntax};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Handle {
+    /// Exact class of an immutable parsed node.
+    Node(Class),
+    /// The concrete class is one of the descendants of this base.
+    Family(Class),
+    /// Node sequence borrowed from its parent, with this element base.
+    Children(Class),
+}
+
+pub struct Signature<const N: usize> {
+    pub name: &'static str,
+    pub names: [&'static str; N],
+    pub required: usize,
+    pub positional: usize,
+}
+
+impl<const N: usize> Signature<N> {
+    pub fn bind<'a, T>(
+        &self,
+        p: &Program,
+        args: &'a [T],
+        keys: &[Symbol],
+    ) -> Result<[Option<&'a T>; N], String> {
+        let count = args
+            .len()
+            .checked_sub(keys.len())
+            .ok_or("malformed native call")?;
+        if count > self.positional {
+            return Err(format!(
+                "{}() takes at most {} positional arguments",
+                self.name, self.positional
+            ));
+        }
+        let mut slots = [None; N];
+        for (i, arg) in args[..count].iter().enumerate() {
+            slots[i] = Some(arg);
+        }
+        for (&key, arg) in keys.iter().zip(&args[count..]) {
+            let name = p.name(key);
+            let Some(i) = self.names.iter().position(|&s| s == name) else {
+                return Err(format!(
+                    "{}() got an unexpected keyword argument '{name}'",
+                    self.name
+                ));
+            };
+            if slots[i].replace(arg).is_some() {
+                return Err(format!(
+                    "{}() got multiple values for argument '{name}'",
+                    self.name
+                ));
+            }
+        }
+        if let Some(i) = slots[..self.required].iter().position(Option::is_none) {
+            return Err(format!(
+                "{}() missing required argument '{}'",
+                self.name, self.names[i]
+            ));
+        }
+        Ok(slots)
+    }
+}
+
+pub const COMPILE: Signature<7> = Signature {
+    name: "compile",
+    names: [
+        "source",
+        "filename",
+        "mode",
+        "flags",
+        "dont_inherit",
+        "optimize",
+        "_feature_version",
+    ],
+    required: 3,
+    positional: 6,
+};
+
+pub const ONLY_AST: i64 = 1024;
+pub const TYPE_COMMENTS: i64 = 4096;
+pub const TOP_LEVEL_AWAIT: i64 = 8192;
+
+impl Program {
+    pub fn syntax_class(&self, kind: syntax::Kind) -> Option<Class> {
+        self.classes
+            .iter()
+            .position(|d| d.native == Some(NativeClass::Syntax(kind)))
+            .map(Class::at)
+    }
+    pub fn syntax_kind(&self, c: Class) -> Option<syntax::Kind> {
+        match self.class(c).native? {
+            NativeClass::Syntax(k) => Some(k),
+        }
+    }
+    pub fn syntax_node(&self, kind: syntax::Kind) -> Option<Handle> {
+        let class = self.syntax_class(kind)?;
+        Some(
+            if syntax::Kind::ALL
+                .iter()
+                .any(|&c| c != kind && c.schema().parent == kind)
+            {
+                Handle::Family(class)
+            } else {
+                Handle::Node(class)
+            },
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Projection {
+    Children(u32, Handle),
+    Node(u32, Handle),
+    Position(u32),
+}
+
+impl Program {
+    /// Resolve to a fixed offset only when every possible concrete class
+    /// agrees on its field type and ordinal.
+    pub fn project_handle(&self, handle: Handle, name: &str) -> Option<Projection> {
+        let base = match handle {
+            Handle::Node(c) | Handle::Family(c) => self.syntax_kind(c)?,
+            _ => return None,
+        };
+        if let Some((slot, field)) = base.field_projection(name) {
+            let slot = u32::try_from(slot).ok()?;
+            return match field.layout {
+                syntax::Layout::Nodes(k) => Some(Projection::Children(
+                    slot,
+                    Handle::Children(self.syntax_class(k)?),
+                )),
+                syntax::Layout::Node(k) if !field.optional => {
+                    Some(Projection::Node(slot, self.syntax_node(k)?))
+                }
+                _ => None,
+            };
+        }
+        if base.schema().located {
+            return syntax::location_index(name).map(|index| Projection::Position(index as u32));
+        }
+        None
+    }
+}

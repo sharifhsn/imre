@@ -474,3 +474,23 @@ fn eager_paths_override_deferred_ancestors_and_keep_real_children() {
     let a = imre_analysis::analyze(&p, Policy::default()).unwrap();
     assert!(a.issues.is_empty(), "{:?}", a.issues);
 }
+
+#[test]
+fn compile_requires_supported_flags_on_every_edge() {
+    for (middle, clear) in [(1024, true), (1025, false), (33792, false), (0, false)] {
+        let p = checked(&format!(
+            "def parse(n):\n if n == 0: flag=1024\n elif n == 1: flag={middle}\n else: flag=5120\n return compile('x','s','exec',flag)\nfor n in range(3): print(len(parse(n).body))"
+        ));
+        let a = imre_analysis::analyze(&p, Policy::default()).unwrap();
+        assert_eq!(a.issues.is_empty(), clear, "flags {middle}: {:?}", a.issues);
+        if clear {
+            imre_layout::lower(&p, &a).unwrap();
+        } else {
+            assert!(
+                a.issues
+                    .iter()
+                    .any(|i| i.message.contains("unoptimized AST"))
+            );
+        }
+    }
+}

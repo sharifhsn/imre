@@ -13,6 +13,7 @@ mod calls;
 mod cardinality;
 mod catalog;
 mod cursor;
+mod native;
 mod transfer;
 
 /// A revision owns its subscriptions. Changes inside a solve are monotone.
@@ -398,6 +399,35 @@ impl<'a> Solver<'a> {
         let site = self.site(v);
         self.watch(Key::Value(site));
         self.out.value(site).clone()
+    }
+    /// A convex interval can include impossible intermediate settings.
+    /// For a demanding consumer, follow successful copies to their SSA
+    /// definitions and subscribe to *each* one. A new predecessor can
+    /// invalidate the proof even if the joined bounds do not change.
+    fn all_integers(&mut self, v: Value, test: impl Fn(i64) -> bool) -> bool {
+        let input = self.operand(v);
+        if let Some(x) = input.exact_int() {
+            return test(x);
+        }
+        if !input.kind().is_some_and(Kind::integer) {
+            return false;
+        }
+        let body = &self.p.function(self.current.function).body;
+        let Some(defs) = body.copy_flow().definitions(v, 64) else {
+            return false;
+        };
+        let mut seen = false;
+        for d in defs {
+            let fact = self.operand(d);
+            if fact.bottom() {
+                continue;
+            }
+            if !fact.exact_int().is_some_and(&test) {
+                return false;
+            }
+            seen = true;
+        }
+        seen
     }
     fn issue(&mut self, site: Site, message: impl Into<String>) {
         if !std::mem::replace(

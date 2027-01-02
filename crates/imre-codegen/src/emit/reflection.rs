@@ -61,7 +61,9 @@ impl Emit<'_> {
             return Ok("0".into());
         }
         self.class_of(x, |target, view| {
-            let token = if target == Kind::ExceptionType {
+            let token = if matches!(target, Kind::SyntaxType(_)) {
+                format!("im_syntax_tag({})", view.code)
+            } else if target == Kind::ExceptionType {
                 let name = format!("({}).name", view.code);
                 format!("(text){{{name},(word)strlen({name})}}")
             } else {
@@ -83,6 +85,9 @@ impl Emit<'_> {
 
     pub(super) fn metadata_text(&self, key: imre_analysis::Metadata, x: &View) -> ResultC<String> {
         self.logical(x, |k, arm| {
+            if matches!(k, Kind::SyntaxType(_)) && key != imre_analysis::Metadata::Module {
+                return Ok(format!("im_syntax_name({})", arm.code));
+            }
             if k == Kind::ExceptionType && key != imre_analysis::Metadata::Module {
                 return Ok(arm.code.clone());
             }
@@ -160,6 +165,34 @@ impl Emit<'_> {
                     ClassTest::DerivedFrom(c) => unwind::predicate(&name(), |kind| kind.is_a(c)),
                     ClassTest::BaseOf(c) => unwind::predicate(&base(), |kind| c.is_a(kind)),
                     ClassTest::Dynamic => dynamic_error_test(&name(), &base()),
+                    ClassTest::Syntax => {
+                        let tag = if subclass {
+                            x.code.clone()
+                        } else {
+                            format!("im_syntax_tag({})", x.code)
+                        };
+                        match (subject, target) {
+                            (Kind::SyntaxType(_), Kind::SyntaxType(_)) => {
+                                format!("(({tag})==({}))", arm.code)
+                            }
+                            (Kind::SyntaxType(_), Kind::Class(c)) => {
+                                self.p.program.syntax_kind(c).map_or_else(
+                                    || "false".into(),
+                                    |k| format!("imre_syntax_v1_is_a({tag},{})", k as u8),
+                                )
+                            }
+                            (Kind::Class(c), Kind::SyntaxType(_)) => {
+                                let mut test = "false".to_owned();
+                                for &base in self.p.analysis.hierarchy.order(c) {
+                                    if let Some(k) = self.p.program.syntax_kind(base) {
+                                        write!(test, " || ({}=={})", arm.code, k as u8).unwrap();
+                                    }
+                                }
+                                format!("({test})")
+                            }
+                            _ => return Err("invalid syntax class test".into()),
+                        }
+                    }
                     ClassTest::InvalidSubject => error("issubclass() arg 1 must be a class"),
                     ClassTest::InvalidTarget if subclass => {
                         error("issubclass() arg 2 must be a class, a tuple of classes, or a union")

@@ -237,6 +237,20 @@ impl Emit<'_> {
         {
             return self.tuple_compare(op, (x, xs), (y, ys));
         }
+        if equality && let (L::Handle(l), L::Handle(r)) = (left, right) {
+            use imre_ir::native::Handle::Children;
+            let left_list = matches!(l, Children(_));
+            if left_list != matches!(r, Children(_)) {
+                return Ok((!equal).to_string());
+            }
+            if left_list && !matches!(op, Is | IsNot) {
+                return Err("sequence equality requires comparing borrowed elements".into());
+            }
+            let same = format!(
+                "(({a}).owner==({b}).owner && ({a}).row==({b}).row && ({a}).slot==({b}).slot)"
+            );
+            return Ok(if equal { same } else { format!("!{same}") });
+        }
         if equality && let (L::Target(l, _), L::Target(r, _)) = (left, right) {
             use imre_analysis::Kind;
             if *l == Kind::Object && *r == Kind::Object {
@@ -244,6 +258,21 @@ impl Emit<'_> {
                     return Err("comparison needs an observed object identity".into());
                 }
                 return Ok(format!("(({a}){symbol}({b}))"));
+            }
+            if matches!(l, Kind::SyntaxType(_)) || matches!(r, Kind::SyntaxType(_)) {
+                let tag = |k: &Kind, s: &str| match k {
+                    Kind::SyntaxType(_) => Some(s.to_owned()),
+                    Kind::Class(c) => self
+                        .p
+                        .program
+                        .syntax_kind(*c)
+                        .map(|k| (k as u8).to_string()),
+                    _ => None,
+                };
+                return Ok(match (tag(l, a), tag(r, b)) {
+                    (Some(x), Some(y)) => format!("(({x}){symbol}({y}))"),
+                    _ => (!equal).to_string(),
+                });
             }
             if *l == Kind::ExceptionType || *r == Kind::ExceptionType {
                 let name = |k: &Kind, input: &str| match k {

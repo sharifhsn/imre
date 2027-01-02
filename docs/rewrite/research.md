@@ -1489,3 +1489,17 @@ snapshot before committing any fact that could depend on imports, writes
 or aliases. Local SSA and symbol IDs never cross the revision boundary.
 This is a finite growing set on a fixed graph. It can still repeat work
 on long chains. Use `IMRE_EAGER_SOURCES=1` for the full-graph control.
+
+### Native parse boundary
+
+CPython [#13992](https://github.com/python/cpython/pull/13992) distinguishes
+the public version tuple from the integer minor at the native boundary.
+[#128802](https://github.com/python/cpython/pull/128802) and its eventual
+[CFG alternative](https://github.com/python/cpython/pull/130769) show why
+optimizing a returned tree is observable. The boundary refuses optimized
+ASTs until that separate contract is implemented. Ruff
+[#16106](https://github.com/astral-sh/ruff/pull/16106) separates parsing
+from compiler semantic errors. A successful AST parse does not authorize
+execution. A successful native projection requires a common field layout
+or a checked receiver. Preserve the target version, source-byte columns
+and native exception boundary independently.

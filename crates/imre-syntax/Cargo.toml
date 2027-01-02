@@ -1,0 +1,17 @@
+[package]
+name = "imre-syntax"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+# Only linked for programs which actually parse Python at run time.
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+imre-ast = { path = "../imre-ast", default-features = false }
+
+[lints]
+workspace = true

@@ -926,6 +926,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "imre-syntax"
+version = "0.2.2"
+dependencies = [
+ "imre-ast",
+]
+
+[[package]]
 name = "indexmap"
 version = "2.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"

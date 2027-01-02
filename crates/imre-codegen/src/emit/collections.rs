@@ -7,6 +7,9 @@ impl Emit<'_> {
             Layout::List(..) | Layout::Set(_) | Layout::Dict(..) => format!("({})->n", x.code),
             Layout::DictView { .. } => format!("({})->n", self.view_table(x)),
             Layout::Tuple(items) => format!("INT64_C({})", items.len()),
+            Layout::Handle(imre_ir::native::Handle::Children(_)) => {
+                format!("im_children_len({})", x.code)
+            }
             Layout::Argv => "((word)im_argc)".into(),
             Layout::Range(n) => {
                 let f = if *n == Ty::WORD {
@@ -126,6 +129,16 @@ impl Emit<'_> {
                     }
                     Layout::Text if args.len() == 2 => {
                         format!("text_at({s},{})", self.as_index(&args[1])?)
+                    }
+                    Layout::Handle(imre_ir::native::Handle::Children(c)) if args.len() == 2 => {
+                        let ty = self
+                            .p
+                            .types
+                            .lookup(&Layout::Handle(imre_ir::native::Handle::Family(*c)))
+                            .ok_or("missing child layout")?;
+                        let item =
+                            View::new(ty, format!("im_child_at({s},{})", self.as_index(&args[1])?));
+                        self.convert(&item, dst.ty)?
                     }
                     Layout::Argv if args.len() == 2 => {
                         format!("argument({})", self.as_index(&args[1])?)

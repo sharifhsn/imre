@@ -187,6 +187,7 @@ impl<'a> Selector<'a> {
                 }
             }
             Kind::Float => Ty::FLOAT,
+            Kind::Handle(h) => self.types.insert(Layout::Handle(h)),
             Kind::Str => Ty::TEXT,
             Kind::Bytes => Ty::BYTES,
             Kind::Exception => Ty::EXCEPTION,
@@ -223,6 +224,7 @@ impl<'a> Selector<'a> {
                 self.types
                     .insert(Layout::Target(k, if erase { Ty::ERASED } else { Ty::WORD }))
             }
+            Kind::SyntaxType(_) => self.types.insert(Layout::Target(k, Ty::WORD)),
             Kind::ExceptionType => self.types.insert(Layout::Target(k, Ty::TEXT)),
             Kind::Implicit(_)
             | Kind::Ellipsis

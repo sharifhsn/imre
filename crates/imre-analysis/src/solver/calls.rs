@@ -218,7 +218,11 @@ impl Solver<'_> {
                 }
                 Kind::Native(b) => {
                     let value = if b.bind_consumer(p, operands.len(), keywords).is_ok() {
-                        self.builtin(site, b, &args[1..])
+                        if b == Builtin::Compile {
+                            self.compile_ast(site, operands, keywords)
+                        } else {
+                            self.builtin(site, b, &args[1..])
+                        }
                     } else {
                         self.effect(Obs::Raise);
                         Fact::of(Kind::None)

@@ -371,6 +371,7 @@ impl Solver<'_> {
                         }
                         self.read(Place::Registered(key))
                     }
+                    Some(Kind::Handle(imre_ir::native::Handle::Children(_))) => self.items(obj),
                     Some(Kind::Argv | Kind::Str) => Fact::of(Kind::Str),
                     Some(Kind::Bytes) => Fact::octet(),
                     Some(Kind::Tuple(len)) if args[1].exact_int().is_some() => {
@@ -385,6 +386,12 @@ impl Solver<'_> {
                 }
             }
             Op::SetIndex | Op::DeleteIndex => {
+                if alternatives(&args[0])
+                    .iter()
+                    .any(|k| matches!(k, Kind::Handle(_)))
+                {
+                    return self.unknown(site, "mutation of a borrowed native collection");
+                }
                 if args[0].kind() == Some(Kind::ModuleRegistry) {
                     let Some(key) = args[1].text() else {
                         return self.unknown(site, "unbounded module key");
@@ -577,6 +584,9 @@ impl Solver<'_> {
                     }
                     slot
                 }
+                Kind::Handle(_) => {
+                    return self.unknown(site, "mutation of a borrowed native field");
+                }
                 Kind::Record(class) => Place::Field(class, n),
                 Kind::Class(class) => Place::ClassMember(class, n),
                 Kind::Module(m) if self.p.modules.contains_key(&m) => {
@@ -633,6 +643,20 @@ impl Solver<'_> {
                 }
                 k if let Some(result) = k.metadata(label).and_then(|m| m.result(k)) => {
                     Fact::of(result)
+                }
+                Kind::Handle(handle)
+                    if let Some(projection) = self.p.project_handle(handle, label) =>
+                {
+                    use imre_ir::native::Projection;
+                    match projection {
+                        Projection::Children(_, h) | Projection::Node(_, h) => Fact {
+                            sites: object.sites.clone(),
+                            ..Fact::of(Kind::Handle(h))
+                        },
+                        Projection::Position(_) => {
+                            Fact::int(crate::Interval::new(0, u32::MAX.into()))
+                        }
+                    }
                 }
                 Kind::Module(m) if self.p.modules.contains_key(&m) => {
                     self.read(Place::Global(self.p.modules[&m].file, name))

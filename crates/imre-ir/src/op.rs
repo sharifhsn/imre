@@ -126,6 +126,7 @@ pub enum Presentation {
 pub enum Builtin {
     Error(crate::ErrorClass),
     Print,
+    Compile,
     Property,
     StaticMethod,
     ClassMethod,
@@ -228,6 +229,7 @@ impl Builtin {
         use Builtin::*;
         Some(match name {
             "print" => Print,
+            "compile" => Compile,
             "object" => Object,
             "property" => Property,
             "staticmethod" => StaticMethod,

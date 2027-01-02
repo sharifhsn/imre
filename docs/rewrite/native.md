@@ -1010,3 +1010,39 @@ Unknown intrinsic fields, function dictionary enumeration and
 arbitrary attribute hooks still need additional semantics. User
 attributes on an instance of a callable class follow ordinary class
 lookup. Direct function fields apply only to actual function objects.
+
+## Python syntax
+
+Build the optional parser archive beside the compiler, or point
+`IMRE_NATIVE_DIR` at a trusted build of the same revision. The host
+compiler only needs the archive for linking a program that parses at
+runtime. A cache hit still relinks against the current archive.
+
+```sh
+cargo build --locked --profile edit -p imre-syntax
+py=python3.14
+lib=$("$py" -IB -c 'import sysconfig;print(sysconfig.get_path("stdlib"))')
+"$imre" run benchmarks/rewrite/ast_entry.py --stdlib "$lib"
+"$py" -IB tests/rewrite/stdlib.py --compiler "$imre" --ubsan
+# Optional corpus arguments point at the installed pure Python packages.
+args=()
+for src in "$black_site"/black/*.py "$pytest_site"/{pytest,_pytest}/*.py "$pytest_site"/_pytest/*/*.py
+do
+    args+=(--source "$src")
+done
+"$py" -IB tests/rewrite/stdlib.py --compiler "$imre" --ubsan "${args[@]}"
+```
+
+CPython's Python wrapper runs as ordinary compiled code. The native
+`compile` boundary currently accepts unoptimized AST requests on text,
+with supported flags proven on every reachable path. Child lists share
+a managed file token. The Rust owner is released by a finalizer. Each
+borrow keeps the token live through its last use. A node or child-list
+view occupies 16 bytes on LP64. Metadata alone links no parser code.
+
+Checked modes include exec, eval and single. Current limits include
+dynamic modes without a finite context split, optional and scalar field
+projections, reflective traversal, mutation, and full syntax-error detail.
+No executable Python code objects are produced. The corpus check compares
+root type, statement and type-ignore counts, top-level statement types
+and their four source coordinates. It cannot establish tree equivalence.

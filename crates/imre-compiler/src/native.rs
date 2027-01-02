@@ -181,10 +181,34 @@ pub(super) fn drive(command: &str, mut args: impl Iterator<Item = String>) -> Re
         fs::write(&tmp, &tr.c).map_err(|e| e.to_string())?;
         save(&tmp, &path)?;
     }
+    // Resolve only requested Imre support archives. The object cache
+    // relinks on each invocation, so it cannot hide a changed archive.
+    let mut libraries = tr.libraries;
+    let archive;
+    if command != "check"
+        && let Some(i) = libraries.iter().position(|&s| s == "-l:libimre_syntax.a")
+    {
+        let base = if let Some(dir) = env::var_os("IMRE_NATIVE_DIR") {
+            PathBuf::from(dir)
+        } else {
+            env::current_exe()
+                .map_err(|e| e.to_string())?
+                .parent()
+                .ok_or("missing compiler directory")?
+                .to_owned()
+        };
+        archive = base.join("libimre_syntax.a").canonicalize().map_err(|e| {
+            format!(
+                "missing syntax archive in {} ({e}). Build imre-syntax or set IMRE_NATIVE_DIR",
+                base.display()
+            )
+        })?;
+        libraries[i] = archive.to_str().ok_or("non-UTF-8 archive path")?;
+    }
     let native = Invocation {
         clang: &opts.clang,
         c: &tr.c,
-        libraries: &tr.libraries,
+        libraries: &libraries,
         unwind: tr.unwind,
         policy: opts.policy.fingerprint(),
         level: &opts.level,

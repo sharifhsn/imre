@@ -101,6 +101,7 @@ pub enum Layout {
     Argv,
     Unbound,
     Record(Class),
+    Handle(imre_ir::native::Handle),
     Nullable(Class),
     Tuple(Vec<Ty>),
     Slice(Vec<Ty>),
@@ -151,6 +152,7 @@ impl Layout {
             Self::DictView { projection, .. } => Kind::DictView(*projection),
             Self::Range(_) => Kind::Range,
             Self::Record(class) => Kind::Record(*class),
+            Self::Handle(h) => Kind::Handle(*h),
             Self::Iterator { .. } => Kind::Iterator,
             _ => return None,
         })

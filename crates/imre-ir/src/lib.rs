@@ -13,6 +13,7 @@ mod errors;
 pub use errors::ErrorClass;
 mod graph;
 mod names;
+pub mod native;
 mod op;
 mod policy;
 mod suspension;

@@ -282,6 +282,9 @@ pub struct Analysis {
     /// must discard provisional facts on expansion, including alias and
     /// deletion proofs that depended on the previous set of bodies.
     pub required_modules: BTreeSet<Symbol>,
+    /// Precision requests guide context selection. A request never
+    /// establishes a fact or permits eliminating a runtime check.
+    pub literal_requests: BTreeSet<Site>,
     pub issues: Vec<Problem>,
     pub(crate) issue_sites: Vec<Site>,
     pub stats: Statistics,
@@ -323,6 +326,7 @@ impl Analysis {
             observed_functions: BTreeSet::new(),
             immutable_cells: BTreeMap::new(),
             required_modules: BTreeSet::new(),
+            literal_requests: BTreeSet::new(),
             issues: vec![],
             issue_sites: vec![],
             stats: Statistics::default(),
@@ -464,6 +468,10 @@ impl Fact {
         let mut stored = false;
         for &kind in kinds {
             let item = match kind {
+                Kind::Handle(imre_ir::native::Handle::Children(c)) => Fact {
+                    sites: self.sites.clone(),
+                    ..Fact::of(Kind::Handle(imre_ir::native::Handle::Family(c)))
+                },
                 Kind::Argv | Kind::Str => Fact::of(Kind::Str),
                 Kind::Bytes => Fact::octet(),
                 Kind::Dict => read_sites(&self.sites, wrap, |s| read(Place::Key(s))),

@@ -15,7 +15,9 @@ impl Test {
         match self {
             Self::Exact(target) => {
                 let class = k.python_type()?;
-                if class == Kind::ExceptionType || *target == Kind::ExceptionType {
+                if matches!(class, Kind::SyntaxType(_) | Kind::ExceptionType)
+                    || matches!(target, Kind::SyntaxType(_) | Kind::ExceptionType)
+                {
                     return None;
                 }
                 Some(class == *target)

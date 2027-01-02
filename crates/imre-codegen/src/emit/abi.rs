@@ -9,6 +9,7 @@ pub(super) struct Modules {
     pub(super) heap: bool,
     pub(super) wide: bool,
     random: bool,
+    syntax: bool,
     strings: bool,
     writer: bool,
     repr: bool,
@@ -62,6 +63,10 @@ impl Modules {
                 _ => false,
             };
         }
+        let syntax = p
+            .types
+            .rows()
+            .any(|(_, layout)| matches!(layout, Layout::Handle(_)));
         let random = p
             .bodies
             .iter()
@@ -211,7 +216,9 @@ impl Modules {
             repr,
             quote_bytes,
             pack,
+            syntax,
             heap: heap
+                || syntax
                 || capture_stop
                 || caught_literals
                 || wide
@@ -240,6 +247,11 @@ impl Modules {
         if self.heap {
             out.push_str(include_str!("../../runtime/memory.h"));
             libraries.push("-l:libgc.so.1");
+        }
+        if self.syntax {
+            out.push_str(include_str!("../../runtime/resource.h"));
+            out.push_str(include_str!("../../runtime/syntax.h"));
+            libraries.extend(["-l:libimre_syntax.a", "-ldl", "-lpthread"]);
         }
         if self.wide {
             out.push_str(include_str!("../../runtime/integer.h"));
@@ -298,6 +310,7 @@ impl Modules {
                 Integer => "integer".into(),
                 Float => "double".into(),
                 Text | Bytes => "text".into(),
+                Handle(_) => "im_syntax".into(),
                 Bool => "bool".into(),
                 Exception => "im_error".into(),
                 Environment(_) | Cell(_) => format!("struct obj_{id} *"),

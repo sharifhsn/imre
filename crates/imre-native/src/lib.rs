@@ -106,6 +106,11 @@ fn clang(job: &Invocation<'_>, output: &Path, llvm: bool) -> Result<(), String> 
     if llvm {
         cc.args(["-S", "-emit-llvm"]);
     } else {
+        // The stdin translation unit set -x c (or c++). Restore suffix
+        // detection for support archives, leaving option-only links alone.
+        if job.libraries.iter().any(|s| !s.starts_with('-')) {
+            cc.args(["-x", "none"]);
+        }
         cc.arg("-Wl,--gc-sections").args(job.libraries);
     }
     cc.arg("-o").arg(output);

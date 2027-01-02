@@ -133,6 +133,8 @@ impl Emit<'_> {
             Integer => format!("int_truth({s})"),
             Text | Bytes => format!("(({s}).n!=0)"),
             Argv => "(im_argc!=0)".into(),
+            Handle(imre_ir::native::Handle::Children(_))=>format!("(im_children_len({s})!=0)"),
+            Handle(_)=>"true".into(),
             Target(imre_analysis::Kind::NotImplemented,_)=>"(fail(\"TypeError\",\"NotImplemented should not be used in a boolean context\"),false)".into(),
             Exception | Record(_) | Iterator { .. } | Target(..) | Slice(_) | Erased => {
                 "true".into()

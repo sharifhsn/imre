@@ -9,7 +9,7 @@
 use super::Statistics;
 use imre_analysis::{Analysis, Call, Fact, Input, Kind, Place, Site, analyze_verified as analyze};
 use imre_ir::{Func, Op, Policy, Program, VerifiedProgram};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Copy)]
 pub struct Budget {
@@ -50,6 +50,7 @@ enum Shape {
     Word,
     Flag(bool),
     Keyword(imre_ir::Symbol),
+    Text(imre_ir::Symbol),
     Items(Kind, Kind),
 }
 fn shape(a: &Analysis, value: &Fact) -> Option<Shape> {
@@ -67,7 +68,54 @@ fn shape(a: &Analysis, value: &Fact) -> Option<Shape> {
 
 type Key = (Func, Vec<Shape>);
 
-fn signature(p: &Program, a: &Analysis, site: Site, call: &Call) -> Option<Key> {
+/// Follow requested values back through SSA copies and bound arguments.
+/// Specialize a literal only where a consumer needs one. Source strings
+/// passed alongside a parse mode should remain ordinary data.
+fn literal_parameters(p: &Program, a: &Analysis) -> BTreeSet<Site> {
+    let mut parameters = BTreeSet::new();
+    if a.literal_requests.is_empty() {
+        return parameters;
+    }
+    let mut callers = BTreeMap::<Func, Vec<(Func, &Call)>>::new();
+    for (i, frame) in a.frames.iter().enumerate().filter(|(_, f)| f.reachable()) {
+        for call in frame.calls.values().flatten() {
+            callers
+                .entry(call.callee)
+                .or_default()
+                .push((Func::at(i), call))
+        }
+    }
+    let mut pending: Vec<_> = a.literal_requests.iter().copied().collect();
+    while let Some(site) = pending.pop() {
+        let f = site.function;
+        let param = a.frame(f).origin(site.value);
+        let body = &p.function(f).body;
+        let Some(index) = body
+            .params(imre_ir::Body::ENTRY)
+            .iter()
+            .position(|&v| v == param)
+        else {
+            continue;
+        };
+        if !parameters.insert(Site::new(f, param)) {
+            continue;
+        }
+        for &(caller, call) in callers.get(&f).into_iter().flatten() {
+            if let Some(&Input::Value(v)) = call.inputs.get(index) {
+                pending.push(Site::new(caller, v));
+            }
+        }
+    }
+    parameters
+}
+
+fn signature(
+    p: &Program,
+    a: &Analysis,
+    site: Site,
+    call: &Call,
+    literals: &BTreeSet<Site>,
+) -> Option<Key> {
     let frame = a.frame(site.function);
     let body = &p.function(site.function).body;
     let callee = body.args(site.value)[0];
@@ -111,6 +159,20 @@ fn signature(p: &Program, a: &Analysis, site: Site, call: &Call) -> Option<Key> 
                     args.push(shape(a, frame.fact(v))?);
                 }
             }
+            _ if literals.contains(&Site::new(call.callee, param)) => {
+                let literal = match input {
+                    Input::Value(v) => frame.fact(v).text(),
+                    Input::Default(n) => a
+                        .slot(Place::Default(p.versions.definition(call.callee), n))
+                        .text(),
+                    _ => None,
+                };
+                args.push(if let Some(s) = literal {
+                    Shape::Text(s)
+                } else {
+                    shape_of(input)?
+                })
+            }
             _ => args.push(shape_of(input)?),
         }
     }
@@ -125,6 +187,7 @@ struct Entries {
 }
 
 fn inputs(p: &Program, a: &Analysis) -> Vec<Entries> {
+    let literals = literal_parameters(p, a);
     let mut groups: Vec<_> = a.calls.order.iter().map(|_| Entries::default()).collect();
     for (i, frame) in a.frames.iter().enumerate().filter(|(_, s)| s.reachable()) {
         let f = Func::at(i);
@@ -143,7 +206,7 @@ fn inputs(p: &Program, a: &Analysis) -> Vec<Entries> {
                 let row = &mut groups[group.index()];
                 if calls.len() == 1
                     && matches!(body.op(v), Op::Call | Op::CallNamed(_))
-                    && let Some(key) = signature(p, a, site, call)
+                    && let Some(key) = signature(p, a, site, call, &literals)
                 {
                     row.keys.entry(key).or_default().push(site);
                 } else {

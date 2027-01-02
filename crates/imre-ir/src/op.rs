@@ -17,6 +17,11 @@ pub enum Op {
     /// Implicit method binding starts at the type and never consults
     /// the instance namespace. The invocation remains an ordinary Call.
     Special(Protocol),
+    /// Proof obligation for the selected operator order. Erased after
+    /// rechecking against the converged class hierarchy and slot facts.
+    CheckDispatch(crate::OperatorOrder),
+    /// Construct the terminal TypeError after all methods declined.
+    OperandError(crate::Operator),
     /// Select a raw accessor after proving data-descriptor precedence.
     /// The caller supplies the instance as an explicit argument.
     Getter(Symbol),
@@ -449,7 +454,19 @@ impl Op {
                 | Self::ImportChild(_)
                 | Self::Truth
                 | Self::Format(_)
-                | Self::Unary(crate::Unary::Not)
+                | Self::Unary(_)
+                | Self::Binary(_)
+                | Self::Augment(_)
+                | Self::Compare(
+                    crate::Compare::Lt
+                        | crate::Compare::Le
+                        | crate::Compare::Gt
+                        | crate::Compare::Ge
+                        | crate::Compare::Eq
+                        | crate::Compare::Ne
+                        | crate::Compare::In
+                        | crate::Compare::NotIn
+                )
         )
     }
 
@@ -486,6 +503,8 @@ impl Op {
                 | ActiveError
                 | Traceback
                 | EndHandler
+                | CheckDispatch(_)
+                | OperandError(_)
                 | Sent
                 | Compare(crate::Compare::Is | crate::Compare::IsNot)
         )
@@ -497,6 +516,10 @@ impl Op {
             Param | None | Bool(_) | Int(_) | Float(_) | Imaginary(_) | Str(_) | Bytes(_)
             | Import(_) | ImportChild(_) | Builtin(_) | Unbound(_) | DeleteGlobal(_) | Sent
             | Exception | ActiveError | Unsupported(_) | Cell(_) | Capture(_) => arity == 0,
+            Special(Protocol::Rich(c)) if c.reflected().is_none() => false,
+            CheckDispatch(crate::OperatorOrder { op, .. }) | OperandError(op) => {
+                arity == 2 && crate::Operator::from_op(op.operation()).is_some()
+            }
             EndHandler | Traceback | IsUnbound | IsFunction(_) | IsRecord(_) | IsBuiltin(_)
             | FitsIndex(_) | Format(_) | Special(_) | Getter(_) | Setter(_) | Deleter(_)
             | Require(_) | Output | ListBuilder | ReadLocal(_) | ReadName(_) | StoreGlobal(_)
@@ -619,6 +642,13 @@ pub fn slice_fields<T>(args: &[T]) -> Option<[Option<&T>; 3]> {
 /// use distinct operations, even when the called function is shared.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Protocol {
+    Positive,
+    Negative,
+    Invert,
+    Forward(Binary),
+    Reflected(Binary),
+    InPlace(Binary),
+    Rich(Compare),
     Enter,
     Exit,
     Str,
@@ -632,6 +662,13 @@ pub enum Protocol {
 impl Protocol {
     pub fn members(self) -> &'static [&'static str] {
         match self {
+            Self::Positive => &["__pos__"],
+            Self::Negative => &["__neg__"],
+            Self::Invert => &["__invert__"],
+            Self::Forward(b) => b.slot().1,
+            Self::Reflected(b) => b.slot().2,
+            Self::InPlace(b) => b.slot().3,
+            Self::Rich(c) => c.rich_slot().1,
             Self::Enter => &["__enter__"],
             Self::Exit => &["__exit__"],
             Self::Str | Self::DefaultStr => &["__str__", "__repr__"],

@@ -101,6 +101,25 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                 if !transport {
                     return Err(err("delegation channel mismatch".into()));
                 }
+                match (body.op(v), &root.action) {
+                    (Op::CheckDispatch(order), Action::CheckDispatch)
+                        if root.ty == Ty::NONE
+                            && a.valid_operator_order(
+                                p.program,
+                                order,
+                                frame.fact(args[0]),
+                                frame.fact(args[1]),
+                            ) => {}
+                    (Op::OperandError(op), Action::OperandError(declined))
+                        if op == *declined && root.ty == Ty::EXCEPTION => {}
+                    (Op::CheckDispatch(_) | Op::OperandError(_), _)
+                    | (_, Action::CheckDispatch | Action::OperandError(_)) => {
+                        return Err(err(
+                            "operator dispatch no longer agrees with class slots".into()
+                        ));
+                    }
+                    _ => {}
+                }
                 if let Some(error) = body.context(v) {
                     if plan.ty(error) != Ty::EXCEPTION {
                         return Err(err("wrong active exception type".into()));

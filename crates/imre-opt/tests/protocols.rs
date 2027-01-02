@@ -183,3 +183,44 @@ fn an_unproved_or_oversized_name_set_cannot_exclude_other_bindings() {
         assert_eq!(stats.expanded_attributes, 0, "{expr}");
     }
 }
+
+#[test]
+fn subclass_operator_precedence_is_rechecked_after_hook_effects() {
+    use imre_ir::{Class, OperatorArm, Program};
+    let (p, mut a, _) = run(
+        "class A:\n def __add__(self,y): return 1\nclass B(A):\n def __radd__(self,x): return NotImplemented\nprint(A()+B())",
+    );
+    let body = &p.function(Program::ENTRY).body;
+    let frame = a.frame(Program::ENTRY);
+    let (order, x, y) = body
+        .blocks()
+        .filter(|&b| frame.live(b))
+        .flat_map(|b| body.ops(b))
+        .find_map(|&v| {
+            let Op::CheckDispatch(plan) = body.op(v) else {
+                return None;
+            };
+            let args = body.args(v);
+            Some((
+                plan,
+                frame.fact(args[0]).clone(),
+                frame.fact(args[1]).clone(),
+            ))
+        })
+        .unwrap();
+    assert_eq!(order.first, Some(OperatorArm::Right));
+    assert_eq!(order.second, Some(OperatorArm::Left));
+    assert!(a.valid_operator_order(&p, order, &x, &y));
+    a.deleted.insert(Place::ClassMember(
+        Class::at(1),
+        p.names.find("__radd__").unwrap(),
+    ));
+    assert!(!a.valid_operator_order(&p, order, &x, &y));
+}
+
+#[test]
+fn native_operators_keep_their_original_blocks() {
+    let (p, _, stats) = run("x=5\ny=2\nprint(-x,x+y,x<y)");
+    assert_eq!(stats.expanded_protocols, 0);
+    assert_eq!(p.function(Func::at(0)).body.blocks().len(), 1);
+}

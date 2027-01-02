@@ -440,6 +440,15 @@ impl<'a> Solver<'a> {
                 .push(self.p.at(site.function, site.value, message));
         }
     }
+    // A still-implicit operation needs a new IR revision before its
+    // result is known. Publishing top here can feed back through a loop,
+    // destroying the very receiver facts needed to expand the operation.
+    // Keep the diagnostic and opaque effects until expansion succeeds.
+    fn needs_expansion(&mut self, site: Site, message: impl Into<String>) -> Fact {
+        self.issue(site, message);
+        self.effect(Obs::Opaque);
+        Fact::default()
+    }
     fn unknown(&mut self, site: Site, message: impl Into<String>) -> Fact {
         self.issue(site, message);
         self.effect(Obs::Opaque);

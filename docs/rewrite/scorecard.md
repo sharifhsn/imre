@@ -83,7 +83,7 @@ A plan alone never establishes a runtime win.
 | Spectral norm | 8 | 6.01 / 494.94 | 5.69 / 496.35 | Private computation reuse won |
 | Set partition | 3 | 14,650 / 21,276 | 12,446 / 21,276 | [Full size 15](../../benchmarks/rewrite/partition-15/set_partition/summary.json), both won 6/6 after earlier size-12 loss |
 | Mandelbrot | 2 | 35,440 / 76,591 | 37,382 / 76,591 | [Original 4096](../../benchmarks/rewrite/mandelbrot-4096/mandelbrot). Both won 6/6. wrap64 still uses wider pixels |
-| Chaos | 0 | blocked | — | String interpolation, unary and binary operations. [Codon pixel mismatch](../../benchmarks/codon_native/results/2027-01-01/chaos.json) |
+| Chaos | 0 | blocked | — | Two string interpolation sites. 20 of 21 live functions locally clear. [Codon pixel mismatch](../../benchmarks/codon_native/results/2027-01-01/chaos.json) |
 | Word count | 1 | 1,061 / 1,159 | 1,384 / 2,310 | [16 MiB corpus](../../benchmarks/rewrite/words/pull-full). Won 5/6 and 6/6 with high timing variance. Confirm on quieter host |
 | TAQ | 0 | blocked | — | Python statistics and its dependencies |
 | Sum (historical) | 1 | unscored | — | Separate process and tiny kernel. [Old kernel loss](../../benchmarks/codon_native/results/2027-01-01/README.md) |

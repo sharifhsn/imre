@@ -7,6 +7,7 @@ mod effects;
 pub use effects::{EffectIter, Effects};
 mod classes;
 mod descriptor;
+mod operators;
 mod properties;
 pub use descriptor::FunctionView;
 pub use properties::{Properties, Property, PropertyInfo, PropertyMember, PropertySource};

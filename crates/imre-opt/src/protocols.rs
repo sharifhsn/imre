@@ -4,6 +4,7 @@
 //! solve and the physical verifier both check the chosen signature.
 use imre_analysis::{Analysis, Fact, Frame, Kind, Resolution};
 use imre_ir::*;
+mod operators;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Rule {
@@ -13,6 +14,7 @@ struct Rule {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Invocation {
+    Unary(Protocol),
     Hook {
         hook: Protocol,
         contract: Contract,
@@ -24,6 +26,7 @@ enum Invocation {
 
 #[derive(Clone, Copy)]
 enum Goal {
+    Unary(Unary),
     Text(Presentation),
     Length,
     Truth(bool),
@@ -46,6 +49,18 @@ impl Goal {
     fn on_class(self, p: &Program, a: &Analysis, c: Class) -> Option<Rule> {
         let missing = |name| a.special(p, c, name) == Resolution::Absent;
         let (hook, contract) = match self {
+            Goal::Unary(op) => {
+                let hook = match op {
+                    Unary::Neg => Protocol::Negative,
+                    Unary::Pos => Protocol::Positive,
+                    Unary::Invert => Protocol::Invert,
+                    Unary::Not => return None,
+                };
+                return matches!(a.protocol(p, c, hook), Resolution::Fixed(_)).then_some(Rule {
+                    class: c,
+                    call: Invocation::Unary(hook),
+                });
+            }
             Goal::Property(n, field, value) => {
                 a.property(p, c, n)?;
                 return Some(Rule {
@@ -93,6 +108,7 @@ struct Route {
 }
 
 enum Expansion {
+    Binary(operators::Pairs),
     Value(Value, Route),
     Print {
         items: Vec<(Value, Option<Route>)>,
@@ -118,10 +134,16 @@ fn expansion(p: &Program, a: &Analysis, fr: &Frame, body: &Body, v: Value) -> Op
     if let Some((name, field)) = Accessor::from_op(body.op(v)) {
         return direct(Goal::Property(name, field, args.get(1).copied()), args[0]);
     }
+    if let Some(op) = Operator::from_op(body.op(v)) {
+        let [x, y] = *args else { return None };
+        return operators::Pairs::resolve(p, a, op, [x, y], [fr.fact(x), fr.fact(y)])
+            .map(Expansion::Binary);
+    }
     let keys: &[Symbol] = match body.op(v) {
         Op::Format(mode) => return direct(Goal::Text(mode), args[0]),
         Op::Truth => return direct(Goal::Truth(false), args[0]),
         Op::Unary(Unary::Not) => return direct(Goal::Truth(true), args[0]),
+        Op::Unary(op) => return direct(Goal::Unary(op), args[0]),
         Op::Call => &[],
         Op::CallNamed(k) => &p.keywords[k.index()],
         _ => return None,
@@ -196,6 +218,10 @@ impl Writer<'_> {
 
     fn invoke(&mut self, src: Value, rule: Rule) -> Value {
         let (hook, contract, truth, invert) = match rule.call {
+            Invocation::Unary(hook) => {
+                let method = self.emit(Op::Special(hook), &[src]);
+                return self.emit(Op::Call, &[method]);
+            }
             Invocation::Property(name, field, arg) => {
                 let function = self.emit(field.select(name), &[src]);
                 let result = if let Some(value) = arg {
@@ -242,21 +268,14 @@ impl Writer<'_> {
         let join = self.e.block();
         let output = self.e.param(join, self.loc);
         for rule in route.rules {
-            let accept = self.e.block();
-            let reject = self.e.block();
-            let condition = self.emit(Op::IsRecord(rule.class), &[src]);
-            let yes = self.e.edge(accept, &[src]);
-            let no = self.e.edge(reject, &[src]);
-            self.e
-                .end(self.b, Term::Branch { condition, yes, no }, self.loc);
-            self.b = accept;
-            let receiver = self.e.param(accept, self.loc);
+            let ((accepted, receiver), residual) = self.split(src, Op::IsRecord(rule.class));
+            self.b = accepted;
             let success = self.invoke(receiver, rule);
             self.jump(join, success);
-            self.b = reject;
-            src = self.e.param(reject, self.loc);
+            (self.b, src) = residual;
         }
         let fallback = match route.goal {
+            Goal::Unary(op) => self.emit(Op::Unary(op), &[src]),
             Goal::Property(n, field, arg) => {
                 if let Some(v) = arg {
                     self.emit(field.operation(n), &[src, v])
@@ -279,6 +298,7 @@ impl Writer<'_> {
 
     fn apply(&mut self, expansion: Expansion, exit: BlockId) {
         let result = match expansion {
+            Expansion::Binary(pairs) => self.pairs(pairs),
             Expansion::Value(x, rule) => self.value(x, rule),
             Expansion::Print { items, sep, end } => {
                 // All argument expressions are complete. Actual writes

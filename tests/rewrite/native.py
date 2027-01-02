@@ -87,6 +87,303 @@ def widened_calls():
 
 
 SAME = {
+    "operator_vector": """
+        class V:
+            def __init__(self,n):
+                self.n=n
+            def __add__(self,b):
+                return V(self.n+b.n)
+            def __sub__(self, other):
+                return self + other * -1
+            def __mul__(self, b):
+                return V(self.n*b)
+            __rmul__=__mul__
+            def __neg__(self):
+                return V(-self.n)
+            def __invert__(self):
+                return self.n+1
+            def __pos__(self):
+                return self
+        x = V(7)
+        y = V(4)
+        print((x-y).n, (4*x).n,(-y).n, (~x), (+x).n)
+        a=x
+        x+=y
+        print(a.n,x.n)
+    """,
+    "operator_decline": """
+        class X:
+            def __init__(self, n):
+                self.n=n
+            def __add__(self,other):
+                print("forward")
+                if self.n>2:
+                    return self.n
+                return NotImplemented
+        class Y:
+            def __radd__(self,other):
+                print("reflected")
+                return other.n+9
+        def test(i):
+            print(X(i)+Y())
+        for i in range(5):
+            test(i)
+    """,
+    "operator_priority": """
+        class A:
+            def __add__(self, n):
+                print("add")
+                return 1
+            def __radd__(self, n):
+                print("radd")
+                return 2
+        class B(A):
+            def __radd__(self, n):
+                print("B")
+                return NotImplemented
+        class C(A):
+            pass
+        class D(A):
+            __radd__ = A.__radd__
+        print(A()+B())
+        print(A()+C())
+        print(A()+D())
+        print(B()+A())
+    """,
+    "operator_inplace": """
+        class S:
+            def __init__(self,n):
+                self.n=n
+            def __iadd__(self,y):
+                self.n+=1
+                if self.n>3:
+                    return NotImplemented
+                return self
+            def __add__(self,y):
+                return S(self.n + y)
+        x=S(1)
+        y=x
+        for _ in range(5):
+            x+=7
+            print(y.n,x.n)
+    """,
+    "operator_same": """
+        class X:
+            def __sub__(self, y):
+                return NotImplemented
+            def __rsub__(self, y):
+                print("wrong")
+                return 3
+        try:
+            X()-X()
+        except TypeError as e:
+            print(e)
+        print("after")
+    """,
+    "operator_rich": """
+        class A:
+            def __init__(self, x):
+                self.x=x
+            def __lt__(self, y):
+                print("lt",self.x)
+                return "less"
+            def __gt__(self, y):
+                print("gt",self.x)
+                return NotImplemented
+            def __eq__(self, y):
+                print("eq",self.x)
+                return self.x-y.x
+        class B(A):
+            pass
+        x=A(2)
+        y=B(3)
+        print(x<y, x==y, x!=y, x==x, x!=x)
+    """,
+    "operator_raises": """
+        class L:
+            def __add__(self,r):
+                raise ValueError("hook")
+        class R:
+            def __radd__(self,l):
+                print("wrong")
+                return 3
+        try:
+            L()+R()
+        except ValueError as e:
+            print("caught",e)
+    """,
+    "operator_mat": """
+        class Vec:
+            def __matmul__(self,b):
+                return "forward"
+            def __rmatmul__(self,b):
+                return "reverse"
+        class Child(Vec):
+            def __rmatmul__(self,b):
+                return "priority"
+        v=Vec()
+        print(v@Child(),v@v,7@v)
+        v@=4
+        print(v)
+    """,
+    "operator_unions": """
+        class A:
+            def __add__(self,x):
+                return NotImplemented
+            def __radd__(self,x):
+                return 9
+        class B:
+            def __radd__(self, x):
+                return 8
+        def pick(i):
+            if i==0: return A()
+            if i==1: return B()
+            return 3
+        def work(i):
+            x=pick(i)
+            print(2+x)
+        for i in range(3):
+            work(i)
+    """,
+    "operator_eqfallback": """
+        class K:
+            def __eq__(self,other):
+                print("eq")
+                return NotImplemented
+        x=K()
+        y=K()
+        print(x==x,x!=x,x==y,x!=y)
+        print(x==1,x!=None)
+    """,
+    "operator_cmp_decline": """
+        class X:
+            def __le__(self, other):
+                print("left")
+                return NotImplemented
+        class Y:
+            def __ge__(self,other):
+                print("right")
+                return NotImplemented
+        try:
+            print(X()<=Y())
+        except TypeError as e:
+            print(e)
+    """,
+    "operator_all": """
+        class X:
+            def __add__(self,other): return 0
+            def __sub__(self,other): return 1
+            def __mul__(self,other): return 2
+            def __matmul__(self,other): return 3
+            def __truediv__(self,other): return 4
+            def __floordiv__(self,other): return 5
+            def __mod__(self,other): return 6
+            def __pow__(self,other): return 7
+            def __and__(self,other): return 8
+            def __or__(self,other): return 9
+            def __xor__(self,other): return 10
+            def __lshift__(self,other): return 11
+            def __rshift__(self,other): return 12
+        x=X()
+        print(x+2,x-2,x*2,x@2,x/2,x//2,x%2,x**2,x&2,x|2,x^2,x<<2,x>>2)
+    """,
+    "operator_reflect": """
+        class Parent:
+            def __rsub__(self,other):
+                print("parent")
+                return 11
+            def __sub__(self,other):
+                print("sub")
+                return NotImplemented
+        class Child(Parent):
+            def __rsub__(self,other):
+                print("child")
+                return 22
+        print(Parent()-Child(),Child()-Parent())
+    """,
+    "operator_context": """
+        def again():
+            raise
+        class C:
+            def __add__(self,y):
+                again()
+        try:
+            raise ValueError("context")
+        except ValueError:
+            try:
+                C()+5
+            except ValueError as e:
+                print(e)
+    """,
+    "operator_sequence": """
+        class X:
+            def __radd__(self, left):
+                return NotImplemented
+            def __rmul__(self, left):
+                return NotImplemented
+            def __mul__(self, right):
+                return NotImplemented
+        x=X()
+        try:
+            "abc"+x
+        except TypeError as e:
+            print(e)
+        try:
+            x*(1,2)
+        except TypeError as e:
+            print(e)
+        try:
+            [1,2]*x
+        except TypeError as e:
+            print(e)
+        try:
+            b"x"+x
+        except TypeError as e:
+            print(e)
+    """,
+    "operator_identity": """
+        class Base:
+            def __radd__(self, other):
+                print("base reflected")
+                return 11
+            def __add__(self, other):
+                print("base")
+                return NotImplemented
+        class Sub(Base):
+            __radd__ = Base.__radd__
+        print(Base()+Sub())
+    """,
+    "operator_both": """
+        class A:
+            def __add__(self, x): return 1
+            def __radd__(self, x): return 2
+        class B:
+            def __add__(self, x): return 3
+            def __radd__(self, x): return 4
+        def pick(i):
+            if i==0: return A()
+            if i==1: return B()
+            return 5
+        for i in range(3):
+            for j in range(3):
+                print(pick(i)+pick(j))
+    """,
+    "operator_nonbool": """
+        class Result:
+            def __init__(self,n):
+                self.n=n
+            def __bool__(self):
+                print("truth",self.n)
+                return self.n<2
+        class L:
+            def __init__(self,n):
+                self.n=n
+            def __lt__(self,b):
+                return Result(self.n)
+        a = L(3)<L(4)<L(5)
+        b = L(1)<L(7)<L(9)
+        print(a.n,b.n)
+    """,
     "eager_shapes": """
         def mark(i):
             print(i)

@@ -1161,3 +1161,28 @@ of nested deletion targets.
 This checks the serialization step of `assert_equivalent`. Importing the
 application, retrying multiple grammar versions, formatting, comparing
 source and destination, and checking idempotence are separate milestones.
+
+## Ordered operator dispatch
+
+For synchronous record slots, unary plus, minus and inversion use the
+same implicit lookup as length and truth tests. Arithmetic (including
+matrix multiplication), shifts, bitwise operations, augmented operations
+and rich comparisons split only the observed record alternatives.
+Operands are evaluated once. An in-place hook may decline. A distinct
+reflected override on a strict subclass can run before the forward
+method. Rich comparisons give the subclass priority even for inherited
+slots. Equality defaults to identity after both attempts. The inherited
+inequality fallback negates a successful equality result.
+
+Each attempt is an ordinary bound call. Its exception follows the
+original unwind edge. Only the NotImplemented singleton continues to
+another method. The physical verifier checks method order against the
+converged hierarchy, including absent and deleted slots. Native scalar
+operations need no dispatch blocks. A pending record operation keeps a
+diagnostic and opaque effects but does not feed unknown results back
+over a loop before the call expansion runs.
+
+This covers fixed function slots. Dynamic descriptor changes, sequence
+fallback through a custom index or iterator, comparison inside containers
+and native subclasses need additional support. Operand errors carry the
+operator spelling and type names, including sequence-specific messages.

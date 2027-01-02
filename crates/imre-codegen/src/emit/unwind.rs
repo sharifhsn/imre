@@ -2,6 +2,33 @@ use super::*;
 use imre_analysis::Kind;
 
 impl Emit<'_> {
+    pub(super) fn operand_error(&self, op: Operator, args: &[View]) -> ResultC<String> {
+        self.class_of(&args[0],|l,_|self.class_of(&args[1],|r,_|{
+            use imre_ir::Binary::{Add,Mul};
+            use Builtin::{Str,Bytes,List,Tuple};
+            use Operator::{Binary,Augment};
+            let name=|k:Kind|k.class_name(self.p.program).ok_or("missing operator type name");
+            let (lhs,rhs)=(name(l)?, name(r)?);
+            let source=|k:Kind|matches!(k,Kind::Native(Str|Bytes|List|Tuple));
+            let requires=|k:Kind,hook|matches!(k,Kind::Class(c) if self.p.analysis.special(self.p.program,c,hook)!=imre_analysis::Resolution::Absent);
+            let message=match op{
+                Augment(Add) if l==Kind::Native(List) => {
+                    if requires(r,"__iter__")||requires(r,"__getitem__"){return Err("in-place sequence extension requires iteration".into())}
+                    format!("'{rhs}' object is not iterable")
+                }
+                Binary(Add)|Augment(Add) if l==Kind::Native(Bytes)=>format!("can't concat {rhs} to bytes"),
+                Binary(Add)|Augment(Add) if source(l)=>format!("can only concatenate {lhs} (not \"{rhs}\") to {lhs}"),
+                Binary(Mul)|Augment(Mul) if source(l)||source(r)=>{
+                    let k=if source(l){r}else{l};
+                    if requires(k,"__index__"){return Err("sequence repetition requires __index__".into())}
+                    format!("can't multiply sequence by non-int of type '{}'", name(k)?)
+                }
+                _=>op.error(lhs,rhs),
+            };
+            Ok(error(ErrorClass::TypeError,&format!("(text){{{},{}}}",quoted(&message),message.len())))
+        }))
+    }
+
     /// Keep the original typed value, including references and aliases,
     /// separate from the printable detail. The solver requests this channel
     /// only when a live consumer reads the attribute.

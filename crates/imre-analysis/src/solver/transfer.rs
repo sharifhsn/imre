@@ -26,6 +26,8 @@ impl Solver<'_> {
             Op::Getter(n) => self.accessor(site, &args[0], n, imre_ir::Accessor::Get),
             Op::Setter(n) => self.accessor(site, &args[0], n, imre_ir::Accessor::Set),
             Op::Deleter(n) => self.accessor(site, &args[0], n, imre_ir::Accessor::Delete),
+            Op::CheckDispatch(_) => Fact::of(Kind::None),
+            Op::OperandError(_) => Fact::of(Kind::Exception),
             Op::Special(protocol) => self.special_method(site, protocol, &args[0]),
             Op::Require(imre_ir::Contract::Delimiter { .. }) => Fact::of(Kind::Str),
             Op::Require(imre_ir::Contract::Text(mode)) => {
@@ -219,6 +221,14 @@ impl Solver<'_> {
             }
             Op::Unary(u) if args[0].kind().is_some_and(Kind::integer) => {
                 Fact::int(args[0].interval.unary(u, policy))
+            }
+            Op::Unary(_)
+                if args[0]
+                    .kinds
+                    .as_slice()
+                    .is_some_and(|tags| tags.iter().any(|k| matches!(k, Kind::Record(_)))) =>
+            {
+                self.needs_expansion(site, "unresolved unary operator")
             }
             Op::Unary(_) => self.unknown(site, "unresolved unary operator"),
             Op::Binary(bin) | Op::Augment(bin) => {
@@ -905,10 +915,11 @@ impl Solver<'_> {
                 } else if matches!(x, Kind::None) || matches!(y, Kind::None) {
                     continue;
                 } else {
-                    return self.unknown(
-                        site,
-                        format!("unresolved binary operation {x:?} {op:?} {y:?}"),
-                    );
+                    let message = format!("unresolved binary operation {x:?} {op:?} {y:?}");
+                    if matches!(x, Kind::Record(_)) || matches!(y, Kind::Record(_)) {
+                        return self.needs_expansion(site, message);
+                    }
+                    return self.unknown(site, message);
                 };
                 result.join(&item, false, policy.wrap());
             }

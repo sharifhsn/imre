@@ -161,6 +161,8 @@ impl Emit<'_> {
             FunctionField(f) => self.function_field(*f, self.code().op(v), args, dst, out)?,
             Exception => "pending".into(),
             Traceback => "0".into(),
+            CheckDispatch => "0".into(),
+            OperandError(op) => self.operand_error(*op, args)?,
             EndHandler => {
                 writeln!(out, " end_handler({});", args[0].code).unwrap();
                 "0".into()

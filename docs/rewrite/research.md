@@ -1666,3 +1666,20 @@ and UBSan in both policies, 134 targeted Rust tests and 125 ty core
 tests. The compactness check caught a padded guard and optional keyword
 index. Storing the guard in the operation tag and reserving zero for
 absent keywords restored the 8-byte operation and 24-byte instruction.
+
+## Ordered slots
+
+The [NotImplemented discussion](https://github.com/astral-sh/ruff/pull/30898)
+considers annotation conventions and when a result can be discarded.
+For compilation the actual returned singleton decides. The [in-place
+fallback discussion](https://github.com/astral-sh/ruff/pull/31620),
+[signature mismatch](https://github.com/astral-sh/ruff/pull/23477)
+and [comparison results](https://github.com/astral-sh/ruff/pull/28045)
+explain why a missing method, an exception and a non-boolean result
+must remain distinct. Imre uses bounded pairs, ordinary calls and a
+verified lookup order. A differential in-place loop caught premature
+widening. A negative analysis test invalidates the subclass override
+after resolution. 56 Rust checks and 21 O3 ASan/UBSan native cases in
+both policies passed. Chaos reached 21 functions instead of 16. Its
+unbounded values fell from 183 to two. The Black and pytest probes
+had unchanged reach at this checkpoint.

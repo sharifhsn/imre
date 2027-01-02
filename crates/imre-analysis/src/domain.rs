@@ -642,7 +642,7 @@ impl From<imre_ir::Alternative> for Kind {
             imre_ir::Alternative::Unbound => Self::Unbound,
             imre_ir::Alternative::Record(c) => Self::Record(c),
             imre_ir::Alternative::Function(f) => Self::Function(f),
-            imre_ir::Alternative::Builtin(b) => Self::Native(b),
+            imre_ir::Alternative::Builtin(b) => Self::builtin(b),
         }
     }
 }

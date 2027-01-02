@@ -562,3 +562,29 @@ at entry before retrying inference. Keep one lexical owner per cell,
 forward the actual reference across each intervening callable and
 distinguish evaluated defaults from live references. Require a proof
 before replacing a mutable cell with the value at definition time.
+
+## Known methods and sequence bounds
+
+[PR 17351](https://github.com/astral-sh/ruff/pull/17351) introduced
+literal prefix checks for platform gates. Reviewers discussed adding
+suffix tests and the limited benefit of a second specialized method.
+[PR 20317](https://github.com/astral-sh/ruff/pull/20317) documents the
+runtime type distinction between a built-in method and a method wrapper.
+[PR 29836](https://github.com/astral-sh/ruff/pull/29836) explored a
+broader relation helper. [PR 30811](https://github.com/astral-sh/ruff/pull/30811)
+instead avoids pairwise relation checks after exact equality has failed.
+Preserve that fast path and make the direction part of the target
+identity. Both methods share one signature rule, one window operation
+and one return-type refinement in the fork. Display the correct method
+type and link its name to the method on str.
+
+[PR 25446](https://github.com/astral-sh/ruff/pull/25446) explains why
+unknown slice operands need to retain their types. [PR 25966](https://github.com/astral-sh/ruff/pull/25966)
+covers zero steps on native sequences. [PR 26151](https://github.com/astral-sh/ruff/pull/26151)
+describes the ambiguity of a variable middle in a tuple. Keep the
+type-dependent checks at the caller. Share the index arithmetic for
+fixed lengths and the Unicode comparison window in the fork's
+`ty_python_algorithms` crate, which also holds the C3 merge kernel.
+This crate has no parser or database dependency. Only valid offsets
+are evaluated, even at a signed minimum step. The algorithms can
+therefore be used without assuming the machine layout of Python values.

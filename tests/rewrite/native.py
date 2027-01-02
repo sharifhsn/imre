@@ -23,6 +23,56 @@ def lines(*rows):
 
 
 SAME = {
+    "affix-gates": """
+        import sys
+        if not sys.platform.startswith(("freebsd", "lin")):
+            import no_linux
+        if sys.platform.endswith("d", 0, -1):
+            import another_target
+        if not sys.platform.endswith("n", 1, 3):
+            import missing_target
+        print(sys.platform, "a".endswith(("a", 3)), "".startswith(("",None)))
+        print("".startswith(()), "abc".endswith(()), bool("".startswith))
+    """,
+    "affix-window": """
+        def show(s):
+            for start in range(-6,7):
+                for end in range(-6,7):
+                    print(s.startswith("é",start,end),s.endswith("🐍",start,end),
+                          s.startswith("",start,end),s.endswith("",start,end),
+                          s.startswith(("a","🐍"), start,end),s.endswith(("é","\\0"), start,end))
+        show("a🐍é\\0")
+        show("")
+        show("éa🐍")
+        print("🦎b".startswith("b",True), "a🦎b".endswith("🦎",None,-1))
+    """,
+    "affix-alias": """
+        def test(matches,needle,i):
+            return matches(needle,i)
+        for i in range(-2,4):
+            first="🍌abc".startswith
+            last="b".endswith
+            print(test(first,"a",i),test(last,"b",i))
+            choose=first if i%2 else last
+            print(choose(("b","🍌")),choose("abc",i,None))
+    """,
+    "affix-widen": """
+        def gate(s,prefix):
+            starts=s.startswith
+            if starts(prefix,1):
+                print("one")
+            else:
+                print("two")
+        gate("ax",("x","y"))
+        gate("ab",("f","g"))
+        gate("ay",("x","y"))
+    """,
+    "affix-dynamic-bounds": """
+        def check(s,start,end):
+            return s.endswith(("y","🐍"),start,end)
+        print(check("xy",None,2),check("a🐍y",0,None),check("🐍",1,None))
+        print("a".endswith("a",-9223372036854775808,9223372036854775807))
+    """,
     "version-gates": """
         import sys
         v=sys.version_info
@@ -1376,6 +1426,15 @@ SAME = {
 X = 2**63 - 1
 MIN = -(2**63)
 CASES = {
+    "affix-huge": (
+        """
+        n=2**120
+        s='éabc'
+        print(s.startswith("",n),s.endswith("bc",None,n),s.startswith("é",-n),s.endswith("",-n,-n))
+        """,
+        (),
+        lines((True, False, True, True)),
+    ),
     "sum-initial-width": (
         """
         def f(x):
@@ -1606,6 +1665,25 @@ CASES = {
     ),
 }
 ERRORS = {
+    "affix-prefix-miss": (
+        """
+        print("test".startswith(("no",2,"te")))
+    """,
+        "TypeError",
+    ),
+    "affix-suffix-miss": (
+        """
+        print("test".endswith(("st",None)))
+        print("test".endswith(("zzz",None)))
+    """,
+        "TypeError",
+    ),
+    "affix-index-type": (
+        """
+        print("test".startswith((),0,1.5))
+    """,
+        "TypeError",
+    ),
     "tuple-cross-order": (
         """
         print((1,3)<(1,'hi'))

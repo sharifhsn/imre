@@ -12,6 +12,7 @@ mod cursor;
 mod native;
 mod numeric;
 mod sequence;
+mod slicing;
 mod text;
 
 /// The backend consumes one immutable plan. Clang sees a serialization of

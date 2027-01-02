@@ -190,6 +190,9 @@ impl<'a> Selector<'a> {
             Kind::Native(_) | Kind::Namespace(_) | Kind::Class(_) => {
                 self.types.insert(Layout::Target(k, Ty::ERASED))
             }
+            Kind::Member(imre_analysis::Member::Affix(_)) => {
+                self.types.insert(Layout::Target(k, Ty::TEXT))
+            }
             Kind::Range
             | Kind::Cell
             | Kind::Iterator

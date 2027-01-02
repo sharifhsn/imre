@@ -54,8 +54,9 @@ impl Hierarchy {
                     .map(|&base| self.order(base).to_vec())
                     .collect();
                 sequences.push(parents);
-                let ancestors = ty_mro::c3_merge(sequences, std::convert::identity)
-                    .ok_or("inconsistent method resolution order or duplicate base")?;
+                let ancestors =
+                    ty_python_algorithms::mro::c3_merge(sequences, std::convert::identity)
+                        .ok_or("inconsistent method resolution order or duplicate base")?;
                 order.extend(ancestors);
             }
         }

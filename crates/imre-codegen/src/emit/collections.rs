@@ -302,6 +302,9 @@ impl Emit<'_> {
         let s = &x.code;
         let params = &args[1..];
         match (self.layout(x.ty), m, params) {
+            (Layout::Target(_, Ty::TEXT), Member::Affix(direction), [needle, bounds @ ..]) => {
+                return self.affix(direction, x, needle, bounds, dst, out);
+            }
             (Layout::List(item), Member::Extend, [arg]) => self.extend(x, arg, *item, out)?,
             (Layout::List(item), Member::Append, [arg]) => {
                 writeln!(out, " append_{id}({s},{});", self.convert(arg, *item)?).unwrap();

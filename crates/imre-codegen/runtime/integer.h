@@ -15,6 +15,10 @@ static inline word exact_word(integer x) {
     if (x.z) fail("OverflowError","Python int too large to convert to C long");
     return x.w;
 }
+// Sequence bounds saturate, unlike indexing by a single integer.
+static inline word int_bound(integer x) {
+    return !x.z ? x.w : mpz_sgn(x.z) < 0 ? INT64_MIN : INT64_MAX;
+}
 static inline word int_index(integer x) {
     if (x.z) fail("IndexError","cannot fit 'int' into an index-sized integer");
     return x.w;

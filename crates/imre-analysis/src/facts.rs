@@ -28,6 +28,9 @@ pub enum Place {
     Length(Site),
     /// Cursors keep their source alive independently of item provenance.
     IteratorSource(Site),
+    /// Immutable payload captured by an intrinsic bound method. Keep this
+    /// distinct from the identity of its receiver and the call result.
+    Receiver(Site),
     Lane(Site, u32),
 }
 

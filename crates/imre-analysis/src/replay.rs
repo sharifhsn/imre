@@ -15,6 +15,7 @@ impl Observation {
                 Place::Element(s)
                 | Place::Component(s, _)
                 | Place::Key(s)
+                | Place::Receiver(s)
                 | Place::IteratorSource(s)
                 | Place::Lane(s, _),
             ) => origin != s && s.producer() != Some(origin),
@@ -137,7 +138,7 @@ impl<'a> Replay<'a> {
                                         .calls
                                         .get(&v)
                                         .is_some_and(|calls| calls.iter().any(|c| c.target == k)),
-                                    Kind::Native(_) => true,
+                                    Kind::Member(Member::Affix(_)) | Kind::Native(_) => true,
                                     _ => false,
                                 })
                                 && !self.a.barriers.contains(&Site::new(f, v))

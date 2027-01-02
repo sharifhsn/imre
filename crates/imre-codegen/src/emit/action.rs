@@ -343,7 +343,7 @@ impl Emit<'_> {
                     }
                 }
             }
-            Receiver => self.convert(&args[0], dst)?,
+            Receiver => self.convert(&args[0], self.p.types.payload(dst))?,
             Cell => return Ok(()),
             Capture(_) if self.p.direct_environment(self.f) => "env".into(),
             Capture(key) => format!("env->{}", slot(*key)),

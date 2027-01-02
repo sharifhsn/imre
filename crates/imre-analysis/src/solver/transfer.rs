@@ -438,6 +438,15 @@ impl Solver<'_> {
                     value.join(&inherited, false, self.out.policy.wrap());
                     value
                 }
+                Kind::Str if matches!(label, "startswith" | "endswith") => {
+                    let direction = if label == "startswith" {
+                        crate::Affix::Prefix
+                    } else {
+                        crate::Affix::Suffix
+                    };
+                    self.write(Place::Receiver(site), object);
+                    Fact::object(Kind::Member(Member::Affix(direction)), site)
+                }
                 Kind::Set | Kind::List | Kind::Dict => {
                     let method = match label {
                         "append" => Member::Append,

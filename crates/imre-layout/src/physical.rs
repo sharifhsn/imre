@@ -487,6 +487,10 @@ impl Selector<'_> {
                 (Op::Call | Op::CallNamed(_), k) if k.noncallable().is_some() => {
                     self.call_action(site, k)?
                 }
+                (Op::Call | Op::CallNamed(_), Kind::Member(m @ Member::Affix(_))) => {
+                    ty = Ty::BOOL;
+                    Action::Member(m)
+                }
                 (Op::Call | Op::CallNamed(_), Kind::Native(b)) => {
                     let result = self
                         .a

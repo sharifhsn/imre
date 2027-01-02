@@ -648,3 +648,24 @@ example, Linux avoids the platform discovery fallback in `uuid.py`,
 and the version check in `packaging.version` selects the 3.13+ path.
 The lower diagnostics count includes newly unreachable paths. Black
 still fails analysis.
+
+## Native bound methods over immutable values
+
+String prefix and suffix calls capture the receiver at attribute
+lookup. A logical receiver cell feeds the same dependency worklist as
+the tuple components, so a later caller can invalidate an early
+constant result. The native ABI carries the UTF-8 view directly.
+Distinct methods at a call site use the existing target discriminant.
+The generated routine selects its comparison window once per call.
+Only a failed comparison reaches the next tuple entry and its possible
+TypeError. A read-only command-line predicate linked libc and libm.
+Custom index protocols and the rest of the string API remain open.
+
+Nine native cases in `tests/rewrite/native.py` cover bound values,
+tuple short-circuiting, widening, enormous bounds, both directions and
+507 combinations of source and bounds. Run with `--ubsan` and
+`--case affix-window` for the bounds matrix alone. The closed Black
+analysis with the Python 3.14 library went from 1,019 reports at 979
+distinct sites to 972 at 933 distinct sites. Six fewer functions are
+reachable after resolving platform gates. Counts depend on what is
+reachable and can increase when more code is understood.

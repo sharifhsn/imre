@@ -957,3 +957,17 @@ fn later_tuple_inputs_reopen_the_guard() {
     );
     solve(&p, Integers::Python);
 }
+
+#[test]
+fn widening_a_stored_text_receiver_reopens_the_call() {
+    let p = program(
+        "def check(s):\n m=s.endswith\n if m(('a','b')):return 1\n return 'no'\nprint(check('a'),check('c'))",
+    );
+    let a = solve(&p, Integers::Python);
+    assert!(a.frames[1].result.has(Kind::Int));
+    assert!(a.frames[1].result.has(Kind::Str));
+    let p = program(
+        "import sys\nm=sys.platform.startswith\nif m(('win','cygwin')): windows()\nif not m('n',2,3): other()\nprint(8)",
+    );
+    solve(&p, Integers::Python);
+}

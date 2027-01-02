@@ -2,6 +2,7 @@ use crate::{Analysis, Fact, Kind, Observation as Obs, Place, Site};
 use imre_ir::{BlockId, Body, EdgeId, Func, Op, Policy, Program, Symbol, Term, Unwind, Value};
 mod comparison;
 mod dependencies;
+mod sequence;
 use dependencies::{Dependencies, Queue};
 
 mod calls;

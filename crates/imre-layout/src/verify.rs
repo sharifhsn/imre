@@ -63,6 +63,7 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                             }
                             Action::Direct(call) => call.target == kind,
                             Action::Native(b) => kind == Kind::Native(*b),
+                            Action::Member(m) => kind == Kind::Member(*m),
                             Action::Load(Place::Field(c, _))
                             | Action::Store(Place::Field(c, _))
                             | Action::Delete(Place::Field(c, _)) => kind == Kind::Record(*c),
@@ -109,6 +110,30 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                         return Err(err("missing exceptional edge".into()));
                     }
                     match &inst.action {
+                        Action::Receiver
+                            if matches!(
+                                p.types.get(inst.ty),
+                                Layout::Target(Kind::Member(imre_analysis::Member::Affix(_)), _)
+                            ) =>
+                        {
+                            if !matches!(body.op(v), Op::Get(_))
+                                || args.len() != 1
+                                || input_type() != Ty::TEXT
+                                || p.types.payload(inst.ty) != Ty::TEXT
+                            {
+                                return Err(err("bad bound text receiver".into()));
+                            }
+                        }
+                        Action::Member(method @ imre_analysis::Member::Affix(_)) => {
+                            if !(2..=4).contains(&args.len())
+                                || !matches!(body.op(v), Op::Call | Op::CallNamed(_))
+                                || inst.ty != Ty::BOOL
+                                || p.types.get(input_type())
+                                    != &Layout::Target(Kind::Member(*method), Ty::TEXT)
+                            {
+                                return Err(err("invalid affix predicate ABI".into()));
+                            }
+                        }
                         Action::Import {
                             module,
                             conditional,

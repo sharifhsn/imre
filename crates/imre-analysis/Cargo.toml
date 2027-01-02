@@ -7,7 +7,7 @@ repository.workspace = true
 license.workspace = true
 
 [dependencies]
-ty_mro.workspace = true
+ty_python_algorithms.workspace = true
 rustc-hash = "2"
 imre-ir = { path = "../imre-ir" }
 

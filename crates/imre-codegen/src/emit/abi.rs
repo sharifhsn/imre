@@ -8,6 +8,7 @@ pub(super) struct Modules {
     random: bool,
     strings: bool,
     repr: bool,
+    slices: bool,
 }
 
 impl Modules {
@@ -51,6 +52,7 @@ impl Modules {
             });
         let mut strings = false;
         let mut repr = false;
+        let mut slices = false;
         for i in p
             .bodies
             .iter()
@@ -59,6 +61,7 @@ impl Modules {
             .flat_map(Inst::leaves)
         {
             match i.action {
+                Action::Member(Member::Affix(_)) => slices = true,
                 Action::Format(Presentation::Ascii | Presentation::Repr)
                 | Action::Native(Builtin::Repr | Builtin::Ascii) => {
                     repr = true;
@@ -73,6 +76,7 @@ impl Modules {
         }
         Self {
             strings,
+            slices,
             repr,
             heap: heap || wide || strings,
             wide,
@@ -90,6 +94,9 @@ impl Modules {
         if self.wide {
             out.push_str(include_str!("../../runtime/integer.h"));
             libraries.push("-lgmp");
+        }
+        if self.slices {
+            out.push_str(include_str!("../../runtime/slice.h"));
         }
         if self.strings {
             out.push_str(include_str!("../../runtime/text.h"));

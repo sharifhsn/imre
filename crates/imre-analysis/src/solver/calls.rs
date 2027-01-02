@@ -187,6 +187,20 @@ impl Solver<'_> {
                     }
                     value
                 }
+                Kind::Member(Member::Affix(direction)) => {
+                    if !keywords.is_empty() || !(1..=3).contains(&operands.len()) {
+                        return self.unknown(
+                            site,
+                            "string affix predicate requires one to three positional arguments",
+                        );
+                    }
+                    let receiver = self.each(target, Place::Receiver);
+                    let matched = self.literal_affix(direction, &receiver, &args[1..]);
+                    if matched.is_none() {
+                        self.effect(Obs::Raise);
+                    }
+                    Fact::boolean(matched)
+                }
                 Kind::Member(m) => self.container_call(site, m, target, &args[1..]),
                 _ => return self.unknown(site, format!("unresolved call to {kind:?}")),
             };

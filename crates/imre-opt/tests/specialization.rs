@@ -239,3 +239,55 @@ fn a_failed_edit_preserves_the_previous_revision_and_its_routes() {
             .is_empty()
     );
 }
+
+#[test]
+fn guard_a_trip_count_without_asserting_the_hot_domain() {
+    for (operation, limit) in [("math.factorial(n)", 20), ("2**n", 62), ("3<<n", 61)] {
+        let src =
+            format!("import math,sys\nn=int(sys.argv[1])\nfor i in range({operation}):\n print(i)");
+        let mut p = program(&src);
+        let (a, s) = specialize(&mut p, Policy::default(), None).unwrap();
+        assert!(a.issues.is_empty(), "{:?}", a.issues);
+        assert_eq!(s.guarded_regions, 1, "{operation}");
+        let b = &p.function(Program::ENTRY).body;
+        let f = a.frame(Program::ENTRY);
+        let guard = b
+            .values()
+            .find(|&v| b.op(v) == Op::FitsIndex(limit))
+            .unwrap();
+        assert!(!f.fact(b.args(guard)[0]).interval.word());
+        let imre_ir::Term::Branch { condition, yes, no } = b.term(Body::ENTRY) else {
+            panic!()
+        };
+        assert_eq!(condition, guard);
+        assert!(f.taken(no) && f.taken(yes));
+        let x = b.params(b.target(yes))[0];
+        assert_eq!(
+            f.fact(x).interval,
+            imre_analysis::Interval::new(0, limit.into())
+        );
+        verify(&p).unwrap();
+        let mut p = program(&src);
+        let (_, s) = specialize(
+            &mut p,
+            Policy {
+                integers: Integers::Wrap64,
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(s.guarded_regions, 0);
+        let mut p = program(&src);
+        let (_, s) = specialize(
+            &mut p,
+            Policy::default(),
+            Some(Budget {
+                versions_per_source: 2,
+                extra_rows: 1,
+                rounds: 3,
+            }),
+        )
+        .unwrap();
+        assert_eq!(s.guarded_regions, 0);
+    }
+}

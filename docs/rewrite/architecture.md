@@ -372,3 +372,21 @@ Each buffer charges the owning frame up to 512 payload bytes plus
 header and alignment against the 4 KiB budget. The verifier checks
 both ends of the plan before emission. `plan --dump` shows reasons for
 retention, the owning call and the selected capacity.
+
+### Guarded continuation specialization
+
+A range whose bound grows as a power, shift or factorial may justify
+splitting its continuation. A monotone transfer supplies the largest
+nonnegative input whose result fits a signed word. The optimizer may
+insert an inclusive predicate on an already evaluated integer. A block
+argument on its true edge obtains a proven interval. The residual
+region keeps all original instruction IDs and the full numeric domain.
+No source call, effect or exception is replayed. Normal shape selection
+can separate callers with distinct intervals. Both continuations keep
+the same semantics. Only the explicit wrap64 policy changes results,
+and that policy skips this guard.
+
+Growth is charged against the call specialization budget. The pass
+currently excludes recursive groups, large bodies, a second guard,
+exceptional resumptions and tails with new definitions or cells. It
+re-verifies and re-solves a candidate revision before accepting it.

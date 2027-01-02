@@ -41,6 +41,8 @@ pub enum Op {
     Augment(Binary),
     Compare(Compare),
     Truth,
+    /// Pure inclusive test for a nonnegative integer within a finite domain.
+    FitsIndex(u32),
     Call,
     CallNamed(Keywords),
     List,
@@ -205,6 +207,7 @@ impl Op {
                 | StoreCell
                 | Builtin(_)
                 | Unbound(_)
+                | FitsIndex(_)
                 | Ready
                 | Item
                 | Exception
@@ -219,9 +222,9 @@ impl Op {
             Param | None | Bool(_) | Int(_) | Float(_) | Str(_) | Import(_) | ImportChild(_)
             | Builtin(_) | Unbound(_) | LoadGlobal(_) | DeleteGlobal(_) | Sent | Exception
             | Unsupported(_) | Cell(_) | Capture(_) => arity == 0,
-            Format(_) | ListBuilder | ReadLocal(_) | StoreGlobal(_) | Get(_) | From(_)
-            | Delete(_) | Unary(_) | Truth | Unpack(_) | Iter | Advance | Ready | Item
-            | Project(_) | ReadCell | DeleteCell => arity == 1,
+            FitsIndex(_) | Format(_) | ListBuilder | ReadLocal(_) | StoreGlobal(_) | Get(_)
+            | From(_) | Delete(_) | Unary(_) | Truth | Unpack(_) | Iter | Advance | Ready
+            | Item | Project(_) | ReadCell | DeleteCell => arity == 1,
             Set(_) | Binary(_) | Augment(_) | Compare(_) | Index | DeleteIndex | StoreCell => {
                 arity == 2
             }

@@ -5,6 +5,7 @@
 use imre_analysis::{Analysis, analyze_verified as analyze};
 use imre_ir::{Func, Policy, VerifiedProgram};
 
+mod guards;
 mod specialize;
 pub use specialize::{Budget, specialize};
 mod reductions;
@@ -14,6 +15,7 @@ pub struct Statistics {
     pub shortened_reductions: usize,
     pub revised_bodies: usize,
     pub versions: usize,
+    pub guarded_regions: usize,
     pub extra_rows: usize,
     pub specialization_rounds: usize,
     pub redirected_calls: usize,

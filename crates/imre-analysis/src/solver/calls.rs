@@ -285,13 +285,10 @@ impl Solver<'_> {
             }
             Float | Log | Sqrt | Sin | Cos => Fact::of(Kind::Float),
             Factorial if args.len() == 1 => {
-                let max = args[0].interval.max;
-                if let Some(n @ 0..=20) = max {
-                    let f = |n: i64| (1..=n).product();
-                    Fact::int(Interval::new(
-                        f(args[0].interval.min.unwrap_or(0).max(0)),
-                        f(n),
-                    ))
+                let mut input = args[0].interval;
+                input.min = Some(input.min.unwrap_or(0).max(0));
+                if let Some(i) = crate::Growth::Factorial.image(input) {
+                    Fact::int(i)
                 } else if wrap {
                     int()
                 } else {

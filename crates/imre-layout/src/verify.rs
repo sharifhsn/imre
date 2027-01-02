@@ -380,6 +380,14 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                                 return Err(err("expected one text and one integer".into()));
                             }
                         }
+                        Action::FitsIndex(max) => {
+                            if body.op(v) != Op::FitsIndex(*max)
+                                || !plan.ty(args[0]).integer()
+                                || inst.ty != Ty::BOOL
+                            {
+                                return Err(err("invalid integer guard".into()));
+                            }
+                        }
                         Action::Sequence(action) => {
                             let valid = if let [x, y] = args
                                 && let (Some(l), Some(r)) =

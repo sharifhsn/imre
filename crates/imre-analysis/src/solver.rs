@@ -383,7 +383,15 @@ impl<'a> Solver<'a> {
             }
             v == input
         };
-        if truth && same(test) {
+        if truth
+            && let Op::FitsIndex(limit) = body.op(test)
+            && same(body.args(test)[0])
+            && fact.kind() == Some(Kind::Int)
+        {
+            // This finite domain is valid for every visit to the edge,
+            // even when the unguarded fact widens during a later solve.
+            fact.interval = crate::Interval::new(0, i64::from(limit));
+        } else if truth && same(test) {
             *fact = fact.without(Kind::None).without(Kind::Unbound);
         } else if let Op::Compare(op @ (Compare::Is | Compare::IsNot)) = body.op(test) {
             let args = body.args(test);

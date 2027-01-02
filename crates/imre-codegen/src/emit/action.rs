@@ -469,6 +469,14 @@ impl Emit<'_> {
             Binary(op, path) => self.planned_binary(*op, *path, &args[0], &args[1], dst)?,
             Compare(op) => self.compare(*op, &args[0], &args[1])?,
             Truth => self.truth(&args[0])?,
+            FitsIndex(limit) => {
+                let s = &args[0].code;
+                if args[0].ty == Ty::INTEGER {
+                    format!("(!({s}).z && (bits)({s}).w<=UINT64_C({limit}))")
+                } else {
+                    format!("((bits)({s})<=UINT64_C({limit}))")
+                }
+            }
             Tuple | List | ListBuilder(_) | Set | Dict | Index | SetIndex | Unpack(_)
             | Project(_) | Iterator | Advance | Ready | Item => {
                 return self.collection(

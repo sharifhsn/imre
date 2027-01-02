@@ -79,6 +79,11 @@ impl Interval {
         {
             return Self::point(value);
         }
+        if let Some(domain) = self.single().and_then(|x| Growth::argument(op, x))
+            && let Some(bounds) = domain.image(b)
+        {
+            return bounds;
+        }
         let both = self.word() && b.word();
         let lo = self.min;
         let hi = self.max;
@@ -121,6 +126,10 @@ impl Interval {
             And if self.min.is_some_and(|m| m >= 0) => Self {
                 min: Some(0),
                 max: hi,
+            },
+            FloorDiv if lo.is_some_and(|v| v >= 0) && b.min.is_some_and(|v| v > 0) => Self {
+                min: Some(b.max.map_or(0, |m| lo.unwrap() / m)),
+                max: hi.map(|x| x / b.min.unwrap()),
             },
             FloorDiv if both && (self.excludes(i64::MIN) || b.excludes(-1)) => Self::WORD,
             Xor | Or | And | Rem if both => Self::WORD,
@@ -252,4 +261,47 @@ pub fn literal_word(raw: &str, policy: Policy) -> Option<i64> {
         };
     }
     Some(value)
+}
+
+/// Operations monotone on a nonnegative integer argument. The optional
+/// guard and the unconditional transfer share one exact domain. An
+/// explicit wrapping policy cannot justify this monotonicity past it.
+#[derive(Clone, Copy, Debug)]
+pub enum Growth {
+    Factorial,
+    Power(i64),
+    Shift(i64),
+}
+impl Growth {
+    pub fn argument(op: Binary, base: i64) -> Option<Self> {
+        match op {
+            Binary::Pow if base >= 2 => Some(Self::Power(base)),
+            Binary::Shl if base >= 1 => Some(Self::Shift(base)),
+            _ => None,
+        }
+    }
+    pub fn max_word_input(self) -> u32 {
+        match self {
+            Self::Factorial => 20,
+            Self::Shift(x) => x.leading_zeros().saturating_sub(1),
+            Self::Power(x) if x >= 2 => i64::MAX.ilog(x),
+            _ => 0,
+        }
+    }
+    fn at(self, n: u32) -> Option<i64> {
+        match self {
+            Self::Factorial if n <= 20 => Some((1..=i64::from(n)).product()),
+            Self::Power(base) if base >= 2 => base.checked_pow(n),
+            Self::Shift(base) if base >= 1 && n <= self.max_word_input() => base.checked_shl(n),
+            _ => None,
+        }
+    }
+    pub fn image(self, input: Interval) -> Option<Interval> {
+        let lo = input.min?.try_into().ok()?;
+        let hi = input.max?.try_into().ok()?;
+        if hi > self.max_word_input() || lo > hi {
+            return None;
+        }
+        Some(Interval::new(self.at(lo)?, self.at(hi)?))
+    }
 }

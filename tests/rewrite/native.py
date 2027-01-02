@@ -902,6 +902,46 @@ SAME = {
 X = 2**63 - 1
 MIN = -(2**63)
 CASES = {
+    **{
+        f"guard-{n}": (
+            """
+            import math, sys
+            def source():
+                print("read")
+                return int(sys.argv[1])
+            def add(x,y):return x+y
+            n=source()
+            print("start", n)
+            for i in range(math.factorial(n)):
+                print(add(i,n))
+                if i==2:break
+            print("end")
+        """,
+            [str(n)],
+            lines(
+                ("read",),
+                ("start", n),
+                *((n + i,) for i in range(min(3, signed(math.factorial(n))))),
+                ("end",),
+            ),
+        )
+        for n in (0, 1, 2, 4, 20, 21, 23)
+    },
+    **{
+        f"power-guard-{n}": (
+            """
+            import sys
+            n=int(sys.argv[1])
+            for i in range(2**n):
+                print(i)
+                if i==2:break
+            print(n)
+        """,
+            [str(n)],
+            b"63\n" if n == 63 else None,
+        )
+        for n in (2, 62, 63)
+    },
     "format-big": (
         """
         for x in [2**99,-(2**99),2**63,2**63-1]:
@@ -1013,6 +1053,22 @@ CASES = {
     ),
 }
 ERRORS = {
+    "negative-power-range": (
+        """
+        import sys
+        n=int('-1')
+        for i in range(2**n):print(i)
+    """,
+        "TypeError",
+    ),
+    "negative-factorial-range": (
+        """
+        import math
+        n=int('-20')
+        for i in range(math.factorial(n)):print(i)
+    """,
+        "ValueError",
+    ),
     "repeat-overflow": (
         """
         a=[42,43]*9223372036854775807

@@ -205,6 +205,20 @@ impl Solver<'_> {
                 };
                 Fact::boolean(truth)
             }
+            Op::FitsIndex(limit) => {
+                let i = args[0].interval;
+                let limit = i64::from(limit);
+                Fact::boolean(
+                    if i.max.is_some_and(|hi| hi < 0) || i.min.is_some_and(|lo| lo > limit) {
+                        Some(false)
+                    } else if i.min.is_some_and(|lo| lo >= 0) && i.max.is_some_and(|hi| hi <= limit)
+                    {
+                        Some(true)
+                    } else {
+                        None
+                    },
+                )
+            }
             Op::Truth => Fact::boolean(args[0].truth()),
             Op::Call | Op::CallNamed(_) => self.call(site, op, args),
             Op::ListBuilder => {

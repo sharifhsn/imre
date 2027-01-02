@@ -591,3 +591,14 @@ In [wrap64](small-factorials/cases/wrap64/summary.json) the difference
 was 84.07 to 83.32 ms with 10/18 wins. Instructions fell from 510,726,732
 to 473,346,897 but the binary grew by 4,144 bytes. Neither result
 establishes a win over another compiler.
+
+## Guarding monotone bounds
+
+Repeat the preceding comparison with `--mode python`, comparing
+`6d5394d33` and the guarded continuation. With input 9 the compiler
+uses one guard, a typed helper version and a general residual path,
+adding 290 analysis rows. The [record](bounded-guard/cases/python/summary.json)
+shows 1,197,776,750 → 1,057,704,886 guest instructions, 120.27 →
+117.17 ms process median and 13/18 wins, at a binary cost of 4,096 bytes.
+This measures only the guard and induced specialization. The unknown
+maximum for updated list elements still forces a wide list.

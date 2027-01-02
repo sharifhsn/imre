@@ -44,7 +44,15 @@ impl Emit<'_> {
 
     pub(super) fn range_args(&self, args: &[View], ty: Ty) -> ResultC<[String; 3]> {
         let number = |i| self.as_int(&View::new(Ty::WORD, format!("INT64_C({i})")), ty);
-        let arg = |i: usize| self.as_int(&args[i], ty);
+        let arg = |i: usize| {
+            self.each(&args[i], |x| match x.ty {
+                Ty::FLOAT | Ty::NONE | Ty::TEXT => Ok(format!(
+                    "(fail(\"TypeError\",\"expected an integer index\"),({}){{0}})",
+                    t(ty)
+                )),
+                _ => self.as_int(x, ty),
+            })
+        };
         match args.len() {
             1 => Ok([number(0)?, arg(0)?, number(1)?]),
             2 => Ok([arg(0)?, arg(1)?, number(1)?]),

@@ -328,3 +328,108 @@ impl Builder {
         Ok(self.body)
     }
 }
+
+/// Clone a closed continuation under a semantic guard. The common
+/// prefix, including evaluation of the tested input, executes once.
+/// Retain all existing value IDs on the residual path. Call routes for
+/// the new values will be selected by ordinary context specialization.
+impl Body {
+    pub fn guard_index(&self, input: Value, max: u32) -> Result<Option<Self>, String> {
+        let entry = Self::ENTRY;
+        let cut = if self.params(entry).contains(&input) {
+            0
+        } else if let Some(i) = self.ops(entry).iter().position(|&v| v == input) {
+            i + 1
+        } else {
+            return Ok(None);
+        };
+        if self.edges().any(|e| self.target(e) == entry)
+            || self
+                .values()
+                .any(|v| matches!(self.inst(v).unwind, Unwind::Handler(_)))
+            || self
+                .blocks()
+                .any(|b| matches!(self.term(b), Term::Yield { .. }))
+        {
+            return Ok(None);
+        }
+        let copied = |b| {
+            if b == entry {
+                &self.ops(entry)[cut..]
+            } else {
+                self.ops(b)
+            }
+        };
+        // A cloned definition would need to share the source declaration's
+        // class/default/cell identity. Leave these outside versioned tails.
+        if self.blocks().flat_map(copied).any(|&v| {
+            matches!(
+                self.op(v),
+                Op::Function(_) | Op::Class(_) | Op::Cell(_) | Op::FitsIndex(_)
+            )
+        }) {
+            return Ok(None);
+        }
+
+        let mut edit = Builder::edit(self);
+        let residual = edit.block();
+        edit.blocks[residual.index()].ops = edit.blocks[entry.index()].ops.split_off(cut);
+        edit.blocks[residual.index()].end = edit.blocks[entry.index()].end.take();
+        let blocks: Vec<_> = self.blocks().map(|_| edit.block()).collect();
+        let pass = blocks[entry.index()];
+        let loc = self.span(input);
+        let guarded = edit.param(pass, loc);
+        let mut values: Vec<_> = self.values().collect();
+        values[input.index()] = guarded;
+        // Allocate IDs before rewriting any argument, including back edges.
+        let mut pending = Vec::new();
+        for b in self.blocks() {
+            let target = blocks[b.index()];
+            if b != entry {
+                for &v in self.params(b) {
+                    values[v.index()] = edit.param(target, self.span(v));
+                }
+            }
+            for &v in copied(b) {
+                let op = self.inst(v);
+                let new = edit.invoke(target, op.op, self.args(v), self.span(v), op.unwind);
+                values[v.index()] = new;
+                pending.push(new);
+            }
+        }
+        let val = |v: Value| values[v.index()];
+        for v in pending {
+            let args = edit.body.insts[v.index()].args;
+            for v in &mut edit.body.pool[args.start as usize..args.end as usize] {
+                *v = val(*v);
+            }
+        }
+        let edges: Vec<_> = self
+            .edges()
+            .map(|e| {
+                let args = self.inputs(e).iter().copied().map(val).collect::<Vec<_>>();
+                edit.edge(blocks[self.target(e).index()], &args)
+            })
+            .collect();
+        let edge = |e: EdgeId| edges[e.index()];
+        for b in self.blocks() {
+            let term = match self.term(b) {
+                Term::Jump(e) => Term::Jump(edge(e)),
+                Term::Branch { condition, yes, no } => Term::Branch {
+                    condition: val(condition),
+                    yes: edge(yes),
+                    no: edge(no),
+                },
+                Term::Return(v) => Term::Return(val(v)),
+                Term::Raise(v) => Term::Raise(val(v)),
+                Term::Yield { .. } => unreachable!(),
+            };
+            edit.end(blocks[b.index()], term, self.end_span(b));
+        }
+        let condition = edit.emit(entry, Op::FitsIndex(max), &[input], loc);
+        let yes = edit.edge(pass, &[input]);
+        let no = edit.edge(residual, &[]);
+        edit.end(entry, Term::Branch { condition, yes, no }, loc);
+        edit.finish().map(Some)
+    }
+}

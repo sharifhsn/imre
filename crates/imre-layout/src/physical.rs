@@ -100,6 +100,7 @@ pub enum Action {
     Binary(Binary, NumberPath),
     Compare(Compare),
     Truth,
+    FitsIndex(u32),
     Tuple,
     List,
     ListBuilder(Hint),
@@ -623,6 +624,7 @@ impl Selector<'_> {
             }
             Op::Compare(c) => Action::Compare(c),
             Op::Truth => Action::Truth,
+            Op::FitsIndex(max) => Action::FitsIndex(max),
             Op::Tuple => Action::Tuple,
             Op::List => Action::List,
             Op::ListBuilder => {

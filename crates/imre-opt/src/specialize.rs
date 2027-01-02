@@ -306,6 +306,7 @@ pub fn specialize(
     let mut a = analyze(p, policy)?;
     let mut stats = Statistics::default();
     let mut budget = budget.unwrap_or_else(|| Budget::for_program(p, &a));
+    crate::guards::specialize(p, &mut a, &mut budget, &mut stats)?;
     let mut cache = BTreeMap::new();
     for _ in 0..budget.rounds {
         if !split(p, &a, &mut budget, &mut stats, &mut cache)? {

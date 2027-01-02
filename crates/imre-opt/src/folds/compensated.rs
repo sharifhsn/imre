@@ -15,7 +15,7 @@ pub(super) enum Start {
     Checked,
 }
 #[derive(Clone, Copy)]
-pub(super) struct Literals {
+pub(crate) struct Literals {
     pub zero: Symbol,
     max: Symbol,
 }

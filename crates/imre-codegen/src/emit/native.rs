@@ -119,17 +119,6 @@ impl Emit<'_> {
                 unwind::error(k, &detail)
             }
             (Slice, _) => self.slice_value(args, ty)?,
-            (Next, [cursor])
-                if matches!(
-                    self.layout(cursor.ty),
-                    Layout::Iterator {
-                        source: Traversal::Generator(_),
-                        ..
-                    }
-                ) =>
-            {
-                self.resume_method(imre_analysis::GeneratorOp::Next, args, dst, out)?
-            }
             (Next, [cursor] | [cursor, _]) => {
                 let Layout::Iterator { item, .. } = self.layout(cursor.ty) else {
                     return Err("next requires an iterator".into());
@@ -140,7 +129,11 @@ impl Emit<'_> {
                     out,
                     " {} {name}={};",
                     t(step),
-                    self.advance(cursor.ty, &cursor.code)
+                    self.advance_observing(
+                        cursor.ty,
+                        &cursor.code,
+                        if args.len() == 1 { "true" } else { "false" }
+                    )
                 )
                 .unwrap();
                 let value = self.demanded_item(&View::new(*item, format!("{name}.item")), ty)?;
@@ -173,7 +166,17 @@ impl Emit<'_> {
                     }
                     Ty::TEXT | Ty::BYTES => format!("parse_decimal({s},{}).low", x.ty == Ty::BYTES),
                     _ if x.ty.integer() => self.as_int(x, ty)?,
-                    _ => return Err("unsupported int input".into()),
+                    _ => {
+                        let kind = self.layout(x.ty).exact_kind().ok_or("unknown int input")?;
+                        if matches!(kind,imre_analysis::Kind::Record(_)){
+                            return Err("record requires an integer conversion protocol".into());
+                        }
+                        self.class_of(x,|class,_|{
+                            let name=class.class_name(self.p.program).ok_or("missing int input class")?;
+                            let error=quoted(&format!("int() argument must be a string, a bytes-like object or a real number, not '{name}'"));
+                            Ok(format!(r#"(fail("TypeError",{error}),({}){{0}})"#,t(ty)))
+                        })?
+                    }
                 })
             })?,
             (Float, [x]) => self.each(x, |x| self.as_float(x))?,

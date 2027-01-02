@@ -76,6 +76,9 @@ pub enum Op {
     Unpack(u32),
     Project(u32),
     Iter,
+    /// Capture a callback, a truth-converted strict flag and one or more
+    /// cursors. Each full row invokes the indicated ordinary SSA function.
+    Map(Func),
     Advance,
     /// Drive an iterator on behalf of a delegating generator. Unlike a
     /// loop step, an exhausted delegation transports a completion value.
@@ -141,6 +144,7 @@ pub enum Builtin {
     Dict,
     Enumerate,
     Zip,
+    Map,
     Sum,
     All,
     Any,
@@ -239,6 +243,7 @@ impl Builtin {
             "dict" => Dict,
             "enumerate" => Enumerate,
             "zip" => Zip,
+            "map" => Map,
             "sum" => Sum,
             "all" => All,
             "any" => Any,
@@ -277,6 +282,7 @@ impl Builtin {
             Dict => "dict",
             Enumerate => "enumerate",
             Zip => "zip",
+            Map => "map",
             _ => return None,
         })
     }
@@ -291,6 +297,25 @@ impl Builtin {
         keys: &[Symbol],
     ) -> Result<(), String> {
         match self {
+            Self::Map => {
+                if keys.len() > 1 {
+                    return Err(format!(
+                        "map() takes at most 1 keyword argument ({} given)",
+                        keys.len()
+                    ));
+                }
+                if let Some(&k) = keys.first()
+                    && p.name(k) != "strict"
+                {
+                    return Err(format!(
+                        "map() got an unexpected keyword argument '{}'",
+                        p.name(k)
+                    ));
+                }
+                if count < keys.len() + 2 {
+                    return Err("map() must have at least two arguments.".into());
+                }
+            }
             Self::Sum => {
                 if count > 2 {
                     return Err(format!("sum() takes at most 2 arguments ({count} given)"));
@@ -412,6 +437,7 @@ impl Op {
             | Index | DeleteIndex | StoreCell => arity == 2,
             LoadGlobal(_) => arity <= 1,
             SetIndex => arity == 3,
+            Map(_) => arity >= 3,
             Call | CallNamed(_) => arity >= 1,
             Dict => arity.is_multiple_of(2),
             JoinText | Tuple | List | SetLiteral | Function(_) | Class(_) => true,

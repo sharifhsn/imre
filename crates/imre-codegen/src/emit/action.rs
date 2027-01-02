@@ -581,7 +581,10 @@ impl Emit<'_> {
                 return Ok(());
             }
             ReuseIterator => self.convert(args.last().unwrap(), dst)?,
-            Member(imre_analysis::Member::Generator(op)) => {
+            Member(imre_analysis::Member::Cursor(imre_analysis::CursorOp::Next)) => {
+                self.native(Builtin::Next, args, &[], result, out)?
+            }
+            Member(imre_analysis::Member::Cursor(op)) => {
                 self.resume_method(*op, args, result, out)?
             }
             Member(m) => self.member(*m, args, result, out)?,

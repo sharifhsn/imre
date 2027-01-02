@@ -234,7 +234,7 @@ fn split(
             let b = &p.function(f).body;
             frozen[f.index()]
                 || b.values()
-                    .any(|v| matches!(b.op(v), Op::Class(_) | Op::Function(_)))
+                    .any(|v| matches!(b.op(v), Op::Class(_) | Op::Function(_) | Op::Map(_)))
         }) {
             continue;
         }
@@ -302,47 +302,35 @@ pub fn specialize(
 ) -> Result<(Analysis, Statistics), String> {
     let mut a = analyze(p, policy)?;
     let mut stats = Statistics::default();
-    expand_semantics(p, &mut a, &mut stats, policy)?;
     let mut budget = budget.unwrap_or_else(|| Budget::for_program(p, &a));
-    crate::guards::specialize(p, &mut a, &mut budget, &mut stats)?;
     let mut cache = BTreeMap::new();
-    for _ in 0..budget.rounds {
-        if !split(p, &a, &mut budget, &mut stats, &mut cache)? {
+    let mut guarded = false;
+    loop {
+        // Plan implicit calls against the original bodies. On an incomplete
+        // graph, partitioning already-resolved calls need not wait for
+        // unrelated missing bindings. It copies only the input revision,
+        // never partially edited bodies. New versions can expand their own
+        // calls with more precise information on the next iteration.
+        let edits = crate::expand::prepare(p, &a, &mut stats)?;
+        if edits.is_empty() && !guarded {
+            guarded = true;
+            crate::guards::specialize(p, &mut a, &mut budget, &mut stats)?;
+            if stats.guarded_regions != 0 {
+                continue;
+            }
+        }
+        let changed = (edits.is_empty() || !a.issues.is_empty())
+            && stats.specialization_rounds < budget.rounds
+            && split(p, &a, &mut budget, &mut stats, &mut cache)?;
+        if !changed && edits.is_empty() {
             break;
         }
+        stats.specialization_rounds += usize::from(changed);
+        for (f, body) in edits {
+            p.replace_body(f, body)?;
+        }
         drop(a);
-        stats.specialization_rounds += 1;
         a = analyze(p, policy)?;
     }
-    if stats.specialization_rounds != 0 || stats.guarded_regions != 0 {
-        expand_semantics(p, &mut a, &mut stats, policy)?;
-    }
     Ok((a, stats))
-}
-
-/// A hook can reach another hook, and a consumer such as any can
-/// introduce more truth tests. Every edit consumes a semantic operation
-/// or removes a class from the remaining alternatives of that operation.
-fn expand_semantics(
-    p: &mut VerifiedProgram,
-    a: &mut Analysis,
-    stats: &mut Statistics,
-    policy: Policy,
-) -> Result<(), String> {
-    loop {
-        let methods = crate::protocols::expand(p, a)?;
-        stats.expanded_protocols += methods;
-        if methods == 0 {
-            if !a.issues.is_empty() {
-                break;
-            }
-            let folds = crate::folds::expand(p, a)?;
-            stats.expanded_folds += folds;
-            if folds == 0 {
-                break;
-            }
-        }
-        *a = analyze(p, policy)?;
-    }
-    Ok(())
 }

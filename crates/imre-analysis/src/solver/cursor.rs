@@ -66,11 +66,11 @@ impl Solver<'_> {
     pub(super) fn resume_call(
         &mut self,
         site: Site,
-        action: crate::GeneratorOp,
+        action: crate::CursorOp,
         target: &Fact,
         args: &[Fact],
     ) -> Fact {
-        use crate::GeneratorOp::*;
+        use crate::CursorOp::*;
         let cursor = Fact {
             sites: target.sites.clone(),
             ..Fact::of(Kind::Iterator)
@@ -78,7 +78,13 @@ impl Solver<'_> {
         if action == Iter {
             return cursor;
         }
+        if action != Close {
+            self.effect(Obs::RaiseStop);
+        }
         self.advance(&cursor);
+        if action == Next {
+            return self.next_item(site, &cursor);
+        }
         let Some(roots) = target.sites.as_slice() else {
             return self.unknown(site, "unknown resume target");
         };
@@ -140,6 +146,39 @@ impl Solver<'_> {
         }
     }
 
+    /// A deferred call is live only at consumption and only if every
+    /// channel can supply an argument. Read all the channels each time
+    /// so a later write to an initially empty sequence retriggers this.
+    fn apply_map(&mut self, root: Site, f: Func) -> u32 {
+        let params = self.p.function(f).body.params(imre_ir::Body::ENTRY);
+        let n = (params.len() - 1) as u32;
+        let mut actuals = Vec::with_capacity(params.len());
+        actuals.push(self.read(Place::Callback(root)));
+        for i in 0..n {
+            let lane = self.read(Place::Lane(root, i));
+            actuals.push(self.items(&lane));
+        }
+        if actuals.iter().any(Fact::bottom) {
+            return n;
+        }
+        self.activate(super::Task {
+            function: f,
+            block: imre_ir::Body::ENTRY,
+        });
+        for (&formal, input) in params.iter().zip(&actuals) {
+            self.publish(Key::Value(Site::new(f, formal)), input);
+        }
+        self.out.frames[self.current.function.index()]
+            .resumes
+            .entry(self.instruction)
+            .or_default()
+            .insert(f);
+        self.watch(Key::Return(f));
+        let result = self.out.frame(f).result.clone();
+        self.publish(Key::Memory(Place::Element(root)), &result);
+        n
+    }
+
     /// Register actual consumption apart from binding a lazy function.
     /// Source lanes are stored once and can alias other consumers.
     pub(super) fn advance(&mut self, source: &Fact) {
@@ -162,6 +201,7 @@ impl Solver<'_> {
                         .insert(*f);
                     continue;
                 }
+                Some(&Adapter::Map(f)) => self.apply_map(root, f),
                 Some(Adapter::Enumerate) => 1,
                 Some(Adapter::Zip(n)) => *n,
                 None => continue,
@@ -212,6 +252,14 @@ impl Solver<'_> {
         let tuple = site.product();
         let n = match adapter {
             Adapter::Generator(_) => unreachable!("separate function binding"),
+            Adapter::Map(_) => {
+                self.write(Place::Callback(site), &args[0]);
+                for (i, lane) in args[2..].iter().enumerate() {
+                    self.write(Place::Lane(site, i as u32), lane);
+                }
+                self.effect(Obs::Allocate(site));
+                return Fact::object(Kind::Iterator, site);
+            }
             Adapter::Enumerate => {
                 let item = self.lane(site, 0, &args[0]);
                 let start = if let Some(f) = args.get(1) {
@@ -272,6 +320,7 @@ impl Solver<'_> {
             return Some(S::Fixed(Kind::Native(match adapter {
                 Adapter::Generator(_) => return Some(S::Fixed(Kind::Implicit(I::Generator))),
                 Adapter::Zip(_) => Builtin::Zip,
+                Adapter::Map(_) => Builtin::Map,
                 Adapter::Enumerate => Builtin::Enumerate,
             })));
         }

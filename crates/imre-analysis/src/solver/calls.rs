@@ -205,7 +205,7 @@ impl Solver<'_> {
                     }
                     Fact::boolean(matched)
                 }
-                Kind::Member(Member::Generator(action)) => {
+                Kind::Member(Member::Cursor(action)) => {
                     if !keywords.is_empty() || operands.len() != action.arity() {
                         return self.unknown(site, "invalid generator method arguments");
                     }
@@ -603,6 +603,9 @@ impl Solver<'_> {
             }
             Iter if args.len() == 1 => self.iterator(site, &args[0]),
             Next if (1..=2).contains(&args.len()) => {
+                if args.len() == 1 {
+                    self.effect(Obs::RaiseStop);
+                }
                 self.advance(&args[0]);
                 let mut value = self.next_item(site, &args[0]);
                 if let Some(fallback) = args.get(1) {

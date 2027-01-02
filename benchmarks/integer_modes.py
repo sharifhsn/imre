@@ -18,7 +18,9 @@ from native_profile import digest
 
 CASES = {"primes": ["5000"], "fannkuch": ["9"], "set_partition": ["12"], "go": []}
 # Longer applications are opt-in. Keep the short integer run unchanged.
-APPLICATIONS = {"spectral_norm": [], "float": [], "nbody": ["10000"]}
+APPLICATIONS = {"spectral_norm": [], "float": [], "nbody": ["10000"], "binary_trees": ["10"]}
+# The suite's native ports declare field types for recursive records.
+NATIVE_PORTS = {"go", "binary_trees"}
 # Opt-in compiler probes have no bearing on the application standings.
 PROBES = {
     name: Path(__file__).resolve().parent / "kernels" / f"{name}.py"
@@ -158,13 +160,14 @@ def memory(directory, key, command, timer):
 def case(name, options):
     output = options.output / name
     output.mkdir()
-    # Use the upstream Python program for all serial tests. The upstream
-    # Go port declares types and includes the same deterministic checksum.
+    # Imre always uses the unmodified Python input. Keep both source hashes.
     source = PROBES.get(name, options.apps / name / "python.py")
-    native = options.apps / name / "codon.codon" if name == "go" else source
+    native = options.apps / name / "codon.codon" if name in NATIVE_PORTS else source
     operands = CASES.get(name, APPLICATIONS.get(name, []))
     if name == "nbody":
         operands = [str(options.nbody_steps)]
+    if name == "binary_trees":
+        operands = [str(options.tree_depth)]
     inputs = [sys.executable, "-IB", source, *operands]
     reference, python = memory(output, "cpython", inputs, options.time)
     record = {
@@ -238,7 +241,7 @@ def prepare(checkout, output, cases):
             continue
         target = root / name
         target.mkdir(parents=True)
-        for backend in (("python", "codon") if name == "go" else ("python",)):
+        for backend in (("python", "codon") if name in NATIVE_PORTS else ("python",)):
             code, origin, _ = suite["application_source"](name, backend, False)
             (target / (backend + Path(origin).suffix)).write_text(code)
     return root
@@ -253,12 +256,15 @@ def main():
     for option in ("compiler", "codon", "clang", "output"):
         parser.add_argument("--" + option, type=Path, required=True)
     parser.add_argument("--rounds", type=int, default=12)
+    parser.add_argument("--tree-depth", type=int, default=10)
     parser.add_argument("--nbody-steps", type=int, default=10000)
     parser.add_argument("--case", action="append", choices=[*CASES, *APPLICATIONS, *PROBES])
     parser.add_argument("--valgrind", default="valgrind")
     parser.add_argument("--time", default="/usr/bin/time")
     parser.add_argument("--skip-instructions", action="store_true")
     args = parser.parse_args()
+    if args.tree_depth < 1:
+        parser.error("tree depth must be positive")
     if args.nbody_steps < 1:
         parser.error("nbody steps must be positive")
     if len(os.sched_getaffinity(0)) != 1 or args.rounds < 6 or args.rounds % 6:

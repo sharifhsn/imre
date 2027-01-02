@@ -2,19 +2,16 @@
 //! The continuation parameter has the original call value ID, so the
 //! surrounding expression, arguments and exceptional exits stay ordered.
 use imre_analysis::{Analysis, Fact, Frame, Kind, Place};
-use imre_ir::{
-    Binary, BlockId, Body, Builder, Builtin, Func, Op, Program, Span, Symbol, Term, Value,
-    VerifiedProgram,
-};
+use imre_ir::{Binary, BlockId, Body, Builder, Builtin, Op, Program, Span, Symbol, Term, Value};
 
 mod compensated;
-use compensated::{Literals, Start};
+pub(super) use compensated::Literals;
+use compensated::Start;
 enum Consumer {
     Sum(Option<Value>, Option<Start>),
     Stop(bool),
 }
-struct Fold {
-    builtin: Builtin,
+pub(super) struct Fold {
     source: Value,
     consumer: Consumer,
     empty: bool,
@@ -33,7 +30,13 @@ fn empty(a: &Analysis, src: &Fact) -> bool {
     }
 }
 
-fn resolve(p: &Program, a: &Analysis, frame: &Frame, body: &Body, v: Value) -> Option<Fold> {
+pub(super) fn resolve(
+    p: &Program,
+    a: &Analysis,
+    frame: &Frame,
+    body: &Body,
+    v: Value,
+) -> Option<Fold> {
     let keys: &[Symbol] = match body.op(v) {
         Op::Call => &[],
         Op::CallNamed(names) => &p.keywords[names.index()],
@@ -106,42 +109,10 @@ fn resolve(p: &Program, a: &Analysis, frame: &Frame, body: &Body, v: Value) -> O
         _ => return None,
     };
     Some(Fold {
-        builtin: operation,
         source,
         consumer,
         empty,
     })
-}
-
-pub(super) fn expand(p: &mut VerifiedProgram, a: &Analysis) -> Result<usize, String> {
-    let mut count = 0;
-    let mut edits = vec![];
-    let constants = Literals::new(p);
-    for (i, frame) in a.frames.iter().enumerate().filter(|(_, fr)| fr.reachable()) {
-        let f = Func::at(i);
-        let body = &p.function(f).body;
-        let mut edit = None;
-        for b in body.blocks().filter(|&b| frame.live(b)) {
-            for &v in body.ops(b).iter().rev() {
-                if let Some(fold) = resolve(p, a, frame, body, v) {
-                    let builder = edit.get_or_insert_with(|| Builder::edit(body));
-                    builder.expand(v, |builder| {
-                        let (b, exit) = crate::open_builtin(builder, body, b, v, fold.builtin)?;
-                        fold.apply(builder, b, exit, constants, body.span(v));
-                        Ok(())
-                    })?;
-                    count += 1;
-                }
-            }
-        }
-        if let Some(edit) = edit {
-            edits.push((f, edit.finish()?));
-        }
-    }
-    for (f, body) in edits {
-        p.replace_body(f, body)?;
-    }
-    Ok(count)
 }
 
 fn jump(e: &mut Builder, b: BlockId, to: BlockId, args: &[Value], loc: Span) {
@@ -150,7 +121,14 @@ fn jump(e: &mut Builder, b: BlockId, to: BlockId, args: &[Value], loc: Span) {
 }
 
 impl Fold {
-    fn apply(self, e: &mut Builder, b: BlockId, exit: BlockId, constants: Literals, loc: Span) {
+    pub(super) fn apply(
+        self,
+        e: &mut Builder,
+        b: BlockId,
+        exit: BlockId,
+        constants: Literals,
+        loc: Span,
+    ) {
         let initial = match self.consumer {
             Consumer::Sum(Some(start), _) => start,
             Consumer::Sum(None, _) => e.emit(b, Op::Int(constants.zero), &[], loc),

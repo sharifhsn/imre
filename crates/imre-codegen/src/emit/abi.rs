@@ -4,6 +4,7 @@ use super::*;
 /// word-only code does not need declarations, startup or linkage for GMP.
 pub(super) struct Modules {
     pub(super) handlers: bool,
+    pub(super) stop_values: std::collections::BTreeSet<Ty>,
     caught_literals: bool,
     pub(super) heap: bool,
     pub(super) wide: bool,
@@ -24,6 +25,9 @@ impl Modules {
         // Explicit raises to a lexical handler lower to ordinary edges.
         // Only a potentially throwing instruction needs native unwinding.
         let handlers = !p.generators.is_empty()
+            || p.types.rows().any(|(_,layout)|{
+                matches!(layout,Iterator{source:Traversal::Map{apply,..},..} if p.analysis.frame(*apply).can_raise_stop())
+            })
             || functions(p).any(|f| {
                 let body = &p.program.function(f).body;
                 let frame = p.analysis.frame(f);
@@ -70,6 +74,7 @@ impl Modules {
                     Action::Native(Builtin::Seed | Builtin::Random | Builtin::RandRange)
                 )
             });
+        let mut stop_values = std::collections::BTreeSet::new();
         let mut strings = false;
         let mut writer = false;
         let mut repr = false;
@@ -158,10 +163,10 @@ impl Modules {
                             );
                         }
                         Action::Member(Member::Affix(_)) => slices = true,
-                        Action::Member(Member::Generator(
-                            imre_analysis::GeneratorOp::Send
-                            | imre_analysis::GeneratorOp::Throw
-                            | imre_analysis::GeneratorOp::Next,
+                        Action::Member(Member::Cursor(
+                            imre_analysis::CursorOp::Send
+                            | imre_analysis::CursorOp::Throw
+                            | imre_analysis::CursorOp::Next,
                         ))
                         | Action::Native(Builtin::Next) => {
                             // Direct next/send/throw can expose the string
@@ -172,25 +177,45 @@ impl Modules {
                             } else {
                                 args.first().copied()
                             };
-                            if let Some(v) = operand
-                                && let Iterator {
-                                    source: Traversal::Generator(f),
-                                    ..
-                                } = p.types.get(plan.ty(v))
-                            {
-                                let completion = p.generators[f].completion;
-                                if completion != Ty::NONE {
-                                    strings = true;
-                                    quote_bytes |= completion == Ty::BYTES;
-                                    sequence_format(
-                                        &p.types,
-                                        completion,
-                                        false,
-                                        &mut strings,
-                                        &mut repr,
-                                        &mut quote_bytes,
-                                        &mut writer,
-                                    );
+                            if let Some(v) = operand {
+                                let mut todo = vec![plan.ty(v)];
+                                while let Some(ty) = todo.pop() {
+                                    if !stop_values.insert(ty) {
+                                        continue;
+                                    }
+                                    match p.types.get(ty) {
+                                        // A strict lane maps exhaustion to a
+                                        // length check and discards the value.
+                                        Iterator {
+                                            source: Traversal::Map { inputs, strict, .. },
+                                            ..
+                                        } if *strict != Some(true) => {
+                                            todo.extend(inputs.iter().copied())
+                                        }
+                                        Iterator {
+                                            source: Traversal::Generator(f),
+                                            ..
+                                        } => {
+                                            let completion = p.generators[f].completion;
+                                            if completion != Ty::NONE {
+                                                strings = true;
+                                                quote_bytes |= completion == Ty::BYTES;
+                                                sequence_format(
+                                                    &p.types,
+                                                    completion,
+                                                    false,
+                                                    &mut strings,
+                                                    &mut repr,
+                                                    &mut quote_bytes,
+                                                    &mut writer,
+                                                );
+                                            }
+                                        }
+                                        Variant(tags) => {
+                                            todo.extend(tags.iter().map(|&(_, part)| part))
+                                        }
+                                        _ => (),
+                                    }
                                 }
                             }
                         }
@@ -215,6 +240,7 @@ impl Modules {
             }
         }
         Self {
+            stop_values,
             handlers,
             caught_literals,
             strings,
@@ -405,9 +431,23 @@ impl Modules {
                         out.push_str(" bool short_range;\n");
                     }
                     for (i, &input) in source.inputs().iter().enumerate() {
-                        writeln!(out, " {} source{i}; word index{i};", t(input)).unwrap();
+                        writeln!(out, " {} source{i};", t(input)).unwrap();
+                        if !matches!(p.types.get(input), Iterator { .. }) {
+                            writeln!(out, " word index{i};").unwrap();
+                        }
                         if p.types.get(input).iterator_checks_size() {
                             writeln!(out, " word size{i};").unwrap();
+                        }
+                    }
+                    if let Traversal::Map {
+                        callback, strict, ..
+                    } = source
+                    {
+                        if !p.types.payload(*callback).empty() {
+                            writeln!(out, " {} callback;", t(*callback)).unwrap();
+                        }
+                        if strict.is_none() {
+                            writeln!(out, " bool strict;").unwrap();
                         }
                     }
                     if let Traversal::Enumerate { counter, .. } = source {

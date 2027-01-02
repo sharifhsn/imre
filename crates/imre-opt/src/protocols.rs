@@ -63,7 +63,7 @@ impl Goal {
 }
 
 #[derive(Clone, Copy)]
-struct Literals {
+pub(super) struct Literals {
     space: Symbol,
     newline: Symbol,
     empty: Symbol,
@@ -83,7 +83,18 @@ enum Expansion {
     },
 }
 
-fn resolve(p: &Program, a: &Analysis, fr: &Frame, body: &Body, v: Value) -> Option<Expansion> {
+pub(super) struct ProtocolUse(Expansion);
+
+pub(super) fn resolve(
+    p: &Program,
+    a: &Analysis,
+    fr: &Frame,
+    body: &Body,
+    v: Value,
+) -> Option<ProtocolUse> {
+    expansion(p, a, fr, body, v).map(ProtocolUse)
+}
+fn expansion(p: &Program, a: &Analysis, fr: &Frame, body: &Body, v: Value) -> Option<Expansion> {
     let args = body.args(v);
     let direct = |goal: Goal, x| Some(Expansion::Value(x, goal.resolve(p, a, fr.fact(x))?));
     let keys: &[Symbol] = match body.op(v) {
@@ -243,50 +254,32 @@ impl Writer<'_> {
         self.jump(exit, result)
     }
 }
-pub(super) fn expand(p: &mut VerifiedProgram, a: &Analysis) -> Result<usize, String> {
-    let literals = Literals {
-        space: p.intern(" "),
-        newline: p.intern("\n"),
-        empty: p.intern(""),
-    };
-    let mut edits = vec![];
-    let mut count = 0;
-    for (i, fr) in a.frames.iter().enumerate().filter(|(_, fr)| fr.reachable()) {
-        let f = Func::at(i);
-        let body = &p.function(f).body;
-        let mut edit = None;
-        for b in body.blocks().filter(|&b| fr.live(b)) {
-            for &v in body.ops(b).iter().rev() {
-                if let Some(request) = resolve(p, a, fr, body, v) {
-                    let e = edit.get_or_insert_with(|| Builder::edit(body));
-                    e.expand(v, |e| {
-                        let (b, exit) = if matches!(body.op(v), Op::Call | Op::CallNamed(_)) {
-                            let Some(Kind::Native(target)) = fr.fact(body.args(v)[0]).kind() else {
-                                unreachable!()
-                            };
-                            crate::open_builtin(e, body, b, v, target)?
-                        } else {
-                            (b, e.open_operation(b, v)?)
-                        };
-                        Writer {
-                            e,
-                            b,
-                            loc: body.span(v),
-                            literals,
-                        }
-                        .apply(request, exit);
-                        Ok(())
-                    })?;
-                    count += 1;
-                }
-            }
-        }
-        if let Some(e) = edit {
-            edits.push((f, e.finish()?));
+
+impl Literals {
+    pub(super) fn new(p: &mut VerifiedProgram) -> Self {
+        Self {
+            space: p.intern(" "),
+            newline: p.intern("\n"),
+            empty: p.intern(""),
         }
     }
-    for (f, body) in edits {
-        p.replace_body(f, body)?;
+}
+
+impl ProtocolUse {
+    pub(super) fn apply(
+        self,
+        e: &mut Builder,
+        b: BlockId,
+        exit: BlockId,
+        literals: Literals,
+        loc: Span,
+    ) {
+        Writer {
+            e,
+            b,
+            loc,
+            literals,
+        }
+        .apply(self.0, exit);
     }
-    Ok(count)
 }

@@ -10,7 +10,7 @@ impl Observation {
     /// Other writes and cursor movement require a region-local proof.
     pub(crate) fn barrier(self, origin: Site) -> bool {
         match self {
-            Self::Read(_) | Self::Allocate(_) | Self::Raise => false,
+            Self::Read(_) | Self::Allocate(_) | Self::Raise | Self::RaiseStop => false,
             Self::Write(
                 Place::Element(s)
                 | Place::Component(s, _)

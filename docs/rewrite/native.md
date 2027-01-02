@@ -710,3 +710,38 @@ publication and fresh link times.
 cargo test --locked --profile edit -p imre-native
 python3.14 tests/rewrite/native_cache.py --compiler target/edit/imre --clang clang
 ```
+
+## Higher-order cursors
+
+A map constructor evaluates the arguments, tests `strict` once and calls
+`iter` on the sources in order. Re-iterating a cursor preserves its identity
+and position. The resulting SSA operation names a verified application
+function with one positional input per lane plus the callback itself. Its
+body is an ordinary call, with the same default binding, closure, method,
+class, variant and exception machinery used elsewhere. A singleton
+callback can have no payload. Constant strictness needs no stored flag.
+
+The solver records captures at construction. It publishes input facts to
+the application on consumption and only when all lanes can supply an item.
+It subscribes to later writes even for an initially empty list. Resume
+edges propagate transitive effects and the current exception from the
+consumer. This matters for both delayed mutation and `sys.exception()`.
+An erased result channel is distinct from a callback returning `None`.
+The physical verifier checks arity, all lane and callback conversions,
+strictness, and the result ABI.
+
+Advance pulls each cursor once in order. A failed callback consumes that
+row and leaves the map resumable. A separate transitive effect covers
+possible StopIteration, including arbitrary user raises. Only callbacks
+with this capability need the selective catch. Bare `next` and a bound
+`__next__` preserve the error. Loops and `next` with a default consume it.
+Direct consumers mark generator completions observable through non-strict
+maps, including nested maps. Strict mode instead consumes exhaustion and
+probes later lanes only if the first ended, stopping at the first excess.
+Generator-only methods remain restricted to actual generator frames.
+
+Current limits include open-ended call targets, arbitrary user-defined
+iterator protocols and transport of an arbitrary exception object as the
+result of `yield from` a non-generator cursor. The native exception payload
+supports the tested textual stop messages. It does not yet implement the
+full Python `StopIteration.value` object interface.

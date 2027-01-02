@@ -1089,3 +1089,31 @@ The driver now keeps Clang's version, drops recording that command
 string and checks mapped output independently. Reusing a whole
 executable would also require tracking the linker, its scripts, search
 directories, startup objects and libraries. Relink every build instead.
+
+## Higher-order traversal
+
+[CPython 3.14.5](https://github.com/python/cpython/blob/v3.14.5/Python/bltinmodule.c#L1320-L1676)
+collects a row in argument order and calls the target directly. Compare
+[vectorcall](https://github.com/python/cpython/pull/24955) and the
+[strict map lifetime correction](https://github.com/python/cpython/pull/140543).
+A callback failure and an exhausted input have different consequences.
+Function arguments must remain alive during later pulls, including a
+strict probe that can itself execute user code.
+
+[Codon's generator formulation](https://github.com/exaloop/codon/blob/e0cf82cc62ac48e70a458a2d4c6886410482be51/stdlib/internal/builtin.codon#L240-L270)
+is concise but unhandled exceptions close Python generators and escaping
+StopIteration becomes RuntimeError. A CPython map can continue on the
+next row. [mypyc's loop specialization](https://github.com/python/mypy/pull/19649)
+shows how to call the target without materializing a Python argument
+tuple. Keep that benefit for shared cursors and explicit next calls too.
+Expose the callback as a separate ordinary call to the solver. Keeping
+a second argument binder in the cursor backend would make defaults,
+bound receivers and specialization diverge.
+
+A first pass introduced a whole-program solve after each family of
+implicit operations. A joint walk with protocols preserved facts but did
+not help a graph with only map expansions. Staging the edits let a split
+use the same original revision on incomplete graphs. Commit the edits,
+drop the old analysis and solve again. Newly copied functions see the
+original bodies and resolve their own implicit calls in the next round.
+Numeric folds still need stable facts after all implicit calls.

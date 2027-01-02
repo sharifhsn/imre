@@ -38,6 +38,22 @@ impl Emit<'_> {
             }
             Traversal::Sequence(_) => &args[args.len() - 1..],
             Traversal::Zip(_) => &args[1..],
+            Traversal::Map {
+                callback, strict, ..
+            } => {
+                if !self.p.types.payload(*callback).empty() {
+                    writeln!(
+                        out,
+                        " {v}->callback={};",
+                        self.convert(&args[0], *callback)?
+                    )
+                    .unwrap();
+                }
+                if strict.is_none() {
+                    writeln!(out, " {v}->strict={};", args[1].code).unwrap();
+                }
+                &args[2..]
+            }
             Traversal::Enumerate { counter, .. } => {
                 let mut start = args
                     .get(2)
@@ -54,6 +70,18 @@ impl Emit<'_> {
             return Err("iterator lane count mismatch".into());
         }
         for (i, (lane, &ty)) in lanes.iter().zip(source.inputs()).enumerate() {
+            if let Some(class) = self
+                .layout(ty)
+                .exact_kind()
+                .and_then(imre_analysis::Kind::noniterable)
+            {
+                writeln!(
+                    out,
+                    r#" fail("TypeError","'{class}' object is not iterable");"#
+                )
+                .unwrap();
+                return Ok(());
+            }
             if let Layout::Variant(tags) = self.layout(lane.ty)
                 && let Some(tag) = tags.iter().position(|(_, ty)| *ty == Ty::NONE)
             {
@@ -89,7 +117,7 @@ impl Emit<'_> {
         Ok(())
     }
 
-    pub(super) fn cursor_helpers(&self, out: &mut String) -> ResultC<()> {
+    pub(super) fn cursor_helpers(&self, out: &mut String, modules: &abi::Modules) -> ResultC<()> {
         for (ty, layout) in self.p.types.rows() {
             let Layout::Iterator { source, item, .. } = layout else {
                 continue;
@@ -102,9 +130,14 @@ impl Emit<'_> {
             } else {
                 ""
             };
+            let stop = if matches!(source, Traversal::Map { .. } | Traversal::Generator(_)) {
+                ", bool propagate"
+            } else {
+                ""
+            };
             writeln!(
                 out,
-                "static inline {result} advance_{cursor}({cursor} x{formal}) {{ {result} step={{0}};"
+                "static inline {result} advance_{cursor}({cursor} x{formal}{stop}) {{ {result} step={{0}};"
             )
             .unwrap();
             let part = |i: usize| -> ResultC<View> {
@@ -119,11 +152,22 @@ impl Emit<'_> {
                     let extra = if context { ", im_iter_handled" } else { "" };
                     let sent =
                         self.convert(&View::new(Ty::NONE, "0"), self.p.generators[f].sent)?;
-                    writeln!(
-                        out,
-                        " return resume_{cursor}(x,{sent},NULL,false,NULL{extra}); }}"
-                    )
-                    .unwrap();
+                    let done = self.p.generators[f].completion;
+                    if done != Ty::NONE && modules.stop_values.contains(&ty) {
+                        writeln!(out," struct completed_{cursor} completed={{0}}; step=resume_{cursor}(x,{sent},NULL,false,propagate?&completed:NULL{extra}); if (!step.ready && propagate) {{").unwrap();
+                        self.raise_completion(
+                            &View::new(done, "completed.value"),
+                            "completed",
+                            out,
+                        )?;
+                        writeln!(out, " }} return step; }}").unwrap();
+                    } else {
+                        writeln!(
+                            out,
+                            " return resume_{cursor}(x,{sent},NULL,false,NULL{extra}); }}"
+                        )
+                        .unwrap();
+                    }
                     continue;
                 }
                 Traversal::Sequence(input) => {
@@ -139,6 +183,14 @@ impl Emit<'_> {
                     };
                     writeln!(out, " {}=x->count; x->count={advance};", index.code).unwrap();
                 }
+                Traversal::Map {
+                    apply,
+                    callback,
+                    strict,
+                    inputs,
+                } => {
+                    self.map_step(*apply, *callback, *strict, inputs, *item, out)?;
+                }
                 Traversal::Zip(lanes) => {
                     for (i, &input) in lanes.iter().enumerate() {
                         self.pull(i, input, part(i)?, out)?;
@@ -149,6 +201,105 @@ impl Emit<'_> {
                 out.push_str(" step.ready=true;\n")
             }
             out.push_str(" return step; }\n");
+        }
+        Ok(())
+    }
+
+    /// A map remains resumable across errors in any lane or the callback.
+    /// No generator state or intermediate argument tuple is needed.
+    fn map_step(
+        &self,
+        apply: Func,
+        callback: Ty,
+        strict: Option<bool>,
+        inputs: &[Ty],
+        item: Ty,
+        out: &mut String,
+    ) -> ResultC<()> {
+        let check_lengths = strict != Some(false) && inputs.len() > 1;
+        let strict = match strict {
+            Some(false) => "false",
+            Some(true) => "true",
+            None => "x->strict",
+        };
+        let mut values = vec![View::new(
+            callback,
+            if self.p.types.payload(callback).empty() {
+                "0"
+            } else {
+                "x->callback"
+            },
+        )];
+        for (i, &input) in inputs.iter().enumerate() {
+            let Layout::Iterator { item, .. } = self.layout(input) else {
+                return Err("map requires cursor inputs".into());
+            };
+            let next = self.advance_observing(
+                input,
+                &format!("x->source{i}"),
+                &format!("propagate && !{strict}"),
+            );
+            writeln!(
+                out,
+                " {} arg{i}={next}; if (!arg{i}.ready) {{",
+                t(self.step_ty(*item)?)
+            )
+            .unwrap();
+            if check_lengths {
+                writeln!(out, " if ({strict}) {{").unwrap();
+                if i == 0 {
+                    // First input ran out. Probe further lanes in order,
+                    // stopping after the first unpaired value.
+                    for (j, &other) in inputs.iter().enumerate().skip(1) {
+                        let probe = self.advance(other, &format!("x->source{j}"));
+                        writeln!(out, " if ({probe}.ready) {}", unequal(j, "longer")).unwrap();
+                    }
+                } else {
+                    writeln!(out, " {}", unequal(i, "shorter")).unwrap();
+                }
+                writeln!(out, " }}").unwrap();
+            }
+            writeln!(out, " return step; }}").unwrap();
+            values.push(View::new(*item, format!("arg{i}.item")));
+        }
+        let frame = self.p.analysis.frame(apply);
+        if !frame.reachable() {
+            writeln!(
+                out,
+                r#" fail("RuntimeError","unreachable map application");"#
+            )
+            .unwrap();
+            return Ok(());
+        }
+        let callee = self.p.body(apply);
+        let params = self.p.program.function(apply).body.params(Body::ENTRY);
+        let mut actuals = Vec::new();
+        if frame.observes_handler() {
+            actuals.push("im_iter_handled".into());
+        }
+        for (value, &param) in values.iter().zip(params) {
+            actuals.push(self.convert(value, callee.ty(param))?);
+        }
+        let result = self.convert(&View::new(callee.result, "mapped"), item)?;
+        if frame.can_raise_stop() {
+            out.push_str(" try {\n");
+        }
+        writeln!(
+            out,
+            " {} mapped={}({});\n step.item={result};",
+            t(callee.result),
+            name(apply),
+            actuals.join(",")
+        )
+        .unwrap();
+        if frame.can_raise_stop() {
+            out.push_str(
+                r#" } catch (const im_error& ex) {
+ if (propagate || strcmp(ex.name,"StopIteration")) throw;
+ return step;
+ }
+"#,
+            );
         }
         Ok(())
     }
@@ -225,8 +376,29 @@ impl Emit<'_> {
                 )
                 .unwrap();
             }
+            layout
+                if layout
+                    .exact_kind()
+                    .and_then(imre_analysis::Kind::noniterable)
+                    .is_some() =>
+            {
+                // Construction always raises before a value escapes.
+                out.push_str(" return step;\n");
+            }
             _ => return Err(format!("no iterator for {:?}", self.layout(input))),
         }
         Ok(())
     }
+}
+
+fn unequal(index: usize, relation: &str) -> String {
+    let previous = if index == 1 {
+        "argument 1".into()
+    } else {
+        format!("arguments 1-{index}")
+    };
+    format!(
+        r#"fail("ValueError","map() argument {} is {relation} than {previous}");"#,
+        index + 1
+    )
 }

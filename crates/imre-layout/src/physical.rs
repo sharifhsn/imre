@@ -875,7 +875,7 @@ impl Selector<'_> {
             },
             Op::Project(i) => Action::Project(i),
             Op::Iter if frame.fact(args[0]).kind() == Some(Kind::Iterator) => Action::ReuseIterator,
-            Op::Iter => Action::Iterator,
+            Op::Iter | Op::Map(_) => Action::Iterator,
             Op::Advance => Action::Advance,
             Op::Delegate(channel) => Action::Delegate(channel),
             Op::CloseDelegate => Action::CloseDelegate,

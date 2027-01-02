@@ -246,7 +246,7 @@ impl<'a> Selector<'a> {
                         let candidate = self.a.value(s).kind();
                         match k {
                             Kind::Step => candidate == Some(Kind::Iterator),
-                            Kind::Member(imre_analysis::Member::Generator(_)) => {
+                            Kind::Member(imre_analysis::Member::Cursor(_)) => {
                                 candidate == Some(Kind::Iterator)
                             }
                             Kind::Member(_) => {
@@ -422,6 +422,27 @@ impl<'a> Selector<'a> {
                         Traversal::Enumerate {
                             input,
                             counter: parts[0],
+                        }
+                    }
+                    Some(Adapter::Map(apply)) => {
+                        let truth = |s: Site| {
+                            let body = &self.p.function(s.function).body;
+                            self.a.frame(s.function).fact(body.args(s.value)[1]).truth()
+                        };
+                        let strict = truth(root).filter(|&x| {
+                            self.groups
+                                .members(root)
+                                .iter()
+                                .all(|&s| truth(s) == Some(x))
+                        });
+                        let count = self.p.function(apply).params.len() - 1;
+                        Traversal::Map {
+                            apply,
+                            callback: self.slot_type(root, Place::Callback)?,
+                            strict,
+                            inputs: (0..count)
+                                .map(|i| self.slot_type(root, |s| Place::Lane(s, i as u32)))
+                                .collect::<Result<Box<_>, _>>()?,
                         }
                     }
                     Some(Adapter::Zip(n)) => Traversal::Zip(

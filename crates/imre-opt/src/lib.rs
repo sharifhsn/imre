@@ -5,7 +5,9 @@
 use imre_analysis::{Analysis, analyze_verified as analyze};
 use imre_ir::{Func, Policy, VerifiedProgram};
 
+mod adapters;
 mod copies;
+mod expand;
 mod folds;
 mod guards;
 mod protocols;
@@ -17,6 +19,7 @@ mod stream;
 
 #[derive(Default, Debug)]
 pub struct Statistics {
+    pub expanded_adapters: usize,
     pub expanded_folds: usize,
     pub expanded_protocols: usize,
     pub shortened_reductions: usize,
@@ -84,40 +87,4 @@ pub fn optimize(p: &mut VerifiedProgram, policy: Policy) -> Result<(Analysis, St
         p.replace_body(Func::at(i), body)?;
     }
     Ok((analyze(p, policy)?, report))
-}
-
-/// Keep the callable operand of every expanded builtin alive. In
-/// particular, an implicit call discovered in another edit can write
-/// a different function to a global. A literal or a stable binding
-/// leaves only the successful arm after analysis.
-fn open_builtin(
-    e: &mut imre_ir::Builder,
-    body: &imre_ir::Body,
-    block: imre_ir::BlockId,
-    value: imre_ir::Value,
-    target: imre_ir::Builtin,
-) -> Result<(imre_ir::BlockId, imre_ir::BlockId), String> {
-    use imre_ir::{Alternative, Op, Term};
-    let exit = e.open_call(block, value)?;
-    let mut args = body.args(value).to_vec();
-    let loc = body.span(value);
-    if body.op(args[0]) == Op::Builtin(target) {
-        return Ok((block, exit));
-    }
-    let success = e.block();
-    let other = e.block();
-    let condition = e.emit(
-        block,
-        Op::Matches(Alternative::Builtin(target)),
-        &args[..1],
-        loc,
-    );
-    let yes = e.edge(success, &[]);
-    let no = e.edge(other, &args[..1]);
-    e.end(block, Term::Branch { condition, yes, no }, loc);
-    args[0] = e.param(other, loc);
-    let result = e.emit(other, body.op(value), &args, loc);
-    let done = e.edge(exit, &[result]);
-    e.end(other, Term::Jump(done), loc);
-    Ok((success, exit))
 }

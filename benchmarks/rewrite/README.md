@@ -1409,3 +1409,58 @@ directory helper removed the test-only filesystem dependency.
 The resulting isolated test run took 1.72 s with SHA-256 already built.
 These are observed local development timings with different initial
 artifacts, not controlled cold-build ratios.
+
+## Lazy maps and binary trees
+
+Use the first comparison's trusted Codon checkout at `e0cf82cc`,
+CPython 3.14.5, Codon 0.20.9, Clang 18, Callgrind 3.24 and the saved
+Imre compiler and archive. Staging from this checkout reproduced both
+source digests. Imre and CPython use the original serial Python program.
+Codon uses its upstream port with typed recursive fields. Validate every
+checksum and the positive timing line before accepting a sample.
+
+```sh
+taskset -c 4 python3.14 -B benchmarks/integer_modes.py --checkout "$CODON_SRC" \
+    --case binary_trees --tree-depth 10 --rounds 18 --compiler "$OLD" \
+    --runtime "$RT" --clang "$CLANG" --codon "$CODON" --time "$TIMER" \
+    --output "$BASE"
+taskset -c 4 python3.14 -B benchmarks/rewrite/compare.py --base "$BASE" \
+    --apps "$BASE/sources" --case binary_trees --rounds 30 --compiler "$NEW" \
+    --clang "$CLANG" --time "$TIMER" --output "$OUT"
+```
+
+The [reference run](baseline-trees/binary_trees/summary.json) records
+CPython at 50 ms process time and 7,552 KiB peak in one GNU time sample.
+The paired measurements below alternate the three executables on CPU 4.
+Other CPUs ran selective verification. Each cell with three times reports
+the median for old Imre, the rewrite and Codon in that order. Wins count
+the rewrite against old Imre and Codon respectively.
+
+| Policy | Wall ms | Wall wins / 30 | Program ms | Program wins / 30 | Rewrite instructions |
+| --- | --- | --- | --- | --- | ---: |
+| [Python](trees-map/binary_trees/python) | 3.51 / 6.82 / 12.71 | 0 / 29 | 1.28 / 3.57 / 4.37 | 0 / 24 | 31,070,814 |
+| [wrap64](trees-map/binary_trees/wrap64) | 15.04 / 6.05 / 12.10 | 30 / 30 | 12.75 / 3.21 / 4.09 | 30 / 30 | 28,487,316 |
+
+The rewrite's binaries were 32,064 and 22,520 bytes. Each recorded 2,688
+KiB peak. Codon used 116,824 bytes and 7,872 KiB. Binary sizes exclude
+shared libraries. Its portable build took 38,238,955 instructions.
+Old Imre used 10,583,238 and 134,942,036 instructions. This is a real
+regression against the old default. The rewrite's two policies still call
+`GC_malloc` 135,877 and 135,873 times respectively. The nested
+`GC_malloc_kind` counts overlap and must not be added. Recursive allocation
+and traversal need independent investigation.
+
+### Sharing a solve on Black
+
+[Four alternating pairs](black-map-share.json) use `black_graph.py` with
+the real Black site and CPython library on CPU 4. The intermediate builds
+differ in the scheduling of function splitting relative to implicit call
+expansion. The separate schedule solves after expansion before considering
+any split. To reproduce the comparison on the integrated compiler, require
+`edits.is_empty()` in the split condition of `specialize.rs` for the control
+build. Use the same edit profile for both builds and `--rounds 4`.
+The recorded experiment preceded selective StopIteration effects.
+All four pairs had identical diagnostic and full analysis dump hashes.
+Median analysis time changed from 2.760 to 2.072 s, median wall time from
+5.289 to 4.528 s and median peak RSS from 198,526 to 194,854 KiB.
+Both schedules still report 889 issues. This measures compilation only.

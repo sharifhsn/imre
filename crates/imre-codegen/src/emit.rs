@@ -125,15 +125,15 @@ fn translate(
             .map_err(|s| Problem::new(p.program.function(f).file, Span::default(), s))?;
         writeln!(out, "{sig};").unwrap();
     }
+    for f in functions(p) {
+        writeln!(out, "{};", Emit { p, f }.signature()).unwrap();
+    }
     Emit {
         p,
         f: Program::ENTRY,
     }
-    .cursor_helpers(&mut out)
+    .cursor_helpers(&mut out, &modules)
     .map_err(|s| Problem::new(p.program.function(Program::ENTRY).file, Span::default(), s))?;
-    for f in functions(p) {
-        writeln!(out, "{};", Emit { p, f }.signature()).unwrap();
-    }
     // An import is an ordered call. Enter the initializing state before
     // running the body so cycles see only bindings already written. Publish
     // a child on the package exactly once after a successful return.

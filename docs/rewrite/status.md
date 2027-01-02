@@ -887,3 +887,23 @@ new include files, same-size header edits, changed imports, corruption,
 a wrapper, concurrent publication and failure preservation. Two real
 Callgrind runs passed the source-map checks. All 14 application binaries
 compiled through a miss matched direct builds from the preceding commit.
+
+## Lazy maps and application effects
+
+The earlier full run of the delegation checkpoint passed all 541
+native and 25 module cases with UBSan. The cursor work adds 43 focused
+programs. 184 Rust tests and strict Clippy passed. The first combined
+ASan and UBSan run passed 109 iterator cases. All 43 new cases and five
+related generator cases passed both sanitizers again after changes to
+stop handling and analysis scheduling, in both integer modes at O0/O3.
+
+The [native cursor design](native.md#higher-order-cursors) reuses
+ordinary call binding and transitive effects. Unmodified binary trees
+now compiles. See the [paired results and regression against the old
+compiler](../../benchmarks/rewrite/README.md#lazy-maps-and-binary-trees).
+All 14 previous application executables matched the cache checkpoint
+byte for byte. Black reaches 361 of 12,367 functions and reports 889
+issues, 843 distinct diagnostic lines. The four unresolved map lookups
+in collections and textwrap are gone. Newly exposed errors include
+tuple construction, eval, ord and a dependent parameter. Full Black
+and its equivalence checks still do not compile.

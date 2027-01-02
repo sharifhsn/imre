@@ -51,6 +51,7 @@ pub enum Place {
     /// Immutable payload captured by an intrinsic bound method. Keep this
     /// distinct from the identity of its receiver and the call result.
     Receiver(Site),
+    Callback(Site),
     Lane(Site, u32),
 }
 
@@ -66,6 +67,9 @@ pub enum Observation {
     Allocate(Site),
     Advance(Site),
     Raise,
+    /// A bare next, generator method, or arbitrary user raise can deliver
+    /// StopIteration. A consumer may need a selective exception boundary.
+    RaiseStop,
     Suspend,
     External,
     Opaque,
@@ -133,6 +137,10 @@ pub struct Frame {
 }
 
 impl Frame {
+    pub fn can_raise_stop(&self) -> bool {
+        self.effects.contains(&Observation::RaiseStop)
+            || self.effects.contains(&Observation::Opaque)
+    }
     pub fn observes_handler(&self) -> bool {
         self.effects
             .contains(&Observation::Read(Place::HandledError))

@@ -25,6 +25,355 @@ def lines(*rows):
 
 
 SAME = {
+    "map-bare-next": """
+        it=iter([3])
+        def f(x):
+            if x==1:return next(it)
+            return x
+        m=map(f,[1,1,2])
+        print(list(m))
+        print(next(m))
+    """,
+    "map-bound-next": """
+        it=iter([4])
+        def f(x):return it.__next__()
+        p=map(f,range(3))
+        print(list(p),next(p,9))
+    """,
+    "map-specialization": """
+        def twice(x):return x*2
+        def build(f,stream):return map(f,stream)
+        a=build(twice,range(4))
+        b=build(len,["hi",""])
+        print(list(a),list(b))
+    """,
+    "map-via-caller-context": """
+        import sys
+        def f(x):
+            if x==1:raise StopIteration("halt")
+            return sys.exception() is not None
+        def build(x):return map(f,x)
+        def run(m):return list(m)
+        m=build([0,1,2])
+        try:raise ValueError("here")
+        except ValueError:print(run(m))
+        print(run(m))
+    """,
+    "map-nested-completion": """
+        def gen():
+            yield -3
+            return "finish"
+        m=map(int,map(abs,gen()))
+        print(next(m))
+        try:m.__next__()
+        except StopIteration as e:print(e)
+    """,
+    "map-sequence-completion": """
+        def gen():
+            yield -2
+            return [3,4]
+        m=map(abs,gen())
+        print(next(m))
+        try:next(m)
+        except StopIteration as e:print(e)
+    """,
+    "map-exception-int": """
+        try:int(None)
+        except TypeError as e:print(e)
+        a=map(int,[2,None,3])
+        print(next(a))
+        try:next(a)
+        except TypeError as e:print(e)
+        print(next(a))
+    """,
+    "map-method-next": """
+        p=map(abs,[-2,7])
+        it=p.__iter__()
+        print(p is it,it.__next__())
+        read=p.__next__
+        print(read())
+        try:read()
+        except StopIteration:print("done")
+    """,
+    "cursor-method-next": """
+        p=iter([3,4])
+        read=p.__next__
+        print(p.__iter__() is p,read(),next(p))
+        print(list(p))
+        print(zip("ab","xy").__next__())
+        print(enumerate("ab",4).__next__())
+    """,
+    "map-bad-input": """
+        try:
+            p=map(abs,None)
+            print("wrong")
+        except TypeError as e:print(e)
+        try:map(sum,[1],3)
+        except TypeError as e:print(e)
+    """,
+    "map-not-callable": """
+        p=map(None,[1,2])
+        print("made")
+        try:next(p)
+        except TypeError as e:print(e)
+        print(list(map(None,[])))
+    """,
+    "map-none-result": """
+        def display(i):print(i)
+        print(list(map(display,[1,2,3])))
+    """,
+    "map-outer-stop": """
+        def f(x):raise StopIteration("carry")
+        m=map(int,map(f,[1]),strict=True)
+        try:next(m)
+        except StopIteration as e:print("stopped",e)
+    """,
+    "map-delayed-fill": """
+        def f(x):return x+1
+        s=[]
+        p=map(f,s)
+        s.append(7)
+        print(next(p))
+    """,
+    "map-generator-stop": """
+        def g():
+            yield 4
+            return 9
+        m=map(abs,g())
+        print(next(m))
+        try:next(m)
+        except StopIteration as e:print("stopped",e)
+        print(next(m,None))
+    """,
+    "map-different-closures": """
+        def build(k):
+            def worker(i):
+                return i*k
+            return map(worker,range(9))
+        p=build(2)
+        q=build(3)
+        print(list(p),list(q))
+    """,
+    "map-no-capture": """
+        def f(x):
+            return x*2
+        def start(f):return map(f,[3,4])
+        print(list(start(f)))
+    """,
+    "map-strict-late-raise": """
+        def f(x):
+            if x==1:raise RuntimeError("bad")
+            return x
+        it=iter([1,2,3])
+        m=map(f,it,strict=True)
+        try:next(m)
+        except RuntimeError as e:print(e)
+        print(next(m),list(m))
+    """,
+    "map-through-yield": """
+        def g():
+            p=map(lambda a,b:a-b,range(4),range(4,8))
+            yield next(p)
+            yield sum(p)
+        print(list(g()))
+    """,
+    "map-lazy-alias": """
+        def add(a,b):print("call",a,b);return a+b
+        mapper=map
+        it=iter([1,2,3,4,5])
+        m=mapper(add,it,it)
+        print(type(m) is map, isinstance(m,map),iter(m) is m)
+        print(next(m))
+        print(list(m),next(it,0),next(m,None))
+    """,
+    "map-mutating": """
+        seq=[1,2]
+        def f(i):
+            if i==1:seq.append(3)
+            return i+i
+        m=map(f,seq)
+        print(len(seq))
+        print(list(m),seq)
+    """,
+    "map-unused": """
+        def f(x):return nonexistent(x)
+        m=map(f,[1])
+        print(type(m) is map)
+    """,
+    "map-empty": """
+        def never_called(x):return missing(x)
+        print(list(map(never_called,[])))
+        print(next(map(never_called,()),42))
+    """,
+    "map-optional-strict": """
+        def plus(a,b):return a+b
+        def run(flag):
+            left=iter([1,2,3])
+            right=iter([4])
+            m=map(plus,left,right,strict=flag)
+            try:print(list(m))
+            except ValueError as e:print(e)
+            print(next(left),next(right,None))
+        run(False)
+        run(True)
+    """,
+    "map-strict-long": """
+        def f(a,b,c):return a+b+c
+        it=iter([3,4,5])
+        m=map(f,[1],[2],it,strict=True)
+        print(next(m))
+        try:next(m)
+        except ValueError as e:print(e)
+        print(next(it),next(m,None))
+    """,
+    "map-strict-short": """
+        def f(a,b,c):return a+b+c
+        it=iter([3,4,5])
+        m=map(f,[1,2],it,[9],strict=True)
+        try:print(list(m))
+        except ValueError as e:print(e)
+        print(next(it),next(m,None))
+    """,
+    "map-strict-hook": """
+        class Flag:
+            def __bool__(self):
+                print("flag")
+                return True
+        m=map(abs,[-1,2],strict=Flag())
+        print("constructed")
+        print(list(m))
+    """,
+    "map-strict-exception": """
+        def bad():
+            yield 1
+            raise KeyError("x")
+        def f(a,b):return a+b
+        m=map(f,[5],bad(),strict=True)
+        print(next(m))
+        try:next(m)
+        except KeyError as e:print(e)
+        print(next(m,None))
+    """,
+    "map-continue": """
+        def f(x):
+            if x==1:raise ValueError("oops")
+            return -x
+        m=map(f,range(4))
+        print(next(m))
+        try:next(m)
+        except ValueError as e:print(e)
+        print(list(m))
+    """,
+    "map-stop": """
+        def f(x):
+            if x%2==0:raise StopIteration(x)
+            return -x
+        m=map(f,range(6))
+        try:next(m)
+        except StopIteration as e:print("caught",e)
+        print(next(m),next(m,None),list(m),list(m))
+    """,
+    "map-nested-stop": """
+        def f(x):
+            if x==1:raise StopIteration("inner")
+            return x
+        m=map(abs,map(f,[1,2]))
+        try:next(m)
+        except StopIteration as e:print(e)
+        print(list(m))
+    """,
+    "map-nested-fold": """
+        def add(a,b):return a+b
+        print(sum(map(abs,map(add,[1,2,3],[-5,-4,-3]))))
+        print(any(map(bool,[0,1])))
+    """,
+    "map-pairs": """
+        def add(t,h=abs):
+            a,b=t
+            return h(a-b)
+        def chunks():
+            yield [(2,1),(8,6)]
+            yield [(11,10)]
+        print(sum(map(add,[(1,2),(3,5)])))
+        for c in chunks():print(sum(map(add,c)))
+    """,
+    "map-closure": """
+        def build(k):
+            def make(x,n=3):
+                return x*n+k
+            m=map(make,range(4))
+            k=5
+            return m
+        print(list(build(2)))
+    """,
+    "map-method": """
+        class Adder:
+            def __init__(self,k):self.k=k
+            def inc(self,i):return i+self.k
+        a=Adder(4)
+        m=map(a.inc,[0,5])
+        a.k=7
+        print(list(m))
+    """,
+    "map-callable": """
+        class Adder:
+            def __init__(self,k):self.k=k
+            def __call__(self,i):return i+self.k
+        print(list(map(Adder(9),[1,2])))
+    """,
+    "map-context": """
+        import sys
+        def f(i):return sys.exception() is None
+        def consume(m):return next(m)
+        m=map(f,range(3))
+        try:raise KeyError("active")
+        except KeyError:print(consume(m))
+        print(consume(m),list(m))
+    """,
+    "map-invalid": """
+        try:map(int)
+        except TypeError as e:print(e)
+        try:map(abs,[1],unexpected=True)
+        except TypeError as e:print(e)
+    """,
+    "map-generator": """
+        def g():
+            yield from map(lambda x:x+1,range(3))
+        print(list(g()))
+    """,
+    "map-may-union": """
+        def f(x):return x+2
+        def h(x):return x-1
+        def apply(p):
+            op=f if p else h
+            return list(map(op,range(3)))
+        print(apply(True),apply(False))
+    """,
+    "map-constructor": """
+        class Box:
+            def __init__(self,x):
+                self.x=x
+        m=map(Box,[2,3])
+        a=next(m)
+        b=next(m)
+        print(a.x,b.x,a is b)
+    """,
+    "map-defaults": """
+        def init():
+            print("init")
+            return 6
+        def apply(x,i=init()):return x+i
+        print(list(map(apply,[1,2,3])))
+    """,
+    "map-shared-generator": """
+        def seq():
+            yield 1
+            yield 2
+            yield 3
+        it=seq()
+        print(next(it))
+        print(list(map(abs,it)),next(it,0))
+    """,
     "generator-empty-raise": """
         def g():
             if False:

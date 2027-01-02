@@ -404,6 +404,7 @@ impl Solver<'_> {
                 }
             }
             Op::Iter => self.iterator(site, &args[0]),
+            Op::Map(f) => self.adapt(site, crate::Adapter::Map(f), args),
             Op::CloseDelegate => {
                 self.advance(&args[0]);
                 none()
@@ -419,7 +420,7 @@ impl Solver<'_> {
                 }
             }
             Op::Ready => {
-                // Only an actual yield can make a generator ready. Start
+                // A yield or callback result is required for readiness. Start
                 // with the exhaustion path and subscribe to every item
                 // cell. Once a producer publishes even None, both edges
                 // become live. This grounds recursive delegation while
@@ -427,7 +428,10 @@ impl Solver<'_> {
                 if let Some(roots) = args[0].sites.as_slice()
                     && !roots.is_empty()
                     && roots.iter().all(|r| {
-                        matches!(self.out.adapters.get(r), Some(crate::Adapter::Generator(_)))
+                        matches!(
+                            self.out.adapters.get(r),
+                            Some(crate::Adapter::Generator(_) | crate::Adapter::Map(_))
+                        )
                     })
                     && self.each(&args[0], Place::Element).bottom()
                 {
@@ -570,21 +574,23 @@ impl Solver<'_> {
                     self.write(Place::Receiver(site), object);
                     Fact::object(Kind::Member(Member::Affix(direction)), site)
                 }
-                Kind::Iterator if let Some(op) = crate::GeneratorOp::named(label) => {
-                    if !object.sites.as_slice().is_some_and(|roots| {
-                        !roots.is_empty()
-                            && roots.iter().all(|s| {
-                                matches!(
-                                    self.out.adapters.get(s),
-                                    Some(crate::Adapter::Generator(_))
-                                )
-                            })
-                    }) {
+                Kind::Iterator if let Some(op) = crate::CursorOp::named(label) => {
+                    if !matches!(op, crate::CursorOp::Iter | crate::CursorOp::Next)
+                        && !object.sites.as_slice().is_some_and(|roots| {
+                            !roots.is_empty()
+                                && roots.iter().all(|s| {
+                                    matches!(
+                                        self.out.adapters.get(s),
+                                        Some(crate::Adapter::Generator(_))
+                                    )
+                                })
+                        })
+                    {
                         return self.unknown(site, format!("unresolved iterator method {label}"));
                     }
                     Fact {
                         sites: object.sites.clone(),
-                        ..Fact::of(Kind::Member(Member::Generator(op)))
+                        ..Fact::of(Kind::Member(Member::Cursor(op)))
                     }
                 }
                 Kind::Set | Kind::List | Kind::Dict => {

@@ -292,6 +292,20 @@ fn verify_function(program: &Program, fun: &crate::Function) -> Result<(), Strin
             {
                 return Err("invalid class or namespace operands".into());
             }
+            Op::Map(f)
+                if program.functions.get(f.index()).is_none_or(|apply| {
+                    apply.body.is_generator()
+                        || !apply.captures.is_empty()
+                        || !apply.defaults.is_empty()
+                        || apply.params.len() + 1 != body.args(v).len()
+                        || apply
+                            .params
+                            .iter()
+                            .any(|param| param.mode != crate::ParamMode::PositionalOnly)
+                }) =>
+            {
+                return Err("invalid map application signature".into());
+            }
             Op::CallNamed(k)
                 if program
                     .keywords
@@ -365,6 +379,14 @@ impl VerifiedProgram {
     pub fn intern(&mut self, text: &str) -> crate::Symbol {
         self.0.names.intern(text)
     }
+    /// A compiler-created callable must satisfy the same invariants as
+    /// source functions before it can participate in the next solve.
+    pub fn append_function(&mut self, fun: crate::Function) -> Result<crate::Func, String> {
+        verify_function(self, &fun)?;
+        let f = crate::Func::at(self.functions.len());
+        self.0.functions.push(fun);
+        Ok(f)
+    }
     /// Shares an already verified body and signature. No declaration or
     /// route previously referred to this fresh ID.
     pub fn fork_function(&mut self, f: crate::Func) -> crate::Func {
@@ -397,6 +419,9 @@ impl VerifiedProgram {
             .get(f.index())
             .ok_or("missing function to replace")?
             .clone();
+        if fun.body.is_generator() != body.is_generator() {
+            return Err("a body rewrite cannot change its execution kind".into());
+        }
         fun.body = body.into();
         verify_function(self, &fun)?;
         self.versions.check_caller(self, f, &fun.body)?;

@@ -115,6 +115,7 @@ pub enum Adapter {
     Generator(Func),
     Enumerate,
     Zip(u32),
+    Map(Func),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -136,14 +137,14 @@ pub enum ProjectionKind {
     Items,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum GeneratorOp {
+pub enum CursorOp {
     Iter,
     Next,
     Send,
     Throw,
     Close,
 }
-impl GeneratorOp {
+impl CursorOp {
     pub fn named(name: &str) -> Option<Self> {
         Some(match name {
             "__iter__" => Self::Iter,
@@ -161,7 +162,7 @@ impl GeneratorOp {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Member {
-    Generator(GeneratorOp),
+    Cursor(CursorOp),
     View(ProjectionKind),
     Affix(Affix),
     Append,
@@ -240,6 +241,25 @@ impl Kind {
             Self::Module(_) => "module",
             _ => return None,
         })
+    }
+
+    /// Closed builtin values with no iteration or sequence protocol.
+    /// Absence on a user-defined class requires separate class analysis.
+    pub fn noniterable(self) -> Option<&'static str> {
+        match self {
+            Self::None
+            | Self::Object
+            | Self::Ellipsis
+            | Self::NotImplemented
+            | Self::Bool
+            | Self::Int
+            | Self::Float
+            | Self::Slice
+            | Self::Module(_) => self.noncallable(),
+            Self::Function(_) => Some("function"),
+            Self::Method(..) => Some("method"),
+            _ => None,
+        }
     }
 
     /// Unique within this program, with equality determined by identity.

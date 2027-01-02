@@ -330,37 +330,35 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                                 return Err(err("bad bound sequence receiver".into()));
                             }
                         }
-                        Action::Member(imre_analysis::Member::Generator(action)) => {
-                            let Layout::Iterator {
-                                source: crate::Traversal::Generator(target),
-                                item,
-                                ..
-                            } = p.types.get(input_type())
+                        Action::Member(imre_analysis::Member::Cursor(action)) => {
+                            let Layout::Iterator { source, item, .. } = p.types.get(input_type())
                             else {
-                                return Err(err("generator method requires a native frame".into()));
+                                return Err(err("cursor method requires iterator storage".into()));
                             };
-                            let g = p
-                                .generators
-                                .get(target)
-                                .ok_or_else(|| err("missing generator target".into()))?;
                             if args.len() != action.arity() + 1 {
-                                return Err(err("invalid generator method arity".into()));
+                                return Err(err("invalid cursor method arity".into()));
                             }
-                            use imre_analysis::GeneratorOp::*;
+                            use imre_analysis::CursorOp::*;
+                            if matches!(action, Next | Send | Throw) && *item != Ty::ERASED {
+                                conversion(p, *item, inst.ty).map_err(err)?;
+                            }
                             match action {
                                 Iter => conversion(p, input_type(), inst.ty).map_err(err)?,
-                                Close => {
-                                    conversion(p, g.completion, inst.ty).map_err(err)?;
-                                    conversion(p, Ty::NONE, inst.ty).map_err(err)?;
-                                }
-                                Next | Throw | Send => {
-                                    // An erased producer cannot reach a normal
-                                    // item edge. Its call still observes sends,
-                                    // exceptions and completion.
-                                    if *item != Ty::ERASED {
-                                        conversion(p, *item, inst.ty).map_err(err)?;
-                                    }
-                                    if *action == Send {
+                                Next => (),
+                                Send | Throw | Close => {
+                                    let crate::Traversal::Generator(target) = source else {
+                                        return Err(err(
+                                            "generator method requires a native frame".into(),
+                                        ));
+                                    };
+                                    let g = p
+                                        .generators
+                                        .get(target)
+                                        .ok_or_else(|| err("missing generator target".into()))?;
+                                    if *action == Close {
+                                        conversion(p, g.completion, inst.ty).map_err(err)?;
+                                        conversion(p, Ty::NONE, inst.ty).map_err(err)?;
+                                    } else if *action == Send {
                                         conversion(p, plan.ty(args[1]), g.sent).map_err(err)?;
                                     }
                                 }
@@ -927,6 +925,56 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                             }
                             let lanes = match (a.adapters.get(&site), source) {
                                 (None, Traversal::Sequence(_)) => &args[args.len() - 1..],
+                                (
+                                    Some(Adapter::Map(f)),
+                                    Traversal::Map {
+                                        apply,
+                                        callback,
+                                        strict,
+                                        inputs,
+                                    },
+                                ) if f == apply
+                                    && body.op(v) == Op::Map(*apply)
+                                    && plan.ty(args[1]) == Ty::BOOL
+                                    && strict
+                                        .is_none_or(|x| frame.fact(args[1]).truth() == Some(x)) =>
+                                {
+                                    conversion(p, plan.ty(args[0]), *callback).map_err(err)?;
+                                    let params =
+                                        p.program.function(*apply).body.params(Body::ENTRY);
+                                    if params.len() != inputs.len() + 1
+                                        || inputs.iter().any(|&t| {
+                                            !matches!(p.types.get(t), Layout::Iterator { .. })
+                                        })
+                                    {
+                                        return Err(err("map input or arity mismatch".into()));
+                                    }
+                                    if a.frame(*apply).reachable() {
+                                        if p.environment(*apply).is_some()
+                                            || p.result_buffer(*apply).is_some()
+                                        {
+                                            return Err(err(
+                                                "unexpected implicit map argument".into()
+                                            ));
+                                        }
+                                        let callee = p.body(*apply);
+                                        conversion(p, *callback, callee.ty(params[0]))
+                                            .map_err(err)?;
+                                        for (&lane, &formal) in inputs.iter().zip(&params[1..]) {
+                                            let Layout::Iterator { item, .. } = p.types.get(lane)
+                                            else {
+                                                unreachable!()
+                                            };
+                                            conversion(p, *item, callee.ty(formal)).map_err(err)?;
+                                        }
+                                        conversion(p, callee.result, *item).map_err(err)?;
+                                    } else if *item != Ty::ERASED {
+                                        return Err(
+                                            err("unreachable callback has a result".into()),
+                                        );
+                                    }
+                                    &args[2..]
+                                }
                                 (Some(Adapter::Zip(n)), Traversal::Zip(inputs))
                                     if *n as usize == inputs.len()
                                         && matches!(p.types.get(*item),Layout::Tuple(ts) if ts.len()==inputs.len()) =>

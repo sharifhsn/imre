@@ -311,7 +311,10 @@ impl<'a> Solver<'a> {
         {
             self.notify(Key::Memory(key));
         }
-        if !matches!(effect, Obs::Read(_) | Obs::Allocate(_) | Obs::Raise) {
+        if !matches!(
+            effect,
+            Obs::Read(_) | Obs::Allocate(_) | Obs::Raise | Obs::RaiseStop
+        ) {
             let origin = self.site(self.instruction);
             if effect.barrier(origin) {
                 self.out.barriers.insert(origin);
@@ -418,7 +421,10 @@ impl<'a> Solver<'a> {
             Term::Raise {
                 handler: Some(e), ..
             } => self.take(body, e, None),
-            Term::Raise { handler: None, .. } => self.effect(Obs::Raise),
+            Term::Raise { handler: None, .. } => {
+                self.effect(Obs::Raise);
+                self.effect(Obs::RaiseStop);
+            }
             Term::Yield {
                 value,
                 resume,

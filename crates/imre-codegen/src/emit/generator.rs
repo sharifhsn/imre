@@ -49,6 +49,10 @@ impl Emit<'_> {
                 source: Traversal::Generator(f),
                 ..
             } => self.p.analysis.frame(*f).observes_handler(),
+            Layout::Iterator {
+                source: Traversal::Map { apply, .. },
+                ..
+            } if self.p.analysis.frame(*apply).observes_handler() => true,
             Layout::Iterator { source, .. } => source
                 .inputs()
                 .iter()
@@ -58,12 +62,28 @@ impl Emit<'_> {
     }
 
     pub(super) fn advance(&self, ty: Ty, expr: &str) -> String {
+        self.advance_observing(ty, expr, "false")
+    }
+
+    /// Iteration discards StopIteration, while next(cursor) with no
+    /// default preserves the original exception raised by a callback.
+    pub(super) fn advance_observing(&self, ty: Ty, expr: &str, propagate: &str) -> String {
         let extra = if self.cursor_context(ty) {
             ", im_iter_handled"
         } else {
             ""
         };
-        format!("advance_{}({expr}{extra})", t(ty))
+        if matches!(
+            self.layout(ty),
+            Layout::Iterator {
+                source: Traversal::Map { .. } | Traversal::Generator(_),
+                ..
+            }
+        ) {
+            format!("advance_{}({expr}{extra},{propagate})", t(ty))
+        } else {
+            format!("advance_{}({expr}{extra})", t(ty))
+        }
     }
 
     pub(super) fn resume_signature(&self, g: &GeneratorPlan) -> ResultC<String> {
@@ -129,12 +149,12 @@ impl Emit<'_> {
     /// The caller chooses whether to expose or discard the return channel.
     fn drive(
         &self,
-        action: imre_analysis::GeneratorOp,
+        action: imre_analysis::CursorOp,
         args: &[View],
         label: &str,
         out: &mut String,
     ) -> ResultC<Drive> {
-        use imre_analysis::GeneratorOp::*;
+        use imre_analysis::CursorOp::*;
         let cursor = &args[0];
         let Layout::Iterator {
             source: Traversal::Generator(f),
@@ -197,7 +217,7 @@ impl Emit<'_> {
         ) {
             out.push_str(" {\n");
             self.drive(
-                imre_analysis::GeneratorOp::Close,
+                imre_analysis::CursorOp::Close,
                 std::slice::from_ref(cursor),
                 "delegated_close",
                 out,
@@ -217,7 +237,7 @@ impl Emit<'_> {
         dst: &View,
         out: &mut String,
     ) -> ResultC<()> {
-        use imre_analysis::GeneratorOp;
+        use imre_analysis::CursorOp;
         let cursor = &args[0];
         let payload = &args[1];
         let label = &dst.code;
@@ -243,7 +263,7 @@ impl Emit<'_> {
             return Ok(());
         }
         let action = match channel {
-            Resume::Send => GeneratorOp::Send,
+            Resume::Send => CursorOp::Send,
             Resume::Throw => {
                 writeln!(
                     out,
@@ -253,7 +273,7 @@ impl Emit<'_> {
                 .unwrap();
                 self.close_delegate(cursor, out)?;
                 writeln!(out, " raise_error({}); }}", payload.code).unwrap();
-                GeneratorOp::Throw
+                CursorOp::Throw
             }
         };
         let Drive {
@@ -282,12 +302,12 @@ impl Emit<'_> {
     /// uses advance() instead, without materializing a StopIteration.
     pub(super) fn resume_method(
         &self,
-        action: imre_analysis::GeneratorOp,
+        action: imre_analysis::CursorOp,
         args: &[View],
         dst: &View,
         out: &mut String,
     ) -> ResultC<String> {
-        use imre_analysis::GeneratorOp::*;
+        use imre_analysis::CursorOp::*;
         if action == Iter {
             return self.convert(&args[0], dst.ty);
         }
@@ -303,8 +323,19 @@ impl Emit<'_> {
             return Ok(format!("({completion}.returned?({yes}):({no}))"));
         }
         writeln!(out, " if (!{result}.ready) {{").unwrap();
+        self.raise_completion(&value, &completion, out)?;
+        out.push_str(" fail(\"StopIteration\",\"\"); }\n");
+        self.demanded_item(&item, dst.ty)
+    }
+
+    pub(super) fn raise_completion(
+        &self,
+        value: &View,
+        completion: &str,
+        out: &mut String,
+    ) -> ResultC<()> {
         if value.ty != Ty::NONE {
-            let text = self.each(&value, |arm| {
+            let text = self.each(value, |arm| {
                 if arm.ty == Ty::NONE {
                     Ok("(text){\"\",0}".into())
                 } else {
@@ -317,8 +348,7 @@ impl Emit<'_> {
             )
             .unwrap();
         }
-        out.push_str(" fail(\"StopIteration\",\"\"); }\n");
-        self.demanded_item(&item, dst.ty)
+        Ok(())
     }
 
     pub(super) fn resume_switch(&self, out: &mut String) -> ResultC<()> {

@@ -314,6 +314,128 @@ fn a_forged_owner_cannot_extend_a_region_across_an_activation() {
     assert!(imre_layout::check(&plan).is_err());
 }
 
+const FIB: &str = "\
+def recurse(n):
+ if n <= 1: return n
+ return recurse(n - 1) + recurse(n - 2)
+";
+
+#[test]
+fn replay_keys_follow_tuples_and_calls_to_the_outer_repetition() {
+    use imre_layout::ReuseSite;
+    let p = program(&format!(
+        "{FIB}\
+def leaf(pair):
+ unused, key = pair
+ return recurse(key)
+def wrap(row):
+ return leaf(row)
+def work(items):
+ for item in items:
+  print(wrap(item))
+work([(1, 6), (2, 6), (3, 4)])
+"
+    ));
+    let a = solve(&p, Integers::Python);
+    let required = [KeyPart {
+        argument: 0,
+        component: Some(1),
+    }];
+    let keys = Replay::keys(&p, &a, &a.record_regions(&p));
+    for f in [Func::new(2), Func::new(3)] {
+        assert_eq!(&*keys[&f], &required);
+    }
+    let mut plan = imre_layout::lower(&p, &a).unwrap();
+    assert_eq!(plan.reuse.len(), 1);
+    let (point, proof) = plan.reuse.iter_mut().next().unwrap();
+    assert!(matches!(point, ReuseSite::Call(s) if s.function == Func::new(4)));
+    assert_eq!(&*proof.parts, &required);
+    proof.parts[0].component = Some(0);
+    assert!(imre_layout::check(&plan).is_err());
+}
+
+#[test]
+fn every_control_or_failure_input_participates_even_for_unused_results() {
+    for body in [
+        "x, y = row\n if x: return recurse(y)\n return -recurse(y)",
+        "x, y = row\n z = 4 // x\n return recurse(y)",
+        "return recurse(row[-1]) + row[0]",
+        "x, y = row\n return recurse(y if x else 0)",
+    ] {
+        let p = program(&format!(
+            "{FIB}def f(row):\n {body}\nprint(f((1, 4)), f((0, 3)))\n"
+        ));
+        let a = solve(&p, Integers::Python);
+        let keys = Replay::keys(&p, &a, &a.record_regions(&p));
+        let parts = &keys[&Func::new(2)];
+        assert_eq!(parts.len(), 2, "{body}");
+        assert_eq!(parts[0].component, Some(0));
+        assert_eq!(parts[1].component, Some(1));
+    }
+}
+
+#[test]
+fn no_replay_through_external_state_or_fresh_results() {
+    for body in [
+        "print(n)\n return recurse(n)",
+        "return recurse(n) + state[0]",
+        "return [recurse(n)]",
+        "return (n, recurse(n))",
+        "state[0] = n\n return recurse(n)",
+        "return recurse(n) + global_number",
+        "try: return recurse(n)\n except ValueError: return 0",
+    ] {
+        let p = program(&format!(
+            "{FIB}state=[1]\nglobal_number=3\ndef f(n):\n {body}\nf(4)\n"
+        ));
+        let a = solve(&p, Integers::Python);
+        assert!(
+            !Replay::keys(&p, &a, &a.record_regions(&p)).contains_key(&Func::new(2)),
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn repeated_calls_use_the_current_activation_only() {
+    for context in [
+        "def run(): print(recurse(5))\nrun()",
+        "def run():\n for n in [1,2,3]: yield recurse(n)\nnext(run())",
+    ] {
+        let p = program(&format!("{FIB}{context}\n"));
+        let a = solve(&p, Integers::Python);
+        let plan = imre_layout::lower(&p, &a).unwrap();
+        assert!(plan.reuse.is_empty());
+    }
+}
+
+#[test]
+fn local_data_can_be_replayed_but_borrowed_records_need_a_new_key() {
+    let p = program(&format!(
+        "{CHAIN}\
+def visit(node):
+ if node.tail is None: return 1
+ return visit(node.tail) + 1
+def length(n):
+ return visit(build(n))
+def act():
+ for n in [8,8,3]:
+  print(length(n))
+act()
+"
+    ));
+    let a = solve(&p, Integers::Python);
+    let keys = Replay::keys(&p, &a, &a.record_regions(&p));
+    assert!(!keys.contains_key(&Func::new(3)));
+    assert_eq!(
+        keys[&Func::new(4)].as_ref(),
+        &[KeyPart {
+            argument: 0,
+            component: None
+        }]
+    );
+}
+
 fn guaranteed(text: &str) -> Vec<String> {
     let p = program(text);
     let a = solve(&p, Integers::Python);

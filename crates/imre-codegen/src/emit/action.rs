@@ -559,6 +559,11 @@ impl Emit<'_> {
             }
             Direct(call) => {
                 let code = self.call(v, call, &args[0], result, out)?;
+                let site = ReuseSite::Call(imre_analysis::Site::new(self.f, v));
+                let code = self.reuse_call(out, site, code, |i| match call.inputs[i] {
+                    Input::Value(x) => Ok(self.view(x)),
+                    _ => Err("expected an evaluated key".into()),
+                })?;
                 let ty = self.p.body(call.callee).result;
                 if ty == dst {
                     code

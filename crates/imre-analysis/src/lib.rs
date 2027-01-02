@@ -32,7 +32,7 @@ mod regions;
 pub use regions::RecordRegion;
 mod replay;
 mod safety;
-pub use replay::Replay;
+pub use replay::{KeyPart, Replay};
 mod updates;
 pub use lifetime::Exposure;
 mod solver;

@@ -6,13 +6,19 @@ use imre_ir::{Body, Func, Op, Problem, Term, Unwind};
 /// operation to the backend. Any narrower conversion remains checked.
 pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
     let a = p.analysis;
-    if !p.regions_valid() {
+    if !p.reuse.is_empty() || !p.regions.is_empty() {
         let entry = p.program.function(imre_ir::Program::ENTRY);
-        return Err(Problem::new(
-            entry.file,
-            entry.body.end_span(Body::ENTRY),
-            "invalid allocation region proof",
-        ));
+        let invalid = |s: &str| Problem::new(entry.file, entry.body.end_span(Body::ENTRY), s);
+        let regions = a.record_regions(p.program);
+        if !p.reuse.is_empty() {
+            let keys = imre_analysis::Replay::keys(p.program, a, &regions);
+            if !crate::reuse::valid(p, &keys) {
+                return Err(invalid("invalid scalar reuse proof"));
+            }
+        }
+        if !p.regions_valid(regions) {
+            return Err(invalid("invalid allocation region proof"));
+        }
     }
     for (index, frame) in a.frames.iter().enumerate().filter(|(_, f)| f.reachable()) {
         let f = Func::at(index);

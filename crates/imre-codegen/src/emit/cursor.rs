@@ -284,12 +284,14 @@ impl Emit<'_> {
         if frame.can_raise_stop() {
             out.push_str(" try {\n");
         }
+        let call = format!("{}({})", name(apply), actuals.join(","));
+        let code = self.reuse_call(out, ReuseSite::Cursor(apply), call, |i| {
+            Ok(values[i].clone())
+        })?;
         writeln!(
             out,
-            " {} mapped={}({});\n step.item={result};",
-            t(callee.result),
-            name(apply),
-            actuals.join(",")
+            " {} mapped={code};\n step.item={result};",
+            t(callee.result)
         )
         .unwrap();
         if frame.can_raise_stop() {

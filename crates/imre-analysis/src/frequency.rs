@@ -163,3 +163,17 @@ pub(super) fn visits(body: &Body, graph: &Graph, a: &Analysis, f: Func) -> Vec<O
     }
     out
 }
+
+impl Frame {
+    /// Direct calls in a live control-flow cycle. This is local to one
+    /// dynamic activation, independent of recursion between functions.
+    pub fn repeated_calls(&self, body: &Body) -> Vec<imre_ir::Value> {
+        let once = once_per_call(body, self);
+        body.blocks()
+            .filter(|&b| self.live(b) && !once[b.index()])
+            .flat_map(|b| body.ops(b))
+            .filter(|v| self.calls.contains_key(v))
+            .copied()
+            .collect()
+    }
+}

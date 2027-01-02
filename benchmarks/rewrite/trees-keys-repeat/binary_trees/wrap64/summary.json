@@ -1,0 +1,56 @@
+{
+  "case": "binary_trees",
+  "policy": "wrap64",
+  "expected": "stretch tree of depth 16\t check: 131071\n32768\t trees of depth 4\t check: 1015808\n8192\t trees of depth 6\t check: 1040384\n2048\t trees of depth 8\t check: 1046528\n512\t trees of depth 10\t check: 1048064\n128\t trees of depth 12\t check: 1048448\n32\t trees of depth 14\t check: 1048544\nlong lived tree of depth 15\t check: 65535",
+  "cpu": [
+    1
+  ],
+  "source": "9f1b607108c6f91412056937abc52dc26489ec2b631bbf30b70890e7f62d8040",
+  "args": [
+    "15"
+  ],
+  "compiler": "44a328eb45dac97bdd7b97b77ac29a6e01a45f64ae9d843ce64ad021e13e15f4",
+  "clang": "7965eca808fd8808a3825e361d85dd4cfa086e8593bcbd9bb9518753c65be3de",
+  "candidate": {
+    "bytes": 22448,
+    "sha256": "7cd02bcf78e4f063392d2c314d4ece7ff91630381ab167e6c954f85d50f5f285",
+    "ir_calls": {
+      "low_word": 0,
+      "wrap_word": 0,
+      "imre_int_retain": 0,
+      "imre_int_release": 0,
+      "malloc": 2,
+      "calloc": 0,
+      "realloc": 0,
+      "free": 6,
+      "GC_malloc": 0,
+      "GC_malloc_atomic": 1,
+      "GC_realloc": 0,
+      "__gmpz_init": 0,
+      "int_add": 0,
+      "int_mul": 0,
+      "int_sub": 0,
+      "int_rem": 0
+    }
+  },
+  "process": {
+    "wall_s": 0.02,
+    "user_s": 0.0,
+    "sys_s": 0.01,
+    "peak_kib": 4224
+  },
+  "baseline": "9098f6576139cf30e56fc23dec5874e1ac29d1bdab52b8a796d7f2063a0536d4",
+  "codon": "f21a4b97b45ed14201377be356239fdcd389be1efa8dffc6bda922025fe7f33b",
+  "median": {
+    "wall_ns": {
+      "candidate": 21681087.0,
+      "baseline": 1299235803.0,
+      "codon": 422384976.0
+    },
+    "execution_ns": {
+      "candidate": 14293725.0,
+      "baseline": 1289329455.0,
+      "codon": 394314289.0
+    }
+  }
+}

@@ -23,6 +23,14 @@ pub enum Allocation {
 pub(super) struct Budget(usize);
 
 impl Budget {
+    pub(super) fn reserve(&mut self, bytes: usize) -> bool {
+        if self.0.saturating_add(bytes) > 4096 {
+            return false;
+        }
+        self.0 += bytes;
+        true
+    }
+
     pub(super) fn select(
         &mut self,
         inst: &crate::Inst,
@@ -77,12 +85,9 @@ impl Budget {
             }
             _ => return Allocation::None,
         };
-        if self.0.saturating_add(bytes) > 4096
-            || !a.exposure.get(&site).is_some_and(|e| e.frame_local())
-        {
+        if !a.exposure.get(&site).is_some_and(|e| e.frame_local()) || !self.reserve(bytes) {
             return Allocation::Managed;
         }
-        self.0 += bytes;
         Allocation::Frame
     }
 }
@@ -155,10 +160,9 @@ impl crate::Plan<'_> {
         for &root in self.analysis.exposure.keys() {
             if let Some((buf, cost)) = self.buffer_candidate(root) {
                 let b = &mut budgets[buf.owner.function.index()];
-                if b.0 + cost > 4096 {
+                if !b.reserve(cost) {
                     continue;
                 }
-                b.0 += cost;
                 self.buffers.insert(root, buf);
                 self.bodies[root.function.index()].as_mut().unwrap().values[root.value.index()]
                     .as_mut()
@@ -290,8 +294,8 @@ impl crate::Plan<'_> {
         })
     }
 
-    pub(super) fn place_regions(&mut self, budgets: &mut [Budget]) {
-        for proof in self.analysis.record_regions(self.program) {
+    pub(super) fn place_regions(&mut self, budgets: &mut [Budget], proofs: Vec<RecordRegion>) {
+        for proof in proofs {
             let Some(region) = self.region_candidate(proof) else {
                 continue;
             };
@@ -317,14 +321,14 @@ impl crate::Plan<'_> {
         }
     }
 
-    pub(super) fn regions_valid(&self) -> bool {
+    pub(super) fn regions_valid(&self, proofs: Vec<RecordRegion>) -> bool {
         if self.regions.is_empty() {
             return true;
         }
         // Re-derive the semantic certificate. Verify roots in both
         // directions; a missed edge would leave a dangling hidden ABI.
         let mut matched = 0;
-        for proof in self.analysis.record_regions(self.program) {
+        for proof in proofs {
             let Some(region) = self.regions.get(&proof.class) else {
                 continue;
             };

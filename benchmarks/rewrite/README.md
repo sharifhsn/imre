@@ -1525,3 +1525,45 @@ The old default still wins decisively at depth 15. Inspect its
 keys a previous successful result. Most invocations skip both the
 builder and recursive visitor. The new placement changes the cost of
 allocating a tree but still constructs and traverses every tree.
+
+### Reusing results of private computations
+
+Repeat the [caller-owned records](#caller-owned-records) procedure.
+The depth-10 comparison uses `--previous` with the output from
+`185aeaac5`. For depth 15 run against the same [saved compiler
+baseline](trees-depth15-base). The program prints the same checksums
+as CPython on every measured execution. The compiler derives which
+parts of the actual arguments the call observes. A successful result
+may be reused when those parts match, even if the rest of a tuple
+changes. [Eligibility and lifetime](../../docs/rewrite/native.md#successful-scalar-calls).
+
+Each row reports median program milliseconds for the rewrite, comparator
+and host Codon, then paired wins against the comparator and Codon.
+Use the linked JSON for process time, compiler stages, hashes and raw
+samples. The long first run overlapped other compilation and testing.
+
+| Depth | Policy | Rounds | Comparator | Program ms | Wins |
+| ---: | --- | ---: | --- | --- | --- |
+| 10 | [Python](trees-keys/binary_trees/python) | 42 | 185aeaac5 | 0.287 / 2.298 / 10.657 | 42 / 42 |
+| 10 | [wrap64](trees-keys/binary_trees/wrap64) | 42 | 185aeaac5 | 0.215 / 1.049 / 7.849 | 38 / 42 |
+| 15 | [Python](trees-keys-long/binary_trees/python) | 24 | saved Imre | 60.440 / 223.900 / 1519.770 | 24 / 24 |
+| 15 | [wrap64](trees-keys-long/binary_trees/wrap64) | 24 | saved Imre | 47.406 / 4689.315 / 1489.667 | 24 / 24 |
+| 15 | [Python repeat](trees-keys-repeat/binary_trees/python) | 24 | saved Imre | 19.713 / 72.492 / 466.266 | 24 / 24 |
+| 15 | [wrap64 repeat](trees-keys-repeat/binary_trees/wrap64) | 24 | saved Imre | 14.294 / 1289.329 / 394.314 | 24 / 24 |
+
+The repeat ran after native testing finished, with the compiler build
+paused. All three measurements have identical executable hashes within
+each policy, including after correcting the cache-hit conversion for
+boolean results. The repeat's peak RSS samples were 4,480 and 4,224
+KiB. Absolute times are host-sensitive. Compare competitors in the
+same row, with default and relaxed semantics reported separately.
+
+At depth 10, Callgrind records 3,434,650 and 2,956,830 instructions,
+down from 10,905,139 and 8,043,839. Saved Imre used 10,583,238 and
+134,942,036 instructions. The portable Codon comparison used 38,238,955.
+The named malloc and free counts both fall from 541 to 40 per process.
+The named GC_malloc counts (23 and 19) and executable sizes (31,944 and
+22,448 bytes without libraries) are unchanged. The speedup here comes
+from avoiding whole eligible calls. The compiler still constructs and
+traverses trees on a miss. Workloads with no repeated keys can pay the
+extra key comparisons without gaining a hit.

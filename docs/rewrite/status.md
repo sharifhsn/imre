@@ -953,3 +953,19 @@ checkpoint. The unmodified Black graph retains 361 live functions and
 889 issues with identical normalized diagnostics to the map checkpoint.
 [Tree results](../../benchmarks/rewrite/README.md#caller-owned-records)
 include the remaining depth-15 regression against the saved default.
+
+The full integration check at `185aeaac5` passed 606 programs and 25
+module scenarios with UBSan at O0 and O3, including both integer policies.
+[Successful call reuse](native.md#successful-scalar-calls) then added 18
+differential cases, all passing with ASan and UBSan in both policies at
+O0/O3. All 196 Rust tests and strict Clippy passed. Boolean results
+initially hit an invalid word-to-bool conversion on a cache hit. The
+corrected representation now round-trips them. The previous 14 non-tree
+binaries are byte-identical and the Black analysis graph still reports
+361 live functions and 889 issues.
+
+[Repeated tree measurements](../../benchmarks/rewrite/README.md#reusing-results-of-private-computations)
+compare the work against the preceding rewrite, the saved compiler and
+Codon. The compiler recovers the saved default's ability to reuse calls
+when an unused tuple argument changes. No arbitrary precision argument
+or result is truncated to fit a key.

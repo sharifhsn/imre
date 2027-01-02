@@ -2,8 +2,10 @@
 //! normal return, evaluating a region again yields the same result with
 //! no outside effects. This does *not* justify speculating a computation,
 //! deleting its first execution or reusing freshly allocated identities.
+mod inputs;
 use crate::{Analysis, Kind, Member, Observation, Place, Site};
 use imre_ir::{BlockId, Body, Builtin, Compare, Func, Op, Program, Term, Unwind, Value};
+pub use inputs::KeyPart;
 
 impl Observation {
     /// Private initialization belongs to the producing instruction.

@@ -17,6 +17,7 @@ mod native;
 mod numeric;
 mod reflection;
 mod regions;
+mod reuse;
 mod sequence;
 mod slicing;
 mod text;
@@ -272,6 +273,7 @@ impl<'a> Emit<'a> {
             out.push_str(" im_error pending;\n");
         }
         self.own_regions(out);
+        self.own_results(out);
         for space in self
             .p
             .buffers

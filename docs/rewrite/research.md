@@ -1160,3 +1160,34 @@ chains. Keep every earlier slab intact during growth. The
 [bumpalo rewind fix](https://github.com/fitzgen/bumpalo/pull/315)
 illustrates the danger of restoring a cursor across chunks. Release
 the whole area once on return or unwind. No partial reset is required.
+
+## Reusing outputs across separate calls
+
+The [saved optimizer](https://github.com/sharifhsn/imre/blob/pre-rewrite-2027-01-01/crates/imre-compiler/src/llvm/projections.rs)
+recognizes moves of a tuple projection and remembers one previous pair
+of immediate integers. Its history includes repairs for scoped moves
+(`dea36e3a6`), duplicated bodies (`e832810f2`) and optional payloads
+(`b3a0b8909`). The observed benefit at tree depth 15 survived despite
+the old implementation retaining and releasing heap records. Recover
+the dependency proof over SSA parameters, block arguments and Python
+argument binding. No recognition of the source spelling is necessary.
+
+The [Julia effects experiment](https://github.com/JuliaLang/julia/pull/61394)
+was [reverted for correctness](https://github.com/JuliaLang/julia/pull/62697).
+The [revised design discussion](https://github.com/JuliaLang/julia/pull/63464)
+describes a livelock when an acquire load inside an effect-free call
+was considered a stable read. [Mutable results](https://github.com/JuliaLang/julia/pull/64574)
+and [incomparable conditional effects](https://github.com/JuliaLang/julia/pull/65329)
+are further reasons to keep independent obligations. A function can
+write nothing while reading mutable memory. It can initialize private
+objects while returning a deterministic integer. It can also reliably
+diverge or raise for one input.
+
+Keep the first call, its exception edge and its exact argument evaluation
+order. Only a normal return can populate the entry. A successful previous
+call supplies no evidence for different inputs or a changed environment.
+Restrict the boundary to private state and immediate scalars. Give LLVM
+no unconditional promise of termination, freedom from exceptions or
+absence of memory effects. If signal handlers, adjustable recursion limits
+or tracing become observable, include those dependencies or disable
+reuse before supporting those features.

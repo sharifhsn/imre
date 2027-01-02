@@ -1,0 +1,1244 @@
+{
+  "stdout_sha256": "d712cde993dbc7719b248c765a5276b9abccf48fd805d5459514abb58285bb1d",
+  "native_stdout_sha256": {
+    "candidate": "d712cde993dbc7719b248c765a5276b9abccf48fd805d5459514abb58285bb1d",
+    "baseline": "d712cde993dbc7719b248c765a5276b9abccf48fd805d5459514abb58285bb1d",
+    "codon": "d712cde993dbc7719b248c765a5276b9abccf48fd805d5459514abb58285bb1d"
+  },
+  "byte_exact": {
+    "candidate": true,
+    "baseline": true,
+    "codon": true
+  },
+  "image_sha256": null,
+  "samples_wall_execution_ns": {
+    "candidate": [
+      [
+        53850810,
+        41701645
+      ],
+      [
+        76001974,
+        60110788
+      ],
+      [
+        100887264,
+        72830577
+      ],
+      [
+        153230787,
+        99932676
+      ],
+      [
+        54308206,
+        40312818
+      ],
+      [
+        54734141,
+        39035487
+      ],
+      [
+        52209819,
+        37077294
+      ],
+      [
+        66119032,
+        44902314
+      ],
+      [
+        72418572,
+        45234691
+      ],
+      [
+        58044949,
+        36789044
+      ],
+      [
+        81840838,
+        50697062
+      ],
+      [
+        139812309,
+        110405749
+      ],
+      [
+        129282341,
+        90915828
+      ],
+      [
+        53912111,
+        37172433
+      ],
+      [
+        70211813,
+        43171910
+      ],
+      [
+        91255684,
+        67504380
+      ],
+      [
+        81692187,
+        61969590
+      ],
+      [
+        145292173,
+        89769249
+      ],
+      [
+        131987311,
+        88179881
+      ],
+      [
+        140312504,
+        98863659
+      ],
+      [
+        119622794,
+        77885611
+      ],
+      [
+        192020789,
+        140640680
+      ],
+      [
+        64788137,
+        46142066
+      ],
+      [
+        81088301,
+        60768553
+      ]
+    ],
+    "baseline": [
+      [
+        527158717,
+        491976512
+      ],
+      [
+        262377960,
+        242817346
+      ],
+      [
+        266548400,
+        242344584
+      ],
+      [
+        159767113,
+        145604928
+      ],
+      [
+        170367045,
+        158278016
+      ],
+      [
+        209864970,
+        191468733
+      ],
+      [
+        223160307,
+        207134807
+      ],
+      [
+        212635688,
+        197005301
+      ],
+      [
+        213605534,
+        200421649
+      ],
+      [
+        210443794,
+        190746519
+      ],
+      [
+        235582768,
+        214543703
+      ],
+      [
+        374803572,
+        352047011
+      ],
+      [
+        366098271,
+        329650535
+      ],
+      [
+        229006144,
+        215555707
+      ],
+      [
+        219714888,
+        188121223
+      ],
+      [
+        258767588,
+        243496432
+      ],
+      [
+        248853288,
+        232243474
+      ],
+      [
+        304116085,
+        281270277
+      ],
+      [
+        360557141,
+        299077562
+      ],
+      [
+        389943884,
+        341558439
+      ],
+      [
+        398352767,
+        373695454
+      ],
+      [
+        286064347,
+        266305981
+      ],
+      [
+        197097069,
+        175862372
+      ],
+      [
+        230664343,
+        196164818
+      ]
+    ],
+    "codon": [
+      [
+        2801029436,
+        2645029545
+      ],
+      [
+        2835477338,
+        2756209850
+      ],
+      [
+        1652320659,
+        1581990004
+      ],
+      [
+        1358937341,
+        1299458027
+      ],
+      [
+        1140580571,
+        1087175369
+      ],
+      [
+        1744283958,
+        1703642607
+      ],
+      [
+        1248324244,
+        1181429386
+      ],
+      [
+        1440741106,
+        1358152151
+      ],
+      [
+        1206997523,
+        1157205820
+      ],
+      [
+        1248953777,
+        1201836348
+      ],
+      [
+        1108408626,
+        1072016001
+      ],
+      [
+        1512322747,
+        1457550764
+      ],
+      [
+        1714088916,
+        1651239157
+      ],
+      [
+        1923089411,
+        1846753836
+      ],
+      [
+        1176016219,
+        1130645275
+      ],
+      [
+        2088400527,
+        1998208046
+      ],
+      [
+        1287323121,
+        1207450390
+      ],
+      [
+        1874576669,
+        1787602663
+      ],
+      [
+        2248344786,
+        2138375759
+      ],
+      [
+        2777907132,
+        2663915396
+      ],
+      [
+        2074963145,
+        1985943079
+      ],
+      [
+        2276032088,
+        2183002710
+      ],
+      [
+        1379626317,
+        1270987034
+      ],
+      [
+        1365436898,
+        1321171284
+      ]
+    ]
+  },
+  "resource_samples": {
+    "candidate": [
+      {
+        "user_ns": 32071000,
+        "system_ns": 21030000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 4,
+        "minor_faults": 1701,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 30000000
+      },
+      {
+        "user_ns": 40116000,
+        "system_ns": 34873000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 1,
+        "minor_faults": 1701,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 60000000
+      },
+      {
+        "user_ns": 46164000,
+        "system_ns": 53450000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 4,
+        "minor_faults": 1703,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 80000000
+      },
+      {
+        "user_ns": 91885000,
+        "system_ns": 43466000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 4,
+        "minor_faults": 1701,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 130000000
+      },
+      {
+        "user_ns": 35131000,
+        "system_ns": 16896000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 4,
+        "minor_faults": 1700,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 40000000
+      },
+      {
+        "user_ns": 27633000,
+        "system_ns": 25762000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 4,
+        "minor_faults": 1701,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 40000000
+      },
+      {
+        "user_ns": 29617000,
+        "system_ns": 19823000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 3,
+        "minor_faults": 1703,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 30000000
+      },
+      {
+        "user_ns": 32605000,
+        "system_ns": 32837000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 3,
+        "minor_faults": 1700,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 50000000
+      },
+      {
+        "user_ns": 25629000,
+        "system_ns": 38273000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 4,
+        "minor_faults": 1701,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 50000000
+      },
+      {
+        "user_ns": 18920000,
+        "system_ns": 34124000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 3,
+        "minor_faults": 1703,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 40000000
+      },
+      {
+        "user_ns": 44004000,
+        "system_ns": 33982000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 2,
+        "minor_faults": 1701,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 70000000
+      },
+      {
+        "user_ns": 80059000,
+        "system_ns": 52380000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 5,
+        "minor_faults": 1701,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 120000000
+      },
+      {
+        "user_ns": 39333000,
+        "system_ns": 86465000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 4,
+        "minor_faults": 1702,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 110000000
+      },
+      {
+        "user_ns": 19425000,
+        "system_ns": 31852000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 3,
+        "minor_faults": 1700,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 40000000
+      },
+      {
+        "user_ns": 22820000,
+        "system_ns": 43743000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 6,
+        "minor_faults": 1703,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 50000000
+      },
+      {
+        "user_ns": 66786000,
+        "system_ns": 18900000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 4,
+        "minor_faults": 1701,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 80000000
+      },
+      {
+        "user_ns": 22706000,
+        "system_ns": 57958000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 4,
+        "minor_faults": 1701,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 60000000
+      },
+      {
+        "user_ns": 33686000,
+        "system_ns": 68906000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 19,
+        "minor_faults": 1702,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 110000000
+      },
+      {
+        "user_ns": 34489000,
+        "system_ns": 74270000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 18,
+        "minor_faults": 1701,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 100000000
+      },
+      {
+        "user_ns": 14485000,
+        "system_ns": 77827000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 17,
+        "minor_faults": 1701,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 80000000
+      },
+      {
+        "user_ns": 47801000,
+        "system_ns": 68770000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 7,
+        "minor_faults": 1701,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 100000000
+      },
+      {
+        "user_ns": 80684000,
+        "system_ns": 100547000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 7,
+        "minor_faults": 1701,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 170000000
+      },
+      {
+        "user_ns": 24898000,
+        "system_ns": 36172000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 5,
+        "minor_faults": 1701,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 50000000
+      },
+      {
+        "user_ns": 35589000,
+        "system_ns": 44802000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 4,
+        "minor_faults": 1701,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 70000000
+      }
+    ],
+    "baseline": [
+      {
+        "user_ns": 429050000,
+        "system_ns": 84044000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 5,
+        "minor_faults": 1928,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 460000000
+      },
+      {
+        "user_ns": 242748000,
+        "system_ns": 16020000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 5,
+        "minor_faults": 1708,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 200000000
+      },
+      {
+        "user_ns": 234396000,
+        "system_ns": 31592000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 4,
+        "minor_faults": 1708,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 210000000
+      },
+      {
+        "user_ns": 138072000,
+        "system_ns": 20301000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 3,
+        "minor_faults": 1706,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 110000000
+      },
+      {
+        "user_ns": 160008000,
+        "system_ns": 6226000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 5,
+        "minor_faults": 1706,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 110000000
+      },
+      {
+        "user_ns": 193768000,
+        "system_ns": 6165000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 6,
+        "minor_faults": 1711,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 150000000
+      },
+      {
+        "user_ns": 180193000,
+        "system_ns": 31434000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 5,
+        "minor_faults": 1711,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 170000000
+      },
+      {
+        "user_ns": 173851000,
+        "system_ns": 30042000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 5,
+        "minor_faults": 1708,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 150000000
+      },
+      {
+        "user_ns": 176456000,
+        "system_ns": 35239000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 3,
+        "minor_faults": 1709,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 160000000
+      },
+      {
+        "user_ns": 189619000,
+        "system_ns": 13929000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 2,
+        "minor_faults": 1708,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 150000000
+      },
+      {
+        "user_ns": 195352000,
+        "system_ns": 37896000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 4,
+        "minor_faults": 1710,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 170000000
+      },
+      {
+        "user_ns": 359683000,
+        "system_ns": 10664000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 5,
+        "minor_faults": 1709,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 320000000
+      },
+      {
+        "user_ns": 323922000,
+        "system_ns": 39101000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 6,
+        "minor_faults": 1711,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 310000000
+      },
+      {
+        "user_ns": 220071000,
+        "system_ns": 7913000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 4,
+        "minor_faults": 1709,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 170000000
+      },
+      {
+        "user_ns": 176744000,
+        "system_ns": 33952000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 5,
+        "minor_faults": 1712,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 160000000
+      },
+      {
+        "user_ns": 228539000,
+        "system_ns": 25094000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 3,
+        "minor_faults": 1708,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 200000000
+      },
+      {
+        "user_ns": 210716000,
+        "system_ns": 33280000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 7,
+        "minor_faults": 1709,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 200000000
+      },
+      {
+        "user_ns": 219960000,
+        "system_ns": 53341000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 45,
+        "minor_faults": 1708,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 220000000
+      },
+      {
+        "user_ns": 236701000,
+        "system_ns": 42338000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 44,
+        "minor_faults": 1707,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 260000000
+      },
+      {
+        "user_ns": 357218000,
+        "system_ns": 28254000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 42,
+        "minor_faults": 1710,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 330000000
+      },
+      {
+        "user_ns": 342030000,
+        "system_ns": 51613000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 49,
+        "minor_faults": 1709,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 350000000
+      },
+      {
+        "user_ns": 264911000,
+        "system_ns": 17231000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 5,
+        "minor_faults": 1708,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 230000000
+      },
+      {
+        "user_ns": 163925000,
+        "system_ns": 32057000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 4,
+        "minor_faults": 1707,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 150000000
+      },
+      {
+        "user_ns": 192188000,
+        "system_ns": 30450000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 5,
+        "minor_faults": 1709,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 170000000
+      }
+    ],
+    "codon": [
+      {
+        "user_ns": 2690796000,
+        "system_ns": 84989000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 9,
+        "minor_faults": 3059,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 2390000000
+      },
+      {
+        "user_ns": 2675521000,
+        "system_ns": 43786000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 15,
+        "minor_faults": 2531,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 2250000000
+      },
+      {
+        "user_ns": 1606295000,
+        "system_ns": 41893000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 11,
+        "minor_faults": 2532,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 1170000000
+      },
+      {
+        "user_ns": 1309177000,
+        "system_ns": 36092000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 8,
+        "minor_faults": 3057,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 1040000000
+      },
+      {
+        "user_ns": 1072837000,
+        "system_ns": 56407000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 11,
+        "minor_faults": 3058,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 810000000
+      },
+      {
+        "user_ns": 1702005000,
+        "system_ns": 31461000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 9,
+        "minor_faults": 2531,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 1280000000
+      },
+      {
+        "user_ns": 1190756000,
+        "system_ns": 46676000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 6,
+        "minor_faults": 3060,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 910000000
+      },
+      {
+        "user_ns": 1360735000,
+        "system_ns": 58660000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 8,
+        "minor_faults": 3057,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 1100000000
+      },
+      {
+        "user_ns": 1127551000,
+        "system_ns": 48342000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 7,
+        "minor_faults": 3058,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 880000000
+      },
+      {
+        "user_ns": 1199078000,
+        "system_ns": 44467000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 5,
+        "minor_faults": 3059,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 910000000
+      },
+      {
+        "user_ns": 1059879000,
+        "system_ns": 41719000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 8,
+        "minor_faults": 3060,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 800000000
+      },
+      {
+        "user_ns": 1432131000,
+        "system_ns": 68715000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 9,
+        "minor_faults": 3058,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 1190000000
+      },
+      {
+        "user_ns": 1600460000,
+        "system_ns": 79597000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 10,
+        "minor_faults": 3060,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 1370000000
+      },
+      {
+        "user_ns": 1869054000,
+        "system_ns": 41363000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 10,
+        "minor_faults": 2533,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 1440000000
+      },
+      {
+        "user_ns": 1122070000,
+        "system_ns": 42290000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 10,
+        "minor_faults": 3057,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 850000000
+      },
+      {
+        "user_ns": 1979432000,
+        "system_ns": 94886000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 13,
+        "minor_faults": 3059,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 1760000000
+      },
+      {
+        "user_ns": 1249315000,
+        "system_ns": 23632000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 10,
+        "minor_faults": 3060,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 960000000
+      },
+      {
+        "user_ns": 1785159000,
+        "system_ns": 54660000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 41,
+        "minor_faults": 3056,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 1540000000
+      },
+      {
+        "user_ns": 1656160000,
+        "system_ns": 189876000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 136,
+        "minor_faults": 3059,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 1590000000
+      },
+      {
+        "user_ns": 2103445000,
+        "system_ns": 118161000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 112,
+        "minor_faults": 3058,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 2040000000
+      },
+      {
+        "user_ns": 1835721000,
+        "system_ns": 197351000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 57,
+        "minor_faults": 3058,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 1710000000
+      },
+      {
+        "user_ns": 2147417000,
+        "system_ns": 118417000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 9,
+        "minor_faults": 3060,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 1930000000
+      },
+      {
+        "user_ns": 1307471000,
+        "system_ns": 62841000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 6,
+        "minor_faults": 3058,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 1070000000
+      },
+      {
+        "user_ns": 1312689000,
+        "system_ns": 49412000,
+        "voluntary_switches": 1,
+        "involuntary_switches": 10,
+        "minor_faults": 3057,
+        "major_faults": 0,
+        "blocks_read": 0,
+        "blocks_written": 0,
+        "steal_ns": 1000000000
+      }
+    ]
+  },
+  "orders": [
+    [
+      "candidate",
+      "baseline",
+      "codon"
+    ],
+    [
+      "candidate",
+      "codon",
+      "baseline"
+    ],
+    [
+      "baseline",
+      "candidate",
+      "codon"
+    ],
+    [
+      "baseline",
+      "codon",
+      "candidate"
+    ],
+    [
+      "codon",
+      "candidate",
+      "baseline"
+    ],
+    [
+      "codon",
+      "baseline",
+      "candidate"
+    ],
+    [
+      "candidate",
+      "baseline",
+      "codon"
+    ],
+    [
+      "candidate",
+      "codon",
+      "baseline"
+    ],
+    [
+      "baseline",
+      "candidate",
+      "codon"
+    ],
+    [
+      "baseline",
+      "codon",
+      "candidate"
+    ],
+    [
+      "codon",
+      "candidate",
+      "baseline"
+    ],
+    [
+      "codon",
+      "baseline",
+      "candidate"
+    ],
+    [
+      "candidate",
+      "baseline",
+      "codon"
+    ],
+    [
+      "candidate",
+      "codon",
+      "baseline"
+    ],
+    [
+      "baseline",
+      "candidate",
+      "codon"
+    ],
+    [
+      "baseline",
+      "codon",
+      "candidate"
+    ],
+    [
+      "codon",
+      "candidate",
+      "baseline"
+    ],
+    [
+      "codon",
+      "baseline",
+      "candidate"
+    ],
+    [
+      "candidate",
+      "baseline",
+      "codon"
+    ],
+    [
+      "candidate",
+      "codon",
+      "baseline"
+    ],
+    [
+      "baseline",
+      "candidate",
+      "codon"
+    ],
+    [
+      "baseline",
+      "codon",
+      "candidate"
+    ],
+    [
+      "codon",
+      "candidate",
+      "baseline"
+    ],
+    [
+      "codon",
+      "baseline",
+      "candidate"
+    ]
+  ],
+  "median": {
+    "wall_ns": {
+      "candidate": 81390244.0,
+      "baseline": 242218028.0,
+      "codon": 1582321703.0
+    },
+    "execution_ns": {
+      "candidate": 60439670.5,
+      "baseline": 223899590.5,
+      "codon": 1519770384.0
+    }
+  }
+}

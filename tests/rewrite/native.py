@@ -25,6 +25,180 @@ def lines(*rows):
 
 
 SAME = {
+    "reuse-loop": """
+        def rec(n):
+            if n <= 1: return n
+            return rec(n - 1) + rec(n - 2)
+        def run(xs):
+            for n in xs:
+                print(rec(n))
+        run([0, 0, 1, 1, 7, 7, 6, 5, 0, 8])
+    """,
+    "reuse-tuple": """
+        def rec(n):
+            if n <= 1: return n
+            return rec(n - 1) + rec(n - 2)
+        def use(row):
+            x, n = row
+            return rec(n)
+        def act(items):
+            for row in items: print(use(row))
+            print(sum(map(use, items)))
+        act([(0, 5), (1, 5), (2, 6), (3, 6), (4, 8)])
+    """,
+    "reuse-keyword": """
+        def rec(n):
+            if n <= 1: return n
+            return rec(n - 1) + rec(n - 2)
+        def use(first, second):
+            return rec(first) + rec(second)
+        def act(ns):
+            for n in ns: print(use(second=5, first=n))
+        act([6, 7, 6, 7, 7, 8])
+    """,
+    "reuse-key-branch": """
+        def rec(n):
+            if n <= 1: return n
+            return rec(n - 1) + rec(n - 2)
+        def choose(t):
+            x, n = t
+            if x < 0: return -rec(n)
+            return rec(n)
+        def act(items):
+            print(sum(map(choose, items)))
+        act([(0, 9), (-1, 9), (-1, 9), (1, 9), (-2, 8)])
+    """,
+    "reuse-recursive-positions": """
+        def count(n, add):
+            if not n: return add
+            return count(n-1, add+2)
+        def act(items):
+            for a, b in items:
+                print(count(a, b))
+        act([(12, 1), (12, 2), (11, 2), (11, 2), (0, -3)])
+    """,
+    "reuse-dead-failure": """
+        def rec(n):
+            if n <= 1: return n
+            return rec(n - 1) + rec(n - 2)
+        def check(row):
+            ignored, depth = row
+            unused = 8 // ignored
+            return rec(depth)
+        def act(rows):
+            for row in rows:
+                try:
+                    print(check(row))
+                except ZeroDivisionError: print("error")
+        act([(1, 7), (0, 7), (0, 7), (1, 7), (2, 7)])
+    """,
+    "reuse-map-retry": """
+        def rec(n):
+            if n <= 1: return n
+            return rec(n - 1) + rec(n - 2)
+        def check(row):
+            i, n = row
+            return rec(n) // i
+        def act(rows):
+            it = map(check, rows)
+            for i in range(6):
+                try: print(next(it))
+                except ZeroDivisionError: print("zero")
+        act([(1, 8), (1, 8), (0, 8), (0, 8), (2, 8), (1, 8)])
+    """,
+    "reuse-join": """
+        def rec(n):
+            if n <= 1: return n
+            return rec(n - 1) + rec(n - 2)
+        def select(row):
+            if row[0] > 0:
+                x = row[1]
+            else:
+                x = row[2]
+            return rec(x)
+        def act(rows):
+            for row in rows: print(select(row))
+        act([(0, 2, 4), (1, 2, 4), (1, 5, 4), (1, 5, 8), (0, 5, 8)])
+    """,
+    "reuse-input-effects": """
+        def rec(n):
+            if n <= 1: return n
+            return rec(n - 1) + rec(n - 2)
+        def trace(i):
+            print("input", i)
+            return 6
+        def act():
+            for i in range(4): print(rec(trace(i)))
+        act()
+    """,
+    "reuse-global-mutation": """
+        def rec(n):
+            if n <= 1: return n
+            return rec(n - 1) + rec(n - 2)
+        state = [1]
+        def read(n): return rec(n) + state[0]
+        def act():
+            it = map(read, [7, 7, 7, 7])
+            for i in range(4):
+                state[0] = i
+                print(next(it))
+        act()
+    """,
+    "reuse-callback-effects": """
+        def observed(n):
+            if n: return observed(n-1) + 1
+            print("hit")
+            return 0
+        print(sum(map(observed, [6, 6, 6])))
+    """,
+    "reuse-cursor-identity": """
+        def rec(n):
+            if n <= 1: return n
+            return rec(n - 1) + rec(n - 2)
+        def act():
+            a = map(rec, [6, 6, 7])
+            b = map(rec, [8, 8, 8])
+            c = a
+            print(next(a), next(b), next(c), next(b), next(a), next(b))
+        act()
+    """,
+    "reuse-bool": """
+        def even(n):
+            if n == 0: return True
+            return not even(n-1)
+        def run():
+            for n in [1, 1, 2, 2, 3, 4, 0, 0]: print(even(n))
+        run()
+    """,
+    "reuse-map-key-order": """
+        def rec(n):
+            if n <= 1: return n
+            return rec(n - 1) + rec(n - 2)
+        def read(a, b):
+            return rec(a) + b
+        it = map(read, [4,4,4,6,6,6], [1,2,3,1,1,2])
+        for result in it: print(result)
+    """,
+    "reuse-signed-extremes": """
+        def rec(n):
+            if n <= 1: return n
+            return rec(n - 1) + rec(n - 2)
+        def read(x):
+            return rec(6) + (1 if x else 0)
+        def act(rows):
+            for x in rows: print(read(x))
+        act([0, 1 << 61, 0, -(1 << 62), 0])
+    """,
+    "reuse-limit": """
+        def rec(n):
+            if n <= 1: return n
+            return rec(n - 1) + rec(n - 2)
+        def read(n):
+            return (rec(n) << 62) >> 62
+        def act(items):
+            for x in items: print(read(x))
+        act([0,0,1,1,2,2])
+    """,
     "region-many-blocks": """
         class Link:
             def __init__(self, tail):
@@ -5270,6 +5444,32 @@ def signed_order():
 
 
 CASES = {
+    "reuse-wide-input": (
+        """
+        def rec(n):
+            if not n: return 0
+            return 1 + rec(n-1)
+        def read(x):
+            return rec(6) + (1 if x else 0)
+        def act(items):
+            for x in items: print(read(x))
+        act([0, 1 << 71, 0, -(1 << 75), 0])
+        """,
+        (),
+        lines(*[(6,)] * 5),
+    ),
+    "reuse-wide-output": (
+        """
+        def rec(n):
+            if n == 0: return 1
+            return 2 * rec(n-1)
+        def act(items):
+            for x in items: print(rec(x))
+        act([4, 4, 71, 71, 75, 75, 3, 3])
+        """,
+        (),
+        lines((16,), (16,), (0,), (0,), (0,), (0,), (8,), (8,)),
+    ),
     "relation-wrap-min": (
         """
         from sys import argv

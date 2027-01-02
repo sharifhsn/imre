@@ -440,9 +440,15 @@ impl Modules {
                         }
                     }
                     if let Traversal::Map {
-                        callback, strict, ..
+                        apply,
+                        callback,
+                        strict,
+                        ..
                     } = source
                     {
+                        if let Some(cache) = p.reuse.get(&ReuseSite::Cursor(*apply)) {
+                            writeln!(out, " {} previous;", reuse::storage(cache)).unwrap();
+                        }
                         if !p.types.payload(*callback).empty() {
                             writeln!(out, " {} callback;", t(*callback)).unwrap();
                         }

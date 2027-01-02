@@ -792,3 +792,39 @@ whenever any of these obligations fails. This is a conservative subset
 of recursive graphs. In particular, cycles formed by later mutation
 and heterogeneous graphs with externally managed fields need a separate
 proof of retention and tracing.
+
+## Successful scalar calls
+
+`Replay::keys` answers a stronger question than loop invariance. Every
+later call can have unrelated user code between it and the earlier call.
+The parameter list, default bindings, memory effects and body must prove
+that the result depends only on the selected values. Dependence on a
+mutable global, an imported record, captured state, a handler, user I/O
+or a live identity precludes reuse. A function may construct, read and
+update its own private records. It must return an integer or boolean.
+
+* Process the bound call graph in dependency order. Summarize each
+  recursive component as a unit. Internal edges require every actual
+  operand. If any member fails, no member or caller can use its summary.
+* Propagate demanded arguments back along the actual bindings. Include
+  control-flow operands, all inputs of potentially failing expressions
+  and both sides of a join. Even unused arithmetic can raise. Track
+  exact tuple unpacking, constant indices and field projections as
+  individual components across copies and live block parameters.
+* The current cost rule requires transitive recursion, a repeating
+  site and one to four scalar key components. Verify the physical
+  source and result representations against the proof. Only direct
+  calls in a control-flow cycle and complete cursor applications get
+  storage. `imre plan FILE --dump` shows the selected sites and keys.
+* Keep one previous key and result in the calling activation or cursor.
+  Charge any added automatic storage to the frame budget. Consume every
+  input and evaluate every actual expression before testing the key.
+  No generator frame holds a direct-call entry across suspension.
+  Every cursor owns its own entry, shared by aliases of that cursor.
+  A failing evaluation never publishes a result. Arbitrary-precision
+  keys bypass the lookup and wide results bypass publication. The cache
+  contains only machine words and a validity bit, with no heap pointers.
+
+The proof targets the supported synchronous runtime. Recursion limits
+that can change between calls, tracing and asynchronous Python callbacks
+are outside that model.

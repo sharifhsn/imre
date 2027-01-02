@@ -256,6 +256,9 @@ fn layout(p: &imre_layout::Plan<'_>, dump: bool) {
         for (site, choice) in &p.store_choices {
             println!("conditional {site:?} {choice:?}");
         }
+        for (site, reuse) in &p.reuse {
+            println!("reuse {site:?} {reuse:?}");
+        }
         for (class, region) in &p.regions {
             println!("region {class:?} {region:?}");
         }

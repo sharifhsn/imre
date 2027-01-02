@@ -77,6 +77,7 @@ fn solve(p: &Program, policy: Policy) -> Result<Analysis, String> {
     }
     out.stats.preliminary_transfers = preliminary;
     out.stats.bounded_values = limits.values.len();
+    out.stats.bounded_results = limits.results.len();
     out.stats.bounded_elements = limits.elements.len();
     out.stats.bounded_builders = limits.builders.len();
     Ok(out)
@@ -231,6 +232,7 @@ impl<'a> Solver<'a> {
         let fact = if !self.limits.is_empty()
             && let Some(&interval) = (match key {
                 Key::Value(site) => self.limits.values.get(&site),
+                Key::Return(f) => self.limits.results.get(&f),
                 Key::Memory(Place::Element(site)) => self.limits.elements.get(&site),
                 _ => None,
             })
@@ -244,16 +246,30 @@ impl<'a> Solver<'a> {
         } else {
             fact
         };
-        let count = &mut self.subscriptions.cell(key).expansions;
-        // Only a cell with repeatedly expanding integer bounds pays the
-        // widening cost. A late type or slot must still propagate.
         let previous = old.interval;
-        let widen = *count >= 5;
-        if old.join(fact, widen, wrap) {
-            if old.interval != previous {
-                *count = count.saturating_add(1);
-                if widen {
-                    self.out.stats.widenings += 1;
+        if old.join(fact, false, wrap) {
+            // Only joins can close a dependency cycle. Widening at a
+            // user of a widened input (e.g. a subtract or read) can
+            // discard the very bound that makes the loop safe.
+            if previous != old.interval
+                && !matches!(key, Key::Value(site) if self.p.function(site.function).body.op(site.value) != Op::Param)
+            {
+                let [lo, hi] = &mut self.subscriptions.cell(key).expansions;
+                let widened = previous.union(old.interval, true, wrap);
+                // A moving lower end must never consume the budget of
+                // a stable upper end, or vice versa.
+                for (before, next, cut, count) in [
+                    (previous.min, &mut old.interval.min, widened.min, lo),
+                    (previous.max, &mut old.interval.max, widened.max, hi),
+                ] {
+                    if before != *next {
+                        if *count >= 5 {
+                            *next = cut;
+                            self.out.stats.widenings += 1;
+                        } else {
+                            *count += 1;
+                        }
+                    }
                 }
             }
             self.notify(key);

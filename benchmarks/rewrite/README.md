@@ -860,3 +860,31 @@ and [wrap64](go-source/wrap64/inline.folded) paths preserve this
 distinction. The two traces each counted 678,664 calls to
 `GC_malloc_kind` and 123,000 calls to `GC_realloc`. Internal allocator
 entry points overlap. Do not sum them to estimate objects allocated.
+
+## Go comparisons and countdown bounds
+
+The ordinary [mapped baseline](go-mapped/go/python/summary.json)
+is from 6f2b62401. The [predicate experiment](go-predicates/go/python/summary.json)
+also includes independent widening budgets and zero-test refinement.
+[Word conversions](go-hotpath/go/python/summary.json) additionally move
+wide float conversion work out of the immediate paths. Use the earlier
+`compare.py` recipe with the first native baseline, `--case go`, CPU 4
+and an untouched source tree. Use six rounds for the initial build
+and twelve with `--previous` pointing to the preceding experiment
+directory thereafter. The last run uses only `--mode python` since
+the edited helpers are absent in wrapping builds. Each row reports
+its own interleaved comparison, process wall times and a separate
+Callgrind execution. Every checksum was 3162.
+
+| Change | Integer policy | Prior ms | Current ms | Codon ms | Wins vs prior | Wins vs Codon | Instructions | Bytes | Peak KiB |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Predicates and bounds | Python | 1074.66 | 1063.01 | 1022.89 | 6/12 | 4/12 | 4,633,923,773 | 39,496 | 2,560 |
+| Predicates and bounds | wrap64 | 1003.06 | 925.42 | 1049.44 | 9/12 | 12/12 | 3,843,599,859 | 30,048 | 2,304 |
+| Word conversions | Python | 1057.33 | 1054.37 | 1032.35 | 6/12 | 4/12 | 4,491,255,956 | 43,624 | 2,176 |
+
+Default instructions fell from 4,682,955,167 by 4.1%. The last step
+increased executable size by 4,128 bytes. Neither step demonstrated
+a reliable default wall-time win. Wrapping instructions barely moved
+from 3,843,582,362. The large timing swing there calls for repetition.
+All three candidates kept the same counts of calls to the four tracked
+collector allocation functions as their respective baseline.

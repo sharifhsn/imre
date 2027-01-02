@@ -38,11 +38,26 @@ static inline integer normalize(mpz_ptr z) {
     if (mpz_fits_slong_p(z)) return small(mpz_get_si(z));
     return (integer){0,z};
 }
-static inline int int_cmp(integer x, integer y) {
-    if (!x.z && !y.z) return (x.w > y.w) - (x.w < y.w);
+// The normalization invariant distinguishes every wide value from every
+// word. Equal pointers imply either two words or the same immutable wide
+// value (with both word lanes zero). Different pointers can still denote
+// equal mathematical integers, even after independent allocations.
+static __attribute__((cold,noinline)) int compare_unshared(integer x, integer y) {
     if (x.z && y.z) return mpz_cmp(x.z,y.z);
     // A wide operand is always strictly outside the complete word interval.
     return x.z ? mpz_sgn(x.z) : -mpz_sgn(y.z);
+}
+static inline int int_cmp(integer x, integer y) {
+    if (x.z==y.z) return (x.w>y.w)-(x.w<y.w);
+    return compare_unshared(x,y);
+}
+static inline bool int_equal(integer x, integer y) {
+    if (x.z==y.z) return x.w==y.w;
+    return x.z && y.z && compare_unshared(x,y)==0;
+}
+static inline bool int_less(integer x, integer y) {
+    if (x.z==y.z) return x.w<y.w;
+    return compare_unshared(x,y)<0;
 }
 static inline word int_range_length(integer start, integer stop, integer step) {
     if (!start.z && !stop.z && !step.z) return range_length(start.w,stop.w,step.w);
@@ -70,12 +85,16 @@ static inline integer int_invert(integer x) {
     mpz_com(out,x.z);
     return normalize(out);
 }
-static inline integer int_float(double d) {
+static __attribute__((cold,noinline)) integer wide_float(double d) {
     finite_integer(d);
-    if (-0x1p63 <= d && d < 0x1p63) return small((word)d);
     mpz_ptr z=fresh_z();
     mpz_set_d(z,d);
     return normalize(z);
+}
+static inline integer int_float(double d) {
+    // Ordered comparisons also route NaNs to the exception path.
+    if (-0x1p63 <= d && d < 0x1p63) return small((word)d);
+    return wide_float(d);
 }
 static inline word int_hash(integer x) {
     if (!x.z) return hash64(x.w);
@@ -203,10 +222,12 @@ static double big_ratio(integer x, integer y) {
 static inline double int_div(integer a, integer b) {
     return !a.z && !b.z ? ratio64(a.w,b.w) : big_ratio(a,b);
 }
-static inline double as_double(integer x) {
-    if (!x.z) return (double)x.w;
+static __attribute__((cold,noinline)) double wide_double(integer x) {
     if (mpz_sizeinbase(x.z,2)>1024) fail("OverflowError","int too large to convert to float");
     return big_ratio(x,small(1));
+}
+static inline double as_double(integer x) {
+    return x.z ? wide_double(x) : (double)x.w;
 }
 static inline integer parse_integer(text s, bool binary) {
     decimal d=parse_decimal(s,binary);

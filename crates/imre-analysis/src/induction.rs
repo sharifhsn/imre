@@ -11,12 +11,16 @@ use std::collections::HashMap;
 #[derive(Default)]
 pub(super) struct Limits {
     pub values: HashMap<Site, Interval>,
+    pub results: HashMap<Func, Interval>,
     pub elements: HashMap<Site, Interval>,
     pub builders: HashMap<Site, Site>,
 }
 impl Limits {
     pub fn is_empty(&self) -> bool {
-        self.values.is_empty() && self.elements.is_empty() && self.builders.is_empty()
+        self.values.is_empty()
+            && self.results.is_empty()
+            && self.elements.is_empty()
+            && self.builders.is_empty()
     }
 }
 

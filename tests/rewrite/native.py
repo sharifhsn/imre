@@ -2023,7 +2023,34 @@ SAME = {
 
 X = 2**63 - 1
 MIN = -(2**63)
+
+
+def signed_order():
+    rows = []
+    for a in (0, 1, -1, 2**63 - 1, -(2**63), 2**64, -(2**130), 2**130):
+        x = signed(a)
+        for b in (1, -7, 0, 2**130, 2**64, -(2**130), x, signed(signed(x + 1) - 1)):
+            y = signed(b)
+            rows.append((x == y, x != y, x < y, x > y, x <= y, x >= y))
+        rows.append((x in {0, 42}, x == 0, 0 < x, x < 0, x != 42, x >= 1, x <= 1))
+    return lines(*rows)
+
+
 CASES = {
+    "integer-order": (
+        """
+        def show(a,b):
+            print(a==b,a!=b,a<b,a>b,a<=b,a>=b)
+        for x in [0,1,-1,2**63-1,-2**63,2**64,-2**130,2**130]:
+            for y in [1,-7,0,2**130,2**64,-2**130]:
+                show(x,y)
+            show(x,x)
+            show(x+1-1,x)
+            print(x in {2**64,2**130,-2**130,42},x==0,0<x,x<0,x!=42,x>=1,x<=1)
+    """,
+        (),
+        signed_order(),
+    ),
     "hook-wide-len": (
         """
         class C:

@@ -273,11 +273,18 @@ impl Emit<'_> {
                 return Ok(format!("(({a}){symbol}({b}))"));
             }
             if x.ty.integer() && y.ty.integer() {
-                return Ok(format!(
-                    "(int_cmp({},{}){symbol}0)",
-                    self.as_int(x, Ty::INTEGER)?,
-                    self.as_int(y, Ty::INTEGER)?
-                ));
+                let (a, b) = (self.as_int(x, Ty::INTEGER)?, self.as_int(y, Ty::INTEGER)?);
+                // Emit the exact predicate. Reconstructing a three-way
+                // result hides comparisons against a known small value.
+                return Ok(match op {
+                    Eq => format!("int_equal({a},{b})"),
+                    Ne => format!("!int_equal({a},{b})"),
+                    Lt => format!("int_less({a},{b})"),
+                    Gt => format!("int_less({b},{a})"),
+                    Le => format!("!int_less({b},{a})"),
+                    Ge => format!("!int_less({a},{b})"),
+                    _ => unreachable!(),
+                });
             }
             let (int, float) = if x.ty == Ty::FLOAT { (y, a) } else { (x, b) };
             let cmp = if int.ty.small() {

@@ -43,11 +43,23 @@ impl Interval {
         let mut min = self.min.zip(rhs.min).map(|(a, b)| a.min(b));
         let mut max = self.max.zip(rhs.max).map(|(a, b)| a.max(b));
         if widen {
+            // Jump to the nearest sign boundary before an open end.
+            // This preserves zero as a loop exit without depending on
+            // the initial distance to it. Each end can cross each cut
+            // at most once. An actual overflow still opens that end.
             if min != self.min {
-                min = Self::full(wrap).min;
+                min = match min {
+                    Some(1..) => Some(1),
+                    Some(x @ (0 | i64::MIN)) => Some(x),
+                    _ => Self::full(wrap).min,
+                };
             }
             if max != self.max {
-                max = Self::full(wrap).max;
+                max = match max {
+                    Some(..=-1) => Some(-1),
+                    Some(x @ (0 | i64::MAX)) => Some(x),
+                    _ => Self::full(wrap).max,
+                };
             }
         }
         Self { min, max }
@@ -149,6 +161,20 @@ impl Interval {
         use Compare::*;
         let (lo, hi) = match (op, truth) {
             (Eq, true) | (Ne, false) => (peer.min, peer.max),
+            // Excluding an endpoint preserves convexity. Interior holes
+            // would require a disjunction. Never wrap an extreme bound.
+            (Ne, true) | (Eq, false) if let Some(x) = peer.single() => {
+                if self.single() == Some(x) {
+                    return None;
+                }
+                if self.min == Some(x) {
+                    (x.checked_add(1), None)
+                } else if self.max == Some(x) {
+                    (None, x.checked_sub(1))
+                } else {
+                    return Some(self);
+                }
+            }
             (Lt, true) | (Ge, false) => (None, peer.max.and_then(|x| x.checked_sub(1))),
             (Le, true) | (Gt, false) => (None, peer.max),
             (Gt, true) | (Le, false) => (peer.min.and_then(|x| x.checked_add(1)), None),

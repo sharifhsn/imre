@@ -10,7 +10,7 @@ use std::collections::VecDeque;
 #[derive(Default)]
 pub(super) struct Cell {
     pub users: Vec<Task>,
-    pub expansions: u8,
+    pub expansions: [u8; 2],
     pub diagnosed: bool,
 }
 

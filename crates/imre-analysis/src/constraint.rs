@@ -48,8 +48,19 @@ pub(super) fn refine(
         if lo <= hi {
             fact.interval = crate::Interval::new(lo, hi);
         }
-    } else if truth && same(test) {
-        *fact = fact.without(Kind::None).without(Kind::Unbound);
+    } else if same(test) {
+        if truth {
+            *fact = fact.without(Kind::None).without(Kind::Unbound);
+        }
+        // Truth is a comparison with zero only for actual integers.
+        // The operand, including a short-circuit value, keeps its kind.
+        if fact.kind().is_some_and(Kind::integer)
+            && let Some(bound) =
+                fact.interval
+                    .constrained(Compare::Ne, truth, crate::Interval::point(0))
+        {
+            fact.interval = bound;
+        }
     } else if let Op::Compare(op @ (Compare::Is | Compare::IsNot)) = body.op(test) {
         let args = body.args(test);
         if (same(args[0]) && body.op(args[1]) == Op::None)
@@ -104,6 +115,33 @@ pub(super) fn cuts(
     for (i, frame) in a.frames.iter().enumerate().filter(|(_, f)| f.reachable()) {
         let function = Func::at(i);
         let body = &p.function(function).body;
+        // Return cells are interprocedural joins, too. A sequence of
+        // ever wider exit ranges can exhaust the return budget even
+        // after all the operands themselves have become bounded.
+        if frame.result.kind() == Some(Kind::Int)
+            && !frame.result.interval.word()
+            && let std::collections::hash_map::Entry::Vacant(e) = limits.results.entry(function)
+        {
+            let result = body
+                .blocks()
+                .filter(|&b| frame.live(b))
+                .filter_map(|b| {
+                    let Term::Return(v) = body.term(b) else {
+                        return None;
+                    };
+                    let fact = frame.fact(v);
+                    Some(if fact.kind() == Some(Kind::Int) {
+                        fact.interval
+                    } else {
+                        crate::Interval::ALL
+                    })
+                })
+                .reduce(|a, b| a.union(b, false, false));
+            if let Some(interval) = result.filter(|i| i.word()) {
+                e.insert(interval);
+                changed = true;
+            }
+        }
         let mut candidates = std::collections::BTreeMap::new();
         for b in body.blocks().filter(|&b| frame.live(b)) {
             for edge in body.outgoing(b).filter(|&e| frame.taken(e)) {

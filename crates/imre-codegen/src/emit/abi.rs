@@ -360,7 +360,7 @@ fn table(out: &mut String, id: &str, key: Ty, item: Option<Ty>) -> ResultC<()> {
     let (hash, eq) = if key.span() {
         ("text_hash(key)", "text_cmp(e->key,key)==0")
     } else if key == Ty::INTEGER {
-        ("int_hash(key)", "int_cmp(e->key,key)==0")
+        ("int_hash(key)", "int_equal(e->key,key)")
     } else {
         ("key", "e->key==key")
     };

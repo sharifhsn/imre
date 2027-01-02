@@ -697,3 +697,30 @@ valid line-zero record. These are design discussions. No experimental
 LLVM switches are required here. Preserve the compiler's own ranges
 outside the hot representation. Join optimized PCs only to actual
 reported locations, and publish the unassigned share beside every map.
+
+## Integer joins and predicates
+
+[MLIR 196616](https://github.com/llvm/llvm-project/pull/196616) reports
+nontermination in practice when loop-carried ranges grow one step at a
+time. The merge can occur outside the operation callback. The follow-up
+[197050](https://github.com/llvm/llvm-project/pull/197050) discusses
+whether a generic framework hook earns its cost. Keep a budget at each
+semantic join, including call results and memory. For integer intervals
+count changes at each end independently. A late length upper bound
+must survive a long sequence of decreasing lower bounds. Jump first to
+a sign threshold, then open that end if evidence crosses it. Recompute
+bounded returns from every live return operand after convergence. This
+last step matters for two counters moving towards one another. A single
+return site can see many successively wider exit ranges.
+
+[MyPy 9148](https://github.com/python/mypy/pull/9148) documents a wrong
+ordered comparison after assuming an equality fast path applied to
+ordering. [CPython 150425](https://github.com/python/cpython/pull/150425)
+explores splitting full-width specializations into tiers. The discussion
+of [151290](https://github.com/python/cpython/pull/151290) and the small
+buffer cases in [163989](https://github.com/python/cpython/pull/163989)
+illustrate why the top digits and the sign matter. Imre normalizes after
+every wide operation. A word cannot equal a wide number. Ordering those
+two needs the wide sign. Two distinct wide allocations can compare equal.
+A shared immutable payload has identical value, and both word lanes are
+zero. Test both orders and both equal and unequal payload addresses.

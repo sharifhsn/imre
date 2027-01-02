@@ -190,3 +190,98 @@ fn post_construction_copy_cannot_alias_a_resize() {
     let n = result("def f():\n a=[1,2,3]\n b=list(a)\n b.append(4)\n return len(a)\nprint(f())");
     assert_eq!(n, Interval::point(3));
 }
+
+#[test]
+fn zero_tests_close_both_directions_of_a_countdown() {
+    for (initial, test, step) in [
+        ("len(a)", "n", "-=1"),
+        ("len(a)", "n!=0", "-=1"),
+        ("len(a)", "not n==0", "-=1"),
+        ("-len(a)", "0!=n", "+=1"),
+        ("-len(a)", "not not n", "+=1"),
+    ] {
+        let src = format!(
+            "def countdown(a):\n n={initial}\n while {test}:\n  n{step}\n return n\nimport sys\nprint(countdown(sys.argv))"
+        );
+        let (p, a) = analyze(&src);
+        let fun = Func::new(1);
+        assert_eq!(a.frame(fun).result.exact_int(), Some(0), "{test}");
+        let body = &p.function(fun).body;
+        for i in body.values() {
+            let fact = a.frame(fun).fact(i);
+            if fact.kind() == Some(Kind::Int) {
+                assert!(
+                    fact.interval.word(),
+                    "{} {:?} {:?}",
+                    test,
+                    body.op(i),
+                    fact.interval
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_nonzero_guard_does_not_prove_the_sign() {
+    let interval =
+        result("def f(x):\n if x: return x-1\n return 0\nprint(f(-9223372036854775808),f(1))");
+    assert!(!interval.word());
+    assert_eq!(
+        Interval::WORD.constrained(imre_ir::Compare::Ne, true, Interval::point(0)),
+        Some(Interval::WORD)
+    );
+    assert_eq!(
+        Interval::point(i64::MAX).constrained(
+            imre_ir::Compare::Ne,
+            true,
+            Interval::point(i64::MAX)
+        ),
+        None
+    );
+}
+
+#[test]
+fn thresholds_do_not_depend_on_the_distance_to_zero() {
+    for step in [1_i64, -1] {
+        let initial = -step * i64::MAX;
+        let text = format!(
+            "def f():\n n={initial}\n while n:\n  y=n\n  if y==13: y+=2\n  n+={step}\n return n\nprint(f())"
+        );
+        let (p, a) = analyze(&text);
+        let f = Func::new(1);
+        assert_eq!(a.frame(f).result.exact_int(), Some(0));
+        assert!(a.stats.transfers < 500);
+        let body = &p.function(f).body;
+        let v = body
+            .values()
+            .find(|&v| {
+                body.op(v) == Op::Augment(Binary::Add)
+                    && a.frame(f).fact(body.args(v)[1]).exact_int() == Some(step)
+            })
+            .unwrap();
+        let i = a.frame(f).fact(v).interval;
+        assert!(
+            i.word() && !i.excludes(0) && !i.excludes(initial + step),
+            "{i:?}"
+        );
+    }
+}
+
+#[test]
+fn stepping_past_zero_reopens_the_end() {
+    for (initial, step) in [(77, -2), (-77, 2)] {
+        let text = format!(
+            "import sys\ndef f(stop):\n n={initial}\n while n:\n  n+={step}\n  if n==stop: break\n return n\nprint(f(int(sys.argv[1])))"
+        );
+        let (p, a) = analyze(&text);
+        assert!(a.stats.transfers < 500);
+        let f = Func::new(1);
+        let body = &p.function(f).body;
+        let update = body
+            .values()
+            .find(|&v| matches!(body.op(v), Op::Augment(Binary::Add)))
+            .unwrap();
+        assert!(!a.frame(f).fact(update).interval.word());
+    }
+}

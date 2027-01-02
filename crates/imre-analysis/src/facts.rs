@@ -155,6 +155,7 @@ pub struct Statistics {
     /// Additional block transfers in the coarse solve, if replayed.
     pub preliminary_transfers: usize,
     pub bounded_values: usize,
+    pub bounded_results: usize,
     pub bounded_elements: usize,
     pub bounded_builders: usize,
     pub changes: usize,

@@ -97,6 +97,18 @@ def expected(a, b):
     )
     for value, ref in [(x, f), (a, g), (x, float(x)), (a, float(a))]:
         yield (value > ref) - (value < ref)
+    yield from (
+        (a > b) - (a < b),
+        a == b,
+        a < b,
+        b < a,
+        a == x,
+        b < x,
+        x < b,
+        True,
+        False,
+        True,
+    )
     yield from (f, g, float(a))
 
 
@@ -124,6 +136,9 @@ int main(void) {
         W(int_hash(a)); I(int_abs(a)); I(int_float(g));
         W(signcmp(word_float_cmp(x,f))); W(signcmp(int_float_cmp(a,g)));
         W(signcmp(word_float_cmp(x,(double)x))); W(signcmp(int_float_cmp(a,as_double(a))));
+        W(signcmp(int_cmp(a,b))); W(int_equal(a,b)); W(int_less(a,b)); W(int_less(b,a));
+        W(int_equal(a,small(x))); W(int_less(b,small(x))); W(int_less(small(x),b));
+        W(int_equal(a,a)); W(int_less(a,a)); W(int_equal(a,parse_integer(sa,false)));
         printf("%a %a %a\n",f,g,as_double(a));
     }
 }

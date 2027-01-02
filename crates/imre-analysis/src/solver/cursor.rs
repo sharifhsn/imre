@@ -3,7 +3,7 @@
 //! private traversal state. Each product has a separate tuple root.
 use super::{Key, Obs, Solver};
 use crate::{Adapter, Fact, Interval, Kind, Place, Site};
-use imre_ir::{Binary, Func, Term};
+use imre_ir::{Binary, Func};
 
 impl Solver<'_> {
     /// A view keeps its mapping alive and reuses its storage. Subscribe
@@ -58,18 +58,7 @@ impl Solver<'_> {
         self.publish(Key::Memory(Place::Sent(callee)), &Fact::of(Kind::None));
         let output = Place::Yielded(callee);
         self.watch(Key::Memory(output));
-        let mut item = self.out.slot(output);
-        if item.bottom() {
-            let body = &self.p.function(callee).body;
-            if !body
-                .blocks()
-                .any(|b| matches!(body.term(b), Term::Yield { .. }))
-            {
-                // Only syntactically dead yields, so no step can be ready.
-                // Give the unobservable payload a unit representation.
-                item = Fact::of(Kind::None);
-            }
-        }
+        let item = self.out.slot(output);
         self.write(Place::Element(site), &item);
         Fact::object(Kind::Iterator, site)
     }
@@ -90,7 +79,6 @@ impl Solver<'_> {
             return cursor;
         }
         self.advance(&cursor);
-        let mut result = Fact::of(Kind::None);
         let Some(roots) = target.sites.as_slice() else {
             return self.unknown(site, "unknown resume target");
         };
@@ -98,22 +86,57 @@ impl Solver<'_> {
             let Some(&Adapter::Generator(f)) = self.out.adapters.get(&s) else {
                 return self.unknown(site, "resume target is not a generator");
             };
-            match action {
-                Send => self.publish(Key::Memory(Place::Sent(f)), &args[0]),
-                Close => {
-                    // Closing an already closed generator or propagating
-                    // GeneratorExit yields None. A return in the close
-                    // continuation may supply a value since Python 3.13.
-                    self.watch(Key::Return(f));
-                    result.join(&self.out.frame(f).result, false, self.out.policy.wrap());
-                }
-                _ => {}
+            if action == Send {
+                self.publish(Key::Memory(Place::Sent(f)), &args[0]);
             }
         }
         if action == Close {
-            result
+            self.completion(&cursor)
         } else {
-            self.items(&cursor)
+            self.next_item(site, &cursor)
+        }
+    }
+
+    /// The normal result of an exhausted generator with no yield is
+    /// unreachable. Delay the unit placeholder until subscriptions have
+    /// converged, so it cannot pollute the item types of live producers.
+    pub(super) fn next_item(&mut self, site: Site, cursor: &Fact) -> Fact {
+        let item = self.items(cursor);
+        if item.bottom() && cursor.kind() == Some(Kind::Iterator) {
+            self.unresolved.insert(site, super::Pending::Failure);
+        }
+        item
+    }
+
+    pub(super) fn completion(&mut self, step: &Fact) -> Fact {
+        if let Some(roots) = step.sites.as_slice() {
+            for root in roots {
+                if let Some(&Adapter::Generator(f)) = self.out.adapters.get(root) {
+                    self.watch(Key::Return(f));
+                }
+            }
+        }
+        self.out.completion(step)
+    }
+
+    /// Delegation inspects the cursor obtained by iter(), never the
+    /// original iterable. A send into zip does not reach its inputs.
+    pub(super) fn forward_send(&mut self, site: Site, cursor: &Fact, input: &Fact) {
+        if input.kind() == Some(Kind::None) {
+            return;
+        }
+        let Some(roots) = cursor.sites.as_slice() else {
+            self.unknown(site, "unbounded delegation targets");
+            return;
+        };
+        for root in roots {
+            if let Some(&Adapter::Generator(f)) = self.out.adapters.get(root) {
+                self.publish(Key::Memory(Place::Sent(f)), input);
+            } else {
+                // The missing send attribute reports the exact cursor
+                // class. Only non-None sends can observe this metadata.
+                self.cursor_types(site, cursor);
+            }
         }
     }
 

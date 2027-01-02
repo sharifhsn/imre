@@ -858,3 +858,18 @@ on the development build preceding the dependency pin. These compare
 with CPython 3.14.5 at O0 and O3 under each integer policy.
 [Application and Black results](../../benchmarks/rewrite/README.md#synchronous-generator-frames)
 cover the unchanged executable matrix and remaining analysis gaps.
+
+## Delegation and structural list formatting
+
+`yield from` now has verified normal and exceptional paths with typed
+completion storage. Tests exposed a difference between no possible item
+and a real None, a method verifier that expected an impossible conversion
+on exhaustion and an invalid throw argument entering the child's handler.
+The regression tests retain these cases. Structural list formatting
+uses a checked writer and the existing element presentation machinery.
+
+174 Rust tests and strict Clippy passed. All 79 targeted native programs
+(31 prior generator cases and 48 new ones) passed ASan and UBSan
+together with both policies at O0 and O3. The
+[Black and application comparisons](../../benchmarks/rewrite/README.md#delegating-generators)
+include the unresolved diagnostic count. This is a selective run.

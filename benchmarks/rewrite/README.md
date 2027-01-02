@@ -1343,3 +1343,27 @@ required a 210 s edit build with two build jobs on this host. The following
 test build took 25 s and checking the new dependency for Clippy took 52 s.
 Those costs include recompiling fork dependencies. A source edit within
 the same dependency revision reuses them.
+
+## Delegating generators
+
+[Four interleaved pairs](black-delegation.json) compare `fa42976f7`
+with delegation on the same entry, site, stdlib and CPU. During this
+run other cores handled sanitizer tests. The probe flags different
+dumps and diagnostics. After normalizing generated IDs, sorted
+diagnostics agree exactly (889 sites). One additional definition
+is indexed. Reachability remains 360 functions, 1656 blocks, 1962
+calls and 11546 slots. Existing module initialization failures still
+prevent reaching the formatter.
+
+| Median | Ordinary yields | Including delegation |
+| --- | ---: | ---: |
+| Frontend | 2.308 s | 2.201 s |
+| Verify | 116 ms | 103 ms |
+| Analyze | 2.021 s | 2.078 s |
+| Wall | 4.492 s | 4.531 s |
+| Peak RSS | 191552 KiB | 194110 KiB |
+
+The seven-application matrix described above produced 14 identical
+executables again. These programs do not stress delegation. The native
+tests exercise it with nested, recursive and partially exhausted
+generators, list mutation, shared iterators and exceptional exits.

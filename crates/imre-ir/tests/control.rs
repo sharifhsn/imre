@@ -262,3 +262,41 @@ fn inactive_or_missing_instruction_cannot_carry_a_handler_input() {
         rejection(b, "active exception unavailable");
     }
 }
+
+#[test]
+fn completion_requires_the_exact_delegated_exhaustion_edge() {
+    for mode in 0..4 {
+        let mut b = Builder::new();
+        let it = b.param(ENTRY, S);
+        let nil = b.emit(ENTRY, Op::None, &[], S);
+        let step = if mode == 1 {
+            b.emit(ENTRY, Op::Advance, &[it], S)
+        } else {
+            b.emit(ENTRY, Op::Delegate(Resume::Send), &[it, nil], S)
+        };
+        let other = if mode == 2 {
+            b.emit(ENTRY, Op::Delegate(Resume::Send), &[it, nil], S)
+        } else {
+            step
+        };
+        let condition = b.emit(ENTRY, Op::Ready, &[other], S);
+        let some = b.block();
+        let end = b.block();
+        let yes = b.edge(some, &[]);
+        let no = b.edge(end, &[]);
+        b.end(ENTRY, Term::Branch { condition, yes, no }, S);
+        for block in [some, end] {
+            let value = if (block == end) == (mode != 3) {
+                b.emit(block, Op::Completion, &[step], S)
+            } else {
+                nil
+            };
+            b.end(block, Term::Return(value), S);
+        }
+        if mode == 0 {
+            verify_body(&b.finish().unwrap()).unwrap();
+        } else {
+            rejection(b, "completion without delegation exhaustion");
+        }
+    }
+}

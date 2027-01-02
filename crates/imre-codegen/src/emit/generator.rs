@@ -33,6 +33,13 @@ pub(super) fn frame(p: &Plan<'_>, f: Func, id: &str, out: &mut String) {
     .unwrap();
 }
 
+struct Drive {
+    result: String,
+    completion: String,
+    item: View,
+    value: View,
+}
+
 impl Emit<'_> {
     /// Adapter routines thread the *current caller's* active exception
     /// only where one of their producers can inspect it.
@@ -105,15 +112,28 @@ impl Emit<'_> {
         Ok(())
     }
 
-    /// Explicit consumers can observe the completion value. A loop
-    /// uses advance() instead, without materializing a StopIteration.
-    pub(super) fn resume_method(
+    /// Validate throw's argument before entering the target. A TypeError
+    /// here must leave the suspended body and its handlers untouched.
+    fn injected(&self, x: &View) -> ResultC<String> {
+        self.each(x,|arm|match self.layout(arm.ty){
+            Layout::Exception | Layout::Target(imre_analysis::Kind::Native(Builtin::Error(_)),_) => self.as_error(arm),
+            _=>self.class_of(arm,|k,_|{
+                let name=k.class_name(self.p.program).ok_or("throw argument with unknown class")?;
+                let message=quoted(&format!("exceptions must be classes or instances deriving from BaseException, not {name}"));
+                Ok(format!(r#"(fail("TypeError",{message}),(im_error){{}})"#))
+            })
+        })
+    }
+
+    /// One call sequence for explicit methods and the delegation loop.
+    /// The caller chooses whether to expose or discard the return channel.
+    fn drive(
         &self,
         action: imre_analysis::GeneratorOp,
         args: &[View],
-        dst: &View,
+        label: &str,
         out: &mut String,
-    ) -> ResultC<String> {
+    ) -> ResultC<Drive> {
         use imre_analysis::GeneratorOp::*;
         let cursor = &args[0];
         let Layout::Iterator {
@@ -123,11 +143,7 @@ impl Emit<'_> {
         else {
             return Err("generator operation needs a resumable cursor".into());
         };
-        if action == Iter {
-            return self.convert(cursor, dst.ty);
-        }
         let g = &self.p.generators[f];
-        let label = &dst.code;
         let id = t(cursor.ty);
         let result = format!("step_{label}");
         let completion = format!("finished_{label}");
@@ -144,7 +160,7 @@ impl Emit<'_> {
         let injected = match action {
             Throw | Close => {
                 let value = if action == Throw {
-                    self.as_error(&args[1])?
+                    self.injected(&args[1])?
                 } else {
                     unwind::error(ErrorClass::GeneratorExit, "(text){\"\",0}")
                 };
@@ -155,19 +171,139 @@ impl Emit<'_> {
         };
         let close = action == Close;
         writeln!(out," struct completed_{id} {completion}={{0}}; {} {result}=resume_{id}({}, {sent}, {injected}, {close}, &{completion}{extra});",t(self.step_ty(g.item)?),cursor.code).unwrap();
-        let value = View::new(g.completion, format!("{completion}.value"));
+
         if close {
             writeln!(
                 out,
                 r#" if ({result}.ready) fail("RuntimeError","generator ignored GeneratorExit");"#
             )
             .unwrap();
+        }
+        Ok(Drive {
+            item: View::new(g.item, format!("{result}.item")),
+            value: View::new(g.completion, format!("{completion}.value")),
+            result,
+            completion,
+        })
+    }
+
+    pub(super) fn close_delegate(&self, cursor: &View, out: &mut String) -> ResultC<()> {
+        if matches!(
+            self.layout(cursor.ty),
+            Layout::Iterator {
+                source: Traversal::Generator(_),
+                ..
+            }
+        ) {
+            out.push_str(" {\n");
+            self.drive(
+                imre_analysis::GeneratorOp::Close,
+                std::slice::from_ref(cursor),
+                "delegated_close",
+                out,
+            )?;
+            out.push_str(" }\n");
+        }
+        Ok(())
+    }
+
+    /// A delegate handles injected exceptions before the delegator.
+    /// GeneratorExit runs its close protocol and is then re-raised in
+    /// the parent, with the parent's original exception and message.
+    pub(super) fn delegate(
+        &self,
+        channel: Resume,
+        args: &[View],
+        dst: &View,
+        out: &mut String,
+    ) -> ResultC<()> {
+        use imre_analysis::GeneratorOp;
+        let cursor = &args[0];
+        let payload = &args[1];
+        let label = &dst.code;
+        let Layout::Iterator { source, .. } = self.layout(cursor.ty) else {
+            return Err("invalid delegate".into());
+        };
+        if !matches!(source, Traversal::Generator(_)) {
+            if channel == Resume::Throw {
+                writeln!(out, " raise_error({});", payload.code).unwrap();
+                return Ok(());
+            }
+            if payload.ty != Ty::NONE {
+                let nonempty = self.each(payload, |x| Ok((x.ty != Ty::NONE).to_string()))?;
+                let message = self.class_of(cursor, |k, _| {
+                    let name = k
+                        .class_name(self.p.program)
+                        .ok_or("missing iterator class")?;
+                    Ok(quoted(&format!("'{name}' object has no attribute 'send'")))
+                })?;
+                writeln!(out, r#" if ({nonempty}) fail("AttributeError",{message});"#).unwrap();
+            }
+            writeln!(out, " {label}={};", self.advance(cursor.ty, &cursor.code)).unwrap();
+            return Ok(());
+        }
+        let action = match channel {
+            Resume::Send => GeneratorOp::Send,
+            Resume::Throw => {
+                writeln!(
+                    out,
+                    r#" if (!strcmp(({}).name,"GeneratorExit")) {{"#,
+                    payload.code
+                )
+                .unwrap();
+                self.close_delegate(cursor, out)?;
+                writeln!(out, " raise_error({}); }}", payload.code).unwrap();
+                GeneratorOp::Throw
+            }
+        };
+        let Drive {
+            result,
+            completion,
+            item: _,
+            value,
+        } = self.drive(action, args, label, out)?;
+        let Layout::Step {
+            completion: dest, ..
+        } = *self.layout(dst.ty)
+        else {
+            return Err("invalid delegation step".into());
+        };
+        if dest == Ty::NONE {
+            writeln!(out, " {label}={result};").unwrap();
+        } else {
+            let yes = self.convert(&value, dest)?;
+            let no = self.convert(&View::new(Ty::NONE, "0"), dest)?;
+            writeln!(out," {label}.ready={result}.ready; if ({label}.ready) {label}.item={result}.item; else {label}.done={completion}.returned?({yes}):({no});").unwrap();
+        }
+        Ok(())
+    }
+
+    /// Explicit consumers can observe the completion value. A loop
+    /// uses advance() instead, without materializing a StopIteration.
+    pub(super) fn resume_method(
+        &self,
+        action: imre_analysis::GeneratorOp,
+        args: &[View],
+        dst: &View,
+        out: &mut String,
+    ) -> ResultC<String> {
+        use imre_analysis::GeneratorOp::*;
+        if action == Iter {
+            return self.convert(&args[0], dst.ty);
+        }
+        let Drive {
+            result,
+            completion,
+            item,
+            value,
+        } = self.drive(action, args, &dst.code, out)?;
+        if action == Close {
             let yes = self.convert(&value, dst.ty)?;
             let no = self.convert(&View::new(Ty::NONE, "0"), dst.ty)?;
             return Ok(format!("({completion}.returned?({yes}):({no}))"));
         }
         writeln!(out, " if (!{result}.ready) {{").unwrap();
-        if g.completion != Ty::NONE {
+        if value.ty != Ty::NONE {
             let text = self.each(&value, |arm| {
                 if arm.ty == Ty::NONE {
                     Ok("(text){\"\",0}".into())
@@ -182,7 +318,7 @@ impl Emit<'_> {
             .unwrap();
         }
         out.push_str(" fail(\"StopIteration\",\"\"); }\n");
-        self.convert(&View::new(g.item, format!("{result}.item")), dst.ty)
+        self.demanded_item(&item, dst.ty)
     }
 
     pub(super) fn resume_switch(&self, out: &mut String) -> ResultC<()> {

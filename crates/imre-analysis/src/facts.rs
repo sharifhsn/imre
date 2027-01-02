@@ -288,6 +288,22 @@ impl Analysis {
         self.memory.get(&place).cloned().unwrap_or_default()
     }
 
+    /// A generator can already have been exhausted through an alias.
+    /// Only the drive that finishes its body sees the return payload.
+    /// Normal iterators and subsequent drives complete with None.
+    pub fn completion(&self, cursor: &Fact) -> Fact {
+        let Some(roots) = cursor.sites.as_slice() else {
+            return Fact::unknown();
+        };
+        let mut result = Fact::of(Kind::None);
+        for root in roots {
+            if let Some(&crate::Adapter::Generator(f)) = self.adapters.get(root) {
+                result.join(&self.frame(f).result, false, self.policy.wrap());
+            }
+        }
+        result
+    }
+
     /// Bounds that hold at every use of this list. Never base a physical
     /// access on a partial answer from the subscribing solver. A missing
     /// allocation, unknown effect or possible resize defeats this proof.

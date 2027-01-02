@@ -261,7 +261,10 @@ impl<'a> Selector<'a> {
                     let Layout::Iterator { item, .. } = self.types.get(base) else {
                         return Err("step of non-iterator".into());
                     };
-                    self.types.insert(Layout::Step(*item))
+                    self.types.insert(Layout::Step {
+                        item: *item,
+                        completion: Ty::NONE,
+                    })
                 } else {
                     base
                 }
@@ -288,11 +291,14 @@ impl<'a> Selector<'a> {
     pub(super) fn generator(&mut self, f: imre_ir::Func) -> Result<(Ty, Ty), String> {
         let output = self.a.slot(Place::Yielded(f));
         let item = if output.bottom() {
-            Ty::NONE
+            Ty::ERASED
         } else {
             self.choose(&output)?
         };
-        self.types.insert(Layout::Step(item));
+        self.types.insert(Layout::Step {
+            item,
+            completion: Ty::NONE,
+        });
         let ty = self.types.insert(Layout::Iterator {
             source: Traversal::Generator(f),
             item,
@@ -424,7 +430,10 @@ impl<'a> Selector<'a> {
                             .collect::<Result<Box<_>, _>>()?,
                     ),
                 };
-                self.types.insert(Layout::Step(item));
+                self.types.insert(Layout::Step {
+                    item,
+                    completion: Ty::NONE,
+                });
                 let mut class: Option<imre_analysis::ClassShape> = None;
                 for &s in self.groups.members(root) {
                     if let Some(&shape) = self.a.cursor_classes.get(&s) {

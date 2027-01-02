@@ -77,7 +77,13 @@ pub enum Op {
     Project(u32),
     Iter,
     Advance,
+    /// Drive an iterator on behalf of a delegating generator. Unlike a
+    /// loop step, an exhausted delegation transports a completion value.
+    Delegate(Resume),
+    /// Close the delegated iterator if supported. Its return is ignored.
+    CloseDelegate,
     Ready,
+    Completion,
     Item,
     /// Read the pending exception at a handler entry.
     Exception,
@@ -90,6 +96,12 @@ pub enum Op {
     Sent,
     /// A reachable source construct without native semantics is a diagnostic.
     Unsupported(Symbol),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Resume {
+    Send,
+    Throw,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -342,6 +354,8 @@ impl Op {
             self,
             Self::Call
                 | Self::Advance
+                | Self::Delegate(_)
+                | Self::CloseDelegate
                 | Self::SetIndex
                 | Self::CallNamed(_)
                 | Self::Import(_)
@@ -375,6 +389,7 @@ impl Op {
                 | Matches(_)
                 | FitsIndex(_)
                 | Ready
+                | Completion
                 | Item
                 | Exception
                 | ActiveError
@@ -392,9 +407,9 @@ impl Op {
             Matches(_) | FitsIndex(_) | Format(_) | Special(_) | Require(_) | Output
             | ListBuilder | ReadLocal(_) | ReadName(_) | StoreGlobal(_) | Get(_) | From(_)
             | Delete(_) | Unary(_) | Truth | Unpack(_) | Iter | Advance | Ready | Item
-            | Project(_) | ReadCell | DeleteCell => arity == 1,
-            Handles | Fallback | Set(_) | Binary(_) | Augment(_) | Compare(_) | Index
-            | DeleteIndex | StoreCell => arity == 2,
+            | Completion | CloseDelegate | Project(_) | ReadCell | DeleteCell => arity == 1,
+            Delegate(_) | Handles | Fallback | Set(_) | Binary(_) | Augment(_) | Compare(_)
+            | Index | DeleteIndex | StoreCell => arity == 2,
             LoadGlobal(_) => arity <= 1,
             SetIndex => arity == 3,
             Call | CallNamed(_) => arity >= 1,

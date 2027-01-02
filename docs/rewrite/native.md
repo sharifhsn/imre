@@ -634,3 +634,34 @@ traceback preservation, arbitrary generator introspection, asynchronous
 execution and open sets of factory targets remain outside this subset.
 Observable exception text for supported scalar and tuple returns is
 covered separately from typed inter-generator completion.
+
+## Delegation and exhaustion
+
+A `yield from` expression obtains its cursor once. It has one logical
+suspension shared by the send and throw paths. Each drive produces an
+item or a completion. The SSA verifier checks that each projection
+follows the appropriate edge of a readiness test on the same step.
+This permits the two payloads to overlap in storage. An ordinary
+loop or a delegation with unit completion pays for just the ready bit
+and item. Actual returns can have a different representation from
+both sent and yielded values.
+
+When a generator has no reachable yield, its item slot is erased.
+A real `yield None` has a live unit slot. Readiness starts with
+the exhausted branch for an ungrounded generator item and subscribes
+to producers. The first published item admits the success edge.
+The verifier checks erased channels against live suspensions. An
+exhausted step still executes effects and may return a value or fail.
+
+A child may handle a thrown exception by yielding again, returning or
+raising. Throwing GeneratorExit performs a plain close of the child
+first and then raises the original exception inside the parent.
+Closing an ordinary native sequence cursor is a no-op. An explicit
+non-None send to it reports its actual iterator class. Invalid throw
+arguments are rejected before changing the suspended state.
+
+Lists of supported scalar, tuple, list and finite variant elements use
+the same presentation path for print, str, repr, ascii and formatting.
+A checked byte writer is included only for reachable formatting of a
+variable-length sequence. Arbitrary hooks inside containers, recursive
+container repr and lazy finalization on abandonment are still open.

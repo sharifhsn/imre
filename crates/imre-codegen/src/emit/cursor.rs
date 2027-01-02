@@ -4,10 +4,26 @@
 use super::*;
 
 impl Emit<'_> {
+    /// Never read the placeholder of an uninhabited item channel. Keep
+    /// a checked failure for malformed state, including in release builds.
+    pub(super) fn demanded_item(&self, item: &View, dst: Ty) -> ResultC<String> {
+        if item.ty == Ty::ERASED {
+            Ok(format!(
+                r#"(fail("RuntimeError","missing iterator payload"),({}){{0}})"#,
+                t(dst)
+            ))
+        } else {
+            self.convert(item, dst)
+        }
+    }
+
     pub(super) fn step_ty(&self, item: Ty) -> ResultC<Ty> {
         self.p
             .types
-            .lookup(&Layout::Step(item))
+            .lookup(&Layout::Step {
+                item,
+                completion: Ty::NONE,
+            })
             .ok_or_else(|| "missing cursor step type".into())
     }
 

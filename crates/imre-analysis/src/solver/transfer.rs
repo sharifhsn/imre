@@ -404,14 +404,35 @@ impl Solver<'_> {
                 }
             }
             Op::Iter => self.iterator(site, &args[0]),
-            Op::Advance => {
+            Op::CloseDelegate => {
                 self.advance(&args[0]);
+                none()
+            }
+            Op::Advance | Op::Delegate(_) => {
+                self.advance(&args[0]);
+                if op == Op::Delegate(imre_ir::Resume::Send) {
+                    self.forward_send(site, &args[0], &args[1]);
+                }
                 Fact {
                     sites: args[0].sites.clone(),
                     ..Fact::of(Kind::Step)
                 }
             }
             Op::Ready => {
+                // Only an actual yield can make a generator ready. Start
+                // with the exhaustion path and subscribe to every item
+                // cell. Once a producer publishes even None, both edges
+                // become live. This grounds recursive delegation while
+                // keeping code after a dead yield out of the item ABI.
+                if let Some(roots) = args[0].sites.as_slice()
+                    && !roots.is_empty()
+                    && roots.iter().all(|r| {
+                        matches!(self.out.adapters.get(r), Some(crate::Adapter::Generator(_)))
+                    })
+                    && self.each(&args[0], Place::Element).bottom()
+                {
+                    return Fact::boolean(Some(false));
+                }
                 // A mapping with no possible entries has no key or payload
                 // type, even when its items view has a product root. Filter
                 // only those cursors. An apparently empty induction range
@@ -421,7 +442,15 @@ impl Solver<'_> {
                     && !self.out.adapters.contains_key(&root)
                 {
                     let source = self.read(Place::IteratorSource(root));
-                    if matches!(source.kind(), Some(Kind::Dict | Kind::DictView(_))) {
+                    let body = &self.p.function(site.function).body;
+                    let delegate = matches!(body.op(body.args(site.value)[0]), Op::Delegate(_));
+                    if matches!(source.kind(), Some(Kind::Dict | Kind::DictView(_)))
+                        || delegate
+                            && matches!(
+                                source.kind(),
+                                Some(Kind::List | Kind::Set | Kind::Tuple(_))
+                            )
+                    {
                         let Some(n) = self.cardinality(&source) else {
                             return Fact::default();
                         };
@@ -433,6 +462,7 @@ impl Solver<'_> {
                 Fact::boolean(None)
             }
             Op::Item => self.each(&args[0], Place::Element),
+            Op::Completion => self.completion(&args[0]),
             Op::ActiveError => {
                 self.effect(Obs::Read(Place::HandledError));
                 Fact::of(Kind::Exception)

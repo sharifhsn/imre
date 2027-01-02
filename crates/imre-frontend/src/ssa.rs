@@ -2,7 +2,7 @@
 //! creates an incomplete parameter. Link it to each predecessor's final
 //! definition once all control flow is present. The queue also handles loops
 //! and long chains without recursive calls or copying entire environments.
-use imre_ir::{BlockId, Body, Builder, EdgeId, Op, Span, Symbol, Term, Unwind, Value};
+use imre_ir::{BlockId, Body, Builder, EdgeId, Op, Resume, Span, Symbol, Term, Unwind, Value};
 use std::collections::HashMap;
 use ty_python_core::FileScopeId;
 
@@ -135,7 +135,7 @@ impl Ssa {
     /// All three edges see the bindings at the yield. Throw and close
     /// inject an exception at that point, so the existing lexical unwind
     /// stack owns finally clauses and handler selection on every route.
-    pub fn suspend(&mut self, value: Value, at: Span) -> Value {
+    fn yield_edges(&mut self, value: Value, at: Span) -> [BlockId; 3] {
         let next = self.block();
         let error = self.block();
         let exit = self.block();
@@ -151,6 +151,11 @@ impl Ssa {
             },
             at,
         );
+        [next, error, exit]
+    }
+
+    pub fn suspend(&mut self, value: Value, at: Span) -> Value {
+        let [next, error, exit] = self.yield_edges(value, at);
         for b in [error, exit] {
             self.enter(b);
             let exception = self.emit(Op::Exception, &[], at);
@@ -158,6 +163,52 @@ impl Ssa {
         }
         self.enter(next);
         self.emit(Op::Sent, &[], at)
+    }
+
+    /// PEP 380. Iterate the original operand once. Each drive either
+    /// yields another item, finishes the expression, or raises through
+    /// the containing lexical handler. A completion is never an item.
+    pub fn delegate(&mut self, cursor: Value, at: Span) -> Value {
+        let send = self.block();
+        let suspend = self.block();
+        let done = self.block();
+        let input = self.builder.param(send, at);
+        let item = self.builder.param(suspend, at);
+        let result = self.builder.param(done, at);
+        let seed = self.emit(Op::None, &[], at);
+        self.jump(send, &[seed], at);
+
+        self.enter(suspend);
+        let [next, error, exit] = self.yield_edges(item, at);
+        self.enter(next);
+        let sent = self.emit(Op::Sent, &[], at);
+        self.jump(send, &[sent], at);
+
+        self.enter(exit);
+        let exception = self.emit(Op::Exception, &[], at);
+        self.emit(Op::CloseDelegate, &[cursor], at);
+        self.raise(exception, at);
+
+        for (block, channel) in [(send, Resume::Send), (error, Resume::Throw)] {
+            self.enter(block);
+            let payload = match channel {
+                Resume::Send => input,
+                Resume::Throw => self.emit(Op::Exception, &[], at),
+            };
+            let step = self.emit(Op::Delegate(channel), &[cursor, payload], at);
+            let ready = self.emit(Op::Ready, &[step], at);
+            let yielded = self.block();
+            let exhausted = self.block();
+            self.branch(ready, yielded, exhausted, at);
+            self.enter(yielded);
+            let value = self.emit(Op::Item, &[step], at);
+            self.jump(suspend, &[value], at);
+            self.enter(exhausted);
+            let value = self.emit(Op::Completion, &[step], at);
+            self.jump(done, &[value], at);
+        }
+        self.enter(done);
+        result
     }
 
     pub fn branch(&mut self, condition: Value, yes: BlockId, no: BlockId, at: Span) {

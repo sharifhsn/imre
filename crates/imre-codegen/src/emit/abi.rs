@@ -9,6 +9,7 @@ pub(super) struct Modules {
     pub(super) wide: bool,
     random: bool,
     strings: bool,
+    writer: bool,
     repr: bool,
     quote_bytes: bool,
     pack: bool,
@@ -49,13 +50,10 @@ impl Modules {
             wide |= match layout {
                 Variant(tags) => tags.iter().any(|(_, ty)| *ty == Ty::INTEGER),
                 Tuple(ts) | Slice(ts) => ts.contains(&Ty::INTEGER),
-                Frozen(t)
-                | Cell(t)
-                | List(t, _)
-                | Set(t)
-                | Range(t)
-                | Step(t)
-                | Iterator { item: t, .. } => *t == Ty::INTEGER,
+                Frozen(t) | Cell(t) | List(t, _) | Set(t) | Range(t) | Iterator { item: t, .. } => {
+                    *t == Ty::INTEGER
+                }
+                Step { item, completion } => *item == Ty::INTEGER || *completion == Ty::INTEGER,
                 Dict(k, v, _) => *k == Ty::INTEGER || *v == Ty::INTEGER,
                 _ => false,
             };
@@ -73,6 +71,7 @@ impl Modules {
                 )
             });
         let mut strings = false;
+        let mut writer = false;
         let mut repr = false;
         let mut quote_bytes = false;
         let mut pack = false;
@@ -108,13 +107,14 @@ impl Modules {
                             )
                     ) {
                         for &v in body.args(Value::at(index)) {
-                            tuple_format(
+                            sequence_format(
                                 &p.types,
                                 plan.ty(v),
                                 false,
                                 &mut strings,
                                 &mut repr,
                                 &mut quote_bytes,
+                                &mut writer,
                             );
                         }
                     }
@@ -182,13 +182,14 @@ impl Modules {
                                 if completion != Ty::NONE {
                                     strings = true;
                                     quote_bytes |= completion == Ty::BYTES;
-                                    tuple_format(
+                                    sequence_format(
                                         &p.types,
                                         completion,
                                         false,
                                         &mut strings,
                                         &mut repr,
                                         &mut quote_bytes,
+                                        &mut writer,
                                     );
                                 }
                             }
@@ -217,6 +218,7 @@ impl Modules {
             handlers,
             caught_literals,
             strings,
+            writer,
             slices,
             strided_text,
             list_mutation,
@@ -258,6 +260,9 @@ impl Modules {
         }
         if self.strings {
             out.push_str(include_str!("../../runtime/text.h"));
+        }
+        if self.writer {
+            out.push_str(include_str!("../../runtime/text_writer.h"));
         }
         if self.pack {
             out.push_str(include_str!("../../runtime/bytes_pack.h"));
@@ -316,7 +321,15 @@ impl Modules {
                 }
                 Range(item) => format!("struct {{ {} start, stop, step; }}", t(*item)),
                 Iterator { .. } | List(..) | Set(_) | Dict(..) => format!("struct obj_{id} *"),
-                Step(item) => format!("struct {{ bool ready; {} item; }}", t(*item)),
+                Step {
+                    item,
+                    completion: Ty::NONE,
+                } => format!("struct {{ bool ready; {} item; }}", t(*item)),
+                Step { item, completion } => format!(
+                    "struct {{ bool ready; union {{ {} item; {} done; }}; }}",
+                    t(*item),
+                    t(*completion)
+                ),
                 Variant(tags) => {
                     let mut payload = String::new();
                     for (i, &(_, part)) in tags.iter().enumerate() {
@@ -431,27 +444,33 @@ impl Modules {
     }
 }
 
-// A tuple always formats its children using repr, including for str
-// and print. Follow just the immutable, statically bounded parts.
-fn tuple_format(
+// Containers format their children using repr even for str and print.
+// Walk the finite layout graph. Only dynamic lengths need a writer.
+fn sequence_format(
     types: &Types,
     ty: Ty,
     nested: bool,
     strings: &mut bool,
     repr: &mut bool,
     bytes: &mut bool,
+    writer: &mut bool,
 ) {
     match types.get(ty) {
         Layout::Variant(arms) => {
             for &(_, part) in arms {
-                tuple_format(types, part, nested, strings, repr, bytes);
+                sequence_format(types, part, nested, strings, repr, bytes, writer);
             }
         }
         Layout::Tuple(fields) => {
             *strings = true;
             for &part in fields {
-                tuple_format(types, part, true, strings, repr, bytes);
+                sequence_format(types, part, true, strings, repr, bytes, writer);
             }
+        }
+        Layout::List(item, _) => {
+            *strings = true;
+            *writer = true;
+            sequence_format(types, *item, true, strings, repr, bytes, writer);
         }
         Layout::Text if nested => *repr = true,
         Layout::Bytes if nested => *bytes = true,
@@ -465,7 +484,8 @@ pub(super) fn pointer_free(types: &Types, ty: Ty) -> bool {
         None | Erased | Bool | Word | Float | Unbound | Argv => true,
         Tuple(ts) | Slice(ts) => ts.iter().all(|&t| pointer_free(types, t)),
         Variant(tags) => tags.iter().all(|&(_, t)| pointer_free(types, t)),
-        Frozen(t) | Target(_, t) | Range(t) | Step(t) => pointer_free(types, *t),
+        Frozen(t) | Target(_, t) | Range(t) => pointer_free(types, *t),
+        Step { item, completion } => pointer_free(types, *item) && pointer_free(types, *completion),
         _ => false,
     }
 }

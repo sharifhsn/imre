@@ -103,10 +103,18 @@ pub fn verify_body(body: &Body) -> Result<Graph, String> {
                 Op::Sent if preds.is_empty() || !preds.iter().all(|e| resume[e.index()]) => {
                     return Err(format!("sent value outside resume in {b:?}"));
                 }
-                Op::Ready | Op::Item if body.op(args[0]) != Op::Advance => {
+                Op::Ready | Op::Item
+                    if !matches!(body.op(args[0]), Op::Advance | Op::Delegate(_)) =>
+                {
                     return Err(format!("invalid step projection at {v:?}"));
                 }
-                Op::Item if !item_edge(body, &graph, b, args[0]) => {
+                Op::Completion
+                    if !matches!(body.op(args[0]), Op::Delegate(_))
+                        || !projection_edge(body, &graph, b, args[0], false) =>
+                {
+                    return Err(format!("completion without delegation exhaustion at {v:?}"));
+                }
+                Op::Item if !projection_edge(body, &graph, b, args[0], true) => {
                     return Err(format!("item without success edge at {v:?}"));
                 }
                 _ => (),
@@ -122,13 +130,13 @@ pub fn verify_body(body: &Body) -> Result<Graph, String> {
     Ok(graph)
 }
 
-// An Item is the unwrapped payload on the non-exhausted branch. This
-// invariant is part of the iterator protocol, independent of its storage.
-fn item_edge(body: &Body, graph: &Graph, b: BlockId, step: Value) -> bool {
+// The two payloads can overlap in storage. Each projection must follow
+// the corresponding edge of a readiness test on this exact step.
+fn projection_edge(body: &Body, graph: &Graph, b: BlockId, step: Value, ready: bool) -> bool {
     !graph.incoming(b).is_empty()
         && graph.incoming(b).iter().all(|&edge| {
-            matches!(body.term(graph.source(edge)), Term::Branch { condition, yes, .. }
-            if yes == edge && body.values().len() > condition.index()
+            matches!(body.term(graph.source(edge)), Term::Branch { condition, yes, no }
+            if (if ready { yes } else { no }) == edge && body.values().len() > condition.index()
                 && body.op(condition) == Op::Ready && body.args(condition) == [step])
         })
 }

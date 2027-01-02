@@ -1811,3 +1811,55 @@ fn ambient_error_flows_to_the_consumer_not_the_factory() {
     assert!(consume.resumes.values().all(|targets| targets.contains(&f)));
     assert!(imre_layout::lower(&p, &a).is_ok());
 }
+
+#[test]
+fn delegated_transport_separates_item_send_and_completion() {
+    use imre_layout::{Action, Layout, Ty};
+    let p = program(
+        "def child():\n x=yield 1\n print(x)\n return 'done'\ndef parent():\n return (yield from child())\ng=parent()\nprint(next(g))\ng.send(False)",
+    );
+    let child = Func::new(1);
+    let parent = Func::new(2);
+    for policy in [Integers::Python, Integers::Wrap64] {
+        let a = solve(&p, policy);
+        assert!(a.slot(Place::Sent(child)).has(Kind::Bool));
+        assert_eq!(a.slot(Place::Yielded(parent)).exact_int(), Some(1));
+        assert!(a.frame(parent).result.has(Kind::Str) && a.frame(parent).result.has(Kind::None));
+        assert_eq!(a.frame(parent).resumes.len(), 3);
+        let mut plan = imre_layout::lower(&p, &a).unwrap();
+        let code = &p.function(parent).body;
+        let op = code
+            .values()
+            .find(|&v| code.op(v) == Op::Delegate(Resume::Send))
+            .unwrap();
+        let Layout::Step { item, completion } = *plan.types.get(plan.body(parent).ty(op)) else {
+            panic!()
+        };
+        assert_eq!(item, Ty::WORD);
+        assert!(matches!(plan.types.get(completion), Layout::Variant(_)));
+        let inst = plan.bodies[parent.index()].as_mut().unwrap().values[op.index()]
+            .as_mut()
+            .unwrap();
+        inst.action = Action::Delegate(Resume::Throw);
+        assert!(
+            imre_layout::check(&plan)
+                .unwrap_err()
+                .message
+                .contains("channel mismatch")
+        );
+    }
+}
+
+#[test]
+fn exhaustion_is_distinct_from_a_yielded_none() {
+    use imre_layout::Ty;
+    let p = program(
+        "def empty():\n if False: yield 1\n return 4\ndef actual():\n yield None\nnext(empty(),8)\nnext(actual(),8)",
+    );
+    let a = solve(&p, Integers::Python);
+    let plan = imre_layout::lower(&p, &a).unwrap();
+    assert_eq!(plan.generators[&Func::new(1)].item, Ty::ERASED);
+    assert_eq!(plan.generators[&Func::new(2)].item, Ty::NONE);
+    assert!(a.slot(Place::Yielded(Func::new(1))).bottom());
+    assert!(a.slot(Place::Yielded(Func::new(2))).has(Kind::None));
+}

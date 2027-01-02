@@ -110,7 +110,12 @@ pub enum Layout {
         source: Traversal,
         item: Ty,
     },
-    Step(Ty),
+    /// Readiness selects the active payload. Loop consumers discard
+    /// completion, so ordinary iteration retains a flag and one item.
+    Step {
+        item: Ty,
+        completion: Ty,
+    },
     Variant(Vec<(Kind, Ty)>),
 }
 

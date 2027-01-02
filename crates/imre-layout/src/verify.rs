@@ -19,7 +19,8 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
         if let Some(g) = generator {
             let graph = imre_ir::verify_body(body).map_err(|s| invalid(&s))?;
             let points = graph.suspensions(body, |e| frame.taken(e));
-            if points != frame.suspensions.as_ref()
+            if (g.item == Ty::ERASED) != points.is_empty()
+                || points != frame.suspensions.as_ref()
                 || g.fields != crate::GeneratorPlan::fields(body, &points)
                 || !matches!(p.types.get(plan.result), Layout::Iterator {
                     source:crate::Traversal::Generator(target), item, ..
@@ -68,6 +69,19 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                     || body.op(v) == Op::Sent && generator.is_none_or(|g| g.sent != root.ty)
                 {
                     return Err(err("invalid resume payload".into()));
+                }
+                let transport = match (body.op(v), &root.action) {
+                    (Op::Delegate(channel), Action::Delegate(c)) => channel == *c,
+                    (Op::CloseDelegate, Action::CloseDelegate)
+                    | (Op::Completion, Action::Completion) => true,
+                    (Op::Delegate(_) | Op::CloseDelegate | Op::Completion, _)
+                    | (_, Action::Delegate(_) | Action::CloseDelegate | Action::Completion) => {
+                        false
+                    }
+                    _ => true,
+                };
+                if !transport {
+                    return Err(err("delegation channel mismatch".into()));
                 }
                 if let Some(error) = body.context(v) {
                     if plan.ty(error) != Ty::EXCEPTION {
@@ -340,7 +354,12 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                                     conversion(p, Ty::NONE, inst.ty).map_err(err)?;
                                 }
                                 Next | Throw | Send => {
-                                    conversion(p, *item, inst.ty).map_err(err)?;
+                                    // An erased producer cannot reach a normal
+                                    // item edge. Its call still observes sends,
+                                    // exceptions and completion.
+                                    if *item != Ty::ERASED {
+                                        conversion(p, *item, inst.ty).map_err(err)?;
+                                    }
                                     if *action == Send {
                                         conversion(p, plan.ty(args[1]), g.sent).map_err(err)?;
                                     }
@@ -945,16 +964,68 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
                                 ));
                             }
                         }
-                        Action::Advance => {
-                            let Layout::Iterator { item, .. } = p.types.get(plan.ty(args[0]))
+                        Action::Advance | Action::Delegate(_) | Action::CloseDelegate => {
+                            let Layout::Iterator { item, source, .. } =
+                                p.types.get(plan.ty(args[0]))
                             else {
                                 return Err(err("advance without an iterator".into()));
                             };
-                            if !matches!(p.types.get(inst.ty),Layout::Step(t) if t==item) {
+                            if matches!(inst.action, Action::CloseDelegate) {
+                                if inst.ty != Ty::NONE {
+                                    return Err(err(
+                                        "delegated close must discard the result".into()
+                                    ));
+                                }
+                                continue;
+                            }
+                            let Layout::Step {
+                                item: output,
+                                completion,
+                            } = p.types.get(inst.ty)
+                            else {
+                                return Err(err("missing step payload".into()));
+                            };
+                            if output != item {
                                 return Err(
                                     err("step payload differs from its cursor item".into()),
                                 );
                             }
+                            if let Action::Delegate(channel) = inst.action {
+                                conversion(p, Ty::NONE, *completion).map_err(err)?;
+                                if channel == imre_ir::Resume::Throw
+                                    && plan.ty(args[1]) != Ty::EXCEPTION
+                                {
+                                    return Err(err("throw requires an exception".into()));
+                                }
+                                if let crate::Traversal::Generator(target) = source {
+                                    let g = p
+                                        .generators
+                                        .get(target)
+                                        .ok_or_else(|| err("missing delegated frame".into()))?;
+                                    if channel == imre_ir::Resume::Send {
+                                        conversion(p, plan.ty(args[1]), g.sent).map_err(err)?;
+                                    }
+                                    conversion(p, g.completion, *completion).map_err(err)?;
+                                } else if *completion != Ty::NONE {
+                                    return Err(err(
+                                        "ordinary iterator cannot return a payload".into()
+                                    ));
+                                }
+                            } else if *completion != Ty::NONE {
+                                return Err(err("loop step cannot return a payload".into()));
+                            }
+                        }
+                        Action::Completion | Action::Item => {
+                            let Layout::Step { item, completion } = p.types.get(plan.ty(args[0]))
+                            else {
+                                return Err(err("projection without step".into()));
+                            };
+                            let part = if matches!(inst.action, Action::Completion) {
+                                completion
+                            } else {
+                                item
+                            };
+                            conversion(p, *part, inst.ty).map_err(err)?;
                         }
                         Action::Parameter if body.op(v) != Op::Param => {
                             return Err(err("invalid block parameter".into()));

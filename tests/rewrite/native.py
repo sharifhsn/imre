@@ -25,6 +25,556 @@ def lines(*rows):
 
 
 SAME = {
+    "generator-empty-raise": """
+        def g():
+            if False:
+                yield 1
+            return 4
+        p=g()
+        try:
+            next(p)
+        except StopIteration as e:
+            print("result",e)
+        print(next(p,"done"))
+    """,
+    "generator-empty-method": """
+        def g():
+            if False:
+                yield 10
+            return 4
+        p=g()
+        try:
+            p.send(None)
+        except StopIteration as e:
+            print("result",e)
+        print(p.close())
+    """,
+    "generator-empty-iteration": """
+        def nothing():
+            print("body")
+            if False:
+                yield "bad"
+        print(list(nothing()))
+        for x in nothing():
+            print("no")
+        print("done")
+    """,
+    "generator-real-none": """
+        def g():
+            yield
+            yield 5
+        def h():
+            x=yield from g()
+            yield x
+        print(list(h()))
+    """,
+    "delegate-tuple-result": """
+        def child():
+            yield "go"
+            return 4,8
+        def parent():
+            result=yield from child()
+            print(result)
+            if result is not None:
+                yield result[0]
+        print(list(parent()))
+    """,
+    "delegate-cycle-list": """
+        def relay(seq):
+            i=0
+            while i<2:
+                yield from seq
+                i+=1
+        a=[3,4]
+        it=relay(a)
+        print(next(it))
+        a.append(5)
+        print(list(it))
+    """,
+    "delegate-nested-empty": """
+        def g():
+            if False:
+                yield 7
+            return 41
+        def h():
+            a=yield from g()
+            return a
+        def k():
+            x=yield from h()
+            yield x
+        print(list(k()))
+    """,
+    "delegate-generator-instance": """
+        class Source:
+            def __init__(self,a):
+                self.a=a
+            def child(self):
+                yield self.a
+                self.a+=4
+                return self.a
+            def relay(self):
+                value=yield from self.child()
+                yield value
+        a=Source(7)
+        print(list(a.relay()),a.a)
+    """,
+    "delegate-global-method": """
+        def child():
+            yield 4
+            return 12
+        def outer():
+            one=yield from child()
+            two=yield from child()
+            yield one,two
+        g=outer()
+        n=g.__next__
+        print(n(),n(),n(),next(g,-1))
+    """,
+    "delegate-empty-close": """
+        def g():
+            try:
+                yield from ()
+            finally:
+                print("finished")
+        it=g()
+        print(it.close(),next(it,4))
+        print(next(g(),9))
+    """,
+    "delegate-seq-abandon": """
+        def relay(src):
+            try:
+                yield from src
+            finally:
+                print("outer")
+        g=relay([1,2,3])
+        print(next(g),g.close(),next(g,0))
+    """,
+    "delegate-list-return-exception": """
+        def child():
+            yield 4
+            return ["a","b"]
+        g=child()
+        print(next(g))
+        try:
+            next(g)
+        except StopIteration as e:
+            print(e)
+    """,
+    "delegate-empty-only": """
+        def empty():
+            return (yield from [])
+        p=empty()
+        print(next(p,7),next(p,9))
+    """,
+    "generator-dead-branch": """
+        def g():
+            if False:
+                yield "dead"
+            print("runs")
+            return 88
+        def relay():
+            x=yield from g()
+            print(x)
+            yield True
+        print("start")
+        print(next(g(),None))
+        print(list(relay()))
+    """,
+    "delegate-list-return": """
+        def child():
+            yield 4
+            return [3,11]
+        def relay():
+            value=yield from child()
+            if value is not None:
+                value[0]+=1
+            yield value
+        print(list(relay()))
+    """,
+    "delegate-handler": """
+        import sys
+        def leaf():
+            print("leaf",sys.exception())
+            yield 1
+            print("leaf",sys.exception())
+        def relay():
+            try:
+                raise ValueError("active")
+            except ValueError:
+                yield from leaf()
+            print("outer",sys.exception())
+        g=relay()
+        print(next(g))
+        try:
+            raise TypeError("later")
+        except TypeError:
+            print(next(g,-1))
+    """,
+    "delegate-context-switch": """
+        import sys
+        def gen():
+            print(sys.exception())
+            yield 3
+            print(sys.exception())
+            yield 5
+        def wrap():
+            yield from gen()
+        g=wrap()
+        try:
+            raise ValueError("first")
+        except ValueError:
+            print(next(g))
+        try:
+            raise TypeError("second")
+        except TypeError:
+            print(next(g))
+        print(next(g,0))
+    """,
+    "delegate-return-error": """
+        def bad():
+            yield 8
+            raise StopIteration("not a return")
+        def outer():
+            try:
+                yield from bad()
+            except RuntimeError as e:
+                print(e)
+                yield 9
+        print(list(outer()))
+    """,
+    "delegate-close-error": """
+        def source():
+            try:
+                yield 5
+            finally:
+                raise ValueError("cannot close")
+        def relay():
+            try:
+                yield from source()
+            except ValueError as e:
+                print("caught",e)
+                return 17
+        p=relay()
+        print(next(p),p.close(),next(p,-1))
+    """,
+    "delegate-reentry": """
+        def child():
+            try:
+                yield next(p)
+            except ValueError as e:
+                print(e)
+                yield 8
+        def relay():
+            yield from child()
+        p=relay()
+        print(next(p),next(p,-1))
+    """,
+    "delegate-sequence-effects": """
+        def get(x):
+            print("get",x)
+            return x
+        def stream(xs):
+            for x in xs:
+                yield from get(x)
+        print(list(stream([[2,7],[12,3]])))
+    """,
+    "delegate-zip": """
+        def stream(n):
+            yield from zip(range(n),"abcdef")
+        print(list(stream(3)))
+    """,
+    "delegate-sent-text": """
+        def child():
+            value=yield "?"
+            if value is not None:
+                yield value+"!"
+        def outer():
+            yield from child()
+        p=outer()
+        print(next(p),p.send("ok"),next(p,"done"))
+    """,
+    "delegate-return-wide": """
+        def leaf():
+            yield 71
+            return 9223372036854775807
+        def wrap():
+            result=yield from leaf()
+            if result is not None:
+                yield result//17
+        print(list(wrap()))
+    """,
+    "delegate-plain-close": """
+        def parent(it):
+            try:
+                yield from it
+            finally:
+                print("cleanup")
+        it=iter([3,8,9])
+        g=parent(it)
+        print(next(g),g.close(),next(it))
+    """,
+    "delegate-send-ascii": """
+        def gen(text):
+            yield from text
+        def run(text):
+            g=gen(text)
+            print(next(g))
+            try:
+                g.send(True)
+            except AttributeError as e:
+                print(e)
+        run("a")
+        run("π")
+    """,
+    "format-list-nested": """
+        a=[("a","é"),("猫","y")]
+        b=[a,a]
+        print(b)
+        print(str(b),repr(b),ascii(b))
+        print(f"{b!a}")
+    """,
+    "format-list-values": """
+        a=[1,2,3]
+        b=[4,8]
+        print(a,b,[])
+        a.append(4)
+        print(str(a),repr(a),ascii(a))
+        print([None,True,7,"aa",b"hi"])
+        print([1.5,-0.0])
+    """,
+    "format-list-growth": """
+        a=[]
+        for i in range(120):
+            a.append(i-11)
+        print(repr(a))
+        print(len(str(a)),ascii([a,a]))
+    """,
+    "format-list-inline": """
+        def result(x):
+            a=[x,3,4]
+            print(repr(a))
+            a[0]=9
+            return str(a)
+        print(result(8))
+    """,
+    "format-list-wide": """
+        a=[(1<<62)+1,-(1<<62)]
+        print(repr(a),str(a),ascii(a))
+    """,
+    "format-utf8-list": """
+        a=["π", "a\\nb", "e'f", 's"t', "\\x00\\x01", "🚲"]
+        print(a)
+        print(ascii(a))
+        print((a,"猫"))
+    """,
+    "delegate-sequences": """
+        def values(a):
+            q=yield from a
+            print("list",q)
+            yield from range(2,7,2)
+            yield from (11,12)
+            yield from "dog"
+        print(list(values([9,4])))
+    """,
+    "delegate-return": """
+        def child(n):
+            yield n-1
+            yield n
+            return n+1
+        def parent():
+            result=yield from child(5)
+            print("finish",result)
+            if result is not None:
+                yield result+2
+        p=parent()
+        print(next(p),next(p))
+        print(next(p),next(p,-1),next(p,-2))
+    """,
+    "delegate-exhausted": """
+        def child():
+            yield 8
+            return 12
+        def parent(it):
+            x=yield from it
+            y=yield from it
+            print("completed",x,y)
+        it=child()
+        for y in parent(it):
+            print("item",y)
+        print(next(it,-1))
+    """,
+    "delegate-send": """
+        def leaf(n):
+            x=yield n
+            if x is not None:
+                yield n+x
+            return x
+        def inner():
+            return (yield from leaf(4))
+        def outer():
+            value=yield from inner()
+            yield value
+        g=outer()
+        print(next(g),g.send(6),next(g),next(g,-1))
+    """,
+    "delegate-throw-yield": """
+        def child():
+            try:
+                yield 6
+            except ValueError as e:
+                print("child",e)
+                yield 7
+            return "end"
+        def parent():
+            value=yield from child()
+            print("parent",value)
+            yield 9
+        p=parent()
+        print(next(p),p.throw(ValueError("recover")),next(p),next(p,0))
+    """,
+    "delegate-throw-return": """
+        def leaf():
+            try:
+                yield 7
+            except TypeError:
+                return 91
+        def relay():
+            result=yield from leaf()
+            yield result
+        p=relay()
+        print(next(p),p.throw(TypeError),next(p,-1))
+    """,
+    "delegate-throw-through": """
+        def leaf():
+            try:
+                yield 1
+            finally:
+                print("inner")
+        def parent():
+            try:
+                yield from leaf()
+            except ValueError as e:
+                print("caught",e)
+                yield 9
+            finally:
+                print("outer")
+        p=parent()
+        print(next(p),p.throw(ValueError("hi")),next(p,0))
+    """,
+    "delegate-close": """
+        def leaf():
+            try:
+                yield 1
+            finally:
+                print("inner")
+        def outer():
+            try:
+                yield from leaf()
+            finally:
+                print("outer")
+        p=outer()
+        print(next(p),p.close(),p.close(),next(p,-1))
+    """,
+    "delegate-exit": """
+        def child():
+            try:
+                yield 1
+            except GeneratorExit as e:
+                print("in delegate",str(e))
+                return 31
+        def relay():
+            try:
+                p=yield from child()
+                print("result",p)
+            except GeneratorExit as e:
+                print("in parent",str(e))
+                return 43
+        a=relay()
+        print(next(a),a.close())
+        b=relay()
+        print(next(b))
+        try:
+            b.throw(GeneratorExit("text"))
+        except StopIteration as e:
+            print(str(e))
+    """,
+    "delegate-close-ignored": """
+        def child():
+            try:
+                yield 4
+            except GeneratorExit:
+                yield 8
+        def parent(it):
+            try:
+                yield from it
+            finally:
+                print("outer")
+        it=child()
+        g=parent(it)
+        print(next(g))
+        try:
+            g.close()
+        except RuntimeError as e:
+            print(e)
+        print(next(g,-1),it.close())
+    """,
+    "delegate-missing-send": """
+        def y():
+            try:
+                yield from [1,2,3]
+            except AttributeError as e:
+                print(e)
+                yield -7
+        g=y()
+        print(next(g),g.send(9),next(g,-1))
+    """,
+    "delegate-missing-throw": """
+        def y(it):
+            try:
+                yield from it
+            except ValueError as e:
+                print(e)
+                yield -7
+        it=iter([1,2,3])
+        g=y(it)
+        print(next(g),g.throw(ValueError("hi")),next(g,-1))
+        print(next(it))
+    """,
+    "delegate-empty": """
+        def relay():
+            x=yield from []
+            y=yield from ()
+            print(x,y)
+            yield 99
+        print(list(relay()))
+    """,
+    "delegate-recursion": """
+        def walk(n):
+            if n:
+                yield from walk(n-1)
+            yield n
+        print(list(walk(7)))
+    """,
+    "delegate-lambda": """
+        f=lambda a:(yield from a)
+        it=f((4,7,8))
+        print(next(it),next(it),next(it),next(it,0))
+    """,
+    "generator-invalid-throw": """
+        def relay():
+            try:
+                yield 1
+            except TypeError:
+                yield -7
+            yield 2
+        g=relay()
+        print(next(g))
+        try:
+            g.throw(17)
+        except TypeError as e:
+            print(e)
+        print(next(g),next(g,0))
+    """,
     "generator-send": """
         def values(n):
             x=yield n

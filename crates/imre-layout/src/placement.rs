@@ -44,7 +44,10 @@ impl Budget {
                 if source.inputs().iter().any(|&ty| {
                     matches!(
                         types.get(ty),
-                        Layout::Tuple(_) | Layout::Slice(_) | Layout::Variant(_) | Layout::Step(_)
+                        Layout::Tuple(_)
+                            | Layout::Slice(_)
+                            | Layout::Variant(_)
+                            | Layout::Step { .. }
                     )
                 }) {
                     return Allocation::Managed;
@@ -59,7 +62,7 @@ impl Budget {
                             Layout::Tuple(_)
                             | Layout::Slice(_)
                             | Layout::Variant(_)
-                            | Layout::Step(_) => {
+                            | Layout::Step { .. } => {
                                 return Allocation::Managed;
                             }
                             Layout::Range(_) => 56,

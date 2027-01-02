@@ -9,6 +9,35 @@ impl Emit<'_> {
             {
                 return self.class_text(k, x, mode);
             }
+            let inner = if mode == Presentation::Ascii {
+                mode
+            } else {
+                Presentation::Repr
+            };
+            if let Layout::List(item, _) = *self.layout(x.ty) {
+                // Empty lists with no observed element require no dummy
+                // representation. An initialized element is copied before
+                // formatting, and a resizable length is read on every turn.
+                if item == Ty::ERASED {
+                    return Ok(r#"(text){"[]",2}"#.into());
+                }
+                let id = t(x.ty);
+                let len = self.length(x)?;
+                let element = t(item);
+                let child = View::new(item, format!("child_{id}"));
+                let part = self.formatted(inner, &child)?;
+                return Ok(format!(
+                    r#"({{ text_writer w_{id}={{0}};
+ write_span(&w_{id},(text){{"[",1}});
+ for (word i_{id}=0;i_{id}<({len});++i_{id}) {{
+    {element} child_{id}=({s})->data[i_{id}];
+    if (i_{id}) write_span(&w_{id},(text){{", ",2}});
+    write_span(&w_{id},{part});
+ }}
+ write_span(&w_{id},(text){{"]",1}});
+ (text){{w_{id}.data,w_{id}.used}}; }})"#
+                ));
+            }
             if let Layout::Tuple(items) = self.layout(x.ty) {
                 // str(tuple) uses repr of each child, including strings.
                 // ascii(tuple) applies the ASCII conversion recursively.
@@ -19,11 +48,6 @@ impl Emit<'_> {
                     )
                 };
                 let mut parts = Vec::with_capacity(items.len() * 2 + 2);
-                let inner = if mode == Presentation::Ascii {
-                    mode
-                } else {
-                    Presentation::Repr
-                };
                 parts.push(literal("("));
                 for (i, &ty) in items.iter().enumerate() {
                     if i > 0 {

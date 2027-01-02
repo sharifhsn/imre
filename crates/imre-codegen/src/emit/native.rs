@@ -31,7 +31,7 @@ impl Emit<'_> {
                 {
                     format!("print_text({})", self.formatted(Presentation::Str, x)?)
                 }
-                _ if matches!(self.layout(x.ty), Layout::Tuple(_)) => {
+                _ if matches!(self.layout(x.ty), Layout::Tuple(_) | Layout::List(..)) => {
                     format!("print_text({})", self.formatted(Presentation::Str, x)?)
                 }
                 Ty::EXCEPTION => format!("print_text(({s}).detail)"),
@@ -143,7 +143,7 @@ impl Emit<'_> {
                     self.advance(cursor.ty, &cursor.code)
                 )
                 .unwrap();
-                let value = self.convert(&View::new(*item, format!("{name}.item")), ty)?;
+                let value = self.demanded_item(&View::new(*item, format!("{name}.item")), ty)?;
                 if let Some(fallback) = args.get(1) {
                     format!("({name}.ready?({value}):({}))", self.convert(fallback, ty)?)
                 } else {

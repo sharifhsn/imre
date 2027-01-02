@@ -139,6 +139,9 @@ pub enum Action {
     Iterator,
     ReuseIterator,
     Advance,
+    Delegate(imre_ir::Resume),
+    CloseDelegate,
+    Completion,
     Ready,
     Item,
 }
@@ -623,7 +626,14 @@ impl Selector<'_> {
         let op = body.op(site.value);
         let args = body.args(site.value);
         let fact = frame.fact(site.value);
-        let ty = if op == Op::Param && self.p.function(site.function).unused_pack(site.value) {
+        let ty = if matches!(op, Op::Delegate(_)) {
+            let cursor = self.choose(frame.fact(args[0]))?;
+            let Layout::Iterator { item, .. } = *self.types.get(cursor) else {
+                return Err("delegation requires a cursor".into());
+            };
+            let completion = self.choose(&self.a.completion(fact))?;
+            self.types.insert(Layout::Step { item, completion })
+        } else if op == Op::Param && self.p.function(site.function).unused_pack(site.value) {
             Ty::ERASED
         } else {
             self.choose(fact)?
@@ -867,6 +877,9 @@ impl Selector<'_> {
             Op::Iter if frame.fact(args[0]).kind() == Some(Kind::Iterator) => Action::ReuseIterator,
             Op::Iter => Action::Iterator,
             Op::Advance => Action::Advance,
+            Op::Delegate(channel) => Action::Delegate(channel),
+            Op::CloseDelegate => Action::CloseDelegate,
+            Op::Completion => Action::Completion,
             Op::Ready => Action::Ready,
             Op::Item => Action::Item,
             Op::Handles => Action::Handles,

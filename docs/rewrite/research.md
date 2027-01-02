@@ -1024,3 +1024,47 @@ count increased on Fannkuch while its elapsed time fell.
   Imre computes liveness on the semantic CFG with explicit normal,
   throw and close successors and emits ordinary typed transfers.
   LLVM can still eliminate unused loads or stores after inlining.
+
+## Driving a delegated iterator
+
+[PEP 380](https://peps.python.org/pep-0380/) specifies a loop over
+`iter(expr)`. In Ruff [#27987](https://github.com/astral-sh/ruff/pull/27987)
+the distinction between the iterable and its iterator changes both send
+constraints and the type of the result. This is why Imre attaches
+forwarding to a cursor. A non-None send to zip cannot be forwarded
+to a generator inside the zip.
+
+CPython [#94097](https://github.com/python/cpython/pull/94097) exercises
+throw and close across multiple suspended frames. Compare
+[#96010](https://github.com/python/cpython/pull/96010), which moved
+special handling into control flow, and
+[#19858](https://github.com/python/cpython/pull/19858) and
+[#19896](https://github.com/python/cpython/pull/19896) on exception
+chaining and traceback frames. Synthesizing a normal for loop would
+lose delegated returns and the first chance to handle an injected
+exception. Imre gives those operations their own SSA edges. Capturing
+full Python tracebacks and causal chains remains separate work.
+
+Mypyc [#9660](https://github.com/python/mypy/pull/9660) exposes the
+complexity of out-parameters for delegated exceptions. The send
+protocol in [#21979](https://github.com/python/mypy/pull/21979)
+distinguishes the next item, normal completion and failure. Imre uses
+a typed union selected by the readiness edge, plus native unwinding
+for failure. A raw return and the result of an already exhausted cursor
+remain distinct. The user-facing iterator API may materialize an
+exception, while delegation never round-trips the payload through
+exception text.
+
+## Observing a variable-length sequence
+
+CPython [#125202](https://github.com/python/cpython/pull/125202)
+uses a writer for list repr. [#132801](https://github.com/python/cpython/pull/132801)
+and [#132811](https://github.com/python/cpython/pull/132811) discuss
+retaining the current element because repr can mutate the source.
+The [3.14 implementation](https://github.com/python/cpython/blob/v3.14.5/Objects/listobject.c)
+also reads length on every iteration. Imre copies one typed element
+and uses its native presentation before moving to the next. The writer
+owns a growing unpublished byte buffer. A constant length is used only
+for an independently proven inline list. Only statically finite
+layouts with supported element presentations are accepted. Recursive
+container payloads would also need an identity-based recursion guard.

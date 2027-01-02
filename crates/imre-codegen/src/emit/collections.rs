@@ -229,9 +229,25 @@ impl Emit<'_> {
             }
             Iterator => return self.iterator(args, dst, out),
             Advance => self.advance(src().ty, &src().code),
+            Delegate(channel) => return self.delegate(*channel, args, dst, out),
+            CloseDelegate => {
+                self.close_delegate(src(), out)?;
+                "0".to_string()
+            }
+            Completion => {
+                let Layout::Step { completion, .. } = self.layout(src().ty) else {
+                    return Err("invalid completion".into());
+                };
+                let value = if *completion == Ty::NONE {
+                    "0".to_string()
+                } else {
+                    format!("{}.done", src().code)
+                };
+                self.convert(&View::new(*completion, value), dst.ty)?
+            }
             Ready => format!("{}.ready", src().code),
             Item => {
-                let Layout::Step(ty) = self.layout(src().ty) else {
+                let Layout::Step { item: ty, .. } = self.layout(src().ty) else {
                     return Err("invalid item".into());
                 };
                 self.convert(&View::new(*ty, format!("{}.item", src().code)), dst.ty)?

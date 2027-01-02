@@ -73,6 +73,14 @@ impl<'ast> Lower<'_, 'ast, '_> {
         let at = span(e);
         match e.classify() {
             E::Name(n) => self.load(n.id(), at),
+            E::YieldFrom(node) => {
+                if self.scope == ty_python_core::FileScopeId::global() || self.namespace.is_some() {
+                    return self.unsupported(at, "yield from outside a function");
+                }
+                let iterable = self.expr(node.value());
+                let cursor = self.ssa.emit(Op::Iter, &[iterable], at);
+                self.ssa.delegate(cursor, at)
+            }
             E::Yield(node) => {
                 if self.scope == ty_python_core::FileScopeId::global() || self.namespace.is_some() {
                     return self.unsupported(at, "yield outside a function");

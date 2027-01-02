@@ -270,3 +270,33 @@ fn exception_and_close_resume_at_the_original_cleanup() {
         assert!(point.saved.contains(&b.params(Body::ENTRY)[0]));
     }
 }
+
+#[test]
+fn delegation_evaluates_once_and_keeps_the_cursor_live() {
+    let p =
+        checked("def relay(f):\n try:\n  return (yield from f())\n finally:\n  print('outer')\n");
+    let b = &p.functions[1].body;
+    let g = verify_body(b).unwrap();
+    let all = |op| {
+        b.values()
+            .filter(move |&v| b.op(v) == op)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(all(Op::Iter).len(), 1);
+    let it = all(Op::Iter)[0];
+    assert_eq!(b.op(b.args(it)[0]), Op::Call);
+    for op in [
+        Op::Delegate(Resume::Send),
+        Op::Delegate(Resume::Throw),
+        Op::CloseDelegate,
+    ] {
+        let sites = all(op);
+        assert_eq!(sites.len(), 1);
+        assert_eq!(b.args(sites[0])[0], it);
+        assert!(matches!(b.inst(sites[0]).unwind, Unwind::Handler(_)));
+    }
+    assert_eq!(all(Op::Completion).len(), 2);
+    let points = g.suspensions(b, |_| true);
+    assert_eq!(points.len(), 1);
+    assert!(points[0].saved.contains(&it));
+}

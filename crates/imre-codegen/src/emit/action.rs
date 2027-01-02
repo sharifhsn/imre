@@ -618,6 +618,9 @@ impl Emit<'_> {
             | Project(_)
             | Iterator
             | Advance
+            | Delegate(_)
+            | CloseDelegate
+            | Completion
             | Ready
             | Item => {
                 return self.collection(

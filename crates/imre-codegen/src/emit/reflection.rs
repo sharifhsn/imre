@@ -19,7 +19,11 @@ impl Emit<'_> {
         })
     }
 
-    fn class_of(&self, x: &View, f: impl Fn(Kind, &View) -> ResultC<String>) -> ResultC<String> {
+    pub(super) fn class_of(
+        &self,
+        x: &View,
+        f: impl Fn(Kind, &View) -> ResultC<String>,
+    ) -> ResultC<String> {
         self.logical(x, |k, view| {
             if k != Kind::Iterator {
                 return f(k.python_type().ok_or("missing logical class")?, view);

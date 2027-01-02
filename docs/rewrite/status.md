@@ -1159,3 +1159,12 @@ executables stayed byte-identical. All 229 rewrite Rust tests and strict
 Clippy passed on the rewrite targets. New sanitizer differentials against
 CPython 3.14.5 cover module metadata after deletion and reassignment,
 overlapping and widened choices, tuple evaluation order and membership.
+
+## Native module declarations
+
+`python3.14 -IB tests/rewrite/stdlib.py --compiler PATH --ubsan` checks
+the real `ast.py` and all 126 native classes and four flags. The 131
+lines matched CPython 3.14.5 at O0 and O3. Nine module cases and seven
+arena tests passed. Immediate presence survives later potential deletion
+until a possible callback. Unmodified `ast.parse` now reaches the missing
+`compile` builtin. Native AST construction and traversal remain open.

@@ -731,6 +731,7 @@ version = "0.2.2"
 dependencies = [
  "cc",
  "compact_str",
+ "imre-ast-schema",
  "indexmap",
  "libc",
  "memchr",
@@ -748,6 +749,10 @@ dependencies = [
  "stacker",
  "unicode_names2",
 ]
+
+[[package]]
+name = "imre-ast-schema"
+version = "0.2.2"
 
 [[package]]
 name = "imre-codegen"
@@ -794,6 +799,9 @@ dependencies = [
 [[package]]
 name = "imre-ir"
 version = "0.2.2"
+dependencies = [
+ "imre-ast-schema",
+]
 
 [[package]]
 name = "imre-layout"

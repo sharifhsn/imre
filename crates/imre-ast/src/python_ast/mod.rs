@@ -6,86 +6,14 @@ use std::num::NonZeroU32;
 
 mod attributes;
 mod edits;
-pub use attributes::{Attribute, Metadata, location_index};
 pub use edits::{Edit, EditError};
+pub use imre_ast_schema::{
+    Attribute, Field, Kind, LOCATION_NAMES, Layout, Metadata, Schema, location_index,
+};
 mod lower;
 mod operations;
 pub use lower::{Mode, Options, ParseError, parse};
 pub use operations::{AstOp, AstType};
-
-/// Layouts of CPython fields. The only polymorphic scalar is a literal.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Layout {
-    Node(Kind),
-    Nodes(Kind),
-    NullableNodes(Kind),
-    Text,
-    Texts,
-    Integer,
-    Constant,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Field {
-    pub name: &'static str,
-    pub layout: Layout,
-    pub optional: bool,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct Schema {
-    pub name: &'static str,
-    pub parent: Kind,
-    pub located: bool,
-    pub fields: &'static [Field],
-    pub field_names: &'static [&'static str],
-}
-
-macro_rules! kinds {
-    ($($kind:ident, $name:literal, $base:ident, $located:literal,
-      [$($field:literal => $layout:ident $(($item:expr))? $nullable:literal),*];)*) => {
-        #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-        #[repr(u8)]
-        pub enum Kind { $($kind,)* }
-
-        impl Kind {
-            pub const ALL: &'static [Self] = &[$(Kind::$kind,)*];
-            pub fn named(name: &str) -> Option<Self> {
-                match name {
-                    $($name => Some(Kind::$kind),)*
-                    _ => None,
-                }
-            }
-            pub fn schema(self) -> &'static Schema {
-                static SCHEMAS: &[Schema] = &[$(Schema {
-                    name: $name,
-                    parent: Kind::$base,
-                    located: $located,
-                    field_names: &[$($field,)*],
-                    fields: &[$(Field {
-                        name: $field,
-                        layout: Layout::$layout $(($item))?,
-                        optional: $nullable,
-                    },)*],
-                },)*];
-                &SCHEMAS[self as usize]
-            }
-        }
-    }
-}
-include!("generated.rs");
-
-impl Kind {
-    pub fn is_a(self, base: Kind) -> bool {
-        self == base || base == Self::Ast || self.schema().parent == base
-    }
-    pub fn field_index(self, name: &str) -> Option<usize> {
-        self.schema()
-            .fields
-            .iter()
-            .position(|field| field.name == name)
-    }
-}
 
 /// IDs are meaningful only within the arena that issued them.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]

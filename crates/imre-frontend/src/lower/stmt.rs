@@ -356,6 +356,7 @@ impl<'ast> Lower<'_, 'ast, '_> {
         let id = Class::at(self.unit.ir.classes.len());
         self.unit.ir.classes.push(ClassDef {
             file: self.unit.file,
+            native: None,
             name,
             qualname,
             base_count,

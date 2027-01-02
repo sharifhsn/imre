@@ -8,6 +8,51 @@ import textwrap
 from pathlib import Path
 
 CASES = {
+    "native-module-priority": {
+        "_ast.py": """
+            print('shadow')
+            AST=0
+        """,
+        "app.py": """
+            import _ast as a
+            from _ast import AST, Module
+            from _ast import *
+            print(a.__name__,a.__doc__,a.__package__=='')
+            print(AST is a.AST,Module is a.Module, Module.__module__)
+            print(issubclass(Module,mod),issubclass(Module,AST),issubclass(Module,stmt))
+            print(Name._fields,Name._attributes,Name.__match_args__)
+            print(PyCF_ONLY_AST,PyCF_TYPE_COMMENTS,PyCF_ALLOW_TOP_LEVEL_AWAIT,PyCF_OPTIMIZED_AST)
+        """,
+    },
+    "native-module-metadata": {
+        "api.py": """
+            from _ast import AST, stmt
+            class Row(stmt):
+                pass
+            def read(c):return c._attributes
+        """,
+        "app.py": """
+            from api import Row, AST, stmt, read
+            print(issubclass(Row,AST),issubclass(Row,stmt),issubclass(AST,Row))
+            print(Row.__module__,Row.__name__,read(Row),read(stmt))
+        """,
+    },
+    "module-locally-bound": {
+        "api.py": """
+            import api
+            def delete_name():
+                delattr(api,"slice")
+            class slice:pass
+            class First(slice):pass
+            class Second(slice):pass
+            print(issubclass(First,slice),issubclass(Second,slice),slice.__module__)
+            delete_name()
+            print(slice.__module__)
+        """,
+        "app.py": """
+            import api
+        """,
+    },
     "module-name-fallback-alternatives": {
         "api.py": """
             def unused(obj):

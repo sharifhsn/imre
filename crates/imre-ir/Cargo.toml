@@ -7,7 +7,7 @@ repository.workspace = true
 license.workspace = true
 
 [dependencies]
-
+imre-ast-schema = { path = "../imre-ast-schema" }
 
 [lints]
 workspace = true

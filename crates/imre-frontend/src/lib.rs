@@ -11,6 +11,7 @@ use ty_python_core::program::ProgramSettings;
 
 mod graph;
 mod lower;
+mod providers;
 mod ssa;
 
 /// A snapshot may be shared across readers. Updating inputs requires

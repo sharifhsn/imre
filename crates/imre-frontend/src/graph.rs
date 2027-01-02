@@ -1,7 +1,7 @@
 //! Resolve implementation files against a single immutable Salsa snapshot.
 //! Discovery is separate from execution. Only an import instruction in a
 //! reachable block can activate a module initializer.
-use super::{Database, ENTRY, lower, range};
+use super::{Database, ENTRY, lower, providers::Provider, range};
 use imre_ir::{
     BlockId, Builder, File, Func, Function, Module, Op, Problem, Program, Source, Span, Symbol,
     Term,
@@ -49,6 +49,7 @@ pub(super) fn compile(
     let mut seen = HashSet::new();
     let mut main_visible = false;
     let mut star_targets = HashSet::new();
+    let mut providers = std::collections::BTreeSet::new();
     let mut imports_sys = false;
     let mut imports_builtins = false;
     let mut next = 0;
@@ -67,6 +68,10 @@ pub(super) fn compile(
         for target in targets.modules.iter().chain(&targets.possible_children) {
             // Built-in modules precede filesystem imports. Extension and
             // ordinary Python modules can be shadowed by the project.
+            if let Some(provider) = Provider::named(target.first_component()) {
+                providers.insert(provider);
+                continue;
+            }
             if matches!(target.first_component(), "sys" | "time" | "builtins") {
                 imports_sys |= target.first_component() == "sys";
                 imports_builtins |= target.first_component() == "builtins";
@@ -154,6 +159,30 @@ pub(super) fn compile(
             .filter_map(|unit| unit.input)
             .any(|input| reads_modules_attribute(db, input));
     }
+    // Last, so native providers can inspect the names from every
+    // implementation file when selecting their reflection metadata.
+    for provider in providers {
+        let file = File::at(units.len());
+        let name = p.names.intern(provider.name());
+        p.files.push(Source {
+            name: format!("<built-in {}>", provider.name()),
+            text: "".into(),
+        });
+        p.modules.insert(
+            name,
+            Module {
+                file,
+                init: Program::ENTRY,
+                package: false,
+                parent: None,
+            },
+        );
+        units.push(Unit {
+            name,
+            input: None,
+            origin: None,
+        });
+    }
     for unit in units {
         let init = Func::at(p.functions.len());
         let module = p.modules.get_mut(&unit.name).unwrap();
@@ -170,6 +199,9 @@ pub(super) fn compile(
         }
         let Some(input) = unit.input else {
             let mut body = Builder::new();
+            if let Some(provider) = Provider::named(p.name(unit.name)) {
+                provider.declare(p, id, &mut body);
+            }
             let value = body.emit(BlockId::new(0), Op::None, &[], Span::default());
             body.end(BlockId::new(0), Term::Return(value), Span::default());
             p.functions.push(Function {

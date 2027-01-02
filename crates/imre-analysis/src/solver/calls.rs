@@ -108,6 +108,16 @@ impl Solver<'_> {
                     self.make_property(site, kind, &args[1..], keywords)
                 }
                 Kind::Class(c) => {
+                    if self
+                        .out
+                        .hierarchy
+                        .order(c)
+                        .iter()
+                        .any(|&base| p.class(base).native.is_some())
+                    {
+                        return self
+                            .unknown(site, "native class requires its instance constructor");
+                    }
                     self.effect(Obs::Allocate(site));
                     let instance = Fact::object(Kind::Record(c), site);
                     let initializer = p

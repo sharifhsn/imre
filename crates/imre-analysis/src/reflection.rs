@@ -234,7 +234,10 @@ impl Metadata {
                 match self {
                     Self::Name => Some(p.name(def.name)),
                     Self::QualifiedName => Some(p.name(def.qualname)),
-                    Self::Module => p.module_name(def.file),
+                    Self::Module => def
+                        .native
+                        .map(imre_ir::NativeClass::module)
+                        .or_else(|| p.module_name(def.file)),
                     Self::Class => None,
                 }
             }

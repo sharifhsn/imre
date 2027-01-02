@@ -200,6 +200,14 @@ pub fn verify(program: &Program) -> Result<(), String> {
         if !names.contains(class.name)
             || !names.contains(class.qualname)
             || class.file.index() >= program.files.len()
+            || class.native.is_some_and(|native| match native {
+                crate::NativeClass::Syntax(kind) => {
+                    program.module_name(class.file) != Some("_ast")
+                        || program.name(class.name) != kind.schema().name
+                        || class.qualname != class.name
+                        || class.base_count != usize::from(kind != crate::syntax::Kind::Ast)
+                }
+            })
             || class
                 .members
                 .iter()

@@ -33,19 +33,6 @@ enum Entry {
     Large(Literal),
 }
 
-impl Attribute {
-    /// Optional fields and the two end coordinates have a class default of
-    /// None. Deleting the instance value exposes that default. It does not
-    /// restore the ability to delete a second time.
-    fn defaults_to_none(self, kind: Kind) -> bool {
-        match self {
-            Self::Field(index) => kind.schema().fields[index].optional,
-            Self::Location(index) => index >= 2,
-            Self::Metadata(_) => false,
-        }
-    }
-}
-
 impl Entry {
     fn value(&self, key: Attribute, kind: Kind) -> Option<Value<'_>> {
         match self {

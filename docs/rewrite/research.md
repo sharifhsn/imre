@@ -1454,3 +1454,23 @@ performs guarded typed copies at the program point. There is no global map
 of boxed module values. Implicit order is unobservable in this subset with
 no module hooks, live namespace iteration or finalizers. Supporting those
 features will require preserving insertion order where observable.
+
+### Native providers and Python syntax
+
+CPython [asdl_c.py](https://github.com/python/cpython/blob/v3.14.5/Parser/asdl_c.py)
+generates both type declarations and initialization logic. Class
+metadata, parsed fields and constructor defaults have different rules.
+See [#121162](https://github.com/python/cpython/pull/121162) on replacement
+and extra attributes, [#140243](https://github.com/python/cpython/pull/140243)
+on omitted fields and [#137601](https://github.com/python/cpython/pull/137601)
+on future constructor errors. [#159567](https://github.com/python/cpython/pull/159567)
+also illustrates why assuming a universal `_field_types` based on stubs
+breaks compatibility with 3.14 abstract classes.
+
+Generate the contract from the target's `_ast` exports. Its nominal
+classes report `ast` as their defining module. Give them explicit native
+provenance and ordinary IR class identities and imports. Leave legacy
+factories and visitors in Python. A native base requires a native
+construction contract, even if a Python subclass declares no fields.
+The dependency-free schema is shared with the arena. Importing these
+declarations alone requires no parser in the executable.

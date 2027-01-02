@@ -45,24 +45,52 @@ pub(super) fn resolve(p: &mut VerifiedProgram) -> Result<usize, String> {
         let fun = p.function(f);
         let body = &fun.body;
         let mut writes = BTreeMap::new();
-        for v in body.values() {
-            if let Op::StoreGlobal(n) = body.op(v)
-                && !deletes.contains(&(fun.file, n))
-                && !attributes.contains(&n)
-                && !(reflective && literals.contains(&n))
-            {
-                writes.entry(n).or_insert_with(Vec::new).push(v);
+        let mut local = BTreeSet::new();
+        let mut proven = BTreeSet::new();
+        for b in body.blocks() {
+            // A store also establishes local presence until the next
+            // possible callback, even when a deletion is possible in
+            // another function. Only the normal continuation inherits
+            // it. Class publishes already evaluated bases and members.
+            local.clear();
+            for &v in body.ops(b) {
+                match body.op(v) {
+                    Op::StoreGlobal(n) => {
+                        local.insert(n);
+                        if !deletes.contains(&(fun.file, n))
+                            && !attributes.contains(&n)
+                            && !(reflective && literals.contains(&n))
+                        {
+                            writes.entry(n).or_insert_with(Vec::new).push(v);
+                        }
+                    }
+                    Op::LoadGlobal(n) => {
+                        if !body.args(v).is_empty() && local.contains(&n) {
+                            proven.insert(v);
+                        }
+                    }
+                    Op::DeleteGlobal(n) => {
+                        local.remove(&n);
+                    }
+                    Op::Class(_) | Op::Tuple => {}
+                    op if op.fallible() => local.clear(),
+                    _ => {}
+                }
             }
         }
-        if !fallbacks.iter().any(|(n, _)| writes.contains_key(n)) {
-            continue;
-        }
-        let graph = imre_ir::verify_body(body)?;
+        let mut graph = None;
         let mut edit = None;
         for (n, v) in fallbacks {
-            if let Some(stores) = writes.get(&n)
-                && stores.iter().any(|&w| graph.available_before(w, v))
-            {
+            let mut required = proven.contains(&v);
+            if !required && let Some(stores) = writes.get(&n) {
+                if graph.is_none() {
+                    graph = Some(imre_ir::verify_body(body)?);
+                }
+                required = stores
+                    .iter()
+                    .any(|&w| graph.as_ref().unwrap().available_before(w, v));
+            }
+            if required {
                 edit.get_or_insert_with(|| Builder::edit(body))
                     .require_global(v)?;
             }

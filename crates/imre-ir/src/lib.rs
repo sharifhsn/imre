@@ -132,9 +132,28 @@ impl Function {
     }
 }
 
+pub use imre_ast_schema as syntax;
+
+/// A native provider can publish ordinary nominal classes while retaining
+/// its own instantiation and instance layout contract. Names alone never
+/// authorize a native operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NativeClass {
+    Syntax(syntax::Kind),
+}
+
+impl NativeClass {
+    pub fn module(self) -> &'static str {
+        match self {
+            Self::Syntax(_) => "ast",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ClassDef {
     pub file: File,
+    pub native: Option<NativeClass>,
     pub name: Symbol,
     pub qualname: Symbol,
     /// The operands of Op::Class begin with the evaluated bases in

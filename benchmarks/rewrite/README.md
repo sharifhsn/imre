@@ -1683,3 +1683,28 @@ The solver reports the first unresolved row per reachable block. Splitting
 blocks exposed 24 more messages with identical bottom keys. No diagnostic
 disappeared or changed multiplicity. The additional graph rows are a cost
 of retaining the fallback. The inventory does not measure formatter speed.
+
+### Attribute lookup on the Black import graph
+
+Compare `c16c0c96b` with `22663786a`, the compiler adding
+[black-attributes.json](black-attributes.json) using `--inventory --values`.
+This is still an analysis of unmodified source. Compiling and running the
+formatter remain open.
+
+| Observation | Before | After |
+|---|---:|---:|
+| Reached functions | 392 | 392 |
+| Calls | 1,933 | 1,933 |
+| Reached blocks | 2,092 | 2,355 |
+| Slots | 14,267 | 14,341 |
+| Values at bottom | 2,749 | 2,775 |
+| Unbounded kinds | 3,282 | 3,302 |
+| Issues | 954 | 977 |
+| Distinct diagnostic lines | 901 | 924 |
+
+One diagnostic disappeared and 24 appeared. The new explicit lookup and
+handler paths include real unresolved operations, particularly probes
+for platform names like `os.sendfile`, `os.O_DIRECTORY` and
+`os.register_at_fork`. Looking through CPython's Python-written
+`os.py` reaches a wildcard import from the platform module. A missing
+binding in an incomplete compiler model cannot establish absence.

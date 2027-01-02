@@ -144,7 +144,7 @@ fn propagate(
     // Close them once before publishing any proof that depends on them.
     s.out.calls = crate::CallGraph::new(&s.out.frames);
     s.out.calls.propagate(s.local_effects, &mut s.out.frames);
-    crate::frequency::solve(p, &mut s.out.frames);
+    s.out.unique_functions = crate::frequency::solve(p, &mut s.out.frames);
     s.out.exposure = crate::lifetime::summarize(p, &s.out);
     s.out.initialized = crate::presence::summarize(p, &s.out);
     Ok(s.out)

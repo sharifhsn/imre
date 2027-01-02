@@ -1,6 +1,14 @@
 use super::*;
 
 impl Emit<'_> {
+    pub(super) fn arm(&self, x: &View, index: usize, ty: Ty) -> View {
+        if self.p.types.payload(ty).empty() {
+            View::new(ty, "0")
+        } else {
+            View::new(ty, format!("({}).a{index}", x.code))
+        }
+    }
+
     /// Select among a finite set of typed payloads. Only the chosen arm
     /// can observe its payload. This also permits per-arm checked coercions.
     pub(super) fn each(
@@ -13,7 +21,7 @@ impl Emit<'_> {
         };
         let mut result = None;
         for (i, &(_, ty)) in tags.iter().enumerate().rev() {
-            let arm = f(&View::new(ty, format!("({}).a{i}", x.code)))?;
+            let arm = f(&self.arm(x, i, ty))?;
             result = Some(match result {
                 None => arm,
                 Some(other) => format!("(({}).tag=={i} ? {arm} : {other})", x.code),
@@ -31,8 +39,8 @@ impl Emit<'_> {
                 .types
                 .lookup(&Layout::Record(*class))
                 .ok_or("missing record type")?;
-            let present = self.variant(&View::new(record, &x.code), dst, arms)?;
-            let absent = self.variant(&View::new(Ty::NONE, "0"), dst, arms)?;
+            let present = self.project(&View::new(record, &x.code), dst)?;
+            let absent = self.project(&View::new(Ty::NONE, "0"), dst)?;
             return Ok(format!("(({}) ? {present} : {absent})", x.code));
         }
         let mut choices = arms
@@ -49,8 +57,28 @@ impl Emit<'_> {
         if choices.next().is_some() {
             return Err("ambiguous variant payload".into());
         }
+        if self.p.types.payload(part).empty() {
+            return Ok(format!("({}){{.tag={i}}}", t(dst)));
+        }
         let value = self.convert(x, part)?;
         Ok(format!("({}){{.tag={i}, .a{i}={value}}}", t(dst)))
+    }
+
+    /// Edge narrowing can remove a tag. Keep a checked failure on the
+    /// excluded path even if the solver proved it impossible.
+    fn project(&self, arm: &View, dst: Ty) -> ResultC<String> {
+        if self.p.types.bridge(arm.ty, dst).is_some() {
+            return self.convert(arm, dst);
+        }
+        let (error, message) = if arm.ty == Ty::UNBOUND {
+            ("UnboundLocalError", "unbound local")
+        } else {
+            ("RuntimeError", "invalid narrowing")
+        };
+        Ok(format!(
+            "(fail(\"{error}\",\"{message}\"),({}){{0}})",
+            t(dst)
+        ))
     }
 
     pub(super) fn convert(&self, x: &View, dst: Ty) -> ResultC<String> {
@@ -69,23 +97,7 @@ impl Emit<'_> {
             Some(Widen) => format!("small({s})"),
             Some(CheckedWord) => format!("exact_word({s})"),
             Some(Dispatch) if matches!(self.layout(x.ty), Layout::Variant(_)) => {
-                self.each(x, |arm| {
-                    if arm.ty == Ty::UNBOUND && !matches!(self.layout(dst), Layout::Variant(_)) {
-                        Ok(format!(
-                            "(fail(\"UnboundLocalError\",\"unbound local\"),({}){{0}})",
-                            t(dst)
-                        ))
-                    } else if self.p.types.bridge(arm.ty, dst).is_none() {
-                        // Flow projection needs a guard even on an apparently
-                        // impossible arm. Never emit unreachable on a mismatch.
-                        Ok(format!(
-                            "(fail(\"RuntimeError\",\"invalid narrowing\"),({}){{0}})",
-                            t(dst)
-                        ))
-                    } else {
-                        self.convert(arm, dst)
-                    }
-                })?
+                self.each(x, |arm| self.project(arm, dst))?
             }
             Some(Dispatch) => {
                 let Layout::Variant(arms) = self.layout(dst) else {
@@ -113,7 +125,7 @@ impl Emit<'_> {
             Integer => format!("int_truth({s})"),
             Text => format!("(({s}).n!=0)"),
             Argv => "(im_argc!=0)".into(),
-            Record(_) | Iterator { .. } | Erased => "true".into(),
+            Record(_) | Iterator { .. } | Target(..) | Erased => "true".into(),
             Tuple(ts) => (!ts.is_empty()).to_string(),
             List(_) | Set(_) | Dict(..) => format!("(({s})->n!=0)"),
             Range(ty) if *ty == Ty::WORD => {

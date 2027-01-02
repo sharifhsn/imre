@@ -28,11 +28,16 @@ pub enum NumberPath {
 #[derive(Clone, Copy, Debug)]
 pub struct Candidate {
     pub slot: Place,
-    pub bind: bool,
+    pub bound: Option<Ty>,
 }
 
 #[derive(Clone, Debug)]
 pub enum Action {
+    /// One checked action per tag of the already evaluated first operand.
+    /// The branch result is joined into the outer instruction's type.
+    Dispatch(Box<[Inst]>),
+    MissingAttribute(Symbol),
+    NotCallable,
     Parameter,
     Token,
     Flag(bool),
@@ -85,6 +90,16 @@ pub struct Inst {
     pub action: Action,
     pub evidence: Evidence,
     pub allocation: crate::Allocation,
+}
+
+impl Inst {
+    /// Dispatch is flat. Every leaf has its own binding and result ABI.
+    pub fn leaves(&self) -> &[Inst] {
+        match &self.action {
+            Action::Dispatch(arms) => arms,
+            _ => std::slice::from_ref(self),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -190,7 +205,7 @@ pub fn lower<'a>(p: &'a Program, a: &'a Analysis) -> Result<Plan<'a>, Problem> {
 }
 
 impl Selector<'_> {
-    fn attribute(&self, c: Class, name: Symbol, instance: bool) -> Result<Action, String> {
+    fn attribute(&mut self, c: Class, name: Symbol, instance: bool) -> Result<Action, String> {
         let mut candidates = Vec::new();
         let field = Place::Field(c, name);
         if instance {
@@ -202,7 +217,7 @@ impl Selector<'_> {
             }
             candidates.push(Candidate {
                 slot: field,
-                bind: false,
+                bound: None,
             });
         }
         for slot in self.a.class_path(self.p, c, name) {
@@ -212,9 +227,18 @@ impl Selector<'_> {
             if !instance && self.a.has_hook(self.p, slot, "__get__") {
                 return Err("class member requires descriptor dispatch".into());
             }
-            let bind = instance && matches!(binding.kind(), Some(Kind::Function(_)));
+            let bound = match (instance, binding.kind()) {
+                (true, Some(Kind::Function(f))) => {
+                    let receiver = self.types.insert(Layout::Record(c));
+                    Some(
+                        self.types
+                            .insert(Layout::Target(Kind::Method(f, c), receiver)),
+                    )
+                }
+                _ => None,
+            };
             if instance
-                && !bind
+                && bound.is_none()
                 && binding
                     .kinds
                     .as_slice()
@@ -222,7 +246,7 @@ impl Selector<'_> {
             {
                 return Err("polymorphic descriptor needs guarded binding".into());
             }
-            candidates.push(Candidate { slot, bind });
+            candidates.push(Candidate { slot, bound });
         }
         match candidates.as_slice() {
             [] => Err(format!("missing member {}", self.p.name(name))),
@@ -242,9 +266,12 @@ impl Selector<'_> {
     fn field(&self, site: Site, n: Symbol) -> Result<Place, String> {
         let body = &self.p.function(site.function).body;
         let receiver = self.a.frame(site.function).fact(body.args(site.value)[0]);
-        match receiver.without(Kind::None).kind() {
+        self.field_for(receiver.without(Kind::None).kind(), body.op(site.value), n)
+    }
+    fn field_for(&self, receiver: Option<Kind>, op: Op, n: Symbol) -> Result<Place, String> {
+        match receiver {
             Some(Kind::Record(class)) => {
-                self.direct_member(class, n, body.op(site.value))?;
+                self.direct_member(class, n, op)?;
                 Ok(Place::Field(class, n))
             }
             Some(Kind::Class(c))
@@ -266,6 +293,98 @@ impl Selector<'_> {
         }
     }
 
+    fn binding(&self, site: Site, kind: Kind) -> Result<Option<Call>, String> {
+        let frame = self.a.frame(site.function);
+        let mut calls = frame
+            .calls
+            .get(&site.value)
+            .into_iter()
+            .flatten()
+            .filter(|call| call.target == kind);
+        let first = calls.next().cloned();
+        if calls.next().is_some() {
+            return Err("ambiguous implementation for one target".into());
+        }
+        Ok(first)
+    }
+
+    fn call_action(&self, site: Site, kind: Kind) -> Result<Action, String> {
+        let body = &self.p.function(site.function).body;
+        Ok(match kind {
+            Kind::Record(c) => {
+                let imre_analysis::Resolution::Fixed(slot) = self.a.special(self.p, c, "__call__")
+                else {
+                    return Err("callable object has no stable __call__".into());
+                };
+                let call = self
+                    .binding(site, kind)?
+                    .ok_or("missing call protocol binding")?;
+                if self.a.slot(slot).kind()
+                    != Some(Kind::Function(self.p.versions.definition(call.callee)))
+                {
+                    return Err("call protocol requires descriptor dispatch".into());
+                }
+                Action::Direct(call)
+            }
+            Kind::Function(_) | Kind::Method(..) => {
+                Action::Direct(self.binding(site, kind)?.ok_or("missing call binding")?)
+            }
+            Kind::Class(c) => {
+                self.construct(c)?;
+                Action::New(c, self.binding(site, kind)?)
+            }
+            Kind::Native(Builtin::Iter)
+                if body.args(site.value).len() == 2 && body.op(site.value) == Op::Call =>
+            {
+                Action::Iterator
+            }
+            Kind::Native(b) => Action::Native(b),
+            Kind::Member(m) => Action::Member(m),
+            _ => return Err(format!("unsupported call target {kind:?}")),
+        })
+    }
+
+    /// Only the receiver or callable is dispatched here. Ordinary arguments
+    /// remain original SSA values, including an alias of the target itself.
+    fn dispatch(&mut self, site: Site, operand: Ty, result: Ty, op: Op) -> Result<Action, String> {
+        let Layout::Variant(tags) = self.types.get(operand) else {
+            return Err("dispatch requires a discriminant".into());
+        };
+        let tags = tags.clone();
+        let mut arms = Vec::with_capacity(tags.len());
+        for (kind, _) in tags {
+            let mut ty = result;
+            let mut allocation = crate::Allocation::None;
+            let action = match (op, kind) {
+                (Op::Call | Op::CallNamed(_), Kind::None) => Action::NotCallable,
+                (
+                    Op::Call | Op::CallNamed(_),
+                    Kind::Record(_) | Kind::Function(_) | Kind::Method(..),
+                ) => self.call_action(site, kind)?,
+                (Op::Call | Op::CallNamed(_), Kind::Class(c)) => {
+                    ty = self.types.insert(Layout::Record(c));
+                    allocation = crate::Allocation::Managed;
+                    self.call_action(site, kind)?
+                }
+                (Op::Get(n), Kind::Record(c)) => self.attribute(c, n, true)?,
+                (Op::Get(n), Kind::Class(c)) => self.attribute(c, n, false)?,
+                (Op::Get(n) | Op::Set(n) | Op::Delete(n), Kind::None) => {
+                    Action::MissingAttribute(n)
+                }
+                (Op::Set(n), _) => Action::Store(self.field_for(Some(kind), op, n)?),
+                (Op::Delete(n), _) => Action::Delete(self.field_for(Some(kind), op, n)?),
+                _ => return Err(format!("unsupported {op:?} on alternative {kind:?}")),
+            };
+            arms.push(Inst {
+                action,
+                ty,
+                allocation,
+                evidence: Evidence::Checked,
+            });
+        }
+        Ok(Action::Dispatch(arms.into_boxed_slice()))
+    }
+
     fn instruction(&mut self, site: Site) -> Result<Inst, String> {
         let frame = self.a.frame(site.function);
         let owner = self.p.function(site.function).file;
@@ -283,6 +402,21 @@ impl Selector<'_> {
         } else {
             Evidence::Proven
         };
+        if matches!(
+            op,
+            Op::Get(_) | Op::Set(_) | Op::Delete(_) | Op::Call | Op::CallNamed(_)
+        ) && frame.fact(args[0]).kind().is_none()
+        {
+            let operand = self.choose(frame.fact(args[0]))?;
+            if matches!(self.types.get(operand), Layout::Variant(_)) {
+                return Ok(Inst {
+                    ty,
+                    action: self.dispatch(site, operand, ty, op)?,
+                    evidence: Evidence::Checked,
+                    allocation: crate::Allocation::None,
+                });
+            }
+        }
         let action = match op {
             Op::Param => Action::Parameter,
             Op::Int(n) => Action::Integer(n),
@@ -337,29 +471,10 @@ impl Selector<'_> {
             },
             Op::Set(n) => Action::Store(self.field(site, n)?),
             Op::Delete(n) => Action::Delete(self.field(site, n)?),
-            Op::Call | Op::CallNamed(_) => {
-                let binding = match frame.calls.get(&site.value).map(Vec::as_slice) {
-                    Some([call]) => Some(call.clone()),
-                    None => None,
-                    _ => return Err("multiple callees need a dispatch plan".into()),
-                };
-                match frame.fact(args[0]).kind() {
-                    Some(Kind::Function(_) | Kind::Method(..)) => {
-                        Action::Direct(binding.ok_or("missing call binding")?)
-                    }
-                    Some(Kind::Class(c)) => {
-                        self.construct(c)?;
-                        Action::New(c, binding)
-                    }
-                    Some(Kind::Native(Builtin::Iter)) if args.len() == 2 && op == Op::Call => {
-                        Action::Iterator
-                    }
-                    Some(Kind::Native(b)) => Action::Native(b),
-                    Some(Kind::Member(m)) => Action::Member(m),
-                    _ => return Err("unbounded dynamic call".into()),
-                }
-            }
-
+            Op::Call | Op::CallNamed(_) => self.call_action(
+                site,
+                frame.fact(args[0]).kind().ok_or("unbounded dynamic call")?,
+            )?,
             Op::Binary(bin) | Op::Augment(bin) => {
                 let x = self.choose(frame.fact(args[0]))?;
                 let y = self.choose(frame.fact(args[1]))?;

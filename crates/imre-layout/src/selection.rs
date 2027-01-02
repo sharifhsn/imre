@@ -127,12 +127,14 @@ impl<'a> Selector<'a> {
             Kind::Str => Ty::TEXT,
             Kind::Argv => Ty::ARGV,
             Kind::Record(c) => self.types.insert(Layout::Record(c)),
-            Kind::Method(_, c) => self.types.insert(Layout::Record(c)),
-            Kind::Module(_)
-            | Kind::ModuleRegistry
-            | Kind::Native(_)
-            | Kind::Class(_)
-            | Kind::Function(_) => Ty::ERASED,
+            Kind::Method(_, c) => {
+                let receiver = self.types.insert(Layout::Record(c));
+                self.types.insert(Layout::Target(k, receiver))
+            }
+            Kind::Module(_) | Kind::ModuleRegistry => Ty::ERASED,
+            Kind::Native(_) | Kind::Class(_) | Kind::Function(_) => {
+                self.types.insert(Layout::Target(k, Ty::ERASED))
+            }
             Kind::Range
             | Kind::Iterator
             | Kind::Tuple(_)

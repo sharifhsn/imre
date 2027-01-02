@@ -472,3 +472,104 @@ fn custom_hooks_cannot_disappear_into_builtin_actions() {
         assert!(issue.message.contains(reason), "{issue:?} for {code}");
     }
 }
+
+#[test]
+fn a_finite_callee_union_requires_each_binding_in_order() {
+    use imre_layout::{Action, Layout, Ty};
+    let p = program(
+        "def f(a,b=2):return a+b\ndef g(b=3,a=7):return a*b\nfor op in [f,g]:print(op(a=1))",
+    );
+    let a = solve(&p, Integers::Python);
+    let main = &p.function(Program::ENTRY).body;
+    let mut plan = imre_layout::lower(&p, &a).unwrap();
+    let site = main
+        .values()
+        .find(|&v| matches!(main.op(v), Op::CallNamed(_)))
+        .unwrap();
+    let callee = main.args(site)[0];
+    let caller = plan.body(Program::ENTRY);
+    let Layout::Variant(tags) = plan.types.get(caller.ty(callee)) else {
+        panic!("missing callee union")
+    };
+    assert_eq!(tags.len(), 2);
+    assert_ne!(tags[0].1, tags[1].1);
+    for &(k, t) in tags {
+        assert_eq!(*plan.types.get(t), Layout::Target(k, Ty::ERASED));
+    }
+    let mut bindings = vec![];
+    for choice in caller.inst(site).leaves() {
+        let Action::Direct(call) = &choice.action else {
+            panic!("missing target")
+        };
+        bindings.push(call.inputs.clone());
+    }
+    assert!(matches!(
+        bindings[0][..],
+        [Input::Value(_), Input::Default(_)]
+    ));
+    assert!(matches!(
+        bindings[1][..],
+        [Input::Default(_), Input::Value(_)]
+    ));
+    let action = &mut plan.bodies[0].as_mut().unwrap().values[site.index()]
+        .as_mut()
+        .unwrap()
+        .action;
+    let Action::Dispatch(arms) = action else {
+        panic!("expected dispatch")
+    };
+    arms.swap(0, 1);
+    assert!(
+        imre_layout::check(&plan)
+            .unwrap_err()
+            .message
+            .contains("alternative")
+    );
+    let action = &mut plan.bodies[0].as_mut().unwrap().values[site.index()]
+        .as_mut()
+        .unwrap()
+        .action;
+    let Action::Dispatch(arms) = action else {
+        panic!("expected dispatch")
+    };
+    *arms = Box::new([arms[0].clone()]);
+    assert!(
+        imre_layout::check(&plan)
+            .unwrap_err()
+            .message
+            .contains("incomplete dispatch")
+    );
+}
+
+#[test]
+fn a_callable_instance_uses_the_class_protocol_even_with_a_shadow() {
+    let p = program(
+        "class Base:\n def __call__(self,x):return 8\nclass Item(Base):pass\ndef shadow(x):return 9\nobj=Item()\nobj.__call__=shadow\nprint(obj(2),obj.__call__(2))",
+    );
+    let a = solve(&p, Integers::Python);
+    imre_layout::lower(&p, &a).unwrap();
+    let calls = &a.frame(Program::ENTRY).calls;
+    let record = calls
+        .values()
+        .flatten()
+        .find(|b| matches!(b.target, Kind::Record(_)))
+        .unwrap();
+    assert_eq!(record.inputs[0], Input::Receiver);
+    assert_eq!(a.frame(record.callee).result.exact_int(), Some(8));
+    let stored = calls
+        .values()
+        .flatten()
+        .find(|b| matches!(b.target, Kind::Function(_)))
+        .unwrap();
+    assert_eq!(a.frame(stored.callee).result.exact_int(), Some(9));
+}
+
+#[test]
+fn repeated_definitions_cannot_alias_a_single_default_cell() {
+    let p = program(
+        "def factory(n):\n def report(x=n):return x\n return report\none=factory(1)\ntwo=factory(2)\nprint(one(),two())",
+    );
+    let a = solve(&p, Integers::Python);
+    let error = imre_layout::lower(&p, &a).unwrap_err();
+    assert!(error.message.contains("per-instance defaults"), "{error:?}");
+}

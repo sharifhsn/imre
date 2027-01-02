@@ -3,9 +3,10 @@
 //! a unique, non-repeating call. Count sites rather than distinct callers.
 
 use crate::{Components, Frame};
-use imre_ir::{BlockId, Program};
+use imre_ir::{BlockId, Func, Op, Program};
+use std::collections::BTreeSet;
 
-pub(super) fn solve(p: &Program, frames: &mut [Frame]) {
+pub(super) fn solve(p: &Program, frames: &mut [Frame]) -> BTreeSet<Func> {
     let mut incoming = vec![0usize; frames.len()];
     for frame in frames.iter().filter(|f| f.reachable()) {
         for call in frame.calls.values().flatten() {
@@ -51,4 +52,26 @@ pub(super) fn solve(p: &Program, frames: &mut [Frame]) {
             }
         }
     }
+
+    let mut unique = BTreeSet::new();
+    let mut seen = BTreeSet::new();
+    for (i, frame) in frames
+        .iter()
+        .enumerate()
+        .filter(|(_, frame)| frame.reachable())
+    {
+        let body = &p.functions[i].body;
+        for b in body.blocks().filter(|&b| frame.live(b)) {
+            for &v in body.ops(b) {
+                if let Op::Function(f) = body.op(v) {
+                    if seen.insert(f) && frame.single_visit(b) {
+                        unique.insert(f);
+                    } else {
+                        unique.remove(&f);
+                    }
+                }
+            }
+        }
+    }
+    unique
 }

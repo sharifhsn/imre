@@ -2,10 +2,44 @@ use super::*;
 
 impl Emit<'_> {
     pub(super) fn action(&self, v: Value, inst: &Inst, out: &mut String) -> ResultC<()> {
-        let dst = inst.ty;
-        let dest = local(v);
         let raw = self.code().args(v);
-        let args = raw.iter().map(|&x| self.view(x)).collect::<Vec<_>>();
+        let mut args = raw.iter().map(|&x| self.view(x)).collect::<Vec<_>>();
+        let dest = self.view(v);
+        if let Action::Dispatch(arms) = &inst.action {
+            let input = args[0].clone();
+            let Layout::Variant(tags) = self.layout(input.ty) else {
+                return Err("dispatch without variant".into());
+            };
+            writeln!(out, " switch ({}.tag) {{", input.code).unwrap();
+            for (index, (&(_, part), action)) in tags.iter().zip(arms).enumerate() {
+                args[0] = self.arm(&input, index, part);
+                let value = View::new(action.ty, format!("selected_{}", v.index()));
+                writeln!(out, " case {index}: {{ {} {};", t(action.ty), value.code).unwrap();
+                self.selected(v, action, &args, &value, out)?;
+                writeln!(
+                    out,
+                    " {}={}; break; }}",
+                    dest.code,
+                    self.convert(&value, dest.ty)?
+                )
+                .unwrap();
+            }
+            out.push_str(" default: fail(\"RuntimeError\",\"invalid dispatch tag\");\n }\n");
+            return Ok(());
+        }
+        self.selected(v, inst, &args, &dest, out)
+    }
+
+    fn selected(
+        &self,
+        v: Value,
+        inst: &Inst,
+        args: &[View],
+        result: &View,
+        out: &mut String,
+    ) -> ResultC<()> {
+        let dst = inst.ty;
+        let dest = &result.code;
         let text = |s| self.p.program.name(s);
         use Action::*;
         match inst.allocation {
@@ -18,6 +52,19 @@ impl Emit<'_> {
             Allocation::None => (),
         }
         let rhs = match &inst.action {
+            Dispatch(_) => return Err("nested dispatch in physical plan".into()),
+            NotCallable => {
+                out.push_str(" fail(\"TypeError\",\"'NoneType' object is not callable\");\n");
+                return Ok(());
+            }
+            MissingAttribute(n) => {
+                let message = quoted(&format!(
+                    "'NoneType' object has no attribute '{}'",
+                    text(*n)
+                ));
+                writeln!(out, " fail(\"AttributeError\",{message});").unwrap();
+                return Ok(());
+            }
             TupleBoundsError => {
                 out.push_str(" fail(\"IndexError\",\"tuple index out of range\");\n");
                 return Ok(());
@@ -59,8 +106,8 @@ impl Emit<'_> {
                         String::new()
                     };
                     let s = slot(key);
-                    let rhs = if step.bind {
-                        self.convert(receiver, dst)?
+                    let rhs = if let Some(bound) = step.bound {
+                        self.convert(&View::new(bound, &receiver.code), dst)?
                     } else {
                         self.convert(&View::new(self.p.slot(key), format!("{prefix}{s}")), dst)?
                     };
@@ -253,7 +300,7 @@ impl Emit<'_> {
             }
             Receiver => self.convert(&args[0], dst)?,
             Function(f) => {
-                for (&n, value) in self.p.program.function(*f).defaults.iter().zip(&args) {
+                for (&n, value) in self.p.program.function(*f).defaults.iter().zip(args) {
                     let key = Place::Default(*f, n);
                     let s = slot(key);
                     let expr = self.convert(value, self.p.slot(key))?;
@@ -266,7 +313,7 @@ impl Emit<'_> {
             }
             New(_, ctor) => {
                 if let Some(call) = ctor {
-                    let code = self.call(call, &args[0], &self.view(v), out)?;
+                    let code = self.call(call, &args[0], result, out)?;
                     let ty = self.p.body(call.callee).result;
                     if ty == Ty::NONE {
                         writeln!(out, " (void){code};").unwrap();
@@ -290,7 +337,7 @@ impl Emit<'_> {
                 return Ok(());
             }
             Direct(call) => {
-                let code = self.call(call, &args[0], &self.view(v), out)?;
+                let code = self.call(call, &args[0], result, out)?;
                 let ty = self.p.body(call.callee).result;
                 if ty == dst {
                     code
@@ -305,16 +352,16 @@ impl Emit<'_> {
                     Op::CallNamed(keys) => self.p.program.keywords[keys.index()].as_slice(),
                     _ => &[],
                 };
-                self.native(*b, &args[1..], named, &self.view(v), out)?
+                self.native(*b, &args[1..], named, result, out)?
             }
-            Member(m) => self.member(*m, &args, &self.view(v), out)?,
+            Member(m) => self.member(*m, args, result, out)?,
             Unary(op) => self.unary(*op, &args[0], dst)?,
             Binary(op, _) => self.binary(*op, &args[0], &args[1], dst)?,
             Compare(op) => self.compare(*op, &args[0], &args[1])?,
             Truth => self.truth(&args[0])?,
             Tuple | List | Set | Dict | Index | SetIndex | Unpack(_) | Project(_) | Iterator
             | Advance | Ready | Item => {
-                return self.collection(&inst.action, &args, &self.view(v), out);
+                return self.collection(&inst.action, args, result, out);
             }
         };
         writeln!(out, " {dest} = {rhs};").unwrap();
@@ -340,7 +387,7 @@ impl Emit<'_> {
             let view = match input {
                 Input::Value(v) => self.view(v),
                 Input::Instance => instance.clone(),
-                Input::Receiver => receiver.clone(),
+                Input::Receiver => View::new(self.p.types.payload(receiver.ty), &receiver.code),
                 Input::Default(n) => {
                     let key = Place::Default(self.p.program.versions.definition(binding.callee), n);
                     let s = slot(key);

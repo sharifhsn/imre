@@ -439,3 +439,34 @@ found a 56% median analysis reduction with identical facts, diagnostics
 and solver statistics. The generated Go C source matched in both modes.
 68 scoped Rust tests, Clippy and 60 differential examples passed. This
 build still recomputes the fixed point after changing a call route.
+
+## Finite native dispatch
+
+Each [call alternative](research.md#finite-callable-alternatives) has a
+semantic target, an implementation and an ordered argument binding.
+The physical layout retains the target's logical identity. It stores a
+receiver for bound methods. A union of static functions requires only a
+discriminant. Choosing between methods on one receiver still requires
+distinct alternatives. The physical verifier checks complete ordered
+coverage, receiver and default conversions, constructors and return joins.
+A call evaluates its target and arguments once. Narrowing a union keeps
+a failure guard on excluded tags.
+
+The same dispatch instruction applies to reads, writes and deletion on
+multiple concrete classes. The class-side implementation of `__call__`
+can bind a concrete receiver independently of instance shadowing.
+Single-execution proofs allow comparison of unique function objects.
+Repeated definitions with shared default storage are rejected. Arbitrary
+descriptors, per-creation method identity, mixed native call targets and
+general closure environments remain incomplete.
+
+The 71 Rust tests and Clippy passed. So did 54 differential scripts and
+18 package cases with UBSan. The verifier tests include swapped and
+missing arms. The optional callback case exposed a conversion that
+incorrectly required None in a result already narrowed by a branch.
+Go returned 3162 and both policies retained the loop-bounds machine code
+identically. SHA-256 hashes of `.text` were
+`a714eee92a7ed6cc2a08b7b9840e6a70adccbe947501fa539ca900df7d347fde`
+and `d16a419ad7037f5ba77c5d97de14b38e3095091440d5cbf9020d11f0e01324a1`.
+The Black source graph at protocol integration had 1,256 unresolved sites
+and 1,134 distinct diagnostic lines. Eleven fewer blocks were live.

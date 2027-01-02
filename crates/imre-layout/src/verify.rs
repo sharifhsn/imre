@@ -1,5 +1,5 @@
 use crate::{Action, Layout, NumberPath, Plan, Ty};
-use imre_analysis::{Input, Place};
+use imre_analysis::{Input, Kind, Place};
 use imre_ir::{Body, Func, Op, Problem, Term, Unwind};
 
 /// Fail before handing an incompatible edge, ABI, or partial machine
@@ -33,149 +33,232 @@ pub fn check(p: &Plan<'_>) -> Result<(), Problem> {
             for &v in body.params(b).iter().chain(body.ops(b)) {
                 let err = |msg: String| p.program.at(f, v, msg);
                 let args = body.args(v);
-                let inst = plan.inst(v);
-                let site = imre_analysis::Site {
-                    function: f,
-                    value: v,
+                let root = plan.inst(v);
+                let tags = if let Action::Dispatch(arms) = &root.action {
+                    let Some(&source) = args.first() else {
+                        return Err(err("dispatch has no operand".into()));
+                    };
+                    let Layout::Variant(tags) = p.types.get(plan.ty(source)) else {
+                        return Err(err("dispatch requires tagged input".into()));
+                    };
+                    if tags.len() != arms.len()
+                        || tags.is_empty()
+                        || root.allocation != crate::Allocation::None
+                    {
+                        return Err(err("incomplete dispatch plan".into()));
+                    }
+                    Some(tags)
+                } else {
+                    None
                 };
-                let allocates = matches!(inst.action, Action::Iterator | Action::New(..));
-                if allocates == (inst.allocation == crate::Allocation::None) {
-                    return Err(err("inconsistent allocation operation".into()));
-                }
-                if inst.allocation == crate::Allocation::Frame
-                    && !a.exposure.get(&site).is_some_and(|x| x.frame_local())
-                {
-                    return Err(err("frame allocation lacks a lifetime proof".into()));
-                }
-                if a.policy.wrap() && inst.ty == Ty::INTEGER {
-                    return Err(err("wrap64 cannot contain managed integers".into()));
-                }
-                if let Unwind::Handler(edge) = body.inst(v).unwind
-                    && !frame.taken(edge)
-                {
-                    return Err(err("missing exceptional edge".into()));
-                }
-                match &inst.action {
-                    Action::Import {
-                        module,
-                        conditional,
-                    } => {
-                        let m = &p.program.modules[module];
-                        if p.bodies[m.init.index()].is_none() || inst.ty != Ty::ERASED {
-                            return Err(err("module has no native initializer".into()));
-                        }
-                        if let Some((parent, leaf)) = m.parent {
-                            let place = Place::Global(parent, leaf);
-                            if p.slots.get(&place) != Some(&Ty::ERASED) || !p.needs_flag(place) {
-                                return Err(err(
-                                    "submodule publication requires a distinct binding".into(),
-                                ));
+                for (index, inst) in root.leaves().iter().enumerate() {
+                    let input_type = || tags.map_or_else(|| plan.ty(args[0]), |tags| tags[index].1);
+                    conversion(p, inst.ty, root.ty).map_err(err)?;
+                    if let Some(tags) = tags {
+                        let kind = tags[index].0;
+                        let valid = match &inst.action {
+                            Action::New(c, _) => {
+                                kind == Kind::Class(*c)
+                                    && *p.types.get(inst.ty) == Layout::Record(*c)
                             }
-                        } else if *conditional {
-                            return Err(err("conditional import needs a package".into()));
+                            Action::Direct(call) => call.target == kind,
+                            Action::Load(Place::Field(c, _))
+                            | Action::Store(Place::Field(c, _))
+                            | Action::Delete(Place::Field(c, _)) => kind == Kind::Record(*c),
+                            Action::Store(Place::ClassMember(c, _))
+                            | Action::Delete(Place::ClassMember(c, _)) => kind == Kind::Class(*c),
+                            Action::Lookup { .. } => {
+                                matches!(kind, Kind::Record(_) | Kind::Class(_))
+                            }
+                            Action::MissingAttribute(_) | Action::NotCallable => kind == Kind::None,
+                            _ => false,
+                        };
+                        if !valid {
+                            return Err(err("mismatched dispatch alternative".into()));
                         }
                     }
-                    Action::DefineClass(c) => {
-                        if !frame.single_visit(b) {
+                    let site = imre_analysis::Site {
+                        function: f,
+                        value: v,
+                    };
+                    let allocates = matches!(inst.action, Action::Iterator | Action::New(..));
+                    if allocates == (inst.allocation == crate::Allocation::None) {
+                        return Err(err("inconsistent allocation operation".into()));
+                    }
+                    if inst.allocation == crate::Allocation::Frame
+                        && !a.exposure.get(&site).is_some_and(|x| x.frame_local())
+                    {
+                        return Err(err("frame allocation lacks a lifetime proof".into()));
+                    }
+                    if a.policy.wrap() && inst.ty == Ty::INTEGER {
+                        return Err(err("wrap64 cannot contain managed integers".into()));
+                    }
+                    if let Unwind::Handler(edge) = body.inst(v).unwind
+                        && !frame.taken(edge)
+                    {
+                        return Err(err("missing exceptional edge".into()));
+                    }
+                    match &inst.action {
+                        Action::Import {
+                            module,
+                            conditional,
+                        } => {
+                            let m = &p.program.modules[module];
+                            if p.bodies[m.init.index()].is_none() || inst.ty != Ty::ERASED {
+                                return Err(err("module has no native initializer".into()));
+                            }
+                            if let Some((parent, leaf)) = m.parent {
+                                let place = Place::Global(parent, leaf);
+                                if p.slots.get(&place) != Some(&Ty::ERASED) || !p.needs_flag(place)
+                                {
+                                    return Err(err(
+                                        "submodule publication requires a distinct binding".into(),
+                                    ));
+                                }
+                            } else if *conditional {
+                                return Err(err("conditional import needs a package".into()));
+                            }
+                        }
+                        Action::Function(target)
+                            if !p.program.function(*target).defaults.is_empty()
+                                && !a.unique_functions.contains(target) =>
+                        {
                             return Err(err(
-                                "repeated class construction requires per-definition storage"
-                                    .into(),
+                                "repeated function creation requires per-instance defaults".into(),
                             ));
                         }
-                        let info = p.program.class(*c);
-                        if inst.ty != Ty::ERASED || a.hierarchy.order(*c).first() != Some(c) {
-                            return Err(err("class has no resolved runtime identity".into()));
-                        }
-                        for (&n, &v) in info.members.iter().zip(&args[info.base_count..]) {
-                            let Some(&storage) = p.slots.get(&Place::ClassMember(*c, n)) else {
-                                return Err(err("missing class member storage".into()));
-                            };
-                            conversion(p, plan.ty(v), storage).map_err(err)?;
-                        }
-                    }
-                    Action::Lookup { candidates, .. } => {
-                        if candidates.is_empty() {
-                            return Err(err("empty lookup".into()));
-                        }
-                        for step in candidates {
-                            let Some(&ty) = p.slots.get(&step.slot) else {
-                                return Err(err("unallocated lookup candidate".into()));
-                            };
-                            if step.bind && ty != Ty::ERASED {
-                                return Err(err("binding requires a unique function".into()));
+                        Action::DefineClass(c) => {
+                            if !frame.single_visit(b) {
+                                return Err(err(
+                                    "repeated class construction requires per-definition storage"
+                                        .into(),
+                                ));
                             }
-                            let source = if step.bind { plan.ty(args[0]) } else { ty };
-                            conversion(p, source, inst.ty).map_err(err)?;
+                            let info = p.program.class(*c);
+                            if *p.types.get(inst.ty) != Layout::Target(Kind::Class(*c), Ty::ERASED)
+                                || a.hierarchy.order(*c).first() != Some(c)
+                            {
+                                return Err(err("class has no resolved runtime identity".into()));
+                            }
+                            for (&n, &v) in info.members.iter().zip(&args[info.base_count..]) {
+                                let Some(&storage) = p.slots.get(&Place::ClassMember(*c, n)) else {
+                                    return Err(err("missing class member storage".into()));
+                                };
+                                conversion(p, plan.ty(v), storage).map_err(err)?;
+                            }
                         }
-                    }
-                    Action::Delete(slot) => {
-                        if !p.slots.contains_key(slot) || !p.needs_flag(*slot) {
-                            return Err(err("deletion requires tracked storage".into()));
+                        Action::Lookup { candidates, .. } => {
+                            if candidates.is_empty() {
+                                return Err(err("empty lookup".into()));
+                            }
+                            for step in candidates {
+                                let Some(&ty) = p.slots.get(&step.slot) else {
+                                    return Err(err("unallocated lookup candidate".into()));
+                                };
+                                if let Some(bound) = step.bound {
+                                    let Layout::Target(Kind::Method(function, c), receiver) =
+                                        p.types.get(bound)
+                                    else {
+                                        return Err(err("invalid bound method".into()));
+                                    };
+                                    if p.types.get(ty)
+                                        != &Layout::Target(Kind::Function(*function), Ty::ERASED)
+                                        || p.types.get(*receiver) != &Layout::Record(*c)
+                                    {
+                                        return Err(err("incompatible descriptor binding".into()));
+                                    }
+                                    conversion(p, input_type(), *receiver).map_err(err)?;
+                                }
+                                let source = step.bound.unwrap_or(ty);
+                                conversion(p, source, inst.ty).map_err(err)?;
+                            }
                         }
-                    }
-                    Action::Load(slot) | Action::Store(slot) => {
-                        let Some(&storage) = p.slots.get(slot) else {
-                            return Err(err(format!("missing slot {slot:?}")));
-                        };
-                        if matches!(inst.action, Action::Load(_)) {
-                            conversion(p, storage, inst.ty).map_err(err)?;
-                        } else {
-                            conversion(p, plan.ty(*args.last().unwrap()), storage).map_err(err)?;
+                        Action::Delete(slot) => {
+                            if !p.slots.contains_key(slot) || !p.needs_flag(*slot) {
+                                return Err(err("deletion requires tracked storage".into()));
+                            }
                         }
-                    }
-                    Action::Direct(call) | Action::New(_, Some(call)) => {
-                        let Some(target) = p.bodies[call.callee.index()].as_ref() else {
-                            return Err(err("missing callee body".into()));
-                        };
-                        let params = p.program.function(call.callee).body.params(Body::ENTRY);
-                        if params.len() != call.inputs.len() {
-                            return Err(err("unbound call parameters".into()));
-                        }
-                        for (&input, &param) in call.inputs.iter().zip(params) {
-                            let src = match input {
-                                Input::Value(value) => plan.ty(value),
-                                Input::Instance => inst.ty,
-                                Input::Receiver => plan.ty(args[0]),
-                                Input::Default(name) => p
-                                    .slots
-                                    .get(&Place::Default(
-                                        p.program.versions.definition(call.callee),
-                                        name,
-                                    ))
-                                    .copied()
-                                    .ok_or_else(|| err("missing default value".into()))?,
+                        Action::Load(slot) | Action::Store(slot) => {
+                            let Some(&storage) = p.slots.get(slot) else {
+                                return Err(err(format!("missing slot {slot:?}")));
                             };
-                            conversion(p, src, target.ty(param)).map_err(err)?;
+                            if matches!(inst.action, Action::Load(_)) {
+                                conversion(p, storage, inst.ty).map_err(err)?;
+                            } else {
+                                conversion(p, plan.ty(*args.last().unwrap()), storage)
+                                    .map_err(err)?;
+                            }
                         }
-                        if matches!(inst.action, Action::Direct(_)) {
-                            conversion(p, target.result, inst.ty).map_err(err)?;
+                        Action::Direct(call) | Action::New(_, Some(call)) => {
+                            let agrees = match *p.types.get(input_type()) {
+                                Layout::Target(k, _) => k == call.target,
+                                Layout::Record(c) => call.target == Kind::Record(c),
+                                _ => false,
+                            };
+                            if !agrees
+                                || !frame
+                                    .calls
+                                    .get(&v)
+                                    .is_some_and(|calls| calls.contains(call))
+                            {
+                                return Err(err("call does not match selected target".into()));
+                            }
+                            let Some(target) = p.bodies[call.callee.index()].as_ref() else {
+                                return Err(err("missing callee body".into()));
+                            };
+                            let params = p.program.function(call.callee).body.params(Body::ENTRY);
+                            if params.len() != call.inputs.len() {
+                                return Err(err("unbound call parameters".into()));
+                            }
+                            for (&input, &param) in call.inputs.iter().zip(params) {
+                                let src = match input {
+                                    Input::Value(value) => plan.ty(value),
+                                    Input::Instance => inst.ty,
+                                    Input::Receiver => p.types.payload(input_type()),
+                                    Input::Default(name) => p
+                                        .slots
+                                        .get(&Place::Default(
+                                            p.program.versions.definition(call.callee),
+                                            name,
+                                        ))
+                                        .copied()
+                                        .ok_or_else(|| err("missing default value".into()))?,
+                                };
+                                conversion(p, src, target.ty(param)).map_err(err)?;
+                            }
+                            if matches!(inst.action, Action::Direct(_)) {
+                                conversion(p, target.result, inst.ty).map_err(err)?;
+                            }
                         }
-                    }
-                    Action::Local(_) if plan.ty(args[0]) != Ty::UNBOUND => {
-                        conversion(p, plan.ty(args[0]), inst.ty).map_err(err)?;
-                    }
-                    Action::Binary(_, NumberPath::Word) => {
-                        if !inst.ty.small()
-                            || args.iter().any(|&v| !plan.ty(v).small())
-                            || (!a.policy.wrap() && !frame.fact(v).interval.word())
+                        Action::Local(_) if plan.ty(args[0]) != Ty::UNBOUND => {
+                            conversion(p, plan.ty(args[0]), inst.ty).map_err(err)?;
+                        }
+                        Action::Binary(_, NumberPath::Word) => {
+                            if !inst.ty.small()
+                                || args.iter().any(|&v| !plan.ty(v).small())
+                                || (!a.policy.wrap() && !frame.fact(v).interval.word())
+                            {
+                                return Err(err("unproved native integer operation".into()));
+                            }
+                        }
+                        Action::Iterator
+                            if !matches!(p.types.get(inst.ty), Layout::Iterator { .. }) =>
                         {
-                            return Err(err("unproved native integer operation".into()));
+                            return Err(err("invalid iterator storage".into()));
                         }
+                        Action::Advance
+                            if !matches!(
+                                p.types.get(plan.ty(args[0])),
+                                Layout::Iterator { .. }
+                            ) =>
+                        {
+                            return Err(err("advance without an iterator".into()));
+                        }
+                        Action::Parameter if body.op(v) != Op::Param => {
+                            return Err(err("invalid block parameter".into()));
+                        }
+                        _ => (),
                     }
-                    Action::Iterator
-                        if !matches!(p.types.get(inst.ty), Layout::Iterator { .. }) =>
-                    {
-                        return Err(err("invalid iterator storage".into()));
-                    }
-                    Action::Advance
-                        if !matches!(p.types.get(plan.ty(args[0])), Layout::Iterator { .. }) =>
-                    {
-                        return Err(err("advance without an iterator".into()));
-                    }
-                    Action::Parameter if body.op(v) != Op::Param => {
-                        return Err(err("invalid block parameter".into()));
-                    }
-                    _ => (),
                 }
             }
         }

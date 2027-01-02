@@ -4,6 +4,7 @@ use imre_ir::{Body, Builtin, Func, Op, Program, Symbol, Value};
 
 pub fn bind(
     p: &Program,
+    target: Kind,
     callee: Func,
     receiver: Option<Input>,
     operands: &[Value],
@@ -47,7 +48,11 @@ pub fn bind(
                 .ok_or_else(|| format!("missing argument {} for {name}", p.name(param)))
         })
         .collect::<Result<_, _>>()?;
-    Ok(Call { callee, inputs })
+    Ok(Call {
+        target,
+        callee,
+        inputs,
+    })
 }
 
 impl Solver<'_> {
@@ -73,7 +78,7 @@ impl Solver<'_> {
                         .find("__init__")
                         .map_or_else(Fact::default, |n| self.class_member(c, n, None));
                     if let Some(Kind::Function(f)) = initializer.kind() {
-                        match bind(p, f, Some(Input::Instance), operands, keywords) {
+                        match bind(p, kind, f, Some(Input::Instance), operands, keywords) {
                             Ok(call) => {
                                 self.invoke(site, call, &instance);
                             }
@@ -86,6 +91,32 @@ impl Solver<'_> {
                     }
                     instance
                 }
+                Kind::Record(c) => {
+                    // Special methods are resolved on the type, bypassing
+                    // any instance attribute of the same spelling.
+                    let Some(n) = p.names.find("__call__") else {
+                        return self.unknown(site, "record has no __call__");
+                    };
+                    let hook = self.class_member(c, n, None);
+                    if hook.bottom() {
+                        continue;
+                    }
+                    let Some(Kind::Function(f)) = hook.kind() else {
+                        return self.unknown(site, "callable object requires descriptor dispatch");
+                    };
+                    let value = Fact {
+                        sites: target.sites.clone(),
+                        ..Fact::of(kind)
+                    };
+                    match bind(p, kind, f, Some(Input::Receiver), operands, keywords) {
+                        Ok(call) => self.invoke(site, call, &value),
+                        Err(e) => return self.unknown(site, e),
+                    }
+                }
+                Kind::None => {
+                    self.effect(Obs::Raise);
+                    continue;
+                }
                 Kind::Function(f) | Kind::Method(f, _) => {
                     let (receiver, value) = match kind {
                         Kind::Method(_, class) => (
@@ -97,7 +128,7 @@ impl Solver<'_> {
                         ),
                         _ => (None, Fact::default()),
                     };
-                    match bind(p, f, receiver, operands, keywords) {
+                    match bind(p, kind, f, receiver, operands, keywords) {
                         Ok(call) => self.invoke(site, call, &value),
                         Err(e) => return self.unknown(site, e),
                     }

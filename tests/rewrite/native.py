@@ -22,6 +22,137 @@ def lines(*rows):
 
 
 SAME = {
+    "choice-identity": """
+        def f():return 1
+        def g():return 2
+        class A:
+            def read(self):return 3
+        class B(A):pass
+        a=A()
+        b=A()
+        for cb in [g,f]:
+            print(cb is f, cb is not g, cb == g)
+        for typ in [A,B]:
+            print(typ is B, typ is not A)
+        for getter in [a.read, b.read]:
+            print(getter == a.read, getter != b.read, getter())
+    """,
+    "choice-callable": """
+        class Shift:
+            def __init__(self,n):
+                self.n=n
+            def __call__(self,x,*,y=4):
+                self.n+=1
+                return x+y+self.n
+        class Derived(Shift):
+            pass
+        def replacement(x, y=9):return x*y
+        def run(fn, n):return fn(n,y=2)
+        shift=Derived(10)
+        shift.__call__=replacement
+        print(shift(4), shift.__call__(4))
+        for cb in [shift, replacement]:
+            print(run(cb,5))
+    """,
+    "choice-writes": """
+        class Base:
+            n=77
+        class B(Base):
+            pass
+        for i in [0,1,0]:
+            obj=Base() if i else B()
+            obj.n=i
+            print(obj.n)
+            del obj.n
+            print(obj.n)
+    """,
+    "choice-optional": """
+        def inc(x):return x+1
+        def times(x):return x*4
+        def apply(f,x):
+            if f is not None:
+                return f(x)
+            return -1
+        for cb in [inc,times,None]:
+            print(apply(cb,3))
+    """,
+    "choice-keywords": """
+        def test(a=7, *, b=8):return a*10+b
+        def other(b=3, a=11):return b-a
+        def select(i):return test if i else other
+        def tick(log,value):
+            log.append(value)
+            return value
+        log=[]
+        for i in [0,1,1,0]:
+            handler=select(tick(log,i))
+            print(handler(b=tick(log,4)),len(log))
+    """,
+    "choice-functions": """
+        def first(n):return n+1
+        def second(n):return 'text'
+        def third(n):return n==2
+        def apply(fn,x):return fn(x)
+        functions=[first, second, third]
+        for fn in functions:
+            print(apply(fn,2))
+        print(functions[1](4))
+    """,
+    "choice-methods": """
+        class Counter:
+            def __init__(self,x):self.x=x
+            def add(self,n=2):
+                self.x+=n
+                return self.x
+            def sub(self,n=3):
+                self.x-=n
+                return self.x
+        a=Counter(10)
+        b=Counter(20)
+        ops=[a.add, a.sub, b.add]
+        for op in ops:
+            print(op())
+        print(a.x, b.x)
+    """,
+    "choice-receivers": """
+        class Base:
+            def apply(self,x):return self.value+x
+        class A(Base):
+            def __init__(self,x):self.value=x
+        class B(Base):
+            def __init__(self,x):
+                self.pad=88
+                self.value=x+4
+        class C(A):
+            def apply(self,x):return self.value-x
+        for i in [0,1,2]:
+            factory=A if i==0 else (B if i==1 else C)
+            item=factory(7)
+            saved=item.apply
+            item.value+=1
+            print(item.value,saved(3),item.apply(8))
+    """,
+    "choice-defaults": """
+        def first(x,items=[]):
+            items.append(x)
+            return len(items)
+        def second(x,items=[1,2,3]):
+            items.append(x)
+            return len(items)
+        def invoke(s,x):return s(x)
+        for i in [0,1,1,0]:
+            f=first if i else second
+            print(invoke(f,i))
+    """,
+    "choice-bound-free": """
+        def free(x): return x+20
+        class Cell:
+            def call(self,x):return x*10
+        c=Cell()
+        for x in [1,2,3,4]:
+            callback=c.call if x%2 else free
+            print(callback(x))
+    """,
     "feedback-mutation": """
         def count(xs):
             positive = negative = 0
@@ -393,6 +524,25 @@ CASES = {
     ),
 }
 ERRORS = {
+    "choice-none": (
+        """
+        def f():return 1
+        for cb in [f,None]:
+            print(cb())
+        """,
+        "TypeError",
+    ),
+    "choice-invalid-init": (
+        """
+        class A:
+            pass
+        class B:
+            def __init__(self):return 1
+        for make in [A,B]:
+            x=make()
+        """,
+        "TypeError",
+    ),
     "negative-unicode-index": ('print("é"[-9223372036854775808])', "IndexError"),
     "end-unicode-index": ('print("q中"[2])', "IndexError"),
     "empty-index": ('print(""[-1])', "IndexError"),

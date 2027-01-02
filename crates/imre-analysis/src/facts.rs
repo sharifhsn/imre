@@ -48,6 +48,9 @@ pub enum Input {
 /// the same ordering for ABI constraints, effect projection and emission.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Call {
+    /// Source-level alternative selecting this binding. Several bound
+    /// receivers can share one declaration or even one implementation.
+    pub target: Kind,
     pub callee: Func,
     pub inputs: Vec<Input>,
 }
@@ -118,6 +121,8 @@ pub struct Analysis {
     pub exposure: BTreeMap<Site, crate::Exposure>,
     /// All possible reads occur after successful initialization.
     pub initialized: BTreeSet<Place>,
+    /// Definitions proved to execute at most once in this revision.
+    pub unique_functions: BTreeSet<Func>,
     pub issues: Vec<Problem>,
     pub stats: Statistics,
 }
@@ -134,8 +139,17 @@ impl Analysis {
             memory: BTreeMap::new(),
             exposure: BTreeMap::new(),
             initialized: BTreeSet::new(),
+            unique_functions: BTreeSet::new(),
             issues: vec![],
             stats: Statistics::default(),
+        }
+    }
+
+    pub fn singleton(&self, kind: Kind) -> bool {
+        match kind {
+            Kind::Function(f) => self.unique_functions.contains(&f),
+            Kind::Native(_) => true,
+            _ => kind.singleton(),
         }
     }
 

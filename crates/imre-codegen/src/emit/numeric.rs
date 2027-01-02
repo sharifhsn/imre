@@ -175,6 +175,21 @@ impl Emit<'_> {
         let equal = matches!(op, Eq | Is);
         let left = self.layout(x.ty);
         let right = self.layout(y.ty);
+        if equality && let (L::Target(l, _), L::Target(r, _)) = (left, right) {
+            if l != r {
+                return Ok((!equal).to_string());
+            }
+            if self.p.analysis.singleton(*l) {
+                return Ok(equal.to_string());
+            }
+            if let imre_analysis::Kind::Method(f, _) = *l
+                && self.p.analysis.unique_functions.contains(&f)
+                && matches!(op, Eq | Ne)
+            {
+                return Ok(format!("(({a}){symbol}({b}))"));
+            }
+            return Err("comparison requires per-creation callable identity".into());
+        }
         if equality && (x.ty == Ty::NONE || y.ty == Ty::NONE) {
             let other = if x.ty == Ty::NONE { y } else { x };
             if matches!(self.layout(other.ty), L::Nullable(_)) {

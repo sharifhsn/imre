@@ -13,3 +13,4 @@ mod verify;
 
 pub use physical::*;
 pub use storage::*;
+pub use verify::check;

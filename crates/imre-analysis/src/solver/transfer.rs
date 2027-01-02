@@ -61,6 +61,7 @@ impl Solver<'_> {
                     self.invoke(
                         site,
                         Call {
+                            target: Kind::Module(n),
                             callee: module.init,
                             inputs: vec![],
                         },

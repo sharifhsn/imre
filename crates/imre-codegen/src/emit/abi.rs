@@ -16,6 +16,7 @@ impl Modules {
             .iter()
             .flatten()
             .flat_map(|b| b.values.iter().flatten())
+            .flat_map(Inst::leaves)
             .any(|i| i.allocation == Allocation::Managed);
         let mut wide = p.uses(Ty::INTEGER);
         for (_, layout) in p.types.rows() {
@@ -35,6 +36,7 @@ impl Modules {
             .iter()
             .flatten()
             .flat_map(|b| b.values.iter().flatten())
+            .flat_map(Inst::leaves)
             .any(|i| {
                 matches!(
                     i.action,
@@ -75,6 +77,7 @@ impl Modules {
             let id = t(ty);
             let def = match layout {
                 None | Erased | Unbound | Argv => "uint8_t".into(),
+                Target(_, payload) => t(*payload),
                 Word => "word".into(),
                 Integer if !self.wide => continue,
                 Integer => "integer".into(),
@@ -98,9 +101,15 @@ impl Modules {
                 Variant(tags) => {
                     let mut payload = String::new();
                     for (i, &(_, part)) in tags.iter().enumerate() {
-                        write!(payload, " {} a{i};", t(part)).unwrap();
+                        if !p.types.payload(part).empty() {
+                            write!(payload, " {} a{i};", t(part)).unwrap();
+                        }
                     }
-                    format!("struct {{ uint8_t tag; union {{{payload} }}; }}")
+                    if payload.is_empty() {
+                        "struct { uint8_t tag; }".into()
+                    } else {
+                        format!("struct {{ uint8_t tag; union {{{payload} }}; }}")
+                    }
                 }
             };
             writeln!(out, "typedef {def} {id};").unwrap();
@@ -160,7 +169,7 @@ fn pointer_free(types: &Types, ty: Ty) -> bool {
         None | Erased | Bool | Word | Float | Unbound | Argv => true,
         Tuple(ts) => ts.iter().all(|&t| pointer_free(types, t)),
         Variant(tags) => tags.iter().all(|&(_, t)| pointer_free(types, t)),
-        Range(t) | Step(t) => pointer_free(types, *t),
+        Target(_, t) | Range(t) | Step(t) => pointer_free(types, *t),
         _ => false,
     }
 }

@@ -476,3 +476,27 @@ by logical value. Externally visible equality and iteration use the actual
 observations. Use direct indexing for dense SSA, return and pending cells,
 and a lookup-only map for abstract places whose keys consist of compiler
 IDs. No scheduling decision depends on iterating the map.
+
+## Finite callable alternatives
+
+[ty #30218](https://github.com/astral-sh/ruff/pull/30218) illustrates why
+a keyword valid for one target says nothing about the others.
+[ty #20860](https://github.com/astral-sh/ruff/pull/20860),
+[#26696](https://github.com/astral-sh/ruff/pull/26696),
+[#28428](https://github.com/astral-sh/ruff/pull/28428) and
+[#26778](https://github.com/astral-sh/ruff/pull/26778) document changes
+and rejected heuristics for distinguishing descriptors and callable
+values when only annotations are available. Imre knows where the value
+was installed. A function stored on an instance stays unbound. A function
+in a class dictionary binds a receiver during ordinary instance access.
+An implicit call on an instance looks for `__call__` on its type. A field
+of that name matters for explicit access. [ty #24550](https://github.com/astral-sh/ruff/pull/24550)
+explains additional metaclass paths that are outside this model.
+
+[Julia #42766](https://github.com/JuliaLang/julia/pull/42766) preserves
+a specialized implementation per union arm for later inlining. Keep the
+exact semantic binding through physical selection, even if the candidate
+implementations share one declaration or one layout. [Codon #892](https://github.com/exaloop/codon/pull/892)
+discusses invalidation of narrowed member paths across calls. Dispatch
+on the captured SSA value. Rereading mutable storage after evaluating
+arguments could select a different target.

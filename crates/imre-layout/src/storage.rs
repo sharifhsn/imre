@@ -37,6 +37,9 @@ impl Ty {
 pub enum Layout {
     /// Static data such as a unique direct call target.
     Erased,
+    /// The identity is static. Only the payload crosses the ABI. A
+    /// tagged union of distinct targets supplies any needed selector.
+    Target(Kind, Ty),
     None,
     Bool,
     Word,
@@ -93,6 +96,12 @@ impl Types {
     pub fn get(&self, id: Ty) -> &Layout {
         &self.rows[id.index()]
     }
+    pub fn payload(&self, ty: Ty) -> Ty {
+        match self.get(ty) {
+            Layout::Target(_, payload) => *payload,
+            _ => ty,
+        }
+    }
     pub fn lookup(&self, key: &Layout) -> Option<Ty> {
         self.intern.get(key).copied()
     }
@@ -130,7 +139,24 @@ impl Types {
             (Layout::Record(c), Layout::Nullable(d)) if c == d => Some(Nullable),
             (Layout::Nullable(c), Layout::Record(d)) if c == d => Some(CheckedPresent),
             (Layout::Nullable(_), Layout::None) => Some(CheckedAbsent),
-            (Layout::Variant(_), _) | (_, Layout::Variant(_)) => Some(Dispatch),
+            // A guarded projection may drop impossible alternatives but
+            // must retain at least one valid mapping. A single logical
+            // target has exactly one injection into a wider union.
+            (Layout::Variant(arms), _) => arms
+                .iter()
+                .any(|&(_, part)| self.bridge(part, dst).is_some())
+                .then_some(Dispatch),
+            (Layout::Nullable(c), Layout::Variant(_)) => {
+                let record = self.lookup(&Layout::Record(*c))?;
+                (self.bridge(Ty::NONE, dst).is_some() || self.bridge(record, dst).is_some())
+                    .then_some(Dispatch)
+            }
+            (_, Layout::Variant(arms)) => arms
+                .iter()
+                .filter(|(_, part)| self.bridge(src, *part).is_some())
+                .count()
+                .eq(&1)
+                .then_some(Dispatch),
             _ => None,
         }
     }
